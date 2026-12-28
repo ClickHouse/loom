@@ -411,10 +411,11 @@ loom call knowledge.ingest --namespace support upload_id=<upload_id> \
   change answers `unchanged`.
 - An upload for a mailbox writes the threads as the source's own copies, under the
   mailbox's rules ([The rules](#the-rules), [Senders](#senders), [Terms](#terms)). On a
-  mirrored source each thread takes the list the mailbox's synced threads carry, so the
-  upload waits for the source's next sync of the mailbox when its members changed or
-  nothing of it is synced yet: the job fails `mailbox_members_unknown` and writes
-  nothing. A mailbox the guard no longer admits fails it `mailbox_refused`.
+  mirrored source each thread takes the list of the mailbox's newest copy, and each
+  turn of the source renews it from that mailbox's list, so the upload waits for the
+  source's next sync of the mailbox when its members changed or nothing of it is synced
+  yet: the job fails `mailbox_members_unknown` and writes nothing. A mailbox the guard no
+  longer admits fails it `mailbox_refused`.
 - With neither `mailbox` nor `mail_source`, the file is the uploader's own: each thread
   keeps the messages one of their verified addresses sent or received, and it is read
   only by its uploader. A file with no thread of theirs fails `mail_not_own`.
@@ -422,10 +423,14 @@ loom call knowledge.ingest --namespace support upload_id=<upload_id> \
 In the dashboard, **Add document** shows **Who the threads are for** when the file, or
 a file of a folder or batch, is mail: **For mailbox**, with a mailbox of the namespace's
 mail sources, or **Your own thread**. Only a namespace admin is offered the mailboxes, so
-every other writer uploads their own threads; with no mail source the choice says to
-add one first. The job's coverage counts the threads written, the threads with no
-message of the uploader's (`not_own`) and the automated mail left out
-(`skipped_automated`).
+every other writer uploads their own threads and is told so; an admin with no mail
+source is told to add one first. A mail file asks for no title, description or partial
+box: each thread takes its subject. In **Add a source**, **Mailbox or list archive**
+offers **Upload .eml or .mbox files**, which opens **Add document** on the namespace's
+first mailbox. The job's coverage counts the threads written, the threads with no
+message of the uploader's (`not_own`), those whose every message is automated mail or
+from a sender left out (`skipped_automated`), and the messages sent only as HTML that no
+extractor read, kept with no body (`html_unread`).
 
 ## Your own mail, live
 

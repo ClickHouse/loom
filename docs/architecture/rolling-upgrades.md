@@ -27279,7 +27279,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       a mailbox writes the source's copies under the source's turn lease, as a worker
       original's media write does; each holds `mail_upload_mailbox` in its metadata, which
       N's `knowledge.source.worker.stored` reads to leave the copy out of the worker's
-      listing and N's turn end reads to renew the copy's list from its mailbox's. N-1 lists
+      listing, and the job names the mailbox in the source's sync state
+      (`mail_uploaded_mailboxes`), which N's turn end reads to renew the list of that
+      mailbox's uploaded copies from its mailbox's. A turn N-1 commits keeps that key, as
+      it keeps every key of the state it does not write. N-1 lists
       such a copy, so a worker's complete listing served by N-1 reports it absent and N-1
       retires it, and N-1 renews no uploaded copy's list, which is then withheld once it is
       past the source's bound: the same file uploaded again under the same `source_uri`

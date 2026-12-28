@@ -1111,6 +1111,8 @@ class KnowledgeClient:
         source_modified_at: str | None = None,
         source_class: str | None = None,
         transcription: dict[str, Any] | None = None,
+        mailbox: str = "",
+        mail_source: str = "",
     ) -> dict[str, Any]:
         """Extract an uploaded file and publish it as the next revision of
         `source_uri`, as a job: returns `{"ingestion_id", "state", "source_uri",
@@ -1123,7 +1125,11 @@ class KnowledgeClient:
         an audio or video upload (`language`, `diarize`, `vocabulary`, `participants`,
         `recording_link`, `started_at`). Sent with any other file, or to a server that
         does not transcribe, it is not applied: the job is queued without it and then
-        `NotAppliedError` is raised (`stored` True), so a retry queues a second job."""
+        `NotAppliedError` is raised (`stored` True), so a retry queues a second job.
+        For a `.eml` or `.mbox` file, `mailbox` and `mail_source`, sent together, write
+        its threads as the copies of the mail source that names the mailbox; with
+        neither, each thread one of your verified addresses took part in is written as
+        your own, which only you read. Each thread's address starts with `source_uri`."""
         payload: dict[str, Any] = self._scope()
         payload.update(
             {
@@ -1143,6 +1149,10 @@ class KnowledgeClient:
             payload["source_class"] = source_class
         if transcription is not None:
             payload["transcription"] = transcription
+        if mailbox:
+            payload["mailbox"] = mailbox
+        if mail_source:
+            payload["mail_source"] = mail_source
         return await self._agent.transport.post("/v1/knowledge.ingest", payload)
 
     async def ingest_status(self, ingestion_id: str) -> dict[str, Any]:

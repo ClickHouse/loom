@@ -15,6 +15,7 @@ import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { formatBytesShort } from "../lib/format";
 import type { FileVerdict } from "../lib/fileIngest";
 import type { KnowledgeSource } from "../lib/knowledgeSources";
+import { type HeldRole, useNamespaceRole } from "../lib/namespaceRole";
 
 /** The deployment's formats, read when `open` turns true; null until read, or from a
  *  server that predates `knowledge.formats`. */
@@ -125,7 +126,8 @@ export const MAIL_WORDS = {
   mailbox: "Mailbox",
   own: "Your own thread",
   ownHelp: "Only you can read a thread uploaded as your own",
-  noSource: "To upload a team mailbox's mail, add its mail source first: From a spec, From a table or Push",
+  noSource: "To upload a team mailbox's mail, add its mail source first: Add a source, then Mailbox or list archive",
+  adminOnly: "Only an admin of this place picks a team mailbox to upload its mail for",
 } as const;
 
 /** One mailbox a mail file can be uploaded for: the address and the mail source naming it. */
@@ -146,10 +148,27 @@ export function mailTargets(sources: readonly Pick<KnowledgeSource, "name" | "ma
     .sort((a, b) => a.mailbox.localeCompare(b.mailbox) || a.mail_source.localeCompare(b.mail_source));
 }
 
-/** The namespace's mail targets, read when `open` turns true; [] until read, and when the
- *  sources cannot be read, which leaves a person their own threads. */
-export function useMailTargets(id: Pick<Identity, "org" | "namespace">, open: boolean): MailTarget[] {
+/** Who a mail file's threads are for, as an upload form holds it. */
+export interface MailPick {
+  /** The namespace's mail targets: [] until read, and when the sources cannot be read,
+   *  which leaves a person their own threads. */
+  targets: MailTarget[];
+  /** The caller's role on the namespace, which says why no mailbox is offered. */
+  role: HeldRole | null;
+  /** The person's pick; until they pick, the first target for an upload opened for a
+   *  mailbox, else their own threads. */
+  choice: MailChoice;
+  pick: (choice: MailChoice) => void;
+  /** Forgets the pick: the choice is the opening one again. */
+  clear: () => void;
+}
+
+/** The mail pick of an upload form, whose targets are read when `open` turns true;
+ *  `forMailbox` for one opened from a mail source, which starts on its first mailbox. */
+export function useMailPick(id: Pick<Identity, "org" | "namespace">, open: boolean, forMailbox = false): MailPick {
   const [targets, setTargets] = useState<MailTarget[]>([]);
+  const [picked, setPicked] = useState<MailChoice | undefined>(undefined);
+  const role = useNamespaceRole(id.namespace);
   const { org, namespace } = id;
   useEffect(() => {
     if (!open) return;
@@ -161,7 +180,8 @@ export function useMailTargets(id: Pick<Identity, "org" | "namespace">, open: bo
       });
     return () => ctrl.abort();
   }, [open, org, namespace]);
-  return targets;
+  const choice = picked !== undefined ? picked : forMailbox ? (targets[0] ?? null) : null;
+  return { targets, role, choice, pick: setPicked, clear: () => setPicked(undefined) };
 }
 
 /** The ingest fields of a mail choice: the mailbox and its source, or none for one's own. */
@@ -171,16 +191,27 @@ export function mailFields(choice: MailChoice): Partial<MailTarget> {
 
 const keyOf = (t: MailTarget) => `${t.mail_source}\u0000${t.mailbox}`;
 
+/** Why no mailbox is offered, for the caller's role on the place: an admin, who is
+ *  answered the mail sources' mailboxes, has none and can add one; anyone else is answered
+ *  none. Unsaid while the role is not known. */
+function noTargetLine(role: HeldRole | null): string | undefined {
+  if (role === null) return undefined;
+  return role === "admin" ? MAIL_WORDS.noSource : MAIL_WORDS.adminOnly;
+}
+
 /** Who a mail file's threads are for: "For mailbox", with the namespace's mail sources'
  *  mailboxes to pick from, or "Your own thread", which only the uploader reads. With no
- *  mail source, only their own, and how to add one. */
+ *  mailbox to pick, only their own, and why: an admin is told how to add a mail source,
+ *  anyone else that only an admin picks a mailbox (`role`, the caller's on the place). */
 export function MailTargetPicker({
   targets,
+  role,
   value,
   onChange,
   disabled = false,
 }: {
   targets: readonly MailTarget[];
+  role: HeldRole | null;
   value: MailChoice;
   onChange: (choice: MailChoice) => void;
   disabled?: boolean;
@@ -197,7 +228,7 @@ export function MailTargetPicker({
         onChange={(v) => onChange(v === "mailbox" && targets.length ? (value ?? targets[0]) : null)}
         options={options}
         disabled={disabled}
-        description={targets.length ? undefined : MAIL_WORDS.noSource}
+        description={targets.length ? undefined : noTargetLine(role)}
       />
       {value && targets.length > 0 && (
         <Select
@@ -212,14 +243,19 @@ export function MailTargetPicker({
   );
 }
 
-/** What a finished mail job wrote, in one line: its threads, and those it left out. */
+/** What a finished mail job wrote, in one line: its threads, those it left out (another
+ *  person's, and those whose every message is automated mail or a sender left out), and
+ *  the messages sent only as HTML that were kept with no body. */
 export function mailAddedLine(uri: string, status: Pick<KnowledgeIngestStatus, "coverage" | "state">): string {
   const c = status.coverage ?? {};
   const n = c.threads ?? 0;
   const left = [
     c.not_own ? `${c.not_own} not yours` : "",
-    c.skipped_automated ? `${c.skipped_automated} automated mail only` : "",
+    c.skipped_automated ? `${c.skipped_automated} automated or from senders left out` : "",
   ].filter(Boolean);
+  const html = c.html_unread
+    ? `; ${c.html_unread} message${c.html_unread === 1 ? "" : "s"} sent only as HTML kept with no body`
+    : "";
   const partial = status.state === "partial" ? ", partial: some threads were not written" : "";
-  return `Added ${n} thread${n === 1 ? "" : "s"} from ${uri}${left.length ? ` (left out: ${left.join(", ")})` : ""}${partial}`;
+  return `Added ${n} thread${n === 1 ? "" : "s"} from ${uri}${left.length ? ` (left out: ${left.join(", ")})` : ""}${html}${partial}`;
 }

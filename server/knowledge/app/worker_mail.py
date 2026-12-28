@@ -72,7 +72,7 @@ EMAIL_THREAD_SHAPE: Final = "email_thread"
 # and deadline.
 _Write = Callable[[turns.Turn, turns.Copy, DiscussionItem], Awaitable[str]]
 # The statuses of a thread whose parts are all held as composed.
-_HELD: Final = frozenset({"stored", "unchanged"})
+HELD: Final = frozenset({"stored", "unchanged"})
 
 
 async def put(
@@ -255,7 +255,7 @@ async def write(
         worker_originals.write_discussion, declared=declared, now=now, op=op, unfurl_by=unfurl_by
     )
     first = await _write_part(turn, copy, document_id, thread, 0, discussion, stale=held != count)
-    if first not in _HELD:
+    if first not in HELD:
         return Answer(status=first)
     last = count
     if first == "unchanged" and count > held:
@@ -266,7 +266,7 @@ async def write(
     written = first == "stored"
     for n in range(1, last):
         status = await _write_part(turn, copy, document_id, thread, n, discussion)
-        if status not in _HELD:
+        if status not in HELD:
             return Answer(status=status)
         written = written or status == "stored"
     return Answer(status="stored" if written else "unchanged", source_uri=copy.uri)
@@ -343,6 +343,7 @@ async def _write_part(
 
 __all__ = [
     "EMAIL_THREAD_SHAPE",
+    "HELD",
     "list_past_cap",
     "past_cap",
     "put",

@@ -91,14 +91,13 @@ import {
   AllowPartial,
   IngestProgress,
   MAIL_FORMAT,
-  type MailChoice,
   MailTargetPicker,
   mailAddedLine,
   mailFields,
   PickedFile,
   readableFormats,
   useKnowledgeFormatsRead,
-  useMailTargets,
+  useMailPick,
 } from "./FileIngest";
 
 interface Props {
@@ -119,6 +118,9 @@ interface Props {
   foldersLater?: boolean;
   /** Files captured by the Library drop that opened this dialog. */
   initialDrop?: ReturnType<typeof captureFileDrop>;
+  /** Opened from a mail source's Upload: a mail file's threads are for the first mailbox
+   *  of the namespace's mail sources until the person picks another or their own. */
+  forMailbox?: boolean;
   onAdded: () => void;
   /** When set, the dialog opens in Replace mode: the source_uri is
    *  locked to this value (the new file or text is the document's next
@@ -217,6 +219,7 @@ export function AddDocumentDialog({
   tree,
   foldersLater = false,
   initialDrop,
+  forMailbox = false,
   onAdded,
   replaceMode,
   onReviewDraft,
@@ -318,10 +321,11 @@ export function AddDocumentDialog({
   // The options go with a file the server transcribes and nothing else: on any other it
   // names them as ignored, which would read as a server that does not take them.
   const optionsShown = mode === "file" && !!verdict && !verdict.refusal && isMediaJob(verdict);
-  // A mail file's threads go to a mailbox of a mail source, or are the uploader's own.
+  // A mail file's threads go to a mailbox of a mail source, or are the uploader's own. Each
+  // takes its subject as its title, and a thread not written leaves the job partial: the
+  // title, the description and the partial box are not asked for one.
   const mailShown = mode === "file" && !!verdict && !verdict.refusal && verdict.format === MAIL_FORMAT;
-  const mailTargets = useMailTargets(identity, open && mailShown);
-  const [mailChoice, setMailChoice] = useState<MailChoice>(null);
+  const mail = useMailPick(identity, open && mailShown, forMailbox);
   const optionsErrors = optionsShown && optionsChecked ? transcriptionRefusals(transcriptionForm) : {};
   const optionsRefused = () => optionsShown && Object.keys(transcriptionRefusals(transcriptionForm)).length > 0;
   // A deployment that reads no document file takes pasted text: an Add opens on Paste text,
@@ -413,6 +417,7 @@ export function AddDocumentDialog({
     setDateError(null);
     dateIgnored.current = false;
     setAllowPartial(false);
+    mail.clear();
     setTranscriptionForm(TRANSCRIPTION_DEFAULTS);
     setOptionsChecked(false);
     setUnapplied("");
@@ -658,12 +663,12 @@ export function AddDocumentDialog({
         file,
         {
           source_uri: uri,
-          title: title.trim(),
-          description: description.trim(),
+          title: mailShown ? "" : title.trim(),
+          description: mailShown ? "" : description.trim(),
           tags: tags(),
-          allow_partial: allowPartial,
+          allow_partial: !mailShown && allowPartial,
           transcription,
-          ...(mailShown ? mailFields(mailChoice) : {}),
+          ...(mailShown ? mailFields(mail.choice) : {}),
           ...sourceFields(),
           ...guard,
         },
@@ -931,6 +936,7 @@ export function AddDocumentDialog({
           formatsRead={formatsRead}
           tags={tagsInput}
           partial={allowPartial}
+          forMailbox={forMailbox}
           onAdded={onAdded}
           onRunning={setBatchRunning}
           onStarted={onBatchStarted}
@@ -1072,9 +1078,10 @@ export function AddDocumentDialog({
                 </p>
                 {mailShown && (
                   <MailTargetPicker
-                    targets={mailTargets}
-                    value={mailChoice}
-                    onChange={setMailChoice}
+                    targets={mail.targets}
+                    role={mail.role}
+                    value={mail.choice}
+                    onChange={mail.pick}
                     disabled={busy !== null}
                   />
                 )}
@@ -1086,7 +1093,9 @@ export function AddDocumentDialog({
                     disabled={busy !== null}
                   />
                 )}
-                <AllowPartial checked={allowPartial} onChange={setAllowPartial} disabled={busy !== null} />
+                {!mailShown && (
+                  <AllowPartial checked={allowPartial} onChange={setAllowPartial} disabled={busy !== null} />
+                )}
               </Tabs.Content>
               <Tabs.Content value="paste" className="pt-4">
                 {readsNoFiles && (
@@ -1126,27 +1135,31 @@ export function AddDocumentDialog({
                 )}
               </div>
             )}
-            <TextField
-              id="add-doc-title"
-              disabled={busy !== null}
-              label={
-                mode === "paste"
-                  ? "Title (shown in the Documents list)"
-                  : "Title (optional — overrides filename in the Documents list)"
-              }
-              value={title}
-              onChange={setTitle}
-              placeholder="Onboarding guide"
-            />
-            <TextAreaField
-              id="add-doc-description"
-              disabled={busy !== null}
-              label="Description (optional — one-line summary; improves retrieval and shows in the Documents list)"
-              value={description}
-              onChange={setDescription}
-              placeholder="What's in this document, in one or two sentences."
-              rows={2}
-            />
+            {!mailShown && (
+              <>
+                <TextField
+                  id="add-doc-title"
+                  disabled={busy !== null}
+                  label={
+                    mode === "paste"
+                      ? "Title (shown in the Documents list)"
+                      : "Title (optional — overrides filename in the Documents list)"
+                  }
+                  value={title}
+                  onChange={setTitle}
+                  placeholder="Onboarding guide"
+                />
+                <TextAreaField
+                  id="add-doc-description"
+                  disabled={busy !== null}
+                  label="Description (optional — one-line summary; improves retrieval and shows in the Documents list)"
+                  value={description}
+                  onChange={setDescription}
+                  placeholder="What's in this document, in one or two sentences."
+                  rows={2}
+                />
+              </>
+            )}
             <TextField
               id="add-doc-tags"
               disabled={busy !== null}

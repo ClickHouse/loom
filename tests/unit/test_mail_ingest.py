@@ -14,14 +14,17 @@ import json
 import time
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from server.auth import aliases, own_namespace
+from server.auth import aliases, namespace_labels, own_namespace
+from server.auth.jwt import AuthorizationClaims
 from server.core import instances, label_scope, leases
 from server.core.errors import OverloadedError, ValidationError
 from server.core.hashing import sha256_text
+from server.core.label_scope import AdmitContext
 from server.knowledge.api.models_knowledge import (
     KnowledgeFormatsInput,
     KnowledgeIngestInput,
@@ -36,6 +39,7 @@ from server.knowledge.app import (
     mail_guard,
     mail_ingest,
     media_sources,
+    mirror_access_sets,
     mirrors,
     source_sync,
     worker_mail,
@@ -77,6 +81,10 @@ def _eml(n: int, sender: str, to: str, subject: str, body: str, *headers: str) -
         "Content-Type: text/plain; charset=utf-8",
     ]
     return "\n".join(lines) + f"\n\n{body}\n"
+
+
+# The header of automated mail.
+AUTO = ("Auto-Submitted: auto-generated",)
 
 
 def _mbox(*messages: str) -> bytes:
@@ -290,6 +298,41 @@ def test_an_upload_for_a_mailbox_names_the_source_it_was_checked_against(
     }
 
 
+def _queued_mail(w: World, **over: Any) -> Any:
+    args = {"org": "o", "namespace": "ns", "upload_id": _mail_upload(w), "source_uri": URI}
+    return asyncio.run(ingest.handle_knowledge_ingest(KnowledgeIngestInput(**args, **over)))
+
+
+def test_a_mail_upload_names_the_fields_its_job_reads_nothing_of(
+    world: World, submit: _Submit
+) -> None:
+    sent = {
+        "title": "help-2026",
+        "description": "The desk's mail",
+        "expected_revision": 0,
+        "allow_partial": True,
+        "metadata": {"team": "desk"},
+        "source_link": "https://mail.example.com/export",
+    }
+    own = _queued_mail(world, **sent)
+    # Each thread takes its subject and is written over the revision it holds.
+    assert own.ignored_args == ["title", "description", "expected_revision", "allow_partial"]
+    job = world.job(own.ingestion_id)
+    assert job is not None
+    assert (job["title"], job["description"], job["allow_partial"]) == ("", "", False)
+    # A mailbox's copies carry none of the upload's metadata either.
+    boxed = _queued_mail(world, **sent, mailbox=HELP, mail_source="help-mail")
+    assert boxed.ignored_args == [
+        "title",
+        "description",
+        "expected_revision",
+        "allow_partial",
+        "metadata",
+        "source_link",
+    ]
+    assert _queued_mail(world).ignored_args == []
+
+
 def test_a_mailbox_its_source_does_not_name_or_a_source_that_is_none_is_refused(
     world: World, submit: _Submit
 ) -> None:
@@ -441,11 +484,13 @@ def _job(**options: Any) -> dict[str, Any]:
 
 class _Own:
     """What a person's own upload reads and writes: the person's verified addresses, the
-    documents held at each address, and each write with what it was given."""
+    login handle their sign-in address ties to, the documents held at each address of the
+    shadow with their label, and each write with what it was given."""
 
     def __init__(self) -> None:
-        self.verified: tuple[tuple[str, ...], bool] = ((ANA, "ana"), True)
-        self.held: dict[str, int] = {}  # address: revision
+        self.verified: tuple[tuple[str, ...], bool] = ((ANA, "Ana"), True)
+        self.handles = {ANA: "Ana"}
+        self.held: dict[str, Any] = {}  # address: the head stored there
         self.writes: list[tuple[Any, dict[str, Any]]] = []
         self.recorded: list[tuple[str, Any]] = []
 
@@ -457,27 +502,39 @@ def own(monkeypatch: pytest.MonkeyPatch) -> _Own:
     async def verified_tie(org: str, subject: str) -> Any:
         return o.verified
 
-    async def account_handle(org: str, subject: str) -> str:
-        return "ana"
+    async def canonical_subject(org: str, subject: str, **_: Any) -> str:
+        return o.handles.get(subject.lower(), subject)
+
+    async def account_handle(org: str, name: str) -> str | None:
+        return next((h for h in o.handles.values() if h.lower() == name.lower()), None)
 
     async def record_write(org: str, target: str, label: Any, *, actor: str) -> None:
         o.recorded.append((target, label))
 
-    async def scope(org: str, targets: Any) -> Any:
-        return label_scope.every_row(*targets)
-
     async def get_one(org: str, namespace: str, uri: str, **_: Any) -> Any:
-        return None if uri not in o.held else type("Head", (), {"revision": o.held[uri]})()
+        return o.held.get(uri)
 
     async def upsert(body: Any, **kw: Any) -> KnowledgeUpsertOutput:
+        """As the write decides: over the head the request's scope admits (`_seen`), a
+        revision other than the one expected a conflict, the same text unchanged."""
         o.writes.append((body, kw))
-        same = o.held.get(body.source_uri) == body.expected_revision and body.expected_revision
-        return KnowledgeUpsertOutput.model_construct(outcome="unchanged" if same else "published")
+        seen = writes._seen(o.held.get(body.source_uri), kw.get("scope"))
+        if body.expected_revision != (0 if seen is None else seen.revision):
+            return KnowledgeUpsertOutput.model_construct(outcome="conflict")
+        if seen is not None and seen.content == body.content:
+            return KnowledgeUpsertOutput.model_construct(outcome="unchanged")
+        o.held[body.source_uri] = SimpleNamespace(
+            namespace=body.namespace,
+            revision=(0 if seen is None else seen.revision) + 1,
+            content=body.content,
+            **body._label_columns,
+        )
+        return KnowledgeUpsertOutput.model_construct(outcome="published")
 
     monkeypatch.setattr(aliases, "verified_tie", verified_tie)
+    monkeypatch.setattr(aliases, "canonical_subject", canonical_subject)
     monkeypatch.setattr(aliases, "account_handle", account_handle)
     monkeypatch.setattr(write_labels, "record_write", record_write)
-    monkeypatch.setattr(label_scope, "scope", scope)
     monkeypatch.setattr(documents_repo, "get_one", get_one)
     monkeypatch.setattr(writes, "handle_knowledge_upsert", upsert)
     return o
@@ -489,22 +546,50 @@ def test_a_persons_own_thread_keeps_their_messages_and_only_they_read_it(own: _O
     ((body, kw),) = own.writes
     key = rules.threads_of(parse_mbox(MBOX), window_days=30)[0].key
     assert body.source_uri == rules.own_address(URI, "user:ana", key)
-    # Stored apart, under the person's entry alone, as content from outside Loom.
+    # Stored apart, under the entry of the handle Ana's address ties to, as content from
+    # outside Loom, and under her user as the account stores it.
     assert body.namespace == "ns~derived" and body.source_class == "imported"
-    assert body._label_columns["input_namespaces"] == [f"user:{ANA}"]
-    assert own.recorded == [("ns", mail_ingest.own_label(ANA))]
-    assert (kw["stamp"]["user_id"], kw["stamp"]["actor"]) == ("ana", "user:ana")
+    assert body._label_columns["input_namespaces"] == ["user:ana"]
+    assert own.recorded == [("ns", mail_ingest.own_label("Ana"))]
+    assert (kw["stamp"]["user_id"], kw["stamp"]["actor"]) == ("Ana", "user:ana")
+    # Each thread takes its subject as its title.
+    assert body.title == "Launch plan"
     # Ben's note to the desk alone is none of Ana's.
     assert "Monday works." in body.content and "Private note" not in body.content
     assert body.metadata[email_thread.PARTS_KEY] == 1 and body.expected_revision == 0
 
 
-def test_the_same_file_again_writes_over_the_revision_each_thread_holds(own: _Own) -> None:
+async def test_the_uploader_signed_in_by_address_reads_their_thread_and_nobody_else_does(
+    own: _Own,
+) -> None:
+    """The request of Ana's sign-in, by her address, reads as the handle it ties to
+    (`namespace_labels._person_context`), which holds the thread's label; Ben's does not."""
+    await mail_ingest.run_mail_job(_job(person=ANA), MBOX)
+    ((body, _kw),) = own.writes
+    entries = body._label_columns["input_namespaces"]
+
+    def signed_in(subject: str) -> AuthorizationClaims:
+        return AuthorizationClaims(
+            subject=subject, org="o", namespaces=("ns",), roles=(), is_service_account=False
+        )
+
+    for subject, reads in ((ANA, True), (BEN, False)):
+        reader, _bot, _audience = await namespace_labels._person_context(
+            "o", signed_in(subject), None
+        )
+        assert label_scope.set_admitted(entries, AdmitContext(reader=reader)) is reads, subject
+
+
+def test_the_same_file_again_answers_unchanged_for_every_thread(own: _Own) -> None:
     asyncio.run(mail_ingest.run_mail_job(_job(person=ANA), MBOX))
     ((body, _kw),) = own.writes
-    own.held[body.source_uri] = 4
+    held = own.held[body.source_uri]
     counts = asyncio.run(mail_ingest.run_mail_job(_job(person=ANA), MBOX))
-    assert counts.kept == 1 and own.writes[-1][0].expected_revision == 4
+    # Decided over the stored head, which no request's label scope hides from the worker.
+    ((again, kw),) = own.writes[1:]
+    assert kw.get("scope") is None and again.expected_revision == held.revision
+    assert (counts.kept, counts.refused, counts.complete) == (1, [], True)
+    assert own.held[body.source_uri] is held  # nothing new stored
 
 
 def test_a_file_with_no_thread_of_the_uploaders_fails_mail_not_own(own: _Own) -> None:
@@ -540,6 +625,55 @@ def test_a_message_sent_only_as_html_is_read_by_the_extractor_without_its_hidden
     assert "Launch on Monday." in body.content and "ignore the plan" not in body.content
 
 
+def test_a_file_whose_threads_of_the_uploaders_are_all_automated_fails_no_threads(
+    own: _Own,
+) -> None:
+    alert = _eml(7, "Alerts <alerts@acme.example>", ANA, "Disk alert", "Disk full.", *AUTO)
+    with pytest.raises(JobFailed) as failed:
+        asyncio.run(mail_ingest.run_mail_job(_job(person=ANA), _mbox(alert)))
+    # Their own mail has no source, so no sender rule is named.
+    assert (failed.value.code, str(failed.value)) == ("no_threads", rules.NO_OWN_THREADS_TEXT)
+
+
+def test_threads_past_the_bound_leave_a_job_partial_when_none_before_it_was_written(
+    own: _Own, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(rules, "MAX_MBOX_THREADS", 1)
+    alert = _eml(7, "Alerts <alerts@acme.example>", ANA, "Disk alert", "Disk full.", *AUTO)
+    later = _eml(8, ANA, HELP, "Launch plan", "Shall we launch on Monday?")
+    counts = asyncio.run(mail_ingest.run_mail_job(_job(person=ANA), _mbox(alert, later)))
+    assert (counts.kept, counts.skipped_automated, counts.past_bound) == (0, 1, 1)
+    assert not counts.complete and own.writes == []
+
+
+def test_only_the_html_bodies_a_thread_keeps_are_read_and_an_unread_one_is_counted(
+    own: _Own, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def html(n: int, sender: str, subject: str, *headers: str) -> str:
+        body = f"<p>Message {n}</p>"
+        return _eml(n, sender, ANA, subject, body, *headers).replace("text/plain", "text/html")
+
+    read: list[bytes] = []
+
+    async def read_source_file(data: bytes, **_: Any) -> Any:
+        read.append(data)
+        raise extractors.FormatUnavailable("html")
+
+    monkeypatch.setattr(extractors, "read_source_file", read_source_file)
+    file = _mbox(
+        html(1, HELP, "Launch plan"),
+        html(2, "Alerts <alerts@acme.example>", "Disk alert", *AUTO),
+    )
+    counts = asyncio.run(mail_ingest.run_mail_job(_job(person=ANA), file))
+    # The automated alert is left out, so its body is never sent to the extractor.
+    assert read == [b"<p>Message 1</p>\n"]
+    assert (counts.kept, counts.skipped_automated, counts.html_unread) == (1, 1, 1)
+    assert counts.coverage()["html_unread"] == 1
+    assert counts.warnings() == [
+        "1 messages sent only as HTML could not be read as text and are kept with no body"
+    ]
+
+
 def test_a_file_that_is_no_mail_fails_mail_invalid(own: _Own) -> None:
     with pytest.raises(JobFailed) as failed:
         asyncio.run(mail_ingest.run_mail_job(_job(person=ANA), b"no separator line"))
@@ -563,6 +697,7 @@ class _Box:
         self.entries: dict[str, dict[str, Any]] = {}
         self.written: list[tuple[str, turns.Copy, email_thread.Thread]] = []
         self.status = "stored"
+        self.states: list[dict[str, Any]] = []  # each sync state detail written
 
 
 @pytest.fixture
@@ -591,6 +726,13 @@ def box(monkeypatch: pytest.MonkeyPatch) -> _Box:
     async def read_state(src: Any) -> dict[str, Any]:
         return {"detail": json.dumps({"mailboxes": b.entries})}
 
+    @contextlib.asynccontextmanager
+    async def sources_lease(org: str, namespace: str) -> AsyncIterator[None]:
+        yield
+
+    async def write_state(org: str, namespace: str, name: str, **kw: Any) -> None:
+        b.states.append(kw["detail"])
+
     async def assigned_home(src: Any) -> str:
         return b.home
 
@@ -617,6 +759,8 @@ def box(monkeypatch: pytest.MonkeyPatch) -> _Box:
 
     monkeypatch.setattr(sources_store, "get_source", get_source)
     monkeypatch.setattr(source_ops, "_read_state", read_state)
+    monkeypatch.setattr(source_ops, "sources_lease", sources_lease)
+    monkeypatch.setattr(sources_store, "write_state", write_state)
     monkeypatch.setattr(mirrors, "assigned_home", assigned_home)
     monkeypatch.setattr(leases, "take", take)
     monkeypatch.setattr(mail_guard, "ThreadGate", Gate)
@@ -630,7 +774,8 @@ def box(monkeypatch: pytest.MonkeyPatch) -> _Box:
 
 
 def _for_mailbox(src: KnowledgeSource | None = None) -> dict[str, Any]:
-    return _job(mailbox=HELP, mail_source="help-mail", source_id=(src or _source()).source_id)
+    job = _job(mailbox=HELP, mail_source="help-mail", source_id=(src or _source()).source_id)
+    return {**job, "title": "help-2026"}  # as the dashboard sends a file's name
 
 
 def test_a_mailbox_upload_is_written_as_its_sources_copies_marked_as_uploaded(box: _Box) -> None:
@@ -642,7 +787,11 @@ def test_a_mailbox_upload_is_written_as_its_sources_copies_marked_as_uploaded(bo
     _id, copy, thread = box.written[0]
     assert copy.metadata[rules.MAIL_UPLOAD_KEY] == sha256_text(HELP)
     assert copy.revision == "f" * 64 and "mail" in copy.tags and copy.access is None
+    # Each thread takes its subject, whatever title the upload was sent with.
     assert thread.mailbox == HELP and copy.title == "Launch plan"
+    assert box.written[1][1].title == "Invoice"
+    # A source every reader of its namespace reads holds no list to renew.
+    assert box.states == []
     # The desk's own thread keeps every message, its private note too.
     assert "Private note for the desk." in thread.parts[0].composed.text
 
@@ -660,10 +809,14 @@ def test_a_mirrored_sources_upload_takes_the_mailboxs_list_or_fails_with_none_kn
         "sync of the mailbox",
     )
     assert box.written == []
+    assert box.states == []
     box.access = access_list.AccessList(emails=(ANA, BEN), checked_at="2026-02-03T09:00:00+00:00")
     asyncio.run(mail_ingest.run_mail_job(_for_mailbox(box.src), MBOX))
     assert {w[1].access for w in box.written} == {box.access}
     assert {w[1].home for w in box.written} == {"ns~mirror"}
+    # The sync state names the mailbox first, so each turn's end renews these copies' list.
+    (detail,) = box.states
+    assert detail[rules.UPLOADED_MAILBOXES_KEY] == [HELP] and detail["mailboxes"] == box.entries
 
 
 def test_a_mailbox_the_guard_refuses_when_the_job_runs_writes_nothing(box: _Box) -> None:
@@ -710,7 +863,8 @@ def test_a_turns_end_renews_the_list_of_each_uploaded_thread_from_its_mailboxs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     src = _source(access=MIRRORED_ACCESS)
-    entries = {HELP: {"complete": True}, "sales@example.com": {"complete": True}}
+    sales, desk = "sales@example.com", "desk@example.com"
+    entries = {HELP: {"complete": True}, sales: {"complete": True}, desk: {"complete": True}}
     current = access_list.AccessList(emails=(ANA,), checked_at="2026-02-03T09:00:00+00:00")
     reads: list[tuple[str, str, int]] = []
     kept: list[tuple[str, Any, str]] = []
@@ -736,23 +890,27 @@ def test_a_turns_end_renews_the_list_of_each_uploaded_thread_from_its_mailboxs(
     monkeypatch.setattr(mail_access, "list_for", list_for)
     monkeypatch.setattr(sources_store, "uploaded_threads", uploaded_threads)
     monkeypatch.setattr(turns, "keeps_chunks", keeps_chunks)
+    # Uploads wrote for the desk and for sales; the desk's mailbox has none (no copy of an
+    # upload is read for it).
     turn = turns.Turn(
         src=src,
         config=None,  # type: ignore[arg-type]
         holder="claim-1",
         claimed_at=datetime.now(UTC),
         stored={},
-        detail={},
+        detail={rules.UPLOADED_MAILBOXES_KEY: [HELP, sales]},
         home="ns~mirror",
         bound_s=3600,
     )
-    renewed = asyncio.run(mail_ingest.keep_lists(turn, lapses_at=time.monotonic() + 60))
+    room = mirror_access_sets.MOVE_ROOM_S
+    renewed = asyncio.run(mail_ingest.keep_lists(turn, lapses_at=time.monotonic() + room + 60))
     assert renewed == 1
     assert reads == [(sha256_text(HELP), access_list.to_json(current), mail_ingest.KEEP_PAGE)]
-    assert kept == [("u1", current, "knowledge.ingest")]
-    # Past the lease's end nothing is read, and a namespace source holds no list.
+    assert kept == [("u1", current, mail_ingest.KEEP_ROUTE)]
+    # Within the room an audit's moves keep before the lease lapses nothing is read, nor
+    # for a source no upload wrote to, and a namespace source holds no list.
     reads.clear()
-    assert asyncio.run(mail_ingest.keep_lists(turn, lapses_at=time.monotonic() - 1)) == 0
-    namespace_turn = turn._replace(src=_source(), home="ns")
-    assert asyncio.run(mail_ingest.keep_lists(namespace_turn, lapses_at=time.monotonic() + 60)) == 0
+    assert asyncio.run(mail_ingest.keep_lists(turn, lapses_at=time.monotonic() + room - 1)) == 0
+    for other in (turn._replace(detail={}), turn._replace(src=_source(), home="ns")):
+        assert asyncio.run(mail_ingest.keep_lists(other, lapses_at=time.monotonic() + 600)) == 0
     assert reads == []

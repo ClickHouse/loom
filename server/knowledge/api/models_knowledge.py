@@ -3222,13 +3222,16 @@ class KnowledgeIngestInput(BaseModel):
     source_uri: str
     # Document title; empty takes the upload's file name, or for a `.transcript.json`
     # upload the file's own `title` when it has one. The secret screen masks it and the
-    # description.
+    # description. A `.eml` or `.mbox` upload's threads each take their subject: there it
+    # has no effect and is named in ignored_args, as the description is.
     title: Annotated[str, LEDGER_WITHHELD] = ""
     # Prepended with the title to each chunk before embedding.
     description: Annotated[str, LEDGER_WITHHELD] = ""
     # Labels stored on the document and every chunk.
     tags: list[str] = Field(default_factory=list, fail_fast=True)
-    # Free-form JSON stored with the document and every chunk.
+    # Free-form JSON stored with the document and every chunk. An upload for a `mailbox`
+    # writes its mail source's threads, which carry none of it, nor `source_link` or
+    # `source_modified_at`: each is named in ignored_args.
     metadata: dict[str, Any] = Field(default_factory=dict)
     # As `knowledge.add`'s: an https link to where the document came from, stored in
     # `metadata` as `source_link` and never fetched.
@@ -3237,11 +3240,14 @@ class KnowledgeIngestInput(BaseModel):
     # offset, stored in UTC in `metadata` as `source_modified_at`.
     source_modified_at: str | None = Field(default=None, max_length=MAX_DATE_CHARS)
     # Publish only if the source's live revision is this one (0: no live document);
-    # unset publishes over whatever is live.
+    # unset publishes over whatever is live. A `.eml` or `.mbox` upload writes each
+    # thread over the revision it holds: there it has no effect and is named in
+    # ignored_args.
     expected_revision: int | None = Field(default=None, ge=0)
     # Publish an extraction that lost part of the source (coverage incomplete),
     # marked `partial`; off fails it instead. An audio or video transcript is published
-    # either way, `partial` when it lacks something (its coverage's `lost`).
+    # either way, `partial` when it lacks something (its coverage's `lost`), and so is a
+    # `.eml` or `.mbox` upload's threads, where it is named in ignored_args.
     allow_partial: bool = False
     # Overrides for what the file cannot say about itself.
     options: KnowledgeIngestOptions = Field(default_factory=KnowledgeIngestOptions)
@@ -3277,7 +3283,8 @@ class KnowledgeIngestOutput(BaseModel):
     source_uri: str
     namespace: str = ""
     # Arguments sent that have no effect on this upload (`transcription` on a file that
-    # is not audio or video, `mailbox` and `mail_source` on a file that is not mail).
+    # is not audio or video, `mailbox` and `mail_source` on a file that is not mail, and
+    # on a mail file those its job reads nothing of).
     ignored_args: list[str] = Field(default_factory=list)
 
 
@@ -3323,8 +3330,10 @@ class KnowledgeIngestStatusOutput(AudienceEcho):
     format: str = ""
     # What the extraction covered (unit, total, extracted, failed, lost). A `.eml` or
     # `.mbox` upload's counts threads, and also `threads` (written or already held),
-    # `not_own` (other people's threads an upload of your own left out) and
-    # `skipped_automated` (threads of automated mail alone).
+    # `not_own` (other people's threads an upload of your own left out),
+    # `skipped_automated` (threads left with no message: automated mail alone or, for a
+    # mailbox, mail its source's sender rules leave out) and `html_unread` (messages sent
+    # only as HTML that no extractor read, kept with no body).
     coverage: dict[str, Any] | None = None
     # The extractor's warnings about the file.
     warnings: list[str] = Field(default_factory=list)

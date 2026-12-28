@@ -52,6 +52,7 @@ import { invalidateSharedCollections } from "../lib/collectionPlaces";
 import { type BatchRow, MAX_BATCH_FILES, REPEAT } from "../lib/batchIngest";
 import { ApiError } from "../lib/errors";
 import { ingestClock } from "../lib/fileIngest";
+import { useStore } from "../lib/state";
 import { BatchUpload, progressLine } from "./BatchUpload";
 
 const FORMATS: KnowledgeFormats = {
@@ -1873,6 +1874,7 @@ describe("BatchUpload", () => {
   });
 
   describe("mail files", () => {
+    afterEach(() => useStore.setState({ whoami: null }));
     const MAIL_FORMATS: KnowledgeFormats = {
       ...FORMATS,
       formats: [
@@ -1917,12 +1919,20 @@ describe("BatchUpload", () => {
       await user.click(await screen.findByRole("button", { name: "Upload 2 files to Support" }));
       await waitFor(() => expect(ingestKnowledge).toHaveBeenCalledTimes(2));
       const sent = new Map(vi.mocked(ingestKnowledge).mock.calls.map(([, o]) => [o.source_uri, o]));
-      expect(sent.get("help.mbox")).toMatchObject({ mailbox: "help@example.com", mail_source: "help-mail" });
+      // A mail file's threads take their subjects, and a mail job reads no partial box.
+      expect(sent.get("help.mbox")).toMatchObject({
+        mailbox: "help@example.com",
+        mail_source: "help-mail",
+        title: "",
+        allow_partial: false,
+      });
       expect(sent.get("notes.md")?.mailbox).toBeUndefined();
     });
 
-    it("offers only the uploader's own thread when no mail source names a mailbox", async () => {
+    it("offers an admin with no mail source only their own thread and how to add one", async () => {
       vi.mocked(listKnowledgeSources).mockResolvedValue({ sources: [{ name: "notes" }], enabled: true } as never);
+      // With auth off the operator is admin everywhere.
+      useStore.setState({ whoami: { authenticated: false } as never });
       // In a landmark, as the dialog holds it.
       render(
         <main>
@@ -1939,7 +1949,7 @@ describe("BatchUpload", () => {
       );
       expect(
         await screen.findByText(
-          "To upload a team mailbox's mail, add its mail source first: From a spec, From a table or Push",
+          "To upload a team mailbox's mail, add its mail source first: Add a source, then Mailbox or list archive",
         ),
       ).toBeInTheDocument();
       expect(screen.queryByRole("radio", { name: "For mailbox" })).not.toBeInTheDocument();

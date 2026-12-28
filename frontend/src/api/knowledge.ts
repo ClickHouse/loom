@@ -1257,10 +1257,12 @@ export interface KnowledgeCoverage {
   failed?: unknown[];
   lost?: string[];
   /** A mail job's: the threads written, those none of the uploader's addresses took part
-   *  in, and those of automated mail alone. */
+   *  in, those whose every message is automated mail or from a sender the rules leave
+   *  out, and the messages sent only as HTML that were kept with no body. */
   threads?: number;
   not_own?: number;
   skipped_automated?: number;
+  html_unread?: number;
 }
 
 /** The document at `sourceUri`: as it is now, as recorded at `knownAsOf`, or one

@@ -798,6 +798,9 @@ interface CreateProps {
   footer: HTMLElement | null;
   onAssigned?: (name: string, to: { namespace: string; title: string } | undefined, answered: boolean) => void;
   onOpenChange: (v: boolean) => void;
+  /** Opens the Library's upload for mail exported as files, in place of this form; unset
+   *  where the page has none. */
+  onUploadMail?: () => void;
 }
 
 /** A review the server answered, with the request it was made for. */
@@ -889,6 +892,7 @@ export function AssignedSourceCreate({
   footer,
   onAssigned,
   onOpenChange,
+  onUploadMail,
 }: CreateProps) {
   const mounted = useMounted();
   const id = useId();
@@ -1305,6 +1309,7 @@ export function AssignedSourceCreate({
           setMail(next);
         }}
         disabled={busy}
+        onUpload={onUploadMail}
       />
       <ChoiceGroup
         label={ASSIGN_WORDS.whoReads}

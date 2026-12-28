@@ -69,6 +69,7 @@ from server.knowledge.domain.ingest_states import (
     TURN_MAP_RETRYING,
     published_waiting,
 )
+from server.knowledge.domain.source_fields import DATE_KEY, LINK_KEY
 from server.knowledge.domain.sources import (
     is_assigned,
     json_object,
@@ -171,13 +172,15 @@ async def _queue_media(
     author: dict[str, str],
     fmt: str,
     author_kind: str,
+    ignored: list[str],
 ) -> KnowledgeIngestOutput:
     """The job of an audio or video upload by `author`, whose text is of `author_kind`, for
     the transcribe worker, once every live replica transcribes (503 `rollout_incomplete`
-    before: no job is written). An upload a job of which has ended is refused (409), as an
-    expired one is: that end released its file. One no transcriber of the deployment
-    takes, or past knowledge_stt_max_media_bytes, is written already failed, so its status
-    says why at once; one whose transcriber cannot be read now waits for it."""
+    before: no job is written), its answer naming `ignored`. An upload a job of which has
+    ended is refused (409), as an expired one is: that end released its file. One no
+    transcriber of the deployment takes, or past knowledge_stt_max_media_bytes, is written
+    already failed, so its status says why at once; one whose transcriber cannot be read
+    now waits for it."""
     await machines.require_fleet(get_client(), media.MEDIA_MIGRATION)
     transcription = input.transcription or KnowledgeIngestTranscription()
     try:
@@ -238,7 +241,7 @@ async def _queue_media(
         media=media.MediaJob().to_json(),
     )
     await ingest_jobs.submit(row)
-    return _queued(row)
+    return _queued(row, ignored)
 
 
 async def find_upload(
@@ -326,18 +329,18 @@ async def handle_knowledge_ingest(input: KnowledgeIngestInput) -> KnowledgeInges
     fmt = read_format(upload["filename"], upload["content_type"], input.options.format)
     # Decided here, where the uploader's token is read: the worker that publishes the job
     # holds no request.
-    author_kind = await writer_author_kind(author) or ""
-    if fmt in MEDIA_FORMATS:
-        return await _queue_media(input, upload, author, fmt, author_kind)
     if fmt == MAIL_FORMAT:
-        # Mail is other people's words beside the uploader's: `imported`, unless the
-        # caller declared another downgrade, and so of no author kind of the uploader's.
-        if not input.source_class:
-            author = {**author, "source_class": "imported"}
+        # Other people's words beside the uploader's: the class `source_class_for` gives
+        # a mail file, and so of no author kind of the uploader's.
+        author = authorship(input, ingested_format=fmt)
         return await _queue_mail(input, upload, author, await writer_author_kind(author) or "")
-    ignored = ["transcription"] if input.transcription is not None else []
+    author_kind = await writer_author_kind(author) or ""
     # Read only for a mail upload; on any other file they have no effect.
-    ignored += [f for f in ("mailbox", "mail_source") if getattr(input, f)]
+    not_mail = [f for f in ("mailbox", "mail_source") if getattr(input, f)]
+    if fmt in MEDIA_FORMATS:
+        return await _queue_media(input, upload, author, fmt, author_kind, not_mail)
+    ignored = ["transcription"] if input.transcription is not None else []
+    ignored += not_mail
     # A file the server converts has its format named in the job's options, so an older
     # worker, which converts none, fails the job `unsupported_format` instead of storing
     # its bytes as text. Its title stays empty when the ingest names none: the conversion
@@ -427,6 +430,27 @@ async def _mail_options(input: KnowledgeIngestInput) -> mail_rules.MailOptions:
     return mail_rules.MailOptions(mailbox=mailbox, mail_source=name, source_id=src.source_id)
 
 
+def _mail_ignored(input: KnowledgeIngestInput, mail: mail_rules.MailOptions) -> list[str]:
+    """The fields sent with a mail upload that its job reads nothing of: each thread takes
+    its subject as its title and is written over whatever revision it holds, and a thread
+    a write refuses leaves the job `partial` whatever `allow_partial` says. An upload for a
+    mailbox writes the source's copies, which carry none of the upload's metadata."""
+    unread = {
+        "title": bool(input.title),
+        "description": bool(input.description),
+        "expected_revision": input.expected_revision is not None,
+        "allow_partial": input.allow_partial,
+        "transcription": input.transcription is not None,
+    }
+    if mail.mailbox:
+        unread |= {
+            "metadata": bool(input.metadata.keys() - {LINK_KEY, DATE_KEY}),
+            "source_link": bool(input.source_link),
+            "source_modified_at": bool(input.source_modified_at),
+        }
+    return [f for f, sent in unread.items() if sent]
+
+
 async def _queue_mail(
     input: KnowledgeIngestInput,
     upload: dict[str, Any],
@@ -436,11 +460,10 @@ async def _queue_mail(
     """The job of a `.eml` or `.mbox` upload, once every live replica threads mail (503
     `rollout_incomplete` before: no job is written, and an older build would read the file
     as text). Its format and what it is written for are named in its options
-    (`_mail_options`). The document addresses are built from `source_uri` when it runs."""
+    (`_mail_options`), and its answer names the fields it reads nothing of
+    (`_mail_ignored`). The document addresses are built from `source_uri` when it runs."""
     await machines.require_fleet(get_client(), mail_rules.MAIL_UPLOAD_MIGRATION)
     mail = await _mail_options(input)
-    ignored = ["transcription"] if input.transcription is not None else []
-    title, description = await screening.masked_all([input.title, input.description])
     options = {
         **input.options.model_dump(mode="json"),
         "format": MAIL_FORMAT,
@@ -457,17 +480,17 @@ async def _queue_mail(
         sha256=upload["sha256"],
         filename=upload["filename"],
         content_type=upload["content_type"],
-        title=title,
-        description=description,
+        title="",
+        description="",
         tags=input.tags,
         metadata=json.dumps(input.metadata, sort_keys=True),
         options=json.dumps(options, sort_keys=True),
         expected_revision=-1,
-        allow_partial=input.allow_partial,
+        allow_partial=False,
         state="pending",
     )
     await ingest_jobs.submit(row)
-    return _queued(row, ignored)
+    return _queued(row, _mail_ignored(input, mail))
 
 
 async def _media_format(fmt: str, *, gated: bool) -> KnowledgeFormat:

@@ -12,10 +12,13 @@ credential reach, refuses it until a person admin acknowledges the credential. A
 attestation or an acknowledgement from a service token over HTTP, or from a
 person's token over MCP, is refused 403 `person_only` and writes nothing. A thread of a
 mirrored mail source is stored with its list only when the list hashes to its mailbox's
-member report. A mail upload declared for a mailbox no mail source of the namespace names is
-refused 422 with its text, and one declared for none that holds no thread of the
-uploader's fails `mail_not_own`; neither writes a document. Under the Postgres authority, the guard reads each person store that
-authority holds (the SCIM users, the accounts and the alias rows) from its head."""
+member report. A mail upload declared for a mailbox no mail source of the namespace names
+is refused 422 with its text, and one declared for none that holds no thread of the
+uploader's fails `mail_not_own`; neither writes a document. An upload of a person's own
+thread is listed to them, signed in by their address, and to nobody else, and the same file
+uploaded again ends ready over the stored thread. Under the Postgres authority,
+the guard reads each person store that authority holds (the SCIM users, the accounts and
+the alias rows) from its head."""
 
 from __future__ import annotations
 
@@ -725,6 +728,26 @@ def _documents_under(base: str, token: str, org: str, prefix: str) -> list[str]:
     return [r["source_uri"] for r in listed.json()["rows"] if r["source_uri"].startswith(prefix)]
 
 
+def _ended(base: str, token: str, org: str, asked: httpx.Response) -> dict[str, Any]:
+    """The status of the ingestion `asked` queued, once it stops running."""
+    assert asked.status_code == 200, asked.text[:400]
+    job = asked.json()["ingestion_id"]
+    status: dict[str, Any] = {}
+    for _ in range(120):
+        polled = _post(
+            base,
+            token,
+            "knowledge.ingest_status",
+            {"org": org, "namespace": HOME, "ingestion_id": job},
+        )
+        assert polled.status_code == 200, polled.text[:400]
+        status = polled.json()
+        if status["state"] not in ("pending", "processing"):
+            break
+        time.sleep(0.5)
+    return status
+
+
 def test_a_mail_upload_for_an_unnamed_mailbox_or_of_nobody_s_thread_writes_nothing(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
@@ -776,20 +799,50 @@ def test_a_mail_upload_for_an_unnamed_mailbox_or_of_nobody_s_thread_writes_nothi
             "source_uri": "mail/own",
         },
     )
-    assert nobody.status_code == 200, nobody.text[:400]
-    job = nobody.json()["ingestion_id"]
-    status: dict[str, Any] = {}
-    for _ in range(120):
-        polled = _post(
-            base,
-            person,
-            "knowledge.ingest_status",
-            {"org": org, "namespace": HOME, "ingestion_id": job},
-        )
-        assert polled.status_code == 200, polled.text[:400]
-        status = polled.json()
-        if status["state"] not in ("pending", "processing"):
-            break
-        time.sleep(0.5)
+    status = _ended(base, person, org, nobody)
     assert (status["state"], status["error_code"]) == ("failed", "mail_not_own"), status
     assert _documents_under(base, host, org, "mail/") == []
+
+
+def test_an_own_mail_upload_is_read_back_by_its_uploader_alone_and_again_is_unchanged(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a person signed in by their address cannot list the thread they uploaded
+    as their own, when another person of the namespace can, or when the same file
+    uploaded again fails instead of ending ready over the thread already stored."""
+    base = control_plane_url
+    org, _host, _worker, _writer = _home(base, mint_test_token, ch_client, worker_source_org, "mo")
+    address, other = _box("kim"), _box("lee")
+    _person(ch_client, org, address)
+
+    def signed_in(subject: str) -> str:
+        return str(
+            mint_test_token(
+                org=org,
+                namespaces=[HOME],
+                roles=["writer"],
+                subject=subject,
+                is_service_account=False,
+                session_id=str(uuid.uuid4()),
+            )
+        )
+
+    kim, lee = signed_in(address), signed_in(other)
+    data = _eml(address, other)
+    for run in range(2):
+        asked = _post(
+            base,
+            kim,
+            "knowledge.ingest",
+            {
+                "org": org,
+                "namespace": HOME,
+                "upload_id": _mail_upload(base, kim, org, data),
+                "source_uri": "mail/kim",
+            },
+        )
+        status = _ended(base, kim, org, asked)
+        assert status["state"] == "ready", (run, status)
+        assert status["coverage"]["threads"] == 1, (run, status)
+        assert len(_documents_under(base, kim, org, "mail/")) == 1, run
+    assert _documents_under(base, lee, org, "mail/") == []

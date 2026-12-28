@@ -3893,12 +3893,13 @@ async def sync_copies(
     return [(str(r["source_uri"]), str(r["doc_id"])) for r in rows]
 
 
-# The metadata keys that place a copy in an email thread, as `_STORED_COLUMNS` and
-# `_LATER_PART` bind them.
+# The metadata keys that place a copy in an email thread, and the one that marks a copy
+# a mail upload wrote, as `_STORED_COLUMNS` and `_LATER_PART` bind them.
 _THREAD_KEYS = {
     "item_type_key": ITEM_TYPE_KEY,
     "part_key": email_thread.PART_KEY,
     "parts_key": email_thread.PARTS_KEY,
+    "upload_key": MAIL_UPLOAD_KEY,
 }
 # The partition a copy was put with, as its metadata names it; '' for none.
 _PARTITION = "JSONExtractString(metadata, 'source_partition')"
@@ -3916,7 +3917,7 @@ _STORED_COLUMNS = (
     "JSONExtractString(metadata, {item_type_key:String}) AS item_type, "
     "JSONExtractUInt(metadata, {part_key:String}) AS part, "
     "JSONExtractUInt(metadata, {parts_key:String}) AS parts, "
-    f"JSONExtractString(metadata, '{MAIL_UPLOAD_KEY}') != '' AS uploaded"
+    "JSONExtractString(metadata, {upload_key:String}) != '' AS uploaded"
 )
 
 

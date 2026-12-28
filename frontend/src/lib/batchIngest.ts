@@ -351,8 +351,9 @@ const SENT: ReadonlySet<RowState> = new Set(["done", "partial", "working", "goes
 
 export interface BatchOptions {
   fields: { tags: string[]; allow_partial: boolean };
-  /** What one row's file takes beside `fields`: a mail file's mailbox and mail source. */
-  fieldsOf?: (row: BatchRow) => Pick<KnowledgeIngestFields, "mailbox" | "mail_source">;
+  /** What one row's file takes over `fields`: a mail file's mailbox and mail source, and
+   *  no `allow_partial`, which a mail job does not read. */
+  fieldsOf?: (row: BatchRow) => Pick<KnowledgeIngestFields, "mailbox" | "mail_source" | "allow_partial">;
   /** Sends no more files. A job already queued goes on, unless `cancelling` says the
    *  person stopped the batch, when its row cancels it. */
   signal: AbortSignal;

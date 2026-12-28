@@ -45,11 +45,14 @@ function extensionOf(name: string): string {
   return name.includes(".") ? (name.split(".").pop() ?? "").toLowerCase() : "";
 }
 
+// The extensions whose files the server titles itself: a JSON transcript by its own
+// `title`, else by its name, and each thread of a mail file by its subject.
+const SERVER_TITLED = new Set([TRANSCRIPT_JSON, "eml", "mbox"]);
+
 /** A document's title from its file's name: the name without its extension; "" for a
- *  `.transcript.json` file, which the server titles by the file's own `title`, else by its
- *  name. */
+ *  file the server titles itself (a `.transcript.json`, a `.eml` or a `.mbox`). */
 export function titleFromName(name: string): string {
-  return extensionOf(name) === TRANSCRIPT_JSON ? "" : name.replace(/\.[^.]+$/, "");
+  return SERVER_TITLED.has(extensionOf(name)) ? "" : name.replace(/\.[^.]+$/, "");
 }
 
 // The formats a person's documents come in, as the Library names them, in the order it

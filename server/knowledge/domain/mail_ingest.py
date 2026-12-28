@@ -17,7 +17,7 @@ from typing import Any, Final, NamedTuple
 from pydantic import BaseModel, ConfigDict
 
 from server.core.hashing import sha256_text
-from server.knowledge.domain.email_thread import SenderRules
+from server.knowledge.domain.email_thread import MAX_PARTS, SenderRules, apply_senders
 from server.knowledge.domain.extract.artifact import Coverage, Failure
 from server.knowledge.domain.kinds import mail
 from server.knowledge.domain.kinds.mail import EmailMessage
@@ -33,6 +33,10 @@ MAX_MBOX_THREADS: Final = 1_000
 # worker's listing of the source's copies leaves such a copy out, since no upstream holds
 # it, and its list is renewed from the mailbox's at each turn's end.
 MAIL_UPLOAD_KEY: Final = "mail_upload_mailbox"
+# The key of a mirrored mail source's sync state that names the mailboxes mail uploads
+# wrote copies for, set before the first copy is written: a turn's end renews the lists of
+# those mailboxes' uploaded copies and reads nothing for a source that names none.
+UPLOADED_MAILBOXES_KEY: Final = "mail_uploaded_mailboxes"
 # The longest suffix a thread's address adds to the upload's `source_uri`: the own form's
 # `#own-<12 hex>-thread-<16 hex>`, then a later part's `#part-<n>` within MAX_PARTS.
 ADDRESS_SUFFIX_BYTES: Final = 49
@@ -60,6 +64,9 @@ NOT_OWN_TEXT: Final = (
 NO_THREADS_TEXT: Final = (
     "No thread of this file holds a message Loom keeps: each one is automated mail, or a "
     "message the source's sender rules leave out"
+)
+NO_OWN_THREADS_TEXT: Final = (
+    "No thread of yours in this file holds a message Loom keeps: each one is automated mail"
 )
 
 
@@ -161,12 +168,35 @@ def html_only(m: EmailMessage) -> bool:
     return bool(m.body_html) and not m.body_text.strip()
 
 
+def html_to_read(
+    thread: UploadThread, senders: SenderRules, *, window_days: int, per_thread_max: int
+) -> frozenset[str] | None:
+    """The ids of the messages of `thread` whose body, sent only as HTML, its composition
+    reads (`email_thread.compose_messages`): those the sender rules and the automated mail
+    rule keep, and those the sender rules leave out, whose text the quote strip reads so no
+    reply keeps it. An automated message left out and a body the rules omit are read by
+    nothing. None for a thread past the composer's parts bound, which is composed from no
+    body."""
+    kept = apply_senders(in_conversation(thread.messages, thread.key), senders)
+    records = mail.thread_records(
+        kept.messages,
+        window_days=window_days,
+        per_thread_max=per_thread_max,
+        automated_senders=senders.automated,
+    ).records
+    if len(records) > MAX_PARTS:
+        return None
+    read = (*kept.left_out, *(m for r in records for m in r.messages))
+    return frozenset(m.message_id for m in read if html_only(m) and not m.body_omitted)
+
+
 @dataclasses.dataclass
 class Counts:
     """What a job made of its file's threads: those found, those written or held as they
     were, those of other people a person's own upload left out, those every message of
     which is automated mail or left out by the sender rules, those refused (with why), and
-    those past `MAX_MBOX_THREADS`."""
+    those past `MAX_MBOX_THREADS`; and the bodies sent only as HTML that no extractor read,
+    kept with no text."""
 
     found: int = 0
     kept: int = 0
@@ -174,6 +204,7 @@ class Counts:
     skipped_automated: int = 0
     refused: list[Failure] = dataclasses.field(default_factory=list)
     past_bound: int = 0
+    html_unread: int = 0
 
     def coverage(self) -> dict[str, Any]:
         """The job's coverage, in threads, with the counts a mail job's status reads."""
@@ -190,15 +221,22 @@ class Counts:
             "threads": self.kept,
             "not_own": self.not_own,
             "skipped_automated": self.skipped_automated,
+            "html_unread": self.html_unread,
         }
 
     def warnings(self) -> list[str]:
-        if not self.past_bound:
-            return []
-        return [
-            f"{self.past_bound:,} threads past the {MAX_MBOX_THREADS:,} a job writes were not "
-            "written; upload them in another file"
-        ]
+        said = []
+        if self.past_bound:
+            said.append(
+                f"{self.past_bound:,} threads past the {MAX_MBOX_THREADS:,} a job writes were "
+                "not written; upload them in another file"
+            )
+        if self.html_unread:
+            said.append(
+                f"{self.html_unread:,} messages sent only as HTML could not be read as text "
+                "and are kept with no body"
+            )
+        return said
 
     @property
     def complete(self) -> bool:
@@ -219,15 +257,18 @@ __all__ = [
     "MEMBERS_UNKNOWN",
     "NOT_OWN",
     "NOT_OWN_TEXT",
+    "NO_OWN_THREADS_TEXT",
     "NO_THREADS",
     "NO_THREADS_TEXT",
     "OWN_SENDERS",
     "REFUSED",
     "SOURCE_GONE",
+    "UPLOADED_MAILBOXES_KEY",
     "Counts",
     "MailOptions",
     "UploadThread",
     "html_only",
+    "html_to_read",
     "in_conversation",
     "mailbox_document_id",
     "members_unknown_text",

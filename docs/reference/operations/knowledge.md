@@ -909,7 +909,7 @@ Extract an uploaded file (the extractor service parses it, the server checks wha
 | `state` | `str` | `pending` until a worker takes it; `failed` for an audio or video upload this deployment does not transcribe: no transcriber takes it, or it is past the byte bound (`knowledge.ingest_status` says why). |
 | `source_uri` | `str` |  |
 | `namespace` | `str` | The namespace the op reads or writes. |
-| `ignored_args` | `list[str]` | Arguments sent that have no effect on this upload (`transcription` on a file that is not audio or video, `mailbox` and `mail_source` on a file that is not mail). |
+| `ignored_args` | `list[str]` | Arguments sent that have no effect on this upload (`transcription` on a file that is not audio or video, `mailbox` and `mail_source` on a file that is not mail, and on a mail file those its job reads nothing of). |
 
 ## `knowledge.ingest_cancel`
 

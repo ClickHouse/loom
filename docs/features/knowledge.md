@@ -13131,8 +13131,15 @@ thread becomes one document, composed as a mail source's thread is
 ([threads](../guides/mail-sources.md#threads)). A thread's address is the ingest's
 `source_uri` and its thread key, so the same file ingested again under the same
 `source_uri` writes the same documents and answers `unchanged` for each one that did not
-change. A job writes at most 1,000 threads and ends `partial` past them, saying how many
-it left; its coverage counts `threads` written, `not_own` and `skipped_automated`.
+change. Each thread takes its subject as its title and is written over the revision it
+holds, so the answer names `title`, `description`, `expected_revision` and
+`allow_partial` in `ignored_args` when they are sent. A job writes at most 1,000 threads
+and ends `partial` past them, saying how many it left, and `partial` when a thread is not
+written. Its coverage counts `threads` written, `not_own`, `skipped_automated` (threads
+whose every message is automated mail or from a sender the rules leave out) and
+`html_unread`: a message sent only as HTML is read as text by the extractor when its
+thread keeps it, and one the extractor cannot read is kept with no body and named in a
+warning.
 
 - **For a mailbox.** With `mailbox` and `mail_source`, sent together, the threads become
   the copies of that mail source, read as its own threads are: by the mailbox's list on a
@@ -13140,12 +13147,14 @@ it left; its coverage counts `threads` written, `not_own` and `skipped_automated
   namespace with no mail source of that name (422 `no_mail_source`) and a source that does
   not name the mailbox (422 `mailbox_unnamed`). The job asks the guard again when it runs:
   a mailbox it no longer admits fails the job `mailbox_refused` before any thread is
-  written.
+  written. The copies carry none of the upload's `metadata`, `source_link` or
+  `source_modified_at`, which the answer names in `ignored_args`.
 - **The uploader's own.** With neither, each thread keeps the messages one of the
   uploader's verified addresses sent or received in `To` or `Cc`, and the others are
   left out. A thread left with none is counted `not_own`; a file with no thread of theirs
   fails `mail_not_own`. Each thread is written as the uploader's document, class
-  `imported`, labelled so only they read it, and erased with them.
+  `imported`, labelled `user:<handle>` with their login handle so only they read it,
+  whichever address they sign in with, and erased with them.
 
 The steps, the dashboard's mailbox picker and a person's live mail are in [mail
 sources](../guides/mail-sources.md#uploading-mail).

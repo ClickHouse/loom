@@ -1,7 +1,9 @@
 /**
  * Add document with a `.eml` or `.mbox` file: who its threads are for is asked for that
  * file only, the mailbox picked goes as `mailbox` with its `mail_source`, and the finished
- * job says how many threads it wrote.
+ * job says how many threads it wrote. Each thread takes its subject, so no title,
+ * description or partial box is asked for or sent. Opened from a mail source's Upload, a
+ * mail file starts on the first mailbox.
  */
 import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
@@ -35,9 +37,17 @@ import { AddDocumentDialog } from "./AddDocumentDialog";
 
 const realSleep = ingestClock.sleep;
 
-function mount() {
+function mount(forMailbox = false) {
   const onAdded = vi.fn();
-  render(<AddDocumentDialog open onOpenChange={vi.fn()} identity={{ org: "o", namespace: "n" }} onAdded={onAdded} />);
+  render(
+    <AddDocumentDialog
+      open
+      onOpenChange={vi.fn()}
+      identity={{ org: "o", namespace: "n" }}
+      forMailbox={forMailbox}
+      onAdded={onAdded}
+    />,
+  );
   return { dialog: screen.getByRole("dialog"), onAdded };
 }
 
@@ -122,9 +132,44 @@ describe("AddDocumentDialog mail files", () => {
       mail_source: "help-mail",
     });
     expect(toast).toHaveBeenCalledWith(
-      "Added 2 threads from help.mbox (left out: 1 automated mail only)",
+      "Added 2 threads from help.mbox (left out: 1 automated or from senders left out)",
       expect.anything(),
     );
+  });
+
+  it("asks no title, description or partial box for a mail file, and sends none", async () => {
+    const { dialog, onAdded } = mount();
+    const user = await pick(dialog, "help-2026.mbox");
+    expect(within(dialog).queryByRole("textbox", { name: /^Title/ })).toBeNull();
+    expect(within(dialog).queryByRole("textbox", { name: /^Description/ })).toBeNull();
+    expect(within(dialog).queryByRole("checkbox", { name: /^Publish what could be read/ })).toBeNull();
+    await user.click(within(dialog).getByRole("button", { name: "Upload" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalled());
+    expect(vi.mocked(ingestKnowledge).mock.calls[0][1]).toMatchObject({
+      title: "",
+      description: "",
+      allow_partial: false,
+    });
+  });
+
+  it("starts on the first mailbox when opened from a mail source's Upload", async () => {
+    vi.mocked(listKnowledgeSources).mockResolvedValue({
+      sources: [
+        { name: "sales-mail", mailboxes: [{ address: "sales@example.com" }] },
+        { name: "help-mail", mailboxes: [{ address: "help@example.com" }] },
+      ],
+      enabled: true,
+    } as never);
+    const { dialog, onAdded } = mount(true);
+    const user = await pick(dialog, "help.mbox");
+    expect(await within(dialog).findByRole("radio", { name: "For mailbox" })).toBeChecked();
+    expect(await axeViolations(dialog)).toEqual([]);
+    await user.click(within(dialog).getByRole("button", { name: "Upload" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalled());
+    expect(vi.mocked(ingestKnowledge).mock.calls[0][1]).toMatchObject({
+      mailbox: "help@example.com",
+      mail_source: "help-mail",
+    });
   });
 
   it("sends neither field for the uploader's own threads", async () => {

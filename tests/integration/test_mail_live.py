@@ -7,8 +7,9 @@ caller's own account on the worker.
 
 - Each person's own sign-in session reads their own mail with their own account: the
   answer is cut to the reply with a handle, and holds nothing of the other's mail.
-- A token the person minted with no sign-in session, and a trusted caller acting for them
-  strictly or by attribution, read `skipped: owner`; nothing is sent.
+- A token the person minted with no sign-in session, a bot reading under the person's
+  delegation, and a trusted caller acting for them strictly or by attribution, read
+  `skipped: owner`; nothing is sent.
 - A bot's own token, and a person with no account on the worker, read `skipped:
   identity`; nothing is sent.
 
@@ -20,6 +21,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from typing import Any
 from uuid import uuid4
 
@@ -45,6 +47,8 @@ NS, NAME, OP = "team", "mail", "search_mail"
 ANA, BEN, CORA = "ana", "ben", "cora"
 # A trusted caller that sends `X-Loom-On-Behalf-Of`.
 DESK = "mail-desk"
+# A bot a person delegates their reads to.
+MAIL_BOT = "sa:mail-assistant"
 # Each person's mail: more than the reply holds, so every answer that reads it is cut.
 MESSAGES = 60
 REPLY_CHARS = 10_000
@@ -115,6 +119,30 @@ class MailScene:
             session_id=str(uuid4()) if session else None,
         )
         return minted
+
+    def delegated(self, name: str) -> str:
+        """A bot's token reading as `name` under their delegation, a viewer of the
+        namespace, as the consent's token endpoint mints it."""
+        from server.auth.jwt import mint_token
+
+        consent = uuid4().hex
+        return mint_token(
+            subject=name,
+            org=self.org,
+            namespaces=[NS],
+            roles=[],
+            ns_roles={NS: "viewer"},
+            ttl_seconds=600,
+            is_service_account=False,
+            parents=[consent],
+            parent_subjects=[MAIL_BOT],
+            parent_iats=[int(time.time())],
+            creator=name,
+            reads_as_creator=True,
+            ceiling_bound=True,
+            act=MAIL_BOT,
+            delegation_id=consent,
+        )
 
     def desk(self, flags: dict[str, str] | None) -> str:
         """The trusted caller's own token, a viewer of the namespace, with `flags`."""
@@ -244,6 +272,7 @@ async def test_another_token_of_the_person_or_a_caller_acting_for_them_is_skippe
     sent = len(mail.worker.calls)
     for name, bearer, headers in (
         ("a token A minted", mail.person(ANA, session=False), {}),
+        ("a delegated bot of A", mail.delegated(ANA), {}),
         ("strict acting-for", mail.desk({"acting_for": "strict"}), {"X-Loom-On-Behalf-Of": ANA}),
         ("attribution acting-for", mail.desk(None), {"X-Loom-On-Behalf-Of": ANA}),
     ):
