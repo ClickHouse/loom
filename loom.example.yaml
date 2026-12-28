@@ -5018,6 +5018,11 @@ settings:
   # LoomDecisionMiningBudgetSpent fires. [live]
   # knowledge_mining_queue_alert_days: 3
 
+  # Origins (meeting, chat, email, issue, document; comma-separated) whose new sources
+  # mine decisions when their add or first assignment sends no switch; "" mines none by
+  # default. [live]
+  # knowledge_mine_decisions_default_origins: ""
+
   # Days a Slack source's token may stay revoked before its copies are deleted for good;
   # a rotation before then deletes nothing. [live]
   # knowledge_source_revoked_purge_days: 10

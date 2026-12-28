@@ -298,6 +298,15 @@ def _counts_key(source_id: str) -> str:
     return f"{CURSOR_NS}/counts/{source_id}"
 
 
+async def backfilling(org: str, source_ids: Iterable[str]) -> set[str]:
+    """Those of `source_ids` whose stored documents the scan has not all found: in
+    backfill, or not mining at its last pass, which backfills a source that starts. One
+    read of the org's discovery state (`_state`)."""
+    state = await _state(org)
+    known, backfill = set(state.get("mining") or []), set(state.get("backfill") or [])
+    return {sid for sid in source_ids if sid in backfill or sid not in known}
+
+
 def _version(row: MiningRow | None) -> int:
     return max(row.version + 1 if row is not None else 0, time.time_ns())
 
@@ -471,10 +480,9 @@ async def discover(
 
 async def last_ready(org: str, sources: list[Mining]) -> list[Mining]:
     """The sources of `sources` the org's last scan left ready: mining then, and with
-    their backfill ended."""
-    state = await _state(org)
-    known, backfill = set(state.get("mining") or []), set(state.get("backfill") or [])
-    return [m for m in sources if m.sid in known and m.sid not in backfill]
+    their backfill ended (none `backfilling`)."""
+    starting = await backfilling(org, [m.sid for m in sources])
+    return [m for m in sources if m.sid not in starting]
 
 
 async def _state(org: str) -> dict[str, Any]:
@@ -1575,6 +1583,7 @@ __all__ = [
     "WORKER",
     "Mining",
     "MiningPassResult",
+    "backfilling",
     "counts_as_try",
     "discover",
     "keep_counts",

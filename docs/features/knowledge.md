@@ -1021,13 +1021,13 @@ The store's API hosts are fixed in the server, so a registered source cannot poi
 server at another host. The credential is sealed at rest under its own purpose
 (`loom secrets reseal` covers it), held in memory only for a probe, never returned by
 any op and never written to an audit row. `add` records the namespace, name, kind,
-items, `include`, config, `mine_decisions` and `dry_run`; `update` the namespace, name,
-the items added and removed, the new `include` and `mine_decisions`; `rotate` the
-namespace and name; `sync_now` its input (namespace, name and `full`); `remove` the
-namespace, name and `delete_documents`, and with it the reason, the requester (a principal
-lower-cased, an email address only as its person hash, salted by the org as an erasure's
-row holds a person), the documents left and on hold, and the change that records the
-removal.
+items, `include`, config, `mine_decisions` (as sent, else the switch its default stored)
+and `dry_run`; `update` the namespace, name, the items added and removed, the new
+`include` and `mine_decisions`; `rotate` the namespace and name; `sync_now` its input
+(namespace, name and `full`); `remove` the namespace, name and `delete_documents`, and
+with it the reason, the requester (a principal lower-cased, an email address only as its
+person hash, salted by the org as an erasure's row holds a person), the documents left
+and on hold, and the change that records the removal.
 `check` is admin-only because its probe spends the source's rate limit.
 
 A probe checks a sample of the items: every item while there are at most 20, otherwise
@@ -4937,27 +4937,33 @@ source's other chosen documents wait for the next pass; otherwise the pass goes 
 them. A document written again while the run read it waits the same way, alone: a later
 pass mines the new revision under its own label.
 
-A source added with a shared credential is mined unless its `mine_decisions` is off.
+A source's switch is `mine_decisions`. A new source takes the default for the kind of
+documents it holds unless its add sends one
+([a new source's mining default](#a-new-sources-mining-default)).
 `mine_decisions: false` on `knowledge.source.add` (`--no-mining` on
-`loom knowledge source add`, or the **Mine decisions from these documents** switch of
+`loom knowledge source add`, or **Off** for **Mine decisions from these documents** in
 Add a source) registers a source whose documents are written and searched and never
-mined: one of reference pages or exported records that state no decision.
+mined: one of reference pages or exported records that state no decision; `true`
+(`--mining`, **On**) mines it whatever the default.
 `knowledge.source.update` takes `mine_decisions` alone or with an item change
-(`--mining` or `--no-mining` on `loom knowledge source update`, or the same switch in
-Edit items, which the dashboard offers for every kind but `recording`); the switch alone
-runs no probe and asks for no listing.
+(`--mining` or `--no-mining` on `loom knowledge source update`, or the **Mine decisions
+from these documents** switch of the source card
+([a source's mining state](#a-sources-mining-state))); the switch alone runs no probe and
+asks for no listing.
 Turning it off stops the worker before the source's next document and deletes nothing:
 the decisions already mined stay, and a later write of their document no longer revises
 them. The source's `sync` then shows no `pending_extract` and no reason for a wait.
 Turned on again, the source is backfilled again and each document whose revision is not
-the one last mined is mined. A source assigned to a worker subject reads off until a
-namespace administrator sends `mine_decisions` alone for it: its switch is stored with
-the source's controls, since every assignment rewrites its registration, and is written
-once every live process runs the build that mines such a source (`OVERLOADED`,
-`rollout_incomplete` before). A Slack source is the exception: each channel it reads
-records whether the notice its members were told named mining, and once mining is on, a
-channel told a notice without it is read and not mined (status `mining_pending_notice`)
-until an admin confirms the new notice in it
+the one last mined is mined. A source assigned to a worker subject takes its switch from
+the `knowledge.source.worker_assign` call that makes it, as sent or else its default, and
+later from `mine_decisions` sent alone on `knowledge.source.update` or sent again on
+`knowledge.source.worker_assign`: its switch is stored with the source's controls, since
+every assignment rewrites its registration, and is written once every live process runs
+the build that mines such a source (`OVERLOADED`, `rollout_incomplete` before; a default
+stores nothing before then, so the source reads off). A Slack source is the exception:
+each channel it reads records whether the notice its members were told named mining, and
+once mining is on, a channel told a notice without it is read and not mined (status
+`mining_pending_notice`) until an admin confirms the new notice in it
 ([turning mining on](../guides/slack-channels.md#turning-mining-on)). Turning mining on
 for one waits for every process to run a build that holds such channels back
 (`OVERLOADED`, `rollout_incomplete`). `list` and `inspect` answer `mine_decisions` for
@@ -5000,6 +5006,49 @@ terms of its text and quotes, and the words close in spelling to a glossary term
 person to check against the recording. The pass reads the namespace's glossary and entity
 types once per document for them, and calls no model
 ([check flags](tasks-and-decisions.md#check-flags)).
+
+#### A new source's mining default
+
+A new source mines by default only when the kind of documents it holds is one the
+deployment lists in `knowledge_mine_decisions_default_origins`: the origins whose
+decision mining passed its quality check
+([decision strata results](../benchmarks/decision-strata.md)). The list is empty by
+default, so a new source is registered with mining off until an operator lists its
+origin. A source's origin is `meeting` for `recording`, `chat` for `slack`, `issue` for
+`linear` and `github`, and `document` for any other native kind; a source assigned to a
+worker subject takes it from the shape its first assignment declares (`email` for
+`email_thread`, else `document`). A switch sent with the add or with the assignment that
+makes the source is stored as sent: one other than its origin's default as set by an
+admin, and one equal to it as the default, which is what the add that confirms a Slack
+notice sends. A source whose documents are never mined (a mirrored one, a rolling Drive
+source) takes no default, stores off and refuses `true` (`BAD_CONFIG`). The setting is
+live (`loom settings set knowledge_mine_decisions_default_origins meeting,chat`), and
+changing it changes no stored source.
+
+A switch sent to `knowledge.source.worker_assign` is stored once every live process runs
+the decision mining worker (`OVERLOADED`, `rollout_incomplete` before). Before then the
+call that makes a source stores no default, so the source reads off, and the answer names
+`mining_default_unset` in `degraded`; send `mine_decisions` on a later call once the
+rollout ends.
+
+An add or a first assignment that took the default names it in `applied`
+(`{"field": "mine_decisions", "requested": null, "served": false, "setting":
+"knowledge_mine_decisions_default_origins", "reason": "default"}`, with `requested` the
+switch sent when it equals the default) and answers the source's `mining_origin`.
+`loom knowledge source add` prints the switch it stored and the update that turns it the
+other way:
+
+```text
+Decision mining: off (default for chat sources; loom knowledge source update --namespace team --name support --mining turns it on)
+```
+
+Add a source offers **Default for this kind of source**, **On** and **Off**, and says
+in its confirmation which the default gave. The reason the switch holds is stored with
+the source's mining options, for the source card and `inspect`
+([a source's mining state](#a-sources-mining-state)), once every live process runs the
+build that keeps it. An add that sends `mining` options stores them too, once every
+live process mines within them (`OVERLOADED`, `rollout_incomplete` before), and is
+refused for a source whose documents are never mined (`BAD_CONFIG`).
 
 #### A source's mining budget and selection
 
@@ -5059,11 +5108,15 @@ exclusions. On an update `mining` is sent with no other change, but `mine_decisi
 source assigned to a worker subject (`mining_alone`), by a namespace administrator. Either
 op takes it for a source that may mine (`BAD_CONFIG`, reason `mining`), and once every live
 process runs the build that mines within the options (`OVERLOADED`, `rollout_incomplete`
-before):
+before). `loom knowledge source update` sends them from `--mining-budget`,
+`--quiet-period`, `--mining-select` and `--mining-exclude`, given alone or beside
+`--mining` or `--no-mining`; `default` resets a budget or a quiet period,
+`--mining-select all` resets the selection and `--mining-exclude none` the exclusions.
+`loom knowledge source add` takes the same flags, which the add stores with the source:
 
 ```bash
-loom call knowledge.source.update namespace=team name=support 'mining:={"daily_budget_usd": 50}'
-loom call knowledge.source.update namespace=team name=support 'mining:={"reset": ["select"], "exclude": [{"facet": "status", "values": ["draft"]}]}'
+loom knowledge source update --namespace team --name support --mining-budget 50
+loom knowledge source update --namespace team --name support --mining-select all --mining-exclude status=draft
 ```
 
 #### Mining uploads
@@ -5102,6 +5155,49 @@ the build that keeps it:
 ```bash
 loom call collection.settings_set org=acme namespace=col-meetings mine_uploads=true
 ```
+
+#### A source's mining state
+
+`knowledge.source.list` and `knowledge.source.inspect` answer `mining` for each source
+whose sync block the caller is shown, and null to every other caller: its switch, its
+`origin`, why the switch holds (`default_reason`: `origin_listed`, `origin_not_listed`,
+`set_by_admin`, or empty for a source added before the reason was kept), the containers
+it mines (`select`, each value with the name the source's items show for it), its
+exclusions, its daily budget and whether that is the deployment's, its quiet period and,
+while its switch is on, what it spent in the current UTC day, the documents queued for
+the next day's budget and pending, and whether its stored documents are still being
+found (`discovering`); a source whose switch is off answers 0 and false for them, and
+costs no read. Of those sources, one whose documents are never mined answers
+`not_mined`, the sentence that says why: a client reads it first, since the view's other
+fields are left at their zero values. A failed read of the spend or of the discovery
+state leaves its figures at 0 and names `mining_unread` in `degraded`. A failed read of
+the mail sources' cards leaves the `origin` and `default_reason` of a source assigned to
+a worker subject empty, since its card's shape decides its origin, and names
+`mining_unread`, or `mailboxes_unread` to a namespace administrator. A switch sent to
+a source assigned to a worker subject, by `knowledge.source.update` or a later
+`knowledge.source.worker_assign`, stores `set_by_admin` with it, and one the source
+holds already writes nothing and keeps its reason. A native source's switch lives apart
+from its mining options, so an update of it stores no reason: a default whose value the
+switch no longer has reads `set_by_admin`.
+
+`loom knowledge source inspect` prints the view in the lines the source card shows,
+from one set of cases both read (`sdk/testdata/mining_view_lines.json`):
+
+```text
+Decision mining: on. On by default: chat sources pass the decision quality check.
+Mines everything
+Daily budget: $25 (deployment default)
+Spent today (UTC): $3.10
+Quiet period: 6 h (deployment default)
+```
+
+The source card (Library → Sources → a source's details → **Content** → **Decision
+mining**, which the place's administrator sees) shows the same lines. A namespace
+administrator also turns the switch there, sets the budget and the quiet period or puts
+either back to the deployment's default with **Use the deployment default**, and reaches
+the budget's field from a queued line's **Raise the budget**. A switch that rewrites a
+Slack source's notice shows the new notice and, when mining was turned on, a link to the
+channels that wait for it.
 
 #### A conversation's decisions
 

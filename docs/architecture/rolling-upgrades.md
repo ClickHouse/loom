@@ -24530,6 +24530,46 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      mixed-version gate does not check this rule: it runs every build with its workers
      off, so no build of N-1 runs beside N's.
 
+989. **A new source mines by default only for an origin the deployment lists**
+     (`knowledge_mine_decisions_default_origins`; no migration). N stores the switch an
+     add or the assignment that makes a worker source sends, and with none the default
+     for the source's origin, off unless the setting lists it, and names the default in
+     the answer's `applied` and `mining_origin`. N-1 registers an added source that
+     sends no switch as mining (rule 110) and names `mine_decisions` in `ignored_args`
+     on `knowledge.source.worker_assign`, storing no switch, so that source reads off.
+     While both serve, a source added through N-1 with no switch mines whatever its
+     origin: an operator who wants such a source off reads `mine_decisions` from
+     `knowledge.source.list` after the rollout and turns it off. N stores the reason the
+     switch holds (`default_reason` in the source's mining options) only once every live
+     process runs migration 488
+     (`instances.fleet_at_cached(DECISION_MINING_MIGRATION)`), since a write of the
+     controls by an older build drops the options; before then the source card and
+     `inspect` give no reason. A default for a worker source waits for the same fleet
+     and stores nothing before it, naming `mining_default_unset` in the answer's
+     `degraded`, and a sent switch answers 503 `OVERLOADED`, reason
+     `rollout_incomplete`, as rule 973's update does. `knowledge.source.list` and
+     `knowledge.source.inspect` answer `mining` on N and not on N-1, and N's dashboard
+     shows no mining card for an answer without it. A dashboard tab loaded from N-1
+     preselects mining on and sends no switch for it, so an add it posts to N takes the
+     origin default, off unless listed, while the tab showed on and reads no `applied`:
+     reload the dashboard after the rollout, and check the switch of a source added from
+     an older tab. A Slack add's notice names decision mining by the switch its dry run
+     answered, the default of the replica that served it, and the add that confirms the
+     notice may reach a replica that defaults otherwise: N-1, or N after
+     `knowledge_mine_decisions_default_origins` changed between the two calls. N's CLI
+     therefore prints the confirming command with `--mining` or `--no-mining` from the
+     dry run's `applied`, and N's dashboard sends that switch with the Add after its
+     Check, so either build stores the switch the posted notice named; N stores one equal
+     to its own default with the default's reason, as when none is sent. An add confirmed
+     from an N-1 tab or CLI after a dry run on N sends none, and N-1 registers it mining
+     with each channel's notice recorded as naming it: turn such a source's mining off
+     after the rollout.
+     **Rollback**: N-1 reads the switch N stored, so a source N added with its default
+     off stays off, and keeps `default_reason` in a controls write as it keeps the other
+     options. `tests/unit/test_mining_defaults.py` and, for the Slack notice,
+     `tests/unit/test_cli_knowledge_source.py` check N's side; the mixed-version gate
+     does not check this rule.
+
 989. **Decision and review text drawn from per-item reads is refused, and capture review
      reads the caller's own kept captures** (no migration; nothing stored). N refuses
      `decision.record`, `decision.outcome` and a `decision.review` correction, note or

@@ -518,9 +518,9 @@ reaction asks "Set :no_entry_sign: as the opt-out reaction?" with the number of 
 the source holds, and **Set reaction** stays off until the source's name is typed;
 emptying the field and saving clears it at once and says that removed threads come back.
 A token without `reactions:read` gets a line under the field. When a saved change (the
-reaction, the retention, or decision mining in **Edit items**) rewrites the source's
-notice, the dialog shows the new text once under "The notice changed. Post the new text
-in …", with **Copy notice** and **Done**.
+reaction, the retention, or the switch in the **Decision mining** block of the source's
+details, under **Content**) rewrites the source's notice, the new text shows once under
+"The notice changed. Post the new text in …", with **Copy notice** and **Done**.
 
 While a source of the place has copies that are withheld, the **Sources** button carries
 a warning mark and its name says how many sources have withheld copies; the source's
@@ -2579,8 +2579,9 @@ the details' only clocks; a failed read says "Clocks could not be read" with its
 id. The place's administrator also sees **Contract**, **Access** (who reads
 its copies, the principals its bot mapping reads them as under **Bots read as**, with a
 person target, and one Loom could not check, marked as admitting nothing, its legal
-holds, its retention and the **Excluded** list), **Content** (the
-files a required regression suite holds) and **Jobs**, in **Coverage** a Slack source's
+holds, its retention and the **Excluded** list), **Content** (the source's
+[decision mining](knowledge.md#a-sources-mining-state) and the files a required
+regression suite holds) and **Jobs**, in **Coverage** a Slack source's
 channels with **Read again…** and **Remove from this source**, and in **Overview** when
 a change notification last asked for a sync, with the share of written documents those
 syncs wrote ([change notifications](knowledge.md#change-notifications)). **Access** also

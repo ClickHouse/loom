@@ -995,6 +995,41 @@ rows is then purged alone by the previous build. A derived row a pass took out o
 but had not purged yet stays out of reads, and its history stays until an erasure or the
 retention window removes it.
 
+## A new source's decision mining default
+
+From this release, a source added without `mine_decisions`, and a source made by a
+`knowledge.source.worker_assign` call without it, mines decisions only when the
+deployment lists the source's origin (`meeting`, `chat`, `email`, `issue` or `document`)
+in `LOOM_KNOWLEDGE_MINE_DECISIONS_DEFAULT_ORIGINS`
+([a new source's mining default](../features/knowledge.md#a-new-sources-mining-default)).
+The released list is empty, so a native or worker-assigned source added after the upgrade
+is registered with mining off, where the previous release mined a native source added
+without the field. The add or assignment answer names the default in `applied`, and the
+source card and `loom knowledge source inspect` say why the switch holds.
+
+Each existing source keeps its stored switch: no migration runs and nothing is rewritten.
+To have new sources of an origin mine on add again, a platform admin lists the origins:
+
+```bash
+loom settings set knowledge_mine_decisions_default_origins meeting,chat
+```
+
+The setting is live, so the next add on every replica reads it; setting the environment
+variable works too, from each replica's restart. A single source can be turned on as it
+is added instead: send `mine_decisions: true` on `knowledge.source.add` or
+`knowledge.source.worker_assign` (`loom knowledge source add --mining`, `loom knowledge
+source assign --mining`).
+
+During the rollout a replica of the previous build mines a source it adds without the
+field, and names `mine_decisions` in `ignored_args` on `knowledge.source.worker_assign`,
+so a source it makes reads off. Until every live process runs migration 488, an
+assignment that makes a source stores no default and names `mining_default_unset` in
+`degraded`, and one that sends `mine_decisions` answers 503 `rollout_incomplete`. After
+the rollout, read `mine_decisions` in `knowledge.source.list` for the sources added while
+it ran, and turn each one that differs from what you want on or off (`loom knowledge
+source update --namespace <ns> --name <source> --mining`, or `--no-mining`)
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 984).
+
 ## Outbound host enforcement
 
 Migration 274 marks the first release whose every outbound client checks the
