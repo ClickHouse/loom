@@ -997,8 +997,45 @@ async def test_a_head_is_written_only_on_the_row_of_its_own_pull_request(
     filled = await w._fill_from_github(cfg, [held], limit=1)
     assert [r["head_sha"] for r in filled] == (["e" * 40] if same else [])
 
-    mirror, missing, _ = await w._fill_from_mirror(cfg, "/g", [held], {7: "f" * 40}, "", {7: at})
-    assert [r["head_sha"] for r in mirror] == (["f" * 40] if same else [])
-    assert missing == ([] if same else [held])
-    mirror, missing, _ = await w._fill_from_mirror(cfg, "/g", [held], {7: "f" * 40}, "", {})
+    mirror, missing, _ = await w._fill_from_mirror(cfg, "/g", [held], {7: "f" * 40}, "", True)
     assert not mirror and missing == [held]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("same", [True, False])
+async def test_a_delayed_mirror_push_is_checked_after_the_issue_cursor_advances(
+    monkeypatch: pytest.MonkeyPatch, same: bool
+) -> None:
+    from datetime import datetime
+
+    from server.code.app.index import gitrepo, mirrors
+
+    at = datetime(2026, 11, 2, 10)
+    old, new = "a" * 40, "b" * 40
+    cfg = repo_config(
+        org="o",
+        namespace="code-x",
+        repo="org/app",
+        git_remote="https://github.com/fork/app.git",
+        github_token="tok",
+    )
+    repo = AsyncMock()
+    repo.open_prs_for_head_fill.return_value = [
+        {"number": 7, "opened_at": at, "head_sha": old, "files": ["old.py"], "updated_at": at}
+    ]
+    monkeypatch.setattr(mirrors, "dir_on_disk", AsyncMock(return_value="/g"))
+    monkeypatch.setattr(gitrepo, "local_pull_heads", AsyncMock(side_effect=[{7: old}, {7: new}]))
+    monkeypatch.setattr(gitrepo, "branch_tip", AsyncMock(return_value="c" * 40))
+    get = AsyncMock(return_value=(new, "c" * 40, at if same else at.replace(hour=9)))
+    monkeypatch.setattr("server.clients.github.pr_head_and_base", get)
+    monkeypatch.setattr("server.clients.github.ITEMS_PAGE_PACE_S", 0)
+    result = w.CodePrHistoryResult()
+    await w._fill_pr_heads(cfg, repo, result, True)
+    get.assert_not_awaited()
+    await w._fill_pr_heads(cfg, repo, result, True)
+    get.assert_awaited_once_with("fork/app", "tok", 7)
+    if same:
+        [row] = repo.insert_rows.await_args.args[1]
+        assert (row["head_sha"], row["files"]) == (new, [])
+    else:
+        repo.insert_rows.assert_not_awaited()

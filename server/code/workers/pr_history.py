@@ -200,8 +200,8 @@ async def _pass_entry(
             cfg.remote_repo != cfg.repo or await closing.has_remote_history(cfg, repo)
         )
         if cfg.pr_source == "github":
-            opened = await _sync_items(cfg, repo, result, keep)
-            await _fill_pr_heads(cfg, repo, result, opened if verify else None)
+            await _sync_items(cfg, repo, result, keep)
+            await _fill_pr_heads(cfg, repo, result, verify)
         # After the ledger and the PR heads are current; the trunk entry's alone.
         await run_links.resolve_pending(cfg, repo, result)
         # Last, so a catch-up that fails holds back none of the entry's other steps. A
@@ -896,15 +896,13 @@ async def _sync_reviews(
     return written
 
 
-async def _sync_items(
-    cfg: Any, repo: Any, result: CodePrHistoryResult, keep: KeepOut
-) -> dict[int, datetime]:
+async def _sync_items(cfg: Any, repo: Any, result: CodePrHistoryResult, keep: KeepOut) -> None:
     """Issues + PRs in any state updated since the cursor → loom.code_gh_items, an item
     whose author `keep` holds without its title. Cursor = max GitHub updated_at seen; a
     GitHub error leaves it unmoved. Skipped without a token (the 60 req/h anonymous
-    budget belongs to the PR list). Return the PR opening times this pass confirmed."""
+    budget belongs to the PR list)."""
     if not settings.code_gh_items_enabled or not cfg.github_token:
-        return {}
+        return
     from server.clients.github import GitHubError, RateLimited, github_items_since, items_cursor
     from server.code.store.index import build_row
 
@@ -919,13 +917,13 @@ async def _sync_items(
         items = await github_items_since(cfg.remote_repo, cfg.github_token, since, max_pages=5)
     except RateLimited as e:
         result.note = f"rate limited (items): {e}"
-        return {}
+        return
     except GitHubError as e:
         logger.warning("code_gh_items: %s github error (cursor kept): %s", cfg.label, e)
         result.errors.append(f"{cfg.label} items: {e}")
-        return {}
+        return
     if not items:
-        return {}
+        return
     # The upsert replaces the whole row, so the head / base /
     # files a previous pass filled ride along instead of being blanked; a
     # pushed head is refilled by _fill_pr_heads when the mirror's tip moves.
@@ -958,7 +956,6 @@ async def _sync_items(
     nxt = items_cursor(items)
     if nxt is not None:
         await repo.set_state(org, ns, cfg.pr_state_key("gh_items_cursor"), nxt.isoformat())
-    return {it.number: it.opened_at for it in items if it.is_pr}
 
 
 # ---- an open PR's head, base and files -----------------------------------------
@@ -1021,7 +1018,7 @@ async def _fill_from_mirror(
     rows: list[dict[str, Any]],
     local: dict[int, str],
     branch_tip: str,
-    verified: dict[int, datetime] | None,
+    verify: bool,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
     """(rewritten rows, rows the mirror cannot serve, how many of those its reads
     failed). A row is rewritten only when the mirror's tip differs from its
@@ -1036,10 +1033,9 @@ async def _fill_from_mirror(
     for it in rows:
         n = int(it["number"])
         tip = local.get(n, "")
-        # A mirror knows the number and commit but not which stored PR owns them.
-        if not tip or (
-            verified is not None and tip != it.get("head_sha") and not _same_pr(it, verified.get(n))
-        ):
+        # A mirror can still point at the previous remote. Only derive files
+        # for a mixed history after GitHub confirmed this head on the stored PR.
+        if not tip or (verify and tip != it.get("head_sha")):
             missing.append(it)
             continue
         if str(it.get("head_sha") or "") == tip and it.get("files"):
@@ -1074,7 +1070,7 @@ async def _fill_from_github(
     )
 
     out: list[dict[str, Any]] = []
-    for it in [r for r in rows if not str(r.get("head_sha") or "")][: max(0, limit)]:
+    for it in rows[: max(0, limit)]:
         try:
             head, base, opened = await pr_head_and_base(
                 cfg.remote_repo, cfg.github_token, int(it["number"])
@@ -1087,7 +1083,7 @@ async def _fill_from_github(
         except GitHubError as e:
             logger.debug("code_gh_items: PR head #%s: %s", it["number"], e)
             continue
-        if head and _same_pr(it, opened):
+        if head and head != it.get("head_sha") and _same_pr(it, opened):
             out.append(
                 _row_from_item(cfg.org, cfg.namespace, it, head_sha=head, base_sha=base, files=[])
             )
@@ -1096,7 +1092,7 @@ async def _fill_from_github(
 
 
 async def _fill_pr_heads(
-    cfg: Any, repo: Any, result: CodePrHistoryResult, verified: dict[int, datetime] | None = None
+    cfg: Any, repo: Any, result: CodePrHistoryResult, verify: bool = False
 ) -> None:
     """head_sha / base_sha / files on open-PR rows: from the mirror's
     `refs/pull/N/head` first — no GitHub call — then one `GET /pulls/N` per
@@ -1130,15 +1126,23 @@ async def _fill_pr_heads(
             result.errors.append(f"{cfg.label} pr heads: {caller_text(e)}")
             local = {}
     filled, missing, unread = (
-        await _fill_from_mirror(cfg, git_dir, rows, local, branch_tip, verified)
+        await _fill_from_mirror(cfg, git_dir, rows, local, branch_tip, verify)
         if local
         else ([], rows, 0)
     )
     if unread:
         result.errors.append(f"{cfg.label} pr heads: {unread} not read from the mirror")
     if cfg.github_token and missing:
+        # The mirror can catch up after the item cursor advanced past this push.
+        # Confirm changed tips even when the row already holds a previous head.
+        needs_head = [
+            it
+            for it in missing
+            if not it.get("head_sha")
+            or (verify and (tip := local.get(int(it["number"]))) and tip != it["head_sha"])
+        ]
         filled.extend(
-            await _fill_from_github(cfg, missing, limit=settings.code_gh_items_head_github_batch)
+            await _fill_from_github(cfg, needs_head, limit=settings.code_gh_items_head_github_batch)
         )
     if filled:
         pass_context.check_stop()

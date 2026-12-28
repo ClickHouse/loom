@@ -108,9 +108,9 @@ async def has_remote_history(cfg: Any, repo: Any) -> bool:
 
 def _reread(verify: bool, row: Mapping[str, Any]) -> bool:
     """Whether a ledger row's links need its description from the source: a cut one, and
-    each with a text where the entry has another name than its remote, as the row may be of
-    the repository of that name."""
-    return _cut(row) or bool(verify and row["body_excerpt"] and not row.get("tombstoned_at"))
+    every live row when a remote change may have left another repository's excerpt,
+    even an empty one."""
+    return _cut(row) or bool(verify and not row.get("tombstoned_at"))
 
 
 def _read_again(verify: bool, row: Mapping[str, Any], body: str | None) -> str:

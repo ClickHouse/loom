@@ -361,30 +361,32 @@ async def test_a_renamed_entry_derives_from_what_its_remote_states(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The ledger's rows may be of the repository the entry is named after: PR 1 is the
-    remote's too, 2 is not, 3 is another change there, 4 has no text. An edit of PR 1 that
+    remote's too, 2 is not, 3 is another change there, 4 has no stored text. An edit of PR 1 that
     keeps its closing line keeps its link when a rules change derives it again."""
     cfg = SimpleNamespace(**{**vars(CFG), "repo": "Original/Widgets"})
     world.rows = {
         n: ledger_row(n, text) for n, text in ((1, "Fixes #11"), (2, "Fixes #12"), (3, "Fixes #13"))
     } | {4: ledger_row(4)}
     fetched: list[int] = []
-    refetch = _rereads({1: "Fixes #11", 2: None, 3: "Fixes #33"}, fetched)
+    refetch = _rereads({1: "Fixes #11", 2: None, 3: "Fixes #33", 4: "Fixes #44"}, fetched)
 
     def closed() -> dict[int, list[str]]:
         return {o.item.revision - 100: _closes(o) for batch in world.batches for o in batch}
 
     assert await closing.catch_up(cfg, world, None) == 0 and world.batches == []
     assert await closing.catch_up(cfg, world, refetch) == 4
-    assert sorted(fetched) == [1, 2, 3]
-    assert closed() == {1: [issue(11)], 2: [], 3: [issue(33)], 4: []}
-    assert await closing.catch_up(cfg, world, refetch) == 0 and len(fetched) == 3
+    assert sorted(fetched) == [1, 2, 3, 4]
+    assert closed() == {1: [issue(11)], 2: [], 3: [issue(33)], 4: [issue(44)]}
+    assert await closing.catch_up(cfg, world, refetch) == 0 and len(fetched) == 4
 
     monkeypatch.setattr(pr_links, "rules_digest", lambda: "changed")
     monkeypatch.setattr(pr_links, "record_digests", lambda **_: {"rules": "changed"})
     world.batches.clear()
-    edited = _rereads({1: "Fixes #11\n\nAdditional notes.", 2: None, 3: "Fixes #33"})
+    edited = _rereads(
+        {1: "Fixes #11\n\nAdditional notes.", 2: None, 3: "Fixes #33", 4: "Fixes #44"}
+    )
     assert await closing.catch_up(cfg, world, edited) == 4
-    assert closed() == {1: [issue(11)], 2: [], 3: [issue(33)], 4: []}
+    assert closed() == {1: [issue(11)], 2: [], 3: [issue(33)], 4: [issue(44)]}
 
 
 async def test_an_unchanged_ledger_is_derived_again_for_another_remote(world: World) -> None:
