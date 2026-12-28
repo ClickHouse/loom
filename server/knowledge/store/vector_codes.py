@@ -1129,7 +1129,7 @@ async def leg(
     score until they merge, side by side. Its text carries the query, so the query log
     keeps none of it."""
     rows = await client.query_all(
-        statement.sql, dict(statement.params), settings={**statement.settings, **LOG_TEXT_CUT}
+        statement.sql, statement.params, settings={**statement.settings, **LOG_TEXT_CUT}
     )
     return [
         Candidate(
