@@ -58,7 +58,11 @@ from server.memory.store.pg_memory import SourceDeletedError  # noqa: E402
 from server.settings import settings  # noqa: E402
 from tests.integration import _in_process  # noqa: E402
 from tests.integration._eventually import eventually  # noqa: E402
-from tests.integration._resources import past_rate_limit, unique_org  # noqa: E402
+from tests.integration._resources import (  # noqa: E402
+    past_rate_limit,
+    require_independent_review,
+    unique_org,
+)
 
 ORG = unique_org("blacklist")
 
@@ -306,23 +310,6 @@ async def _server(url: str, mint_test_token: Any) -> AsyncIterator[tuple[str, Ca
             return dict(r.json())
 
         yield ns, call
-
-
-async def _set_rule(url: str, mint_test_token: Any, ns: str, rule: str) -> None:
-    """Set the namespace's review rule, as a person must."""
-    tok = mint_test_token(
-        org=ORG,
-        namespaces=[ns],
-        roles=["admin"],
-        subject="ann@example.com",
-        is_service_account=False,
-    )
-    body = {"org": ORG, "namespace": ns, "owner_email": "ann@example.com", "review_policy": rule}
-    async with httpx.AsyncClient(base_url=url, timeout=60) as c:
-        r = await c.post(
-            "/v1/namespace.register", json=body, headers={"Authorization": f"Bearer {tok}"}
-        )
-    assert r.status_code == 200 and r.json()["review_policy"] == rule, r.text
 
 
 async def _live_text(call: Call) -> str | None:
@@ -623,6 +610,7 @@ async def test_a_copy_in_flight_across_a_deletion_does_not_bring_the_row_back(
 async def test_a_touch_of_many_keys_leaves_out_the_one_deleted_meanwhile_and_touches_the_rest(
     control_plane_url: str,
     mint_test_token: Any,
+    ch_client: Any,
     monkeypatch: pytest.MonkeyPatch,
     deletion: str,
     review: str,
@@ -637,7 +625,7 @@ async def test_a_touch_of_many_keys_leaves_out_the_one_deleted_meanwhile_and_tou
             await call("memory.set", **note, value=text, labels=[], wait_for_verdict=True)
         if review != "off":
             # The rule judges a write by the head it is over, which the deletion takes away.
-            await _set_rule(control_plane_url, mint_test_token, ns, review)
+            require_independent_review(ch_client, ORG, ns)
         insert, deleted = lifecycle.insert_versions_over_heads, []
 
         async def after_a_deletion(rows: list[dict[str, Any]], *args: Any, **kw: Any) -> int:
