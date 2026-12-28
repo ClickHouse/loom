@@ -852,11 +852,14 @@ async def mentor_profile(
     if hit is not None:
         return hit.profile
     # The caller's context, for its host (`_profile_key`), quota key, statement timeout and
-    # label scope; without its request blocks or cut, since the read outlives the caller.
+    # label scope; without its request blocks or cut, since the read outlives the caller,
+    # and without its scan slot account, since every caller of the key takes the answer.
+    with ch.shared_work():
+        context = cut_deadline.leave_cuts(outside_request())
     return await _telling.run(
         _profile_key(identity, window_seconds, auth),
         lambda: _tell_and_keep(identity, window_seconds, auth),
-        context=cut_deadline.leave_cuts(outside_request()),
+        context=context,
     )
 
 

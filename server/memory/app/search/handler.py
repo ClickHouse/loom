@@ -373,8 +373,9 @@ def _coverage(
 
 
 async def handle_memory_search(input: MemorySearchInput) -> MemorySearchOutput:
-    # Under the Postgres authority every ClickHouse read below, its side legs' and nested
-    # passes' included, counts on one of the org's scan slots.
+    # Under the Postgres authority every ClickHouse read below, its side legs', nested
+    # passes' and spawned tasks' included, counts on one of the org's scan slots; a load
+    # other searches join (a cache fill) counts on none.
     with scan_slots.counting(input.org):
         return await _memory_search(input)
 

@@ -280,7 +280,9 @@ class Statement:
         self.account.finish(self.permit)
 
 
-# The request's account: every task the request starts sees the same object.
+# The request's account: every task the request starts sees the same object, a deferred
+# one included (`background.outside_request`). A load other requests join starts without
+# it (`ch.shared_context`, `ch.shared_work`): one request's refusal is never theirs.
 ACCOUNT: contextvars.ContextVar[_Account | None] = contextvars.ContextVar(
     "loom_scan_account", default=None
 )

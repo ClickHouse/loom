@@ -22,7 +22,7 @@ from typing import Any
 import pytest
 
 import server.core.ch as ch_mod
-from server.core import pg, request_work, scan_slots, tenant_slots
+from server.core import background, pg, request_work, scan_slots, tenant_slots
 from server.core.diagnostics import private_work
 from server.core.errors import RateLimitedError
 from server.core.pg import PostgresUnavailableError
@@ -613,6 +613,75 @@ async def test_a_search_s_recall_credit_decision_reads_on_its_scan_slots(
         consumer.set_current_consumer("", "")
 
 
+async def test_a_searchs_child_tasks_count_on_its_account_and_a_shared_load_on_none(
+    table: _Table,
+) -> None:
+    seen: dict[str, Any] = {}
+
+    async def _note(name: str) -> None:
+        seen[name] = scan_slots.current_account()
+
+    with scan_slots.counting("acme"):
+        account = scan_slots.ACCOUNT.get()
+        await background.create_deferred_task(_note("deferred"))
+        await background.TaskSet().spawn(_note("held"), name="held")
+        await asyncio.create_task(_note("shared context"), context=ch_mod.shared_context())
+        with ch_mod.shared_work():
+            await background.create_deferred_task(_note("deferred under shared work"))
+        await background.detached_task(_note("detached"), name="detached")
+        with scan_slots.listing():
+            await background.create_deferred_task(_note("deferred in a listing"))
+    assert account is not None
+    assert seen == {
+        "deferred": account,
+        "held": account,
+        "shared context": None,
+        "deferred under shared work": None,
+        "detached": None,
+        "deferred in a listing": None,
+    }
+
+
+async def test_a_child_that_reads_after_its_search_counts_once_and_lets_go(
+    table: _Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # One permit: a permit the late read kept would hold back the next statement.
+    monkeypatch.setattr(settings, "memory_search_slot_statements", 1)
+    table.seed("acme", 2, 0)
+    client, driver = _client()
+    lingering, released = asyncio.Event(), asyncio.Event()
+
+    async def _read(go: asyncio.Event, sql: str) -> None:
+        await go.wait()
+        await client.query_all(sql)
+
+    with scan_slots.counting("acme"):
+        account = scan_slots.ACCOUNT.get()
+        await client.query_all("SELECT 'search'")
+        in_linger = background.create_deferred_task(_read(lingering, "SELECT 'in linger'"))
+        after_release = background.create_deferred_task(_read(released, "SELECT 'late'"))
+    assert account is not None
+    # The search answered while its claim lingers: a child reading now takes it back.
+    lingering.set()
+    await in_linger
+    assert table.sent == ["claim"]
+    await asyncio.sleep(0.06)
+    await _released()
+    assert table.sent == ["claim", "release"]
+    # After the release a child's read claims again, once, and lets that claim go too.
+    released.set()
+    await after_release
+    assert table.sent == ["claim", "release", "claim"]
+    assert [s["log_comment"] for s in driver.settings] == [scan_slots.MARK] * 3
+    assert account.running == 0 and account.pending is None
+    assert account.permits is not None and not account.permits.locked()
+    await asyncio.sleep(0.06)
+    await _released()
+    assert table.sent == ["claim", "release", "claim", "release"]
+    assert account.row is None
+    assert all(held_until == float("-inf") for _, _, held_until in table.rows.values())
+
+
 async def test_the_per_process_share_refuses_nothing_under_postgres(
     table: _Table, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -625,6 +694,25 @@ async def test_the_per_process_share_refuses_nothing_under_postgres(
     with tenant_slots.hold("acme"), tenant_slots.vector_scan("acme"):
         with tenant_slots.hold("acme"), tenant_slots.vector_scan("acme"):
             tenant_slots.check_vector_scan("acme")
+    assert tenant_slots._VECTOR_SCANS == {}
+
+
+async def test_the_per_process_share_counts_a_deferred_scan_on_its_request(
+    table: _Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The ClickHouse authority's bound: a task the request starts keeps the request's
+    # scans, so a scan it runs takes the request's slot.
+    monkeypatch.setattr(settings, "storage_authority", "clickhouse")
+    held: list[int] = []
+
+    async def _scan() -> None:
+        with tenant_slots.vector_scan("acme"):
+            held.append(tenant_slots._VECTOR_SCANS.get("acme", 0))
+
+    await _scan()  # outside a request a scan takes no slot
+    with tenant_slots.hold("acme"):
+        await background.create_deferred_task(_scan())
+    assert held == [0, 1]
     assert tenant_slots._VECTOR_SCANS == {}
 
 
