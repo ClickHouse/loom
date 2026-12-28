@@ -2230,6 +2230,82 @@ async def test_a_commit_reads_the_record_with_sequential_consistency(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_both_dependents_steps_hand_their_edge_moves_to_the_risk_refresh(
+    monkeypatch,
+) -> None:
+    """The step of an earlier record and the commit's own step re-extract dependents whose
+    edges move risk rows as the commit's files do, so the refresh reads all three, even
+    when the commit changes no file the index covers."""
+    from server.code.app import unit_risk as code_unit_risk
+    from server.code.app.index import pass_budget as ingest_budget
+    from server.code.app.index import pass_commit as ingest_commit
+    from server.code.app.index.ingest_stats import FileIngestStats
+
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
+    own, earlier, later = (
+        CallerMove(t, (), (("calls", "f", t, "src/a.cpp", 3),)) for t in ("t1", "t2", "t3")
+    )
+
+    async def read_owed_record(repo, org, ns):
+        return {"src/old.cpp": [["old", "id-old"]]}, "c" * 40
+
+    steps = iter(
+        [
+            d.DependentsResult(caller_moves=[earlier], call_sources=["s2"]),
+            d.DependentsResult(caller_moves=[later], call_sources=["s3"]),
+        ]
+    )
+
+    async def resolve_owed(*a: Any, **k: Any) -> d.DependentsResult:
+        return next(steps)
+
+    async def commit_files(*a: Any, owed: dict[str, Any], **k: Any) -> Any:
+        owed["src/a.cpp"] = [["a", "id-a"]]  # the commit's rounds owe their own step
+        stats = FileIngestStats(path="src/gen.cpp", caller_moves=[own], call_sources=["s1"])
+        return ingest_commit.CommitFiles([], [], [stats], 0, [])
+
+    refreshed: list[tuple[Any, ...]] = []
+
+    async def refresh_for_commit(repo, org, ns, model, changed, moves, sources) -> int:
+        refreshed.append((changed, moves, sources))
+        return 0
+
+    class _Git:
+        @staticmethod
+        async def diff_files(git_dir, base, sha):
+            return []
+
+        @staticmethod
+        async def commit_subject(git_dir, sha):
+            return ""
+
+    monkeypatch.setattr(d, "read_owed_record", read_owed_record)
+    monkeypatch.setattr(ingest_commit, "_resolve_owed", resolve_owed)
+    monkeypatch.setattr(ingest_commit, "_ingest_commit_files", commit_files)
+    monkeypatch.setattr(code_unit_risk, "refresh_for_commit", refresh_for_commit)
+    await ingest_commit._ingest_commit(
+        _Repo(),
+        "o",
+        "n",
+        "/g",
+        "b" * 40,
+        SHA,
+        embedder=SimpleNamespace(model_name="m"),
+        llm=None,
+        describe=False,
+        prefixes=("src/",),
+        result=ingest_budget.CodeIngestResult(),
+        build_pack=None,
+        estimate_tokens=None,
+        build_row=None,
+        gitrepo=_Git,
+        ingest_file=object(),
+        tombstone_file=object(),
+    )
+    assert refreshed == [([], [own, earlier, later], ["s1", "s2", "s3"])]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("fails", ["symbol_read", "settle"])
 async def test_a_commit_step_whose_record_read_or_settle_fails_is_recorded_not_raised(
     monkeypatch, fails: str

@@ -548,10 +548,10 @@ async def _refresh_unit_risk(
     fresh row is annotated live."""
     from server.code.app import unit_risk as code_unit_risk
 
-    if not changed_paths:
-        return
     moves = [m for d in diffs for m in d.caller_moves]
     sources = sorted({s for d in diffs for s in d.call_sources})
+    if not (changed_paths or moves or sources):
+        return
     try:
         result.unit_risk_rows += await code_unit_risk.refresh_for_commit(
             repo, org, ns, model, changed_paths, moves, sources

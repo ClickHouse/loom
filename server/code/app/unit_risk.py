@@ -538,8 +538,6 @@ async def refresh_for_commit(
     round almost always (changed files + up to 200 reached), and a larger one — a 500-file
     commit — is built 200 a round with round-wide statements, so the symbol read covers
     every path; every row of the commit carries one version and stamp."""
-    if not changed_paths:
-        return 0
     from server.code.store.index import version_now
 
     targets = await amp_moved_targets(repo, org, ns, caller_moves)
