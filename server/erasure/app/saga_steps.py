@@ -352,8 +352,9 @@ async def names_the_users(org: str, user_ids: Sequence[str]) -> Callable[[Mappin
     spellings (`folded_spellings`), the list their erasure's `pg_tasks.delete` selects by:
     what the first boot's task copy leaves out for them. Read from the heads of the
     registry, the links and the aliases, whose copies run before the task copy: a read of
-    a head not copied yet raises `mode_steps.StepOpen`, and a failed read raises. With no
-    user, no directory read and no task matches."""
+    the links' or the aliases' head not copied yet raises `mode_steps.StepOpen`, the tie
+    read of the registry head has no guard, so the caller requires that copy passed, and a
+    failed read raises. With no user, no directory read and no task matches."""
     spellings = sorted({s for user_id in user_ids for s in await folded_spellings(org, user_id)})
     return pg_steps.names_the_user(spellings)
 
