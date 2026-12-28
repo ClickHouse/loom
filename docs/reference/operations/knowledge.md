@@ -2090,7 +2090,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `covered` | `int \| None` | Of a connected page store or tracker source, to its owner whose standing holds: the items its last complete pass did not store because a central copy of the same upstream holds them and admits the owner, who reads them there. |
 | `overlaps` | `list[KnowledgeSourceOverlap] \| None` | To a caller shown the source's details: the items it and each other registration of its upstream tenant both hold, as its last pass counted them, the most first; a registration in a namespace the caller does not read is shown unnamed. |
 | `duplicate_reason` | `str` | To a caller shown the source's details: why an administrator keeps it beside another registration of its upstream; '' none. |
-| `observed` | `KnowledgeSourceObserved \| None` | An observed source's presenters, cadence and listing requests, to an administrator of its namespace; null for every other source and caller. |
+| `observed` | `KnowledgeSourceObserved \| None` | An observed source's presenters, cadence and listing requests, to an administrator of its namespace; null otherwise, and when unread, which `degraded` names. |
 | `permission_evidence` | `str` | Whether the read check holds a current listing of the provider's permissions (`fresh`, `stale` or `unknown`), to a connected source's owner and, for a source no person owns, the namespace's administrators; '' to anyone else. |
 | `worker_subject` | `str` | The subject whose token syncs a source assigned to a worker subject; '' for every other source. |
 | `reader` | `str` | The reader an assigned source's worker subject runs; '' for every other source. |

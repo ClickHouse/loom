@@ -3041,15 +3041,15 @@ async def _fill_observed(
 ) -> None:
     """Inspect's `observed` of an observed source, to an administrator of its namespace:
     its presenters by state, its cadence and listing requests. A read that fails leaves
-    it out and is logged."""
+    it null and is named in `degraded`."""
     if not domain.is_observed(src) or not await viewer.admin(src):
         return
     from server.knowledge.app import observed_cadence  # it reaches this module
 
     try:
         found = await observed_cadence.summary(src)
-    except Exception as e:  # noqa: BLE001 — the counts are detail on an inspect
-        log.warning("source inspect: observed presenters did not read: %s", type(e).__name__)
+    except Exception as e:  # noqa: BLE001 — the counts must not fail the source's inspect
+        degradations.partial("knowledge.source.inspect", "observed_unread", e)
         return
     output.observed = KnowledgeSourceObserved(**dataclasses.asdict(found))
 

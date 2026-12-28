@@ -4183,7 +4183,8 @@ page](../architecture/document-sources.md#the-listing-pass) describes the pass.
 `knowledge.source.inspect` answers `observed` to an administrator of the source's
 namespace, counts only: `presenters`, `stale` (presenting with no complete listing within
 the bound), `waiting`, `in_progress` (first listing not complete), `cadence_s`,
-`smallest_cadence_s` and `listing_requests_per_day`. The dashboard shows them under the
+`smallest_cadence_s` and `listing_requests_per_day`. When they cannot be read, `observed`
+is null and `degraded` names `observed_unread`. The dashboard shows them under the
 source's **Presenters** row. The namespace's worklist lists each observed source where
 people wait to be listed to its admins, kind `observed_waiting`, with the smallest cadence
 that lists everyone, or, when that is above the most an update takes (half the bound, a

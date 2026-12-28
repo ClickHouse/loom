@@ -15949,7 +15949,7 @@ export interface KnowledgeSourceInspectOutput {
   covered?: number | null;
   overlaps?: KnowledgeSourceOverlap[] | null;
   duplicate_reason?: string;
-  /** An observed source's presenters, cadence and listing requests, to an administrator of its namespace; null for every other source and caller. */
+  /** An observed source's presenters, cadence and listing requests, to an administrator of its namespace; null otherwise, and when unread, which `degraded` names. */
   observed?: KnowledgeSourceObserved | null;
   permission_evidence?: string;
   worker_subject?: string;

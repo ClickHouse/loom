@@ -5163,7 +5163,7 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     observed: KnowledgeSourceObserved | None = Field(
         default=None,
         description="An observed source's presenters, cadence and listing requests, to an "
-        "administrator of its namespace; null for every other source and caller.",
+        "administrator of its namespace; null otherwise, and when unread, which `degraded` names.",
     )
     # Whether the read check holds a current listing of the provider's permissions
     # (`fresh`, `stale` or `unknown`), to a connected source's owner and, for a source no
