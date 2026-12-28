@@ -321,6 +321,7 @@ async def test_uncertain_insert_retains_the_durable_lease(
         "budget.warning.writer/o",
         ttl_s=lease_writes.lease_ttl_s(rmt_carry.send_bound_s()),
         ch=None,
+        raise_busy=True,
     )
 
 

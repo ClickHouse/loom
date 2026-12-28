@@ -25818,16 +25818,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       above as the cut's, and keeps the call's own state beside a part that failed in any
       other way. Neither of these two counts the cut in `withheld`, so on the second the
       reply to a composite call with a part cut and another part failed gives `asker_note`
-      nothing, where N's counts the cut. An N-1 build that counts the cut reads a search
-      part answered `partial` with `audience` as held back for the audience by that reason
-      alone, or by its legs alone, and so gives the call's leg `audience` where N keeps the
-      call's state when a source of the part is not current, is left to connect or is
-      withheld by an admin, or a copy was withheld for a reason other than the audience,
-      and, by the reason alone, also when the audience cut the first leg the part did not
-      search ahead of a leg that failed on its own. While both builds serve, the same
-      request reads either way by the replica that answers; neither runs the call or serves
-      a row of a namespace the audience does not read, and both answer a namespace the
-      caller cannot read `not_found`. Nothing is stored, so a rollback needs no step.
+      nothing, where N's counts the cut. N reads a search part as held back for the
+      audience by its coverage alone. An N-1 build that counts the cut does so only for a
+      search part whose reason is `audience`. A search part that searched every leg and
+      withheld copies only for the audience answers `partial` with no reason, so beside
+      the cut such a build keeps the call's state where N gives the call's leg `audience`.
+      The N-1 build that reads that reason alone gives the leg `audience` where N keeps
+      the call's state in three cases. A source of the part is not current, is left to
+      connect or is withheld by an admin; a copy was withheld for a reason other than the
+      audience; or the audience cut the first leg the part did not search ahead of a leg
+      that failed on its own. The N-1 build that reads the part's legs alone does so in
+      the first two cases. While both builds serve, the same request reads either way by
+      the replica that answers; neither runs the call or serves a row of a namespace the
+      audience does not read, and both answer a namespace the caller cannot read
+      `not_found`. Nothing is stored, so a rollback needs no step.
       `tests/unit/test_live_query_handler.py`, `tests/unit/test_composite_run.py` and
       `tests/unit/test_live_reach.py` check N's side; the mixed-version gate does not
       check this rule.
@@ -26087,26 +26091,95 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_path_offers.py` the offers each mark gates, and the mixed-version
       gate the offers while N-1 serves (`who_reads_offers_wait_for_the_fleet`).
 
-1045. **A GitHub source records each selected board as a container, and lists each
+1045. **A disclosure, a skill review, a decision on a change request and a dry run of a
+      skill decision keep no stored answer** (no migration; wire change: `replays` of
+      `skill.review` and `memory.change_request_decide` in `GET /v1/operations` and
+      `ops.capabilities`). N declares `skill.review` and `memory.change_request_decide`
+      `replays=False`, as rule 1013 does for its two ops, and `skill.decide`
+      `dry_run_replays=False`; for `memory.set` and `memory.update_by_id` it declares
+      which calls keep an answer (`Operation.keeps_answer`), and a call that names
+      `disclosure`, a preview or a confirm, keeps none. For each of these calls N
+      neither stores the answer of a keyed call nor reads one, an answer N-1 stored for
+      the key included, so a repeat of the key runs the handler, which alone decides the
+      call: a review, a decision on a change request and a disclosure are a person's own
+      call, a disclosure also by the person's rights over each item and the target, and
+      a dry run of `skill.decide` is judged by the namespace's publish rule. A repeated
+      review writes nothing and answers the approval or the publication the first call
+      left. A repeated decision on a change request answers `decided: false` with the
+      state the first call left, an accept that revised the memory included: N answers a
+      change that does not wait before it compares the version the call names, where
+      N-1's handler answers such a repeat 409 `MEMORY_MOVED`. A repeated disclosure is
+      checked again on the row as it is then, and a confirm repeated after it landed
+      writes what the same call sent with no key writes. The other calls of
+      `memory.set`, `memory.update_by_id` and `skill.decide` keep their stored answer on
+      both builds. N-1 stores the answer of each of these calls for 24 hours and serves
+      it, with `X-Idempotent-Replay: true`, to a repeat the role gate admits, by the
+      same caller, who holds each role the first call's handler was admitted at on a
+      namespace, and, for `memory.update_by_id`, the op's role on the namespace the
+      answer records. A call is answered by the build of the replica it reaches: while
+      both serve, a repeat that reaches an N-1 replica can be served the answer N-1
+      stored for the key, and one that reaches N runs. N takes no in-progress claim for
+      these calls, so a duplicate that reaches N while the first call runs is answered
+      by the handler, where N-1 answers 503 `IDEMPOTENT_IN_PROGRESS`; a key reused with
+      another body runs on N and is 409 `IDEMPOTENT_CONFLICT` on N-1. Each of these ops
+      is idempotent, so by default an SDK resends a call after a timeout, under the
+      call's key: where the first attempt reached N-1, N-1 answers the resend 503
+      `IDEMPOTENT_IN_PROGRESS` or the stored answer, and N runs the handler. A first
+      call on N leaves no claim and no answer, so a repeat of it that reaches N-1 runs
+      the handler there, and N-1 stores that call's answer for 24 hours. An answer N-1
+      stored expires unread once every replica runs N, and a rollback needs no step.
+      `tests/unit/test_idempotency_transport.py`,
+      `tests/unit/test_idempotency_no_replay_ops.py` and
+      `tests/unit/test_change_requests.py` check N's side, and the mixed-version gate
+      does not check this rule.
+
+1046. **`conversation.list_saved_messages` and `conversation.saved_status` read inside
+      the caller's session reach** (no migration; no wire field added or removed;
+      nothing stored). N's two reads take the reach `conversation.list` takes
+      (`knowledge.app.session_reach.session_reach`) in their statement. In a namespace
+      that is the caller's own or records conversations they answer from every saved
+      turn of the named user; elsewhere only from those whose `writer` is in the
+      caller's writer list, and never from a turn with no writer. Under an audience that
+      narrows the read, the listing's reach holds no writer and no own namespace (rule
+      1032), so N lists a saved turn, of no one user, only where the namespace records
+      conversations; a listing that names a user is refused under such an audience by
+      both builds, and `conversation.saved_status`, which answers no content, reads
+      inside the caller's own reach whatever audience is named. A turn outside the reach
+      takes no place on a page of the listing, and a namespace directory that cannot be
+      read refuses either read with 503. N-1 reads no reach for them: it answers from
+      every saved turn of the named user that the request's read scope holds, and reads
+      no directory. So while both builds serve, where the caller reads only its own
+      sessions the same listing or status can hold a saved turn another writer wrote, or
+      one with no writer, on N-1 and not on N, and under an audience that narrows the
+      read, in a namespace that does not record conversations, N-1 lists the saved turns
+      of no one user where N lists none. A `next_cursor` either build issued is read by
+      the other, which pages on over the rows it reads.
+      `conversation.search_saved_messages` reads inside the reach on both builds. Both
+      builds store the same rows, no operator step is needed, and a rollback needs none.
+      `tests/unit/test_session_reach.py` checks N's side; the mixed-version gate does
+      not check this rule.
+
+1047. **A GitHub source records each selected board as a container, and lists each
       selected board at every turn of a pass** (no migration; no wire field added or
-      removed; a stored container entry and a board's state keep their shape). N records each
-      selected board as `board:<owner>/<number>` in the source's containers and names it
-      among the source's containers at the start of every turn; N-1 names only
+      removed; a stored container entry and a board's state keep their shape). N records
+      each selected board as `board:<owner>/<number>` in the source's containers and names
+      it among the source's containers at the start of every turn; N-1 names only
       repositories, so a turn N-1 runs drops every board entry. N's next turn adds back
       each board it does not list as first seen, `ok` and never read, and each board it
       lists as first seen with its listing's health. While both builds serve, a board that
       keeps failing can read less behind than it is, and `sync.lagging_container`, the
       behind gauge and `LoomSourceSyncBehind` name it only once N has run the source's
-      turns for the behind bound. N lists each selected board at every turn of a pass,
-      and at a turn a hint or a sync request starts a board whose last listing started at
+      turns for the behind bound. N lists each selected board at every turn of a pass, and
+      at a turn a hint or a sync request starts a board whose last listing started at
       least a sync interval before; N-1 lists at any turn a board whose last listing
       started at least 900 seconds before. Both read and write the board's `tried_at`, so
       neither build lists a board more often than its own rule, and a turn of N-1 after a
-      listing of N lists that board 900 seconds after it at the earliest. A failing board marks no turn incomplete on N; N-1 records no board
-      container at all. A rollback to N-1 leaves the board entries until its first turn of
-      each source drops them. `tests/unit/test_github_boards_turn.py` checks that a turn
-      ended early keeps a board's entry and a deselected board's entry is dropped; the
-      mixed-version gate does not check this rule.
+      listing of N lists that board 900 seconds after it at the earliest. A failing board
+      marks no turn incomplete on N; N-1 records no board container at all. A rollback to
+      N-1 leaves the board entries until its first turn of each source drops them.
+      `tests/unit/test_github_boards_turn.py` checks that a turn ended early keeps a
+      board's entry and a deselected board's entry is dropped; the mixed-version gate does
+      not check this rule.
 
 ## What checks them
 

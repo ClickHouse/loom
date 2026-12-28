@@ -128,11 +128,14 @@ async def _hand_over(request: Request) -> JSONResponse:
     name, holder = str(body["name"]), str(body["holder"])
     nonce, address = uuid.UUID(body["nonce"]), str(body["pod_address"])
     try:
-        token = await content_writer.hand_over(name, holder, nonce, address)
+        handed = await content_writer.hand_over(name, holder, nonce, address)
     except Exception as e:  # noqa: BLE001 — the operation reads an error as no token
         log.warning("the writer listener could not hand a lease over: %s", type(e).__name__)
         return _refused(500, "INTERNAL_ERROR", "the bucket's writer could not stop")
-    return JSONResponse({"token": token})
+    if handed is None:
+        return JSONResponse({"token": None})
+    token, wait_s = handed
+    return JSONResponse({"token": token, "wait_s": wait_s})
 
 
 def listener_app() -> Starlette:

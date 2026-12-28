@@ -407,6 +407,11 @@ class Operation:
     # true. Such a call changes nothing and answers a read under the caller's access now,
     # so a retry sent with its key runs it again; the op's other calls follow `replays`.
     dry_run_replays: bool = True
+    # Whether the replay cache keeps an answer of a call, from its validated input, on an
+    # op only some of whose calls its handler alone decides: a call it answers false for is
+    # neither served a stored answer nor stores one, so a retry sent with its key runs it
+    # again, and the op's other calls follow `replays`. None: every call follows `replays`.
+    keeps_answer: Callable[[Any], bool] | None = None
     # The per-attempt timeout, in seconds, the TypeScript and Python SDKs give this op while
     # its caller set none; 0 leaves their own default (60 s). Set it to the longest the
     # handler can take where that outlasts the default: `PUBLISHER_WAIT_TIMEOUT_S` for an

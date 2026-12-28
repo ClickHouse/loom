@@ -398,6 +398,35 @@ async def test_a_held_rows_wait_names_no_wrap_and_takes_no_advisory_lock(
         assert "advisory" not in sql
 
 
+def wraps_read_once(sql: str, gen: str, sources: str) -> None:
+    """`sql`, a re-wrap statement, reads org $1's wraps of generation `gen` and the next in
+    its first CTE, `w`, which Postgres runs once a statement, and nowhere else; its UPDATE
+    reads `sources` and takes both keys and the new generation from `w`."""
+    start = "WITH w AS MATERIALIZED ("
+    assert sql.startswith(start)
+    wraps, rest = sql[len(start) :].split(")", 1)
+    assert wraps == (
+        "SELECT o.key AS old_key, n.key AS new_key, n.generation AS new_generation "
+        "FROM loom.content_key_wraps o, loom.content_key_wraps n "
+        f"WHERE o.org = $1 AND o.generation = {gen} AND n.org = $1 AND n.generation = {gen} + 1"
+    )
+    assert "content_key_wraps" not in rest
+    # The UPDATE starts after its last CTE, past a page's FOR UPDATE.
+    update = sql[sql.index(") UPDATE ") + 2 :]
+    assert f" FROM {sources} WHERE " in update
+    for column in ("w.old_key", "w.new_key", "w.new_generation"):
+        assert column in update
+
+
+def test_each_partition_rewrap_reads_the_two_wraps_once_a_statement() -> None:
+    """A heap page, a key page and a held row read the org's two wraps once, not once for
+    each row they re-wrap, whatever plan Postgres gives the page."""
+    wraps_read_once(key_retirement._heap_page(PART), "$4", "page, w")
+    wraps_read_once(key_retirement._key_page(PART, None), "$2", "page, w")
+    wraps_read_once(key_retirement._key_page(PART, KEY), "$2", "page, w")
+    wraps_read_once(key_retirement._rewrap_row(PART), "$4", "w")
+
+
 async def test_finishing_deletes_the_wrap_and_records_the_delete_count(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

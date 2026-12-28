@@ -1078,6 +1078,7 @@ function SourceRegistration({
           noun={noun}
           checked={acked}
           onChange={(v) => setAckedFor(v ? checked : null)}
+          kind={form.kind}
         />
       )}
       {/* Another source already reads this upstream: the add goes ahead, with a reason. */}
