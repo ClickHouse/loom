@@ -880,8 +880,10 @@ statement, so they add no round trip, and stop when that plan turns to the scan:
 that scans on the state the process holds sends none of them. Each side's filter share
 is its own: the namespace's counts read its own heads, and the shadow's read asks for
 the candidates the share of its readable heads the request's filters keep calls for,
-below `vector_filter_postfilter_min_share` the scan; a reader of none of those heads
-reads none of the shadow's copy.
+below `vector_filter_postfilter_min_share` the scan. Those heads are counted only for a
+request with filters, and a reader of none of them then reads none of the shadow's
+copy; without filters the copy is read, and the fact statement's label condition
+decides what it ranks.
 Otherwise the statement's scan serves (`filtered`): beside a namespace scanned, a shadow
 on a scan or building, a reader whose label sets of the shadow the loader could not
 read whole or who holds more than 1,024 of them, a reader of its own rows of a set it

@@ -19,15 +19,16 @@ the rows the label predicate gives a reader of that set (`reader_of`).
 
 The documents build (`server/knowledge/app/shadow_clusters.py`) and the memory build
 (`server/memory/app/shadow_clusters.py`) share what follows: the plan, the routing, the
-record of a training (`Trained`) and of a recall check (`Recall`), and each set's fresh
-tier as their rows hold it (`fresh_rows`).
+record of a training (`Trained`) and of a recall check (`Recall`), the sets a check
+below the floor reads again (`widened`), the sets the hourly look begins again for
+(`outgrown_sets`), and each set's fresh tier as their rows hold it (`fresh_rows`).
 
 Pure: no I/O.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -89,6 +90,31 @@ def probes_cut(sizes: Mapping[int, int], probes: int, scan_rows: int, checked: i
     kept, _ = ivf.clamp(largest, sizes, scan_rows)
     passed, _ = ivf.clamp(largest, {**sizes, 0: checked}, scan_rows)
     return len(kept) < len(passed)
+
+
+def outgrown_sets(
+    planned: Iterable[SetRun],
+    clustered: Collection[int],
+    sizes: Mapping[int, Mapping[int, int]],
+    rows: Mapping[int, int],
+    checked: Mapping[int, int],
+    *,
+    probes: int,
+    scan_rows: int,
+) -> tuple[list[int], list[int]]:
+    """The label sets a ready shadow's hourly look begins again for, each sorted: those
+    the plan of its rows now (`planned`) clusters that no cluster takes, then the
+    `clustered` sets whose fresh tier (`sizes`, rows by set, then cluster) holds more
+    rows than their clusters (of the set's `rows`) or costs a read probes the clamp kept
+    for the set's recall check, which found `checked` rows there (`probes_cut`)."""
+    grown = sorted({r.set_id for r in planned}.difference(clustered))
+    outgrown = sorted(
+        s
+        for s in clustered
+        if 2 * (sizes.get(s) or {}).get(0, 0) > rows.get(s, 0)
+        or probes_cut(sizes.get(s) or {}, probes, scan_rows, checked.get(s, 0))
+    )
+    return grown, outgrown
 
 
 def rows_by_set(sizes: Mapping[int, Mapping[int, int]]) -> dict[int, int]:
@@ -221,6 +247,17 @@ def reader_of(shadow: str, set_id: int) -> list[tuple[str, int]]:
     """The key ranges the label predicate gives a reader of `set_id` alone: set 0 and
     the set."""
     return [(shadow, 0), (shadow, set_id)]
+
+
+def widened(clusters: ShadowClusters, sets: Iterable[int], probes: int, scan_rows: int) -> set[int]:
+    """The clustered `sets` of `clusters` whose read twice the `probes` widens short of
+    the clamp at `scan_rows` (`ivf.widens`): those whose samples a recall check below the
+    floor reads again at the doubled probes. None left fails the check."""
+    return {
+        s
+        for s in sets
+        if (cents := clusters.by_set.get(s)) is not None and ivf.widens(cents, probes, scan_rows)
+    }
 
 
 def fresh_rows(

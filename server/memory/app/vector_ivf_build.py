@@ -744,7 +744,7 @@ async def check_recall(t: _Turn, cents: ivf.Centroids, *, spent: Callable[[], bo
             return Recall(probes, multiplier, recall, PASSED)
         if multiplier < MAX_CODES_MULTIPLIER:
             multiplier = min(MAX_CODES_MULTIPLIER, multiplier * 2)
-        elif widens(cents, probes):
+        elif ivf.widens(cents, probes, thresholds.scan_rows(_CLASS)):
             probes = min(len(cents.ids), probes * 2)
         else:
             return Recall(probes, multiplier, recall, vi.FAILED)
@@ -858,17 +858,6 @@ async def _recall(
         hits[leg] += len(top & set(exact))
         wanted[leg] += len(exact)
     return {leg: vi.recall(hits[leg], wanted[leg]) for leg in wanted}
-
-
-def widens(cents: ivf.Centroids, probes: int) -> bool:
-    """Whether twice the probes are more clusters the clamp would not cut."""
-    empty = set(cents.empty)
-    routed = [int(c) for c in cents.ids if int(c) not in empty]
-    wider = min(len(routed), probes * 2)
-    if wider == min(len(routed), probes):
-        return False
-    largest = sorted((cents.sizes.get(c, 0) for c in routed), reverse=True)[:wider]
-    return cents.sizes.get(0, 0) + sum(largest) <= thresholds.scan_rows(_CLASS)
 
 
 async def _verify(t: _Turn) -> str:

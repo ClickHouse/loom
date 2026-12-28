@@ -183,6 +183,52 @@ def test_more_clustered_sets_than_the_sample_give_one_each_of_the_largest() -> N
     assert domain.sample_shares(runs, sizes, 0) == {}
 
 
+def _sized(*sizes: int) -> ivf.Centroids:
+    """Clusters 1 on of the given rows each, with an empty fresh tier."""
+    return ivf.Centroids(
+        generation=7,
+        matrix=np.eye(len(sizes), 4, dtype=np.float32),
+        ids=np.arange(1, len(sizes) + 1, dtype=np.uint32),
+        sizes={0: 0, **dict(enumerate(sizes, start=1))},
+        band=0,
+    )
+
+
+def test_a_recall_check_reads_again_only_the_sets_doubled_probes_widen() -> None:
+    """A set whose read twice the probes widens short of the clamp is read again; one
+    the clamp would cut, one whose probes already cover every cluster, and one not
+    clustered are not."""
+    clusters = domain.ShadowClusters(
+        7, {1: _sized(10, 10, 10, 10), 2: _sized(60, 60, 60), 3: _sized(10, 10)}
+    )
+    assert domain.widened(clusters, [1, 2, 3, 4], 2, 100) == {1}
+    assert domain.widened(clusters, [2, 3, 4], 2, 100) == set()
+
+
+def test_the_hourly_look_names_the_sets_grown_and_outgrown_since_the_build() -> None:
+    """A set the plan clusters now that no run takes has grown; a clustered set whose
+    fresh tier holds more rows than its clusters, or leaves the clamp fewer probes than
+    it left the recall check's read beside the fresh tier that read found, has outgrown
+    them. Each list is sorted."""
+    planned = [domain.SetRun(4, 1, 2), domain.SetRun(1, 3, 4), domain.SetRun(2, 5, 6)]
+    sizes = {
+        1: {3: 40, 4: 40, 0: 10},  # within both
+        2: {5: 30, 6: 30, 0: 70},  # a fresh tier past its clusters' rows
+        3: {7: 40, 8: 40, 0: 30},  # one probe kept where the check's read kept two
+    }
+    rows = domain.rows_by_set(sizes)
+    checked = {1: 10, 3: 0}
+
+    grown, outgrown = domain.outgrown_sets(
+        planned, {3, 2, 1}, sizes, rows, checked, probes=2, scan_rows=100
+    )
+
+    assert (grown, outgrown) == ([4], [2, 3])
+    assert domain.outgrown_sets(
+        planned[1:2], {1}, sizes, rows, checked, probes=2, scan_rows=100
+    ) == ([], [])
+
+
 # --- The read: the clusters a search routes a shadow's label sets by ---
 
 

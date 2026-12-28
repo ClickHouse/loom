@@ -740,9 +740,9 @@ async def check_recall(
     probed clusters nearest the vector, clamped, codes first, from the probes `detail`
     holds (the setting's at least). Below the floor (`vi.RECALL_FLOOR_METHOD`) the
     probes double while they widen the read of some set, short of the clamp
-    (`vector_ivf_build.widens`), and only the samples of the sets they widen are read
-    again; `spent()` ends the check `spent`, and the reference kept in `detail` goes on
-    in the next."""
+    (`domain.widened`), and only the samples of the sets they widen are read again;
+    `spent()` ends the check `spent`, and the reference kept in `detail` goes on in the
+    next."""
     probes = max(settings.vector_ivf_probes, int(detail.get("probes") or 0))
     reference = await recall_reference(
         org, shadow, runs, rows, model=model, detail=detail, seed=clusters.generation, spent=spent
@@ -778,12 +778,7 @@ async def check_recall(
         recall = vi.recall(sum(got for got, _of in found), sum(of for _got, of in found))
         if recall >= vi.RECALL_FLOOR_METHOD:
             return domain.Recall(probes, recall, PASSED)
-        widened = {
-            s
-            for s in widened
-            if (cents := clusters.by_set.get(s)) is not None
-            and vector_ivf_build.widens(cents, probes)
-        }
+        widened = domain.widened(clusters, widened, probes, scan_rows)
         if not widened:
             return domain.Recall(probes, recall, vi.FAILED)
         probes *= 2
@@ -977,7 +972,7 @@ async def _audit(t: _Turn) -> str:
     """The hourly look at a ready shadow: it begins again once a set no cluster takes
     reaches the threshold, a clustered set's fresh tier holds more rows than its
     clusters or costs a read probes the clamp kept for the set's recall check, whose
-    fresh tier the `generation` row records from the serve (`domain.probes_cut`: no
+    fresh tier the `generation` row records from the serve (`domain.outgrown_sets`: no
     assignment drains a shadow's fresh tier), or the store lost its serving generation;
     else the row is written again with each clustered set's fresh tier counted now, so
     the next look is an hour on."""
@@ -993,19 +988,20 @@ async def _audit(t: _Turn) -> str:
         dim=t.env.dim,
         first=1,
     )
-    grown = {r.set_id for r in planned} - clustered
-    probes = max(settings.vector_ivf_probes, int(t.detail.get("probes") or 0))
-    outgrown = [
-        s
-        for s in clustered
-        if 2 * (sizes.get(s) or {}).get(0, 0) > rows.get(s, 0)
-        or domain.probes_cut(sizes.get(s) or {}, probes, scan_rows, checked.get(s, 0))
-    ]
+    grown, outgrown = domain.outgrown_sets(
+        planned,
+        clustered,
+        sizes,
+        rows,
+        checked,
+        probes=max(settings.vector_ivf_probes, int(t.detail.get("probes") or 0)),
+        scan_rows=scan_rows,
+    )
     lost = bool(t.serving) and not await vector_centroids.has_generation(
         t.org, t.target, _CLASS, DERIVED_SCOPE, t.serving
     )
     if grown or outgrown or lost:
-        t.log("begins again", grown=sorted(grown), outgrown=sorted(outgrown), lost=lost)
+        t.log("begins again", grown=grown, outgrown=outgrown, lost=lost)
         return await _begin(t)
     t.detail[domain.FRESH] = domain.fresh_detail(
         {s: (sizes.get(s) or {}).get(0, 0) for s in clustered}

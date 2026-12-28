@@ -457,10 +457,12 @@ async def _shadow_keys(
     """The keys the readable shadow's copy rows of the scope propose (`ShadowRead`), as
     many as the shadow's own share asks for (`_shadow_count`), routed by the clusters its
     `generation` row names, codes first at the multiplier its check settled on, and
-    whether the read gave every candidate asked for; or why the scan serves instead. A
-    reader of none of the shadow's heads of the scope is proposed no key, with no read
-    of the copy. A read that fails is answered by the scan (`failed`), and the shadow is
-    read so for `INDEX_SKIP_SECONDS`."""
+    whether the read gave every candidate asked for; or why the scan serves instead.
+    Where the request's filters have the shadow's heads of the scope counted, a reader
+    of none of them is proposed no key, with no read of the copy; with no filter the
+    copy is read, and the fact statement's label condition keeps what it may rank. A
+    read that fails is answered by the scan (`failed`), and the shadow is read so for
+    `INDEX_SKIP_SECONDS`."""
     count = await _shadow_count(q, read.shadow, where, params, ch)
     if isinstance(count, str):
         return count
@@ -514,9 +516,10 @@ async def _shadow_count(
     (`_candidate_count`), raised as a filtered read of the namespace's is
     (`_share_count`) while the request's filters keep less than all of the shadow's heads
     of the scope the reader may read (`_shadow_heads`), and none when the reader may read
-    none of them; or why the scan serves instead: `page_size` for a statement past half
-    the ceiling, `filtered` when the filters keep less than
-    `vector_filter_postfilter_min_share` of those heads or a count failed."""
+    none of them; with no filter, the statement's, with no head counted. Or why the scan
+    serves instead: `page_size` for a statement past half the ceiling, `filtered` when
+    the filters keep less than `vector_filter_postfilter_min_share` of those heads or a
+    count failed."""
     wanted = _candidate_count(fact_limit(q.top_k))
     if wanted is None:
         return vi.SKIP_PAGE_SIZE

@@ -657,9 +657,9 @@ async def check_recall(
     and multiplier the detail holds (the settings' at least). Below the floor
     (`vi.RECALL_FLOOR_METHOD`) the multiplier doubles to its cap, and every sample is
     read again, then the probes while they widen the read of some set
-    (`vector_ivf_build.widens`), and only the samples of the sets they widen are read
-    again; `spent()` ends the check `spent`, and the reference kept in the detail goes on
-    in the next."""
+    (`domain.widened`), and only the samples of the sets they widen are read again;
+    `spent()` ends the check `spent`, and the reference kept in the detail goes on in
+    the next."""
     d = t.detail
     probes = max(settings.vector_ivf_probes, int(d.get("probes") or 0))
     multiplier = max(settings.vector_ivf_codes_multiplier, int(d.get("codes_multiplier") or 0))
@@ -706,12 +706,7 @@ async def check_recall(
             # until the probes double.
             multiplier = min(vector_ivf_build.MAX_CODES_MULTIPLIER, multiplier * 2)
             continue
-        widened = {
-            s
-            for s in widened
-            if (cents := clusters.by_set.get(s)) is not None
-            and vector_ivf_build.widens(cents, probes)
-        }
+        widened = domain.widened(clusters, widened, probes, scan_rows)
         if not widened:
             return domain.Recall(probes, recall, vi.FAILED, multiplier)
         probes *= 2
@@ -931,7 +926,7 @@ async def _audit(t: _Turn) -> str:
     delete the dead rows past their share; begin again once a set no cluster takes
     reaches the threshold, a clustered set's fresh tier holds more rows than its clusters
     or costs a read probes the clamp kept for the set's recall check, whose fresh tier
-    the `generation` row records from the serve (`domain.probes_cut`: no assignment
+    the `generation` row records from the serve (`domain.outgrown_sets`: no assignment
     drains a shadow's fresh tier), or the store lost the serving generation; else write
     each clustered set's fresh tier counted now and stamp the look, so the next is an
     hour on. A walk the pass's budget cut keeps its cursor (`_cut`) and stamps no look,
@@ -947,20 +942,20 @@ async def _audit(t: _Turn) -> str:
     named = t.row(methods.MEMORY_SHADOW_GENERATION_SLOT)
     checked = domain.fresh_rows(dict(named.get("detail") or {}), {}, t.serving)
     clustered = {r.set_id for r in t.runs}
-    grown = {r.set_id for r in _plan(t, rows, first=1)} - clustered
-    probes = max(settings.vector_ivf_probes, int(t.detail.get("probes") or 0))
-    scan_rows = thresholds.scan_rows(_CLASS)
-    outgrown = [
-        s
-        for s in clustered
-        if 2 * (sizes.get(s) or {}).get(0, 0) > rows.get(s, 0)
-        or domain.probes_cut(sizes.get(s) or {}, probes, scan_rows, checked.get(s, 0))
-    ]
+    grown, outgrown = domain.outgrown_sets(
+        _plan(t, rows, first=1),
+        clustered,
+        sizes,
+        rows,
+        checked,
+        probes=max(settings.vector_ivf_probes, int(t.detail.get("probes") or 0)),
+        scan_rows=thresholds.scan_rows(_CLASS),
+    )
     lost = bool(t.serving) and not await vector_centroids.has_generation(
         t.org, t.target, _CLASS, DERIVED_SCOPE, t.serving
     )
     if grown or outgrown or lost:
-        t.log("begins again", grown=sorted(grown), outgrown=sorted(outgrown), lost=lost)
+        t.log("begins again", grown=grown, outgrown=outgrown, lost=lost)
         return await _begin(t)
     t.detail[domain.FRESH] = domain.fresh_detail(
         {s: (sizes.get(s) or {}).get(0, 0) for s in clustered}
