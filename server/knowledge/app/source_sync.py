@@ -4813,7 +4813,7 @@ async def _write_state(
     read_detail = json_object(read.get("detail", ""))
     asked = read_detail.get("requested_at")
     async with (
-        source_state_notices.sent_on_exit() as notice,
+        source_state_notices.sent_on_exit() as due,
         source_ops.sources_lease(src.org, src.namespace, wait_s=wait_s),
     ):
         with sequential_reads():
@@ -4868,7 +4868,7 @@ async def _write_state(
                 _settle_request(detail, turn, now, again=again)
         if recovery := _recovery_request(read_detail, detail, turn):
             detail.update(recovery)
-        with notice.recorded(fresh, detail):
+        with due.recorded(fresh, detail):
             await store.write_state(
                 src.org,
                 src.namespace,

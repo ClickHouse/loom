@@ -1621,7 +1621,7 @@ async def _commit(
     report = _reader_report(input)
     revoked = input.done and input.error == "access_revoked"
     async with (
-        source_state_notices.sent_on_exit() as notice,
+        source_state_notices.sent_on_exit() as due,
         _SetUpkeep() as upkeep,
         source_ops.sources_lease(input.org, input.namespace),
     ):
@@ -1755,7 +1755,7 @@ async def _commit(
             probe=probe,
         )
         after = _api_version_noted(after, input, turn.config.profile_digest, now)
-        await _write_commit_state(turn, after, notice)
+        await _write_commit_state(turn, after, due)
         await _probe_retired(turn, qualified)
         _count_qualification(
             src, after, answer.qualification, before=detail, digest=turn.config.profile_digest
@@ -1780,13 +1780,13 @@ async def _commit(
 
 
 async def _write_commit_state(
-    turn: Turn, after: dict[str, Any], notice: source_state_notices.DueNotice
+    turn: Turn, after: dict[str, Any], due: source_state_notices.DueNotice
 ) -> None:
     """Write the commit's sync state `after`, with the notice it records
     (`DueNotice.recorded`). A status only a person ends starts no turn, so no later commit
     would send a notice the spacing held back: its notice is sent within the spacing too."""
     src = turn.src
-    with notice.recorded(
+    with due.recorded(
         src,
         after,
         waits_for_person=schedule.needs_person(schedule.turn_state(after), src.version),

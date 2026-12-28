@@ -12,6 +12,7 @@ namespace, and POSTs to a receiver on 127.0.0.1, as `test_memory_webhooks.py` ru
 from __future__ import annotations
 
 import json
+import time
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -55,6 +56,10 @@ BODY_KEYS = [
 FOLDER = CONFIG["folder_ids"][0]
 # The text of the store's 503s, which no event body may carry.
 OUTAGE = "folder store is down"
+# Each document's `modifiedTime` at the store's revisions.
+REVISIONS = {1: "2026-01-01T00:00:00.000Z", 2: "2026-01-02T00:00:00.000Z"}
+# Words every document holds, which a search of the namespace finds.
+WORDS = "runbook cache warm"
 KEY = '{"type": "service_account", "client_email": "a@b", "private_key": "k"}'
 
 
@@ -62,37 +67,68 @@ def _ref(org: str) -> str:
     return webhook_secret_org_prefix(org) + "SOURCES"
 
 
-class Drive:
-    """A shared-folder store that answers every call 503 with `OUTAGE` while it is down,
-    and an empty folder once it is up."""
+class Folder:
+    """A shared folder store of native documents at `revision`, logging each call's time.
+    While `down`, every call is answered 503 with `OUTAGE`; while `exports_down`, only each
+    document's export is, and the folder and its listing still answer. With `throttle_s`
+    set, the next call is answered 429 with that `Retry-After`, at `throttled_at`."""
 
     def __init__(self) -> None:
-        self.down = True
+        self.ids: list[str] = []
+        self.revision = 1
+        self.down = False
+        self.exports_down = False
+        self.throttle_s = 0
+        self.throttled_at = 0.0
+        self.calls: list[float] = []
         self.client = httpx.AsyncClient(transport=httpx.MockTransport(self.answer))
 
+    def add(self) -> None:
+        self.ids.append(f"1{uuid.uuid4().hex}")
+
     async def answer(self, request: httpx.Request) -> httpx.Response:
-        path = request.url.path
+        self.calls.append(time.time())
         if self.down:
             return httpx.Response(503, text=OUTAGE)
+        if self.throttle_s:
+            wait, self.throttle_s, self.throttled_at = self.throttle_s, 0, self.calls[-1]
+            return httpx.Response(429, headers={"Retry-After": str(wait)})
+        path = request.url.path
         if path == f"/drive/v3/files/{FOLDER}":
             return httpx.Response(200, json={"mimeType": "application/vnd.google-apps.folder"})
         if path == "/drive/v3/files":
-            return httpx.Response(200, json={"files": []})
-        return httpx.Response(404)
+            return httpx.Response(200, json={"files": [self.listed(i) for i in self.ids]})
+        file_id = path.split("/")[-2] if path.endswith("/export") else ""
+        if file_id not in self.ids:
+            return httpx.Response(404)
+        if self.exports_down:
+            return httpx.Response(503, text=OUTAGE)
+        n = self.ids.index(file_id)
+        return httpx.Response(200, text=f"# Runbook {n}\n\nRevision {self.revision} {WORDS}.\n")
+
+    def listed(self, file_id: str) -> dict[str, str]:
+        return {
+            "id": file_id,
+            "name": f"Runbook {self.ids.index(file_id)}",
+            "mimeType": "application/vnd.google-apps.document",
+            "modifiedTime": REVISIONS[self.revision],
+            "webViewLink": f"https://docs.example.com/document/d/{file_id}/edit",
+        }
 
 
 @pytest.fixture
-async def drive(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Drive]:
+async def folder(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Folder]:
+    """The store every folder call of this process reaches: empty and answering."""
     from server.clients import gdrive
 
     async def token(account: Any) -> str:
         return "tok"
 
-    d = Drive()
+    f = Folder()
     monkeypatch.setattr(gdrive, "access_token", token)
-    monkeypatch.setattr(gdrive, "get_client", lambda: d.client)
-    yield d
-    await d.client.aclose()
+    monkeypatch.setattr(gdrive, "get_client", lambda: f.client)
+    yield f
+    await f.client.aclose()
 
 
 @dataclass
@@ -184,14 +220,15 @@ def _transitions(receiver: Receiver) -> list[tuple[str, str]]:
 
 
 async def test_fail_and_recover_two_notices(
-    place: Place, receiver: Receiver, drive: Drive, ch_client: Any
+    place: Place, receiver: Receiver, folder: Folder, ch_client: Any
 ) -> None:
     await place.subscribe(receiver.url)
     place.add_source(ch_client)
     # Two turns fail while the upstream is down: one event, for the first.
+    folder.down = True
     await place.turn()
     await place.turn()
-    drive.down = False
+    folder.down = False
     await place.turn()
     await place.deliver(receiver, 2)
     # One more pass sends nothing more.
@@ -224,7 +261,7 @@ async def test_fail_and_recover_two_notices(
 async def test_another_namespace_or_org_gets_nothing(
     place: Place,
     receiver: Receiver,
-    drive: Drive,
+    folder: Folder,
     ch_client: Any,
     mint_test_token: Any,
 ) -> None:
@@ -239,6 +276,7 @@ async def test_another_namespace_or_org_gets_nothing(
     for p in (place, neighbour, other):
         await p.subscribe(receiver.url)
     place.add_source(ch_client)
+    folder.down = True
     await place.turn()
     await place.deliver(receiver, 1)
     for p in (neighbour, other):
@@ -250,10 +288,11 @@ async def test_another_namespace_or_org_gets_nothing(
 
 
 async def test_a_namespace_erasure_leaves_no_source_event(
-    place: Place, receiver: Receiver, drive: Drive, ch_client: Any
+    place: Place, receiver: Receiver, folder: Folder, ch_client: Any
 ) -> None:
     await place.subscribe(receiver.url)
     place.add_source(ch_client)
+    folder.down = True
     await place.turn()
     assert [d["source_state"] for d in await place.source_events()] == ["failed"]
 

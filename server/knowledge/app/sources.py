@@ -7165,7 +7165,7 @@ async def edit_sync_detail(src: KnowledgeSource, edit: Callable[[dict[str, Any]]
     source into or out of a failing state sends its notice once it is written, whatever
     ends the call after it (`source_state_notices`)."""
     async with (
-        source_state_notices.sent_on_exit() as notice,
+        source_state_notices.sent_on_exit() as due,
         sources_lease(src.org, src.namespace),
     ):
         with sequential_reads():
@@ -7176,7 +7176,7 @@ async def edit_sync_detail(src: KnowledgeSource, edit: Callable[[dict[str, Any]]
         detail = domain.json_object(state.get("detail", ""))
         if not edit(detail):
             return False
-        with notice.recorded(fresh, detail):
+        with due.recorded(fresh, detail):
             await _write_detail(fresh, state, detail)
     return True
 

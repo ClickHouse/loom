@@ -22,7 +22,6 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import time
-import uuid
 from collections.abc import AsyncIterator
 from datetime import datetime
 from typing import Any
@@ -65,11 +64,13 @@ from tests.integration.test_memory_webhooks import (
     receiver,  # noqa: F401 — fixture reuse
 )
 from tests.integration.test_source_state_notices import (
-    FOLDER,
-    OUTAGE,
+    REVISIONS,
+    WORDS,
+    Folder,
     Place,
     _ref,
     _transitions,
+    folder,  # noqa: F401 — fixture reuse
 )
 
 pytestmark = [
@@ -82,80 +83,15 @@ pytestmark = [
 NS, LIVE = "analytics", "events"
 LEG = f"live:{NS}/{LIVE}"
 DOCUMENTS = 3
-# Each document's `modifiedTime` at the store's revisions.
-REVISIONS = {1: "2026-01-01T00:00:00.000Z", 2: "2026-01-02T00:00:00.000Z"}
 NO_FAILURES = FailedCountsOut(item=0, dependency=0, queued=0)
 # The `Retry-After` the store and the live leg answer: long enough for another process to
 # start and draw within it.
 PAUSE_S = 30
 BOT = "live:bot0"
-QUERY = "runbook cache warm"
 RETRY = {"name": NAME, "retry": ["dependency"]}
 # How long the breaker's audit rows, written in the background, may take to be read; the
 # list caches its leg states for 15 s.
 LANDED_S = 45.0
-
-
-class Folder:
-    """A shared folder of native documents at `revision`, logging each call's time. With
-    `throttled`, its next call is answered 429 with `PAUSE_S` to wait, at `throttled_at`;
-    while `exports_down`, each document's export is answered 503 with `OUTAGE`, and the
-    folder and its listing still answer."""
-
-    def __init__(self) -> None:
-        self.ids: list[str] = []
-        self.revision = 1
-        self.throttled = False
-        self.throttled_at = 0.0
-        self.exports_down = False
-        self.calls: list[float] = []
-        self.client = httpx.AsyncClient(transport=httpx.MockTransport(self.answer))
-        for _ in range(DOCUMENTS):
-            self.add()
-
-    def add(self) -> None:
-        self.ids.append(f"1{uuid.uuid4().hex}")
-
-    async def answer(self, request: httpx.Request) -> httpx.Response:
-        self.calls.append(time.time())
-        if self.throttled:
-            self.throttled, self.throttled_at = False, self.calls[-1]
-            return httpx.Response(429, headers={"Retry-After": str(PAUSE_S)})
-        path = request.url.path
-        if path == f"/drive/v3/files/{FOLDER}":
-            return httpx.Response(200, json={"mimeType": "application/vnd.google-apps.folder"})
-        if path == "/drive/v3/files":
-            return httpx.Response(200, json={"files": [self.listed(i) for i in self.ids]})
-        file_id = path.split("/")[-2] if path.endswith("/export") else ""
-        if file_id not in self.ids:
-            return httpx.Response(404)
-        if self.exports_down:
-            return httpx.Response(503, text=OUTAGE)
-        n = self.ids.index(file_id)
-        return httpx.Response(200, text=f"# Runbook {n}\n\nRevision {self.revision} {QUERY}.\n")
-
-    def listed(self, file_id: str) -> dict[str, str]:
-        return {
-            "id": file_id,
-            "name": f"Runbook {self.ids.index(file_id)}",
-            "mimeType": "application/vnd.google-apps.document",
-            "modifiedTime": REVISIONS[self.revision],
-            "webViewLink": f"https://docs.example.com/document/d/{file_id}/edit",
-        }
-
-
-@pytest.fixture
-async def folder(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Folder]:
-    from server.clients import gdrive
-
-    async def token(account: Any) -> str:
-        return "tok"
-
-    f = Folder()
-    monkeypatch.setattr(gdrive, "access_token", token)
-    monkeypatch.setattr(gdrive, "get_client", lambda: f.client)
-    yield f
-    await f.client.aclose()
 
 
 @dataclasses.dataclass
@@ -202,7 +138,7 @@ class Journey:
             "search.query",
             SearchOutput,
             namespace=NS,
-            query=QUERY,
+            query=WORDS,
             live=True,
             sections=["knowledge"],
             coverage="full",
@@ -290,6 +226,8 @@ async def journey(
         )
         place = Place(client, token, org, NS)
         await place.subscribe(receiver.url)
+        for _ in range(DOCUMENTS):
+            folder.add()
         place.add_source(ch_client)
         try:
             yield Journey(place, url, engine)
@@ -329,7 +267,7 @@ async def test_a_rate_limit_and_an_outage_pause_every_process_notify_once_and_lo
     folder.revision = 2
 
     # The store and the live source answer a rate limit.
-    folder.throttled = True
+    folder.throttle_s = PAUSE_S
     engine.script(LEG, RateLimit(PAUSE_S), Fail(transient=True))
     await place.turn()
     sync = await journey.sync()

@@ -42,7 +42,7 @@ MEMORY_EVENT_TYPES: tuple[EventType, ...] = tuple(e for e in EVENT_TYPES if e.st
 # The migration that adds the outbox's source columns: webhook.register accepts
 # `source.state_changed` only once every live replica runs it.
 # tests/unit/test_source_notice_migration.py ties it to the file.
-SOURCE_NOTICE_MIGRATION = 505
+SOURCE_NOTICE_MIGRATION: Final = 505
 # The memory fields of an event that names no memory (an erasure, a source's state
 # change): the identity tuple at its defaults ('-'), no key or id, version 0.
 NO_MEMORY: Final[Mapping[str, Any]] = {

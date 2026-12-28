@@ -1,18 +1,6 @@
 """A source's state notices: one `source.state_changed` to its namespace's webhooks per
-move into or out of a failing state (`server/knowledge/domain/source_state_notices.py`).
-
-The writes that end a turn or edit a source's status (a native turn's state write, a worker
-source's commit, `sources.edit_sync_detail`) record the notice in the detail they write,
-inside the sources lease, so the record lands in the same version as the status
-(`DueNotice.recorded`), and send it once that write returned, outside the lease
-(`sent_on_exit`). A write that raises sends nothing: if it landed anyway, its record holds
-the move back from the retry and that move is lost; if it did not, the retry records the
-move and sends it. Once the write returned, the notice is sent whatever ends the call after
-it, a cancellation included, since the stored record holds it back from every later write.
-Delivery is at most once: that lost move, or an announcement whose outbox insert fails,
-loses its notice, and the source's next move sends the next one. A status another write
-sets is sent by the next of these writes, which compares with the record. Only a source
-whose status every administrator of its namespace reads sends (`record`).
+move into or out of a failing state, recorded with the state write and sent once it
+returned. The rules: `docs/architecture/document-sources.md`, "State notices".
 """
 
 from __future__ import annotations
@@ -39,12 +27,10 @@ _NAMESPACE_STATUS_MODES = frozenset({"shared", "worker"})
 def record(
     src: KnowledgeSource, after: dict[str, Any], *, waits_for_person: bool = False
 ) -> Notice | None:
-    """The notice the write of `after` sends, recorded in `after` itself; None when no
-    notice is due, and for a source whose status not every administrator of its namespace
-    reads. Only a shared or worker source shared with its namespace sends: the webhooks
-    must not learn of a source its readers do not all see. At most one notice of a
-    transition per `source_probe_interval_seconds`, unless `after` starts no turn until a
-    person acts (`waits_for_person`)."""
+    """The notice the write of `after` sends, recorded in `after` itself (`noted`, spaced by
+    `source_probe_interval_seconds`); None when none is due or not every administrator of
+    the namespace reads the source's status."""
+    # The webhooks must not learn of a source the namespace's readers do not all see.
     if src.access != NAMESPACE_ACCESS or src.credential_mode not in _NAMESPACE_STATUS_MODES:
         return None
     return noted(
@@ -59,7 +45,7 @@ def record(
 class DueNotice:
     """The notice of the state write that returned inside a `sent_on_exit` block."""
 
-    due: tuple[KnowledgeSource, Notice] | None = None
+    pending: tuple[KnowledgeSource, Notice] | None = None
 
     @contextmanager
     def recorded(
@@ -71,22 +57,20 @@ class DueNotice:
         notice = record(src, after, waits_for_person=waits_for_person)
         yield
         if notice is not None:
-            self.due = (src, notice)
+            self.pending = (src, notice)
 
 
 @asynccontextmanager
 async def sent_on_exit() -> AsyncIterator[DueNotice]:
-    """Send the notice the block marked due when it exits, however it exits: a step that
-    fails after the write returned (a lease release, a later check) must not lose a notice
-    the stored record already holds back, and a cancelled request, which anyio cancels
-    again at every await, still finishes the send (`finish_cleanup`). Entered before the
-    sources lease, so the send waits for no lease."""
-    notice = DueNotice()
+    """Send the notice the block marked due when it exits, however it exits, a cancelled
+    request included (`finish_cleanup`): the stored record already holds it back from every
+    later write. Entered before the sources lease, so the send waits for no lease."""
+    due = DueNotice()
     try:
-        yield notice
+        yield due
     finally:
-        if notice.due is not None:
-            await finish_cleanup(send(*notice.due), name="knowledge.source.notices")
+        if due.pending is not None:
+            await finish_cleanup(send(*due.pending), name="knowledge.source.notices")
 
 
 async def send(src: KnowledgeSource, notice: Notice) -> None:
