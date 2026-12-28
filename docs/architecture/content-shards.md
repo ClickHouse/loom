@@ -565,11 +565,12 @@ first read and the corrections, so a retried insert adds them once and no later 
 corrections are taken for a duplicate. Two runners that read the same drift would each add
 their correction, so the corrections and the clear are sent only under a fresh workers lease
 ([background workers](failure-and-recovery.md#background-workers)): each attempt, a retry's
-too, is checked after the check's reads, and a runner whose lease went stale sends neither
-and ends its pass, leaving the step to the next runner, which reads it again. An attempt
-sent just before the lease went stale can still land, within its statement deadline. A path
-marks after the last attempt of the write it covers, so no recount that read before that
-attempt landed clears its mark. The pass holds no lease of its own and runs no mutation.
+included, starts only once the lease is found fresh after the step's reads, and a stale
+runner sends neither and ends its pass, leaving the step, or the mark, to the next runner.
+An attempt sent just before the lease went stale can still land, within its statement
+deadline. A path marks after the last attempt of the write it covers, so no recount that
+read before that attempt landed clears its mark. The pass holds no lease of its own and runs
+no mutation.
 
 ## Vectors of record
 

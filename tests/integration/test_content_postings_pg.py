@@ -4,10 +4,9 @@ a retried delta adds nothing; the marked namespace's recount corrects a delta co
 in one term range or several and with heavy terms read in document slices, finds nothing in
 exact counts, and repeats a pass killed before it clears the mark; a pass whose lease went
 stale after its reads writes nothing; a batch in flight at a read holds back only the keys
-its document holds; the statistics leave out what a reader of
-the namespace may not see; and the lexical leg reads a bounded range of a term at any number
-of parts, a stale posting count changes only what it reads, and a narrow reader's leg finds
-its best rows."""
+its document holds; the statistics leave out what a reader of the namespace may not see; and
+the lexical leg reads a bounded range of a term at any number of parts, a stale posting
+count changes only what it reads, and a narrow reader's leg finds its best rows."""
 
 from __future__ import annotations
 
@@ -250,17 +249,22 @@ async def test_a_runner_whose_lease_went_stale_after_its_reads_writes_nothing(
         pass_context.clear()  # this task's copy of the context: outside the stale pass
         return await content_recount.recount([shard])
 
+    # Asserted after the stale pass: an assertion inside the patched read would be caught
+    # as that namespace's failure and hidden.
+    next_result: content_recount.Result | None = None
+
     async def next_runner_reads_the_same_drift(*args: Any) -> bool:
-        nonlocal stale
+        nonlocal stale, next_result
         if not stale:
             stale = True
-            result = await asyncio.create_task(next_runner())
-            assert result.recounted == 1 and result.corrections == len(twice)
+            next_result = await asyncio.create_task(next_runner())
         return await written_since(*args)
 
     stale = False
     monkeypatch.setattr(store, "written_since", next_runner_reads_the_same_drift)
     await _stale_pass(shard)
+    assert next_result is not None
+    assert next_result.recounted == 1 and next_result.corrections == len(twice)
     assert await documents.term_df(c, ns) == documents.expected((plain, True))
     assert not await _marked(c, ns)
 
