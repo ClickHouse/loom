@@ -21560,7 +21560,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      after 1.4 is a full stop. N reads the vectors of every namespace but a
      derived shadow from the copy, whatever its row says, as N-1 reads every
      `ready` one (rule 878), and writes every copy row with no gate but a derived
-     shadow's (`chunk_writes.shadow_copied`, rule 1025): N-1 writes and
+     shadow's (`chunk_writes.shadow_copied`, rule 1026): N-1 writes and
      erases the copy too. One read of N is the exception: an access mirror's per-item
      read ranks its chunks' own vectors, which a mirror keeps. N stores a chunk of a
      namespace whose vector is in the copy
@@ -25513,7 +25513,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_scoped_record_rows_sql.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1025. **A derived shadow's chunks are copied by label set and read as key ranges of the
+1026. **A derived shadow's chunks are copied by label set and read as key ranges of the
       copy once every live process runs migration 507** (migration 507, a gate with no
       statement; no setting, no wire field added or removed). N-1 writes a shadow's
       chunks with no copy row, and its search would rank a shadow's copy rows beside its
