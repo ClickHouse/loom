@@ -396,6 +396,15 @@ def newest_label(order: str = "version") -> str:
     return ", ".join(f"argMax({c}, {order}) AS {c}" for c in ("reach_removed", "label_set_id"))
 
 
+def newest_writer(table: str, order: str = "version") -> str:
+    """The writer of a group's row with the greatest `order` on `table`, which names it
+    (`OWN_ACTOR_COLUMNS`), under its column's name: an argMax read whose HAVING tests the
+    condition rendered on `table` selects it beside `newest_label`, where an own-row term
+    tests it."""
+    column = OWN_ACTOR_COLUMNS[table]
+    return f"argMax({column}, {order}) AS {column}"
+
+
 def head_defaults() -> dict[str, Any]:
     """`HEAD_COLUMNS` as a new row stores them: fresh lists, never shared."""
     return {c: list(v) if isinstance(v, tuple) else v for c, v in HEAD_COLUMNS.items()}
@@ -1282,6 +1291,14 @@ def without_shadows(scope: LabelScope) -> LabelScope:
     return beside_write(scope, 0)
 
 
+def without_requested(scope: LabelScope) -> LabelScope:
+    """`scope` with no version an open publication request lets in (`LabelScope.requested`):
+    for a read of the live heads (`REQUESTED_TABLES`) that reports on a namespace's rows or
+    reads beside the rows an answer serves (a namespace check, a finding's evidence, a
+    code answer's lessons), which a request holder reads as any other reader does."""
+    return replace(scope, requested={}) if scope.requested else scope
+
+
 def withheld_scope(scope: LabelScope) -> LabelScope:
     """What the request's audience withheld for their label under `scope`: the rows of the
     sets its caller reads and the audience does not (`LabelScope.withhold`), under the same
@@ -1813,8 +1830,12 @@ def kept_read(scope: LabelScope, target: str) -> frozenset[int] | None:
 # A place in a statement for `scope`'s condition (`fill`): `/*label*/` for the whole
 # condition and `/*key*/` for the names alone, each optionally over an alias (`/*label:m*/`);
 # `/*newest_label*/` for the label columns of an argMax read's newest version (by `version`,
-# or by the column after a colon), and `/*label_columns*/` for the columns themselves.
-_PLACE: Final = re.compile(r"/\*(label_columns|newest_label|label|key)(?::(\w+))?\*/")
+# or by the column after a colon), and `/*label_columns*/` for the columns themselves. A
+# place named like one of them that `fill` does not render (`/*<name>_label*/`,
+# `/*newest_<name>*/`) is its statement's own filler's, to render before `fill`: left in, it
+# would stay a comment, and the statement would fail to parse or read past the condition.
+_PLACE: Final = re.compile(r"/\*(label_columns|newest_\w+|\w+_label|label|key)(?::(\w+))?\*/")
+_FILLED: Final = frozenset({"label_columns", "newest_label", "label", "key"})
 
 
 def fill(
@@ -1835,12 +1856,15 @@ def fill(
     nothing to leave out selects none: `/*newest_label*/` adds each group's newest version
     of them (`newest_label`; `/*newest_label:newest*/` orders by `newest`), and
     `/*label_columns*/` the columns of the row itself, which take no alias: a place that
-    names one raises ValueError. `table` renders both places as `namespaces_sql` does."""
+    names one raises ValueError, as does a place named like these that `fill` does not
+    render (`_PLACE`). `table` renders both places as `namespaces_sql` does."""
     rendered: dict[str, str] = {}
 
     def term(place: re.Match[str]) -> str:
         if place[0] not in rendered:
             kind, arg = place[1], place[2] or ""
+            if kind not in _FILLED:
+                raise ValueError(f"{place[0]}: a place its statement's own filler renders")
             if kind == "label_columns" and arg:
                 raise ValueError(f"{place[0]}: the row's own label columns take no alias")
             if kind in ("label", "key"):

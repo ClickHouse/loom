@@ -646,7 +646,7 @@ def _live_heads_sql(label: LabelScope, params: dict[str, Any], own_actor: str = 
         entries = "argMax(input_namespaces, version) AS input_namespaces"
         columns = f", {label_scope.newest_label()}, {entries}"
     if own_actor or label.own_only:
-        columns += ", argMax(actor, version) AS actor"
+        columns += f", {label_scope.newest_writer('loom.memory')}"
     if label.requested:
         columns += ", argMax(content_sha256, version) AS content_sha256"
     return f"""
@@ -3866,11 +3866,13 @@ async def live_revisions(
     the live head a read by key selects within both scopes, including a row in a
     readable shadow. Its id, version and redaction state must still agree.
     Review excludes expired rows before choosing the head. Findings can cite them.
-    With `noted`, note the served head's label for an audit that names this key."""
+    With `noted`, note the served head's label for an audit that names this key. A report
+    cites the namespace's rows, so no version an open publication request lets in is read
+    (`label_scope.without_requested`)."""
     if not memory_ids and not identities:
         return []
     ch = ch or _default_client()
-    label = await label_scope.scope(org, [namespace])
+    label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
     # Under Postgres the authority picks the winner after this read.
     # Allow a candidate under each readable name until then.
     names = len(label_scope.read_names(label, table="loom.memory"))

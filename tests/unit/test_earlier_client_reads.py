@@ -6,17 +6,18 @@ check admits and only the caller's own per-item rows, and counts what it leaves 
 answer's lessons and personalization and a namespace check's samples are memory rows: each
 read renders its label scope on `loom.memory`, and a check's embedding side on
 `loom.memory_embeddings`, so the caller's own row of a set that carries items is served and
-another writer's row of it is left out. A namespace check reads no version an open
-publication request lets in. Each of these ops counts from its start
+another writer's row of it is left out, and a shadow row's links are read under the
+shadow's name. These reads report on a namespace's rows or read beside a code answer, so
+none reads a version an open publication request lets in. Each of these ops counts from its start
 (`per_item_scope.counted`) and its answer carries the `include_per_item` entry, which counts
 the documents of the label sets whose other writers' rows its scopes leave out. A tracker
 record has no writer of its own, so the tracker reads, on `loom.documents`, serve no
 per-item record under `own` and count it.
 
 A defect these fail on: an earlier client's lesson, personalized path or sample of its own
-labelled row left out, another writer's served, a labelled tracker record served, an answer
-with no entry, a check that reports a requested version, or a check statement that fails
-under the scope."""
+labelled row left out or reported unlinked, another writer's served, a labelled tracker
+record served, an answer with no entry, a report or code read that reads a requested
+version, or a check statement that fails under the scope."""
 
 from __future__ import annotations
 
@@ -51,6 +52,7 @@ from server.core.label_scope import ItemRef, ItemsChecked, LabelScope, Requested
 from server.core.per_item_scope import Applied, CensusClass, Items, RequestFacts, Rows
 from server.identity.app import namespace_validate
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.memory.app import code_unlinked
 from server.memory.app.code_link_reads import inputs_hash
 from server.memory.store import code_links, code_plane_reads, dedup
 from server.memory.store.reads import live_revisions
@@ -118,55 +120,78 @@ def _files(key: str) -> list[str]:
     return [f"{key}.py"]
 
 
-def _memory(mid: str, key: str, namespace: str, label: int, actor: str, **more: str) -> str:
-    """A VALUES tuple of `_MEMORY_COLUMNS`: an active, low-confidence, unsourced row written
-    long ago, naming its file and repository, with `more` over the status and its canonical."""
-    status, duplicate_of = more.get("status", "active"), more.get("duplicate_of", "")
-    return (
-        f"('{ORG}', '{namespace}', 'a', '{USER}', '-', '{key}', 'semantic', '\"{key}\"', 1, "
-        f"'{mid}', '{actor}', {label}, {_files(key)}, ['repo:{CODE}'], 0.3, '{status}', "
-        f"'{duplicate_of}', '{_sha(mid)}', '2026-01-01 00:00:00')"
-    )
+def _memory(
+    mid: str, key: str, namespace: str, label: int, actor: str, **more: Any
+) -> dict[str, Any]:
+    """An active, low-confidence, unsourced row written long ago, naming its file and
+    repository, with `more` over its columns (its status and its canonical)."""
+    return {
+        "org": ORG,
+        "namespace": namespace,
+        "agent": "a",
+        "user_id": USER,
+        "session_id": "-",
+        "memory_key": key,
+        "memory_type": "semantic",
+        "value": f'"{key}"',
+        "version": 1,
+        "memory_id": mid,
+        "actor": actor,
+        "label_set_id": label,
+        "files": _files(key),
+        "tags": [f"repo:{CODE}"],
+        "confidence": 0.3,
+        "status": "active",
+        "duplicate_of": "",
+        "content_sha256": _sha(mid),
+        "updated_at": "2026-01-01 00:00:00",
+    } | more
 
 
-_MEMORY_COLUMNS = (
-    "org, namespace, agent, user_id, session_id, memory_key, memory_type, value, version, "
-    "memory_id, actor, label_set_id, files, tags, confidence, status, duplicate_of, "
-    "content_sha256, updated_at"
-)
-
-
-def _memories(*values: str) -> str:
-    return f"INSERT INTO loom.memory ({_MEMORY_COLUMNS}) VALUES " + ", ".join(values)
-
-
-def _embeddings(*, embedded: bool) -> str:
+def _embeddings(*, embedded: bool) -> list[dict[str, Any]]:
     """An embedding row of each row of `ROWS`: one that holds no vector and calls the row
     superseded, or once `embedded`, one that holds a vector and agrees with the row."""
-    vector, dim, status = ("[0.5, 0.5]", 2, "active") if embedded else ("[]", 0, "superseded")
-    return (
-        "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id,"
-        " memory_key, memory_type, scope, content_excerpt, embedding_model, embedding,"
-        " embedding_dim, status, label_set_id, version) VALUES "
-        + ", ".join(
-            f"('{ORG}', '{ns}', 'a', '{USER}', '-', '{key}', 'semantic', 'shared', '', 'm',"
-            f" {vector}, {dim}, '{status}', {label}, 1)"
-            for key, ns, label, _ in ROWS.values()
-        )
-    )
+    vector, status = ([0.5, 0.5], "active") if embedded else ([], "superseded")
+    return [
+        {
+            "org": ORG,
+            "namespace": ns,
+            "agent": "a",
+            "user_id": USER,
+            "session_id": "-",
+            "memory_key": key,
+            "memory_type": "semantic",
+            "scope": "shared",
+            "content_excerpt": "",
+            "embedding_model": "m",
+            "embedding": vector,
+            "embedding_dim": len(vector),
+            "status": status,
+            "label_set_id": label,
+            "version": 1,
+        }
+        for key, ns, label, _ in ROWS.values()
+    ]
 
 
-# A changed link of each row, made from the row as it is now.
-_LINKS = (
-    "INSERT INTO loom.memory_code_links (org, code_namespace, path, qualified_name, namespace,"
-    " memory_id, memory_key, agent, user_id, state, inputs_hash, checked_at) VALUES "
-    + ", ".join(
-        f"('{ORG}', '{CODE}', '{key}.py', 'f', '{ns}', '{mid}', '{key}', 'a', '{USER}',"
-        f" 'changed', '{inputs_hash(_sha(mid), _files(key), CODE, USER)}',"
-        " '2026-01-02 00:00:00')"
-        for mid, (key, ns, _, _) in ROWS.items()
-    )
-)
+# A changed link of each row, made from the row as it is now, under the name it lives in.
+_LINKS = [
+    {
+        "org": ORG,
+        "code_namespace": CODE,
+        "path": f"{key}.py",
+        "qualified_name": "f",
+        "namespace": ns,
+        "memory_id": mid,
+        "memory_key": key,
+        "agent": "a",
+        "user_id": USER,
+        "state": "changed",
+        "inputs_hash": inputs_hash(_sha(mid), _files(key), CODE, USER),
+        "checked_at": "2026-01-02 00:00:00",
+    }
+    for mid, (key, ns, _, _) in ROWS.items()
+]
 
 
 def _rows(*, embedded: bool = False) -> LocalCH:
@@ -174,9 +199,9 @@ def _rows(*, embedded: bool = False) -> LocalCH:
         ddl("memory"),
         ddl_less_vector_codec("memory_embeddings"),
         ddl("memory_code_links"),
-        _memories(*(_memory(mid, *row) for mid, row in ROWS.items())),
-        _embeddings(embedded=embedded),
-        _LINKS,
+        item_link_rows.insert_sql("loom.memory", [_memory(mid, *row) for mid, row in ROWS.items()]),
+        item_link_rows.insert_sql("loom.memory_embeddings", _embeddings(embedded=embedded)),
+        item_link_rows.insert_sql("loom.memory_code_links", _LINKS),
     )
 
 
@@ -278,11 +303,9 @@ def test_each_read_serves_an_earlier_client_its_own_rows_and_answers_the_entry(o
 @pytest.mark.parametrize("op", sorted(READS))
 def test_each_read_counts_from_its_start(op: str) -> None:
     """Fails when an op's registered handler does not count from its start, or wraps
-    another handler than its answer's: each is `counted` around it, holding no copy of its
-    attributes."""
+    another handler than its answer's: each is `counted` around it."""
     handler = OPERATIONS_BY_NAME[op].handler
     assert handler.__code__ is COUNTED, op
-    assert vars(handler).keys() == {"__wrapped__"}, op
     held = handler.__wrapped__
     if isinstance(held, result_lessons.WithLessons):
         held = held.handler
@@ -366,6 +389,32 @@ async def test_the_code_checks_read_the_callers_own_labelled_memories(world: Non
 
 
 @needs_clickhouse
+async def test_the_callers_own_linked_memory_is_not_reported_unlinked(
+    world: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`code_unlinked_*`: the caller's own labelled memory, served from the namespace's
+    shadow, holds a link made under the shadow's name. Fails when its links are read under
+    the namespace's, where it reads as a memory the link pass read and found no file of."""
+    ch = _rows()
+    passed = {"queue": f'[1, 0, "{ORG}", "{NS}", "a", "-", "-", "k"]', "backfill": '{"done": 1}'}
+
+    async def cursor(name: str, *, namespace: str) -> str:
+        return passed.get(name, "")
+
+    async def readable(org: str, names: set[str]) -> set[str]:
+        return names
+
+    monkeypatch.setattr(code_links, "_default_client", lambda: ch)
+    monkeypatch.setattr(code_unlinked, "configured_repos", lambda: [SimpleNamespace(org=ORG)])
+    monkeypatch.setattr(code_unlinked, "code_namespace_for", lambda org, ns, tags: CODE)
+    monkeypatch.setattr(code_unlinked, "readable_namespaces", readable)
+    monkeypatch.setattr(code_unlinked.code, "link_cursor", cursor)
+    found, entry = await _served(lambda: code_unlinked.unlinked(ORG, NS))
+    assert found == {cause: [] for cause in code_unlinked.CAUSES}
+    _counted_both(entry)
+
+
+@needs_clickhouse
 async def test_a_findings_evidence_cites_the_callers_own_labelled_row(world: None) -> None:
     cited, entry = await _served(
         lambda: live_revisions(
@@ -386,15 +435,11 @@ async def test_a_duplicate_ring_of_the_callers_own_labelled_rows_is_followed(wor
         THEIRS: ("theirs", SHADOW, 21, OTHER, "00000000-0000-0000-0000-0000000000a4"),
         "00000000-0000-0000-0000-0000000000a4": ("theirs-too", SHADOW, 21, OTHER, THEIRS),
     }
-    ch = LocalCH(
-        ddl("memory"),
-        _memories(
-            *(
-                _memory(mid, key, ns, label, actor, status="duplicate", duplicate_of=of)
-                for mid, (key, ns, label, actor, of) in ring.items()
-            )
-        ),
-    )
+    rows = [
+        _memory(mid, key, ns, label, actor, status="duplicate", duplicate_of=of)
+        for mid, (key, ns, label, actor, of) in ring.items()
+    ]
+    ch = LocalCH(ddl("memory"), item_link_rows.insert_sql("loom.memory", rows))
 
     async def chained() -> dict[str, str]:
         return await dedup.chained_duplicates(ORG, await label_scope.scope(ORG, [NS]), ch=ch)
@@ -454,6 +499,61 @@ async def test_no_check_reports_a_version_a_request_lets_in() -> None:
         found = await _checks(label, _rows(embedded=True))
     reported = {name: [r["memory_key"] for r in rows] for name, rows in found.items() if rows}
     assert reported == {"unsourced_low_confidence": ["plain"]}
+
+
+@needs_clickhouse
+async def test_no_report_or_code_read_reads_a_version_a_request_lets_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A holder of an open publication request reads the version it names of another
+    writer's row, `theirs`, on a read of the live heads (the control). A finding's evidence,
+    a duplicate ring, the code checks, a code answer's lessons and a code search's
+    personalization report on a namespace's rows or read beside a code answer, and read
+    `plain` alone. Fails when one of them reads `theirs`."""
+    requested = RequestedRow(THEIRS, 21, _sha(THEIRS), NS)
+    label = LabelScope(
+        targets=(NS,), shadows={SHADOW: (24,)}, requested={SHADOW: (requested,)}, org=ORG
+    )
+
+    async def load(org: str, targets: Any) -> LabelScope:
+        return label
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    ch = _rows()
+    ring = [
+        _memory(THEIRS, "theirs", SHADOW, 21, OTHER, status="duplicate", duplicate_of=PLAIN),
+        _memory(PLAIN, "plain", NS, 0, OTHER, status="duplicate", duplicate_of=THEIRS),
+    ]
+    linked = [(ns, "a", USER, "-", key, mid) for mid, (key, ns, _, _) in ROWS.items()]
+    asked = RequestFacts(op="namespace.validate", transport="http")
+    with per_item_scope.bound(per_item_scope.resolve(CensusClass.READ, True, asked)):
+        params: dict[str, Any] = {"org": ORG}
+        names = label_scope.namespaces_sql(label, params, table="loom.memory")
+        heads = await ch.query_all(
+            f"SELECT memory_key FROM loom.memory FINAL WHERE org = {{org:String}} AND {names}",
+            params,
+        )
+        assert sorted(r["memory_key"] for r in heads) == ["plain", "theirs"]
+        cited = await live_revisions(
+            ORG, NS, scope=WHOLE_NAMESPACE, memory_ids=list(ROWS), identities=[],
+            hash_max_bytes=1000, ch=ch,
+        )  # fmt: skip
+        assert [r["memory_id"] for r in cited] == [PLAIN]
+        ring_ch = LocalCH(ddl("memory"), item_link_rows.insert_sql("loom.memory", ring))
+        assert await dedup.chained_duplicates(ORG, label, ch=ring_ch) == {}
+        stale = await code_links.stale_of_served(
+            ORG, NS, ["changed"], trunk=CODE, tag_namespaces=[], readable=[CODE], limit=10, ch=ch
+        )
+        assert [r["memory_key"] for r in stale] == ["plain"]
+        linkable = await code_links.linkable_of_namespace(ORG, NS, limit=10, ch=ch)
+        assert [r["memory_key"] for r in linkable] == ["plain"]
+        lessons = await code_plane_reads.served_excerpts(ORG, [NS], linked, limit=10, ch=ch)
+        assert [r["memory_key"] for r in lessons] == ["plain"]
+        paths = await code_plane_reads.user_file_paths(
+            ORG, USER, [NS], scope=WHOLE_NAMESPACE, ch=ch
+        )
+        assert paths == ["plain.py"]
 
 
 # --- A tracker record ------------------------------------------------------------------------

@@ -312,7 +312,7 @@ async def test_unembedded_ages_a_row_from_its_updated_at() -> None:
         vectors,
     )
     params: dict[str, Any] = {"org": "o", "lim": 10, "grace": 600, "keys": []}
-    sql = nv._filled(nv._CHECKS["unembedded"][2], label_scope.every_row("ns"), params)
+    sql = nv.check_sql("unembedded", label_scope.every_row("ns"), params)
     rows = await local.query_all(sql, params=params)
     assert [r["memory_key"] for r in rows] == ["stalled"]
 

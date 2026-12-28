@@ -149,12 +149,13 @@ async def unlinked(
             h["mid"]: code_namespace_for(org, namespace, list(h.get("tags") or [])) for h in heads
         }
         readable = await readable_namespaces(org, set(named.values()) - {""})
+    # A served row of the namespace's derived shadow is linked, and read by the link pass,
+    # under the shadow's name.
+    names = sorted({str(h["namespace"]) for h in heads})
     made: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for a in await store.link_states(
-        org, namespace, [m for m, c in named.items() if c in readable]
-    ):
+    for a in await store.link_states(org, names, [m for m, c in named.items() if c in readable]):
         made[a["mid"]].append(a)
-    read: _Pass | _Revisions | None = None
+    reads: dict[str, _Pass | _Revisions] = {}
     for h in heads:
         cns = named[h["mid"]]
         row = {"memory_key": str(h["memory_key"]), "memory_id": str(h["mid"])}
@@ -169,10 +170,11 @@ async def unlinked(
             waits = "index" if any(a["qualified_name"] == AWAITING_INDEX for a in mine) else "trunk"
             out[PENDING].append(row | {"waits_for": waits})
             continue
-        if read is None and pg.enabled():
-            read = await _Revisions.read(org, namespace, heads)
-        read = read or await _Pass.read()
-        if not read.has_read(org, h):
+        # Under Postgres the pass's progress is kept per namespace; otherwise it is one.
+        name = str(h["namespace"]) if pg.enabled() else ""
+        if name not in reads:
+            reads[name] = await (_Revisions.read(org, name, heads) if name else _Pass.read())
+        if not reads[name].has_read(org, h):
             out[PENDING].append(row | {"waits_for": "link_pass"})
         else:
             out[FILE_NOT_INDEXED if h.get("files") else NAME_UNRESOLVED].append(row)

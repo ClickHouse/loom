@@ -1101,7 +1101,9 @@ async def stale_of_served(
     code, the newest checked of each memory, newest first; `total` counts their memories.
     A stale mark is left out once cleared: `code_change.standing`'s rule in SQL.
     A memory's code namespace is `trunk`, else that of the first (repo tag, namespace) of
-    `tag_namespaces` it is tagged."""
+    `tag_namespaces` it is tagged. A report of the namespace's rows: the caller's own are
+    read (`own`), and no version an open publication request lets in
+    (`label_scope.without_requested`)."""
     keys = "AND memory_key IN {mks:Array(String)}" if memory_keys is not None else ""
     params: dict[str, Any] = {
         "org": org,
@@ -1116,7 +1118,9 @@ async def stale_of_served(
     }
     # The links hold no label column: they are read by the namespace's names, and each
     # is served only with its memory, whose read takes the whole condition after FINAL.
-    names, key = await label_scope.terms(params, org=org, targets=[namespace], table="loom.memory")
+    label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
+    names = label_scope.namespaces_sql(label, params, table="loom.memory")
+    key = label_scope.key_sql(label, params, table="loom.memory")
     narrow = f"org = {{org:String}} AND {key} AND state IN {{states:Array(String)}} {keys}"
     cns_now = (
         "if({trunk:String} != '', {trunk:String}, arrayElement({tag_cns:Array(String)}, "
@@ -1168,10 +1172,12 @@ async def linkable_of_namespace(
     """Up to `limit` of the namespace's served memories the link pass may link (no raw
     tool observation: a key that starts `obs:`), those under `memory_keys` when given,
     the last written first: each one's identity, `mid`, value, tags, files, `sha` and
-    version."""
+    version. A report of the namespace's rows: the caller's own are read (`own`), and no
+    version an open publication request lets in (`label_scope.without_requested`)."""
     keys = "AND memory_key IN {mks:Array(String)} " if memory_keys is not None else ""
     params: dict[str, Any] = {"org": org, "mks": list(memory_keys or []), "lim": int(limit)}
-    names = await label_scope.where(params, org=org, targets=[namespace], table="loom.memory")
+    label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
+    names = label_scope.namespaces_sql(label, params, table="loom.memory")
     return await (ch or _default_client()).query_all(
         "SELECT namespace, agent, user_id, session_id, memory_key, "
         "toString(memory_id) AS mid, value, tags, files, "
@@ -1184,9 +1190,14 @@ async def linkable_of_namespace(
 
 
 async def link_states(
-    org: str, namespace: str, memory_ids: Sequence[str], *, ch: _CHClient | None = None
+    org: str,
+    namespaces: Sequence[str],
+    memory_ids: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The live links of these memories of `namespace`, each as its `mid`, code_namespace,
+    """The live links of these memories of `namespaces`, the names their rows live in (a
+    shadow row's links carry the shadow's), each as its `mid`, code_namespace,
     qualified_name, state and inputs_hash."""
     if not memory_ids:
         return []
@@ -1196,9 +1207,10 @@ async def link_states(
         "SELECT toString(memory_id) AS mid, code_namespace, qualified_name, "
         f"CAST(state AS String) AS state, inputs_hash {_LIVE}"
         + _by_index(
-            "org = {org:String} AND namespace = {ns:String} AND memory_id IN {ids:Array(UUID)}"
+            "org = {org:String} AND namespace IN {ns:Array(String)}"
+            " AND memory_id IN {ids:Array(UUID)}"
         ),
-        {"org": org, "ns": namespace, "ids": sorted(set(memory_ids))},
+        {"org": org, "ns": sorted(set(namespaces)), "ids": sorted(set(memory_ids))},
         "ids",
     )
 

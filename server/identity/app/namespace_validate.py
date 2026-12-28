@@ -33,7 +33,6 @@ Severity is fixed per check, not per row:
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import functools
 import logging
 from collections import Counter
@@ -515,19 +514,31 @@ _CONTRACT: dict[str, RuleContract] = {
 }
 
 
+def check_sql(name: str, label: label_scope.LabelScope, params: dict[str, Any]) -> str:
+    """The statement of the check `name` (`_CHECKS`) under `label`, every value bound in
+    `params`, as `_validate` runs it: how a caller outside this module fills one, since
+    `label_scope.fill` refuses the places only `_filled` renders."""
+    return _filled(_CHECKS[name][2], label, params)
+
+
 def _filled(sql: str, label: label_scope.LabelScope, params: dict[str, Any]) -> str:
-    """`sql` with `label`'s condition at each of its places, every value bound in `params`:
-    rendered on loom.memory, whose own rows name their writer, and at `/*embedded_label*/`
-    on loom.memory_embeddings, whose own rows are read through the memory row they embed
-    (`label_scope.OWN_ACTOR_KEYS`). An argMax read of loom.memory selects each group's
-    newest writer at `/*newest_writer*/` while the condition reads the label columns
-    (`LabelScope.reads_labels`): its HAVING tests it of an own row."""
+    """`sql`, a statement of `_CHECKS`, with `label`'s condition at each of its places,
+    every value bound in `params`: rendered on loom.memory, whose own rows name their
+    writer, and at `/*embedded_label*/` on loom.memory_embeddings, whose own rows are read
+    through the memory row they embed (`label_scope.OWN_ACTOR_KEYS`). An argMax read of
+    loom.memory selects each group's newest writer at `/*newest_writer*/` while the
+    condition reads the label columns (`LabelScope.reads_labels`): its HAVING tests it of
+    an own row. The checks report on the namespace's rows, so they read no version an open
+    publication request lets in (`label_scope.without_requested`): such a version is read
+    on loom.memory alone (`label_scope.REQUESTED_TABLES`), and a check that pairs a memory
+    row with its embedding row would report it unembedded."""
+    label = label_scope.without_requested(label)
     if "/*embedded_label*/" in sql:
         embedded = label_scope.namespaces_sql(
             label, params, prefix="le", table="loom.memory_embeddings"
         )
         sql = sql.replace("/*embedded_label*/", embedded)
-    writer = ", argMax(actor, version) AS actor" if label.reads_labels else ""
+    writer = f", {label_scope.newest_writer('loom.memory')}" if label.reads_labels else ""
     return label_scope.fill(
         sql.replace("/*newest_writer*/", writer), label, params, table="loom.memory"
     )
@@ -537,11 +548,7 @@ def _sql_checks(
     ch: CHClient, label: label_scope.LabelScope, params: dict[str, Any]
 ) -> Iterator[tuple[str, str, str, Callable[[], Awaitable[list[dict[str, Any]]]]]]:
     """Each check of `_CHECKS`, its severity and detail, with the read that runs it under
-    `label`, filled as it is reached. The checks report on the namespace's rows, so they read
-    no version an open publication request lets in (`LabelScope.requested`): such a version
-    is read on loom.memory alone (`label_scope.REQUESTED_TABLES`), and a check that pairs a
-    memory row with its embedding row would report it unembedded."""
-    label = dataclasses.replace(label, requested={})
+    `label` (`_filled`), filled as it is reached."""
     for name, (severity, detail, sql) in _CHECKS.items():
         sql = _filled(sql, label, params)
         query = functools.partial(ch.query_all, sql, params=params)
