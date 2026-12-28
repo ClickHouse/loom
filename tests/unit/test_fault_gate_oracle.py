@@ -888,10 +888,10 @@ async def test_a_head_rewritten_while_both_stores_are_read_settles() -> None:
     first = deepcopy(world.snapshot)
     for heads in (world.snapshot.pg_heads, *world.snapshot.ch_heads, *first.ch_heads):
         heads[moved] = ("m-1", 500, False)
-    read, served = _reader([first, *[deepcopy(world.snapshot)] * 2])
+    read, served = _reader([first, *[deepcopy(world.snapshot)] * 4])
     settled = Snapshot()
-    await settle(settled, read, two_stores=True)
-    # Two reads settle k-1, and the third finds the other two as they were.
+    await settle(settled, read, two_stores=True, passes=5)
+    # Two reads settle k-1, and the third finds the other two as they were: no fourth.
     assert len(served) == 3 and settled.pg_heads[moved] == ("m-1", 500, False)
     report = Report()
     reconcile(settled, set(settled.pg_heads), report)

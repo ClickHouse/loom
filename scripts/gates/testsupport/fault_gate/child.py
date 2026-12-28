@@ -583,10 +583,10 @@ def _read_heads(
 # A head's text, the same in both stores: the rest of its key, its memory_id, its version
 # and whether it is tombstoned. Each store sums the first 64 bits of the text's MD5 over a
 # partition (org, namespace) modulo 2^64, beside the count: Postgres has no cityHash64,
-# and both have MD5. A live head's search document has the text of its key and of
-# what a search shows of it (`_PG_SHOWN`): Postgres's from the head, ClickHouse's from the newest
+# and both have MD5. A live head's search document has the text of its key and of what a
+# search shows of it (`_PG_SHOWN`): Postgres's from the head, ClickHouse's from the newest
 # search document with a vector of each live memory row, so the sums differ where a document
-# is missing, of another text or empty.
+# is missing, empty, or of another status or text.
 _PG_MEMORY_TEXT = (
     "concat_ws(E'\\x1f', agent, user_id, session_id, memory_key, memory_id::text,"
     " version::text, CASE WHEN coalesce(row->>'status' = 'tombstoned'"
