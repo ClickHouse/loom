@@ -1506,16 +1506,20 @@ async def held_items(org: str, held: CopySet, *, ch: _CHClient | None = None) ->
 
 
 # The item addresses one copy set holds past a bound, in address order, whose copy the
-# other set holds (`IN`) or does not (`NOT IN`): the other's addresses are read once.
+# other set holds (`IN`) or does not (`NOT IN`). Either set's stored address is its item's
+# address with a suffix after it, so one past the bound is stored past it too: each scan
+# starts at the bound on the table key's `source_uri`, and the other's is read once.
 _ADDRESSES = (
     "SELECT address FROM (SELECT DISTINCT if(endsWith(source_uri, {own_suffix:String}), "
     "substring(source_uri, 1, length(source_uri) - length({own_suffix:String})), "
     "source_uri) AS address FROM loom.documents FINAL "
     "WHERE org = {org:String} AND namespace = {own_ns:String} "
+    "AND source_uri > {after:String} "
     "AND superseded_at IS NULL AND has(tags, {own_tag:String})) "
     "WHERE address > {after:String} AND concat(address, {other_suffix:String}) {held} ("
     "SELECT source_uri FROM loom.documents FINAL "
     "WHERE org = {org:String} AND namespace = {other_ns:String} "
+    "AND source_uri > {after:String} "
     "AND superseded_at IS NULL AND has(tags, {other_tag:String})) "
     "ORDER BY address LIMIT {limit:UInt32}"
 )

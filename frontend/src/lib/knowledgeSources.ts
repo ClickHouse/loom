@@ -7552,8 +7552,8 @@ export const ASSIGN_WORDS = {
   replaced: `A source of this name was replaced while you edited. Review again. ${NOTHING_SAVED}`,
   retiring: `A source of this name is being retired. Try again when it is gone. ${NOTHING_SAVED}`,
   upgrading: `The server is upgrading and cannot take an assignment yet. Try again in a few minutes. ${NOTHING_SAVED}`,
-  widens: (copies: number, grants: number, noun: PlaceNoun) =>
-    `${copies.toLocaleString("en-US")} ${copies === 1 ? "copy becomes" : "copies become"} readable by every reader of this ${noun} (${grants.toLocaleString("en-US")} ${grants === 1 ? "grant" : "grants"}).`,
+  widens: (copies: number, readers: number, noun: PlaceNoun) =>
+    `${copies.toLocaleString("en-US")} ${copies === 1 ? "copy becomes" : "copies become"} readable by every reader of this ${noun}: ${readers.toLocaleString("en-US")} ${readers === 1 ? "person" : "people"} through grants on it${noun === "collection" ? " and the collections above it" : ""}.`,
   narrows: "Copies stop being shown to every reader now; each document is sent again with its list.",
   reviewChanged: "What the change does has changed since its review. Check this review, then confirm again.",
 } as const;

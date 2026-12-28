@@ -25281,16 +25281,23 @@ type OrgDomainVerifyOutput struct {
 	VerifiedAt  string             `json:"verified_at"`
 }
 
+// OrgDuplicateOther is a model used by Loom operations.
+type OrgDuplicateOther struct {
+	Namespace       string  `json:"namespace"`
+	Name            string  `json:"name"`
+	DuplicateReason *string `json:"duplicate_reason,omitempty"`
+}
+
 // OrgDuplicateRow is a model used by Loom operations.
 type OrgDuplicateRow struct {
-	Namespace       string                         `json:"namespace"`
-	Name            string                         `json:"name"`
-	Kind            string                         `json:"kind"`
-	Tenant          string                         `json:"tenant"`
-	Access          string                         `json:"access"`
-	DuplicateReason *string                        `json:"duplicate_reason,omitempty"`
-	Others          *[]KnowledgeSourceRegistration `json:"others,omitempty"`
-	Hidden          *int64                         `json:"hidden,omitempty"`
+	Namespace       string               `json:"namespace"`
+	Name            string               `json:"name"`
+	Kind            string               `json:"kind"`
+	Tenant          string               `json:"tenant"`
+	Access          string               `json:"access"`
+	DuplicateReason *string              `json:"duplicate_reason,omitempty"`
+	Others          *[]OrgDuplicateOther `json:"others,omitempty"`
+	Hidden          *int64               `json:"hidden,omitempty"`
 }
 
 // OrgExportOntologyInput is the request to org.export_ontology.

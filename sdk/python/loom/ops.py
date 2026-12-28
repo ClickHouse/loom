@@ -31845,8 +31845,16 @@ class OrgDuplicateRow(TypedDict, total=False):
     tenant: Required[str]
     access: Required[Literal["namespace", "mirrored", "observed"]]
     duplicate_reason: NotRequired[str]
-    others: NotRequired[list["KnowledgeSourceRegistration"]]
+    others: NotRequired[list["OrgDuplicateOther"]]
     hidden: NotRequired[int]
+
+
+class OrgDuplicateOther(TypedDict, total=False):
+    "Another registration of a duplicate's tenant, in a namespace you read."
+
+    namespace: Required[str]
+    name: Required[str]
+    duplicate_reason: NotRequired[str]
 
 
 class OrgSourceTotals(TypedDict, total=False):

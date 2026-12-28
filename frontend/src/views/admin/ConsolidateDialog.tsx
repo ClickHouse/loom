@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { TextField } from "@clickhouse/click-ui/TextField";
@@ -7,6 +7,7 @@ import {
   type ConsolidateAnswer,
   type ConsolidateOffer,
   type ConsolidateRetiring,
+  type OrgDuplicateRow,
   type SourceAt,
 } from "../../api/knowledgeSources";
 import { createGrant } from "../../api/grants";
@@ -22,6 +23,7 @@ const NOT_SERVED = "This server does not consolidate registrations yet. Try agai
 const NAMED = 20;
 
 const path = (s: SourceAt) => `${s.namespace}/${s.name}`;
+const people = (n: number, more: boolean) => `${fmtInt(n)}${more ? "+" : ""} ${n === 1 && !more ? "person" : "people"}`;
 
 /** What the confirm does with one retiring registration, and what it holds. */
 function retiringLine(r: ConsolidateRetiring): string {
@@ -42,7 +44,7 @@ function decisionsLine(r: ConsolidateRetiring): string {
 function labelledLine(r: ConsolidateRetiring): string | null {
   if (!r.labelled_rows || r.outcome !== "retire") return null;
   const n = `${fmtInt(r.labelled_rows)}${r.labelled_rows_truncated ? "+" : ""}`;
-  return `${n} labelled or kept rows carry an item only it holds: after it retires they are served to nobody and listed for deletion.`;
+  return `${n} labelled or kept rows carry one of its copies that the survivor's copy does not stand in for: after it retires they are served to nobody and listed for deletion.`;
 }
 
 function offerLine(o: ConsolidateOffer): string {
@@ -51,28 +53,36 @@ function offerLine(o: ConsolidateOffer): string {
   const renewals = o.renewal.renewals.length
     ? ` Renews the acknowledgement of ${o.renewal.renewals.map((r) => `${r.namespace}/${r.name}`).join(", ")}.`
     : "";
-  return `Grant ${o.subject} reader on ${o.namespace}: keeps ${fmtInt(o.keeps)} reading.${opens.length ? ` Also opens ${opens.join(", ")}.` : ""}${renewals}`;
+  return `Grant ${o.subject} reader on ${o.namespace}: keeps ${people(o.keeps, false)} reading.${opens.length ? ` Also opens ${opens.join(", ")}.` : ""}${renewals}`;
 }
 
 /**
- * Consolidate… from Health → Sources → Duplicates: `survivor` stays and `retiring` retire
- * into it. The dry run runs as the dialog opens and again after each change: who would lose
- * reach, the grants that keep it (each confirmed on its own, then the dry run runs again),
- * what each retiring registration holds and what the confirm does with it. Items only a
- * retiring registration holds are extended into the survivor's, kept with a reason, or left
- * to go with it. The confirm sends the dry run's hash. `onClose` says whether it ran.
+ * Consolidate… from Health → Sources → Duplicates: the row's registration stays and the
+ * others the admin ticks retire into it, at first those kept with no recorded reason. The
+ * dry run runs as the dialog opens and again after each change, never once the confirm is
+ * sent: who would lose reach, the grants that keep it (each confirmed on its own, then the
+ * dry run runs again), what each retiring registration holds and what the confirm does
+ * with it. Items only a retiring registration holds are extended into the survivor's, kept
+ * with a reason, or left to go with it. The confirm sends the dry run's hash. Only the
+ * newest call's answer is shown. `onClose` says whether it ran.
  */
 export function ConsolidateDialog({
   org,
-  survivor,
-  retiring,
+  row,
   onClose,
 }: {
   org: string;
-  survivor: SourceAt;
-  retiring: SourceAt[];
+  row: OrgDuplicateRow;
   onClose: (done: boolean) => void;
 }) {
+  const survivor = useMemo<SourceAt>(() => ({ namespace: row.namespace, name: row.name }), [row.namespace, row.name]);
+  const [picked, setPicked] = useState<ReadonlySet<string>>(
+    () => new Set(row.others.filter((o) => !o.duplicate_reason).map(path)),
+  );
+  const retiring = useMemo<SourceAt[]>(
+    () => row.others.filter((o) => picked.has(path(o))).map((o) => ({ namespace: o.namespace, name: o.name })),
+    [row.others, picked],
+  );
   const [extend, setExtend] = useState(false);
   // The reason as typed, and as the dry run last read it: it is read once typing leaves it.
   const [draft, setDraft] = useState("");
@@ -81,33 +91,49 @@ export function ConsolidateDialog({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
+  // The newest call: an answer to an older one, a dry run a confirm overtook, is dropped.
+  const latest = useRef(0);
   const keepReason = reason.trim();
 
   const preview = useCallback(async () => {
-    setBusy(true);
+    const call = ++latest.current;
     setError(null);
+    if (!retiring.length) {
+      setAnswer(null);
+      setBusy(false);
+      return;
+    }
+    setBusy(true);
     try {
-      setAnswer(
-        await consolidateSources({
-          org,
-          survivor,
-          retiring,
-          dry_run: true,
-          ...(extend ? { extend: true } : {}),
-          ...(keepReason ? { keep_reason: keepReason } : {}),
-        }),
-      );
+      const out = await consolidateSources({
+        org,
+        survivor,
+        retiring,
+        dry_run: true,
+        ...(extend ? { extend: true } : {}),
+        ...(keepReason ? { keep_reason: keepReason } : {}),
+      });
+      if (call === latest.current) setAnswer(out);
     } catch (e) {
+      if (call !== latest.current) return;
       setAnswer(null);
       setError(isOpAbsent(e) ? NOT_SERVED : humanizeError(e));
     } finally {
-      setBusy(false);
+      if (call === latest.current) setBusy(false);
     }
   }, [org, survivor, retiring, extend, keepReason]);
 
   useEffect(() => {
-    void preview();
-  }, [preview]);
+    if (!done) void preview();
+  }, [preview, done]);
+
+  const pick = (at: string, on: boolean) =>
+    setPicked((held) => {
+      const next = new Set(held);
+      if (on) next.add(at);
+      else next.delete(at);
+      return next;
+    });
 
   const grant = async (offer: ConsolidateOffer) => {
     setBusy(true);
@@ -130,12 +156,13 @@ export function ConsolidateDialog({
     const ok = await confirmAction({
       title: `Consolidate into ${path(survivor)}?`,
       message: losing
-        ? `${fmtInt(losing)}${answer.losing_reach_truncated ? "+" : ""} people stop reading what the retiring copies held. Registrations retired go with their copies.`
+        ? `${people(losing, answer.losing_reach_truncated)} stop reading what the retiring copies held. Registrations retired go with their copies.`
         : "Registrations retired go with their copies.",
       confirmLabel: "Consolidate",
       danger: true,
     });
     if (!ok) return;
+    const call = ++latest.current;
     setBusy(true);
     setError(null);
     try {
@@ -148,16 +175,19 @@ export function ConsolidateDialog({
         ...(extend ? { extend: true } : {}),
         ...(keepReason ? { keep_reason: keepReason } : {}),
       });
+      if (call !== latest.current) return;
       setAnswer(out);
       setDone(true);
     } catch (e) {
-      setError(humanizeError(e));
+      if (call === latest.current) setError(humanizeError(e));
     } finally {
-      setBusy(false);
+      if (call === latest.current) setBusy(false);
     }
   };
 
-  const onlyHere = answer?.retiring.some((r) => r.only_here > 0) ?? false;
+  const onlyHere = answer?.retiring.filter((r) => r.only_here > 0) ?? [];
+  // `extend` adds items only where every registration holding some reads an item list.
+  const extendable = onlyHere.length > 0 && onlyHere.every((r) => r.extendable);
   const losing = answer?.losing_reach ?? [];
   return (
     <Modal
@@ -168,8 +198,21 @@ export function ConsolidateDialog({
     >
       <div className="space-y-4 text-sm">
         <p className="m-0 text-text-muted leading-relaxed">
-          {`${path(survivor)} stays. ${retiring.map(path).join(", ")} retire into it once it holds what they hold.`}
+          {retiring.length
+            ? `${path(survivor)} stays. ${retiring.map(path).join(", ")} retire into it once it holds what they hold.`
+            : `${path(survivor)} stays. Pick the registrations that retire into it.`}
         </p>
+        <section aria-label="Registrations that retire" className="space-y-1">
+          {row.others.map((o) => (
+            <Checkbox
+              key={path(o)}
+              label={`Retire ${path(o)}${o.duplicate_reason ? ` (kept because: ${o.duplicate_reason})` : ""}`}
+              checked={picked.has(path(o))}
+              disabled={busy || done}
+              onCheckedChange={(v) => pick(path(o), v === true)}
+            />
+          ))}
+        </section>
         {answer && (
           <>
             <section aria-label="Who loses reach" className="space-y-1">
@@ -177,7 +220,7 @@ export function ConsolidateDialog({
                 <p className="m-0">No reader of a retiring copy loses reach.</p>
               ) : (
                 <p className="m-0">
-                  {`${fmtInt(losing.length)}${answer.losing_reach_truncated ? "+" : ""} people would lose reach: ${losing.slice(0, NAMED).join(", ")}${losing.length > NAMED ? ", …" : ""}`}
+                  {`${people(losing.length, answer.losing_reach_truncated)} would lose reach: ${losing.slice(0, NAMED).join(", ")}${losing.length > NAMED ? ", …" : ""}`}
                 </p>
               )}
               {answer.offers.map((o) => (
@@ -206,12 +249,12 @@ export function ConsolidateDialog({
             </section>
           </>
         )}
-        {onlyHere && !done && (
+        {!done && (onlyHere.length > 0 || extend || draft) && (
           <section aria-label="Items only a retiring copy holds" className="space-y-2">
             <Checkbox
               label="Add their items to the survivor's"
               checked={extend}
-              disabled={busy || !!keepReason}
+              disabled={busy || !!keepReason || (!extend && !extendable)}
               onCheckedChange={(v) => setExtend(v === true)}
             />
             <TextField
@@ -230,7 +273,12 @@ export function ConsolidateDialog({
         <Button type="secondary" htmlType="button" disabled={busy} onClick={() => onClose(done)}>
           Close
         </Button>
-        <Button type="danger" htmlType="button" disabled={busy || done || !answer} onClick={() => void confirm()}>
+        <Button
+          type="danger"
+          htmlType="button"
+          disabled={busy || done || !answer || !retiring.length}
+          onClick={() => void confirm()}
+        >
           Consolidate
         </Button>
       </ModalFooter>

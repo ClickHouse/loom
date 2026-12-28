@@ -85,7 +85,10 @@ def test_a_widening_without_its_hash_prints_the_preview_and_the_confirming_comma
         "This widens who reads the copies: every reader of docs reads them once you confirm."
     )
     assert "Copies now: 7, 2 with a list past its bound." in lines
-    assert "Live grants on the namespace: 3." in lines
+    readers = (
+        "Readers then: 3 people, through grants on the namespace and the collections above it."
+    )
+    assert readers in lines
     assert "Read by: every reader of the namespace." in lines
     assert "PRECONDITION_FAILED" not in err
     (confirm,) = [line for line in lines if line.startswith("To confirm: ")]

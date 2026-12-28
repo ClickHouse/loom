@@ -1,8 +1,10 @@
 """knowledge.source.consolidate over fakes of its reads and writes: what a dry run lists
-(who loses reach, the grants that keep it, the items only a retiring copy holds and who is
-told their names, the rows carrying them), the hash a confirm needs, what a confirm does
-for each outcome and that a confirm sent again after a crash redoes nothing a step
-finished, and the readiness rule that blocks a survivor."""
+(who loses reach and who is named, the grants that keep it, the items only a retiring copy
+holds and who is told their names, the rows carrying a copy no survivor's stands in for),
+the hash a confirm needs, what a confirm does for each outcome and that a confirm sent
+again after a crash redoes nothing a step finished, the refusals of a registration
+Duplicates does not list, of an extension that cannot be made and of copies that cannot be
+found, and the readiness rule that blocks a survivor."""
 
 from __future__ import annotations
 
@@ -17,7 +19,8 @@ from typing import Any
 import pytest
 
 from server.auth import authz, sharing
-from server.core import governance_journal, leases
+from server.cli import journal_replay
+from server.core import governance_journal, leases, request_work
 from server.core.errors import AuthInsufficientError, LoomServerError
 from server.core.label_scope import ItemRef, ItemsChecked
 from server.identity.api.models_grants import GrantRenewalPreview
@@ -77,6 +80,9 @@ class World:
     members: dict[str, list[str]] = field(default_factory=dict)
     admitted: set[str] = field(default_factory=set)
     admins_of: set[str] = field(default_factory=lambda: {SURVIVOR, TEAM})
+    lines: dict[str, list[str]] = field(default_factory=lambda: {TEAM: [TEAM, SURVIVOR]})
+    hidden: set[str] = field(default_factory=set)  # collections the caller may not list
+    homes: dict[str, str] = field(default_factory=dict)  # namespace -> its one live mirror
     others: list[KnowledgeSource] = field(default_factory=list)
     clocks: str = ""
     journal: list[governance_journal.Change] = field(default_factory=list)
@@ -85,7 +91,9 @@ class World:
     removed: list[str] = field(default_factory=list)
     updated: list[list[dict[str, Any]]] = field(default_factory=list)
     kept: list[tuple[str, str]] = field(default_factory=list)
+    grant_reads: int = 0
     person: bool = True
+    marked: bool = True
 
 
 @pytest.fixture
@@ -104,13 +112,15 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     def copy_set(src: KnowledgeSource, mirror: str) -> documents.CopySet | None:
         if src.access == "namespace":
             return documents.CopySet(src.namespace, f"source:{src.name}", "")
+        if not mirror:
+            return None
         return documents.CopySet(mirror, f"source-id:{src.source_id}", f"#{src.source_id}")
 
     async def latest_source(org: str, ns: str, name: str) -> KnowledgeSource | None:
         return w.rows.get((ns, name))
 
     async def single_live_mirrors(org: str, namespaces: Any) -> dict[str, str]:
-        return dict.fromkeys(namespaces, MIRROR)
+        return {ns: w.homes.get(ns, MIRROR) for ns in namespaces if w.homes.get(ns, MIRROR)}
 
     async def held_items(org: str, cs: documents.CopySet, **_: Any) -> int:
         return len(w.held.get(tag(cs), set()))
@@ -134,17 +144,24 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def source_decisions(org: str, ns: str, name: str) -> decision_lineage.SourceTally:
         return decision_lineage.SourceTally(unfrozen=2, frozen=1)
 
-    async def readers_in(org: str, nss: list[str]) -> dict[str, collection_readers.Readers]:
+    async def readers_in(
+        org: str, nss: list[str], *, grants_read: Any = None
+    ) -> dict[str, collection_readers.Readers]:
+        assert grants_read is not None  # the plan's one read, passed along
         return {ns: collection_readers.Readers(w.readers.get(ns, frozenset())) for ns in nss}
 
     async def lineage(org: str, ns: str) -> list[str]:
-        return [ns, SURVIVOR] if ns == TEAM else [ns]
+        return w.lines.get(ns, [ns])
 
     async def below(org: str, ns: str) -> list[str]:
         return [ns, TEAM]
 
     async def grants_on(org: str, places: list[str]) -> list[tuple[str, str, int]]:
+        w.grant_reads += 1
         return [g for g in w.grants if g[0] in places]
+
+    async def listed_to_caller(org: str, collections: Any) -> set[str]:
+        return set(collections) - w.hidden
 
     async def members_by_group(org: str, groups: Any) -> dict[str, list[str]]:
         return {g: w.members[g] for g in groups if g in w.members}
@@ -190,18 +207,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         )
 
     async def update(input: Any) -> Any:
-        w.updated.append(input.add_items)
-
-    @contextlib.asynccontextmanager
-    async def sources_lease(org: str, ns: str) -> AsyncIterator[None]:
-        yield
-
-    async def fresh_under_lease(src: KnowledgeSource, op: str) -> KnowledgeSource:
-        return w.rows[(src.namespace, src.name)]
-
-    async def insert_source(src: KnowledgeSource) -> None:
-        w.kept.append((src.name, src.duplicate_reason))
-        w.rows[(src.namespace, src.name)] = src
+        if input.duplicate_reason is not None:
+            w.kept.append((input.name, input.duplicate_reason))
+        else:
+            w.updated.append(input.add_items)
 
     @contextlib.asynccontextmanager
     async def cluster_lease(name: str, **_: Any) -> AsyncIterator[None]:
@@ -214,7 +223,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(consolidate.overlap, "copy_set", copy_set)
     monkeypatch.setattr(store, "latest_source", latest_source)
     monkeypatch.setattr(store, "active_sources_in", active_sources_in)
-    monkeypatch.setattr(store, "insert_source", insert_source)
     monkeypatch.setattr(mirrors, "single_live_mirrors", single_live_mirrors)
     monkeypatch.setattr(documents, "held_items", held_items)
     monkeypatch.setattr(documents, "shared_items", shared_items)
@@ -225,6 +233,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(collection_readers, "lineage", lineage)
     monkeypatch.setattr(collection_readers, "below", below)
     monkeypatch.setattr(collection_readers, "grants_on", grants_on)
+    monkeypatch.setattr(collection_readers, "listed_to_caller", listed_to_caller)
     monkeypatch.setattr(sharing, "members_by_group", members_by_group)
     monkeypatch.setattr(collection_wide_ack, "renew_for_grant", renew_for_grant)
     monkeypatch.setattr(source_covering, "tenant_registrations", tenant_registrations)
@@ -237,10 +246,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(governance_journal, "record", record)
     monkeypatch.setattr(sources, "handle_knowledge_source_remove", remove)
     monkeypatch.setattr(sources, "handle_knowledge_source_update", update)
-    monkeypatch.setattr(sources, "sources_lease", sources_lease)
-    monkeypatch.setattr(sources, "fresh_under_lease", fresh_under_lease)
     monkeypatch.setattr(leases, "cluster_lease", cluster_lease)
     monkeypatch.setattr(document_rules, "require_person", require_person)
+    monkeypatch.setattr(request_work, "mark_mirrored", lambda: w.marked)
     monkeypatch.setattr(consolidate, "writer_actor", lambda: "person:host")
     return w
 
@@ -279,6 +287,24 @@ def test_a_dry_run_lists_who_loses_reach_and_the_grant_that_keeps_it(world: Worl
     assert (retiring.decisions, retiring.decisions_kept) == (3, 1)
     assert len(out.preview_sha256) == 64
     assert world.journal == [] and world.removed == [] and world.repointed == []
+    assert world.grant_reads == 1  # the lineage grants, read once for the whole plan
+
+
+def test_a_parent_the_caller_cannot_list_names_no_one_it_admits(world: World) -> None:
+    """Fails when the dry run names a person, or offers a subject, that only a grant on a
+    collection above the retiring one admits where the caller holds no viewer, or does not
+    say more lose reach than it names."""
+    world.lines[TEAM] = [TEAM, "col-parent"]
+    world.grants.append(("col-parent", "person:cy", 10))
+    world.readers[TEAM] = frozenset({"person:ann", "person:bo", "person:cy"})
+    world.hidden = {"col-parent"}
+    out = _call()
+    assert out.losing_reach == ["person:bo"] and out.losing_reach_truncated
+    assert [o.subject for o in out.offers] == ["group:team"]
+    world.hidden = set()
+    out = _call()
+    assert out.losing_reach == ["person:bo", "person:cy"] and not out.losing_reach_truncated
+    assert [o.subject for o in out.offers] == ["group:team", "person:cy"]
 
 
 def test_a_grant_on_the_survivor_leaves_no_one_losing_reach(world: World) -> None:
@@ -297,7 +323,27 @@ def test_a_per_item_copy_names_only_the_items_its_list_admits(world: World) -> N
     world.admitted = {f"v2#{team.source_id}"}
     [retiring] = _call().retiring
     assert retiring.only_here == 2 and retiring.only_here_named == ["v2"]
-    assert retiring.only_here_named_truncated and retiring.labelled_rows == 2
+    # A collection-wide survivor's copy stands in for none of its per-item copies: the
+    # rows carrying u1, which both hold, are counted with those carrying v1 and v2.
+    assert retiring.only_here_named_truncated and retiring.labelled_rows == 3
+
+
+def test_a_per_item_survivor_stands_in_for_the_copies_both_hold(world: World) -> None:
+    """Fails when the rows carrying an item a per-item survivor also holds, whose label
+    entries the confirm re-points, are counted as served to nobody."""
+    for ns in (SURVIVOR, TEAM):
+        world.rows[(ns, "wiki")] = replace(world.rows[(ns, "wiki")], access="observed")
+    survivor, team = world.rows[(SURVIVOR, "wiki")], world.rows[(TEAM, "wiki")]
+    world.held[f"source-id:{survivor.source_id}@{MIRROR}"] = {"u1"}
+    world.held[f"source-id:{team.source_id}@{MIRROR}"] = {"u1", "v1", "v2"}
+    [retiring] = _call().retiring
+    assert (retiring.shared, retiring.only_here, retiring.labelled_rows) == (1, 2, 2)
+
+
+def test_per_item_copies_on_a_request_that_reads_no_mirror_are_refused(world: World) -> None:
+    world.rows[(TEAM, "wiki")] = replace(world.rows[(TEAM, "wiki")], access="observed")
+    world.marked = False
+    assert _refused().code == "BACKEND_UNAVAILABLE"
 
 
 def test_a_confirm_needs_the_dry_runs_hash(world: World) -> None:
@@ -321,6 +367,16 @@ def test_a_confirm_repoints_what_both_hold_and_retires_the_duplicate(world: Worl
     assert world.labels_repointed == []  # a collection-wide survivor takes no item entry
     assert world.removed == ["wiki"]
     assert [c.body["step"] for c in world.journal] == ["repoint", "retire"]
+    # Evidence records a restore reads and never makes again, so `loom reconcile` knows them.
+    assert journal_replay.family(consolidate.JOURNAL_KIND) == "evidence"
+    assert {(c.kind, c.effect) for c in world.journal} == {
+        (consolidate.JOURNAL_KIND, "restrictive")
+    }
+    team_id = world.rows[(TEAM, "wiki")].source_id
+    assert [c.record_id for c in world.journal] == [
+        governance_journal.stable_record_id(consolidate.JOURNAL_KIND, f"{sent}:{team_id}:{step}")
+        for step in ("repoint", "retire")
+    ]
     # Sent again after a crash: the retired registration is skipped, nothing is redone.
     again = _call(dry_run=False, preview_sha256=sent)
     assert [r.done for r in again.retiring] == [True]
@@ -337,9 +393,12 @@ def test_per_item_copies_repoint_their_label_entries(world: World) -> None:
     _call(dry_run=False, preview_sha256=sent)
     old = ItemRef(MIRROR, f"u1#{team.source_id}")
     assert world.labels_repointed == [{old: ItemRef(MIRROR, f"u1#{survivor.source_id}")}]
+    assert world.repointed == []  # a copy in a mirror is never mined: no decision cites it
 
 
 def test_a_kept_registration_records_its_reason_and_stays(world: World) -> None:
+    """Fails when the reason is stored other than through knowledge.source.update, its one
+    write path, or the registration is removed."""
     sent = _call(keep_reason="a second permission path").preview_sha256
     out = _call(dry_run=False, preview_sha256=sent, keep_reason="a second permission path")
     assert out.retiring[0].outcome == "keep" and out.retiring[0].done
@@ -358,6 +417,34 @@ def test_an_extension_adds_the_retiring_items_and_leaves_it(world: World) -> Non
     out = _call(dry_run=False, preview_sha256=sent, extend=True)
     assert out.retiring[0].outcome == "extend" and not out.retiring[0].done
     assert world.updated == [[{"type": "page", "id": "p2"}]] and world.removed == []
+
+
+def test_an_extension_where_no_item_list_is_read_is_refused(world: World) -> None:
+    """Fails when `extend` for a registration whose items the survivor cannot take quietly
+    retires it with them instead of refusing."""
+    refused = _refused(extend=True)
+    assert (refused.code, refused.extra["reason"]) == ("BAD_CONFIG", "not_extendable")
+    assert world.journal == [] and world.removed == []
+
+
+def test_a_per_item_registration_whose_copies_cannot_be_found_is_refused(world: World) -> None:
+    """Fails when a registration read per item whose namespace has no single live mirror is
+    previewed or retired without the re-point its copies need."""
+    world.rows[(TEAM, "wiki")] = replace(world.rows[(TEAM, "wiki")], access="observed")
+    world.homes[TEAM] = ""
+    refused = _refused()
+    assert (refused.code, refused.extra["reason"]) == ("PRECONDITION_FAILED", "copies_unresolved")
+    assert world.removed == []
+
+
+def test_a_registration_duplicates_does_not_list_is_refused(world: World) -> None:
+    """Fails when two chat registrations of one team, each reading the channels it names,
+    are consolidated."""
+    for ns in (SURVIVOR, TEAM):
+        world.rows[(ns, "wiki")] = replace(
+            world.rows[(ns, "wiki")], kind="slack", tenant_key="slack:T1"
+        )
+    assert _refused().extra["reason"] == "not_central"
 
 
 def test_more_than_one_copy_per_item_blocks_the_survivor(world: World) -> None:

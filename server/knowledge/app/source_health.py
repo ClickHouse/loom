@@ -58,6 +58,7 @@ from server.core.errors import AuthInsufficientError
 from server.core.read_envelope import NextCall
 from server.knowledge.api.models_source_health import (
     CopiesRead,
+    OrgDuplicateOther,
     OrgDuplicateRow,
     OrgLiveRow,
     OrgSourceRow,
@@ -65,7 +66,6 @@ from server.knowledge.api.models_source_health import (
     SourceListOrgInput,
     SourceListOrgOutput,
 )
-from server.knowledge.api.models_sources import KnowledgeSourceRegistration
 from server.knowledge.app import source_covering, source_passes, sources, sync_health
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.sync_health import success_age_s
@@ -418,8 +418,8 @@ async def _duplicates_page(
 def _duplicate_row(
     src: domain.KnowledgeSource, regs: list[domain.KnowledgeSource], shown: set[str]
 ) -> OrgDuplicateRow:
-    """`src`'s row, with the other registrations of its tenant (`regs`) in `shown` named
-    and the rest counted."""
+    """`src`'s row, with the other registrations of its tenant (`regs`) in `shown` named,
+    each with its reason, and the rest counted."""
     others = [r for r in regs if r.source_id != src.source_id]
     named = [r for r in others if r.namespace in shown]
     return OrgDuplicateRow(
@@ -429,7 +429,12 @@ def _duplicate_row(
         tenant=src.tenant_key,
         access=cast(CopiesRead, src.access),
         duplicate_reason=src.duplicate_reason,
-        others=[KnowledgeSourceRegistration(namespace=r.namespace, name=r.name) for r in named],
+        others=[
+            OrgDuplicateOther(
+                namespace=r.namespace, name=r.name, duplicate_reason=r.duplicate_reason
+            )
+            for r in named
+        ],
         hidden=len(others) - len(named),
     )
 

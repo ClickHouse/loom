@@ -5597,6 +5597,9 @@ type OrgDomainVerifyInput = wire.OrgDomainVerifyInput
 // OrgDomainVerifyOutput is the response from org.domain.verify.
 type OrgDomainVerifyOutput = wire.OrgDomainVerifyOutput
 
+// OrgDuplicateOther is a model used by Loom operations.
+type OrgDuplicateOther = wire.OrgDuplicateOther
+
 // OrgDuplicateRow is a model used by Loom operations.
 type OrgDuplicateRow = wire.OrgDuplicateRow
 

@@ -1990,7 +1990,7 @@ Consolidate registrations of one upstream tenant into one: `survivor` stays and 
 | `retiring` | `list[KnowledgeSourceRegistration]` | required | The registrations of the same tenant to retire, at most 10. |
 | `dry_run` | `bool` | `True` | Answer what the confirm would do; change nothing. |
 | `preview_sha256` | `str` | `''` | The confirm: the dry run's preview_sha256 for the same values. |
-| `extend` | `bool` | `False` | Add the items of each retiring registration that holds items the survivor does not to the survivor's items; that registration is retired by a consolidation after the survivor's next listing holds them. |
+| `extend` | `bool` | `False` | Add the items of each retiring registration that holds items the survivor does not to the survivor's items; that registration is retired by a consolidation after the survivor's next listing holds them. 422 not_extendable when such a… |
 | `keep_reason` | `str` | `''` | Keep each retiring registration that holds items the survivor does not, with this reason as its duplicate_reason; it stays in Duplicates. |
 
 | Output field | Type | Meaning |

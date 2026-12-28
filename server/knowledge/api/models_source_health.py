@@ -191,6 +191,13 @@ class OrgLiveRow(BaseModel):
     org_cap: int = 0
 
 
+class OrgDuplicateOther(KnowledgeSourceRegistration):
+    """Another registration of a duplicate's tenant, in a namespace you read."""
+
+    # Why an administrator keeps it beside the others; '' for none.
+    duplicate_reason: str = ""
+
+
 class OrgDuplicateRow(BaseModel):
     """A registration of an upstream tenant that another active registration of the org
     also reads, each holding its own credential and storing its own copies."""
@@ -211,8 +218,8 @@ class OrgDuplicateRow(BaseModel):
     # `duplicate_reason`, or a consolidation's `keep_reason`); '' for none.
     duplicate_reason: str = ""
     # The other registrations of its tenant in the namespaces you read, by namespace and
-    # name.
-    others: list[KnowledgeSourceRegistration] = Field(default_factory=list)
+    # name, each with its reason.
+    others: list[OrgDuplicateOther] = Field(default_factory=list)
     # The other registrations of its tenant in namespaces you do not read.
     hidden: int = Field(default=0, ge=0)
 

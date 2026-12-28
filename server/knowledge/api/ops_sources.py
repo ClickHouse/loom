@@ -354,7 +354,7 @@ knowledge_source_presenter_set = Operation(
 # An org admin's own act over HTTP, hidden from MCP: the handler admits an org admin who
 # administers every namespace named, so the gate checks the org role alone. Not
 # idempotent: a confirm retires registrations. No stored answer: a dry run reads who
-# loses reach under the grants now, and a confirm sent again resumes from its journal.
+# loses reach under the grants now, and a confirm sent again repeats no finished step.
 knowledge_source_consolidate = Operation(
     name="knowledge.source.consolidate",
     maturity="experimental",

@@ -435,8 +435,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
     `knowledge.source.list_org`'s `rows: "duplicates"` and `knowledge.source.consolidate`
     are N's alone: N-1 refuses the value as unknown (422) and the op as `UNKNOWN_OP`, so
     the dashboard shows no Duplicates table and Consolidate… says the server does not
-    consolidate yet. A confirm journals each step on N before running it, and one sent
-    again to N after a replica answered `UNKNOWN_OP` resumes; nothing new is stored.
+    consolidate yet. A confirm's steps are idempotent, so one sent again to N after a
+    replica answered `UNKNOWN_OP` repeats none that finished; nothing new is stored.
     `knowledge.source.worker_assign_preview`'s `losing_reach`, `losing_reach_truncated`
     and `decisions` are absent from an N-1 answer, whose narrowing answers `readers` 0;
     none decides anything, and the switch's hash is the same on both.

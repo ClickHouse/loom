@@ -6253,9 +6253,10 @@ class KnowledgeSourceConsolidateInput(BaseModel):
     administers every collection named, over HTTP; a person confirms. A dry run (the
     default) answers who would lose reach, the grants that keep it, the items only a
     retiring copy holds and the rows citing them, and the `preview_sha256` the confirm
-    sends back. 409 consolidation_blocked while the survivor stores more than one copy per
-    item across the tenant's registrations, or its permission lag missed its bound for a
-    week."""
+    sends back. 409 consolidation_blocked while the survivor's items are stored more than
+    1.05 times per item across the tenant's other registrations kept without a reason, or
+    its permission clock has been past its bound for more than 7 days; 409
+    copies_unresolved while a registration's copies cannot be found."""
 
     org: str = Field(..., description="The org.")
     survivor: KnowledgeSourceRegistration = Field(
@@ -6277,7 +6278,8 @@ class KnowledgeSourceConsolidateInput(BaseModel):
         False,
         description="Add the items of each retiring registration that holds items the "
         "survivor does not to the survivor's items; that registration is retired by a "
-        "consolidation after the survivor's next listing holds them.",
+        "consolidation after the survivor's next listing holds them. 422 not_extendable "
+        "when such a registration or the survivor reads no item list.",
     )
     keep_reason: _Reason = Field(
         "",
@@ -6302,7 +6304,12 @@ class ConsolidateGrantOffer(BaseModel):
     namespace: str = Field(description="The survivor's namespace, never a child of it.")
     subject: str
     role: Literal["viewer"] = "viewer"
-    keeps: int = Field(0, ge=0, description="People losing reach the grant keeps reading.")
+    keeps: int = Field(
+        0,
+        ge=0,
+        description="The people named in losing_reach the grant keeps reading; a grant to "
+        "everyone also keeps the org's other people.",
+    )
     opens: list[ConsolidateOpened] = Field(
         default_factory=list,
         max_length=CONSOLIDATE_OPENS_MAX,
@@ -6335,8 +6342,10 @@ class ConsolidateRetiring(BaseModel):
     labelled_rows: int = Field(
         0,
         ge=0,
-        description="Labelled and kept rows carrying an item only it holds: served to nobody "
-        "after it is retired, and listed label_item_gone.",
+        description="Labelled and kept rows carrying one of its per-item copies that the "
+        "survivor's copy does not stand in for: an item only it holds, or any of its items "
+        "when the survivor's copies are read collection-wide, which no label entry names. "
+        "Served to nobody after it is retired, and listed label_item_gone.",
     )
     labelled_rows_truncated: bool = False
     decisions: int = Field(

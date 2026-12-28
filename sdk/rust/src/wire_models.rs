@@ -83929,6 +83929,15 @@ pub enum OrgDuplicateRowAccess {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct OrgDuplicateOther {
+    pub namespace: String,
+    pub name: String,
+    #[serde(default = "default_org_duplicate_other_duplicate_reason")]
+    pub duplicate_reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct OrgDuplicateRow {
     pub namespace: String,
     pub name: String,
@@ -83938,7 +83947,7 @@ pub struct OrgDuplicateRow {
     #[serde(default = "default_org_duplicate_row_duplicate_reason")]
     pub duplicate_reason: String,
     #[serde(default = "default_org_duplicate_row_others")]
-    pub others: Vec<KnowledgeSourceRegistration>,
+    pub others: Vec<OrgDuplicateOther>,
     #[serde(default = "default_org_duplicate_row_hidden")]
     pub hidden: Integer,
 }

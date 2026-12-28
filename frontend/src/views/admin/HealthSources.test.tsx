@@ -7,6 +7,7 @@ import {
   listKnowledgeSources,
   listOrgSources,
   syncKnowledgeSourceNow,
+  type ConsolidateAnswer,
   type OrgDuplicateRow,
   type OrgLiveRow,
   type OrgSourcePage,
@@ -1416,8 +1417,20 @@ const duplicate = (over: Partial<OrgDuplicateRow> = {}): OrgDuplicateRow => ({
   tenant: "notion:ws1",
   access: "namespace",
   duplicate_reason: "",
-  others: [{ namespace: "col-team", name: "wiki" }],
+  others: [{ namespace: "col-team", name: "wiki", duplicate_reason: "" }],
   hidden: 1,
+  ...over,
+});
+
+const dryRun = (over: Partial<ConsolidateAnswer> = {}): ConsolidateAnswer => ({
+  org: "acme",
+  survivor: { namespace: "col-company", name: "wiki" },
+  dry_run: true,
+  retiring: [],
+  losing_reach: ["person:bo"],
+  losing_reach_truncated: false,
+  offers: [],
+  preview_sha256: "a".repeat(64),
   ...over,
 });
 
@@ -1468,26 +1481,66 @@ describe("Health → Sources → Duplicates", () => {
       undefined,
       () => page({ duplicates: [duplicate()] }),
     );
-    vi.mocked(consolidateSources).mockResolvedValue({
-      org: "acme",
-      survivor: { namespace: "col-company", name: "wiki" },
-      dry_run: true,
-      retiring: [],
-      losing_reach: ["person:bo"],
-      losing_reach_truncated: false,
-      offers: [],
-      preview_sha256: "a".repeat(64),
-    });
+    vi.mocked(consolidateSources).mockResolvedValue(dryRun());
     render(<HealthSources />);
     const table = await screen.findByRole("table", { name: "Duplicates" });
     await userEvent.click(within(table).getByRole("button", { name: "Consolidate…" }));
-    expect(await screen.findByText(/1 people would lose reach: person:bo/)).toBeTruthy();
+    expect(await screen.findByText(/^1 person would lose reach: person:bo$/)).toBeTruthy();
     expect(vi.mocked(consolidateSources).mock.calls[0][0]).toEqual({
       org: "acme",
       survivor: { namespace: "col-company", name: "wiki" },
       retiring: [{ namespace: "col-team", name: "wiki" }],
       dry_run: true,
     });
+  });
+
+  // The table refreshes every 30 s under the open dialog: its dry run must not run again,
+  // or an answer landing during a confirm would replace the confirm's.
+  it("runs no second dry run when the table refreshes under the open dialog", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    asOrgAdmin();
+    answer(
+      () => page(),
+      undefined,
+      () => page({ duplicates: [duplicate()] }),
+    );
+    vi.mocked(consolidateSources).mockResolvedValue(dryRun());
+    render(<HealthSources />);
+    const table = await screen.findByRole("table", { name: "Duplicates" });
+    fireEvent.click(within(table).getByRole("button", { name: "Consolidate…" }));
+    await screen.findByText(/would lose reach/);
+    const reads = orgCalls("duplicates").length;
+    await tick();
+    await tick();
+    await waitFor(() => expect(orgCalls("duplicates").length).toBeGreaterThan(reads));
+    expect(consolidateSources).toHaveBeenCalledTimes(1);
+  });
+
+  it("retires only the registrations kept with no reason until the admin picks another", async () => {
+    asOrgAdmin();
+    const others = [
+      { namespace: "col-team", name: "wiki", duplicate_reason: "" },
+      { namespace: "col-ops", name: "wiki", duplicate_reason: "segmentation" },
+    ];
+    answer(
+      () => page(),
+      undefined,
+      () => page({ duplicates: [duplicate({ others, hidden: 0 })] }),
+    );
+    vi.mocked(consolidateSources).mockResolvedValue(dryRun({ losing_reach: [] }));
+    render(<HealthSources />);
+    const table = await screen.findByRole("table", { name: "Duplicates" });
+    await userEvent.click(within(table).getByRole("button", { name: "Consolidate…" }));
+    await screen.findByText("No reader of a retiring copy loses reach.");
+    expect(vi.mocked(consolidateSources).mock.calls[0][0].retiring).toEqual([{ namespace: "col-team", name: "wiki" }]);
+    const kept = screen.getByRole("checkbox", { name: "Retire col-ops/wiki (kept because: segmentation)" });
+    expect(kept).not.toBeChecked();
+    await userEvent.click(kept);
+    await waitFor(() => expect(consolidateSources).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(consolidateSources).mock.calls[1][0].retiring).toEqual([
+      { namespace: "col-team", name: "wiki" },
+      { namespace: "col-ops", name: "wiki" },
+    ]);
   });
 
   it("shows no Duplicates table on a server that does not list them", async () => {

@@ -70,8 +70,8 @@ from typing import Any, NamedTuple, TypeGuard
 
 import pydantic
 
-from server.auth import agents, claim_codes, machines, sharing
-from server.auth.context import current_auth, current_caller
+from server.auth import agents, claim_codes, machines
+from server.auth.context import current_caller
 from server.core import ch, governance_journal, instances, request_work
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
@@ -148,7 +148,6 @@ from server.knowledge.store.source_retirements import ACCESS_CHANGED
 from server.memory.app import decision_lineage
 from server.observability import degradations
 from server.observability.invocation import call_transport
-from server.operations.base import Role
 from server.settings import PERMISSION_LAG_CAP_SETTING, settings
 
 log = logging.getLogger(__name__)
@@ -1164,19 +1163,13 @@ async def _losing_reach(held: KnowledgeSource) -> tuple[list[str], bool]:
     distinct subjects of the live grants on the namespace and, for a collection, on each
     collection above it (its lineage, as `collection_readers.lineage` reads it), sorted,
     at most LOSING_REACH_MAX; and whether more read it than are listed. A collection above
-    it is listed only where the caller holds a role there, as `grants.list` needs, and
-    with no request bound every one is; one the caller holds none on whose grants name a
-    subject not listed marks the list truncated, as the cut does."""
+    it is listed only where the caller holds viewer there, as `grants.list` needs
+    (`collection_readers.listed_to_caller`), and with no request bound every one is; one
+    the caller may not list whose grants name a subject not listed marks the list
+    truncated, as the cut does."""
     org = held.org
     line = await collection_readers.lineage(org, held.namespace)
-    shown = set(line[:1])
-    if above := line[1:]:
-        auth = current_auth()
-        if auth is None:
-            shown.update(above)
-        else:
-            roles = await sharing.roles(auth, org, above)
-            shown.update(ns for ns in above if (roles.get(ns) or 0) >= Role.VIEWER)
+    shown = {line[0], *await collection_readers.listed_to_caller(org, line[1:])}
     listed: set[str] = set()
     hidden: set[str] = set()
     for place in line:

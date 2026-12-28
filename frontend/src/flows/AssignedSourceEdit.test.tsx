@@ -836,7 +836,9 @@ describe("AssignedSourceEditDialog", () => {
       fireEvent.click(screen.getByRole("radio", { name: NO_RIGHTS }));
       fireEvent.click(button("Review"));
       expect(
-        await screen.findByText("12 copies become readable by every reader of this collection (3 grants)."),
+        await screen.findByText(
+          "12 copies become readable by every reader of this collection: 3 people through grants on it and the collections above it.",
+        ),
       ).toBeInTheDocument();
       fireEvent.click(button("Confirm"));
       await waitFor(() => expect(sent(PREVIEW)).toHaveLength(2));
@@ -853,7 +855,9 @@ describe("AssignedSourceEditDialog", () => {
         ),
       ).toBeInTheDocument();
       expect(
-        screen.getByText("12 copies become readable by every reader of this collection (4 grants)."),
+        screen.getByText(
+          "12 copies become readable by every reader of this collection: 4 people through grants on it and the collections above it.",
+        ),
       ).toBeInTheDocument();
       expect(onOpenChange).not.toHaveBeenCalledWith(false);
       fireEvent.click(button("Confirm"));

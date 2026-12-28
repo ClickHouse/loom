@@ -1770,7 +1770,7 @@ loom knowledge source assign --namespace docs --name notes --worker-subject sa:d
 ```text
 This widens who reads the copies: every reader of docs reads them once you confirm.
 Copies now: 12.
-Live grants on the namespace: 3.
+Readers then: 3 people, through grants on the namespace and the collections above it.
 Read by: every reader of the namespace.
 To confirm: loom knowledge source assign --namespace docs --name notes ... --preview-sha256 <hash>
 ```
@@ -4517,28 +4517,36 @@ An org admin finds every such registration in the dashboard, Health → Sources 
 **Duplicates**, read with `knowledge.source.list_org` `rows: "duplicates"`: one row per
 active central registration of an upstream the org registers more than once, its kind,
 tenant, how its copies are read, its `duplicate_reason`, and the other registrations of
-the tenant, named where the caller reads their namespace and counted in `hidden`
-otherwise. A chat workspace's sources are never listed. The list takes the same cursor,
-org-admin gate and org-wide scope as the synced and live rows.
+the tenant with theirs, named where the caller reads their namespace and counted in
+`hidden` otherwise. A chat workspace's sources are never listed. The list takes the same
+cursor, org-admin gate and org-wide scope as the synced and live rows.
 
-**Consolidate…** keeps the row's registration (the survivor) and retires the others into
-it with `knowledge.source.consolidate`, an org admin's act over HTTP who administers each
-namespace named; a namespace the caller does not administer answers as a missing
-source. Its dry run, the default, changes nothing and answers:
+**Consolidate…** keeps the row's registration (the survivor) and retires into it the
+other registrations you tick, at first those kept with no reason, with
+`knowledge.source.consolidate`: an org admin's act over HTTP who administers each
+namespace named. A namespace the caller does not administer answers as a missing source,
+and a registration Duplicates does not list is refused (422, `not_central` or
+`not_same_tenant`). Its dry run, the default, changes nothing and answers:
 
 - `losing_reach`: the people who read a retiring copy through grants on its namespace and
-  the collections above it and would not read the survivor, at most 200;
-- `offers`: for each subject granted on a retiring copy's lineage that holds someone in
-  `losing_reach`, a reader grant on the survivor's own namespace, never a child of it,
-  with the other sources and item counts that grant opens and the acknowledgement
-  renewal `grants.create` takes with it (`renewal`). Each is confirmed on its own, with
-  **Grant** in the dialog or `grants.create`, and a dry run after it lists no one;
+  the collections above it and would not read the survivor, at most 200. A person is
+  named only where you may list a grant that admits them: one on the retiring namespace,
+  or on a collection above it where you hold viewer. The others are counted, and
+  `losing_reach_truncated` says more lose reach than are named;
+- `offers`: for each subject granted on a retiring copy's lineage, where you may list it,
+  that holds someone in `losing_reach`, a reader grant on the survivor's own namespace,
+  never a child of it, with the other sources and item counts that grant opens and the
+  acknowledgement renewal `grants.create` takes with it (`renewal`). Each is confirmed on
+  its own, with **Grant** in the dialog or `grants.create`, which renews and records it
+  as any grant, and a dry run after it lists no one;
 - `retiring`: per registration, the items it holds, those the survivor holds too and
   those only it holds (`only_here`, each named in `only_here_named` only where its list
-  admits you), the labelled and kept rows carrying such an item, which are served to
-  nobody once it retires (`labelled_rows`), the decisions mined from its copies and
-  those a person confirmed or pinned, which stay (`decisions_kept`), and what the confirm
-  does with it (`outcome`);
+  admits you), the labelled and kept rows carrying one of its per-item copies that the
+  survivor's copy does not stand in for, which are served to nobody once it retires
+  (`labelled_rows`): an item only it holds, or any of its items when the survivor's copies
+  are read collection-wide, which no label entry names. Then the decisions mined from its
+  copies and those a person confirmed or pinned, which stay (`decisions_kept`), and what
+  the confirm does with it (`outcome`);
 - `preview_sha256`: the confirm sends it back with `dry_run: false`. It covers the
   registrations, `extend`, `keep_reason` and the live grants on every lineage named, so
   a grant confirmed since asks for a new dry run (`preview_changed`).
@@ -4546,8 +4554,10 @@ source. Its dry run, the default, changes nothing and answers:
 A registration that holds items the survivor does not is retired with them unless the
 call sends `extend: true`, which adds its items to the survivor's and leaves it until a
 later consolidation finds the survivor holding them, or `keep_reason`, which keeps it
-with that reason as its `duplicate_reason`. The confirm journals each step, so one sent
-again after a failure redoes nothing a step finished. It answers `done` per registration.
+with that reason as its `duplicate_reason`. `extend` needs an item list on both: without
+one the call answers `BAD_CONFIG` (422, `reason: not_extendable`). The confirm records
+each step before it runs, and each step is idempotent, so one sent again after a failure
+repeats none a previous attempt finished. It answers `done` per registration.
 
 ```bash
 loom call knowledge.source.consolidate --org acme \
@@ -4562,7 +4572,9 @@ The op answers `PRECONDITION_FAILED` (409, `reason: consolidation_blocked`, with
 failing `measure`) while the survivor is not ready to take the tenant's copies: its items
 are stored more than 1.05 times per item across the tenant's other registrations kept
 without a reason (`copies_per_item`), or its permission clock has been past its bound for
-more than 7 days (`permission_lag`).
+more than 7 days (`permission_lag`). It answers `PRECONDITION_FAILED` (409, `reason:
+copies_unresolved`) while a registration read per item has no single live mirror its
+copies can be found in.
 
 ```bash
 loom knowledge source add --namespace team --name wiki --kind notion \

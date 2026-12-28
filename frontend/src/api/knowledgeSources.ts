@@ -405,8 +405,9 @@ export interface OrgDuplicateRow {
   access: string;
   /** Why it is kept beside the others; "" when no reason is recorded. */
   duplicate_reason: string;
-  /** The other registrations of the tenant in namespaces the caller reads. */
-  others: { namespace: string; name: string }[];
+  /** The other registrations of the tenant in namespaces the caller reads, each with why
+   *  it is kept ("" for no reason recorded). */
+  others: { namespace: string; name: string; duplicate_reason: string }[];
   /** The other registrations of the tenant the caller does not see. */
   hidden: number;
 }
@@ -471,6 +472,7 @@ export interface ConsolidateOffer {
   namespace: string;
   subject: string;
   role: "viewer";
+  /** The people named in `losing_reach` it keeps reading. */
   keeps: number;
   opens: { namespace: string; name: string; items: number }[];
   opens_truncated: boolean;

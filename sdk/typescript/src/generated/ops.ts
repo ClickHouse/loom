@@ -14953,7 +14953,7 @@ export interface ConsolidateRetiring {
   /** The addresses of items only it holds, each only where its list admits the caller, at most 200; the rest are counted in `only_here`. */
   only_here_named?: string[];
   only_here_named_truncated?: boolean;
-  /** Labelled and kept rows carrying an item only it holds: served to nobody after it is retired, and listed label_item_gone. */
+  /** Labelled and kept rows carrying one of its per-item copies that the survivor's copy does not stand in for: an item only it holds, or any of its items when the s */
   labelled_rows?: number;
   labelled_rows_truncated?: boolean;
   /** Served decisions mined from its copies in its namespace. */
@@ -14973,7 +14973,7 @@ export interface ConsolidateGrantOffer {
   namespace: string;
   subject: string;
   role?: "viewer";
-  /** People losing reach the grant keeps reading. */
+  /** The people named in losing_reach the grant keeps reading; a grant to everyone also keeps the org's other people. */
   keeps?: number;
   /** The other sources at and under the namespace the grant opens, at most 20. */
   opens?: ConsolidateOpened[];
@@ -16565,8 +16565,14 @@ export interface OrgDuplicateRow {
   tenant: string;
   access: "namespace" | "mirrored" | "observed";
   duplicate_reason?: string;
-  others?: KnowledgeSourceRegistration[];
+  others?: OrgDuplicateOther[];
   hidden?: number;
+}
+
+export interface OrgDuplicateOther {
+  namespace: string;
+  name: string;
+  duplicate_reason?: string;
 }
 
 export interface OrgSourceTotals {

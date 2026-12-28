@@ -341,8 +341,7 @@ function OrgSources({ org, onRefused }: { org: string; onRefused: () => void }) 
       {consolidating && (
         <ConsolidateDialog
           org={org}
-          survivor={{ namespace: consolidating.namespace, name: consolidating.name }}
-          retiring={consolidating.others}
+          row={consolidating}
           onClose={(done) => {
             setConsolidating(null);
             if (done) {
@@ -927,7 +926,7 @@ function LiveTable({
 
 /** Health → Sources → Duplicates: each registration of an upstream the org registers more
  *  than once, how it is read, the other registrations, the reason it is kept, and
- *  Consolidate…, which keeps it and retires the others the caller sees into it. */
+ *  Consolidate…, which keeps it and retires into it the others the caller sees and picks. */
 function DuplicatesTable({
   rows,
   error,
