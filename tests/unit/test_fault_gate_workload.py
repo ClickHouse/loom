@@ -359,6 +359,32 @@ def test_a_refused_erasure_covers_nothing() -> None:
     assert not e.covers(w) and not e.overlaps(replace(w, sent=6.0, answered=7.0))
 
 
+async def test_the_scan_takes_no_scope_of_a_refused_erasure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The rows there were never erased, so its census would name them all as left behind."""
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    load.ledger.erasures = [
+        Erasure(1, "user_id", "fg-a", "u-1", 1.0, state="completed"),
+        Erasure(2, "namespace", "fg-b", "ns-2", 1.0, state="refused"),
+    ]
+    asked: list[dict[str, Any]] = []
+
+    async def readback(_deleted: set[str]) -> tuple[dict[Any, Any], dict[Any, Any]]:
+        return {}, {}
+
+    def child(_command: str, payload: dict[str, Any]) -> None:
+        asked.append(payload)
+        raise GateError("read no further")
+
+    monkeypatch.setattr(load, "readback", readback)
+    runner = Runner(cast("Any", SimpleNamespace(child=child, ch_ports=(1, 2))), load, 7)
+    with pytest.raises(GateError, match="read no further"):
+        await runner.oracle()
+    await load.client.close()
+    assert [e["id"] for e in asked[0]["erasures"]] == [1]
+
+
 def test_a_contended_erasure_met_the_writes_open_while_its_saga_was(tmp_path: Path) -> None:
     """Not those a refused request saw: they met no saga."""
     load = Workload(7, {"A": "http://a"}, tmp_path)

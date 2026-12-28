@@ -40,11 +40,11 @@ import httpx
 from scripts.gates.testsupport.fault_gate import child, oracle, rungs, schedule
 from scripts.gates.testsupport.fault_gate.control import Control
 from scripts.gates.testsupport.fault_gate.deployment import (
+    _OWED,
     ROOT,
     Deployment,
     GateError,
     _quietly,
-    owed_sql,
 )
 from scripts.gates.testsupport.fault_gate.embedder import StubEmbedder
 from scripts.gates.testsupport.fault_gate.faults import GUARDED, Runner
@@ -383,8 +383,11 @@ class HostedDeployment(Deployment):
         except _PG_ERRORS:
             return ""
 
-    def owed(self, orgs: tuple[str, ...], stopped: float | None = None) -> int:
-        return int(self.pg(owed_sql("= ANY($1::text[])", stopped), list(orgs)) or 0)
+    def owed(self, orgs: tuple[str, ...]) -> int:
+        counts = " + ".join(
+            f"(SELECT count(*) FROM {t} WHERE org = ANY($1::text[]))" for t in _OWED
+        )
+        return int(self.pg(f"SELECT {counts}", list(orgs)) or 0)
 
     # -- setup and teardown -----------------------------------------------------------------
 
