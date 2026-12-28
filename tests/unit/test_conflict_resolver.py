@@ -1268,6 +1268,40 @@ async def test_a_pair_that_fails_leaves_the_audit_row_of_the_pairs_done_before_i
     assert [p["peer_id"] for p in row_env.audits[0]] == ["m2"]
 
 
+@pytest.mark.parametrize("changed", ["none", "hash", "restated", "one-way", "earlier"])
+async def test_only_reciprocal_active_links_since_both_assertions_settle_sessions(
+    changed: str,
+) -> None:
+    async def history(sql: str, params: Any) -> list[dict[str, Any]]:
+        if "memory_versions" not in sql:
+            return []
+        run = [
+            (1, True, False),
+            (10, True, False),
+            (20, changed != "hash", changed == "restated"),
+            (30, True, False),
+        ]
+        return [
+            dict(
+                memory_id="first",
+                run=run,
+                kept_at=1 if changed == "earlier" else 10,
+                kept_ids=["second"],
+            ),
+            dict(
+                memory_id="second",
+                run=[(2, True, False), (11, True, False)],
+                kept_at=11,
+                kept_ids=[] if changed == "one-way" else ["first"],
+            ),
+        ]
+
+    ch: Any = NS(query_all=history)
+    result = await queue.asserted_versions("o", "ns", [("first", "a"), ("second", "b")], ch=ch)
+    both = {("first", "second"), ("second", "first")}
+    assert result.kept == (both if changed == "none" else set())
+
+
 def test_a_value_its_writer_restated_after_a_retirement_is_asserted_then() -> None:
     """Versions (version, holds the hash, superseded): the row held the value at 10, was
     retired at 20, and holds it again at 30, written by an Undo or by its writer."""
@@ -3648,6 +3682,12 @@ async def test_the_resolver_keeps_the_service_after_a_leading_time(
         ("For new users, sign-in is mandatory.", "For new users, sign-in is forbidden."),
         ("At the office access is required.", "At the office access is forbidden."),
         ("UTC timestamps are mandatory.", "UTC timestamps are forbidden."),
+        ("UTC timestamps must be kept.", "UTC timestamps must be removed."),
+        ("In production limit is 2.", "In production limit is 4."),
+        ("UTC records require approval.", "UTC records require deletion."),
+        ("UTC timestamps expire.", "UTC timestamps persist."),
+        ("GMT logging enabled.", "GMT logging disabled."),
+        ("UTC dates start on Monday.", "UTC dates start on Friday."),
         ("In production deployment succeeded.", "In production deployment failed."),
         ("At the office visitors must register.", "At the office visitors must leave."),
     ],
@@ -3793,12 +3833,15 @@ async def test_an_independent_decision_must_agree_before_dismissing_different_si
         ("at 8am ET", "at 08:00 EST"),
         ("at 8 AM PT", "at 08:00 PST"),
         ("at 8 a.m. in production", "at 08:00 in production"),
+        ("at 8 p.m. SAST at the office", "at the office"),
+        ("at 8 a.m. UTC in production", "in production"),
         ("at 8 a.m. at the office", "at the office"),
         ("at 08:00 at station 1", "at station 1"),
         ("at 8 AM AT", "at 8 a.m. AST"),
         ("at 8 AM AT at station 1", "at 08:00 AST at station 1"),
         ("at 8 a.m. on node 1", "at 08:00 on node 1"),
         ("on 12.03.2025", "on March 12, 2025"),
+        ("on Mar. 12. 3 retries remain", "on March 12, 2025. 3 retries remain"),
         ("at 8am UTC+05:30", "at 08:00+0530"),
         ("at 8 am in production", "in production at 08:00"),
     ],

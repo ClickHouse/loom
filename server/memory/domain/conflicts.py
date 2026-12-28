@@ -352,23 +352,34 @@ _SERVICE_ZONE = (
     r"(?:(?:utc|gmt|z)(?=\s)|" + _ZONE_NAME + r"(?=$|[!?,;)]|\.(?![\w+-])|"
     r"\s+(?:at|in|on|for|is|are|was|were|changed|changes|went|moved|rose|fell)\b))"
 )
-# “UTC timestamps are mandatory” after “8 a.m.” starts a sentence.
-# In “GMT east 1, the delay is 2ms” the verb belongs to the next clause.
-_BEFORE_ZONE = r"(?<=m)\.(?!(?:\s+[\w/-]+){1,8}\s+(?:is|are|was|were)\b)"
-_SERVICE_TIME = re.compile(
-    rf"\s+at\s+(?P<hour>\d{{1,2}})(?::(?P<minute>\d\d)(?::(?P<second>\d\d))?(?:\s*"
-    rf"(?P<period>{_MERIDIEM}))?|\s*(?P<whole>{_MERIDIEM}))"
-    rf"(?:(?:{_BEFORE_ZONE})?\s*"
-    r"(?:(?:(?:utc|gmt)\s*)?(?P<sign>[+\-−])\s*"
-    rf"(?P<offset>\d{{1,2}})(?::?(?P<offset_minutes>\d\d))?|(?P<zone>{_SERVICE_ZONE})))?"
-    # Keep a short location with the time in “8 a.m. in production”.
-    # The stop in “08:00. In production the rollout failed” ends a sentence.
-    r"\b(?:(?<=m)\.(?=\s+(?:at|in|on|for)(?:\s+[\w/-]+){1,2}"
-    r"(?:[,;.!?]|$|\s+(?:is|are|was|were)\s+\d))"
-    rf"|(?<=m)\.(?=\s+(?:{_ZONE_NAME}\s+)?(?:{_ZONE_NAME}[\w/-]*\b|"
-    r"(?:[\w/-]+\s+)?[\w/-]*\d[\w/-]*)(?:[,;!?]|\.(?:\s|$)|$)))?",
-    re.I,
+# A stop can also end the sentence. Take the zone after it only
+# at the end of a qualifier, before an offset or before a site.
+_BEFORE_ZONE = (
+    rf"(?<=m)\.(?=\s*(?:[+\-−]|{_ZONE_NAME}(?:$|\s*[+\-−]|[!,;?)]|\.(?:\s|$)|"
+    r"\s+(?:at|in|on|for)(?:\s+[\w/-]+){1,2}(?:[,;.!?]|$)|"
+    r"\s+(?:[\w/-]+\s+)?[\w/-]*\d[\w/-]*(?:[,;.!?]|$)|"
+    r"(?:\s+[\w/-]+){1,4},)))"
 )
+
+
+def _service_time(before_zone: str) -> str:
+    return (
+        rf"\s+at\s+(?P<hour>\d{{1,2}})(?::(?P<minute>\d\d)(?::(?P<second>\d\d))?(?:\s*"
+        rf"(?P<period>{_MERIDIEM}))?|\s*(?P<whole>{_MERIDIEM}))"
+        rf"(?:(?:{before_zone})?\s*"
+        r"(?:(?:(?:utc|gmt)\s*)?(?P<sign>[+\-−])\s*"
+        rf"(?P<offset>\d{{1,2}})(?::?(?P<offset_minutes>\d\d))?|(?P<zone>{_SERVICE_ZONE})))?"
+        # Keep a short location with the time in “8 a.m. in production”.
+        # The stop in “08:00. In production the rollout failed” ends a sentence.
+        r"\b(?:(?<=m)\.(?=\s+(?:at|in|on|for)\s+"
+        r"(?:(?:[\w/-]+\s+)?[\w/-]+(?:[,;.!?]|$)|"
+        r"(?:the\s+)?[\w/-]+(?:\s+\d+)?\s+(?:is|are|was|were)\s+\d))"
+        rf"|(?<=m)\.(?=\s+(?:{_ZONE_NAME}\s+)?(?:{_ZONE_NAME}[\w/-]*\b|"
+        r"(?:[\w/-]+\s+)?[\w/-]*\d[\w/-]*)(?:[,;!?]|\.(?:\s|$)|$)))?"
+    )
+
+
+_SERVICE_TIME = re.compile(_service_time(_BEFORE_ZONE), re.I)
 # A space in “a. m.” can look like a sentence boundary at either stop.
 _IN_CLOCK = re.compile(rf"\bat\s+\d\d?(?::\d\d(?::\d\d)?)?\s*(?:[ap]|{_MERIDIEM})\.$", re.I)
 _CLOCK_SITE = re.compile(
@@ -1910,7 +1921,7 @@ def _review_clock(match: re.Match[str]) -> str:
 
 # Try reading the final stop as part of the meridiem when comparing
 # two spellings of a service. Keep sentence boundaries for other claims.
-_REVIEW_TIME = re.compile(_SERVICE_TIME.pattern + r"(?:(?<=m)\.)?", re.I)
+_REVIEW_TIME = re.compile(_service_time(r"(?<=m)\.") + r"(?:(?<=m)\.)?", re.I)
 
 
 def _review_times(text: str) -> str:
@@ -1918,10 +1929,30 @@ def _review_times(text: str) -> str:
     return _REVIEW_TIME.sub(_review_clock, text) if _names_service(text) else text
 
 
+# A day such as “Mar. 12” must stay together across its full stop.
+_DAY_OR_GAP = re.compile(rf"{_SERVICE_DAY.pattern}|(?P<gap>{_SENTENCE_GAP.pattern})", re.I)
+
+
 def _service_text(text: str) -> str:
     """Dates and times qualify the reading. A different spelling of the
     same moment cannot establish that the services differ."""
-    return _SERVICE_TIME.sub("", _SERVICE_DAY.sub("", text))
+    text = _SERVICE_TIME.sub("", text)
+    if not _SERVICE_DAY.search(text):
+        return text
+    # After a service qualifier a second sentence can dispute the
+    # date itself. Keep “This applies to …” with its measurement.
+    parts = []
+    start = 0
+    for gap in _DAY_OR_GAP.finditer(text):
+        if not gap["gap"] or _APPLIES.match(text, gap.start()):
+            continue
+        parts.append(text[start : gap.end()])
+        start = gap.end()
+    parts.append(text[start:])
+    return "".join(
+        _SERVICE_DAY.sub("", part) if i == 0 or _names_service(part) else part
+        for i, part in enumerate(parts)
+    )
 
 
 def different_targets(a: str, b: str) -> bool:

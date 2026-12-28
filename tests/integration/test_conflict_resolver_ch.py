@@ -669,6 +669,71 @@ async def test_one_owed_session_flags_every_peer_sharing_its_key(ch, wired, monk
         assert current.status == "conflicted" and set(map(str, current.conflict_with)) == linked
 
 
+async def test_an_allowed_session_pair_stays_settled_when_both_are_flagged_again(
+    ch, wired, monkeypatch
+) -> None:
+    from server.memory.api.models_conflicts import ConflictsListInput, ConflictsResolveInput
+    from server.memory.app import after_write, conflicts
+    from server.memory.app import conflict_resolver as resolver
+    from server.memory.app.conflicts_ops import handle_conflicts_list, handle_conflicts_resolve
+    from server.memory.workers.conflict_resolver import run_pass
+
+    org, _ = wired
+    key = "office_session"
+    _policy(monkeypatch, "manual_review")
+    monkeypatch.setitem(_SCRIPT, key, ("contradiction", 1.0))
+    await _pair(ch, org, key, key, 211)
+    assert (await run_pass())["flagged"] == 1
+    listing = ConflictsListInput(org=org, namespace=NS, fresh=True)
+    a, b = (await handle_conflicts_list(listing)).rows
+    allowed = await handle_conflicts_resolve(
+        ConflictsResolveInput(
+            org=org,
+            namespace=NS,
+            decision="allow",
+            memory_id=a.memory_id,
+            peer_id=b.memory_id,
+            reason="Each office has its own schedule",
+        )
+    )
+    assert allowed.resolved
+    third = await _set(org, "s3", "office_other", "The new office is located in Madrid.")
+    await after_write.drain()
+    await _place(ch, org, "s3", "office_other", _vec((211, 0.9), (212, 0.4359)), owed=False)
+    assert (
+        await conflicts.mark_peers_conflicted(
+            org=org,
+            namespace=NS,
+            new_memory_id=third,
+            peer_ids=[a.memory_id, b.memory_id],
+        )
+        == "conflict"
+    )
+    for record in (a, b):
+        current = await resolver._head(org, NS, record.memory_id)
+        assert current.status == "conflicted" and third in current.conflict_with
+
+    # The third record still needs a comparison. Neither earlier
+    # statement changed, so the judge must not see that pair again.
+    judge = resolver.judge
+    seen = []
+
+    async def compare(new, peers):
+        seen.extend((new.memory_id, peer.memory_id) for peer in peers)
+        return await judge(new, peers)
+
+    _policy(monkeypatch, "newest_wins")
+    monkeypatch.setattr(resolver, "judge", compare)
+    monkeypatch.setitem(_SCRIPT, key, ("update", 1.0))
+    await _place(ch, org, "s2", key, _vec((211, 0.8), (212, 0.6)), owed=True)
+    outcome = await run_pass()
+    assert outcome["retired"] == 0, outcome
+    assert seen and all(third in pair for pair in seen)
+    for record in (a, b):
+        current = await resolver._head(org, NS, record.memory_id)
+        assert current.status == "conflicted" and not current.superseded_by
+
+
 @pytest.mark.parametrize("verdict", ["contradiction", "update"])
 async def test_an_allow_during_judgement_keeps_the_same_key_in_two_sessions(
     ch, wired, monkeypatch, verdict: str

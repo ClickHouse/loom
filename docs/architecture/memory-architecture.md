@@ -692,7 +692,10 @@ the existing write lease. On Postgres the key lock still covers one commit.
 A separate review lease keeps other resolvers out between commits. An exception
 write that fails leaves the active rows available for another comparison.
 For two sessions of the same key, **Allow both** keeps the links and returns
-both rows to active status. A later pass respects that choice.
+both rows to active status. If a third memory puts both back in conflict,
+the resolver checks their version histories. Active links in both directions
+within the current assertions preserve the decision about that pair. A
+change to either claim starts a new comparison.
 
 The resolver selects peers using the current memory type. If a change to the
 scope invalidates the selection, it tries again even when the search found no

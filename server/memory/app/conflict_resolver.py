@@ -208,6 +208,7 @@ class AssertionOrder(NamedTuple):
 
     when: dict[str, tuple[int, int]]
     undos: list[queue.Undo]
+    kept: frozenset[tuple[str, str]] = frozenset()
 
 
 async def _assertion_order(org: str, namespace: str, rows: list[Any]) -> AssertionOrder:
@@ -227,7 +228,7 @@ async def _assertion_order(org: str, namespace: str, rows: list[Any]) -> Asserti
         if isinstance(valid, datetime):
             holds = min(holds, calendar.timegm(valid.utctimetuple()) * 1_000_000_000)
         out[mid] = (holds, asserted)
-    return AssertionOrder(out, found.undos)
+    return AssertionOrder(out, found.undos, found.kept)
 
 
 @dataclass
@@ -342,12 +343,16 @@ def _linked(row: Any, peer: Any) -> bool:
     )
 
 
-def _kept_sessions(row: Any, peer: Any) -> bool:
-    """An allow across sessions keeps the links but makes both records active.
-    A later flag against a third record can make one of them conflicted again."""
+def _kept_sessions(row: Any, peer: Any, kept: frozenset[tuple[str, str]] = frozenset()) -> bool:
+    """Allow both leaves active rows linked. A third claim can cause both
+    to be flagged again without changing either of those statements."""
     return (
         row.memory_key == _field(peer, "memory_key")
-        and (row.status == "active" or _field(peer, "status") == "active")
+        and (
+            row.status == "active"
+            or _field(peer, "status") == "active"
+            or (str(row.memory_id), str(_field(peer, "memory_id"))) in kept
+        )
         and str(_field(peer, "memory_id")) in row.conflict_with
         and str(row.memory_id) in (_field(peer, "conflict_with") or ())
     )
@@ -822,7 +827,7 @@ async def _ordered_pair_action(
         return None
     # Read under the locks so a date corrected during judging can change the action.
     found = await _assertion_order(org, namespace, [row, head])
-    if _undone(row, head, found.when, found.undos):
+    if _kept_sessions(row, head, found.kept) or _undone(row, head, found.when, found.undos):
         return None
     if action == cr.RETIRE and (
         cr.same_fact_day(_dated_note(row, found.when), _dated_note(head, found.when))
@@ -1285,7 +1290,7 @@ async def _judge_and_act(
     settled = {
         str(p["memory_id"])
         for p in peers
-        if _kept_sessions(row, p) or _undone(row, p, found.when, found.undos)
+        if _kept_sessions(row, p, found.kept) or _undone(row, p, found.when, found.undos)
     }
     counts.skipped_no_action += len(settled)
     peers = [p for p in peers if str(p["memory_id"]) not in settled]
