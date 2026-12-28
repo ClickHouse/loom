@@ -74,7 +74,7 @@ async def test_leased_insert_measures_its_own_target_clock(monkeypatch, deployme
     with rmt_carry.under_lease(time.monotonic() + 60):
         await client._insert_rows("feed_issues", [{"number": 1}], None)
     client.query_one.assert_awaited_once()
-    deadline = client._fenced_insert.call_args.args[-1]
+    *_, deadline, _handed = client._fenced_insert.call_args.args
     assert external + 14 <= deadline <= external + 16
     assert rmt_carry._server_anchor[0] == deployment
 

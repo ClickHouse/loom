@@ -132,8 +132,15 @@ skill_decide = Operation(
     # The handler writes the op's one audit row, strictly and before the decision. The
     # transport's row is written after the handler and is fail-open.
     audit=False,
+    # `dry_run_replays=False`: a dry run answers what the handler alone judges of its
+    # caller, a person's own call among it, so a keyed dry run sent again is judged again.
+    # A decision that landed keeps its stored answer.
+    dry_run_replays=False,
 )
 
+# `replays=False`: only a person's own call reviews, which the handler alone checks, so a
+# keyed call sent again is decided again: it writes nothing and answers the approval or
+# the publication the first call left.
 skill_review = Operation(
     name="skill.review",
     maturity="experimental",
@@ -144,6 +151,7 @@ skill_review = Operation(
     idempotent=True,
     # The handler waits for the audit row before recording either act.
     audit=False,
+    replays=False,
 )
 
 skill_usage = Operation(

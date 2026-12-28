@@ -17,7 +17,8 @@ The legal hold store's reads that a deleting path asks have one funnel, which ca
 functions this file imported before the unit suite's stand-ins replace them, and the check
 under a tombstone write has its own. The statements a purge or a hold release picks its
 rows by, which read the legal holds in their own text, have one funnel each, and so has
-the head read of a document purge's hold check.
+the head read of a document purge's hold check. The statements a hold update or release
+counts what it lets run by have one funnel each.
 """
 
 from __future__ import annotations
@@ -241,12 +242,13 @@ from server.knowledge.store import sources as source_store
 from server.knowledge.store.ingestions import Lane
 
 # Imported before the unit suite's stand-in replaces the module's function for every read
-# of a namespace's active holds and of the erasures waiting at an address
-# (`_no_legal_holds`).
+# of a namespace's active holds, of the erasures waiting at an address and of the erasures
+# a hold change lets finish (`_no_legal_holds`).
 from server.knowledge.store.legal_holds import active_count as _active_count
 from server.knowledge.store.legal_holds import active_namespaces as _active_namespaces
 from server.knowledge.store.legal_holds import active_rows as _active_rows
 from server.knowledge.store.legal_holds import waiting_erasure_of as _waiting_erasure_of
+from server.knowledge.store.legal_holds import would_run_erasures as _would_run_erasures
 
 # Imported before the unit suite's stand-ins replace the module's functions for every
 # source removal and profile apply (`audit_retirements`).
@@ -1567,6 +1569,47 @@ async def _purge_hold_check(client: _SettingsRecorder) -> None:
         assert await removals_app._defer_held("org-a", "a", [record], "p", []) == ([record], 0)
     assert len(client.sent) == 1
     assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
+
+
+def _sent_with(client: _SettingsRecorder) -> list[tuple[str, Any, Any]]:
+    """What `client` recorded, in the order sent: the first 40 characters of each
+    statement, the consistency and the condition cache setting it was sent with."""
+    return [
+        (
+            sql[:40],
+            sent.get("select_sequential_consistency"),
+            sent.get("use_query_condition_cache"),
+        )
+        for sql, sent in client.sent
+    ]
+
+
+async def _hold_change_deferred_records(client: _SettingsRecorder) -> None:
+    """The deferred records a hold update or release lets run, by group: one statement at
+    sequential consistency, and no group where no record waits."""
+    gone = ["a" * 64]
+    assert await legal_holds.would_run_counts("org-a", "a", 1, gone, ch=client) == []  # type: ignore[arg-type]
+    assert _sent_with(client) == [("SELECT source_name, cause, kind, count()", 1, 0)]
+
+
+async def _hold_change_waiting_erasures(client: _SettingsRecorder) -> None:
+    """The erasures a hold update or release lets finish: one statement at sequential
+    consistency, and no erasure where no row waits."""
+    gone = ["a" * 64]
+    assert await _would_run_erasures("org-a", "a", 1, gone, ch=client) == []  # type: ignore[arg-type]
+    assert _sent_with(client) == [("SELECT toString(erasure_id) AS eid, any(", 1, 0)]
+
+
+async def _hold_change_source_rows(client: _SettingsRecorder) -> None:
+    """The row of the source a group of deferred records names, read from ClickHouse as
+    under the ClickHouse authority: one statement for two groups of one source, sent with
+    no consistency setting, `latest_source` and `_runnable` adding none. With no row the
+    group stays, its cause having an evaluator for every kind."""
+    group = ("plans", "retention", "restorable", 1, 0)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(source_store.pg, "enabled", lambda: False)
+        assert await legal_holds_app._runnable("org-a", "a", [group, group]) == [group, group]
+    assert _sent_with(client) == [("SELECT org, namespace, name, source_id, ", None, 0)]
 
 
 async def _hold_reads_of_a_deleting_path(client: _SettingsRecorder) -> None:
@@ -3078,6 +3121,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "erasure release free waits": _sequential(
         lambda c: hold_waits.free_waiting_rows("org-a", "a", 10, ch=c)  # type: ignore[arg-type]
     ),
+    # The statements a hold update or release counts what it lets run by, the two store
+    # statements each a decision statement in the function that sends it, and the source
+    # row of a group.
+    "hold change deferred records": _hold_change_deferred_records,
+    "hold change waiting erasures": _hold_change_waiting_erasures,
+    "hold change source rows": _hold_change_source_rows,
     # The count after a release's rebuild: an address with no vector left finishes its row.
     "erasure release vectors left": _sequential(
         lambda c: hold_waits.released_vectors_left(

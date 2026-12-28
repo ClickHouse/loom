@@ -1031,6 +1031,27 @@ def test_an_add_dry_run_prints_the_offers_and_takes_the_hash(
     assert sent[-1]["collection_wide_ack"] == "cd" * 32 and "access" not in sent[-1]
 
 
+def test_an_add_naming_no_path_prints_the_server_s_text_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the refusal of a page store add that names no permission path is cut,
+    as a refusal's line cuts a long message, or is worded otherwise than the server and
+    the dashboard word it (`sdk/testdata/refusals/permission_path_missing.json`)."""
+    root = Path(__file__).resolve().parents[2]
+    held = json.loads((root / "sdk/testdata/refusals/permission_path_missing.json").read_text())
+    key = tmp_path / "token"
+    key.write_text("ntn_example", encoding="utf-8")
+    add = ["add", "--namespace", "docs", "--org", "acme", "--name", "wiki", "--kind", "notion"]
+    add += ["--item", "workspace", "--credential-file", str(key)]
+    for case in held["cases"].values():
+        detail = {"code": held["code"], "message": case["message"], "reason": held["reason"]}
+        answer_every_call(
+            monkeypatch, held["status"], {"detail": {**detail, "paths": case["paths"]}}
+        )
+        assert run_source(add) == 1
+        assert capsys.readouterr().err.splitlines() == [case["message"], cli._PATH_HINT]
+
+
 def test_an_update_dry_run_alone_asks_for_the_acknowledgement(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
