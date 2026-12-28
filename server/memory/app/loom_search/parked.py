@@ -231,6 +231,7 @@ class ParkedRef(TypedDict, total=False):
     why: str  # knowledge: why an alternate folded into its hit
     item: str  # conversations: the turn's ref; tracker: the record's number; code: the PR number
     msg: str  # conversations: the turn's msg_id ('' for evidence)
+    collapsed: int  # conversations: the near-repeats folded into the hit
     kind: str  # tracker: issue or pr; code: pr
     org: str  # tracker: the org the record was read in
     verdict: str  # tracker: the verdict of the duplicate check that served the record
@@ -444,13 +445,16 @@ def _ref_of(
         # would serve nothing (`_serve_section`).
         if not _field(hit, "ref") or request_scope().narrowed:
             return None
-        return ParkedRef(
+        turn = ParkedRef(
             section=section,
             ns=str(_field(hit, "namespace") or getattr(input, "namespace", "")),
             item=str(_field(hit, "ref")),
             msg=str(_field(hit, "msg_id") or ""),
             matched_by=[str(_field(hit, "match") or "")],
         )
+        if collapsed := _field(hit, "collapsed"):
+            turn["collapsed"] = int(collapsed)
+        return turn
     key = section_ref(section, hit)
     noted = book.notes.get((section, key)) if book is not None and key is not None else None
     if noted is None:
@@ -1375,6 +1379,7 @@ async def _serve_conversations(
             namespace="" if read.namespace == addressed else read.namespace,
             source=read.source or "conversation",
             match=_match(ref),
+            collapsed=int(ref.get("collapsed") or 0),
             deletable=read.deletable,
         ).model_dump()
         label_turn(hit, read._recorded)

@@ -6223,6 +6223,7 @@ export interface ConversationHit {
   namespace?: string;
   source?: "conversation" | "evidence";
   match: "lexical" | "semantic" | "both";
+  collapsed?: number;
   deletable?: boolean;
 }
 

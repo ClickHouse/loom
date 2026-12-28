@@ -3120,6 +3120,7 @@ def _turn_hit(n: int) -> Any:
         ts=T0,
         content_excerpt=f"we moved launch {n}",
         match="both",
+        collapsed=n - 1,
     )
 
 
@@ -3158,9 +3159,9 @@ async def test_a_conversation_search_cut_parks_its_turns_by_ref(
     }
     blob = parked_blobs[0]["blob"]
     assert (blob["v"], blob["op"], blob["kept"]) == (3, "conversation.search", 1)
-    assert [(ref["item"], ref["ns"], ref["msg"]) for ref in blob["refs"]] == [
-        ("session:s2#2", NS, "m-2"),
-        ("session:s3#3", NS, "m-3"),
+    assert [(ref["item"], ref["ns"], ref["msg"], ref["collapsed"]) for ref in blob["refs"]] == [
+        ("session:s2#2", NS, "m-2", 1),
+        ("session:s3#3", NS, "m-3", 2),
     ]
     for ref in blob["refs"]:
         assert not _TEXT_KEYS & set(ref), ref
@@ -3294,8 +3295,8 @@ async def test_a_conversation_search_page_reads_its_turns_again_with_no_search(
     monkeypatch.setattr(conversations, "namespaces_to_search", no_search)
     input = ConversationSearchInput(org=ORG, namespace=NS, agent="*", query="launch", page=handle)
     answer = await conversations.handle_conversation_search(input)
-    assert [(hit.ref, hit.msg_id, hit.match) for hit in answer.hits] == [
-        ("session:s2#2", "m-2", "both")
+    assert [(hit.ref, hit.msg_id, hit.match, hit.collapsed) for hit in answer.hits] == [
+        ("session:s2#2", "m-2", "both", 1)
     ]
     assert answer.coverage is not None and answer.coverage.withheld == {"changed_since_page": 1}
     assert answer._parked_page is not None and answer._parked_page[1] == [0]

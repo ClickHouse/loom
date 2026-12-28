@@ -12,14 +12,15 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Collection, Hashable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Collection, Hashable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Literal
 from urllib.parse import unquote
 
 from server.core.naming import named
 from server.memory.domain.context_layout import escape_data, label_part, one_item
+from server.memory.domain.passage_trim import _content_token_set, token_set_is_near_duplicate
 from server.memory.domain.trust import subject_of
 
 REF_PREFIX = "session:"
@@ -32,6 +33,13 @@ RRF_K = 60.0
 NO_SESSION = '"-" means no session; there is no session to read or delete'
 # Hits one session may take in a page, so one long session cannot fill it.
 PER_SESSION = 2  # not a setting: the page's shape
+# Turns read for each place of a page, and for each place of a session in it: the spares
+# that fill the places of the repeats `distinct_turns` folds.
+READ_PER_PLACE = 4  # not a setting: the page's shape
+# `token_set_is_near_duplicate` with its containment rule off (no share reaches it). That
+# rule is for passages of like length; between whole turns it would fold a short conclusion
+# into any long turn that happens to use all its words.
+_NO_CONTAINMENT = 2.0  # not a setting: above every share
 # Characters of a thread title a prompt line shows.
 TITLE_CHARS = 60  # not a setting: the line's shape
 
@@ -190,6 +198,8 @@ class SessionHit:
     excerpt: str = ""
     title: str = ""
     by: str = ""
+    # Lower-ranked turns with nearly the same words, left out of the page for this one.
+    collapsed: int = 0
 
     @property
     def turn_id(self) -> tuple[str, str, str, str]:
@@ -267,8 +277,10 @@ def by_label(writer: str, mine: Collection[str], *, own: bool, creators: Mapping
     return label_part(subject_of(writer) or writer)
 
 
-def cap_per_session(hits: Sequence[SessionHit], limit: int) -> list[SessionHit]:
-    """The first `limit` of `hits`, in order, taking at most `PER_SESSION` of one
+def cap_per_session(
+    hits: Sequence[SessionHit], limit: int, *, per_session: int = PER_SESSION
+) -> list[SessionHit]:
+    """The first `limit` of `hits`, in order, taking at most `per_session` of one
     (namespace, session)."""
     taken: Counter[tuple[str, str]] = Counter()
     out: list[SessionHit] = []
@@ -276,10 +288,54 @@ def cap_per_session(hits: Sequence[SessionHit], limit: int) -> list[SessionHit]:
         if len(out) == limit:
             break
         session = (hit.namespace, hit.session_id)
-        if taken[session] < PER_SESSION:
+        if taken[session] < per_session:
             taken[session] += 1
             out.append(hit)
     return out
+
+
+def distinct_turns(
+    hits: Iterable[SessionHit],
+    limit: int,
+    *,
+    per_session: int | None,
+    held: Callable[[str], bool],
+) -> list[SessionHit]:
+    """The first `limit` of `hits`, in order, whose words no earlier kept hit nearly
+    repeats, at most `per_session` of one (namespace, session) (None for any number) and
+    none whose text is `held`. A repeat takes no place and is counted on the hit it repeats
+    (`collapsed`), as far as the walk to `limit` meets it. Words are compared as
+    `_content_token_set` reads them, so turns that differ only in numbers are repeats; a
+    turn of fewer than four words never is one."""
+    taken: Counter[tuple[str, str]] = Counter()
+    kept: list[SessionHit] = []
+    words: list[set[str]] = []
+    collapsed: list[int] = []
+    for hit in hits:
+        if len(kept) == limit:
+            break
+        said = _content_token_set(hit.content)
+        repeated = next(
+            (
+                i
+                for i, seen in enumerate(words)
+                if token_set_is_near_duplicate(said, seen, containment_threshold=_NO_CONTAINMENT)
+            ),
+            None,
+        )
+        if repeated is not None:
+            collapsed[repeated] += 1
+            continue
+        session = (hit.namespace, hit.session_id)
+        if per_session is not None and taken[session] == per_session:
+            continue
+        if held(hit.content):
+            continue
+        taken[session] += 1
+        kept.append(hit)
+        words.append(said)
+        collapsed.append(0)
+    return [replace(h, collapsed=n) for h, n in zip(kept, collapsed, strict=True)]
 
 
 def reach_note(note: str) -> bool:

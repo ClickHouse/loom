@@ -232,6 +232,12 @@ def test_a_row_served_short_says_so() -> None:
     ]
 
 
+def test_a_turn_says_how_many_repeats_it_stands_for_only_when_it_stands_for_some() -> None:
+    hits = [{"ref": "session:t1#1", "collapsed": 3}, {"ref": "session:t2#1", "collapsed": 0}]
+    out = lean_result({"hits": hits}, {"query": "build"})
+    assert out["hits"] == [{"ref": "session:t1#1", "collapsed": 3}, {"ref": "session:t2#1"}]
+
+
 def test_explain_keeps_everything() -> None:
     assert lean_result(PAYLOAD, {"query": "x", "explain": True}) is PAYLOAD
     assert lean_result(PAYLOAD, None) == lean(PAYLOAD)

@@ -14,8 +14,9 @@ A search waits on each step in turn:
 3. the words ranking of each source and the meaning leg together; the meaning leg waits
    for the words when a phrase bounds it to the turns holding the phrase;
 4. the evidence turns of sessions that have conversation rows left out, then fusion;
-5. the page: at most two hits a session, the turn numbers and text, then the sensitivity
-   check and the excerpts off the event loop, then titles and who said each turn;
+5. the page: the turn numbers and text of a few turns for each place, then, off the event
+   loop, near-repeats folded into the turn they repeat, at most two hits a session, the
+   sensitivity check and the excerpts, then titles and who said each turn;
 6. on an empty page, the sentence that says why.
 """
 
@@ -43,19 +44,22 @@ from server.knowledge.domain.conversations import EMBEDDED_EXCERPT_CHARS
 from server.knowledge.domain.session_reach import Reach
 from server.knowledge.domain.session_refs import (
     MINE_NOTE,
+    PER_SESSION,
+    READ_PER_PLACE,
     TOKEN_NOTE,
     Said,
     SessionHit,
     Source,
     by_label,
     cap_per_session,
+    distinct_turns,
     excerpt,
     phrase_pattern,
     rrf,
 )
 from server.knowledge.store import session_lexical
 from server.knowledge.store.session_lexical import Scoring, TurnFilter
-from server.memory.domain.sensitivity import HELD_MARGIN, without_high
+from server.memory.domain.sensitivity import HELD_MARGIN, reads_high, without_high
 from server.observability import degradations, metrics
 from server.observability.otel import traced
 from server.settings import settings
@@ -526,15 +530,25 @@ def _rrf_merge(
 async def _page(q: SessionQuery, reach: Reach, ranked: list[SessionHit]) -> list[SessionHit]:
     """The first `top_k` of `ranked` that still exist and do not read as high, at most
     `PER_SESSION` a session (any number inside a search of one thread), each with its turn
-    number, its excerpt, its thread's title and who said it."""
-    size = q.top_k + HELD_MARGIN
+    number, its excerpt, its thread's title and who said it. A turn that nearly repeats a
+    better-ranked one is folded into it (`distinct_turns`), so `READ_PER_PLACE` turns are
+    read for each place, and as many times `PER_SESSION` of one session. Saved messages are
+    each served: the user picked every one."""
+    per_session = None if q.thread_id else PER_SESSION
+    spares = 1 if q.saved_only else READ_PER_PLACE
+    size = spares * q.top_k + HELD_MARGIN
     numbered = await _numbered(
-        q.org, ranked[:size] if q.thread_id else cap_per_session(ranked, size)
+        q.org,
+        ranked[:size]
+        if per_session is None
+        else cap_per_session(ranked, size, per_session=spares * per_session),
     )
     needles = excerpt_needles(q.query, q.phrase)
     chars = settings.conversation_search_excerpt_chars
     # Both read whole turns, which can be long: off the event loop.
-    kept = await asyncio.to_thread(_finish, numbered, needles, q.top_k, chars)
+    kept = await asyncio.to_thread(
+        _finish, numbered, needles, q.top_k, chars, per_session=per_session, fold=not q.saved_only
+    )
     others = {h.writer for h in kept if h.writer not in reach.mine}
     # Only a recorded session has a thread, and so a title.
     threads = [(h.namespace, h.session_id) for h in kept if h.source == "conversation"]
@@ -606,10 +620,22 @@ def excerpt_needles(query: str, phrase: str | None) -> list[str]:
     return [phrase or "", *words]
 
 
-def _finish(hits: list[SessionHit], needles: list[str], top_k: int, chars: int) -> list[SessionHit]:
+def _finish(
+    hits: list[SessionHit],
+    needles: list[str],
+    top_k: int,
+    chars: int,
+    *,
+    per_session: int | None,
+    fold: bool,
+) -> list[SessionHit]:
     """The first `top_k` of `hits` whose text does not read as high, each with its excerpt
-    centred on the first needle it holds."""
-    kept = without_high(hits, lambda h: h.content, top_k)
+    centred on the first needle it holds; with `fold`, the ones that nearly repeat an
+    earlier hit folded into it and at most `per_session` a session."""
+    if fold:
+        kept = distinct_turns(hits, top_k, per_session=per_session, held=reads_high)
+    else:
+        kept = without_high(hits, lambda h: h.content, top_k)
     return [replace(h, excerpt=excerpt(h.content, needles, chars)) for h in kept]
 
 

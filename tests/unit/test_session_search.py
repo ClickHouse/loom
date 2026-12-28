@@ -569,3 +569,70 @@ async def test_empty_note_names_the_writer_list(
     world.turns = [("ns", "t1", "m1", "user", 1, "deploy")]
     monkeypatch.setattr(ss, "session_reach", _mine_only("maker@x"))
     assert (await ss.search(_q("deploy"))).hits and len(owned) == 3
+
+
+_LOOP = "build failed: linker error undefined symbol in module core, attempt {n}"
+
+
+async def test_a_retry_loop_in_one_thread_takes_one_place(world: World) -> None:
+    world.turns = [
+        *(("ns", "t1", f"m{n}", "assistant", 20 - n, _LOOP.format(n=n)) for n in range(1, 16)),
+        ("ns", "t1", "m16", "assistant", 2, "the build failed because libcore was stale"),
+        ("ns", "t1", "m17", "user", 1, "pin the linker so the build stops drifting"),
+    ]
+    page = await ss.search(_q("build", thread_id="t1"))
+    assert [(h.msg_id, h.collapsed) for h in page.hits] == [("m1", 14), ("m16", 0), ("m17", 0)]
+
+
+async def test_boilerplate_repeated_across_sessions_takes_one_place(world: World) -> None:
+    world.turns = [
+        *(
+            ("ns", f"t{s}", f"m{n}", "user", 20 - s, _LOOP.format(n=n))
+            for s in range(1, 6)
+            for n in (1, 2)
+        ),
+        ("ns", "t6", "m1", "assistant", 2, "decided: build with the system linker"),
+    ]
+    page = await ss.search(_q("build", top_k=3))
+    assert [(h.session_id, h.collapsed) for h in page.hits] == [("t1", 9), ("t6", 0)]
+
+
+async def test_a_session_whose_best_turns_repeat_still_gives_two_hits(world: World) -> None:
+    world.turns = [
+        *(("ns", "t1", f"m{n}", "assistant", 20 - n, _LOOP.format(n=n)) for n in range(1, 4)),
+        ("ns", "t1", "m4", "assistant", 2, "the build failed because libcore was stale"),
+        ("ns", "t1", "m5", "user", 1, "pin the linker so the build stops drifting"),
+    ]
+    page = await ss.search(_q("build"))
+    assert [(h.msg_id, h.collapsed) for h in page.hits] == [("m1", 2), ("m4", 0)]
+
+
+async def test_a_short_conclusion_is_not_folded_into_a_long_turn_using_its_words(
+    world: World,
+) -> None:
+    conclusion = "deploy failed because the certificate expired"
+    log = " ".join(f"step{chr(97 + i)} checked" for i in range(26))
+    world.turns = [
+        ("ns", "t1", "m1", "assistant", 2, f"deploy deploy {log} {conclusion}"),
+        ("ns", "t2", "m1", "assistant", 1, conclusion),
+    ]
+    page = await ss.search(_q("deploy"))
+    assert [(h.session_id, h.collapsed) for h in page.hits] == [("t1", 0), ("t2", 0)]
+
+
+async def test_a_held_turn_stands_for_no_other(world: World) -> None:
+    world.turns = [
+        ("ns", "t1", "m1", "user", 2, f"rotate the deploy key before release {OPENAI_KEY}"),
+        ("ns", "t2", "m1", "user", 1, "rotate the deploy key before release"),
+    ]
+    page = await ss.search(_q("deploy"))
+    assert [(h.session_id, h.collapsed) for h in page.hits] == [("t2", 0)]
+
+
+async def test_saved_messages_are_each_served(world: World) -> None:
+    world.turns = [
+        ("ns", "t1", f"m{n}", "user", 5 - n, "always run the full build before a release")
+        for n in (1, 2)
+    ]
+    page = await ss.search(_q("build", sources=("conversation",), saved_only=True))
+    assert [(h.msg_id, h.collapsed) for h in page.hits] == [("m1", 0), ("m2", 0)]
