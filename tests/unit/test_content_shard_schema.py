@@ -23,7 +23,8 @@ from tests.unit.schema_ddl import tables as cell_tables
 
 TABLES = content_schema.tables()
 DERIVED = {"postings", "term_df", "chunk_terms", "vectors", "vector_codes", "vector_centres"} | {
-    "access_principal_groups"
+    "access_principal_groups",
+    "term_changes",
 }
 IDENTITY = ("org", "namespace", "agent", "user_id", "session_id")
 GiB = 1 << 30
@@ -70,6 +71,7 @@ SHARD_OWN = {
     "access_principal_groups",
     "postings",
     "term_df",
+    "term_changes",
     "chunk_terms",
     "access_groups",
     "access_members",
@@ -122,9 +124,9 @@ def test_the_identity_tuple_is_on_every_row_but_the_derived_ones() -> None:
             assert table.columns["session_id"] == "String DEFAULT '-'", name
 
 
-def test_ins_time_is_on_every_row_but_postings_and_term_df() -> None:
+def test_ins_time_is_on_every_row_but_the_term_tables() -> None:
     for name, table in TABLES.items():
-        if name in {"postings", "term_df"}:
+        if name in {"postings", "term_df", "term_changes"}:
             assert "ins_time" not in table.columns, name
         elif name == "access_principal_groups":
             # An AggregatingMergeTree keeps a column outside its key as an aggregate.
@@ -335,6 +337,11 @@ def test_the_generator_folds_drops_and_skips_refusals(tmp_path: Path) -> None:
     assert list(found["t"].columns) == ["y"] and found["t"].settings["index_granularity"] == "1024"
     b.write_text("DROP TABLE IF EXISTS t;\n")
     assert content_schema.tables([a, b]) == {}
+    b.write_text("CREATE MATERIALIZED VIEW IF NOT EXISTS v TO t\nAS SELECT x FROM s;\n")
+    assert content_schema.tables([a, b]).keys() == {"t"}
+    assert content_schema.views([a, b]) == {
+        "v": "CREATE MATERIALIZED VIEW v TO t\nAS SELECT x FROM s;\n"
+    }
     b.write_text("TRUNCATE TABLE t;\n")
     with pytest.raises(ValueError, match="does not fold"):
         content_schema.tables([a, b])
@@ -366,6 +373,24 @@ def test_codes_centres_bitmaps_counts_and_access() -> None:
     assert TABLES["access_members"].columns["fetch_only"] == "UInt8 DEFAULT 0"
     for name in ("vectors", "vector_codes", "vector_centres", "embed_queue"):
         assert "model" in _key(name), name
+
+
+def test_term_changes_hold_each_hours_changed_terms_from_a_view_on_term_df() -> None:
+    changes = TABLES["term_changes"]
+    assert changes.clause("ENGINE =") == "ReplacingMergeTree"
+    assert _key("term_changes") == ("org_id", "ns_id", "term")
+    assert changes.columns == {
+        "org_id": "UInt64",
+        "ns_id": "UInt64",
+        "term": "UInt64",
+        "hour": "DateTime",
+    }
+    assert content_schema.views() == {
+        "term_changes_mv": (
+            "CREATE MATERIALIZED VIEW term_changes_mv TO term_changes\n"
+            "AS SELECT org_id, ns_id, term, toStartOfHour(now()) AS hour FROM term_df;\n"
+        )
+    }
 
 
 def test_document_blobs_hold_an_original_in_parts() -> None:
@@ -421,6 +446,8 @@ def test_partitions_projections_and_skip_indexes() -> None:
             assert partition == "ns_id % 64", name
         elif name == "pass_sets":
             assert partition == "run"
+        elif name == "term_changes":
+            assert partition == "hour"
         else:
             assert not partition, name
         assert "ins_time" not in partition and "source_id" not in partition, name

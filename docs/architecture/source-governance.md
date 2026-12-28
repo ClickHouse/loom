@@ -1681,30 +1681,75 @@ learns that the credential was revoked, it removes and purges every copy derived
 source within `LOOM_ROLLING_REVOCATION_PURGE_S` (3600 s by default, at least 1800 s: one
 governance interval, one pass and the wait for the purge's deletes).
 
-Two triggers queue the source, each under the sources lease it already holds: a connected
+Four triggers queue the source, each under the sources lease it already holds: a connected
 account stopped (a disconnect, a refused refresh, or a reconnect under another provider
-identity, which revokes the old credential with the provider; cause `credential_revoked`)
-and a source worker's report that its access was withdrawn (cause `access_revoked`). A
-refused refresh is the provider's 400 answer `invalid_grant`, a refresh token the owner
-revoked or that expired. A refresh that fails otherwise once its request went out (a
-timeout, a provider fault, a cancel, a failure of Loom's own) stops the account too, as
-the old refresh token may be spent, but queues no purge: the owner's grant still stands.
-Nor does a reconnect under the same provider identity, which stops the old account while
-its owner still grants the credential: the stopped sources keep their restorable
-retirement. Each trigger first queues the source's restorable retirement, and writes the
-revocation entry only when the source's card computes the rung `rolling`, or when its mode
-cannot be read. An entry already pending keeps its earlier time and its walk; a revocation
-from a newer registry row (the source assigned again since) moves the entry to that row
-and adds the homes that row reaches after the entry's own, so copies synced to a mirror
-since are walked too. The leg takes the same lease for each decision on an entry and each
-write of it, which it makes over the stored entry read again, so it keeps such a move: a
-home added while it walks is walked in the same pass, and one added after the walk ended
-leaves the entry pending for the next. A connected source the stop finds stopped already
-queues nothing: it learned of its revocation when it stopped, and a connected source is
-never active again (its sources are added anew after a reconnect). The entry is due
-`LOOM_ROLLING_REVOCATION_PURGE_S` after the moment Loom learned of the revocation, and the
-write leaves a `knowledge.source.revocation_learned` audit row whose actor is the
-trigger's principal.
+identity, which revokes the old credential with the provider; cause `credential_revoked`),
+a source worker's report that its access was withdrawn (cause `access_revoked`), a shared
+Drive source's token refused on two sync turns far enough apart (cause
+`credential_revoked`, below) and the removal of a rolling source (cause `source_removed`,
+below). A refused refresh is the provider's 400 answer `invalid_grant`, a refresh token the
+owner revoked or that expired. A refresh that fails otherwise once its request went out (a
+timeout, a provider fault, a cancel, a failure of Loom's own) stops the account too, as the
+old refresh token may be spent, but queues no purge: the owner's grant still stands. Nor
+does a reconnect under the same provider identity, which stops the old account while its
+owner still grants the credential: the stopped sources keep their restorable retirement.
+Each trigger first queues the source's restorable retirement, and writes the revocation
+entry only when the source is rolling, or when its mode cannot be read
+(`revocation_purge.rolling_ids`, which a legal hold's placement warning reads too): a
+native source whose sync writes its copies under a window (`rolling.rolling_of`), whatever
+its card computes, or another whose card computes the rung `rolling`. A shared Drive
+source's card in a team namespace computes `none` while a release does not prove its words,
+and its copies are still kept only for the window. An entry already pending keeps its
+earlier time, its walk and the cause its records name; a revocation from a newer registry
+row (the source assigned again since) moves the entry to that row and adds the homes that
+row reaches after the entry's own, so copies synced to a mirror since are walked too. The
+leg takes the same lease for each decision on an entry and each write of it, which it makes
+over the stored entry read again, so it keeps such a move: a home added while it walks is
+walked in the same pass, and one added after the walk ended leaves the entry pending for
+the next. A connected source the stop finds stopped already queues nothing: it learned of
+its revocation when it stopped, and a connected source is never active again (its sources
+are added anew after a reconnect). The entry is due `LOOM_ROLLING_REVOCATION_PURGE_S` after
+the moment Loom learned of the revocation, and the write leaves a
+`knowledge.source.revocation_learned` audit row whose actor is the trigger's principal.
+
+A shared Drive source's turn runs the revoked-token clock on what the folder store's token
+endpoint answers its credential (`source_sync.rolling_revocation`): a refusal starts
+`revoked_since` or keeps it running, and a token clears it, as does a refusal of a source
+no longer rolling (one attested with no window), so a source that rolls again starts a new
+clock. A listing's or a file's 401 or 403 is an item's access and leaves the clock as it
+is, and so does a turn whose token step got no answer. A refused turn ends
+`credential_invalid` until the clock has run 10 minutes, or a quarter of
+`LOOM_ROLLING_REVOCATION_PURGE_S` when that is less (`source_revocation.rolling_after`), so
+one refused exchange queues nothing and the purge still ends within the bound of the first
+refusal; then it ends `credential_revoked` and queues the entry, learned at the first
+refusal, once per run of the clock: an entry that run already queued, done or not, is not
+queued again unless the leg cancelled it (a failed removal took it over, below). A mirrored
+source keeps its clock in the namespace's sync state, since a refused turn knows no mirror.
+Removing a rolling source queues its entry before the row is retired, learned at the
+removal: its terms keep no copy once it is removed, and the answer's `copies` reads
+`purging`. Until the purge is done, `add` refuses the source's name with
+`SOURCE_DELETE_PENDING`, naming the entry's due time, as no removal for good is needed to
+free it. A namespace source's copies stay readable until the leg's next pass removes them,
+within `LOOM_ROLLING_REVOCATION_PURGE_S` of the removal, unless the removal asks
+`delete_documents`: they have no restorable retirement to hide them sooner (a mirrored
+source's copies have one, which its removal queues as before), and a removal for good asks
+a reason and a requester that the terms' purge does not need, so the dashboard's retire
+dialog sends none. A removal turns a pending entry's cause to `source_removed`, keeping its
+time, its bound, its walk and the cause its records name, the revocation's, which its
+receipt names too. The leg never reads a removed source's mode again: it was read under the
+removal's lease while the row was active. A removal that fails after it queues the entry
+leaves the row active, and the leg, under the same lease, ends that entry `cancelled` with
+no copy walked and no receipt. The removal's entry and the refused token's clock wait for
+every live process to run the build that reads a source as rolling by its window and
+finishes such an entry ([rolling upgrades](rolling-upgrades.md), rule 1034); until then a
+removal retires the source as before, the rolling sweep removes its copies at their expiry
+age, and a refused token's turn ends `credential_invalid` with no clock.
+
+A Drive source's terms attestation (`kind_options.terms_attestation`, which an org admin
+records with the content owner's written permission) lifts its kind's 30-day limit: its
+card's terms allow copies (`kinds.ceiling_of`), a window up to 365 days may be kept, and a
+source that sets none is no longer rolling. The source row keeps when it was recorded and
+the reference's SHA-256; the update's audit row holds the reference.
 
 The queue is one `loom.code_index_state` row per source, keyed
 `knowledge_source_revocation:<source id>` under the source's registry namespace, under
@@ -1745,34 +1790,43 @@ walks the copies the source's sync wrote at each of its homes, tombstoned ones i
 member's and is not walked). A walk by the name's tag leaves a copy deleted before the
 source was registered: the tag also marks what an earlier source of the name retired, and
 `add` refuses the name while one of those is live, as the removal for good bounds its
-restorable deletions. Each slice goes through `document_removals.privacy_remove` with
-cause `credential_revoked` and mechanism `revocation`, then
-`document_removals.purge_batch` purges its records with the vector window closing at the
-entry's `due_by`. After the walk, records a purge left `removed` are purged again.
+restorable deletions. Each slice goes through `document_removals.privacy_remove` with cause
+`credential_revoked` and mechanism `revocation` (an entry a removal queued: cause and
+mechanism `source_removed`, so a copy a removal with its documents already recorded keeps
+that record). The entry keeps that cause from when it is written new: every read of its
+records (the slice's, those left `removed`, the counts, the holds and the receipts'
+addresses) is keyed on it, so the records a revocation's walk wrote stay the entry's once a
+removal takes it over. Then `document_removals.purge_batch` purges its records with the
+vector window closing at the entry's `due_by`. After the walk, records a purge left
+`removed` are purged again.
 
 A held address gets a `deferred` record naming its holds, and the
 `("*", "credential_revoked")` release evaluator removes it when the last hold is released,
 unless the registration that wrote it read its upstream again after the record; a newer
 row, or a later registration of the same name, does not cancel it. A mirror holds no
-registry row, so a record there is judged by the row of the namespace the mirror serves,
-and a Slack source's by Slack's own evaluator. The held copy stayed live, and the receipts
-of its reads while the hold kept it would otherwise outlive it. Each pass of the leg reads
-the done entries that count deferred copies, 40 a page, and sends one probe for each:
-whether a record of the source at any of its homes changed state since the entry last
-looked (from the start of its finish on), one statement with no `FINAL` and a `LIMIT 1`,
-since a record's change time moves only with its state. Only after such a change does it
-read the counts, delete the receipts of each copy whose record is `removed` or `purged`
-since then (by address, as the finish below does), and write the entry's counts and holds
-again. While no hold lets a copy go, a pass reads one page of the queue and sends one
-probe per such entry. A failed delete leaves the entry as it was, so the next pass deletes
-them; a copy the release returned to its source keeps its receipts. A finish that a later
-pass resumes (its receipts delete cut by the share, a home added since its walk, a step
-that failed) deletes the same way the receipts of each copy released since the earlier
+registry row, so a record there is judged by the row of the namespace the mirror serves, a
+Slack source's by Slack's own evaluator, and a shared Drive source's by
+`("gdrive", "credential_revoked")`, which cancels it once the registration is active, its
+clock cleared and a turn ended ok after the record (`last_ok_at`). A removed source's held
+copy goes on release whatever its kind (`("*", "source_removed")`). The held copy stayed
+live, and the receipts of its reads while the hold kept it would otherwise outlive it. Each
+pass of the leg reads the done entries that count deferred copies, 40 a page, and sends one
+probe for each: whether a record of the source at any of its homes changed state since the
+entry last looked (from the start of its finish on), one statement with no `FINAL` and a
+`LIMIT 1`, since a record's change time moves only with its state. Only after such a change
+does it read the counts, delete the receipts of each copy whose record is `removed` or
+`purged` since then (by address, as the finish below does), and write the entry's counts
+and holds again. While no hold lets a copy go, a pass reads one page of the queue and sends
+one probe per such entry. A failed delete leaves the entry as it was, so the next pass
+deletes them; a copy the release returned to its source keeps its receipts. A finish that a
+later pass resumes (its receipts delete cut by the share, a home added since its walk, a
+step that failed) deletes the same way the receipts of each copy released since the earlier
 pass began it: the finished entry looks for changes only from the start of the finish that
 wrote it. A revocation queued over a done entry that still counts deferred copies writes a
-new entry that takes over following their release: it keeps the done entry's homes, counts
-its deferred records from that entry's learned time and, as a resumed finish does, deletes
-the receipts of the copies released since that entry last looked.
+new entry that takes over following their release: it keeps the done entry's homes and the
+cause its records name, counts its deferred records from that entry's learned time and, as
+a resumed finish does, deletes the receipts of the copies released since that entry last
+looked.
 
 The records of what the leg purged are written once it has walked every entry it reached. A
 batch whose write fails writes none of its own, and the next pass purges those records
@@ -1843,6 +1897,7 @@ release ([legal holds](legal-holds.md#revocation-purges)).
 | Remove a source with its documents for good   | `knowledge.source.remove` `delete_documents`              | no       | `agent.client.knowledge.source_remove`        | `loom.call("knowledge.source.remove", …)`        | `loom knowledge source remove --delete-documents --reason`                          | a source's **Retire…** → **Remove its documents for good**                                                  |
 | Set retention when adding                     | `knowledge.source.add` `retention`                        | no       | `agent.client.knowledge.source_add`           | `loom.call("knowledge.source.add", …)`           | `loom knowledge source add --retention-days`, `--retention-scope`, `--follow-store` | the add form's **Delete automatically**; the Zoom add form's **Delete transcripts Zoom has deleted** switch |
 | Turn recording links on or off                | `knowledge.source.add`, `update` `recording_links`        | `update` | `agent.client.knowledge.source_update`        | `loom.call("knowledge.source.update", …)`        | `loom sources links`; `loom knowledge source add --recording-links`                 | the Zoom add form's **Recording links** switch; **Privacy and retention…**                                  |
+| Record, withdraw a Drive terms attestation    | `knowledge.source.update` `terms_attestation`             | no       | `agent.client.knowledge.source_update`        | `loom.call("knowledge.source.update", …)`        | `loom knowledge source update --terms-attestation`                                  | the source's row menu: **Record terms attestation**                                                         |
 | Check Zoom, follow Zoom's deletions           | `set_retention` `start_store_check`, `follow_store`       | no       | `agent.client.knowledge.source_set_retention` | `loom.call("knowledge.source.set_retention", …)` | `loom sources retention --check-store`, `--follow-store`                            | **Privacy and retention…**; the row's **Review and turn on…**                                               |
 | Set an assigned source's first-run window     | `set_retention` `backfill_days`, `backfill_all`           | no       | `agent.client.knowledge.source_set_retention` | `loom.call("knowledge.source.set_retention", …)` | `loom sources retention --backfill-days`, `--backfill-all`                          | **Privacy and retention…**'s **First run reads back (days)**                                                |
 | Warn of documents a hold keeps past retention | `knowledge.legal_hold.place`, `get`, `list` (`conflicts`) | yes      | `agent.client.knowledge.legal_hold_place`     | `loom.call("knowledge.legal_hold.place", …)`     | `loom holds`                                                                        | the hold dialog and the hold page                                                                           |

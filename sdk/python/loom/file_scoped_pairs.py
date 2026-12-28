@@ -207,6 +207,14 @@ class MappingKey(NamedTuple):
     spellings: _Words
 
 
+class ObservationSite(NamedTuple):
+    test: _Words
+    verb: _Words
+    operation: _Words
+    receiver: _Words
+    arguments: tuple[_Words, ...]
+
+
 class Method(NamedTuple):
     declaration: _Declaration
     operation: _Words
@@ -222,6 +230,7 @@ class Method(NamedTuple):
     reinserted_keys: tuple[MappingKey, ...] = ()
     key_domains: tuple[tuple[bytes, _Words, bytes], ...] = ()
     condition_operands: tuple[_Words, ...] = ()
+    observations: tuple[ObservationSite, ...] = ()
 
     @property
     def identifiers(self) -> _Words:

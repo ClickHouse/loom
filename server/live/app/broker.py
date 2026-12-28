@@ -3,7 +3,8 @@ budget, span and one audit row each.
 
 `run(legs, deadline, reach)` classifies every leg first, all reads at once:
 
-- the caller's reach on the leg's namespace and the operation's audience;
+- the caller's reach on the leg's namespace and the operation's audience, a namespace the
+  caller reads and the request's audience does not reading `skipped: audience`;
 - whom a leg of a person's credential mode, its operation's own or else its
   registration's (`model.effective_mode`), may run as (`leg_identity.identity_for`);
 - whether the registration serves: one of another environment tier than the
@@ -767,6 +768,9 @@ async def _classify(leg: Leg, reach: LiveReach, started: float) -> LegResult | L
     if reach is not _SERVICE_REACH and reg.org != reach.org and not reach.unreadable:
         return _ended(leg, started, "not_found", None)
     admitted = await reach.admits(reg.namespace)
+    if admitted is False and await reach.cut_for_audience(reg.namespace):
+        # The caller reads the namespace, so the skip tells it nothing new.
+        return _ended(leg, started, "skipped", "audience")
     if admitted and leg.operation is not None and leg.operation.audience:
         admitted = await reach.audience_admits(reg.namespace, leg.operation.audience)
     if admitted is None:

@@ -323,10 +323,11 @@ def document_row(
         (comment for comment in comments if comment["body"] or comment["author"]),
         key=lambda comment: (utc(comment["created_at"]), comment["comment_id"]),
     )
+    commenters = ignored.logins | ignored.comment_logins
     lists = IgnoreLists(
         labels=ignored.labels,
         issue_authors=ignored.logins,
-        comment_authors=ignored.logins | ignored.comment_logins,
+        comment_authors=frozenset((login, login.endswith("[bot]")) for login in commenters),
     )
     composed = None
     if issue["title"] or issue["body"] or issue["author"]:
@@ -365,7 +366,7 @@ def document_row(
             lists,
         )
     text = composed.text if composed else ""
-    kept = [comment for comment in listed if comment["author"] not in lists.comment_authors]
+    kept = [comment for comment in listed if comment["author"] not in commenters]
     return dict(
         number=issue["number"],
         item_id=issue["source_id"],

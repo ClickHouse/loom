@@ -1166,6 +1166,74 @@ def test_a_source_note_counts_under_its_reason_and_a_failed_recheck_counts_nothi
     assert rec.calls == []
 
 
+def test_a_block_incomplete_for_its_two_source_counts_alone_counts_under_them(
+    monkeypatch,
+) -> None:
+    """A page restates the sources that kept its first answer from complete as two
+    counts, with no state and no note. Fails when a block that is incomplete for those
+    counts alone counts under no reason, or under any other than the two."""
+    rec = _Recorder()
+    monkeypatch.setattr(m, "_search_coverage_incomplete", rec)
+    block = Coverage(
+        complete=True,
+        summary="",
+        legs=[LegCoverage(leg="knowledge", state="searched")],
+        sources_more=2,
+        source_notes_more=1,
+    )
+    # As a page finishes its block: not complete for what its list holds.
+    page = finish_coverage(block, empty=False, view="full", past_complete=False)
+    assert page.complete is False
+    m.record_coverage("search.query", page)
+    assert [a["reason"] for _, a in rec.calls] == ["sources_more", "source_notes_more"]
+    assert {a["loom.operation"] for _, a in rec.calls} == {"search.query"}
+
+
+def test_a_first_answer_whose_summary_view_cut_its_sources_counts_under_sources_more(
+    monkeypatch,
+) -> None:
+    """The summary view cuts the sources that are not current to a count where the block
+    is over its bound. Fails when such an answer counts under the states of the sources
+    it still lists alone."""
+    rec = _Recorder()
+    monkeypatch.setattr(m, "_search_coverage_incomplete", rec)
+    behind = [
+        SourceCoverage(name=f"Handbook {n} " + "x" * 200, kind="web", state="behind")
+        for n in range(8)
+    ]
+    block = Coverage(
+        complete=True,
+        summary="",
+        legs=[LegCoverage(leg="knowledge", state="searched")],
+        sources=behind,
+    )
+    answer = finish_coverage(block, empty=False, view="summary")
+    assert answer.sources_more and len(answer.sources) < len(behind)
+    m.record_coverage("search.query", answer)
+    listed = ["source_behind"] if answer.sources else []
+    assert [a["reason"] for _, a in rec.calls] == [*listed, "sources_more"]
+
+
+@pytest.mark.parametrize(
+    "counts",
+    [{}, {"sources_more": 0, "source_notes_more": 0}, {"sources_more": None}],
+    ids=["absent", "zero", "none"],
+)
+def test_a_block_whose_two_source_counts_are_zero_or_absent_counts_under_neither(
+    monkeypatch, counts: dict[str, Any]
+) -> None:
+    """Fails when a block that counts no source it does not list counts under
+    `sources_more` or `source_notes_more`."""
+    rec = _Recorder()
+    monkeypatch.setattr(m, "_search_coverage_incomplete", rec)
+    cov = _coverage(
+        legs=[LegCoverage(leg="knowledge", state="partial", reason="fanout_limit")], **counts
+    )
+    assert cov.complete is False
+    m.record_coverage("knowledge.search", cov)
+    assert [a["reason"] for _, a in rec.calls] == ["leg_partial"]
+
+
 def test_a_complete_answer_counts_nothing(monkeypatch) -> None:
     rec = _Recorder()
     monkeypatch.setattr(m, "_search_coverage_incomplete", rec)

@@ -21,7 +21,7 @@ from typing import Any, Final, Literal, NamedTuple, get_args
 from server.core.ch import decision_reads
 from server.core.datetimes import parse_iso_aware
 from server.core.repo_base import _CHClient, _default_client
-from server.knowledge.domain.removals import COPIES_PURGED
+from server.knowledge.domain.removals import COPIES_PURGED, SOURCE_REMOVED
 
 log = logging.getLogger(__name__)
 
@@ -33,15 +33,26 @@ LISTED: Final = 100  # not a setting: the pending entries of one namespace a sou
 # `not_rolling`: the copies keep their restorable retirement and no purge ran, as the
 # source was no longer rolling, or its mode was never read before its row went.
 # `cancelled`: the source read its upstream again after the revocation (a worker's turn
-# ended without an error) before its copies were walked, so the copies are its own again.
+# ended without an error) before its copies were walked, or the removal that queued the
+# entry failed before it retired the source, so the copies are its own again.
 State = Literal["pending", "done", "not_rolling", "cancelled"]
 # What told Loom of the revocation: a connected account stopped (a disconnect, a refused
-# refresh), or a worker reported its access withdrawn.
-Cause = Literal["credential_revoked", "access_revoked"]
+# refresh) or a shared credential's token refused on turns far enough apart, a worker
+# reported its access withdrawn, or the source was removed while rolling, whose terms keep
+# no copy once it is gone.
+Cause = Literal["credential_revoked", "access_revoked", "source_removed"]
 CAUSES: Final[tuple[Cause, ...]] = get_args(Cause)
 _STATES: Final[tuple[State, ...]] = get_args(State)
-# The cause of every entry's removal records and of its receipt, whatever its `cause`.
-REMOVAL_CAUSE: Final = "credential_revoked"
+# The cause of a revocation's removal records and of its receipt, `access_revoked`
+# included: a queue cause, never a removal cause.
+REVOKED_CAUSE: Final = "credential_revoked"
+REMOVAL_CAUSES: Final = (REVOKED_CAUSE, SOURCE_REMOVED)
+
+
+def removal_cause_of(cause: str) -> str:
+    """The removal cause of a new entry queued for `cause`: `source_removed` for a
+    removal, else `REVOKED_CAUSE`."""
+    return SOURCE_REMOVED if cause == SOURCE_REMOVED else REVOKED_CAUSE
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +70,12 @@ class Revocation:
     cause: Cause
     learned_at: datetime  # UTC, to the second
     due_by: datetime  # UTC: learned_at plus the purge bound read when it was queued
+    # The cause of the entry's removal records and of its receipt, which every read of
+    # those records is keyed on: set when the entry is written new (`removal_cause_of`)
+    # and kept after. A removal that turns a pending revocation into its own keeps the
+    # revocation's, which the records its walk wrote name, and so does a new entry that
+    # takes over a done one's deferrals. No default: each entry built states it.
+    removal_cause: str
     # Whether the mode read `rolling` when the entry was queued; False: it was unread then.
     mode_read: bool = True
     # The registry row's version the entry was last queued from: a revocation from a
@@ -131,7 +148,8 @@ class PendingPage(NamedTuple):
 
 def _parsed(row: dict[str, Any]) -> Revocation | None:
     """The entry a row holds; None for one this build cannot read, such as one missing a
-    field this build writes."""
+    field this build writes, but for `removal_cause`: an entry an earlier build wrote names
+    none and reads its cause's."""
     try:
         d = json.loads(row["detail"])
         learned, due = parse_iso_aware(d["learned_at"]), parse_iso_aware(d["due_by"])
@@ -139,11 +157,13 @@ def _parsed(row: dict[str, Any]) -> Revocation | None:
         released = parse_iso_aware(d["released_since"]) if d["released_since"] else None
         held = parse_iso_aware(d["deferred_since"]) if d["deferred_since"] else None
         state, cause = str(row["state_value"]), str(d["cause"])
+        # An entry an earlier build wrote names no removal cause: its cause's.
+        removal_cause = str(d.get("removal_cause") or removal_cause_of(cause))
         if learned is None or due is None or (d["done_at"] and done is None):
             raise ValueError("unreadable time")
         if (d["released_since"] and released is None) or (d["deferred_since"] and held is None):
             raise ValueError("unreadable time")
-        if state not in _STATES or cause not in CAUSES:
+        if state not in _STATES or cause not in CAUSES or removal_cause not in REMOVAL_CAUSES:
             raise ValueError("unreadable entry")
         item = Revocation(
             org=str(row["org"]),
@@ -157,6 +177,7 @@ def _parsed(row: dict[str, Any]) -> Revocation | None:
             cause=cause,
             learned_at=learned,
             due_by=due,
+            removal_cause=removal_cause,
             mode_read=bool(d["mode_read"]),
             row_version=int(d["row_version"]),
             state=state,

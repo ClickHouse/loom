@@ -726,7 +726,7 @@ function SkillPage({ address }: { address: string }) {
   const [reviewing, setReviewing] = useState(false);
   // The server's refusal of the last decision, shown with the read that followed it.
   const [refused, setRefused] = useState<unknown>(null);
-  // Set by a press in the Decision section, until the focus was moved for it.
+  // Move focus when the reviewer jumps to Decision or its controls change.
   const [toDecision, setToDecision] = useState(false);
   const saveReason = useOpReason("skill.save", namespace);
   const forkAgainReason = useOpReason("skill.fork", namespace);
@@ -989,6 +989,13 @@ function SkillPage({ address }: { address: string }) {
               state={text.unserved ? "warning" : "info"}
               text={<span>{notice ? inline(notice) : "Read this unpublished revision for review only."}</span>}
             />
+          )}
+          {hasSection && detail.revision_state === "draft" && (
+            <div>
+              <Link component="button" type="button" onClick={() => setToDecision(true)}>
+                See review status
+              </Link>
+            </div>
           )}
           {hasListing(detail) && <SessionListing detail={detail} org={identity.org} namespace={namespace} />}
           {team && (

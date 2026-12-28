@@ -250,7 +250,7 @@
           "maximum": 100000,
           "minimum": 1000,
           "type": "integer",
-          "description": "Characters allowed in one tool result; oversize results refuse, and an assistant connection's worklist answer drops rows to fit."
+          "description": "Characters allowed in one tool result; oversize results refuse, and an assistant connection's worklist answer drops rows, then the text of its kinds, to fit."
         },
         "assistant_model": {
           "default": "",
@@ -2204,12 +2204,12 @@
         "code_reconcile_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "Content-based reconciliation (code/app/index/reconcile.py): each interval, compare every path's chunk commit with the branch head and re-ingest up to `code_reconcile_heal_per_pass` stale paths."
+          "description": "Content-based reconciliation (code/app/index/reconcile.py): each interval, list the paths at the branch head with no row or an older one, and ingest up to `code_reconcile_heal_per_pass` of them, the paths with no row first."
         },
         "code_reconcile_heal_per_pass": {
           "default": 200,
           "type": "integer",
-          "description": "Stale paths re-ingested per run; also the rows a retirement scan reads a page and the refused paths a pass retires, with reconciliation on or off."
+          "description": "Missing and stale paths ingested per run, the missing ones first; also the rows a retirement scan reads a page and the refused paths a pass retires, with reconciliation on or off."
         },
         "code_reconcile_interval_seconds": {
           "default": 3600,
@@ -4518,26 +4518,40 @@
           "type": "integer",
           "description": "Chunk versions the lexical leg on a content shard keeps, its best by BM25 (docs/architecture/content-shards.md#the-lexical-leg)."
         },
+        "knowledge_content_lexical_df_share_cap": {
+          "default": 0.1,
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "type": "number",
+          "description": "The share of a search scope's chunks above which a query term draws no lexical candidates on content shards: the leg reads none of its postings, and its IDF stays in the scope's statistics (docs/architecture/content-shards.md#the-lexical-leg)."
+        },
         "knowledge_content_lexical_postings_per_term": {
-          "default": 1024,
+          "default": 16384,
           "maximum": 1000000,
           "minimum": 1,
           "type": "integer",
-          "description": "Postings the lexical leg on a content shard reads of a query term in a namespace, heaviest first: about this many, up to twice as many (docs/architecture/content-shards.md#the-lexical-leg)."
+          "description": "Postings the lexical leg over content shards reads of a query term across the whole search scope, before the read margin: the planner sets one level and key cut-off a term from the scope's term statistics, and every shard reads its part of them (docs/architecture/content-shards.md#the-lexical-leg)."
+        },
+        "knowledge_content_lexical_read_margin": {
+          "default": 2.0,
+          "maximum": 16,
+          "minimum": 1,
+          "type": "number",
+          "description": "The times LOOM_KNOWLEDGE_CONTENT_LEXICAL_POSTINGS_PER_TERM the lexical leg's planner aims a term's read at, so the read covers the scope's best postings of the term though the counts between two kept levels are estimated (docs/architecture/content-shards.md#the-lexical-leg)."
         },
         "knowledge_content_lexical_widen_below_share": {
           "default": 0.3,
           "exclusiveMinimum": 0,
           "maximum": 1,
           "type": "number",
-          "description": "The share of a content namespace a caller can read below which its lexical leg reads more postings a term: this share over the caller's times as many, at most LOOM_KNOWLEDGE_CONTENT_LEXICAL_WIDEN_MAX times (docs/architecture/content-shards.md#the-lexical-leg)."
+          "description": "The share of a search scope a caller can read below which the lexical leg reads more postings a term: this share over the caller's times as many, at most LOOM_KNOWLEDGE_CONTENT_LEXICAL_WIDEN_MAX times (docs/architecture/content-shards.md#the-lexical-leg)."
         },
         "knowledge_content_lexical_widen_max": {
           "default": 8.0,
           "maximum": 64,
           "minimum": 1,
           "type": "number",
-          "description": "The most times a narrow caller's lexical leg on a content shard widens its read (docs/architecture/content-shards.md#the-lexical-leg)."
+          "description": "The largest factor by which the lexical leg widens its read of a term for a caller who can read little of the search scope (docs/architecture/content-shards.md#the-lexical-leg)."
         },
         "knowledge_content_recount_behind_interval_seconds": {
           "default": 600,
@@ -4570,6 +4584,32 @@
           "maximum": 600,
           "type": "number",
           "description": "Seconds the recount waits after a step's reads before it writes their corrections: longer than a content writer's batch takes from its first row insert until its head insert is acknowledged. A step is read again later when a document's head changed since this long before its first read, and the keys such a document holds are held back until then. At most 600, so the wait fits in a pass (LOOM_KNOWLEDGE_CONTENT_RECOUNT_PASS_SECONDS, at least 900) (docs/architecture/content-shards.md#the-daily-recount)."
+        },
+        "knowledge_content_term_stats_behind_interval_seconds": {
+          "default": 60,
+          "minimum": 10,
+          "type": "integer",
+          "description": "Seconds before the next term statistics refresh pass when a pass ran out of time with hours left to copy (docs/architecture/content-shards.md#term-statistics)."
+        },
+        "knowledge_content_term_stats_interval_seconds": {
+          "default": 3600,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds between passes of the refresh that copies the term counts content shards changed into the cell's term statistics, which the lexical leg plans from (docs/architecture/content-shards.md#term-statistics)."
+        },
+        "knowledge_content_term_stats_pass_seconds": {
+          "default": 1800,
+          "maximum": 86400,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds one term statistics refresh pass may run. Each shard's turn takes an even share of what is left, so a large hour is copied over several passes and no shard waits for another's backlog (docs/architecture/content-shards.md#term-statistics)."
+        },
+        "knowledge_content_term_stats_settle_s": {
+          "default": 300.0,
+          "exclusiveMinimum": 0,
+          "maximum": 3600,
+          "type": "number",
+          "description": "Seconds after an hour ends before the term statistics refresh reads the counts changed in it: longer than a content writer's count insert takes, so none still adds to the hour (docs/architecture/content-shards.md#term-statistics)."
         },
         "knowledge_corrections_scan_cap": {
           "default": 20000,
@@ -5088,6 +5128,13 @@
           "default": true,
           "type": "boolean",
           "description": "True: noise sections rank below the knowledge hits close to the query and stay out of context.pack and memory.stack. False: they are served like any section."
+        },
+        "knowledge_observed_presenters_max": {
+          "default": 10000,
+          "maximum": 100000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most people who present their own connected account to one observed source, presenting or waiting together; a join past it is refused (`limit_reached`), and the people already presenting keep presenting when it is lowered."
         },
         "knowledge_orphan_chunk_min_age_seconds": {
           "default": 3600,
@@ -6440,13 +6487,13 @@
           "default": 8000,
           "minimum": 1,
           "type": "integer",
-          "description": "Total source-text characters deep evidence may open across all memories of one ask."
+          "description": "Characters of the source-turn block deep evidence adds to one ask's prompt across all memories; a turn counts with its date, keys, role and fence markers."
         },
         "memory_ask_deep_evidence_max_chars_per_memory": {
           "default": 2500,
           "minimum": 1,
           "type": "integer",
-          "description": "Source-text characters deep evidence may open per memory, so a window-linked memory cannot expand into its whole conversation."
+          "description": "Characters of the source-turn block one memory's turns may take, each counted with its date, keys, role and fence markers, so no memory expands into its whole conversation."
         },
         "memory_ask_deep_evidence_max_memories": {
           "default": 5,
@@ -6542,7 +6589,7 @@
           "default": 6000,
           "minimum": 100,
           "type": "integer",
-          "description": "Characters of the whole knowledge block; the lowest-ranked passages go first."
+          "description": "Characters of the knowledge block under its heading, each passage counted with its head and fence markers; a passage larger than that is left out, then the lowest-ranked go first."
         },
         "memory_ask_knowledge_passage_max_chars": {
           "default": 800,

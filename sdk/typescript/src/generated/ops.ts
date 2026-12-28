@@ -14229,6 +14229,8 @@ export interface KnowledgeSourceKindOptions {
   rolling_days?: number | null;
   /** gdrive only: whether a copy is fetched and derived again before its rolling_days window ends; false (strict) derives none again, so a copy changes only when its */
   rolling_rederive?: boolean | null;
+  /** gdrive, shared credential, update only: an org admin who administers the namespace records the content owner's written permission, which lifts this source's 30- */
+  terms_attestation?: KnowledgeSourceTermsAttestation | null;
   /** slack, add only, restricted namespace, deployment switch on: read the private channels the app is in, for their members or for the namespace; null reads public  */
   private_channels?: KnowledgeSourcePrivateAccess | null;
   /** slack, add only: a person states that the namespace's readers are the private channels' intended audience; required for private_channels access namespace; refus */
@@ -14247,6 +14249,11 @@ export interface KnowledgeSourceKindOptions {
   private_teams_attested?: boolean | null;
   /** github, and linear team and workspace sources: the issue fields whose changes each issue document lists as History turns after its comments, by default status,  */
   issue_event_fields?: string[] | null;
+}
+
+export interface KnowledgeSourceTermsAttestation {
+  /** Where the written permission is kept (a contract or document reference), at most 500 characters; '' withdraws the attestation. Recorded in the audit log, never  */
+  reference: string;
 }
 
 export interface KnowledgeSourcePrivateAccess {
@@ -14564,8 +14571,8 @@ export interface KnowledgeSourceAddInput {
   include?: string[] | null;
   /** Use shared credentials, your connected account, or approved Workspace delegation. */
   credential_mode?: "shared" | "connected" | "crawl";
-  /** Who reads the copies, fixed at add: `namespace`, every reader of the namespace, or `mirrored`, each copy only the readers its upstream permission list admits (w */
-  access?: "namespace" | "mirrored" | null;
+  /** Who reads the copies, fixed at add: `namespace`, every reader of the namespace; `mirrored`, each copy only the readers its upstream permission list admits (with */
+  access?: "namespace" | "mirrored" | "observed" | null;
   /** Crawl only: delegation identity and explicit people or groups; default none. */
   crawl_options?: KnowledgeSourceCrawlOptions | null;
   /** The source's read-only credential (gdrive: a service account's JSON key, with the folders shared to the account read-only, or as Editor for `access: mirrored`,  */
@@ -15135,9 +15142,9 @@ export interface KnowledgeSourceSync {
   slack_reply_edits_reflected_at?: string;
   /** Slack only: the same for threads with no message in the last 7 days; usually 7 days or more behind now. */
   slack_old_reply_edits_reflected_at?: string;
-  /** Slack only: since when every sync pass found the source's token revoked, ISO UTC; the status reads credential_revoked once that is a day ago. Empty while the to */
+  /** Slack and a Drive source's shared credential: since when every sync pass found the source's token revoked, ISO UTC; the status reads credential_revoked once tha */
   revoked_since?: string;
-  /** With `revoked_since`: when the source's copies are deleted for good unless the token is rotated first, `revoked_since` plus LOOM_KNOWLEDGE_SOURCE_REVOKED_PURGE_ */
+  /** Slack, with `revoked_since`: when the source's copies are deleted for good unless the token is rotated first, `revoked_since` plus LOOM_KNOWLEDGE_SOURCE_REVOKED */
   revoked_purge_at?: string;
   /** Drive only: when the source began rolling, ISO UTC, kept whatever its window becomes; a copy derived before it is derived again within the window's first days.  */
   rolling_since?: string;
@@ -15945,6 +15952,10 @@ export interface KnowledgeSourceInspectOutput {
   kind_options?: KnowledgeSourceKindOptions | null;
   /** The document item types (metadata `source_item_type`, '' for a kind's plain documents) the stored `author_tags` choice covers; None when `kind_options` is. */
   author_tag_types?: string[] | null;
+  /** When an org admin recorded the content owner's written permission for the source (kind_options.terms_attestation), ISO UTC; '' with none, and for a caller not s */
+  terms_attested_at?: string;
+  /** Whether removing the source deletes every copy it wrote for good, whatever delete_documents says: a rolling source's terms keep no copy once it is removed. */
+  removal_purges?: boolean;
   worker?: KnowledgeSourceWorker | null;
   assignment?: KnowledgeSourceAssignment | null;
   exclusions?: KnowledgeSourceExclusion[];
@@ -16070,6 +16081,8 @@ export interface KnowledgeSourceListInput {
   namespace: string;
   /** Add each source's unresolved-reference report (`unresolved`): links whose target no document or entity you can read holds, by relation, scheme and container, wi */
   unresolved?: boolean;
+  /** Answer `presentable` instead of `sources`: the observed sources on every collection you read, each with your presenter state, which you may present your own con */
+  presentable?: boolean;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -16106,6 +16119,10 @@ export interface KnowledgeSourceEntry {
   kind_options?: KnowledgeSourceKindOptions | null;
   /** The document item types (metadata `source_item_type`, '' for a kind's plain documents) the stored `author_tags` choice covers; None when `kind_options` is. */
   author_tag_types?: string[] | null;
+  /** When an org admin recorded the content owner's written permission for the source (kind_options.terms_attestation), ISO UTC; '' with none, and for a caller not s */
+  terms_attested_at?: string;
+  /** Whether removing the source deletes every copy it wrote for good, whatever delete_documents says: a rolling source's terms keep no copy once it is removed. */
+  removal_purges?: boolean;
   worker?: KnowledgeSourceWorker | null;
   excluded?: number;
   channels?: KnowledgeSourceChannel[];
@@ -16235,6 +16252,21 @@ export interface UnresolvedGroup {
   samples?: string[];
 }
 
+export interface KnowledgeSourcePresentable {
+  /** The source's id, which knowledge.source.presenter_set takes. */
+  id: string;
+  /** The source's name. */
+  name: string;
+  /** The source's kind, whose connected account presents it. */
+  kind: string;
+  /** The collection the source is registered in. */
+  namespace: string;
+  /** Your presenter state on it: `presenting`, `waiting` (presented, while the source cannot yet list you at its cadence), `stopped`, or '' when you never presented  */
+  presenter_state: "presenting" | "waiting" | "stopped" | "";
+  /** The current notice's version, which a present echoes. */
+  notice_version: number;
+}
+
 export interface KnowledgeSourceCopyCounts {
   /** Assigned sources whose copies were retired for their age (`sync.copies_expired_at`) within the last seven days. */
   expired_sources_week?: number;
@@ -16264,6 +16296,10 @@ export interface FacetFieldDeclared {
 export interface KnowledgeSourceListOutput {
   audience?: string | null;
   sources?: KnowledgeSourceEntry[];
+  /** With `presentable`: the observed sources on the collections you read, by namespace and name, each with your presenter state; null otherwise. */
+  presentable?: KnowledgeSourcePresentable[] | null;
+  /** With `presentable`: the notice a person reads before presenting, whose version each entry's `notice_version` names; null otherwise. */
+  presenter_notice?: string | null;
   applied?: Applied[];
   /** How many of the listed assigned sources are silent, how many lost their copies to the age bound this week, and how many have withheld copies; zeros in a namespa */
   copy_counts?: KnowledgeSourceCopyCounts;
@@ -16494,6 +16530,36 @@ export interface KnowledgeSourceParsedLink {
 
 export interface KnowledgeSourceParseLinksOutput {
   links?: KnowledgeSourceParsedLink[];
+}
+
+export interface KnowledgeSourcePresenterSetInput {
+  /** The org. */
+  org: string;
+  /** The observed source's id, as knowledge.source.list with presentable answers it. */
+  source_id: string;
+  /** true presents your connected account of the source's kind to it; false stops presenting. */
+  present: boolean;
+  /** With present true, required: the version of the notice you were shown, as knowledge.source.list with presentable names it; another version is refused with previ */
+  notice_version?: number | null;
+  /** With present true: store the items only you can open in this source, readable by you only; default false. Not read with present false. */
+  single_presenter_opt_in?: boolean;
+  /** With present true: the upstream spaces whose items only you can open are stored, readable by you only, when single_presenter_opt_in is false; default none. Not  */
+  opt_in_spaces?: string[];
+}
+
+export interface KnowledgeSourcePresenterSetOutput {
+  /** The observed source's id. */
+  source_id: string;
+  /** The collection the source is registered in. */
+  namespace: string;
+  /** Your presenter state on the source now: `presenting` after a present, `stopped` after a stop. */
+  presenter_state: "presenting" | "waiting" | "stopped" | "";
+  /** The notice version your row records: the one you presented under. */
+  notice_version: number;
+  /** When you presented (UTC). */
+  consented_at: string; // date-time
+  /** Whether this call wrote a row: false for a stop of a row already stopped. */
+  changed: boolean;
 }
 
 export interface KnowledgeSourcePushConfigureInput {
@@ -32967,6 +33033,7 @@ export type OpName =
   | "knowledge.source.live"
   | "knowledge.source.locate"
   | "knowledge.source.parse_links"
+  | "knowledge.source.presenter_set"
   | "knowledge.source.push_configure"
   | "knowledge.source.push_confirm"
   | "knowledge.source.push_status"
@@ -33609,6 +33676,7 @@ export interface OpMap {
   "knowledge.source.live": { input: KnowledgeSourceLiveInput; output: KnowledgeSourceLiveOutput };
   "knowledge.source.locate": { input: KnowledgeSourceLocateInput; output: KnowledgeSourceLocateOutput };
   "knowledge.source.parse_links": { input: KnowledgeSourceParseLinksInput; output: KnowledgeSourceParseLinksOutput };
+  "knowledge.source.presenter_set": { input: KnowledgeSourcePresenterSetInput; output: KnowledgeSourcePresenterSetOutput };
   "knowledge.source.push_configure": { input: KnowledgeSourcePushConfigureInput; output: PushStatusOutput };
   "knowledge.source.push_confirm": { input: KnowledgeSourcePushConfirmInput; output: PushStatusOutput };
   "knowledge.source.push_status": { input: KnowledgeSourcePushStatusInput; output: PushStatusOutput };
@@ -34251,6 +34319,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.live", group: "knowledge", method: "sourceLive", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "knowledge.source.locate", group: "knowledge", method: "sourceLocate", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: false, replays: false },
   { name: "knowledge.source.parse_links", group: "knowledge", method: "sourceParseLinks", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
+  { name: "knowledge.source.presenter_set", group: "knowledge", method: "sourcePresenterSet", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 6000, audit: true, readOnly: false, replays: false },
   { name: "knowledge.source.push_configure", group: "knowledge", method: "sourcePushConfigure", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, replays: false, appliedFields: {"scheme": ""} },
   { name: "knowledge.source.push_confirm", group: "knowledge", method: "sourcePushConfirm", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false, replays: false },
   { name: "knowledge.source.push_status", group: "knowledge", method: "sourcePushStatus", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false, replays: false },

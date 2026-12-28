@@ -10,7 +10,8 @@ writes past that erasure and the erasures of other users than the rows' (`within
 An erasure left waiting for `loom reconcile` refuses the intake it may reach until its row
 is written as completed (`ledger.end_waits`), which a later erasure of the same stored scope
 does for the waiting rows `ledger.waiting` returns: the same org and scope, requested no
-later than it.
+later than it. A reconcile leaves such a row from the entry of a user or namespace erasure
+it holds back where `ledger.live_rows` finds the ledger holds none (`replay.leave_waiting`).
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ import pytest
 
 from server.core import pg
 from server.core.errors import BackendUnavailableError, ValidationError
-from server.erasure.app import owner_notices
+from server.erasure.app import owner_notices, replay
 from server.erasure.domain import owner_notices as notice_records
 from server.erasure.domain.failure_reason import REPLAY_PENDING_REASON
 from server.erasure.domain.owner_notices import NoticeRecord
@@ -465,17 +466,17 @@ _ENDED: dict[str, Any] = {
 }
 
 
-def _intake(namespace: str) -> dict[str, Any]:
-    """A memory write of `org-a` by user `u2` into `namespace`."""
+def _intake(namespace: str, org: str = "org-a") -> dict[str, Any]:
+    """A memory write of `org` by user `u2` into `namespace`."""
     return refusals.content_policy_row(
-        {"org": "org-a", "namespace": namespace, "agent": "a", "user_id": "u2", "memory_key": "k"},
+        {"org": org, "namespace": namespace, "agent": "a", "user_id": "u2", "memory_key": "k"},
         "User drinks green tea.",
     )
 
 
-async def _refused(ch: KeptCH, namespace: str) -> bool:
+async def _refused(ch: KeptCH, namespace: str, org: str = "org-a") -> bool:
     try:
-        await refusals.check_clickhouse(ch, [_intake(namespace)])
+        await refusals.check_clickhouse(ch, [_intake(namespace, org)])
     except refusals.ErasureUnfinished:
         return True
     return False
@@ -733,6 +734,102 @@ async def test_an_ended_namespace_erasure_is_read_with_the_owner_notices_its_row
         )
     )
     assert await ledger.rewrite_detail(first, was=pending, detail=sent, ch=ch)
+
+
+# ---- a row left for an erasure held back that the ledger held none of ----
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_clickhouse_policy_read_waits_for_an_erasure_left_a_waiting_row_the_ledger_held_none_of(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Over an empty ledger `live_rows` returns no saga and memory intake is admitted.
+    `leave_waiting` writes, through the store's own insert, a waiting row for a user
+    erasure of `org-a`, for a namespace erasure of `org-b` and for a namespace-list
+    erasure of `org-c`: the policy read then refuses every namespace of `org-a`, the
+    namespace of `org-b` and the two namespaces the list of `org-c` names, and admits
+    another namespace of `org-b` and of `org-c` and another org. `waiting` returns each
+    row for a later erasure of its scope, and once `end_waits` has ended the three the
+    intake is admitted again."""
+    ch = KeptCH(tmp_path, ddl("memory_refusals"), ddl("erasure_requests"))
+    monkeypatch.setattr(ledger, "_default_client", lambda: ch)
+    user, namespace, listed = (_SAGA.format(saga) for saga in "abc")
+    pairs = [("org-a", user), ("org-b", namespace), ("org-c", listed)]
+    names = '{"namespaces": ["a", "b"], "external": true}'
+    asked = {"requester": "ci", "requested_at": datetime.now(UTC) - timedelta(hours=1)}
+    held = [
+        {"id": user, "org": "org-a", "scope_type": "user_id", "scope_value": "u1", **asked},
+        {"id": namespace, "org": "org-b", "scope_type": "namespace", "scope_value": "a", **asked},
+        {
+            "id": listed,
+            "org": "org-c",
+            "scope_type": "namespace_list",
+            "scope_value": names,
+            **asked,
+        },
+    ]
+
+    async def refused() -> list[bool]:
+        intake = [("a", "org-a"), ("b", "org-a"), ("a", "org-b"), ("b", "org-b")]
+        intake += [("a", "org-c"), ("b", "org-c"), ("c", "org-c"), ("a", "org-d")]
+        return [await _refused(ch, ns, org) for ns, org in intake]
+
+    assert await ledger.live_rows(pairs, ch=ch) == set()
+    assert await refused() == [False] * 8
+
+    await replay.leave_waiting(held, started_at=datetime.now(UTC))
+
+    assert await ledger.live_rows(pairs, ch=ch) == set(pairs)
+    assert await refused() == [True, True, True, False, True, True, False, False]
+    rows = await _stored(ch, "a", "b", "c")
+    assert {
+        saga: (row["org"], row["status"], row["failure_reason"], row["actor"])
+        for saga, row in rows.items()
+    } == {
+        user: ("org-a", "failed", REPLAY_PENDING_REASON, replay.REPLAY_ACTOR),
+        namespace: ("org-b", "failed", REPLAY_PENDING_REASON, replay.REPLAY_ACTOR),
+        listed: ("org-c", "failed", REPLAY_PENDING_REASON, replay.REPLAY_ACTOR),
+    }
+    until = datetime.now(UTC)
+    found = await ledger.waiting("org-a", "user_id", "u1", until=until, ch=ch)
+    assert [row["id"] for row in found] == [user]
+    found = await ledger.waiting("org-b", "namespace", "a", until=until, ch=ch)
+    assert [row["id"] for row in found] == [namespace]
+    found = await ledger.waiting("org-c", "namespace_list", names, until=until, ch=ch)
+    assert [row["id"] for row in found] == [listed]
+    assert sorted(await ledger.end_waits(pairs, _ENDED_AT, ch=ch)) == [user, namespace, listed]
+    assert await refused() == [False] * 8
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_live_rows_reads_an_id_only_under_its_org_and_inside_the_ledger_days(
+    tmp_path: Path,
+) -> None:
+    """`live_rows` returns a saga handed with the org its row is stored under, whatever
+    the row's state, and neither the same id handed with another org, an id the ledger
+    holds no row of, a row requested 89 days and 12 hours ago nor a session row requested
+    six days and an hour ago: both past the days a ledger read acts on, and still
+    stored. An empty list sends no statement."""
+    ch = KeptCH(tmp_path, ddl("erasure_requests"))
+    session = '{"namespace": "a", "session_id": "s1"}'
+    await _store(
+        ch,
+        _saga("a"),
+        _saga("b", status="completed", reason=""),
+        _saga("c", org="org-b"),
+        _saga("d", age_h=89 * 24 + 12),
+        _saga("e", "session", session, age_h=6 * 24 + 1),
+    )
+    assert len(await _stored(ch, "a", "b", "c", "d", "e")) == 5
+    a, b, c, d, e, absent = (_SAGA.format(saga) for saga in "abcdef")
+    handed = [(org, saga) for saga in (a, b, c, d, e, absent) for org in ("org-a", "org-b")]
+    assert await ledger.live_rows(handed, ch=ch) == {("org-a", a), ("org-a", b), ("org-b", c)}
+
+    class _Unsent:
+        async def query_all(self, *a: Any, **k: Any) -> list[Any]:
+            raise AssertionError("an empty list sent a statement")
+
+    assert await ledger.live_rows([], ch=_Unsent()) == set()  # type: ignore[arg-type]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

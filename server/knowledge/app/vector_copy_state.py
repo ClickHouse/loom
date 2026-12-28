@@ -250,7 +250,7 @@ async def _fill(
     deadline = max(after.started + build.PASS_BUDGET_SECONDS, begun + FILL_LEAST_SECONDS)
     try:
         filled = await shadow_copy.fill(model, shadows, refused, deadline=deadline)
-    except Exception as e:  # noqa: BLE001 — an unread fill must not fail the worker's pass
+    except Exception as e:  # noqa: BLE001 — a fill whose reads fail must not fail the worker's pass
         pass_context.note_failure(e, "shadow copy")
         log.warning("shadow copy: not filled: %s", error_summary(e))
         return Counter()

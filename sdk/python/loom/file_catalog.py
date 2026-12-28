@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
 
+from loom import file_path_builders
 from loom.file_annotations import names_annotation
 from loom.file_callback_recovery import needs_recovery
 from loom.file_class_questions import request as class_question
@@ -340,6 +341,12 @@ class FileCatalog:
         """All required implementation paths, or () if the listing cannot take sources."""
         return source_paths(self._modules) if len(self._modules) <= _FILES else ()
 
+    def _before_source(self, query: str) -> tuple[str, ...]:
+        # A filename can identify the class without establishing either path operand.
+        if file_path_builders.needs_join(self, query):
+            return ()
+        return self.shortlist(query, expected_commit=self.commit)
+
     def source_paths_for(self, query: str, *, expected_commit: str) -> tuple[str, ...]:
         """Return source paths for a possible local lookup or live preview check.
 
@@ -349,7 +356,7 @@ class FileCatalog:
         if type(query) is not str or expected_commit != self.commit:
             return ()
         query = query.strip()
-        if not query or len(query) > 256 or self.shortlist(query, expected_commit=expected_commit):
+        if not query or len(query) > 256 or self._before_source(query):
             return ()
         paths = self.source_paths
         return (

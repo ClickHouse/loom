@@ -596,7 +596,8 @@ pooled verdict sets the exit code. `--by` reads an item's cohort both from its j
 and from `--items`, so the two must agree: a judgments line without a cohort refuses, and
 so does one whose cohort differs from its item's in `--items`, as when `--items` is not
 the file that was judged. With `--from-run`, such an item would otherwise count in two
-cohorts: its judgments in theirs, its broken trials in the one `--items` names.
+cohorts: its judgments in theirs, its trials that broke before an answer in the one
+`--items` names.
 
 `answers` writes the answers of a [read-surface run](#read-surface-against-per-system-tools)
 folder as an `--answers` file, and calls no model. Its `--items` is the items file the run

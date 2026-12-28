@@ -39,7 +39,7 @@ def _listing(sources: dict[str, str]) -> list[dict[str, Any]]:
             if not isinstance(cls, ast.ClassDef):
                 continue
             for node in (cls, *cls.body):
-                if not isinstance(node, (ast.ClassDef, ast.FunctionDef)):
+                if not isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
                     continue
                 parent = "" if node is cls else cls.name + "::"
                 declarations.append(

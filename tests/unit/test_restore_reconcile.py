@@ -34,7 +34,9 @@ from server.erasure.domain.held_scope import DocFilter, HeldScope
 from server.erasure.domain.scopes import PERSON_COLUMNS
 from server.erasure.store import org_deletions
 from server.erasure.store.ledger import abandoned_since as _abandoned_since
+from server.erasure.store.ledger import insert_request_checkpoint as _insert_request_checkpoint
 from server.erasure.store.ledger import leave_to_reconcile as _leave_to_reconcile
+from server.erasure.store.ledger import live_rows as _live_rows
 from server.erasure.store.ledger import trusted_row as _trusted_row
 from server.erasure.store.pg_ledger import past_recovery as _past_recovery
 from server.knowledge.app import (
@@ -61,6 +63,8 @@ pytestmark = pytest.mark.usefixtures("no_mirrors")
 
 # Taken before `_restored_reads` stands in for them, for the cases that run them.
 _LATER_WRITES = replay.later_writes
+_REPLAY = replay.replay
+_REQUEUE = replay.requeue
 _RESTORE_RESET = index_state.request_restore_reset
 _BUILD_STATES = index_state.build_states
 _RECORD_CARRIED = memory_reconcile.record_carried_removals
@@ -117,12 +121,19 @@ def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     async def no_rows(*a: Any, **k: Any) -> list[Any]:
         return []
 
+    async def no_pairs(*a: Any, **k: Any) -> set[tuple[str, str]]:
+        return set()
+
     monkeypatch.setattr(replay, "later_writes", no_lost)
     monkeypatch.setattr(ledger, "trusted_row", none)
     monkeypatch.setattr(ledger, "mirror_mark", none)
     monkeypatch.setattr(ledger, "promote_mirror_mark", none)
     monkeypatch.setattr(ledger, "abandoned_since", no_rows)
     monkeypatch.setattr(ledger, "leave_to_reconcile", none)
+    # The ledger holds no row of an erasure held back, and the waiting row written for
+    # it goes nowhere.
+    monkeypatch.setattr(ledger, "live_rows", no_pairs)
+    monkeypatch.setattr(ledger, "insert_request_checkpoint", none)
     # No Postgres ledger row for a requeue to reopen, or for a reconcile to name.
     monkeypatch.setattr(pg_ledger, "reopen", none)
     monkeypatch.setattr(pg_ledger, "past_recovery", no_rows)
@@ -2593,7 +2604,7 @@ def test_a_clickhouse_reconcile_holds_back_an_open_erasure_of_an_org_whose_legal
     async def heads(table: str, keys: Any, *, ch: Any) -> dict[tuple[Any, ...], Any]:
         return {governance_replay.key_of(table, restored): restored} if made_again else {}
 
-    open_ones = {"completed_at": None, "abandoned_at": None}
+    open_ones = {"completed_at": None, "abandoned_at": None, "requested_at": placed}
     e1 = {"id": "e1", "org": "org-a", "scope_type": "user_id", "scope_value": "u1"}
     # The hold names namespace `a` and `e2` is of namespace `b`: the hold-back is by org.
     e2 = {"id": "e2", "org": "org-a", "scope_type": "namespace", "scope_value": "b"}
@@ -2609,7 +2620,7 @@ def test_a_clickhouse_reconcile_holds_back_an_open_erasure_of_an_org_whose_legal
     monkeypatch.setattr(ledger, "leave_to_reconcile", leave)
 
     async def completed_since(store: str, since: datetime) -> list[dict[str, Any]]:
-        return [{**e1, "completed_at": placed + timedelta(minutes=2), "abandoned_at": None}]
+        return [{**e1, **open_ones, "completed_at": placed + timedelta(minutes=2)}]
 
     async def still_open(store: str, since: datetime) -> list[dict[str, Any]]:
         return [{**e2, **open_ones}, {**e3, **open_ones}]
@@ -6049,12 +6060,20 @@ _PARKED = "  published: no knowledge document, since an erasure is held back for
 
 
 def _held_back(
-    monkeypatch: pytest.MonkeyPatch, held: str, *, authority: bool = True, scope: str = "user_id"
+    monkeypatch: pytest.MonkeyPatch,
+    held: str,
+    *,
+    authority: bool = True,
+    scope: str = "user_id",
+    receipt: bool = False,
 ) -> Any:
     """A ClickHouse restore whose journal holds a legal hold's record of `org-a`, placed
-    after the point, and the request record of erasure `_HELD` of that org. Under the
+    after the point, and the request record of erasure `_HELD` of that org, with its
+    receipt, two minutes after the hold, when `receipt` is set. Under the
     Postgres authority the ledger lists `_HELD` as completed two minutes after the hold,
-    as open or, with "named", as one to request again, and `_OTHER` of `org-b` as open;
+    as open or, with "named", as one to request again, and `_OTHER` of `org-b` as open,
+    each requested a minute after the hold; `entry` is the ledger's entry of `_HELD`,
+    which a case adds columns to.
     `scope` is the scope type of `_HELD`. `run` is one `loom reconcile` over it, its exit
     code and its journal side; `order` the replays, requeues and publications of
     knowledge documents; `completed` what each applied run's record says; the hold's row
@@ -6087,16 +6106,34 @@ def _held_back(
         record_id=governance_journal.erasure_record_id(_HELD),
     )
     rows = [{**hold, "org": "org-a", "namespace": "a"}, {**request, "org": "org-a"}]
+    requested = placed + timedelta(minutes=1)
+    if receipt:
+        done = {
+            "erasure_id": _HELD,
+            "scope_type": scope,
+            "requester": "ci",
+            "requested_at": requested.isoformat(),
+            "completed_at": (placed + timedelta(minutes=2)).isoformat(),
+            "steps_completed": ["memory.delete"],
+        }
+        record_id = governance_journal.stable_record_id("erasure.receipt", _HELD)
+        ended = outbox_row(
+            placed + timedelta(minutes=2), body=done, kind="erasure.receipt", record_id=record_id
+        )
+        rows.append({**ended, "org": "org-a"})
     st = MemoryJournalStore()
     genesis = genesis_pending(
         journal_env(monkeypatch), coverage_start="2026-01-01T00:00:00.000000Z"
     )
     asyncio.run(st.append([genesis, *(journal_store.Pending.from_row(r) for r in rows)]))
-    world = SimpleNamespace(point=point, placed_again=False, order=[], completed=[])
+    asked = {"requester": "ci", "requested_at": requested}
+    entry = {"id": _HELD, "org": "org-a", "scope_type": scope, "scope_value": "u1", **asked}
+    other = {"id": _OTHER, "org": "org-b", "scope_type": "user_id", "scope_value": "u2", **asked}
+    world = SimpleNamespace(
+        point=point, placed_again=False, order=[], completed=[], entry=entry, requested=requested
+    )
     restored = {**key, "state": "active", "version": 7}
-    entry = {"id": _HELD, "org": "org-a", "scope_type": scope, "scope_value": "u1"}
-    other = {"id": _OTHER, "org": "org-b", "scope_type": "user_id", "scope_value": "u2"}
-    open_ones = {"completed_at": None, "abandoned_at": None}
+    open_ones = _OPEN_ONES
 
     async def heads(table: str, keys: Any, *, ch: Any) -> dict[tuple[Any, ...], Any]:
         return {governance_replay.key_of(table, restored): restored} if world.placed_again else {}
@@ -6149,16 +6186,47 @@ def _held_back(
     return world
 
 
+_OPEN_ONES = {"completed_at": None, "abandoned_at": None}  # as the ledger lists an open one
+
+
+def _journal_entry(world: Any) -> dict[str, Any]:
+    """The entry the replay builds from the journal's request record of `_HELD`, which
+    holds no receipt: what a run keeps of the erasure where the ledger hands it none."""
+    return {
+        "id": _HELD,
+        "org": "org-a",
+        "scope_type": "user_id",
+        "scope_value": "u1",
+        "requester": None,
+        "urgency": None,
+        "requested_at": world.requested,
+        "completed_at": None,
+        "steps_completed": [],
+        "mirror_marked": False,
+    }
+
+
 _RESTORED_STEPS = ["memory.refusals", "pg_memory.delete"]
 
 
-def _restored_ledger(monkeypatch: pytest.MonkeyPatch, path: Path, status: str, reason: str) -> Any:
-    """The restored `loom.erasure_requests`, kept under `path`, which the ledger store
-    reads: a row of `_HELD` in `status` and one of `_OTHER` in progress, each checkpointed
-    two hours ago, before the point of `_held_back`."""
+def _kept_ledger(monkeypatch: pytest.MonkeyPatch, path: Path) -> Any:
+    """An empty `loom.erasure_requests`, kept under `path`, which the ledger store reads
+    and writes: its read of the rows it holds of the erasures held back and its insert of
+    a checkpoint are the store's own."""
     from server.erasure.store import ledger
 
     kept = clickhouse_local.KeptCH(path, clickhouse_local.ddl("erasure_requests"))
+    monkeypatch.setattr(ledger, "_default_client", lambda: kept)
+    monkeypatch.setattr(ledger, "live_rows", _live_rows)
+    monkeypatch.setattr(ledger, "insert_request_checkpoint", _insert_request_checkpoint)
+    return kept
+
+
+def _restored_ledger(monkeypatch: pytest.MonkeyPatch, path: Path, status: str, reason: str) -> Any:
+    """The restored `loom.erasure_requests` (`_kept_ledger`): a row of `_HELD` in `status`
+    and one of `_OTHER` in progress, each checkpointed two hours ago, before the point of
+    `_held_back`."""
+    kept = _kept_ledger(monkeypatch, path)
     stale = "now() - INTERVAL 2 HOUR"
     asyncio.run(
         kept.execute(
@@ -6169,7 +6237,6 @@ def _restored_ledger(monkeypatch: pytest.MonkeyPatch, path: Path, status: str, r
             f"'u2', 'in_progress', '', [], 'ci', 1, {stale}, {stale})"
         )
     )
-    monkeypatch.setattr(ledger, "_default_client", lambda: kept)
     return kept
 
 
@@ -6420,7 +6487,7 @@ def test_a_journal_replayed_alone_leaves_a_held_back_erasure_to_a_reconcile(
         ("legal_holds", "re-issue"),
         ("erasure.request", "re-issue"),
     ]
-    assert journal.held == {("org-a", _HELD): None}
+    assert journal.held == {("org-a", _HELD): _journal_entry(world)}
     assert _resumed(monkeypatch) == [_OTHER]
     assert _ledger_states(kept)[_HELD] == ("failed", REPLAY_PENDING_REASON)
 
@@ -6447,7 +6514,7 @@ def test_a_dry_run_of_a_journal_replayed_alone_writes_no_waiting_row(
         ("legal_holds", "re-issue"),
         ("erasure.request", "re-issue"),
     ]
-    assert journal.held == {("org-a", _HELD): None}
+    assert journal.held == {("org-a", _HELD): _journal_entry(world)}
     assert (called, world.order, world.completed) == ([], [], [])
 
 
@@ -6584,7 +6651,7 @@ def test_an_erasure_named_for_a_new_request_and_held_back_is_written_as_waiting(
     monkeypatch.setattr(ledger, "leave_to_reconcile", _leave_to_reconcile)
     code, journal = world.run()
     assert code == 3
-    assert journal.held == {("org-a", _HELD): None}
+    assert journal.held == {("org-a", _HELD): _journal_entry(world)}
     assert _ledger_states(kept) == {
         _HELD: ("failed", REPLAY_PENDING_REASON),
         _OTHER: ("in_progress", ""),
@@ -6656,9 +6723,341 @@ def test_an_applied_run_writes_nothing_to_postgres_for_an_erasure_it_holds_back(
     monkeypatch.setattr(pg, "execute", execute)
     code, journal = world.run()
     assert code == 3
-    assert journal.held == {("org-a", _HELD): None}
+    assert journal.held == {("org-a", _HELD): {**world.entry, **_OPEN_ONES}}
     assert left == [[("org-a", _HELD)]]
     assert sent == []
+
+
+def _ledger_versions(kept: Any) -> dict[str, int]:
+    """How many versions the ledger holds of each erasure, by id, unmerged."""
+    rows = asyncio.run(
+        kept.query_all(
+            "SELECT toString(id) AS id, count() AS n FROM loom.erasure_requests GROUP BY id"
+        )
+    )
+    return {str(r["id"]): int(r["n"]) for r in rows}
+
+
+def _ledger_rows(kept: Any) -> dict[str, dict[str, Any]]:
+    """The newest version of each row of the ledger, by id, with every column."""
+    rows = asyncio.run(kept.query_all("SELECT * FROM loom.erasure_requests FINAL"))
+    return {str(r["id"]): r for r in rows}
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_an_erasure_held_back_that_the_ledger_holds_no_row_of_is_left_a_waiting_row(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Under the Postgres authority after a ClickHouse restore the run holds back `_HELD`,
+    an open user erasure of `org-a` whose ledger entry pins two person hashes and holds
+    the privacy mark, and which the restored ledger holds no row of. An applied run exits
+    3 and leaves the ledger one row, of that erasure: `failed` with the waiting reason and
+    no step done, under the reconcile's actor, with the entry's requester, request time
+    and privacy mark and a `detail` that pins the entry's hashes. It sends Postgres no
+    statement, the promotion of the mark among them, and writes no record to the
+    governance outbox, and the trust read of the run after takes the row with no step
+    done."""
+    from server.core import governance_journal
+    from server.erasure.domain.failure_reason import REPLAY_PENDING_REASON
+    from server.erasure.domain.receipts import pin_detail
+    from server.erasure.store import ledger
+
+    world = _held_back(monkeypatch, "open")
+    world.entry["person_hashes"] = ["h1", "h2"]
+    world.entry["mirror_marked"] = True
+    kept = _kept_ledger(monkeypatch, tmp_path)
+    sent: list[str] = []
+    recorded: list[Any] = []
+
+    async def execute(sql: str, *args: Any, **k: Any) -> str:
+        sent.append(sql)
+        return "UPDATE 0"
+
+    async def record(*a: Any, **k: Any) -> list[str]:
+        recorded.append(a)
+        return []
+
+    monkeypatch.setattr(ledger, "leave_to_reconcile", _leave_to_reconcile)
+    monkeypatch.setattr(pg, "execute", execute)
+    monkeypatch.setattr(governance_journal, "record", record)
+    monkeypatch.setattr(replay, "record_erasure_again", record)
+    code, journal = world.run()
+    assert code == 3
+    assert list(journal.held) == [("org-a", _HELD)]
+    (row,) = _ledger_rows(kept).values()
+    written = {
+        "id": _HELD,
+        "org": "org-a",
+        "scope_type": "user_id",
+        "scope_value": "u1",
+        "requester": "ci",
+        "actor": replay.REPLAY_ACTOR,
+        "status": "failed",
+        "failure_reason": REPLAY_PENDING_REASON,
+        "steps_completed": [],
+        "current_step": 0,
+        "attempts": 1,
+        "requested_at": world.requested.replace(microsecond=0, tzinfo=None),
+        "completed_at": None,
+        "mirror_marked": True,
+        "detail": pin_detail(["h1", "h2"]),
+    }
+    assert {name: row[name] for name in written} == written
+    assert (sent, recorded) == ([], [])
+    trusted = asyncio.run(
+        _trusted_row("org-a", _HELD, before=world.point, actor=replay.REPLAY_ACTOR, ch=kept)
+    )
+    assert (trusted["status"], trusted["done"]) == ("failed", set())
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("receipt", [True, False])
+def test_a_journal_replayed_alone_leaves_a_waiting_row_where_the_ledger_holds_none(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, receipt: bool
+) -> None:
+    """With no Postgres authority the journal holds the hold's record and the request
+    record of `_HELD`, with its receipt or with none, and the restored ledger holds no
+    row of the erasure. An applied run exits 3 and leaves the ledger one row of it that
+    waits, under the reconcile's actor and the requester and request time the journal
+    names, with no step done and no completion: a row no recovery pass resumes. The run
+    owes a replay of the one with a receipt alone."""
+    from server.erasure.domain.failure_reason import REPLAY_PENDING_REASON
+    from server.erasure.store import ledger
+
+    world = _held_back(monkeypatch, "open", authority=False, receipt=receipt)
+    kept = _kept_ledger(monkeypatch, tmp_path)
+    monkeypatch.setattr(ledger, "leave_to_reconcile", _leave_to_reconcile)
+    code, journal = world.run()
+    assert code == 3
+    assert journal.replay_owed is receipt
+    (row,) = _ledger_rows(kept).values()
+    written = {
+        "id": _HELD,
+        "org": "org-a",
+        "scope_type": "user_id",
+        "scope_value": "u1",
+        "requester": "ci" if receipt else replay.REPLAY_ACTOR,
+        "actor": replay.REPLAY_ACTOR,
+        "status": "failed",
+        "failure_reason": REPLAY_PENDING_REASON,
+        "steps_completed": [],
+        "requested_at": world.requested.replace(microsecond=0, tzinfo=None),
+        "completed_at": None,
+    }
+    assert {name: row[name] for name in written} == written
+    assert _resumed(monkeypatch) == []
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("authority", [True, False])
+def test_a_dry_run_leaves_no_waiting_row_where_the_ledger_holds_none(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, authority: bool
+) -> None:
+    """A dry run holds back `_HELD`, which the restored ledger holds no row of, under the
+    Postgres authority and where the journal is replayed alone: it exits 3 and writes no
+    row, so the ledger holds the one version of the row of `_OTHER` it held before."""
+    from server.erasure.store import ledger
+
+    world = _held_back(monkeypatch, "open", authority=authority)
+    kept = _kept_ledger(monkeypatch, tmp_path)
+    asyncio.run(
+        kept.execute(
+            "INSERT INTO loom.erasure_requests (id, org, scope_type, scope_value, status, "
+            f"version) VALUES ('{_OTHER}', 'org-b', 'user_id', 'u2', 'in_progress', 1)"
+        )
+    )
+    monkeypatch.setattr(ledger, "leave_to_reconcile", _leave_to_reconcile)
+    code, journal = world.run(apply=False)
+    assert code == 3
+    assert list(journal.held) == [("org-a", _HELD)]
+    assert _ledger_versions(kept) == {_OTHER: 1}
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("restored", ["completed", "abandoned", "waiting", "in_progress"])
+def test_an_erasure_held_back_that_the_ledger_holds_a_row_of_gets_no_second_row(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, restored: str
+) -> None:
+    """The restored ledger holds a row of `_HELD` that reads completed, abandoned, waiting
+    or in progress, and an applied run under the Postgres authority holds the erasure
+    back. The run writes one row of it, the restored row in progress as waiting, and no
+    row from the entry: the ledger holds one version more of that row alone, and the
+    newest version of each keeps the restored row's actor and steps."""
+    from server.erasure.domain.failure_reason import (
+        ABANDONED_REASON_PREFIX,
+        REPLAY_PENDING_REASON,
+    )
+    from server.erasure.store import ledger
+
+    status, reason = {
+        "completed": ("completed", ""),
+        "abandoned": ("failed", f"{ABANDONED_REASON_PREFIX}5) exceeded"),
+        "waiting": ("failed", REPLAY_PENDING_REASON),
+        "in_progress": ("in_progress", ""),
+    }[restored]
+    world = _held_back(monkeypatch, "open")
+    kept = _restored_ledger(monkeypatch, tmp_path, status, reason)
+    monkeypatch.setattr(ledger, "leave_to_reconcile", _leave_to_reconcile)
+    code, _ = world.run()
+    assert code == 3
+    would_run = restored == "in_progress"
+    assert _ledger_versions(kept) == {_HELD: 2 if would_run else 1, _OTHER: 1}
+    row = _ledger_rows(kept)[_HELD]
+    assert (row["actor"], row["steps_completed"]) == ("ci", _RESTORED_STEPS)
+    left = ("failed", REPLAY_PENDING_REASON) if would_run else (status, reason)
+    assert (row["status"], row["failure_reason"]) == left
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_session_a_speaker_and_an_old_erasure_held_back_are_left_no_waiting_row(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The write is handed four erasures of `org-a`, a session's, a speaker's, a user's
+    requested 88 days before the run started and `_HELD`, whose restored row reads
+    completed, and beside them a user erasure of `org-b` the ledger holds no row of. It
+    leaves a row for the last alone, under `org-b`: the ledger holds the one version of
+    `_HELD` and of `_OTHER` it held before and no row of the first three. The user's
+    erasure requested an hour inside the 88 days gets its row."""
+    from server.erasure.domain.failure_reason import REPLAY_PENDING_REASON
+
+    kept = _restored_ledger(monkeypatch, tmp_path, "completed", "")
+    started = _now()
+    saga = "00000000-0000-4000-8000-00000000000{}"
+
+    def entry(n: str, org: str, scope_type: str, scope_value: str, **age: int) -> dict[str, Any]:
+        asked = started - timedelta(**(age or {"hours": 1}))
+        key = {"id": saga.format(n), "org": org, "requested_at": asked}
+        return {**key, "scope_type": scope_type, "scope_value": scope_value}
+
+    of_org_b = saga.format("f")
+    held = [
+        entry("c", "org-a", "session", '{"namespace": "a", "session_id": "s1"}'),
+        entry("d", "org-a", "speaker", "{}"),
+        entry("e", "org-a", "user_id", "u1", days=88),
+        entry("a", "org-a", "user_id", "u1"),
+        entry("f", "org-b", "user_id", "u2"),
+    ]
+    asyncio.run(replay.leave_waiting(held, started_at=started))
+    assert _ledger_versions(kept) == {_HELD: 1, _OTHER: 1, of_org_b: 1}
+    row = _ledger_rows(kept)[of_org_b]
+    assert (row["org"], row["status"], row["failure_reason"]) == (
+        "org-b",
+        "failed",
+        REPLAY_PENDING_REASON,
+    )
+    inside = entry("e", "org-a", "user_id", "u1", days=87, hours=23)
+    asyncio.run(replay.leave_waiting([inside], started_at=started))
+    assert _ledger_versions(kept) == {_HELD: 1, _OTHER: 1, of_org_b: 1, saga.format("e"): 1}
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_waiting_row_that_cannot_be_inserted_fails_the_run(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """The insert of the waiting row of `_HELD`, which the restored ledger holds no row
+    of, raises: the applied run prints the failure and `run again`, exits 1, records that
+    it did not complete and leaves the ledger empty. Run again with the insert working,
+    it exits 3 and writes the row, and a third run finds the row and writes no second
+    one."""
+    from server.erasure.store import ledger
+
+    world = _held_back(monkeypatch, "open")
+    kept = _kept_ledger(monkeypatch, tmp_path)
+
+    async def unreachable(row: Any, **k: Any) -> None:
+        raise ConnectionError("clickhouse unreachable")
+
+    monkeypatch.setattr(ledger, "leave_to_reconcile", _leave_to_reconcile)
+    monkeypatch.setattr(ledger, "insert_request_checkpoint", unreachable)
+    code, _ = world.run()
+    err = capsys.readouterr().err
+    assert code == 1
+    assert "failed: ConnectionError" in err
+    assert "held back for a legal hold were not all written; run again" in err
+    assert world.completed == [False]
+    assert _ledger_versions(kept) == {}
+    monkeypatch.setattr(ledger, "insert_request_checkpoint", _insert_request_checkpoint)
+    for _ in range(2):
+        code, _ = world.run()
+        assert code == 3
+        assert _ledger_versions(kept) == {_HELD: 1}
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_an_erasure_held_back_whose_entry_cannot_be_read_leaves_the_others_their_waiting_rows(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """Of two erasures held back that the ledger holds no row of, the entry of the first
+    holds no request time: the write prints that failure and `run again` and answers 1,
+    and the ledger holds the waiting row of the second."""
+    from types import SimpleNamespace
+
+    from server.erasure.store import ledger
+
+    kept = _kept_ledger(monkeypatch, tmp_path)
+    monkeypatch.setattr(ledger, "leave_to_reconcile", _leave_to_reconcile)
+    started = _now()
+    unread = {"id": _HELD, "org": "org-a", "scope_type": "user_id", "scope_value": "u1"}
+    read = {**unread, "id": _OTHER, "requested_at": started - timedelta(hours=1)}
+    journal = SimpleNamespace(
+        held={("org-a", _HELD): unread, ("org-a", _OTHER): read},
+        report=SimpleNamespace(started_at=started),
+    )
+    assert asyncio.run(cli_restore._leave_held_back(journal)) == 1  # type: ignore[arg-type]
+    err = capsys.readouterr().err
+    assert "failed: KeyError" in err
+    assert "held back for a legal hold were not all written; run again" in err
+    assert _ledger_versions(kept) == {_OTHER: 1}
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("receipt", [True, False])
+def test_the_run_after_the_hold_is_placed_again_runs_an_erasure_from_the_row_left_for_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, receipt: bool
+) -> None:
+    """With no Postgres authority an applied run holds back `_HELD`, with a receipt or
+    with none, which the restored ledger holds no row of, and leaves its waiting row.
+    Once the hold's row is in the restored store a second applied run exits 0, holds
+    nothing back and replays the erasure with a receipt or requeues the one with none.
+    Over the row left for it the trust read answers `failed` with no step done, so the
+    replay runs every step a replay after a ClickHouse restore runs and writes the row
+    as completed, and the requeue writes it `in_progress` with no step done."""
+    from server.erasure.domain.failure_reason import REPLAY_PENDING_REASON
+    from server.erasure.store import ledger
+
+    world = _held_back(monkeypatch, "open", authority=False, receipt=receipt)
+    kept = _kept_ledger(monkeypatch, tmp_path)
+    monkeypatch.setattr(ledger, "leave_to_reconcile", _leave_to_reconcile)
+    code, journal = world.run()
+    assert code == 3
+    assert _ledger_states(kept) == {_HELD: ("failed", REPLAY_PENDING_REASON)}
+    entry = journal.held["org-a", _HELD]
+    world.placed_again = True
+    # The residue census that follows a replay finds no row in scope.
+    monkeypatch.setattr(replay, "census", AsyncMock(return_value={}))
+    code, journal = world.run()
+    assert (code, journal.held) == (0, {})
+    assert world.order == [("replay" if receipt else "requeue", _HELD)]
+    assert _ledger_versions(kept) == {_HELD: 1}
+    # What that replay or requeue does over the row, by the store's own trust read.
+    order: list[str] = []
+    _steps(monkeypatch, order)
+    monkeypatch.setattr(ledger, "trusted_row", _trusted_row)
+    monkeypatch.setattr(replay, "record_erasure_again", AsyncMock())
+    monkeypatch.setattr(replay.audit, "emit", AsyncMock())
+    trusted = asyncio.run(
+        _trusted_row("org-a", _HELD, before=world.point, actor=replay.REPLAY_ACTOR, ch=kept)
+    )
+    assert (trusted["status"], trusted["done"]) == ("failed", set())
+    if receipt:
+        assert asyncio.run(_REPLAY(entry, "clickhouse", world.point)) == "completed"
+        ran = [n for n, _ in USER_STEPS if n not in PG_AUTHORITY_STEPS | CH_AUTHORITY_STEPS]
+        assert [n for n in order if n in ran] == ran
+        assert _ledger_states(kept) == {_HELD: ("completed", "")}
+    else:
+        asyncio.run(_REQUEUE(entry, "clickhouse", world.point))
+        row = _ledger_rows(kept)[_HELD]
+        assert (row["status"], row["steps_completed"]) == ("in_progress", [])
 
 
 def test_re_verify_neither_counts_nor_resumes_a_pending_replay(

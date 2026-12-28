@@ -1038,12 +1038,16 @@ These catch a search that is fast and wrong, which HTTP metrics cannot see.
   and the other leg states; a `context.pack` advice section not ready yet is
   `leg_not_ready`), `source_<state>` for a source that is not current (`source_behind`,
   `source_not_syncing`, `source_paused`, `source_unknown`), `connect_to_read` and
-  `source_withheld` for a source the caller must connect to read or an admin withheld, and
-  `withheld_<reason>` for copies left out for their state (`withheld_unverified_copy`,
-  `withheld_stale_copy`, `withheld_acl_stale`). An answer counts once for each of its
-  reasons; a complete answer, and one for a past time, counts nothing
-  ([read envelope](../../reference/read-envelope.md#coverage)). The same answers carry
-  `out_coverage_complete` and `out_coverage_legs` in `loom.agent_events`.
+  `source_withheld` for a source the caller must connect to read or an admin withheld,
+  `sources_more` for sources that are not current and `source_notes_more` for sources to
+  connect or withheld that the answer counts and does not list (a
+  [page](../../reference/read-envelope.md#parked-continuation) counts those of the answer
+  it continues, and the [summary view](../../reference/read-envelope.md#summary-view)
+  those it cut), and `withheld_<reason>` for copies left out for their state
+  (`withheld_unverified_copy`, `withheld_stale_copy`, `withheld_acl_stale`). An answer
+  counts once for each of its reasons; a complete answer, and one for a past time, counts
+  nothing ([read envelope](../../reference/read-envelope.md#coverage)). The same answers
+  carry `out_coverage_complete` and `out_coverage_legs` in `loom.agent_events`.
 - `reason` of `loom.search.collapsed_total`: `same_text`, `same_link` and `replaced`
   for a copy listed in a served hit's `alternates` (`dedupe`), and `document` for
   another passage of a served hit's document (`collapse_documents`)
@@ -1412,7 +1416,7 @@ off, since only its passes count lags on a schedule. A failing tier run from cro
 | `loom.code.mirror_disk_bytes`                                               | gauge              | the size of the disk a workers pod keeps its git mirrors on, in Postgres mode                                                                                                                                                                                                                                                                                                                     |
 | `loom.code.paths_apply_pending`                                             | gauge              | shipped-index batches ready to apply (every part uploaded, or begun), every namespace's but those of an org that takes no work or has its model calls switched off, up to 1,000, as this process's last `code_paths_apply` pass read them                                                                                                                                                         |
 | `loom.code.paths_apply_lag_seconds`                                         | gauge              | seconds the oldest of them has waited since its last part arrived; 0 with none. Each process whose apply pass ran in the last 32 minutes exports both ([`LoomCodePathsApplyBehind`](../../operations/alerts.md#loomcodepathsapplybehind))                                                                                                                                                         |
-| `loom.code.entries_with_stale_files`                                        | gauge              | entries whose stale paths outnumber what one reconcile pass heals (`LOOM_CODE_RECONCILE_HEAL_PER_PASS`)                                                                                                                                                                                                                                                                                           |
+| `loom.code.entries_with_stale_files`                                        | gauge              | entries whose last reconcile left more stale paths than one reconcile ingests (`LOOM_CODE_RECONCILE_HEAL_PER_PASS`)                                                                                                                                                                                                                                                                               |
 | `loom.memory.code_link_repos_behind`, `loom.memory.code_link_repos`         | gauge              | repositories whose memory links have trailed their indexed head for longer than a link pass may take, and the repositories the link pass follows                                                                                                                                                                                                                                                  |
 | `loom.knowledge.anchor_repos_behind`, `loom.knowledge.anchor_repos_failing` | gauge              | repositories whose document anchors have trailed their indexed head for longer than an anchor pass may take, and repositories whose last anchor pass failed                                                                                                                                                                                                                                       |
 | `loom.knowledge.anchor_mark_lag_p95_seconds`                                | gauge              | 95th percentile of the seconds from the index reaching a commit to the marks it raised, over this process's last 512                                                                                                                                                                                                                                                                              |

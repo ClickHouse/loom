@@ -3800,7 +3800,7 @@
         "save": {
          "prog": "loom skill save",
          "usage": null,
-         "description": "Save a skill folder as the next draft revision of a namespace's skill.\n\n  loom skill save skills/deploy-notes --namespace team\n  loom skill save skills/deploy-notes --namespace team --apply --expected-revision 2\n\nWithout --apply nothing is saved: the command prints the check report, the revision the\nsave would write, the revision it would replace and the command that saves it.\n\n--apply sends the folder with --expected-revision N, the latest revision you saw, or 0\nwhen the flag is absent (a new skill). The server refuses the save when the skill has\nmoved past N, and the command prints the revision it holds.\n\n--evidence KIND:NAMESPACE:ID names a run or a memory the draft was built from, as\nrun:<namespace>:<run id> or memory:<namespace>:<memory id>; repeat it, 50 times at most.\nThe server stores the ids alone, refuses the save when one names no row this token can\nread, and publishes the revision only while each row still exists. To drop an entry,\nsave the same folder again without its flag. A save keeps no entry of the revision it\nreplaces: when the two cite other entries, the plan says how many each cites.\n\n--source-class declares that the folder's text is not your own: derived (built from\nother stored rows), imported (copied from elsewhere) or external (taken from a tool, a\npage or a document). Without it the draft is recorded as asserted. The plan names the\nclass, and the command it prints carries it. A folder whose files and evidence the\nlatest revision already holds is not saved again, so the class recorded stays. It does\nnot go with --from-memory, whose draft is saved as derived.\n\n--from-memory NAMESPACE/KEY builds the draft from a memory instead of a folder; repeat\nit, 50 times at most with the --evidence flags counted. The value is split at its first\nslash. The server writes SKILL.md from a fixed template, with no model: --name and\n--description are its frontmatter, and each memory is one section under its key. The\ndraft cites each memory as evidence. A memory this token does not read, one labelled\nhigh and one filed under a user are refused, and nothing is saved.\n\n  loom skill save --from-memory team/deploy/rollback --from-memory team/deploy/freeze     --namespace team --name deploy-rules --description \"Rules to read before a deploy\"\n\nA saved revision is a draft: the namespace's writers read it, and no session is served\nit until an administrator signed in as a person publishes it. The command prints what\nthe server says happens next: who may publish the draft, and whether you may yourself,\nwhich an administrator may where the namespace does not require independent review.\n\nWhat the server did not apply or could not read is printed on standard error; with\n--json it is in ignored_args and degraded.\n\nExit 0 when the save would be accepted or was stored, 1 on a refusal or a conflict,\nwhen a memory is refused or when the server did not record the evidence, 2 when the\nfolder cannot be read, the flags do not go together, an --evidence or --from-memory\nvalue is malformed, or the server does not serve skill.save or does not build drafts.\n",
+         "description": "Save a skill folder as the next draft revision of a namespace's skill.\n\n  loom skill save skills/deploy-notes --namespace team\n  loom skill save skills/deploy-notes --namespace team --apply --expected-revision 2\n\nWithout --apply nothing is saved: the command prints the check report, the revision the\nsave would write, the revision it would replace and the command that saves it.\n\n--apply sends the folder with --expected-revision N, the latest revision you saw, or 0\nwhen the flag is absent (a new skill). The server refuses the save when the skill has\nmoved past N, and the command prints the revision it holds.\n\n--evidence KIND:NAMESPACE:ID names a run or a memory the draft was built from, as\nrun:<namespace>:<run id> or memory:<namespace>:<memory id>; repeat it, 50 times at most.\nThe server stores the ids alone, refuses the save when one names no row this token can\nread, and publishes the revision only while each row still exists. To drop an entry,\nsave the same folder again without its flag. A save keeps no entry of the revision it\nreplaces: when the two cite other entries, the plan says how many each cites.\n\n--source-class declares that the folder's text is not your own: derived (built from\nother stored rows), imported (copied from elsewhere) or external (taken from a tool, a\npage or a document). Without it the draft is recorded as asserted. The plan names the\nclass, and the command it prints carries it. A folder whose files and evidence the\nlatest revision already holds is not saved again, so the class recorded stays. It does\nnot go with --from-memory, whose draft is saved as derived.\n\n--from-memory NAMESPACE/KEY builds the draft from a memory instead of a folder; repeat\nit, 50 times at most with the --evidence flags counted. The value is split at its first\nslash. The server writes SKILL.md from a fixed template, with no model: --name and\n--description are its frontmatter, and each memory is one section under its key. The\ndraft cites each memory as evidence. A memory this token does not read, one labelled\nhigh and one filed under a user are refused, and nothing is saved.\n\n  loom skill save --from-memory team/deploy/rollback --from-memory team/deploy/freeze     --namespace team --name deploy-rules --description \"Rules to read before a deploy\"\n\nA saved draft is visible to writers. An administrator can publish directly unless the\nnamespace requires independent review and they contributed to the draft. A contributor\ncan publish after another person with the admin role approves the exact revision.\nUse loom skill diff to review the files and see the next step.\n\nWhat the server did not apply or could not read is printed on standard error; with\n--json it is in ignored_args and degraded.\n\nExit 0 when the save would be accepted or was stored, 1 on a refusal or a conflict,\nwhen a memory is refused or when the server did not record the evidence, 2 when the\nfolder cannot be read, the flags do not go together, an --evidence or --from-memory\nvalue is malformed, or the server does not serve skill.save or does not build drafts.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -4272,7 +4272,7 @@
         "diff": {
          "prog": "loom skill diff",
          "usage": null,
-         "description": "Compare two revisions of a namespace's skill, or a revision and a folder.\n\n  loom skill diff team/deploy-notes\n  loom skill diff team/deploy-notes --from 2 --to 4\n  loom skill diff team/deploy-notes skills/deploy-notes\n\nThe revision under review is --to M, or the open draft when the flag is absent. It is\ncompared with revision --from N, or the published revision when the flag is absent, or\nwith the folder when one is given. The files are compared here, a unified diff a file.\n\nThe last lines are the revision and content_sha256 the diff showed and the command that\npublishes them.\n\nWhat the server did not apply or could not read in either read is printed on standard\nerror, also with --json, whose object is built from the two reads and holds neither.\n\nExit 0 when the diff was printed, 1 when there is no such skill or revision, or no open\ndraft and no --to, 2 when the skill is not named <namespace>/<name>, the folder cannot\nbe read or --from is given with a folder, or the server does not serve skill.get.\n",
+         "description": "Compare two revisions of a namespace's skill, or a revision and a folder.\n\n  loom skill diff team/deploy-notes\n  loom skill diff team/deploy-notes --from 2 --to 4\n  loom skill diff team/deploy-notes skills/deploy-notes\n\nThe revision under review is --to M, or the open draft when the flag is absent. It is\ncompared with revision --from N, or the published revision when the flag is absent, or\nwith the folder when one is given. The files are compared here, a unified diff a file.\n\nThe diff includes the revision and content_sha256 of the files you read. For the open\ndraft, the text also shows how to review or publish it. A printed loom call skill.review\ncommand submits the decision immediately when you run it. The diff itself only reads.\n\nWhat the server did not apply or could not read in either read is printed on standard\nerror, also with --json, whose object is built from the two reads and holds neither.\n\nExit 0 when the diff was printed, 1 when there is no such skill or revision, or no open\ndraft and no --to, 2 when the skill is not named <namespace>/<name>, the folder cannot\nbe read or --from is given with a folder, or the server does not serve skill.get.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -5412,7 +5412,7 @@
         "fork": {
          "prog": "loom skill fork",
          "usage": null,
-         "description": "Fork another namespace's published skill into a namespace you write to, as the\nnext draft of the skill of the same name there.\n\n  loom skill fork platform/deploy-notes --namespace apps\n  loom skill fork platform/deploy-notes --namespace apps --apply --expected-revision 2\n\nWithout --apply nothing is saved: the command prints the original's revision and hash,\nthe revision the fork would write and the one it would replace, how the original's text\ndiffers from the namespace's latest revision, each line that names the original's\nnamespace, and the command that forks.\n\n--apply calls skill.fork with --expected-revision N, the latest revision of the\nnamespace's skill you saw, or 0 when the flag is absent (the namespace holds no such\nskill). The server reads the original's files: the command sends none, and fills no\nnumber from a read. The server refuses the fork when the skill has moved past N.\n\nThe fork's text replaces the namespace's. The fork is a draft: no session is served it\nuntil an administrator of the namespace, signed in as a person, publishes it: one other\nthan its author where the namespace requires independent review. The answer's next\nsentence says who may.\n\nWhat the server did not apply or could not read is printed on standard error, also\nafter a plan printed with --json, which holds neither; with --apply --json it is in the\nanswer's ignored_args and degraded.\n\nExit 0 when the plan was printed, the fork was stored or nothing changed, 1 when no\npublished skill of that name is read by this token, on a conflict or a refusal, 2 when\nthe skill is not named <namespace>/<name>, --namespace is the original's namespace or\nthe server does not serve skill.fork.\n",
+         "description": "Fork another namespace's published skill into a namespace you write to, as the\nnext draft of the skill of the same name there.\n\n  loom skill fork platform/deploy-notes --namespace apps\n  loom skill fork platform/deploy-notes --namespace apps --apply --expected-revision 2\n\nWithout --apply nothing is saved: the command prints the original's revision and hash,\nthe revision the fork would write and the one it would replace, how the original's text\ndiffers from the namespace's latest revision, each line that names the original's\nnamespace, and the command that forks.\n\n--apply calls skill.fork with --expected-revision N, the latest revision of the\nnamespace's skill you saw, or 0 when the flag is absent (the namespace holds no such\nskill). The server reads the original's files: the command sends none, and fills no\nnumber from a read. The server refuses the fork when the skill has moved past N.\n\nThe copy replaces the destination text with a draft. The destination's rules apply.\nAn administrator can publish it directly unless they contributed and independent\nreview is required. A contributor can publish it after a different person with\nthe admin role approves that revision. Reviews of the original do not carry over.\n\nWhat the server did not apply or could not read is printed on standard error, also\nafter a plan printed with --json, which holds neither; with --apply --json it is in the\nanswer's ignored_args and degraded.\n\nExit 0 when the plan was printed, the fork was stored or nothing changed, 1 when no\npublished skill of that name is read by this token, on a conflict or a refusal, 2 when\nthe skill is not named <namespace>/<name>, --namespace is the original's namespace or\nthe server does not serve skill.fork.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -58491,6 +58491,7 @@
                 "json",
                 "progress",
                 "unread",
+                "presentable",
                 "unresolved"
                ]
               }
@@ -58501,7 +58502,8 @@
                "dests": [
                 "json",
                 "progress",
-                "unread"
+                "unread",
+                "presentable"
                ]
               }
              ],
@@ -58641,6 +58643,21 @@
                "type": null,
                "required": false,
                "help": "Print a table of what each source's last complete full listing did not read, by reason, instead; an admin of the namespace is shown the counts",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--presentable"
+               ],
+               "dest": "presentable",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Print a table of the observed sources on every collection you read, with your presenter state, instead, then the notice a present confirms: the sources you may present your own connected account to in the dashboard's Settings → Connected accounts",
                "metavar": null
               },
               {
@@ -59377,12 +59394,13 @@
                "const": null,
                "choices": [
                 "namespace",
-                "mirrored"
+                "mirrored",
+                "observed"
                ],
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "Who reads the copies, chosen here and kept by every update: namespace, every reader of the namespace; mirrored, only the readers each copy's upstream permission list admits, for a kind whose release proves it keeps them (gdrive). Left out: namespace, or what the kind's private options set",
+               "help": "Who reads the copies, chosen here and kept by every update: namespace, every reader of the namespace; mirrored, only the readers each copy's upstream permission list admits, for a kind whose release proves it keeps them (gdrive); observed, only the readers who presented their own account and whose last listing held the item, for a kind whose release proves it lists per person. Left out: namespace, or what the kind's private options set",
                "metavar": null
               },
               {
@@ -60052,6 +60070,7 @@
                 "acknowledge_wide_credential",
                 "kind_option",
                 "rolling_days",
+                "terms_attestation",
                 "declared_rps",
                 "burst",
                 "class_rps",
@@ -60843,8 +60862,23 @@
                "nargs": null,
                "type": "builtins:int",
                "required": false,
-               "help": "gdrive: the rolling window, 2 to 30 days: each copy is derived again before it is N days old (kind_options.rolling_days)",
+               "help": "gdrive: the rolling window, 2 to 30 days, or to 365 with a terms attestation: each copy is derived again before it is N days old (kind_options.rolling_days)",
                "metavar": "N"
+              },
+              {
+               "option_strings": [
+                "--terms-attestation"
+               ],
+               "dest": "terms_attestation",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "gdrive, an org admin: record the content owner's written permission, named by where it is kept, which lifts the source's 30-day limit on keeping copies; '' withdraws it, with --rolling-days 30 or less when the window is longer (kind_options.terms_attestation)",
+               "metavar": "REFERENCE"
               },
               {
                "option_strings": [
@@ -66602,7 +66636,7 @@
             },
             {
              "dest": "remove",
-             "help": "Retire a source: its row goes inactive and its credential is cleared. The copies of a mirrored source and of one assigned to a worker subject always go; for an assigned source the answer's documents_pending counts those still live (knowledge.source.remove).",
+             "help": "Retire a source: its row goes inactive and its credential is cleared. The copies of a mirrored source and of one assigned to a worker subject always go; for an assigned source the answer's documents_pending counts those still live. Removing a rolling Drive source deletes every copy it wrote for good, whatever --delete-documents says (knowledge.source.remove).",
              "metavar": "remove"
             },
             {

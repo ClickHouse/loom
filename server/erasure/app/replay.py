@@ -79,10 +79,13 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   `requeue` clears an abandonment of it after the checkpoint. Of an org whose legal
   hold its journal replay did not make again the reconcile requeues an open session
   erasure alone: of every other open erasure it writes the restored row, where that row
-  would still run, as `failed` with REPLAY_PENDING_REASON (`ledger.leave_to_reconcile`)
-  and writes nothing to Postgres, where the ledger row is left as it is; the run after
-  the hold is placed again requeues it, or a later erasure of the same scope ends its
-  wait when it completes (`saga._end_waits`).
+  would still run, as `failed` with REPLAY_PENDING_REASON (`ledger.leave_to_reconcile`),
+  and where the restored ledger holds no row of a user's or a namespace's requested less
+  than 88 days before the run started it writes one in that state from the entry
+  (`leave_waiting`), as for a completed one it holds back; it writes nothing to
+  Postgres, where the ledger row is left as it is; the run after the hold is placed
+  again requeues it, or a later erasure of the same scope ends its wait when it
+  completes (`saga._end_waits`).
 - After a Postgres restore, before either runs, the refusal rows the captures of each
   erasure the other store lists recorded, or of one it records as abandoned since the
   point or left pending by a replay, are copied back from ClickHouse's
@@ -220,6 +223,7 @@ from server.erasure.app.saga_steps import (
     steps_for,
 )
 from server.erasure.domain.failure_reason import REPLAY_PENDING_REASON
+from server.erasure.domain.ledger_sql import resumed
 from server.erasure.domain.receipts import pin_detail
 from server.erasure.domain.scopes import (
     census_scope_type,
@@ -424,6 +428,45 @@ def _request(
         detail=str(entry.get("detail") or pin_detail(entry.get("person_hashes"))),
     )
     return input, row
+
+
+# The scopes whose erasure, held back, is left a row that waits where the ledger holds
+# none of it. A session erasure is never held back. A speaker erasure refuses no memory
+# intake (`scopes.may_cover_intake`), and its status reads a `detail` no entry holds.
+_WAITING_SCOPES = frozenset({"user_id", "namespace", "namespace_list"})
+
+
+async def leave_waiting(entries: Sequence[Mapping[str, Any]], *, started_at: datetime) -> None:
+    """Write a row that waits for `loom reconcile`, `failed` with REPLAY_PENDING_REASON
+    and no step done, for each erasure of `entries` held back for a legal hold that the
+    ledger holds no row of (`ledger.live_rows`): a user's, a namespace's or a namespace
+    list's, requested within the hours a reconcile started at `started_at` leaves an
+    erasure to the recovery worker (`ledger_sql.resumed`), since the ledger drops the row
+    of an older request within two days. The row is built as `replay` builds its first
+    one (`_request`): under REPLAY_ACTOR, with the entry's requester, request time and
+    privacy mark and its `detail` or pin. It refuses the memory intake the erasure may
+    reach as the restored row of one held back does (`ledger.leave_to_reconcile`), until
+    the run after the hold is placed again runs the erasure, whose row `trusted_row`
+    trusts by its actor with no step done, or a later erasure of the same scope ends its
+    wait (`saga._end_waits`). Nothing is written to Postgres or to the governance outbox:
+    the erasure is still owed, and the run of it promotes its privacy mark. An entry that
+    cannot be read as a request raises before any row of the call is written."""
+    rows = [
+        row
+        for _input, row in (_request(e) for e in entries if e["scope_type"] in _WAITING_SCOPES)
+        if resumed(row["scope_type"], as_aware_utc(row["requested_at"]), started_at)
+    ]
+    held = await erasure_ledger.live_rows([(row["org"], str(row["id"])) for row in rows])
+    for row in rows:
+        if (row["org"], str(row["id"])) in held:
+            continue
+        await checkpoint(
+            row=row,
+            status="failed",
+            steps_completed=[],
+            current_step=0,
+            failure_reason=REPLAY_PENDING_REASON,
+        )
 
 
 async def _promote_mark(row: RequestRow) -> None:

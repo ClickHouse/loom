@@ -1,0 +1,309 @@
+{
+  "op": "knowledge.catalog",
+  "answer": {
+    "coverage": null,
+    "applied": [],
+    "truncated": false,
+    "cut": null,
+    "ignored_args": null,
+    "namespaces_unread_count": null,
+    "set_changed": null,
+    "next": null,
+    "sources": [
+      {
+        "type": "source",
+        "name": "acme-decks",
+        "namespace": "bench",
+        "kind": "gdrive",
+        "engine": "native",
+        "authority": "unrated",
+        "owner": "namespace",
+        "state": "current",
+        "description": "The design team's slide decks.",
+        "tags": [],
+        "date_kind": "updated",
+        "documents": 12,
+        "facet_prefixes": [],
+        "mode": {
+          "computed": {
+            "name": "none",
+            "days": null,
+            "ttl_s": null
+          },
+          "capability_ceiling": {
+            "name": "none",
+            "days": null,
+            "ttl_s": null
+          },
+          "terms_ceiling": {
+            "name": "rolling",
+            "days": 30,
+            "ttl_s": null
+          },
+          "admin_choice": {
+            "name": "rolling",
+            "days": 28,
+            "ttl_s": null
+          },
+          "missing": ["live_ops"]
+        },
+        "quality_tier": null,
+        "capabilities": {
+          "listing": {
+            "declared": true,
+            "proven": true,
+            "proven_at": null,
+            "reason": ""
+          },
+          "search": {
+            "declared": false,
+            "proven": false,
+            "proven_at": null,
+            "reason": ""
+          },
+          "revisions": {
+            "declared": true,
+            "proven": true,
+            "proven_at": null,
+            "reason": ""
+          },
+          "removal_evidence": {
+            "declared": true,
+            "proven": true,
+            "proven_at": null,
+            "reason": ""
+          },
+          "subscriptions": {
+            "declared": true,
+            "proven": false,
+            "proven_at": null,
+            "reason": "no_release_proof"
+          },
+          "list_changes": {
+            "declared": true,
+            "proven": true,
+            "proven_at": null,
+            "reason": ""
+          },
+          "complete_enumeration": {
+            "declared": true,
+            "proven": false,
+            "proven_at": null,
+            "reason": "no_release_proof"
+          },
+          "document_permissions": {
+            "declared": true,
+            "proven": true,
+            "proven_at": null,
+            "reason": ""
+          },
+          "identities": {
+            "declared": true,
+            "proven": false,
+            "proven_at": null,
+            "reason": "no_release_proof"
+          },
+          "service_auth": {
+            "declared": true,
+            "proven": false,
+            "proven_at": null,
+            "reason": "no_release_proof"
+          },
+          "live_ops": {
+            "declared": true,
+            "proven": false,
+            "proven_at": null,
+            "reason": "no_release_proof"
+          },
+          "relations": {
+            "declared": false,
+            "proven": false,
+            "proven_at": null,
+            "reason": ""
+          },
+          "facets": {
+            "declared": false,
+            "proven": false,
+            "proven_at": null,
+            "reason": ""
+          }
+        },
+        "clocks": null,
+        "data_sets": [
+          {
+            "name": "documents",
+            "mode": {
+              "computed": {
+                "name": "none",
+                "days": null,
+                "ttl_s": null
+              },
+              "capability_ceiling": {
+                "name": "none",
+                "days": null,
+                "ttl_s": null
+              },
+              "terms_ceiling": {
+                "name": "rolling",
+                "days": 30,
+                "ttl_s": null
+              },
+              "admin_choice": {
+                "name": "rolling",
+                "days": 28,
+                "ttl_s": null
+              },
+              "missing": ["live_ops"]
+            }
+          }
+        ],
+        "contract": {
+          "version": 2,
+          "engine": "native",
+          "spec_digest": "",
+          "words": {
+            "listing": {
+              "declared": true,
+              "proven": true,
+              "proven_at": null,
+              "reason": ""
+            },
+            "search": {
+              "declared": false,
+              "proven": false,
+              "proven_at": null,
+              "reason": ""
+            },
+            "revisions": {
+              "declared": true,
+              "proven": true,
+              "proven_at": null,
+              "reason": ""
+            },
+            "removal_evidence": {
+              "declared": true,
+              "proven": true,
+              "proven_at": null,
+              "reason": ""
+            },
+            "subscriptions": {
+              "declared": true,
+              "proven": false,
+              "proven_at": null,
+              "reason": "no_release_proof"
+            },
+            "list_changes": {
+              "declared": true,
+              "proven": true,
+              "proven_at": null,
+              "reason": ""
+            },
+            "complete_enumeration": {
+              "declared": true,
+              "proven": false,
+              "proven_at": null,
+              "reason": "no_release_proof"
+            },
+            "document_permissions": {
+              "declared": true,
+              "proven": true,
+              "proven_at": null,
+              "reason": ""
+            },
+            "identities": {
+              "declared": true,
+              "proven": false,
+              "proven_at": null,
+              "reason": "no_release_proof"
+            },
+            "service_auth": {
+              "declared": true,
+              "proven": false,
+              "proven_at": null,
+              "reason": "no_release_proof"
+            },
+            "live_ops": {
+              "declared": true,
+              "proven": false,
+              "proven_at": null,
+              "reason": "no_release_proof"
+            },
+            "relations": {
+              "declared": false,
+              "proven": false,
+              "proven_at": null,
+              "reason": ""
+            },
+            "facets": {
+              "declared": false,
+              "proven": false,
+              "proven_at": null,
+              "reason": ""
+            }
+          },
+          "lag_bounds": {
+            "content_s": 2700,
+            "permissions_s": 3600,
+            "discoverability_s": 3600,
+            "deletion_s": 259200
+          },
+          "terms": {
+            "storage": "bounded",
+            "bounded_days": 30,
+            "note": ""
+          },
+          "credential_mode": "service",
+          "data_sets": [
+            {
+              "name": "documents",
+              "mode": {
+                "computed": {
+                  "name": "none",
+                  "days": null,
+                  "ttl_s": null
+                },
+                "capability_ceiling": {
+                  "name": "none",
+                  "days": null,
+                  "ttl_s": null
+                },
+                "terms_ceiling": {
+                  "name": "rolling",
+                  "days": 30,
+                  "ttl_s": null
+                },
+                "admin_choice": {
+                  "name": "rolling",
+                  "days": 28,
+                  "ttl_s": null
+                },
+                "missing": ["live_ops"]
+              }
+            }
+          ],
+          "deletion_lag_action": "flag",
+          "qualification": null,
+          "qualify_requested_at": null,
+          "link_pattern": null,
+          "revision": null
+        },
+        "items": [],
+        "pending_notice": [],
+        "tags_pending": false,
+        "lifecycle": null,
+        "card_lint": null,
+        "examples": [],
+        "probe": null,
+        "missing_fields": [],
+        "rate": null,
+        "cost_30d": null,
+        "live": null,
+        "composite": null,
+        "mode_advice": null
+      }
+    ],
+    "repository_sets": [],
+    "pushed_sets": [],
+    "summary": []
+  }
+}

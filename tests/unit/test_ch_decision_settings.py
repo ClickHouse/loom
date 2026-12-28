@@ -233,6 +233,7 @@ from server.knowledge.store import field_classes as field_class_store
 from server.knowledge.store import group_members as identity_groups
 from server.knowledge.store import mirrors as knowledge_mirrors
 from server.knowledge.store import org_identity as org_identity_store
+from server.knowledge.store import presenters as presenter_store
 from server.knowledge.store import rolling as rolling_store
 from server.knowledge.store import screen_terms as screen_terms_store
 from server.knowledge.store import sources as source_store
@@ -669,9 +670,9 @@ async def _conversation_marks(client: _SettingsRecorder) -> None:
 async def _entry_list(client: _SettingsRecorder) -> None:
     """The spellings a user erasure matches an entry of another caller's ledger row by,
     read from the saga: the ties of the user's account in any state, the accounts that
-    hold each spelling, the verified aliases of that account and at its addresses, and
-    the accounts that decide an alias's admission. The recorder answers one account for
-    the user id and one verified alias of it, so all four are sent."""
+    hold each spelling, the verified aliases of that account, and the accounts that
+    decide an alias's admission. The recorder answers one account for the user id and one
+    verified alias of it, so all four are sent."""
     record = client.query_all
     account = {"owner_email": "ada", "contact_email": "ada@example.com"}
     alias = {"org": "acme", "person": "ada", "address": "ada@old.example.com"}
@@ -694,25 +695,27 @@ async def _entry_list(client: _SettingsRecorder) -> None:
 
 async def _users_spellings(client: _SettingsRecorder) -> None:
     """The spellings a user erasure selects by, read from the saga: the ties of the user
-    id, the accounts that hold each tied spelling, and the verified aliases at a kept
-    address no account holds. The recorder answers one account that stores an email no
-    provider vouched for, so all three are sent."""
+    id, then the accounts that hold each tied spelling. The recorder answers one account
+    with an email, so both are sent: the list holds the email the account holds verified,
+    and not the one it stores unverified."""
     record = client.query_all
-    account = {"owner_email": "ada", "contact_email": "ada@example.com"}
+    account = {"owner_email": "ada", "contact_email": "ada@example.com", "active": True}
+    stored = {"verified": True}
 
     async def query_all(
         sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
     ) -> list[dict[str, Any]]:
         await record(sql, params, settings, **kw)
-        if "FROM loom.person_aliases" in sql:
-            return []
-        return [account | {"active": True, "verified": False}]
+        return [account | stored]
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(client, "query_all", query_all)
         spellings = await saga_steps.folded_spellings("acme", "ada")
-    assert spellings == ["ada", "ada@example.com"]
-    assert len(client.sent) == 3
+        assert spellings == ["ada", "ada@example.com"]
+        assert len(client.sent) == 2
+        stored["verified"] = False
+        assert await saga_steps.folded_spellings("acme", "ada") == ["ada"]
+    assert len(client.sent) == 4
 
 
 async def _speaker_census(client: _SettingsRecorder) -> None:
@@ -2225,6 +2228,7 @@ _REVOCATION = revocation_queue.Revocation(
     "credential_revoked",
     datetime(2026, 4, 1, 9, 0, tzinfo=UTC),
     datetime(2026, 4, 1, 10, 0, tzinfo=UTC),
+    "credential_revoked",
 )
 # A worker source, whose sync state says whether it read its upstream again.
 _ASSIGNED = KnowledgeSource(
@@ -2796,6 +2800,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         [("acme", "00000000-0000-4000-8000-00000000000a")],
         ch=c,  # type: ignore[arg-type]
     ),
+    # Whether the ledger holds a row of an erasure a reconcile holds back, which then
+    # gets no waiting row from its entry.
+    "erasure held back with a ledger row": lambda c: ledger.live_rows(
+        [("acme", "00000000-0000-4000-8000-00000000000a")],
+        ch=c,  # type: ignore[arg-type]
+    ),
     # Which erasures left waiting for a reconcile a completing erasure of their scope
     # ends, whether the row of each still waits when it is written as completed, and
     # which of them read completed after that write.
@@ -2818,6 +2828,15 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
         contact_keys=[],
         spellings=["ada"],
+    ),
+    # Whether a person already presents to an observed source, and how many others do: a
+    # present is admitted, or refused at the cap, on these.
+    "presenter rows": lambda c: presenter_store.own_rows("acme", ["src-1"], ["ada"], ch=c),  # type: ignore[arg-type]
+    "presenter count": lambda c: presenter_store.joined_count(
+        "acme",
+        "src-1",
+        besides="ada",
+        ch=c,  # type: ignore[arg-type]
     ),
     # The shared proven-query records a user erasure purges by their writer.
     "proven query rows": lambda c: steps_proven.proven_query_rows(
