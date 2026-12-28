@@ -50,7 +50,7 @@ from server.core.errors import (
 )
 from server.core.hashing import served_content_sha256
 from server.knowledge.api.models_discussion import LowConfidenceSpan
-from server.knowledge.app import discussion_reads
+from server.knowledge.app import discussion_reads, field_masking
 from server.knowledge.app.discussion_reads import ItemFacts
 from server.knowledge.domain.discussion import Turn, TurnMap
 from server.knowledge.domain.removals import PRIVACY_CAUSES
@@ -695,8 +695,13 @@ async def _turn_context(
     org: str, wanted: Mapping[str, set[tuple[str, int]]]
 ) -> tuple[dict[_DocRevision, TurnMap], dict[_DocRevision, str]]:
     """The turn maps of the quoted revisions and the text each indexes, per document
-    namespace side by side; nothing, named in `degraded`, when a read fails."""
+    namespace side by side; nothing, named in `degraded`, when a read fails or the field
+    classes of the texts cannot be read. A text that spells a value of a field class the
+    request does not read is left out, as one that cannot be read: the turns and the
+    low-confidence spans of its quotes are placed by offsets into the stored text."""
     namespaces = sorted(wanted)
+    maps: dict[_DocRevision, TurnMap] = {}
+    texts: dict[_DocRevision, str] = {}
     try:
         found = await asyncio.gather(
             *(
@@ -707,15 +712,17 @@ async def _turn_context(
                 for n in namespaces
             )
         )
+        for n, (by_pair, text_by_pair) in zip(namespaces, found, strict=True):
+            maps.update({(n, *pair): m for pair, m in by_pair.items()})
+            texts.update({(n, *pair): t for pair, t in text_by_pair.items()})
+        masked = await field_masking.mask_texts(
+            org, [((n, uri), (t,)) for (n, uri, _), t in texts.items()], "search"
+        )
     except Exception as e:  # noqa: BLE001 — a row without its turns is still a row to review
         degradations.partial("decision_trust", "turn_context_unread", e)
         return {}, {}
-    maps: dict[_DocRevision, TurnMap] = {}
-    texts: dict[_DocRevision, str] = {}
-    for n, (by_pair, text_by_pair) in zip(namespaces, found, strict=True):
-        maps.update({(n, *pair): m for pair, m in by_pair.items()})
-        texts.update({(n, *pair): t for pair, t in text_by_pair.items()})
-    return maps, texts
+    served = {at: t for (at, t), (shown,) in zip(texts.items(), masked, strict=True) if shown == t}
+    return maps, served
 
 
 async def _served(
