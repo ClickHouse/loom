@@ -60,6 +60,9 @@ def test_all_attempts_cost_money_even_when_one_answer_is_wrong() -> None:
     [
         [_row()],
         [_row(), _row()],
+        [_row(), _row(arm="base ")],
+        [_row(), _row(arm=" ")],
+        [_row(), _row(arm="lookup", prior_type=" all ")],
         [_row(), _row("two", "lookup")],
         [_row(), _row(arm="lookup", prior_type="misleading")],
         [_row(), _row(arm="lookup", seconds="nan")],
@@ -82,3 +85,9 @@ def test_absent_repeat_and_empty_repeat_are_the_same_pair() -> None:
     )
     with pytest.raises(ValueError, match="Duplicate session"):
         report(rows)
+
+
+def test_normalizes_all_pair_labels() -> None:
+    result = report([_row(), _row(" one ", " lookup ", client=" test", prior_type="absent ")])
+    assert {row["arm"] for row in result} == {"base", "lookup"}
+    assert len(result) == 4

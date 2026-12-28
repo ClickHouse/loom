@@ -56,13 +56,16 @@ def report(rows: Iterable[Row]) -> list[dict[str, object]]:
     """Compare the same cases within each client. A repeat needs its own run ID."""
     pairs: dict[tuple[str, str, str], dict[str, Row]] = defaultdict(dict)
     arms: dict[str, set[str]] = defaultdict(set)
-    for r in rows:
+    for row in rows:
+        if None in row:
+            raise ValueError("Unexpected extra CSV field")
+        r = {key: (value or "").strip() for key, value in row.items()}
         client, case, arm = r["client"], r["case"], r["arm"]
         if not client or not case or not arm or not r["prior_type"] or r["prior_type"] == "all":
             raise ValueError(
                 "Each session needs a client, case, arm and prior_type distinct from all"
             )
-        pair = pairs[client, case, (r.get("repeat") or "").strip()]
+        pair = pairs[client, case, r.get("repeat", "")]
         if arm in pair:
             raise ValueError("Duplicate session. Give repeated pairs a distinct repeat column.")
         pair[arm] = r
@@ -90,8 +93,13 @@ def main() -> None:
     args = parser.parse_args()
     try:
         with args.csv.open(newline="", encoding="utf-8-sig") as source:
-            result = report(csv.DictReader(source))
-    except (KeyError, ValueError, TypeError, OSError) as error:
+            records = csv.DictReader(source, strict=True)
+            headers = [name.strip() for name in records.fieldnames or []]
+            if len(headers) != len(set(headers)):
+                raise ValueError("Duplicate CSV column")
+            records.fieldnames = headers
+            result = report(records)
+    except (KeyError, ValueError, TypeError, OSError, csv.Error) as error:
         parser.error(str(error))
     import sys
 
