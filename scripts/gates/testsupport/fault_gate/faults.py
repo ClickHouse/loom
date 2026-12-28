@@ -249,10 +249,9 @@ class Runner:
 
     async def reconcile(self) -> None:
         """The dry run, then the apply. The deployment keeps its governance journal in the
-        Postgres that failed over, the default, so a reconcile that passed says it cannot
-        show which removals the failover lost, and exits 3. The oracle judges the removals
-        itself, but for a deleted key a later write set again. Any other reason fails the
-        run."""
+        Postgres that failed over, so a reconcile that passed says it cannot show which
+        removals the failover lost, and exits 3. The oracle judges the removals itself, but
+        for a deleted key a later write set again. Any other reason fails the run."""
         from server.cli.journal_replay import PG_JOURNAL_RESTORED
         from server.cli.restore_report import text_path
 
