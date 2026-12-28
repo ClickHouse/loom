@@ -9232,6 +9232,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "recall_per_item": "recall_per_item",
         "working_for": "",
     },
+    "conversation.append": {"per_item_outcome": ""},
+    "conversation.import": {"per_item_outcome": ""},
+    "conversation.save_message": {"per_item_outcome": ""},
     "conversation.search": {"page": "", "audience": "audience"},
     "cost.summary": {"measures": "", "reply_offset": ""},
     "decision.precedents": {
@@ -18521,6 +18524,7 @@ class VocabularyKey(TypedDict, total=False):
 
 
 class ConversationAppendInput(TypedDict, total=False):
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -18536,6 +18540,7 @@ class ConversationAppendInput(TypedDict, total=False):
 
 
 class ConversationAppendBody(TypedDict, total=False):
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -18551,12 +18556,56 @@ class ConversationAppendBody(TypedDict, total=False):
 
 
 class ConversationAppendOutput(TypedDict, total=False):
+    applied: NotRequired[Optional[list["Applied"]]]
+    withheld: NotRequired[Optional["Withheld"]]
+    withheld_from_readers: NotRequired[Optional[int]]
     msg_id: Required[str]
     ts: Required[str]  # date-time as ISO-8601 text
     stored: NotRequired[bool]
     reason: NotRequired[Literal["", "duplicate", "logging_disabled", "deleted"]]
     indexed: NotRequired[bool]
     not_indexed: NotRequired[Literal["", "pending", "embed_failed", "high_sensitivity", "role"]]
+
+
+class Withheld(TypedDict, total=False):
+    "Why a stored row is not served to every reader of its target."
+
+    reason: Required[Literal["derived_from_mirror", "per_item_label_too_wide"]]
+    message: Required[str]
+    kept_in: NotRequired[Optional["KeptIn"]]
+    ways_forward: NotRequired[list["WayForward"]]
+    items: NotRequired[Optional[list[str]]]
+    items_total: NotRequired[Optional[int]]
+    shared_unchanged: NotRequired[Optional["SharedUnchanged"]]
+
+
+class KeptIn(TypedDict, total=False):
+    "Where a kept or withheld row is stored."
+
+    namespace: Required[str]
+    user_id: Required[str]
+
+
+class WayForward(TypedDict, total=False):
+    "One thing the writer, or an admin, can do about a row not stored for every reader."
+
+    route: Required[
+        Literal[
+            "isolates_contexts",
+            "label_person_writes",
+            "publish_in_dashboard",
+            "request_publication",
+        ]
+    ]
+    change: NotRequired[Optional[str]]
+    link: NotRequired[Optional[str]]
+
+
+class SharedUnchanged(TypedDict, total=False):
+    "The shared version of a memory key a kept write left as it was."
+
+    memory_id: Required[str]
+    key: Required[str]
 
 
 class ConversationCompactInput(TypedDict, total=False):
@@ -18742,6 +18791,7 @@ class SessionTurn(TypedDict, total=False):
 class ConversationImportInput(TypedDict, total=False):
     "Historical turn import payload (keeps `conversation.append` wire-unchanged)."
 
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -18761,6 +18811,7 @@ class ConversationImportInput(TypedDict, total=False):
 class ConversationImportBody(TypedDict, total=False):
     "Historical turn import payload (keeps `conversation.append` wire-unchanged)."
 
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -18870,6 +18921,7 @@ class SavedMessageHit(TypedDict, total=False):
 class ConversationSaveMessageInput(TypedDict, total=False):
     "Save one chat message a user picked for search, whether or not the"
 
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -18883,6 +18935,7 @@ class ConversationSaveMessageInput(TypedDict, total=False):
 class ConversationSaveMessageBody(TypedDict, total=False):
     "Save one chat message a user picked for search, whether or not the"
 
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -18894,6 +18947,9 @@ class ConversationSaveMessageBody(TypedDict, total=False):
 
 
 class ConversationSaveMessageOutput(TypedDict, total=False):
+    applied: NotRequired[Optional[list["Applied"]]]
+    withheld: NotRequired[Optional["Withheld"]]
+    withheld_from_readers: NotRequired[Optional[int]]
     conversation_id: Required[str]
     message_id: Required[str]
     indexed: Required[bool]
@@ -24177,47 +24233,6 @@ class KnowledgeBulkEntryResult(TypedDict, total=False):
     source_uri: Required[str]
     doc_id: Required[str]
     chunks_created: Required[int]
-
-
-class Withheld(TypedDict, total=False):
-    "Why a stored row is not served to every reader of its target."
-
-    reason: Required[Literal["derived_from_mirror", "per_item_label_too_wide"]]
-    message: Required[str]
-    kept_in: NotRequired[Optional["KeptIn"]]
-    ways_forward: NotRequired[list["WayForward"]]
-    items: NotRequired[Optional[list[str]]]
-    items_total: NotRequired[Optional[int]]
-    shared_unchanged: NotRequired[Optional["SharedUnchanged"]]
-
-
-class KeptIn(TypedDict, total=False):
-    "Where a kept or withheld row is stored."
-
-    namespace: Required[str]
-    user_id: Required[str]
-
-
-class WayForward(TypedDict, total=False):
-    "One thing the writer, or an admin, can do about a row not stored for every reader."
-
-    route: Required[
-        Literal[
-            "isolates_contexts",
-            "label_person_writes",
-            "publish_in_dashboard",
-            "request_publication",
-        ]
-    ]
-    change: NotRequired[Optional[str]]
-    link: NotRequired[Optional[str]]
-
-
-class SharedUnchanged(TypedDict, total=False):
-    "The shared version of a memory key a kept write left as it was."
-
-    memory_id: Required[str]
-    key: Required[str]
 
 
 class DocumentChecksHeld(TypedDict, total=False):

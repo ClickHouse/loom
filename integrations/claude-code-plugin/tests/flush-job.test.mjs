@@ -470,6 +470,34 @@ test("turns refused for want of a run move the cursor past them, unsent again, a
   }
 });
 
+test("a turn refused for good is passed over: the later turns are sent and the cursor moves", async () => {
+  const refusals = [
+    answer(422, { detail: { code: "VALIDATION_FAILED", message: "m", reason: "per_item_label_over_limit" } }),
+    answer(422, { detail: { code: "VALIDATION_FAILED", message: "m", reason: "label_too_wide" } }),
+    answer(422, { detail: { code: "VALIDATION_FAILED", message: "m", reason: "person_entry_user" } }),
+    answer(503, {
+      detail: { code: "BACKEND_UNAVAILABLE", message: "m", reason: "derivation_pending", retryable: false },
+    }),
+  ];
+  for (const refusal of refusals) {
+    const sent = [];
+    const appends = ["a", "b", "c"].map((msg_id) => ({ namespace: "team", msg_id }));
+    const post = async (_op, body) => (sent.push(body.msg_id), body.msg_id === "b" ? refusal : stored);
+    const cursor = memCursor({ "/c": "0" });
+    const r = await runFlushJob({ appends, cursorPath: "/c", advanceTo: 9 }, { post, cursor });
+    const reason = refusal.body.detail.reason;
+    assert.deepEqual([r.appendsOk, sent, cursor.files["/c"]], [true, ["a", "b", "c"], "9"], reason);
+  }
+  // A refusal a resend may pass keeps the cursor and ends the batch: the next Stop sends it again.
+  const pending = answer(503, { detail: { code: "BACKEND_UNAVAILABLE", message: "m", reason: "derivation_pending" } });
+  const sent = [];
+  const post = async (_op, body) => (sent.push(body.msg_id), body.msg_id === "a" ? pending : stored);
+  const cursor = memCursor({ "/c": "0" });
+  const appends = ["a", "b"].map((msg_id) => ({ namespace: "team", msg_id }));
+  await runFlushJob({ appends, cursorPath: "/c", advanceTo: 9 }, { post, cursor });
+  assert.deepEqual([sent, cursor.files["/c"]], [["a"], "0"]);
+});
+
 test("turns that cite a run the server has no record of land without it, and the cursor moves", async () => {
   await inSession(async (sid) => {
     const sent = [];

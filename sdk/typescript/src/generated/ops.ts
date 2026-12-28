@@ -5830,6 +5830,8 @@ export interface ContextPackOutput {
 }
 
 export interface ConversationAppendInput {
+  /** For content drawn from restricted items: auto, labelled for the items' readers, or kept in your own scope. Default auto. */
+  per_item_outcome?: "auto" | "labelled" | "kept";
   org: string;
   namespace: string;
   agent: string;
@@ -5844,7 +5846,53 @@ export interface ConversationAppendInput {
   tokens?: number;
 }
 
+export interface Withheld {
+  /** derived_from_mirror: drawn from restricted items; per_item_label_too_wide: from more of them than one shared row carries. */
+  reason: "derived_from_mirror" | "per_item_label_too_wide";
+  /** What to tell the user; it names no item and no count. */
+  message: string;
+  /** Where the row is kept; set on a kept or withheld row, null on a labelled one. */
+  kept_in?: KeptIn | null;
+  /** What the writer, or an admin, can do about it. */
+  ways_forward?: WayForward[];
+  /** The first write_label_max_items items, as derived_from names them; only for a caller every item's list admits. */
+  items?: string[] | null;
+  /** How many items the row carries; set with items. */
+  items_total?: number | null;
+  /** For a kept memory, the key's shared version, which it left as it was for its other readers; null when there is none, and for a document or a block. */
+  shared_unchanged?: SharedUnchanged | null;
+}
+
+export interface KeptIn {
+  /** The namespace that holds the row. */
+  namespace: string;
+  /** The user the row is stored under. */
+  user_id: string;
+}
+
+export interface WayForward {
+  /** The way forward. */
+  route: "isolates_contexts" | "label_person_writes" | "publish_in_dashboard" | "request_publication";
+  /** The setting and value the route sends, as name=value; null for a link. */
+  change?: string | null;
+  /** The dashboard page the route opens; null for a change. */
+  link?: string | null;
+}
+
+export interface SharedUnchanged {
+  /** The shared version's memory id. */
+  memory_id: string;
+  /** Its key. */
+  key: string;
+}
+
 export interface ConversationAppendOutput {
+  /** Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. */
+  applied?: Applied[] | null;
+  /** Set on a row not stored for every reader of its target: kept in your own scope, served to its writer alone, or stored for the readers its items admit when they  */
+  withheld?: Withheld | null;
+  /** How many readers of the target the items' access lists leave out; absent when none is. */
+  withheld_from_readers?: number | null;
   msg_id: string;
   ts: string; // date-time
   stored?: boolean;
@@ -5970,6 +6018,8 @@ export interface ConversationGetOutput {
 }
 
 export interface ConversationImportInput {
+  /** For content drawn from restricted items: auto, labelled for the items' readers, or kept in your own scope. Default auto. */
+  per_item_outcome?: "auto" | "labelled" | "kept";
   org: string;
   namespace: string;
   agent: string;
@@ -6042,6 +6092,8 @@ export interface ConversationListSavedMessagesOutput {
 }
 
 export interface ConversationSaveMessageInput {
+  /** For content drawn from restricted items: auto, labelled for the items' readers, or kept in your own scope. Default auto. */
+  per_item_outcome?: "auto" | "labelled" | "kept";
   org: string;
   namespace: string;
   agent: string;
@@ -6053,6 +6105,12 @@ export interface ConversationSaveMessageInput {
 }
 
 export interface ConversationSaveMessageOutput {
+  /** Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. */
+  applied?: Applied[] | null;
+  /** Set on a row not stored for every reader of its target: kept in your own scope, served to its writer alone, or stored for the readers its items admit when they  */
+  withheld?: Withheld | null;
+  /** How many readers of the target the items' access lists leave out; absent when none is. */
+  withheld_from_readers?: number | null;
   conversation_id: string;
   message_id: string;
   indexed: boolean;
@@ -9999,46 +10057,6 @@ export interface KnowledgeBulkEntryResult {
   source_uri: string;
   doc_id: string;
   chunks_created: number;
-}
-
-export interface Withheld {
-  /** derived_from_mirror: drawn from restricted items; per_item_label_too_wide: from more of them than one shared row carries. */
-  reason: "derived_from_mirror" | "per_item_label_too_wide";
-  /** What to tell the user; it names no item and no count. */
-  message: string;
-  /** Where the row is kept; set on a kept or withheld row, null on a labelled one. */
-  kept_in?: KeptIn | null;
-  /** What the writer, or an admin, can do about it. */
-  ways_forward?: WayForward[];
-  /** The first write_label_max_items items, as derived_from names them; only for a caller every item's list admits. */
-  items?: string[] | null;
-  /** How many items the row carries; set with items. */
-  items_total?: number | null;
-  /** For a kept memory, the key's shared version, which it left as it was for its other readers; null when there is none, and for a document or a block. */
-  shared_unchanged?: SharedUnchanged | null;
-}
-
-export interface KeptIn {
-  /** The namespace that holds the row. */
-  namespace: string;
-  /** The user the row is stored under. */
-  user_id: string;
-}
-
-export interface WayForward {
-  /** The way forward. */
-  route: "isolates_contexts" | "label_person_writes" | "publish_in_dashboard" | "request_publication";
-  /** The setting and value the route sends, as name=value; null for a link. */
-  change?: string | null;
-  /** The dashboard page the route opens; null for a change. */
-  link?: string | null;
-}
-
-export interface SharedUnchanged {
-  /** The shared version's memory id. */
-  memory_id: string;
-  /** Its key. */
-  key: string;
 }
 
 export interface DocumentChecksHeld {
@@ -33777,15 +33795,15 @@ export const OPS: readonly OpSpec[] = [
   { name: "context.fetch", group: "context", method: "fetch", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
   { name: "context.offload", group: "context", method: "offload", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "context.pack", group: "context", method: "pack", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 600, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
-  { name: "conversation.append", group: "conversation", method: "append", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 130, audit: false, readOnly: false },
+  { name: "conversation.append", group: "conversation", method: "append", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 130, audit: false, readOnly: false, appliedFields: {"per_item_outcome": ""} },
   { name: "conversation.compact", group: "conversation", method: "compact", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 3500, audit: true, readOnly: false },
   { name: "conversation.create", group: "conversation", method: "create", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30, audit: false, readOnly: false },
   { name: "conversation.delete", group: "conversation", method: "delete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
   { name: "conversation.get", group: "conversation", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
-  { name: "conversation.import", group: "conversation", method: "import", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 130, audit: false, readOnly: false },
+  { name: "conversation.import", group: "conversation", method: "import", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 130, audit: false, readOnly: false, appliedFields: {"per_item_outcome": ""} },
   { name: "conversation.list", group: "conversation", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "conversation.list_saved_messages", group: "conversation", method: "listSavedMessages", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
-  { name: "conversation.save_message", group: "conversation", method: "saveMessage", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
+  { name: "conversation.save_message", group: "conversation", method: "saveMessage", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, appliedFields: {"per_item_outcome": ""} },
   { name: "conversation.saved_status", group: "conversation", method: "savedStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "conversation.search", group: "conversation", method: "search", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"page": "", "audience": "audience"} },
   { name: "conversation.search_saved_messages", group: "conversation", method: "searchSavedMessages", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },

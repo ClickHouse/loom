@@ -140,8 +140,9 @@ TABLES: Final[Mapping[str, Table]] = MappingProxyType(
 )
 TABLE_OF_KIND: Final[Mapping[str, Table]] = MappingProxyType({t.kind: t for t in TABLES.values()})
 
-# The labelled tables no write stores a labelled row in, so no declassification reaches
-# one: each keeps the label columns of the head it is built from, or the defaults.
+# The labelled tables no declassification reaches, each with its reason: those no write
+# stores a labelled row in keep the label columns of the head they are built from, or the
+# defaults.
 _NO_LABELLED_WRITE = (
     "no write path stores a labelled row here: its rows keep the default label columns, so "
     "no selection finds one"
@@ -158,14 +159,17 @@ _RECORD_VERSIONS = (
     "and is never served sooner than its row"
 )
 NOT_REWRITTEN: Final[Mapping[str, str]] = MappingProxyType(
-    {"loom.memory_records": _RECORD_VERSIONS}
-    | dict.fromkeys(
-        (
-            "loom.conversations",
-            "loom.session_briefs",
-            "loom.skills",
-            "loom.knowledge_reports",
+    {
+        "loom.memory_records": _RECORD_VERSIONS,
+        "loom.conversations": (
+            "a turn carries no namespace entry: one drawn from per-item reads holds its "
+            "items' label set (`labels.turn_label`), with its reader's kept entry when it is "
+            "kept for that reader, which only its items' lists and its reader decide, so no "
+            "declassification lifts it"
         ),
+    }
+    | dict.fromkeys(
+        ("loom.session_briefs", "loom.skills", "loom.knowledge_reports"),
         _NO_LABELLED_WRITE,
     )
 )

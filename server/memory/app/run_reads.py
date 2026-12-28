@@ -1364,11 +1364,21 @@ async def marked_reads(
 ) -> RunReads:
     """`label_reads` with the separate marker read `reads_of` adds, without the begin row:
     for a write that a run's lost reads refuse. A key read beside the chain marks only its
-    items. Raises `RunReadsUnavailable`."""
-    walked = await label_reads(org, key, chain=chain, extra_keys=extra_keys)
-    keys = list(dict.fromkeys((*walked.chain, *_extra(key, extra_keys))))
-    # Each key holds at most one marker of each kind: incomplete and item incomplete.
-    marked = await _reads().incomplete_of(org, keys, 2 * len(keys), window_start())
+    items. A read with no chain knows its keys before its rows, so its two statements run
+    at once. Raises `RunReadsUnavailable`."""
+
+    async def markers(keys: list[str]) -> set[tuple[str, str]]:
+        # Each key holds at most one marker of each kind: incomplete and item incomplete.
+        return await _reads().incomplete_of(org, keys, 2 * len(keys), window_start())
+
+    if chain:
+        walked = await label_reads(org, key, chain=True, extra_keys=extra_keys)
+        marked = await markers(list(dict.fromkeys((*walked.chain, *_extra(key, extra_keys)))))
+    else:
+        walked, marked = await asyncio.gather(
+            label_reads(org, key, chain=False, extra_keys=extra_keys),
+            markers([key, *_extra(key, extra_keys)]),
+        )
     in_chain = any(kind == INCOMPLETE and run in walked.chain for run, kind in marked)
     lost = {run for run, kind in marked if kind == ITEM_INCOMPLETE}
     return replace(

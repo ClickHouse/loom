@@ -262,11 +262,14 @@ class Operation:
         stores_lines: the op stores a task or run board line, which takes the per-item
             outcome of the item reads that attribute it (`labels.line_label`) and
             answers it as an op that stores content does.
+        stores_turns: the op stores a conversation turn, which takes the per-item
+            outcome of the item reads that attribute it (`labels.turn_label`) and
+            answers it as an op that stores content does.
         per_item_only: the op stores memory rows that take no label from the caller's
             reads (the derivation census lists the op as unlabelled), but the per-item
             outcome of the item reads that attribute the write (`labels.label_for_write`),
             answered as an op that stores content answers it. An op sets at most one of
-            `stores_content`, `stores_lines` and this.
+            `stores_content`, `stores_lines`, `stores_turns` and this.
         ingest: the op stores content an upstream carries in (a source's documents):
             the same label, with an implicit `labels: []` when the request's run and its
             token's run recorded no read. An op sets at most one of the two.
@@ -330,6 +333,7 @@ class Operation:
     session_content: bool = False
     stores_content: bool = False
     stores_lines: bool = False
+    stores_turns: bool = False
     per_item_only: bool = False
     ingest: bool = False
     # Fields that hold session content on an op whose other calls hold none (the edited

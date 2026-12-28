@@ -1181,8 +1181,9 @@ tested with.
 
 Every turn one run writes carries `metadata.import_batch` (`imp_` and 16 hex). The server's
 `conversation.undo_import` (`server/knowledge/app/conversation_undo.py`) reads the caller's
-live, unsaved turns of the batch (`my_writer_list`), takes the next page of at most 10
-threads and the keys one 64 KiB bound parameter carries, holds each page thread's
+live, unsaved turns of the batch (`my_writer_list`), takes the next page of whole turns of
+at most 10 threads, 20 page keys (a thread under each name and label set that holds its
+turns) and the keys one 64 KiB bound parameter carries, holds each page thread's
 saved-state lease in thread order, reconciles the page's embeddings, tombstones the page
 with one `ALTER TABLE … UPDATE` it waits for, inserts a version of the
 `loom.conversation_threads` row of each page thread left with no live turn with its title
