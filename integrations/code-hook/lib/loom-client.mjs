@@ -1313,6 +1313,14 @@ function hookLineHeaders() {
   }
 }
 
+/** The headers a request of the running hook call carries beside its own: the
+ *  call's attribution, the hook script's name and the line of work's. A write kept
+ *  to go again from another process (lib/held-writes.mjs) is sent with them, so it
+ *  reads as the call that made it. */
+export function hookCallHeaders() {
+  return { ...hookCall().headers, ...hookNameHeaders(_hookScript.getStore()), ...hookLineHeaders() };
+}
+
 // --- transport ----------------------------------------------------------------
 // Every request the plugin makes goes through requestJson: one bound, one
 // header set, one error shape. Endpoint validation can throw before requestJson.

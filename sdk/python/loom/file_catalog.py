@@ -10,6 +10,7 @@ from types import MappingProxyType
 from typing import Any
 
 from loom.file_annotations import names_annotation
+from loom.file_callback_recovery import needs_recovery
 from loom.file_conflicts import diagnostic_names
 from loom.file_endpoints import contextual_names
 from loom.file_headers import response_header
@@ -307,6 +308,7 @@ class FileCatalog:
         query = join_locations(query)
         if (
             response_header(query, self)
+            or needs_recovery(query, self)
             or reports_tie(query, self._owners)
             or names_boundary(query)
         ):

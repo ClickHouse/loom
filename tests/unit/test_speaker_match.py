@@ -185,6 +185,25 @@ def test_a_clear_persons_upstream_ids_are_hashed_and_a_blank_one_dropped() -> No
     assert hashed.names == frozenset() and hashed.has_uid("gh", "ana")
 
 
+def test_a_user_id_is_found_by_email_then_by_directory_and_a_given_one_stays_supplied() -> None:
+    """Fails when the directory's step hides an identity's (an id both found reads as
+    looked up rather than stored beside the email), or a given id is answered as found:
+    `supplied` says the admin named it, whatever else found it."""
+    found = sm.resolve_item_ids(
+        [("linear", "u-given"), ("github", "id:7")],
+        {("github", "id:7"), ("linear", "u-stored"), ("notion", "u-both")},
+        {("linear", "u-given"), ("notion", "u-both"), ("notion", "u-listed")},
+    )
+    assert [(m.kind, m.id, m.step) for m in found] == [
+        ("linear", "u-given", "supplied"),
+        ("github", "id:7", "supplied"),
+        ("linear", "u-stored", "email"),
+        ("notion", "u-both", "email"),
+        ("notion", "u-listed", "directory"),
+    ]
+    assert sm.resolve_item_ids([], set(), set()) == ()
+
+
 def test_a_turn_hash_ignores_spacing_and_case_and_not_a_word() -> None:
     base = sm.turn_sha256("Ana Ruiz", "We ship on Friday")
     assert sm.turn_sha256("ana  ruiz", "we  SHIP on friday") == base

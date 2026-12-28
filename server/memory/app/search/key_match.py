@@ -39,6 +39,7 @@ from server.memory.app.search_tag_filter import stamp_row_tags as _stamp_row_tag
 from server.memory.domain.provenance import fenced_class
 from server.memory.domain.query_planner import Lookup, is_lookup_key, named_lookup, verified_phrase
 from server.memory.domain.search_parsing import _iso_date
+from server.memory.domain.search_sql import EMBEDDINGS
 from server.memory.domain.search_types import (
     TAG_DEMOTION,
     RowKey,
@@ -374,7 +375,7 @@ async def _key_match_rows(
             "min_strength": float(_settings_km.memory_search_key_match_min_strength),
         }
         where = _key_match_where(leg, params, label, entity_names_for(ctx, ns))
-        names = label_scope.key_sql(label, params, alias="")
+        names = label_scope.key_sql(label, params, alias="", table=EMBEDDINGS)
         # Key parts are stemmed in ClickHouse with the same Snowball the
         # query side used, so "worktree_path" meets "worktree path". Each
         # stem is weighted by its inverse frequency across the namespace's
@@ -401,7 +402,7 @@ async def _key_match_rows(
             # same key); the wide statement runs only when some key can qualify. A failed
             # pre-check falls through to the full arm.
             probe_params: dict[str, Any] = {"org": input.org, "stems": stems}
-            probe_names = label_scope.key_sql(label, probe_params, alias="")
+            probe_names = label_scope.key_sql(label, probe_params, alias="", table=EMBEDDINGS)
             try:
                 probe = await _ch.query_all(
                     key_match_precheck_sql(probe_names), params=probe_params

@@ -67,6 +67,11 @@ when `--vectors` holds them already:
     PYTHONPATH=$PWD LOOM_EMBEDDING_MODEL=text-embedding-3-large .venv/bin/python \\
         bench/beir_knowledge.py --data bench/datasets/beir/scifact --prefix-dims 1024 \\
         --out /tmp/scifact.json
+
+`--sign-codes DIMS` asks no server either: on the same windows and vectors it stores each
+window's DIMS-prefix as a content shard's int8 vector of record and sign code, and prints
+whether the int8 scan keeps the float scan's top 10 and the codes' best candidates keep the
+int8 scan's (`bench/sign_codes.py`), writing its report to `--out`.
 """
 
 from __future__ import annotations
@@ -86,7 +91,7 @@ from typing import Any
 
 import httpx
 
-from bench import prefix_dims
+from bench import prefix_dims, sign_codes
 from bench._http import post_json
 from bench.bench_namespaces import (
     SyncPost,
@@ -416,17 +421,27 @@ def main() -> int:
         "admin token), the arm `retrieval_gate.py --arm-setting` compares",
     )
     ap.add_argument("--out", type=Path, help="write the full report (per query) as JSON")
-    ap.add_argument(
+    # Each mode asks no server and answers its own question: a run takes one.
+    no_server = ap.add_mutually_exclusive_group()
+    no_server.add_argument(
         "--prefix-dims",
         type=int,
         metavar="DIMS",
         help="no Loom server: rank by an exact scan at the embedder's full width and at its "
         "DIMS-prefix, write both reports beside --out and print the prefix's verdict",
     )
+    no_server.add_argument(
+        "--sign-codes",
+        type=int,
+        metavar="DIMS",
+        help="no Loom server: store the windows' DIMS-prefix as int8 vectors of record and "
+        "sign codes, and print whether their scans keep the exact top 10",
+    )
     ap.add_argument(
         "--vectors",
         type=Path,
-        help=f"where --prefix-dims keeps the vectors it embedded (default {prefix_dims.VECTORS})",
+        help="where --prefix-dims and --sign-codes keep the vectors they embedded "
+        f"(default {prefix_dims.VECTORS})",
     )
     args = ap.parse_args()
     if args.fetch:
@@ -441,6 +456,14 @@ def main() -> int:
             get_embedder(), docs, queries, qrels, args.data.name, args.prefix_dims, args.vectors
         )
         return prefix_dims.finish(full, prefix, args.out)
+    if args.sign_codes is not None:
+        prefix_dims.refuse_server_flags(ap, args, "--sign-codes")
+        docs, queries, _ = load(args.data)
+        instrument = {"dataset": args.data.name, "corpus": digest(docs), "queries": digest(queries)}
+        found = sign_codes.report(
+            get_embedder(), docs, list(queries.values()), args.sign_codes, args.vectors, instrument
+        )
+        return sign_codes.finish(found, args.out)
     if args.phase != "both" and not args.namespace:
         ap.error(f"--phase {args.phase} needs a --namespace (one ingest, many searches)")
 

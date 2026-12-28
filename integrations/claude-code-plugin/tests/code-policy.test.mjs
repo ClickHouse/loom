@@ -21,6 +21,7 @@ import {
   RAN_LOCALLY_REASONS,
   TOOL_RE,
   judge,
+  readCheckoutTally,
 } from "../lib/code-policy.mjs";
 import { mcpTool } from "../lib/adapters/claude-code.mjs";
 import { judgeTracker } from "../lib/tracker-shunt.mjs";
@@ -266,6 +267,33 @@ test("a whole-file read is refused with its declarations: one answered event, sp
       seen.map((x) => x.url),
       ["/v1/code.outline"],
     );
+  });
+});
+
+test("a parallel hook rotating a full log keeps the last thousand decisions", async (t) => {
+  await inSession({}, {}, async ({ dir }) => {
+    await withEnv({ HOME: process.env.TMPDIR }, async () => {
+      const file = path.join(process.env.HOME, ".loom", "state", "shunt-tally.log");
+      const read = () => judge(readCall(dir, "src/small.cpp"), ample());
+      await read();
+      const line = fs.readFileSync(file, "utf8");
+      fs.writeFileSync(file, line.repeat(5000));
+      // Another hook rotates and appends after this hook sees a full log.
+      const stat = fs.lstatSync;
+      let rotated = false;
+      t.mock.method(fs, "lstatSync", (name, ...args) => {
+        const result = stat(name, ...args);
+        if (name === file && !rotated) {
+          rotated = true;
+          fs.renameSync(file, file + ".previous");
+          fs.writeFileSync(file, line, { mode: 0o600 });
+        }
+        return result;
+      });
+      await read();
+      assert.equal(rotated, true);
+      assert.equal(readCheckoutTally(dir).under_max_lines, 1000);
+    });
   });
 });
 

@@ -3825,17 +3825,18 @@ async def _newest_in_scope(
     where: str = "",
 ) -> list[Any]:
     """`columns` of the newest live head of each id in each namespace of `namespaces`'
-    targets inside `scope` and the request's label scope (and `where`): a namespace is
-    scoped by its target (`naming.target_of`), as a read by id scopes its row. The filters
-    run before the pick, as ClickHouse's `LIMIT 1 BY` reads do: a newer copy of the id
-    under another key that fails them hides no older one."""
+    targets inside `scope` and the request's label scope (and `where`), the caller's own
+    heads of a set read on those heads alone by `actor`: a namespace is scoped by its
+    target (`naming.target_of`), as a read by id scopes its row. The filters run before the
+    pick, as ClickHouse's `LIMIT 1 BY` reads do: a newer copy of the id under another key
+    that fails them hides no older one."""
     nss = {target_of(n) for n in namespaces if not pg.unstorable(n)}
     if not memory_ids or not nss or pg.unstorable(org):
         return []
     args: list[Any] = [[UUID(mid) for mid in memory_ids], org]
     filters = (
         "memory_id = ANY($1::uuid[]) AND org = $2 AND "
-        + await label_scope.where_pg(args, org=org, targets=nss)
+        + await label_scope.where_pg(args, org=org, targets=nss, table="loom.memory")
         + pg_scope_and(scope, args)
         + _live_sql(include_tombstoned=False, include_expired=True)
         + where
@@ -3886,7 +3887,9 @@ async def superseded_heads(org: str, rows: Sequence[RowKey], *, scope: Any) -> l
         return []
     args: list[Any] = _key_arrays(keys)
     targets = {target_of(ns) for _, ns, *_ in keys}
-    in_label = await label_scope.where_pg(args, org=org, targets=targets, alias="c")
+    in_label = await label_scope.where_pg(
+        args, org=org, targets=targets, alias="c", table="loom.memory"
+    )
     found = await pg.fetch(
         "SELECT c.namespace, c.agent, c.user_id, c.session_id, c.memory_key, "
         "coalesce(c.row->>'superseded_by', '') AS superseded_by, "
@@ -4633,7 +4636,9 @@ async def chunk_heads(
     if servable:
         live = _live_sql(include_tombstoned=False, include_expired=False) + _SERVABLE
         targets = {target_of(i[0]) for i in ids}
-        live += " AND " + await label_scope.where_pg(args, org=org, targets=targets, alias="c")
+        live += " AND " + await label_scope.where_pg(
+            args, org=org, targets=targets, alias="c", table="loom.memory"
+        )
     else:
         live = _live_sql(include_tombstoned=False, include_expired=True)
     rows = await pg.fetch(
@@ -4732,7 +4737,9 @@ async def parent_heads(
     if (not exact and not memory_keys) or pg.unstorable([org, namespace]):
         return out
     args: list[Any] = [*_key_arrays(exact), org, memory_keys]
-    in_label = await label_scope.where_pg(args, org=org, targets=[namespace], alias="c")
+    in_label = await label_scope.where_pg(
+        args, org=org, targets=[namespace], alias="c", table="loom.memory"
+    )
     rows = await pg.fetch(_PARENT_HEADS.replace("/*label*/", in_label), *args)
     for r in rows:
         if r["kind"] == "key":
@@ -4767,7 +4774,9 @@ async def usage_rows(
     if not namespaces or not memory_keys or pg.unstorable([org, user_id, session_id]):
         return []
     args: list[Any] = [org, memory_keys]
-    in_label = await label_scope.where_pg(args, org=org, targets=namespaces, alias="c")
+    in_label = await label_scope.where_pg(
+        args, org=org, targets=namespaces, alias="c", table="loom.memory"
+    )
     where = (
         f"c.org = $1 AND {in_label} AND c.memory_key = ANY($2::text[])"
         " AND c.row->>'tombstoned_at' IS NULL"
@@ -4822,7 +4831,9 @@ async def live_versions(
         [i[7] for i in ids],
     ]
     targets = {target_of(i[0]) for i in ids}
-    in_label = await label_scope.where_pg(args, org=org, targets=targets, alias="c")
+    in_label = await label_scope.where_pg(
+        args, org=org, targets=targets, alias="c", table="loom.memory"
+    )
     rows = await pg.fetch(
         "SELECT h.namespace, h.agent, h.user_id, h.session_id, h.memory_key, h.memory_type, "
         "h.version, h.content_sha256, head.memory_id, head.version AS head_version, "
@@ -4906,7 +4917,9 @@ async def duplicate_status(
         return []
     args: list[Any] = _key_arrays(keys)
     targets = {target_of(ns) for _, ns, *_ in keys}
-    in_label = await label_scope.where_pg(args, org=org, targets=targets, alias="c")
+    in_label = await label_scope.where_pg(
+        args, org=org, targets=targets, alias="c", table="loom.memory"
+    )
     found = await pg.fetch(
         "SELECT c.namespace, c.agent, c.user_id, c.session_id, c.memory_key, "
         "coalesce(c.row->>'status', 'active') AS row_status, "
@@ -5029,6 +5042,29 @@ async def kept_head_count(org: str, shadow: str) -> int:
             len(label_scope.KEPT_SUFFIX),
         )
     )
+
+
+async def set_head_counts(
+    org: str, pairs: Sequence[tuple[str, int]], label: LabelScope, *, cap: int
+) -> dict[str, int]:
+    """`reads.set_row_counts` on the authority, given its (shadow, label set id) `pairs`:
+    the served heads of each shadow under one of its sets there, less those the removal
+    entries of `label` leave out, at most `cap` in all, in one statement. A head's label set
+    id is the unsigned ClickHouse id, kept as a number in its jsonb."""
+    names, ids = zip(*pairs, strict=True)
+    shadows = sorted(set(names))
+    args: list[Any] = [org, shadows, list(names), list(ids), cap]
+    removals = label_scope.pg_shadow_removals_and(label, shadows, label_scope.binder(args))
+    rows = await pg.fetch_rows(
+        "SELECT namespace, count(*) AS n FROM (SELECT namespace FROM loom.memory_current "
+        "WHERE org = $1 AND namespace = ANY($2::text[]) "
+        "AND (namespace, (row->>'label_set_id')::numeric) "
+        "IN (SELECT * FROM unnest($3::text[], $4::numeric[])) "
+        "AND row->>'tombstoned_at' IS NULL AND coalesce(row->>'status', 'active') IN "
+        f"({', '.join(map(repr, SERVED_STATUSES))}){removals} LIMIT $5) AS live GROUP BY namespace",
+        *args,
+    )
+    return {str(r["namespace"]): int(r["n"]) for r in rows}
 
 
 async def held_in(

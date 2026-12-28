@@ -5,6 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CardUnreadError,
+  CARD_FIELDS,
   CATALOG_MAX_PAGES,
   readCatalog,
   readRepositorySetCard,
@@ -68,16 +69,20 @@ describe("the fixture's pages", () => {
 });
 
 describe("readCatalog", () => {
-  // Fails when a read sends `fields` (the card would be partial), drops `lint`, or does not
+  // Fails when a read names fewer parts than a card shows (the card would be partial, or
+  // carry no contract), asks for the progress no card shows, drops `lint`, or does not
   // follow the cursor.
-  it("reads every page with the whole card", async () => {
+  it("reads every page with the parts a card shows and its contract", async () => {
     answer = (body) => (body.cursor ? VIEWER : { ...VIEWER, next: { arguments: { cursor: "c2" } } });
     const read = await readCatalog(SCOPE, { lint: false });
     expect(read.pages).toHaveLength(2);
     expect(read.cut).toBe(false);
+    const fields = [...CARD_FIELDS];
+    expect(fields).toContain("contract");
+    expect(fields).not.toContain("progress");
     expect(sent()).toEqual([
-      { org: "acme", namespace: "eng", lint: false },
-      { org: "acme", namespace: "eng", lint: false, cursor: "c2" },
+      { org: "acme", namespace: "eng", fields, lint: false },
+      { org: "acme", namespace: "eng", fields, lint: false, cursor: "c2" },
     ]);
   });
 

@@ -175,12 +175,10 @@ get the tools; transcript capture needs a hook, which [Cursor](../features/integ
 has and the others take from a [transcript template](../features/integrations/index.md#transcript-capture-hooks).
 [MCP clients](../features/integrations/mcp-clients.md) covers toolsets and the entry the
 command writes. Then add the [agent instructions](../features/integrations/agent-instructions.md)
-block to a coding client's rule file, so the agent knows when to call the tools; for a
-client other than Cursor, add `?toolset=coding` to the entry's URL (`--toolset coding`
-with `loom install`) so the tools the block names are listed. These clients do not say
-which repository they are in:
-[bind each coding client to its repository](../features/integrations/mcp-clients.md#bind-a-client-to-a-repository),
-in the project's own MCP file where the client has one.
+block to a coding client's rule file. If the entry has no toolset, pass
+`--toolset coding` to `loom install`. For a project entry with a repository header,
+[bind the client to its repository](../features/integrations/mcp-clients.md#bind-a-client-to-a-repository)
+and use `schema_profile=standard` to list memory and code tools together.
 
 ## Share a team namespace with separate credentials
 

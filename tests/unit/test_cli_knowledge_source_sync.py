@@ -5,11 +5,12 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
 
-from server.cli import _client
+from server.cli import _client, knowledge_source
 from server.cli import knowledge_source_sync as sync
 from server.cli._client import NOT_APPLIED_LINE
 from server.cli.knowledge_source import UNSERVED_LINE
@@ -18,6 +19,7 @@ from server.knowledge.api.models_sources import FailedCountsOut, KnowledgeSource
 from tests.unit.cli_notes import NOTED, NOTES, REQUEUED, server_answers
 from tests.unit.clock_fake import ManualClock
 from tests.unit.knowledge_source_cli import run_source
+from tests.unit.login_session import empty_home
 
 Reply = tuple[int, dict[str, Any]]
 INSPECT, SYNC, LIST = (f"knowledge.source.{op}" for op in ("inspect", "sync_now", "list"))
@@ -221,6 +223,16 @@ def test_qualify_reads_within_the_time_left(
     assert "did not finish within 1 min 45 s" in capsys.readouterr().err
 
 
+def test_a_qualify_read_waits_at_most_as_long_as_any_other_op_call() -> None:
+    """`QUALIFY_READ_MAX_S` says it is `post_op`'s own timeout. Fails when one of the two
+    changes alone, which would leave the constant's reason untrue."""
+    import inspect
+
+    assert (
+        sync.QUALIFY_READ_MAX_S == inspect.signature(_client.post_op).parameters["timeout"].default
+    )
+
+
 def test_qualify_ctrl_c_stops_waiting_with_exit_1(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -284,6 +296,24 @@ def test_qualify_a_refused_read_stops_waiting_and_keeps_the_request(
             "knowledge.source.sync_now": RECORDED,
             "knowledge.source.inspect": held[1],
         }
+
+
+@pytest.mark.parametrize("token", ["", "refused"])
+def test_qualify_a_401_mid_wait_says_to_sign_in_only_without_a_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], token: str
+) -> None:
+    """Fails when the wait's refused read leaves a person who has no token with the refusal
+    alone, or tells one whose token is refused to sign in."""
+    empty_home(monkeypatch, tmp_path)
+    _clock(monkeypatch)
+    held = _inspected(_contract("2026-11-01T00:00:00Z"))
+    refusal = {"detail": {"code": "AUTH_REQUIRED", "message": "a token is required"}}
+    _serve(monkeypatch, {INSPECT: [held, held, (401, refusal)], SYNC: [(200, RECORDED)]})
+    monkeypatch.setattr(knowledge_source, "_principal", lambda _args: (token, "acme"))
+    assert run_source(QUALIFY) == 1
+    told = capsys.readouterr().err.splitlines()
+    assert "knowledge.source.inspect → HTTP 401 AUTH_REQUIRED: a token is required" in told
+    assert any(line.startswith("not signed in") for line in told) is not bool(token)
 
 
 def test_qualify_prints_the_notes_of_the_report_it_words(

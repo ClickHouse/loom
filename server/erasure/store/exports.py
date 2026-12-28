@@ -732,11 +732,12 @@ async def export_audit_by_subject_substring(
 ) -> list[AuditExportRow]:
     """The audit rows whose stored `subject`, a JSON text, holds `needle`: the table has
     no user_id column, so a user's export reads its candidates by substring. The stored
-    subject can hold a name its reader is not answered, so the export keeps the rows
-    whose subject still holds the needle as the caller is answered it
-    (`server.erasure.app.handlers`). An erasure's rows under `-` are shown as
-    `erasure_rows_shown` decides. In `AUDIT_KEY` order past `after`, none stamped after
-    `as_of`."""
+    subject can hold a name its reader is not answered, so a row read here is a candidate:
+    the export serves it when a part of its subject that the caller is answered as stored
+    holds the needle (`server.erasure.app.handlers._user_audit_page`, which reads what an
+    answer keeps by `failure_reason.kept_as_stored`). An erasure's rows under `-` are
+    shown as `erasure_rows_shown` decides. In `AUDIT_KEY` order past `after`, none stamped
+    after `as_of`."""
     ch = ch or _default_client()
     shown_sql, shown_params = shown.clause()
     erasures, erasure_params = erasure_rows_shown(org, shown.hidden, shown.collections)

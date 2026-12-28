@@ -63,7 +63,7 @@ def _run(
     monkeypatch: pytest.MonkeyPatch, turns: Sequence[Turn | str], **run: Any
 ) -> tuple[runtime.Answer, list[Any], ScriptedModel]:
     """One answer whose insights queries answer `MONTHS`, with SQL allowed."""
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     played = ScriptedModel(turns)
     run.setdefault("tools_answer", _queried)
     answer, events = run_answer(
@@ -361,7 +361,7 @@ def test_a_chart_of_a_complete_reduction_plots_its_groups(monkeypatch: pytest.Mo
 def test_no_chart_tool_is_offered_without_charts_and_a_call_of_it_ends_the_answer(
     monkeypatch: pytest.MonkeyPatch, options: AskOptions, overrides: dict[str, Any], sql: bool
 ) -> None:
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: sql)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", sql)
     played = ScriptedModel([Turn(calls=[(CHART_TOOL, CHART)])])
     answer, events = run_answer(
         monkeypatch, "How many?", agent_model=played, options=options, **overrides
@@ -388,7 +388,7 @@ def test_the_chart_tool_is_offered_last_and_the_same_on_every_turn(
             async for text in super().stream(messages, tools, max_tokens, turn):
                 yield text
 
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     played = Keeps([Turn(calls=[(QUERY, {"sql": SQL})]), Turn(calls=[(CHART_TOOL, CHART)]), TEXT])
     run_answer(monkeypatch, "How many?", agent_model=played, tools_answer=_queried)
     assert len(sent) == 3

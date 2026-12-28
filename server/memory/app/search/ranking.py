@@ -19,6 +19,7 @@ from server.memory.app.search.scoring import (
     _effective_arm_boosts,
     _record_rerank_trail,
 )
+from server.memory.domain.search_sql import EMBEDDINGS
 from server.memory.domain.search_types import RANK_SCORE_PRE_RERANK, hit_sort_key
 from server.observability import degradations
 from server.settings import settings
@@ -42,7 +43,7 @@ async def _apply_mention_boost(ctx: SearchContext) -> None:
         params: dict[str, Any] = {"org": ctx.input.org, "keys": missing}
         try:
             names = await label_scope.where(
-                params, org=ctx.input.org, targets=reached_namespaces(ctx)
+                params, org=ctx.input.org, targets=reached_namespaces(ctx), table=EMBEDDINGS
             )
             _rows = await get_client().query_all(
                 f"""
