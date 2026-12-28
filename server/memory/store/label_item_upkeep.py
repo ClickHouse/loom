@@ -28,7 +28,7 @@ GONE: Final = "loom.label_items_gone"
 # The migration that made the table: a build before it has no erasure step for it, so the
 # upkeep writes it only once every live replica runs this one
 # (`tests/unit/test_label_item_upkeep.py` ties the number to the file).
-GONE_MIGRATION: Final = 496
+GONE_MIGRATION: Final = 498
 # not a setting: the orgs one read takes, as the other label upkeep reads take them
 ORGS_MAX: Final = 100_000
 # not a setting: the label sets one step of a pass reads and checks
