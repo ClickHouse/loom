@@ -358,11 +358,12 @@ def test_hostile_spans_are_skipped() -> None:
             assert not _found(text, NOTES), line[:60]
     # Nesting is read to any depth, and only the top level is compared.
     assert _found(f"`{deep}`\n", NOTES) == [(1, "notes.write", "a")]
-    with untraced():  # CPU seconds, as for the package at the size limit
-        start = time.process_time()
-        answer = _check(
-            [{"path": "SKILL.md", "text": FRONT + "\n```\n" + "\n".join(hostile[:12]) + "\n```\n"}]
-        )
-        spent = time.process_time() - start
+    # CPU seconds of the process: the check runs on a worker thread, where a loaded
+    # runner's wait is not its cost and the tracer stays on.
+    start = time.process_time()
+    answer = _check(
+        [{"path": "SKILL.md", "text": FRONT + "\n```\n" + "\n".join(hostile[:12]) + "\n```\n"}]
+    )
+    spent = time.process_time() - start
     assert spent < 1.0
     assert answer["ok"] and not answer["refusals"] and not answer["findings"]

@@ -535,8 +535,8 @@ def _underived(read: set[str], sent: dict[str, Any]) -> bool:
 
 
 def _holds_run(text: str, erased: str) -> bool:
-    """Whether `text` holds the tokens of `erased` as one run, which the write fence
-    refuses as it refuses `erased` itself."""
+    """Whether `text` holds the tokens of `erased` as one run, which a write's refusal
+    check refuses (reason `forgotten`) as it refuses `erased` itself."""
     words, run = refusals.tokens(text), refusals.tokens(erased)
     return any(words[i : i + len(run)] == run for i in range(len(words) - len(run) + 1))
 

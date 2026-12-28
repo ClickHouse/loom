@@ -2,7 +2,7 @@
 server Input model's default for that field, so an unset SDK kwarg never
 overrides the deployment's settings. Each client method is called with only its required arguments
 against a recording transport; a server field without a default is skipped
-(there is nothing to drift from). A method that sends one request of its own, with no
+(there is nothing to drift from). A method that sends one or more requests of its own, with no
 argument for a field, differs in exactly the fields `FIXED` lists for it."""
 
 from __future__ import annotations
