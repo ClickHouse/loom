@@ -267,6 +267,20 @@ def test_a_reference_definition_holds_only_its_own_link() -> None:
     assert _raws("[Note]: example <!-- [bad](bad.md) -->") == []
 
 
+@pytest.mark.parametrize("separator", [" ", "\n  "])
+def test_a_reference_title_can_wrap_within_a_paragraph(separator: str) -> None:
+    text = f'[id]: a.md{separator}"topic\n[bad](bad.md) continued"\n\n[ref][id] and [ok](ok.md)'
+    tokens = MarkdownIt("commonmark").parse(text)
+    shown = [
+        t.attrs["href"] for token in tokens for t in token.children or [] if t.type == "link_open"
+    ]
+    assert _raws(text) == shown == ["a.md", "ok.md"]
+
+
+def test_an_unclosed_reference_title_does_not_hide_the_next_paragraph() -> None:
+    assert _raws('[id]: a.md "topic\n\n[ok](ok.md) continued"') == ["ok.md"]
+
+
 def test_a_span_opened_before_an_apparent_link_can_end_in_its_title() -> None:
     assert _raws('a ` [x](x.md "end `") [y](y.md)') == ["y.md"]
 

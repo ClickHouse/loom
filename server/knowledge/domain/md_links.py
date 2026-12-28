@@ -33,16 +33,17 @@ _SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:")
 # An address with a host: its scheme and host, then its path up to a query or fragment.
 _URL = re.compile(r"(?P<root>[A-Za-z][A-Za-z0-9+.-]*://[^/?#]*)(?P<path>[^?#]*)")
 # Backslash escapes a delimiter in any of the three forms of a link title.
-_TITLE = r"""(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\((?:\\.|[^()\\\n])*\))"""
+_TITLE = r"""(?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\((?:\\[\s\S]|[^()\\])*\))"""
 _INLINE = re.compile(
     r"(!?)\[(?:[^\[\]\n]|\[[^\[\]\n]*\])*\]"  # text, one nested [..] allowed
     r"\(\s*(<[^<>\n]*>|[^\s()<>]+(?:\([^\s()<>]*\)[^\s()<>]*)*)"  # target, balanced (..) inside
     rf"(?:\s+{_TITLE})?\s*\)"
 )
-# A definition occupies a whole line. A title may itself look like a link.
+# A definition starts on its own line. Its title can wrap within the paragraph.
 _REFERENCE = re.compile(
     r"^ {0,3}\[(?!\^)([^\]\n]+)\]:[ \t]*(<[^<>\n]*>|[^<\s]\S*)"
-    rf"(?:[ \t]+{_TITLE})?\s*$"
+    rf"(?:[ \t\r\n]+{_TITLE})?[ \t\r]*$",
+    re.MULTILINE,
 )
 _TICKS = re.compile(r"`+")
 # What the scan for hidden spans stops at: a backslash with the character it escapes, a
@@ -235,29 +236,29 @@ def _paragraphs(lines: Iterable[Line]) -> Iterator[list[Line]]:
         yield run
 
 
-def _destinations(run: Sequence[Line]) -> Iterator[tuple[int, int]]:
+def _destinations(run: Sequence[Line], refs: dict[int, re.Match[str]]) -> Iterator[tuple[int, int]]:
     """Reference definitions and inline destinations and titles, including those of images."""
+    skip = 0
     for _, offset, line in run:
-        if "[" not in line:
-            continue
         base = offset - run[0][1]
-        if _REFERENCE.fullmatch(line):
-            yield base, base + len(line)
+        if base < skip or "[" not in line:
+            continue
+        if ref := refs.get(base):
+            skip = ref.end()
+            yield base, skip
         else:
             for link in _INLINE.finditer(line):
                 yield base + link.start(2), base + link.end()
 
 
-def _hidden_spans(run: Sequence[Line]) -> Iterator[tuple[int, int]]:
+def _hidden_spans(text: str, destinations: Iterator[tuple[int, int]]) -> Iterator[tuple[int, int]]:
     """The code spans and HTML comments of one paragraph, in order, read in one pass where
     whichever opens first wins. A backtick run opens a code span and the next run of the
     same length closes it, so ``a`b`` is one span; a run no later run matches, a comment
     nothing ends and an escaped opener are text. Closing runs are looked up by length and
     the search for a comment's end stops at the first with none, so the pass stays linear."""
-    text = "\n".join(line for _, _, line in run)
     if "`" not in text and OPEN not in text:
         return
-    destinations = _destinations(run)
     dest = next(destinations, None)
     runs: defaultdict[int, deque[int]] = defaultdict(deque)  # length -> starts, in order
     for m in _TICKS.finditer(text):
@@ -290,6 +291,29 @@ def _hidden_spans(run: Sequence[Line]) -> Iterator[tuple[int, int]]:
             pos = end
 
 
+def _written_links(prose: Iterable[Line]) -> Iterator[tuple[int, int, str]]:
+    """Line number, document offset and destination, in document order."""
+    for run in _paragraphs(prose):
+        text = "\n".join(line for _, _, line in run)
+        refs = {m.start(): m for m in _REFERENCE.finditer(text)} if "]:" in text else {}
+        masked = blank_ranges(text, list(_hidden_spans(text, _destinations(run, refs))))
+        skip = 0
+        for number, offset, line in run:
+            start = offset - run[0][1]
+            if start < skip:
+                continue
+            clean = masked[start : start + len(line)]
+            # Blanking a span cannot turn prose into a definition. A definition
+            # includes its title, even when the title looks like another link.
+            if clean == line and (ref := refs.get(start)):
+                yield number, offset, ref.group(2)
+                skip = ref.end()
+            else:
+                for link in _INLINE.finditer(clean):
+                    if not link.group(1):
+                        yield number, offset + link.start(), link.group(2)
+
+
 def links(
     text: str,
     sections: Sequence[DocSection],
@@ -311,40 +335,24 @@ def links(
     text = blank_ranges(text, hidden)
     starts = [s.start for s in sections]
     out: list[DocLink] = []
-    prose = list(prose_lines(text, start=frontmatter_end(text)))
-    masked = blank_ranges(
-        text,
-        [
-            (run[0][1] + start, run[0][1] + end)
-            for run in _paragraphs(prose)
-            for start, end in _hidden_spans(run)
-        ],
-    )
-    for line_no, offset, line in prose:
-        clean = masked[offset : offset + len(line)]
-        # A complete definition takes precedence over link syntax in its title.
-        # Blanking a comment or code span cannot turn prose into a definition.
-        if clean == line and (ref := _REFERENCE.fullmatch(line)):
-            found = [(ref.start(), ref.group(2))]
-        else:
-            found = [(m.start(), m.group(2)) for m in _INLINE.finditer(clean) if not m.group(1)]
-        for col, written in found:
-            raw = written[1:-1] if written.startswith("<") else written
-            t = target(
-                raw,
-                source_uri=source_uri,
-                owner=owner,
-                repo=repo,
-                repo_path=repo_path,
-            )
-            if t is None:
-                continue
-            if len(out) == LINKS_MAX:
-                return TextLinks(out, cut=True)
-            k = bisect_right(starts, offset + col) - 1
-            key = sections[k].key if k >= 0 else DOCUMENT_KEY
-            cut = [part[:RAW_CHARS_MAX] for part in (raw, *t)]
-            out.append(DocLink(key, line_no, *cut))
+    prose = prose_lines(text, start=frontmatter_end(text))
+    for line_no, offset, written in _written_links(prose):
+        raw = written[1:-1] if written.startswith("<") else written
+        t = target(
+            raw,
+            source_uri=source_uri,
+            owner=owner,
+            repo=repo,
+            repo_path=repo_path,
+        )
+        if t is None:
+            continue
+        if len(out) == LINKS_MAX:
+            return TextLinks(out, cut=True)
+        k = bisect_right(starts, offset) - 1
+        key = sections[k].key if k >= 0 else DOCUMENT_KEY
+        cut = [part[:RAW_CHARS_MAX] for part in (raw, *t)]
+        out.append(DocLink(key, line_no, *cut))
     return TextLinks(out)
 
 
