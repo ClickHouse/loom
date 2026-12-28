@@ -25545,6 +25545,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       **Rollback**: N-1 serves records past their `valid_to` again; no step is needed.
       `tests/unit/test_record_ttl.py`, `tests/unit/test_record_write_cas.py` and
       `tests/unit/test_scoped_record_rows_sql.py` check N's side; the mixed-version gate
+      does not check this rule.
 
 1026. **An operator reaches another org's namespace through a platform grant, and a token's
       claim reaches its own org only** (no migration; wire change: the op
