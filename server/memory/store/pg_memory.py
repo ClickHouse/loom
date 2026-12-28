@@ -1906,8 +1906,9 @@ async def complete(
 
     A delivery its holder took over from another sender, or sent again after a refused send
     (`_NO_FORMER_SENDER` is false), is not deleted at once: the holder it replaced, or the
-    refused send, may still have an insert in flight. It stays settled, its lease ending now, and the retention worker sweeps it once that
-    sender is waited out (`sweep_settled`)."""
+    refused send, may still have an insert in flight. It stays settled, its lease ending
+    now, and the retention worker sweeps it once that sender is waited out
+    (`sweep_settled`)."""
     if not seqs:
         return
     mark = done & await _marked()
