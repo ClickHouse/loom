@@ -20354,6 +20354,25 @@
       "object"
      ]
     },
+    "items[].label.can_disclose": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
+    "items[].label.can_share": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
+    "items[].label.disclosure_target": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
     "items[].label.lapsed": {
      "required": false,
      "type": [
@@ -22544,6 +22563,25 @@
      "type": [
       "null",
       "object"
+     ]
+    },
+    "label.can_disclose": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
+    "label.can_share": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
+    "label.disclosure_target": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
      ]
     },
     "label.lapsed": {
@@ -31088,6 +31126,37 @@
       "string"
      ]
     },
+    "disclosure": {
+     "default": null,
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "disclosure.disclose_items": {
+     "maxItems": 4096,
+     "required": false,
+     "type": [
+      "array"
+     ]
+    },
+    "disclosure.disclose_items[]": {
+     "maxLength": 2048,
+     "minLength": 1,
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "disclosure.target": {
+     "maxLength": 128,
+     "minLength": 1,
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
     "dry_run": {
      "default": false,
      "required": false,
@@ -31274,6 +31343,15 @@
      "required": false,
      "type": [
       "boolean"
+     ]
+    },
+    "preview_sha256": {
+     "default": null,
+     "pattern": "^[0-9a-f]{64}$",
+     "required": false,
+     "type": [
+      "null",
+      "string"
      ]
     },
     "private": {
@@ -31599,6 +31677,59 @@
      "required": true,
      "type": [
       "string"
+     ]
+    },
+    "disclosure_preview": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "disclosure_preview.item_count": {
+     "required": true,
+     "type": [
+      "integer"
+     ]
+    },
+    "disclosure_preview.items": {
+     "required": false,
+     "type": [
+      "array",
+      "null"
+     ]
+    },
+    "disclosure_preview.items[]": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "disclosure_preview.newly_reading": {
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "disclosure_preview.preview_sha256": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "disclosure_preview.readers_over": {
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "disclosure_preview.target_readers": {
+     "required": false,
+     "type": [
+      "integer",
+      "null"
      ]
     },
     "dry_run": {

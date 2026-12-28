@@ -234,7 +234,9 @@ def _held_bytes(graphs: dict[str, dict[tuple[str, str], int]], read: list[Any]) 
     """`state.graph_bytes_held` over `graphs`, the ready graphs' bytes by index table and
     (org, namespace), recording each read."""
 
-    async def graph_bytes_held(spec: Any, org: str, namespace: str, *, ch: Any = None) -> Any:
+    async def graph_bytes_held(
+        spec: Any, org: str, namespace: str, *, scope: str = "", ch: Any = None
+    ) -> Any:
         read.append((spec.index_table, org, namespace))
         rows = graphs.get(spec.index_table, {})
         return vi.HeldBytes(
@@ -279,6 +281,30 @@ async def test_a_refusal_weighs_the_sums_of_the_ready_graphs(
     assert await budget.refusal(empty, specs=INDEX_SPECS) == "" and read == []
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
     assert await budget.refusal(empty, specs=INDEX_SPECS) == "vector_index_memory_budget_bytes"
+
+
+async def test_a_set_that_builds_the_chunk_graph_again_weighs_it_as_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A memory set that builds the namespace's chunk graph again beside its scope's
+    (`rebuilt`) replaces both: the chunk graph counts as its own with the scope's, while
+    the deployment's and the org's sums hold every graph. A set that leaves the chunk
+    graph serving replaces the scope's graph alone."""
+    from server.core.vectors.index import state as index_state
+
+    graphs = {
+        MEMORY_INDEX.index_table: {("a", "docs"): 50, ("b", "docs"): 7},
+        MEMORY_CHUNK_INDEX.index_table: {("a", "docs"): 20, ("a", "other"): 5},
+    }
+    monkeypatch.setattr(index_state, "graph_bytes_held", _held_bytes(graphs, []))
+    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 1000)
+    memory, chunks = MEMORY_INDEX.index_table, MEMORY_CHUNK_INDEX.index_table
+    kept = await budget.weigh("a", "docs", memory, specs=INDEX_SPECS, scope="private")
+    assert (kept.limit, kept.deployment, kept.org, kept.own) == (1000, 82, 75, 50)
+    rebuilt = await budget.weigh(
+        "a", "docs", memory, specs=INDEX_SPECS, scope="private", rebuilt=[chunks]
+    )
+    assert (rebuilt.deployment, rebuilt.org, rebuilt.own) == (82, 75, 70)
 
 
 def _building(org: str, namespace: str) -> Any:
@@ -516,6 +542,6 @@ def test_every_index_spec_is_counted_by_the_budget() -> None:
 
 def test_a_build_request_counts_against_its_classs_graph_table() -> None:
     build = budget.BuildRequest("acme", "docs", "documents", rows=10, dim=4)
-    assert build.graph == ("loom.chunk_vectors", "acme", "docs")
+    assert build.graph == ("loom.chunk_vectors", "acme", "docs", "")
     code = budget.BuildRequest("acme", "webapp", "code", rows=10, dim=4)
-    assert code.graph == ("loom.code_hnsw", "acme", "webapp")
+    assert code.graph == ("loom.code_hnsw", "acme", "webapp", "")

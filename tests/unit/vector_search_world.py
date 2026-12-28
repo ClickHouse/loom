@@ -71,6 +71,11 @@ class World:
         self.written_7d = 0
         # The rows the memory namespace's graph would hold: a value and a key row a head.
         self.memory_rows = 0
+        # The memory scopes a dry run priced the graph of (`graph_rows`), in order, each
+        # with whether the chunk graph's rows were priced too.
+        self.priced: list[tuple[str, bool]] = []
+        # The index tables each budget read counted as rebuilt (`budget.weigh`), in order.
+        self.weighed: list[tuple[str, ...]] = []
         # The rows each other class's graph of the namespace would hold, by class.
         self.class_rows: dict[str, int] = {}
         self.present: frozenset[str] | Exception = frozenset({"documents"})
@@ -139,7 +144,7 @@ class World:
         )
         index_state._fleet[DOCUMENT_INDEX] = (now, instances.Below(10**12, 10**12, None))
         index_state._verified[(DOCUMENT_INDEX, ORG)] = index_state.Verified(
-            {NS: state}, 10**12, 10**12, now
+            {(NS, ""): state}, 10**12, 10**12, now
         )
         return state
 
@@ -273,12 +278,28 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
     ) -> None:
         w._record(spec, ns, slot, value, detail, actor)
 
+    async def write_scope_reset(
+        spec: vi.IndexSpec,
+        org: str,
+        ns: str,
+        scope: str,
+        reason: str,
+        *,
+        followers: Any = (),
+        actor: str,
+        **_: Any,
+    ) -> None:
+        for unit in (scope, *followers):
+            slot = vi.unit_slot(spec, vi.RESET, unit)
+            w._record(spec, ns, slot, "", json.dumps({"reason": reason}), actor)
+
     async def fleet_at(ch: Any, migration: int) -> bool:
         if migration == DOCUMENT_INDEX.tables_migration:
             return w.tables_fleet
         return w.fleet and (w.fleet_runs is None or migration <= w.fleet_runs)
 
-    async def graph_rows(org: str, namespace: str) -> int:
+    async def graph_rows(org: str, namespace: str, scope: str, *, chunks: bool) -> int:
+        w.priced.append((scope, chunks))
         return w.memory_rows
 
     async def class_graph_rows(cls: str, org: str, namespace: str) -> int:
@@ -314,7 +335,10 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
     async def row_reach(org: str, ns: str, role: Any = None) -> bool | None:
         return w.admin
 
-    async def weigh(org: str, ns: str, own_table: str, **_: Any) -> budget.Weight:
+    async def weigh(
+        org: str, ns: str, own_table: str, *, rebuilt: Any = (), **_: Any
+    ) -> budget.Weight:
+        w.weighed.append(tuple(rebuilt))
         return await _value(w.weight)
 
     async def parts_used(table: str, **_: Any) -> int:
@@ -345,6 +369,7 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(index_state, "write_build", write_build)
     monkeypatch.setattr(index_state, "write_slot", write_slot)
     monkeypatch.setattr(index_state, "write_reset", write_reset)
+    monkeypatch.setattr(index_state, "write_scope_reset", write_scope_reset)
     monkeypatch.setattr(index_state, "declared_width", declared_width)
     monkeypatch.setattr(vector_centroids, "generation_span", generation_span)
     monkeypatch.setattr(repo, "live_chunks", live_chunks)

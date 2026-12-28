@@ -1,0 +1,9 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- builds the memory graph index per scope (SCOPE_BUILD_MIGRATION in
+-- server/memory/domain/vector_index.py). An older build builds each namespace's graph
+-- whole, both scopes' partitions under the namespace's `build` row, and reads no row of a
+-- scope's own build. This number is the memory index's migration and staging gate: no
+-- scope's build begins, moves on, is turned off or swept while a process below it is
+-- live, and every memory set of a method answers 503 `rollout_incomplete` until every
+-- live process runs it: an older build would keep serving the graph of a scope set to
+-- a scan.

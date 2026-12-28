@@ -578,11 +578,11 @@ async def _point_lookup(
     (`_fallback_slots`) and the pool each have a slot free, and the lookup stops waiting for
     it once the own row answers; otherwise it is read after a miss.
 
-    `own_kept` (an automatic read's `PerItemScope.own_kept`): when neither read finds a row
-    of the user the get names, the caller's own row of the key under the same agent and
-    session that a write kept for its person, filed under the person's user
-    (`_own_kept_row`). Under the wildcard agent the one read takes it after every row of
-    that user."""
+    `own_kept` (an automatic read's, or an earlier store read's, `PerItemScope.own_kept`;
+    `per_item_scope._reads_back_own_saves`): when neither read finds a row of the user the
+    get names, the caller's own row of the key under the same agent and session that a
+    write kept for its person, filed under the person's user (`_own_kept_row`). Under the
+    wildcard agent the one read takes it after every row of that user."""
     import server.memory.store as memory_repo
     from server.observability.otel import traced
 
@@ -1417,8 +1417,9 @@ async def handle_memory_delete(
     # The key's versions under the target and its derived shadow: the caller deletes the
     # one it is served, its own writes included, and the rest but a kept version go with it
     # unannounced. Over the wire, a caller that reads as a person deletes its own kept row
-    # of the key too, which only an automatic read at `true` serves (`_own_kept_row`): the
-    # row is that caller's own write.
+    # of the key too, which only a read that carries `own_kept` serves
+    # (`per_item_scope._reads_back_own_saves`, `_own_kept_row`): the row is that caller's
+    # own write.
     own = writer_actor() or ""
     with traced("ch.query.memory.precheck", op="tombstone_lookup"):
         # A strong read: a delete right after a set must not no-op on a replica lag miss.

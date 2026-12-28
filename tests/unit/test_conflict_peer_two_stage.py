@@ -480,12 +480,13 @@ def test_a_close_pinned_row_past_the_proposed_keys_still_refuses_the_write(
     rows += [rows[-1] | {"memory_key": f"far{i:03d}", "distance": 0.5} for i in range(count)]
 
     class _Verified:
-        """A vouched graph of the namespace, within the rescoring bound."""
+        """A vouched graph of the namespace's `private` scope, within the rescoring
+        bound."""
 
         def __init__(self) -> None:
-            self.states = {"n": self}
+            self.states = {("n", "private"): self}
 
-        def refusal(self, namespace: str, *, model: str, width: int) -> str:
+        def refusal(self, namespace: str, scope: str = "", *, model: str, width: int) -> str:
             return ""
 
         def rescored_rows(self) -> int:

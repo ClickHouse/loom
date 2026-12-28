@@ -21,6 +21,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceListInput,
     KnowledgeSourceUpdateInput,
 )
+from server.knowledge.app import decision_mining, mining_view
 from server.knowledge.app import sources as app
 from server.knowledge.domain import mining
 from server.knowledge.domain import sources as domain
@@ -57,16 +58,18 @@ def _attest(fake: _Store) -> None:
 
 
 @pytest.mark.parametrize("kind", domain.KINDS)
-def test_the_default_is_on_for_the_four_kinds(kind: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A source added without the field, and a row written before the key existed, mine:
-    a default of off, or a read that takes a missing key for off, fails here. A plain
-    Drive source is the exception: it is rolling, and a decision would outlive its
-    copies, so its row is not mined (an add storing it off:
-    `test_knowledge_sources.test_a_rolling_drive_source_is_never_mined`); one holding a
-    terms attestation is not rolling, so the default mines it."""
+def test_a_row_without_the_key_reads_as_on_for_every_kind(
+    kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row written before the key existed mines: a read that takes a missing key for off
+    fails here. An add without the field sends none, and the server takes the default for
+    the source's origin (`test_mining_defaults`). A plain Drive source is the exception: it
+    is rolling, and a decision would outlive its copies, so its row is not mined (an add
+    storing it off: `test_knowledge_sources.test_a_rolling_drive_source_is_never_mined`);
+    one holding a terms attestation is not rolling, so it mines."""
     body = {"org": ORG, "namespace": NS, "name": "d", "kind": kind, "credential": "c"}
     added = KnowledgeSourceAddInput(**body)
-    assert added.mine_decisions is True
+    assert added.mine_decisions is None
     drive = kind == "gdrive"
     config = {"folder_ids": [FOLDER]} if drive else {}
     src = KnowledgeSource(
@@ -144,8 +147,10 @@ def test_an_assigned_source_s_switch_lives_in_its_controls(
 ) -> None:
     """Fails when an assigned source reads on with no mining option, when its switch is
     written anywhere but its controls row's mining options (every assignment rewrites its
-    registration row's options), when it is written before every process runs the table's
-    migration, or when a mirrored source may turn mining on."""
+    registration row's options) or without the reason that an admin set it, when a switch
+    the source holds is written again over the reason it holds by, when it is written
+    before every process runs the table's migration, or when a mirrored source may turn
+    mining on."""
     src = _assigned()
     fake.rows[(src.org, src.namespace, src.name)] = src
     assert not mining.mines(src, "")
@@ -159,17 +164,27 @@ def test_an_assigned_source_s_switch_lives_in_its_controls(
 
     turn(True)
     assert fake.rows[(src.org, src.namespace, src.name)] is src
-    assert json.loads(governed.controls[src.name]["mining_json"]) == {"mine_decisions": True}
+    assert json.loads(governed.controls[src.name]["mining_json"]) == {
+        "default_reason": "set_by_admin",
+        "mine_decisions": True,
+    }
     assert _listed(src.org, src.namespace)[src.name].mine_decisions is True
     written = governed.count_of("insert controls")
     turn(True)  # a value the source holds writes nothing
     assert governed.count_of("insert controls") == written
+    # Nor does it take the reason from a switch its origin's default set.
+    by_default = {"default_reason": "origin_listed", "mine_decisions": True}
+    governed.controls[src.name]["mining_json"] = json.dumps(by_default)
+    turn(True)
+    assert governed.count_of("insert controls") == written
+    assert json.loads(governed.controls[src.name]["mining_json"]) == by_default
     turn(False)
-    assert json.loads(governed.controls[src.name]["mining_json"]) == {"mine_decisions": False}
+    off = {"default_reason": "set_by_admin", "mine_decisions": False}
+    assert json.loads(governed.controls[src.name]["mining_json"]) == off
     governed.fleet = False
     with pytest.raises(OverloadedError):
         turn(True)
-    assert json.loads(governed.controls[src.name]["mining_json"]) == {"mine_decisions": False}
+    assert json.loads(governed.controls[src.name]["mining_json"]) == off
     # A mirrored source is not mined, and says why.
     mirrored = dataclasses.replace(
         _stored_native(), access=domain.MIRRORED_ACCESS, mine_decisions=True
@@ -287,7 +302,6 @@ def test_once_every_process_mines_apart_the_counts_are_those_the_mining_pass_kep
     shows the counts an older build's sync pass left, or reads them once per source.
     Before then an older build mines in its sync pass, and its counts stand
     (`test_pending_extract_is_zero_when_off`)."""
-    from server.knowledge.app import decision_mining
     from server.knowledge.store.decision_mining import Counts
 
     detail = {"status": "ok", "pending_extract": 3, "extracted": 2, "flagged_pinned": 4}
@@ -303,10 +317,22 @@ def test_once_every_process_mines_apart_the_counts_are_those_the_mining_pass_kep
         reads.append([s.source_id for s in sources])
         return {"id-design-decks": Counts(1, 5, 2, at, "not_searchable")}
 
+    async def spent(org: str, sources: Any, day: Any, **_: Any) -> dict[str, float]:
+        return {"id-design-decks": 1.25}
+
+    async def backfilling(org: str, ids: Any) -> set[str]:
+        return set()
+
     monkeypatch.setattr(app.instances, "fleet_at_cached", fleet)
     monkeypatch.setattr(decision_mining, "kept_counts", kept)
-    sync = _listed()["design-decks"].sync
+    monkeypatch.setattr(mining_view.mining_spend, "today", spent)
+    monkeypatch.setattr(decision_mining, "backfilling", backfilling)
+    entry = _listed()["design-decks"]
+    sync = entry.sync
+    # One read of the counts serves the sync block and the mining view.
     assert sync is not None and reads == [["id-design-decks"]]
+    assert entry.mining is not None
+    assert (entry.mining.pending, entry.mining.spent_today_usd) == (1, 1.25)
     assert (sync.pending_extract, sync.extracted, sync.unextracted) == (1, 5, 2)
     assert (sync.extract_error, sync.last_extracted_at) == ("not_searchable", at.isoformat())
     assert sync.flagged_pinned == 0
@@ -318,7 +344,6 @@ def test_counts_that_cannot_be_read_leave_the_sync_counts_and_are_noted(
 ) -> None:
     """Fails when a failed read of the counts the mining pass kept fails the source list or
     inspect, or is served with nothing in `degraded`."""
-    from server.knowledge.app import decision_mining
     from server.observability import degradations
 
     detail = {"status": "ok", "pending_extract": 3, "extracted": 2}

@@ -1237,10 +1237,12 @@ row is answered as a `leave` line; `erasure.list` answers a platform admin the l
 count a row, each with the request's choice and `derived`.
 
 The person export serves a derived row, a decision or an added row only as a read serves
-it to the requester: never a row stored in a mirror, a shadow row only when the label
-scope admits its label, items included, and a row recorded with one of the person's copies
-behind a mirror line among its sources only when the request's per-item check admits every
-such copy. The request's `include_per_item` decides these per-item rows as any read's
+it to the requester: never a row stored in a mirror, a shadow row only under a label the
+requester reads (with a caller, one the label scope admits, items included; with no
+caller, one that carries no items, since the per-item check admits no item to such a
+request), named by its target, and a row recorded with one of the person's copies behind
+a mirror line among its sources only when the request's per-item check admits every such
+copy. The request's `include_per_item` decides these per-item rows as any read's
 (`per_item_scope`): true, or none sent, serves those the checks admit; false or `"own"`
 serves none, the requester's own writes included, since the export reads no row's writer.
 Those three sections then read under a `none` ceiling (`label_scope.per_item_ceiling`), so
@@ -2053,9 +2055,13 @@ The record decides what each section holds:
 - `derived_rows` and `decisions`: the derived documents, memories and shadow rows that
   quote or name the person, and the decisions that quote them, in a namespace the
   requester administers, each once however many namespaces' items it was found from
-  ([derived rows](#derived-rows)). A memory's text is its current head: under the
-  Postgres memory authority the head the authority holds of the id ClickHouse found,
-  since ClickHouse may trail it, so a row deleted or redacted there is left out.
+  ([derived rows](#derived-rows)). A shadow row is named by its target and served only
+  under a label the requester reads ([per-item rows](#per-item-rows)): with no caller
+  (auth off), any label that carries no items, since the per-item check admits no item
+  to a request with no caller and the preview lists no row under a label that carries
+  items. A memory's text is its current head: under the Postgres memory authority the
+  head the authority holds of the id ClickHouse found, since ClickHouse may trail it, so
+  a row deleted or redacted there is left out.
 - `added_rows`: the rows the requester added from the
   [identifier search](#rows-added-from-the-identifier-search) and kept. A row the
   preview's selection covers is in `items` already.

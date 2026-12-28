@@ -802,6 +802,28 @@ def test_a_later_pass_carrying_a_native_source_s_backfill_on_mines_no_imported_d
     assert {world.table.of(u).state for u in ("u1", "u2")} == {"mined"}
 
 
+def test_a_source_in_backfill_or_new_to_the_last_scan_waits_while_another_scans(
+    world: _World,
+) -> None:
+    """Fails when `backfilling`, which the source card's `discovering` reads, names a
+    source the last scan found whole or leaves out one in backfill or one that starts, or
+    when a pass that finds the org's scan busy mines another source than the rest."""
+    slides = "00000000-0000-4000-8000-0000000000d3"
+    world.sources = [_drive(), _drive("notes", NOTES), _drive("slides", slides)]
+    # Decks still pages its backfill, notes was found whole, slides starts.
+    world.cursor[f"discovery/{ORG}"] = {
+        "version": 1,
+        "mining": [DECKS, NOTES],
+        "backfill": [DECKS],
+    }
+    assert asyncio.run(dm.backfilling(ORG, [DECKS, NOTES, slides])) == {DECKS, slides}
+    world.busy.add(dm._discovery_lease(ORG))
+    sources = asyncio.run(dm.mining_sources(ORG, world.sources))
+    clock = dm.PassClock.starting(600.0)
+    ready = asyncio.run(dm.discover(ORG, sources, clock, dm.MiningPassResult()))
+    assert [m.sid for m in ready] == [NOTES] and world.scans == []
+
+
 # --- Mining ---
 
 
