@@ -1199,6 +1199,7 @@ jobs:
       LOOM_CH_PORT: "8123"
       LOOM_CH_USER: loom
       LOOM_CH_READER_USER: loom_reader
+      LOOM_CH_ANALYSIS_ENABLED: "true"
       LOOM_CH_PASSWORD: loomdev
       LOOM_CH_DATABASE: loom
       LOOM_CH_SECURE: "false"
@@ -1889,6 +1890,7 @@ jobs:
       LOOM_CH_PORT: "8123"
       LOOM_CH_USER: loom
       LOOM_CH_READER_USER: loom_reader
+      LOOM_CH_ANALYSIS_ENABLED: "true"
       LOOM_CH_PASSWORD: loomdev
       LOOM_CH_DATABASE: loom
       LOOM_CH_SECURE: "false"
@@ -2049,6 +2051,7 @@ jobs:
       LOOM_CH_PORT: "8123"
       LOOM_CH_USER: loom
       LOOM_CH_READER_USER: loom_reader
+      LOOM_CH_ANALYSIS_ENABLED: "true"
       LOOM_CH_PASSWORD: loomdev
       LOOM_CH_DATABASE: loom
       LOOM_CH_SECURE: "false"
@@ -3015,6 +3018,7 @@ jobs:
       LOOM_CH_PORT: "8123"
       LOOM_CH_USER: loom
       LOOM_CH_READER_USER: loom_reader
+      LOOM_CH_ANALYSIS_ENABLED: "true"
       LOOM_CH_PASSWORD: loomdev
       LOOM_CH_DATABASE: loom
       LOOM_CH_SECURE: "false"

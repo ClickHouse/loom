@@ -5009,6 +5009,8 @@ pub(crate) const NO_REPLAY_OPS: &[&str] = &[
     "knowledge.synthesize",
     "knowledge.vector_search_report",
     "memory.instructions_sync",
+    "memory.publish_decline",
+    "memory.publish_request",
     "namespace.list",
     "org.create",
     "org.delete",
@@ -53817,6 +53819,8 @@ pub struct SpeakerNameSuggestion {
     pub label: String,
     pub sources: Vec<SpeakerSuggestionSource>,
     pub sample_turn: String,
+    #[serde(default = "default_speaker_name_suggestion_upstream_id")]
+    pub upstream_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -53876,6 +53880,8 @@ pub struct SpeakerNamingDecision {
 pub enum SpeakerMatchedIdStep {
     #[serde(rename = "email")]
     Email,
+    #[serde(rename = "directory")]
+    Directory,
     #[serde(rename = "slack_id")]
     SlackId,
     #[serde(rename = "supplied")]
@@ -180825,6 +180831,9 @@ fn default_speaker_preview_namespace_documents_more() -> Integer {
 }
 fn default_speaker_unchecked_documents() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_speaker_name_suggestion_upstream_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_speaker_title_decisions_citing() -> Integer {
     serde_json::from_str("0").expect("schema default")

@@ -275,7 +275,7 @@ def test_the_corpus_roster_is_assistant_reads_with_the_read_surface_tools() -> N
 def test_a_corpus_answer_is_offered_the_same_tools_whatever_it_asks(
     offline: Seam, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     sent = []
     for question in ("where is `parse_ref` defined?", QUESTION):
         replay = Replay()
@@ -290,7 +290,7 @@ def test_a_corpus_answer_is_offered_the_same_tools_whatever_it_asks(
 def test_the_tools_offered_in_and_outside_corpus_mode(
     offline: Seam, monkeypatch: pytest.MonkeyPatch, sql: bool
 ) -> None:
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: sql)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", sql)
     withheld = set() if sql else {"loom_insights_query"}
     # The chart tool comes with a query op.
     charted = {CHART_TOOL} if sql else set()
@@ -323,7 +323,7 @@ def test_the_system_block_names_only_tools_the_answer_is_offered(
     cards: list[dict[str, Any]],
     destination: reach.Audience,
 ) -> None:
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: sql)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", sql)
     offline.catalogue = {"sources": cards, "truncated": False}
     replay = Replay()
     _run(monkeypatch, QUESTION, replay, destination=destination)
@@ -726,7 +726,7 @@ def test_the_corpus_tools_fit_their_prompt_budget(
     """The corpus tools take no more of the prompt than the default ones, and the prefix
     they lead, with the system block after them, stays long enough for any provider's
     model to cache it."""
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     answer = tools.Tools("acme", "handbook", "answer-token", "run-1")
     replay = Replay()
     _run(monkeypatch, QUESTION, replay)
@@ -813,7 +813,7 @@ def test_the_system_block_holds_the_catalogue_then_the_guide_and_the_time_ends_t
     offline: Seam, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _clocked(monkeypatch)
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     offline.catalogue = {"sources": [DESCRIBED, REGISTRATION], "truncated": False}
     offline.guide = GUIDE
     replay = Replay()

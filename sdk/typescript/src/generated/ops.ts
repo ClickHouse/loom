@@ -8159,6 +8159,7 @@ export interface SpeakerNameSuggestion {
   label: string;
   sources: SpeakerSuggestionSource[];
   sample_turn: string;
+  upstream_id?: string;
 }
 
 export interface SpeakerSuggestionSource {
@@ -8205,7 +8206,7 @@ export interface SpeakerMatchedId {
   kind: string;
   id: string;
   id_sha256: string;
-  step: "email" | "slack_id" | "supplied";
+  step: "email" | "directory" | "slack_id" | "supplied";
   display_names?: string[];
   current_name?: string;
   no_display_name?: boolean;
@@ -34239,8 +34240,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.proposal_decide", group: "memory", method: "proposalDecide", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "memory.proposals", group: "memory", method: "proposals", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.provenance", group: "memory", method: "provenance", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 100, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
-  { name: "memory.publish_decline", group: "memory", method: "publishDecline", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
-  { name: "memory.publish_request", group: "memory", method: "publishRequest", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false },
+  { name: "memory.publish_decline", group: "memory", method: "publishDecline", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, replays: false },
+  { name: "memory.publish_request", group: "memory", method: "publishRequest", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false, replays: false },
   { name: "memory.recall", group: "memory", method: "recall", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.record.conflicts", group: "memory", method: "recordConflicts", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.record.history", group: "memory", method: "recordHistory", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },

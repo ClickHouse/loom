@@ -3266,7 +3266,9 @@ class AnalysisUnavailableError(LoomServerError):
     replica whose probe has no answer from ClickHouse, or a ClickHouse short
     of memory, answers OVERLOADED instead. A call with `doc_sets` answers it
     too where the analyst user reads neither form a document set takes
-    (health finding `analysis_doc_sets_unavailable`)."""
+    (health finding `analysis_doc_sets_unavailable`). By default the operation
+    is disabled and names `LOOM_CH_ANALYSIS_ENABLED` in its refusal. A disabled
+    operation runs no probe and produces no health finding."""
 
     code = "ANALYSIS_UNAVAILABLE"
     status_code = 503

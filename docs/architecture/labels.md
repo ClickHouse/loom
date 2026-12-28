@@ -3999,6 +3999,13 @@ request before the requests naming the caller, which read as none while their st
 answer: one whose request cannot be read fails, 503 `POSTGRES_UNAVAILABLE` under the Postgres
 authority, and is not answered `declined: false`.
 
+Neither op keeps a stored answer (`replays=False`): each admits only a person's own call,
+which its handler alone checks, so a call sent again with its idempotency key is decided
+again. A request sent again answers the request its first call opened, with
+`requested: false`, while that request is open and names the same holders; once it is closed
+or its holders changed the call opens a request, and once the row is gone it answers
+`found: false`. A decline sent again answers `declined: false`, as for any closed request.
+
 A disclosure of a kept row is bound to the target of an open request naming the caller that
 the call names, else to the row's own target, else to the newest such request's: a holder
 who reads the row through requests alone and names another target is answered as for a

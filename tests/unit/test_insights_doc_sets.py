@@ -1182,6 +1182,7 @@ class _NoLease:
 
 @pytest.fixture
 def ready(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     monkeypatch.setattr(app, "_loaded", SECRETS)
     monkeypatch.setattr(app, "_setting_names", boundary.SettingNames("SQL_"))
     monkeypatch.setattr(app, "_ready", True)

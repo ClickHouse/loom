@@ -1095,7 +1095,7 @@ async def _resolve_connection_tool(
         return await _resolve_tool(req_id, name, auth, client_name, toolset, schema_profile)
     # The roster carries `memory.search`, which the other listings hide in favour of
     # `loom_search`: an investigation reads one plane at a time.
-    tool = await _resolve_tool(req_id, name, auth, client_name, toolset, allow_hidden=True)
+    tool = await _resolve_tool(req_id, name, auth, client_name, toolset, on_assistant=True)
     if not isinstance(tool, dict):
         over = cap_assistant_lists(tool.name, arguments)
         if over is not None:
@@ -1120,7 +1120,7 @@ async def _resolve_tool(
     toolset: str | None = None,
     schema_profile: str | None = None,
     *,
-    allow_hidden: bool = False,
+    on_assistant: bool = False,
 ) -> Operation | dict[str, Any]:
     """The tool resolution of `_call_tool`: the tool name → its registry op, or the
     whole JSON-RPC response when the call ends here (`loom_activate` ran, or a read its
@@ -1158,7 +1158,7 @@ async def _resolve_tool(
         )
 
     op = TOOLS_BY_NAME.get(name)
-    if op is None or (is_hidden(op.name) and not allow_hidden):
+    if op is None or is_hidden(op.name, on_assistant=on_assistant):
         # Return a result-with-isError, not a JSON-RPC error frame: some
         # clients drop conversation state on JSON-RPC errors (surfaces as
         # "Tool result could not be submitted"). Both are spec-legal.
