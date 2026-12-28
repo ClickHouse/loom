@@ -1502,14 +1502,22 @@ async def test_an_edge_is_masked_by_the_item_a_namespace_asserting_its_link_stor
     of that value, counted once each, on a fetch of one document, of several items and on
     a search hit, with one values read that names `team`'s five items. The one page of
     links reads each namespace's heads once: `pub`'s of the four other ends, and `team`'s
-    of the four and of `Q`. Fails when an edge records, at the address its link is read
-    from, the item read alone, or when the item there is looked up once for each link."""
+    of the four and of `Q`, and the alias read is made once for the page, not once a
+    link. Fails when an edge records, at the address its link is read from, the item
+    read alone, or when the item there is looked up once for each link."""
     classed = _held_in_both(world, monkeypatch)
     others = [P, R, S, T]
     for uri in others:
         if uri != P:
             world.doc(uri, ns="team")
         world.link(uri, uri, Q, ns="team", attributes=NOTE)
+    alias_reads: list[Sequence[int]] = []
+
+    async def alias_rows(org: str, keys: Sequence[int], owners: Sequence[str]) -> list[Any]:
+        alias_reads.append(keys)
+        return await world.alias_rows(org, keys, owners)
+
+    monkeypatch.setattr(item_links_read.store, "alias_rows", alias_rows)
 
     notes, shown, recorded = await _links_of_p(read, world, monkeypatch, Q)
 
@@ -1520,7 +1528,7 @@ async def test_an_edge_is_masked_by_the_item_a_namespace_asserting_its_link_stor
     surface = "search" if read == "expansion" else "fetch"
     assert classed.counted == [("customer_id", surface, 4)]
     assert _looked_up(world, read) == [("pub", sorted(others)), ("team", sorted([*others, Q]))]
-    assert len(world.pages) == 1
+    assert len(world.pages) == 1 and len(alias_reads) == 1
     if read != "expansion":
         at_q = [(("pub", Q), ("team", uri), ("team", Q)) for uri in sorted(others)]
         assert sorted(recorded) == at_q
@@ -1683,7 +1691,29 @@ _AT_NOTES = (("team", "drive/notes"), (MIRROR, OTHER))
         (_TO_NOTES, lambda w: w.unlisted.add((MIRROR, COPY)), _AT_NOTES),
         # `pub`'s `P` asserts the link too, and `team`'s `P` is withheld
         (_TO_Q, lambda w: (w.link(P, P, Q), w.withheld.add(("team", P))), (("pub", Q), ("pub", P))),
+        # `team`'s alias of `Q` names `docs/q-new.md`, and `team`'s `S` asserts it
+        (
+            _TO_Q,
+            lambda w: (
+                w.doc(S, ns="team"),
+                w.doc("docs/q-new.md", ns="team"),
+                w.alias(Q, "docs/q-new.md", ns="team", reason="moved", owner=S),
+                w.withheld.add(("team", S)),
+            ),
+            (*_AT_Q, ("team", Q)),
+        ),
+        (
+            _TO_Q,
+            lambda w: (w.doc("docs/q-new.md"), w.alias(Q, "docs/q-new.md", reason="moved")),
+            (*_AT_Q, ("team", Q)),
+        ),
         (_TO_Q, lambda w: w.doc(Q, ns="team", deleted=True), (*_AT_Q, ("team", Q))),
+        # `team`'s `Q` asserts the link too
+        (
+            _TO_Q,
+            lambda w: (w.link(Q, P, Q, ns="team"), w.doc(Q, ns="team", deleted=True)),
+            (*_AT_Q, ("team", Q)),
+        ),
         ((P, Q, BILLING, "team"), None, (("pub", Q), ("team", Q), ("team", P))),
         ((Q, Q, BILLING, "pub"), None, (("pub", Q),)),
     ],
@@ -1693,7 +1723,10 @@ _AT_NOTES = (("team", "drive/notes"), (MIRROR, OTHER))
         "a copy not admitted",
         "a copy not listed",
         "an asserting item withheld",
+        "an alias asserted by a withheld item",
+        "an alias in a namespace that asserts no row",
         "deleted",
+        "an asserting item deleted",
         "to an entity",
         "to an entity, by the item read",
     ],
@@ -1711,15 +1744,21 @@ async def test_an_edge_records_at_the_address_read_only_an_item_the_reader_may_r
     stored where the class is hidden. `team`'s `Q` withheld from the reader or never
     stored, and the copy of `drive/notes` the plan does not admit or search and listing
     do not show, are not recorded, and neither is `team`'s `Q` where the item of `team`
-    that asserts the link is withheld: only the namespace of an asserting item the
-    reader may read is looked in. A deleted `Q` of `team`, an ordinary namespace, is
-    recorded, as a deleted other end is. A link from `Q` to an entity, whose other end is
-    no item, records `team`'s `Q` when `team`'s `P` asserts it, with one head read,
-    `team`'s, of the two; asserted by the item read alone, it records that item and
-    looks nothing up: no head read and no values read. Fails when a place is taken from
-    a link's row, the namespace of its asserting item with the address read, without the
-    read's check of the head stored there and of the asserting item, or is looked for
-    only where the other end is an item."""
+    that asserts the link is withheld: only the namespace of an asserting item the reader
+    may read is looked in. An alias of `Q` names a place only in such a namespace, and
+    only where the reader may read the item that asserts the alias: the item it names is
+    not recorded where a withheld item of `team` asserts it, nor where it is `pub`'s,
+    which asserts no row of the link. A deleted `Q` of `team`, an ordinary namespace, is
+    recorded, as a deleted other end is, and also where it asserts the link: its rows are
+    dropped, so it is not among the asserting items the edge lists. A link from `Q` to an
+    entity, whose other end is no item, records `team`'s `Q` when `team`'s `P` asserts
+    it, with one head read, `team`'s, of the two; asserted by the item read alone, it
+    records that item and looks nothing up: no head read and no values read. Fails when a
+    place is taken from a link's row, the namespace of its asserting item with the
+    address read, without the read's check of the head stored there and of the asserting
+    item, when an alias names a place without either condition, when a deleted item that
+    asserts the link is left out of the places, or when a place is looked for only where
+    the other end is an item."""
     owner, source, target, ns = link
     if ns == MIRROR:
         classed = _own_beside_a_copy(world, monkeypatch)
@@ -1740,27 +1779,31 @@ async def test_an_edge_records_at_the_address_read_only_an_item_the_reader_may_r
 
 
 def test_what_an_address_names_keeps_the_places_each_link_recorded() -> None:
-    """Three links toward `Q`: a `mentions` link that found `team`'s `Q`, the item the
-    address names, a `references` link that found it too and records `team`'s `S`, and
-    the second address form of that link, which found `pub`'s `Q`. Both `references`
-    links record `pub`'s `Q` and `team`'s `S`, and the `mentions` link records nothing.
-    Fails when an end that differs from the address's item only by its places is replaced
-    by that item, or when a link's places are not joined with what its forms found."""
+    """Four links toward `Q`: a `fixes` link that found `team`'s `Q`, the item the
+    address names, and records `team`'s `R`, a `mentions` link that found that item and
+    records no place, a `references` link that found it too and records `team`'s `P`, and
+    the second address form of that link, which found `pub`'s `Q`. The `fixes` link keeps
+    its own place, the `mentions` link records none, and both `references` links record
+    `pub`'s `Q`, then `team`'s `P`. Fails when a link takes the places another link
+    toward the address recorded, when a link's places are not joined with what its forms
+    found, or when places come out in another order than namespace, then address."""
     in_team = item_links_read.Resolved(Q, "team", "team", Q, "live")
     found = {
+        ("fixes", 1, 1): dataclasses.replace(in_team, also_found=(("team", R),)),
         ("mentions", 1, 1): in_team,
-        ("references", 1, 1): dataclasses.replace(in_team, also_found=(("team", S),)),
+        ("references", 1, 1): dataclasses.replace(in_team, also_found=(("team", P),)),
         ("references", 1, 2): item_links_read.Resolved(Q, "pub", "pub", Q, "live"),
     }
 
     named = item_links_read._one_item_per_address(found, None)
 
     assert {link: end.also_found for link, end in named.items()} == {
+        ("fixes", 1, 1): (("team", R),),
         ("mentions", 1, 1): (),
-        ("references", 1, 1): (("pub", Q), ("team", S)),
-        ("references", 1, 2): (("pub", Q), ("team", S)),
+        ("references", 1, 1): (("pub", Q), ("team", P)),
+        ("references", 1, 2): (("pub", Q), ("team", P)),
     }
-    assert [end.stands_in for end in named.values()] == [False, False, True]
+    assert [end.stands_in for end in named.values()] == [False, False, False, True]
 
 
 @pytest.mark.parametrize(

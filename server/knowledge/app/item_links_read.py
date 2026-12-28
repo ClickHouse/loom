@@ -880,12 +880,14 @@ def _with_places(
     another item at the address of either end (`Resolved.also_found`): the side that
     lists the link, and the end's own address when it names an item (`item`). A place is
     a head the reader may read (one in `seen`), in the order of namespace, then address.
-    The item found and the asserting items are left out: an edge lists the first before
-    these places and the others after them (`masked_under`)."""
+    The item found and the asserting items the reader may read are left out: an edge
+    lists the first before these places and the others after them (`masked_under`)."""
     named = [*end.listed, *([(end.key, end.address)] if item else [])]
     at = _places(scope, end, named, aliases, live, asserting)
     shown = (hit.namespace, hit.source_uri)
-    also = sorted(a for a in at if a in seen and a != shown and a not in end.owners)
+    also = sorted(
+        a for a in at if a in seen and a != shown and not (a in end.owners and a in asserting)
+    )
     return replace(hit, also_found=tuple(also)) if also else hit
 
 
