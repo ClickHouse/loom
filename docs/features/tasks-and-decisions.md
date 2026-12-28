@@ -1167,9 +1167,11 @@ reads.
   (`(undecided, unconfirmed meeting)`) and before a scope
   (`(unconfirmed chat, this session only)`). An out-of-date, contradicted or
   upstream-changed label takes its place, as it does an undecided one. A confirmed or
-  corrected decision, and a recorded or document decision, prints none. A decision takes
-  the origin of the source that speaks for it, so a meeting decision restated later in a
-  document prints none.
+  corrected decision, and a recorded or document decision, prints none. A document
+  decision no person confirmed carries the reason `discussion_unconfirmed` in its
+  `use_guidance`, and `[use: …]` on a `loom_search` line, with no label. A decision
+  takes the origin of the source that speaks for it, so a meeting decision restated
+  later in a document prints none.
 - **Source gone.** A decision a person kept after its document was removed carries the
   bracket label `source_gone=true`: its quote can no longer be checked.
 - **The legend.** A block that prints one of these labels opens with one sentence on each,
@@ -1631,8 +1633,9 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   with the section, the quotes that ground it and the document's revision
   ([decision lineage](../architecture/decision-lineage.md)). The edge keeps up to six quotes, the outcome's first,
   each with its character range in the document when it is found there. In a meeting transcript or a Slack
-  conversation, each quote also takes the turn holding its first character, from the turn map of the document's
-  revision: the speaker, the time it was said, the offset into its recording file and the message's permalink come
+  conversation, each quote also takes the turn holding its first character (words the text holds more than once
+  are taken where a turn first says them, never in a section heading that repeats them), from the turn map of the
+  document's revision: the speaker, the time it was said, the offset into its recording file and the message's permalink come
   from that map, never from the model ([where a decision came from](#where-a-decision-came-from)). A map that cannot
   be read, or a text served with passages hidden from the run, leaves the quotes without turns. The run reads the extractor's rows of a document
   through those edges, pairing an edge with a row only when the edge names the row's `memory_id`. A failed edge write,

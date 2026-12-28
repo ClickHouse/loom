@@ -404,6 +404,8 @@ _HANDED = {
     ("app.slack_sources", "write_own"),
     # A revision turn's commit, on the state `_commit` read through `current`.
     ("app.source_worker_turns", "_revision_commit"),
+    # A turn's commit, on the state `_commit` read through `current`.
+    ("app.source_worker_turns", "_write_commit_state"),
 }
 # Helpers that hand the state their caller read on to a writer of `_HANDED`: each of their
 # callers must read it too.
@@ -415,7 +417,6 @@ _READ_MODIFY_WRITE = {
     # A native source's first mining backfill, dropping the mined map it took, on the
     # state read under the sources lease.
     ("app.decision_mining", "_clear_mined"),
-    ("app.source_worker_turns", "_commit"),
     ("app.source_worker_turns", "_qualify_noted"),
     ("app.source_worker_turns", "_record"),
     # An identity claim, budget hold or put, on the state read under the sources lease.

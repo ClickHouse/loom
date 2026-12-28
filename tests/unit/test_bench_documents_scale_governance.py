@@ -2936,22 +2936,24 @@ def test_the_pack_is_judged_only_under_the_catalogs_export_cap() -> None:
 
 
 def test_the_three_legs_run_only_when_named_and_the_governance_leg_last() -> None:
-    assert dsc.ordered_legs(None) == list(dsc.LEGS)
-    assert dsc.ordered_legs(["governance", "codes-grid", "failover"]) == [
+    assert dsc.ordered_legs(None, "100m") == list(dsc.LEGS)
+    assert dsc.ordered_legs(["governance", "codes-grid", "failover"], "10m") == [
         "codes-grid",
         "failover",
         "governance",
     ]
     assert set(dsc.EXTRA_LEGS) <= dsc.MIXED
     assert set(dsc.EXTRA_LEGS) <= set(dsc.RUNNERS)
-    # `--leg all` runs every leg in order, as a run that admits its class must.
-    assert dsc.ordered_legs([dsc.EVERY_LEG]) == list(dsc.ALL_LEGS)
-    assert dsc.ordered_legs(["backfill", dsc.EVERY_LEG]) == list(dsc.ALL_LEGS)
+    # `--leg all` runs every leg of the class in order, as a run that admits its class must.
+    assert dsc.ordered_legs([dsc.EVERY_LEG], "100m") == list(dsc.ALL_LEGS)
+    assert dsc.ordered_legs(["backfill", dsc.EVERY_LEG], "100m") == list(dsc.ALL_LEGS)
     args = dsc.parser().parse_args(
         ["--capacity-class", "10m", "--corpus", "random", "--dim", "8"]
         + ["--spend-cap-usd", "1", "--tokens", "t.json", "--leg", "all"]
     )
-    assert dsc.ordered_legs(args.leg) == list(dsc.ALL_LEGS)
+    # The scan comparison runs at 100m only.
+    assert dsc.ordered_legs(args.leg, "10m") == list(dsc.class_legs("10m"))
+    assert "ivf-vs-scan" not in dsc.ordered_legs(None, "10m")
 
 
 def test_the_offline_checks_read_the_shape_file_and_the_earlier_report(tmp_path: Path) -> None:

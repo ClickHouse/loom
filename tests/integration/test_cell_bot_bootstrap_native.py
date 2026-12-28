@@ -157,9 +157,11 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
     # A migration seeds loom.retention_tables with the usage events' default window.
     initial_ch = {"loom._migrations", "loom.code_term_df", "loom.retention_tables"}
     fixed_ch = initial_ch | {"loom.storage_authority"}
+    # A migration seeds the governance journal's head, one row that holds no record yet.
+    initial_pg = {"loom.pg_migrations", "loom.governance_journal_head"}
     # The boot's one-time steps for the tokens and bots, with nothing to copy, record that
     # they passed.
-    fixed_pg = {"loom.pg_migrations", "loom.authority", "loom.mode_step_passes"}
+    fixed_pg = initial_pg | {"loom.authority", "loom.mode_step_passes"}
     keys = tmp_path / "native-bootstrap"
     keys.mkdir(mode=0o700)
     env = {
@@ -212,8 +214,10 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
         before_ch, before_pg = await _catalog(ch, conn)
         _only_counts(before_ch, initial_ch)
         assert before_ch["loom.code_term_df"] == before_ch["loom.retention_tables"] == 1
-        _only_counts(before_pg, {"loom.pg_migrations"})
+        _only_counts(before_pg, initial_pg)
         assert before_pg["loom.pg_migrations"] > 0
+        journal = await conn.fetch("SELECT id, seq FROM loom.governance_journal_head")
+        assert [tuple(r) for r in journal] == [(1, 0)]
         # This is the ordinary initializer, not hand-inserted authority or cell state: a
         # server's boot, up to the one-time steps a bot command waits for.
         await boot.start_postgres(ch)
@@ -289,6 +293,21 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
                 "max_agents": 1000,
                 "max_access_token_s": machines.TOKEN_TTL,
                 "platform_admin": True,
+                # A bot created with no flag holds none.
+                "read_only": False,
+                "grants_only": False,
+                "grants_only_max_role": "",
+                "acting_for": "",
+                "require_audience": False,
+                "companion_writer": "",
+                "declares_derivation": False,
+                "isolates_contexts": False,
+                "delegation": "",
+                "public_client": False,
+                "client_id_url": "",
+                "redirect_uris": [],
+                "reads_as": [],
+                "audience_groups": [],
             }
         rows = await ch.query_all(
             "SELECT ts, event_type, org, namespace, actor, subject, request_id, row_hash, token_id "
@@ -311,6 +330,7 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
                 "issuer": "",
                 "max_access_token_s": machines.TOKEN_TTL,
                 "platform_admin": True,
+                "flags": {},
             }
             assert audit.row_matches_hash(row)
         retired = await ch.query_all(

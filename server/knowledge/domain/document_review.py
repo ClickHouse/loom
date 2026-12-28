@@ -217,6 +217,7 @@ NO_DOCUMENT_CHANGE: Mapping[str, str] = {
             "knowledge.source.worker_assign",
             "knowledge.source.push_configure",
             "knowledge.source.push_confirm",
+            "knowledge.source.presenter_set",
             "knowledge.source.worker_approve",
             "knowledge.source.worker_enroll",
             "knowledge.source.worker_link",

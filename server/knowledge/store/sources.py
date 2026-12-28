@@ -3199,16 +3199,25 @@ async def copy_titles(
     org: str, namespace: str, tag: str, item_ids: Collection[str], *, ch: _CHClient | None = None
 ) -> dict[str, str]:
     """The title of the live copy the sync wrote under `tag` of each of `item_ids` (its
-    metadata `ingested_from`), by item id; an item with no copy is left out. One statement
-    over the documents' key prefix; the caller bounds the ids. Shown to a person, so not a
-    decision statement."""
+    metadata `ingested_from`), by item id; an item with no copy, or whose copy the caller's
+    label scope leaves out, is left out. One statement over the documents' key prefix; the
+    caller bounds the ids. Shown to a person, so not a decision statement."""
     if not item_ids:
         return {}
+    params: dict[str, Any] = {
+        "org": org,
+        "tag": tag,
+        "actor": SYNC_WORKER_ACTOR,
+        "ids": sorted(item_ids),
+    }
+    names = await label_scope.where(params, org=org, targets=[namespace])
     rows = await (ch or _default_client()).query_all(
         "SELECT JSONExtractString(metadata, 'ingested_from') AS item_id, any(title) AS title "
-        f"FROM loom.documents FINAL {_TAGGED_COPIES} "
-        "AND item_id IN {ids:Array(String)} GROUP BY item_id",
-        params={**_revision_params(org, namespace, tag, False), "ids": sorted(item_ids)},
+        f"FROM loom.documents FINAL WHERE org = {{org:String}} AND {names} "
+        "AND has(tags, {tag:String}) AND actor = {actor:String} AND superseded_at IS NULL "
+        "AND JSONExtractString(metadata, 'ingested_from') IN {ids:Array(String)} "
+        "GROUP BY item_id",
+        params=params,
     )
     return {str(r["item_id"]): str(r["title"] or "") for r in rows}
 

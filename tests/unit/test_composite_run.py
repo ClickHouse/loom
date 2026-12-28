@@ -3,11 +3,12 @@ parts run in their waves, each through its op's input model and handler, bound t
 parameters and to what earlier parts answered, every step of it under the call's deadline
 and at most `PARTS_AT_ONCE` parts of a request at a time; each part answers its own status
 and reason while the others return; a part out of the caller's reach equals a part in a
-namespace that does not exist, and a part in a restricted one leaves the audit row a
-direct call leaves; the entry fits the call's share of the reply budget, or is refused
-when it cannot; only a part whose result the entry keeps records its read receipts; live
-parts run through `live.query`'s own handler, storing no handle; and through `live.query`
-a composite the caller cannot run answers as a missing operation."""
+namespace that does not exist, but a live part the request's audience alone cut is
+skipped for it, and a part in a restricted one leaves the audit row a direct call leaves;
+the entry fits the call's share of the reply budget, or is refused when it cannot; only a
+part whose result the entry keeps records its read receipts; live parts run through
+`live.query`'s own handler, storing no handle; and through `live.query` a composite the
+caller cannot run answers as a missing operation."""
 
 from __future__ import annotations
 
@@ -21,8 +22,11 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from loom import WITHHELD_FOR_AUDIENCE
+from loom.audience import asker_note
 from pydantic import BaseModel, ConfigDict
 
+from server.auth import authz
 from server.clients import upstream_draw
 from server.code.domain import units
 from server.core import ch, read_envelope, request_work
@@ -428,6 +432,36 @@ async def test_a_namespace_out_of_reach_runs_no_handler(world: World) -> None:
     await _run(who)
     assert ("ops", registry.OPERATIONS_BY_NAME["knowledge.get"].required_role) in who.reads
     assert all(m.namespace != "ops" for m in world.inputs("knowledge.get"))
+
+
+@pytest.mark.parametrize(
+    ("caller_reads", "answer"), [(True, ("skipped", "audience")), (False, ("not_found", None))]
+)
+async def test_a_live_part_the_audience_alone_cut_is_skipped_for_it(
+    world: World, monkeypatch: pytest.MonkeyPatch, caller_reads: bool, answer: tuple[str, Any]
+) -> None:
+    """Under an audience that narrows the read, a live part in a namespace the caller reads
+    and the audience does not answers `skipped: audience`, as its call sent alone does, so
+    the call's coverage tells the asker; one the caller cannot read answers `not_found`.
+    Neither runs."""
+    decl = composite_decl(live=True)
+    decl["parts"][-1]["request"]["op"] = "ops/docs/recent"
+    world.rows = [_row(decl)]
+
+    async def row_reach(org: str, namespace: str, role: Any = None) -> bool:
+        return caller_reads
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    # The caller's reach under an audience that does not read `ops`.
+    who = reach(ops=False)
+    who.narrowed = True
+    entry = await composite_run.route(ORG, NS, NAME, _call(), who, time.monotonic() + 5)
+    assert entry.parts is not None
+    status = {p.id: p for p in entry.parts}["status"]
+    assert (status.status, status.reason) == answer
+    assert world.inputs("live.query") == []
+    note = asker_note(entry.model_dump(mode="json"))
+    assert note == (WITHHELD_FOR_AUDIENCE if caller_reads else None)
 
 
 async def test_a_policy_deny_refuses_the_part(world: World) -> None:

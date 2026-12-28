@@ -1880,20 +1880,22 @@ its declarations. A worker of an earlier build that is still running can index a
 again, and the next scan of a current worker retires it again.
 
 The hourly check in `code_ingest` (`LOOM_CODE_RECONCILE_ENABLED`,
-`LOOM_CODE_RECONCILE_INTERVAL_SECONDS`) re-ingests up to `LOOM_CODE_RECONCILE_HEAL_PER_PASS`
-stale paths through `ingest_file`; only new content is embedded. The queued dependents are
-not its to drain: each pass's drain leg takes them before the walk. By hand:
-`loom code reconcile --heal`, which re-resolves the dependents of what it healed the same
-way. The `loom.code.entries_with_stale_files` gauge counts the entries whose stale paths
-outnumber one pass's heal.
+`LOOM_CODE_RECONCILE_INTERVAL_SECONDS`) ingests up to `LOOM_CODE_RECONCILE_HEAL_PER_PASS`
+missing and stale paths through `ingest_file`; only new content is embedded. The queued
+dependents are not its to drain: each pass's drain leg takes them before the walk. By hand,
+`loom code reconcile --heal` heals the stale paths alone and re-resolves the dependents of
+what it healed the same way. The `loom.code.entries_with_stale_files` gauge counts the
+entries whose last check left more stale paths than one check ingests.
 
-The same check then lists the paths at head inside the entry's scope that have no
-`code_files` row, such as a widened prefix list or a file the commit walk never reached, and
-ingests them with what the stale paths left of the heal batch. A file read there that ingest
-refuses (a binary, a file of no language) is recorded in `code_ingest_refusals`, one row a
-path naming the blob it refused. The next check leaves the path out while the head holds it
-at that blob, and retires the row once the head no longer holds the path, the path has a
-file row or the scope excludes it. A path whose blob changed is tried again.
+The missing paths are the paths at head inside the entry's scope that have no `code_files`
+row, such as a widened prefix list or a file the commit walk never reached. They take the
+check's budget first: a path with no row answers nothing, a stale one answers older content,
+and a commit walk that trails the branch writes such a path at the older commit's content. A
+file read there that ingest refuses (a binary, a file of no language) is recorded in
+`code_ingest_refusals`, one row a path naming the blob it refused. The next check leaves the
+path out while the head holds it at that blob, and retires the row once the head no longer
+holds the path, the path has a file row or the scope excludes it. A path whose blob changed
+is tried again.
 
 ## Watermarks and coverage
 

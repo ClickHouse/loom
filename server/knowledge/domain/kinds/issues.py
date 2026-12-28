@@ -122,7 +122,9 @@ class IssueRecord:
 class IgnoreLists:
     labels: frozenset[str] = frozenset()
     issue_authors: frozenset[str] = frozenset()  # their issues are not composed
-    comment_authors: frozenset[str] = frozenset()  # their comments are left out
+    # Each account whose comments are left out, as `(author, non_human)`: a bot and a
+    # person that share a name stay apart.
+    comment_authors: frozenset[tuple[str, bool]] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -372,7 +374,8 @@ def compose_issue(
     `max_bytes` the head, the body and the changes stay, the oldest comments leave first and
     one line counts them; changes that alone would pass it fold more of their middle into
     that count, so the text stays within it whenever the head and the body do. A label or an
-    author matches whole and in its stored case."""
+    author matches whole and in its stored case, a commenter together with whether it is a
+    bot."""
     if record.author in ignore.issue_authors or not ignore.labels.isdisjoint(record.labels):
         return None
     dropped = dict.fromkeys(DROP_REASONS, 0)
@@ -380,7 +383,7 @@ def compose_issue(
     for c in sorted(record.comments, key=lambda c: (c.created_at, c.url)):
         if c.hidden:
             dropped["hidden"] += 1
-        elif c.author in ignore.comment_authors:
+        elif (c.author, c.non_human) in ignore.comment_authors:
             dropped["ignored_author"] += 1
         elif not (text := clean_markdown(c.body)).strip():
             dropped["empty"] += 1  # a template's prompts and nothing else

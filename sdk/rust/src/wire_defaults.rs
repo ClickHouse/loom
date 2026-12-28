@@ -12723,6 +12723,10 @@ fn default_knowledge_source_kind_options_rolling_days() -> Option<Integer> {
 fn default_knowledge_source_kind_options_rolling_rederive() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_kind_options_terms_attestation(
+) -> Option<KnowledgeSourceTermsAttestation> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_kind_options_private_channels() -> Option<KnowledgeSourcePrivateAccess>
 {
     serde_json::from_str("null").expect("schema default")
@@ -13852,6 +13856,12 @@ fn default_knowledge_source_inspect_output_kind_options() -> Option<KnowledgeSou
 fn default_knowledge_source_inspect_output_author_tag_types() -> Option<Vec<String>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_inspect_output_terms_attested_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_removal_purges() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_knowledge_source_worker_interval_seconds() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -14740,6 +14750,12 @@ fn default_knowledge_source_entry_kind_options() -> Option<KnowledgeSourceKindOp
 }
 fn default_knowledge_source_entry_author_tag_types() -> Option<Vec<String>> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_entry_terms_attested_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_entry_removal_purges() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_knowledge_source_entry_worker() -> Option<KnowledgeSourceWorker> {
     serde_json::from_str("null").expect("schema default")

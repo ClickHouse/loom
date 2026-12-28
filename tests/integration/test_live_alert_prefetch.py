@@ -209,6 +209,12 @@ async def test_an_alert_run_reaches_first_evidence_in_two_calls(
     from server.core.read_envelope import LIVE_LEG_WORDS, REASON_WORDS, STATE_WORDS
     from server.live.api.models import LiveQueryOutput
     from server.memory.api.models_loom_search import SearchOutput
+    from server.settings import settings
+
+    # The fake embedder ranks by shared trigrams, on which the default floor, set for a
+    # model that embeds meaning, admits no card of this alert. The cards' order below
+    # shows that the alert's words find them.
+    monkeypatch.setattr(settings, "mcp_loom_search_catalog_min_similarity", 0.0)
 
     worker, org, admin = scene.worker, scene.org, scene.admin
     worker.http.update(UPSTREAM)
@@ -299,8 +305,8 @@ async def test_an_alert_run_reaches_first_evidence_in_two_calls(
     assert rows == [(EVENTS_SEARCH, "9001"), (EVENTS_SEARCH, "9002")], rows
     cards = [h for h in (found.catalog or {}).get("results", []) if h.type == "operation"]
     assert all(h.next is not None and h.next.op == "live.query" for h in cards), cards
-    named = {h.name for h in cards}
-    assert {f"{NS}/events/errors_by_service", f"{NS}/events/recent"} <= named, named
+    named = [h.name for h in cards]
+    assert named[:2] == [f"{NS}/events/errors_by_service", f"{NS}/events/recent"], named
     assert found.coverage is not None, found_json
     legs = {leg.leg: leg for leg in found.coverage.legs if leg.leg.startswith("live:")}
     assert set(legs) == {"live:events", "live:oncall", "live:status"}, legs

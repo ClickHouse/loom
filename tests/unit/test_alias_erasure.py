@@ -402,48 +402,22 @@ async def test_an_entry_is_matched_by_the_spellings_that_name_the_user_alone(
     directory: RecordingCH,
 ) -> None:
     """Fails when the entry list of a user erasure lacks the user id, the login handle, a
-    verified email the user's account holds alone, an email only that account stores, or
-    an alias address the directory admits as the user's; or when it holds an address
+    verified email the user's account holds alone or an alias address the directory admits
+    as the user's; or when it holds an email that account stores unverified, an address
     another account holds as its verified email, an address two accounts hold, or an
     alias address that is not proved, is removed or is held by another account."""
-    named = [
-        "lee",
-        "lee@example.com",
-        "lee@old.example.com",
-        "lee@typed.example.com",
-    ]
+    named = ["lee", "lee@example.com", "lee@old.example.com"]
     assert await saga_steps.naming_spellings("acme", "Lee", _USER_SPELLINGS) == named
     tie, accounts, aliases, admitted = directory.calls
     # The account's ties in any state, then the holders of every spelling in one read.
     assert tie.params["sub"] == "Lee" and "ifNull(active, true) = true" not in tie.sql
     assert accounts.params["names"] == accounts.params["addresses"] == _USER_SPELLINGS
-    # The aliases of the user's account, and those at the addresses that account stores.
+    # The aliases of the user's account: the read names that person and no address.
     assert "FROM loom.person_aliases" in aliases.sql and aliases.params["persons"] == ["lee"]
-    assert aliases.params["addresses"] == ["lee@example.com", "lee@typed.example.com"]
+    assert aliases.params["addresses"] == []
     assert "FROM loom.namespaces" in admitted.sql
     # Given the same spellings, the helper answers the same list for the account's verified email.
     assert await saga_steps.naming_spellings("acme", "lee@example.com", _USER_SPELLINGS) == named
-
-
-@pytest.mark.parametrize("holder", ["pat", "sam", "ray"])
-async def test_an_address_another_person_proved_as_an_alias_names_that_person(
-    directory: RecordingCH, monkeypatch: pytest.MonkeyPatch, holder: str
-) -> None:
-    """Fails when the entry list of a user erasure holds an email the user's account
-    stores unverified that another person holds as a verified alias, whatever the state
-    of that person's account and with no account under their handle: the address names
-    the person who proved it."""
-    proved = (holder, "lee@typed.example.com", alias_rows.VERIFIED)
-    monkeypatch.setitem(globals(), "_ALIASES", [*_ALIASES, proved])
-    assert await saga_steps.naming_spellings("acme", "lee", _USER_SPELLINGS) == [
-        "lee",
-        "lee@example.com",
-        "lee@old.example.com",
-    ]
-    # The last of the four reads judges the user's own aliases: it names no other person.
-    judged = ["lee", "lee@held.example.com", "lee@old.example.com"]
-    assert len(directory.calls) == 4
-    assert directory.calls[-1].params["names"] == judged
 
 
 async def test_the_entry_list_holds_the_accounts_verified_email_another_person_proved_as_an_alias(
@@ -458,9 +432,8 @@ async def test_the_entry_list_holds_the_accounts_verified_email_another_person_p
         "lee",
         "lee@example.com",
         "lee@old.example.com",
-        "lee@typed.example.com",
     ]
-    # The ties, the holders, the alias rows, then the read that judges lee's own aliases.
+    # The ties, the holders, lee's own alias rows, then the read that judges them.
     assert len(directory.calls) == 4
 
 
@@ -468,8 +441,7 @@ async def test_no_read_judges_an_alias_for_an_account_that_holds_no_verified_ali
     directory: RecordingCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a user erasure whose account holds no verified alias sends a read to
-    judge aliases, or keeps in its entry list an email the account stores unverified that
-    another person holds as a verified alias."""
+    judge aliases, or keeps in its entry list an email the account stores unverified."""
     # Of lee's alias rows, the one not proved and the removed one; pat's is verified.
     unverified = [alias for alias in _ALIASES if alias[2] != alias_rows.VERIFIED]
     proved = ("pat", "lee@typed.example.com", alias_rows.VERIFIED)
@@ -482,22 +454,34 @@ async def test_no_read_judges_an_alias_for_an_account_that_holds_no_verified_ali
     assert ["FROM loom.namespaces" in call.sql for call in directory.calls] == [True, True, False]
 
 
-async def test_the_entry_list_holds_an_unverified_email_of_the_account_the_user_proved_as_an_alias(
+async def test_the_entry_list_holds_an_email_the_account_stores_unverified_only_as_an_alias_the_directory_admits(
     directory: RecordingCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the entry list of a user erasure leaves out an email the user's account
-    stores unverified because the user holds a verified alias row at it that the directory
-    does not admit, the account having no verified email: the user's own alias takes no
-    address out of the list."""
+    """Fails when the entry list of a user erasure lacks an email the user's account
+    stores unverified that the directory admits as the user's own verified alias, the
+    account holding a verified email; when it holds that email where the directory does
+    not admit the alias, the account having no verified email; or when the user steps'
+    list holds it in either directory."""
+    own = ("lee", "lee@typed.example.com", alias_rows.VERIFIED)
+    monkeypatch.setitem(globals(), "_ALIASES", [*_ALIASES, own])
+    assert await saga_steps.folded_spellings("acme", "lee") == _NAMED_ALONE
+    assert await saga_steps.naming_spellings("acme", "lee", _NAMED_ALONE) == [
+        "lee",
+        "lee@example.com",
+        "lee@old.example.com",
+        "lee@typed.example.com",
+    ]
     # lee's account with the email lee typed as its one email, and lee's alias at it.
     typed = [row for row in _DIRECTORY if row["contact_email"] == "lee@typed.example.com"]
     monkeypatch.setitem(globals(), "_DIRECTORY", typed)
-    own = ("lee", "lee@typed.example.com", alias_rows.VERIFIED)
     monkeypatch.setitem(globals(), "_ALIASES", [own])
-    spellings = ["lee", "lee@typed.example.com"]
-    assert await saga_steps.naming_spellings("acme", "lee", spellings) == spellings
+    directory.calls.clear()
+    # The ties, then the holders: the list reads no alias row.
+    assert await saga_steps.folded_spellings("acme", "lee") == ["lee"]
+    assert len(directory.calls) == 2
+    assert await saga_steps.naming_spellings("acme", "lee", ["lee"]) == ["lee"]
     # The last of the four reads judges that alias, of an account with no verified email.
-    assert len(directory.calls) == 4
+    assert len(directory.calls) == 6
     assert directory.calls[-1].params["names"] == ["lee", "lee@typed.example.com"]
 
 
@@ -554,22 +538,17 @@ async def test_the_holders_of_each_name_are_the_accounts_the_claim_check_counts(
     assert len(directory.calls) == 1
 
 
-async def test_the_verified_pairs_are_those_of_the_persons_and_at_the_addresses(
-    directory: RecordingCH,
-) -> None:
-    """The verified aliases of a person and those at an address, whoever holds them, in one
-    read; an alias not proved or removed is no pair, and no name is no read."""
-    assert await alias_rows.verified_pairs(
-        "acme", ["lee"], ["lee@gone.example.com", "sam@old.example.com"], directory
-    ) == [
+async def test_the_verified_pairs_are_those_of_the_persons(directory: RecordingCH) -> None:
+    """The verified aliases of a person, in one read that names no address; an alias not
+    proved or removed is no pair, and no person is no read."""
+    assert await alias_rows.verified_pairs("acme", ["lee"], directory) == [
         ("lee", "lee@held.example.com"),
         ("lee", "lee@old.example.com"),
-        ("sam", "sam@old.example.com"),
     ]
-    assert await alias_rows.verified_pairs("acme", [], [], directory) == []
+    assert await alias_rows.verified_pairs("acme", [], directory) == []
     (read,) = directory.calls
     assert read.params["persons"] == ["lee"]
-    assert read.params["addresses"] == ["lee@gone.example.com", "sam@old.example.com"]
+    assert read.params["addresses"] == []
 
 
 @pytest.mark.parametrize("unread", ["FROM loom.namespaces", "FROM loom.person_aliases"])
@@ -623,8 +602,8 @@ async def test_the_ledger_step_binds_the_users_spellings_and_the_entry_list(
         (
             "acme",
             "lee",
-            ["lee", "lee@example.com", "lee@typed.example.com"],
-            ["lee", "lee@example.com", "lee@old.example.com", "lee@typed.example.com"],
+            ["lee", "lee@example.com"],
+            ["lee", "lee@example.com", "lee@old.example.com"],
         ),
         ("acme", "kim@example.com", named, named),
     ]
@@ -632,24 +611,22 @@ async def test_the_ledger_step_binds_the_users_spellings_and_the_entry_list(
 
 # -- the spellings the user steps select by --------------------------------------------------
 
-_NAMED_ALONE = ["lee", "lee@example.com", "lee@typed.example.com"]
+_NAMED_ALONE = ["lee", "lee@example.com"]
 
 
 async def test_a_users_spellings_leave_out_an_address_another_account_holds(
     directory: RecordingCH,
 ) -> None:
     """Fails when the spellings of a user erasure hold an address another account holds as
-    its verified email or one a second account holds too, or lack the user id, the login
-    handle, the account's verified email or an email only that account stores."""
+    its verified email, one a second account holds too or an email the account stores
+    unverified, or lack the user id, the login handle or the account's verified email."""
     assert await saga_steps.folded_spellings("acme", "Lee") == _NAMED_ALONE
-    tie, holders, aliases = directory.calls
+    tie, holders = directory.calls
     # The ties of the id, then the holders of every tied spelling in one read.
     assert tie.params["sub"] == "Lee" and "names" not in tie.params
     assert holders.params["names"] == holders.params["addresses"] == _USER_SPELLINGS
-    # The verified aliases at the one kept address no account holds, of no person.
-    assert "FROM loom.person_aliases" in aliases.sql
-    assert aliases.params["addresses"] == ["lee@typed.example.com"]
-    assert aliases.params["persons"] == []
+    # The list reads no alias row.
+    assert not any("loom.person_aliases" in call.sql for call in directory.calls)
 
 
 @pytest.mark.parametrize(
@@ -668,33 +645,15 @@ async def test_a_users_spellings_hold_no_handle_and_no_address_of_another_accoun
     by an address two accounts hold are more than the address, or when those of a login
     handle hold an address a second account holds too."""
     assert await saga_steps.folded_spellings("acme", user_id) == spellings
-    # The ties, then the holders: an account holds each kept spelling, so no alias is read.
+    # The ties, then the holders: the list reads no alias row.
     assert ["FROM loom.namespaces" in call.sql for call in directory.calls] == [True, True]
-
-
-@pytest.mark.parametrize(
-    ("user_id", "spellings"),
-    [("lee", ["lee", "lee@example.com"]), ("lee@typed.example.com", ["lee@typed.example.com"])],
-)
-async def test_a_users_spellings_leave_out_an_address_another_person_proved_as_an_alias(
-    directory: RecordingCH, monkeypatch: pytest.MonkeyPatch, user_id: str, spellings: list[str]
-) -> None:
-    """Fails when the spellings of a user erasure hold an email the user's account stores
-    that no account holds and another person holds as a verified alias, or when those of
-    an erasure named by that address hold the handle of the account that stores it: the
-    address names the person who proved it."""
-    proved = ("pat", "lee@typed.example.com", alias_rows.VERIFIED)
-    monkeypatch.setitem(globals(), "_ALIASES", [*_ALIASES, proved])
-    assert await saga_steps.folded_spellings("acme", user_id) == spellings
-    # The ties, the holders, then the alias rows at the address no account holds.
-    assert ["FROM loom.namespaces" in call.sql for call in directory.calls] == [True, True, False]
 
 
 @pytest.mark.parametrize(
     ("user_id", "spellings", "reads"),
     [
         ("lee@example.com", ["lee", "lee@example.com"], 2),
-        ("lee@typed.example.com", ["lee", "lee@typed.example.com"], 3),
+        ("lee@typed.example.com", ["lee@typed.example.com"], 2),
         ("kim", ["kim", "kim@example.com"], 2),
         ("sam", ["sam"], 1),
         ("sam@example.com", ["sam@example.com"], 1),
@@ -706,14 +665,82 @@ async def test_a_users_spellings_hold_what_the_directory_ties_to_them_alone(
     directory: RecordingCH, user_id: str, spellings: list[str], reads: int
 ) -> None:
     """Fails when the spellings of a user erasure lack the handle or the verified email of
-    the one account that holds the id, an email only that account stores, or, for an id
-    one active account alone stores, that account's handle; when an id the directory ties
-    nothing to (a deactivated account's, one no account has, an empty one) answers more
-    than itself; or when the list sends another count of reads than it needs: one where
-    nothing is tied (none for an empty id), the holders in a second, and the alias rows in
-    a third only where a kept address has no holder."""
+    the one account that holds the id; when an id no account holds (an email an account
+    stores unverified), or one the directory ties nothing to (a deactivated account's, one
+    no account has, an empty one), answers more than itself; or when the list sends
+    another count of reads than it needs: one where nothing is tied (none for an empty
+    id), and the holders in a second."""
     assert await saga_steps.folded_spellings("acme", user_id) == spellings
     assert len(directory.calls) == reads
+
+
+def _with_alias_of(holder: str) -> dict[str, Any]:
+    """The file's directory with a verified alias of `holder` at the email lee's account
+    stores unverified."""
+    return {"_ALIASES": [*_ALIASES, (holder, "lee@typed.example.com", alias_rows.VERIFIED)]}
+
+
+# The file's directory with an active account `ray` that stores the same email unverified.
+_RAY_STORES_IT = {
+    "_DIRECTORY": [
+        *_DIRECTORY,
+        {
+            "owner_email": "ray",
+            "contact_email": "lee@typed.example.com",
+            "active": True,
+            "verified": False,
+        },
+    ]
+}
+
+
+@pytest.mark.parametrize(
+    ("change", "user_id"),
+    [
+        *[
+            ({}, user_id)
+            for user_id in (
+                "Lee",
+                "lee@example.com",
+                "lee@typed.example.com",
+                "kim@example.com",
+                "team@example.com",
+                "pat",
+                "sam",
+                "ray",
+            )
+        ],
+        *[
+            (_with_alias_of(holder), user_id)
+            for holder in ("pat", "sam", "ray")
+            for user_id in ("lee", "lee@typed.example.com")
+        ],
+        *[(_RAY_STORES_IT, user_id) for user_id in ("lee", "lee@typed.example.com", "ray")],
+    ],
+)
+async def test_both_lists_hold_only_what_the_users_account_alone_holds(
+    directory: RecordingCH, monkeypatch: pytest.MonkeyPatch, change: dict[str, Any], user_id: str
+) -> None:
+    """Fails when a list of a user erasure holds, beside the user id, a spelling that the
+    one account holding the id does not hold alone: the user steps' list a spelling with
+    no holder, with a second holder or of an id no one account holds, the entry list a
+    spelling another account holds; when the entry list lacks a spelling of the user
+    steps' list; or when either holds an email an account stores unverified that is not
+    the id, whoever holds a verified alias at it and however many accounts store it."""
+    for name, value in change.items():
+        monkeypatch.setitem(globals(), name, value)
+    uid = user_id.lower()
+    spellings = await saga_steps.folded_spellings("acme", user_id)
+    named = await saga_steps.naming_spellings("acme", user_id, spellings)
+    assert uid in spellings and set(spellings) <= set(named)
+    holders = await alias_rows.holders_of("acme", {*spellings, *named}, directory)
+    mine = holders.get(uid, set())
+    for spelling in set(spellings) - {uid}:
+        assert len(mine) == 1 and holders.get(spelling) == mine, spelling
+    for spelling in set(named) - {uid}:
+        assert len(mine) == 1 and holders.get(spelling, mine) == mine, spelling
+    for held in (spellings, named):
+        assert "lee@typed.example.com" not in set(held) - {uid}
 
 
 async def test_the_alias_steps_find_rows_by_the_users_spellings(directory: RecordingCH) -> None:
@@ -722,10 +749,7 @@ async def test_the_alias_steps_find_rows_by_the_users_spellings(directory: Recor
     spellings, the addresses those of them the claim check counts as held."""
     named = ["kim", "kim@example.com"]
     assert await saga_steps._alias_names("acme", "kim@example.com") == (named, named)
-    assert await saga_steps._alias_names("acme", "lee") == (
-        _NAMED_ALONE,
-        ["lee", "lee@example.com"],
-    )
+    assert await saga_steps._alias_names("acme", "lee") == (_NAMED_ALONE, _NAMED_ALONE)
 
 
 async def test_the_org_identity_step_selects_by_the_users_spellings(
@@ -754,7 +778,7 @@ async def test_the_org_identity_step_selects_by_the_users_spellings(
     )
     assert await saga_steps._step_rewrite_org_identity_members_by_user("acme", "lee") == 2
     assert calls == [
-        ("erased", ["lee@example.com", "lee@typed.example.com"]),
+        ("erased", ["lee@example.com"]),
         ("rewritten", _NAMED_ALONE),
         ("deleted", _NAMED_ALONE),
     ]
@@ -782,25 +806,19 @@ async def test_the_census_and_a_step_bind_the_users_spellings(
     assert bound == [("acme", _NAMED_ALONE)] * 2
 
 
-@pytest.mark.parametrize("unread", ["the holders", "the alias rows"])
-async def test_a_step_raises_when_the_holders_or_the_alias_rows_cannot_be_read(
-    monkeypatch: pytest.MonkeyPatch, unread: str
+async def test_a_step_raises_when_the_holders_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a step of a user erasure sends a statement after the read of who holds
-    the tied spellings, or of the verified aliases at a kept address, failed: the step
-    fails closed."""
-
-    def refuse(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        raise RuntimeError("the directory cannot be read")
+    the tied spellings failed: the step fails closed."""
 
     def accounts(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         # The holders read is the registry read that binds `names`; the tie binds `sub`.
-        if unread == "the holders" and "names" in params:
-            return refuse(sql, params)
+        if "names" in params:
+            raise RuntimeError("the directory cannot be read")
         return _stored_accounts(sql, params)
 
     ch = RecordingCH().on("FROM loom.namespaces", accounts)
-    ch.on("FROM loom.person_aliases", refuse if unread == "the alias rows" else _stored_aliases)
     sent: list[tuple[Any, ...]] = []
 
     async def record(*args: Any) -> int:
@@ -821,8 +839,8 @@ async def test_a_users_spellings_are_read_from_the_heads_under_the_postgres_auth
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when, under the Postgres authority, the spellings of a user erasure are another
-    list than the ClickHouse-only one, are read in more than three fetches of the heads
-    (the ties, the holders, the alias rows), or send a ClickHouse statement."""
+    list than the ClickHouse-only one, are read in more than two fetches of the heads (the
+    ties, the holders), fetch an alias row, or send a ClickHouse statement."""
 
     async def ready(step: str) -> None:
         return None
@@ -831,8 +849,7 @@ async def test_a_users_spellings_are_read_from_the_heads_under_the_postgres_auth
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
         fetched.append((sql, args))
-        if "loom.person_aliases" in sql:
-            return _stored_aliases(sql, {"addresses": args[1], "persons": args[2]})
+        assert "loom.person_aliases" not in sql
         if "SELECT DISTINCT" in sql:
             return _stored_accounts(sql, {"names": args[1], "addresses": args[2]})
         # The tie keeps active accounts and any email, as its ClickHouse statement does.
@@ -846,10 +863,9 @@ async def test_a_users_spellings_are_read_from_the_heads_under_the_postgres_auth
     monkeypatch.setattr(saga_steps, "_default_client", lambda: ch)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     assert await saga_steps.folded_spellings("acme", "lee") == _NAMED_ALONE
-    tie, holders, aliases = fetched
+    tie, holders = fetched
     assert tie[1] == ("acme", "lee")
     assert holders[1] == ("acme", _USER_SPELLINGS, _USER_SPELLINGS)
-    assert aliases[1] == ("acme", ["lee@typed.example.com"], [])
     assert ch.calls == []
 
 
@@ -891,8 +907,7 @@ async def test_a_users_spellings_hold_no_handle_of_two_storing_accounts_and_no_h
     a deactivated one too: an account holds its login handle in any state."""
     monkeypatch.setitem(globals(), "_DIRECTORY", [*_DIRECTORY, account])
     assert await saga_steps.folded_spellings("acme", user_id) == spellings
-    # The ties, then the holders, and no alias read: the first list is the id alone, which
-    # two active accounts store, and an account holds each spelling the second keeps.
+    # The ties, then the holders: the list reads no alias row.
     assert ["FROM loom.namespaces" in call.sql for call in directory.calls] == [True, True]
 
 
@@ -919,7 +934,7 @@ def keyed(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize(
     ("user_id", "emails", "reads"),
     [
-        ("Lee", ["lee@example.com"], 4),
+        ("Lee", ["lee@example.com"], 3),
         ("team@example.com", ["team@example.com"], 3),
         ("kim@example.com", ["kim@example.com"], 3),
         ("sam@example.com", ["sam@example.com"], 2),
@@ -980,20 +995,20 @@ def _outermost(path: Path, refers: Callable[[ast.AST], bool]) -> set[str]:
     return found
 
 
-def _reads(reader: str) -> Callable[[ast.AST], bool]:
-    """Whether a node is `aliases.<reader>`, or imports that name from
-    `server.auth.aliases`: the two forms the tree reads the directory's ties in."""
+def _reads(reader: str, module: str = "aliases") -> Callable[[ast.AST], bool]:
+    """Whether a node is `<module>.<reader>`, or imports that name from
+    `server.auth.<module>`: the two forms the tree reads the directory in."""
 
     def refers(node: ast.AST) -> bool:
         if isinstance(node, ast.ImportFrom):
-            return node.module == "server.auth.aliases" and any(
+            return node.module == f"server.auth.{module}" and any(
                 name.name == reader for name in node.names
             )
         if not isinstance(node, ast.Attribute) or node.attr != reader:
             return False
         owner = node.value
-        return (isinstance(owner, ast.Name) and owner.id == "aliases") or (
-            isinstance(owner, ast.Attribute) and owner.attr == "aliases"
+        return (isinstance(owner, ast.Name) and owner.id == module) or (
+            isinstance(owner, ast.Attribute) and owner.attr == module
         )
 
     return refers
@@ -1012,15 +1027,17 @@ def test_the_erasure_reads_the_directorys_ties_through_the_users_spellings_alone
     spelling the directory ties to a subject (`aliases.spellings`) anywhere but in
     `_tied_spellings` and in the fence other planes ask (`ledger_reads.names_a_person`,
     which refuses a write for a match and selects no row), names `_tied_spellings`
-    anywhere but in `folded_spellings`, or reads the emails the directory ties to a subject
+    anywhere but in `folded_spellings`, reads the emails the directory ties to a subject
     as verified (`aliases.verified_spellings`) anywhere but in `_verified_person_hashes`,
-    which keys of them only those `folded_spellings` keeps. A new reader that selects a
-    user's rows calls `folded_spellings`: a tied spelling, a verified email too, can name
-    another account."""
+    which keys of them only those `folded_spellings` keeps, or reads who holds a spelling
+    (`alias_rows.holders_of`) anywhere but in `_held_alone`, the one rule of both lists.
+    A new reader that selects a user's rows calls `folded_spellings`: a tied spelling, a
+    verified email too, can name another account."""
     root = Path(__file__).resolve().parents[2] / "server"
     ties: dict[str, set[str]] = {}
     tied: dict[str, set[str]] = {}
     verified: dict[str, set[str]] = {}
+    holders: dict[str, set[str]] = {}
     for path in sorted([*(root / "erasure").rglob("*.py"), root / "cli" / "hygiene.py"]):
         module = path.relative_to(root).as_posix()
         if found := _outermost(path, _reads("spellings")):
@@ -1029,9 +1046,12 @@ def test_the_erasure_reads_the_directorys_ties_through_the_users_spellings_alone
             tied[module] = found
         if found := _outermost(path, _reads("verified_spellings")):
             verified[module] = found
+        if found := _outermost(path, _reads("holders_of", "alias_rows")):
+            holders[module] = found
     assert ties == {
         "erasure/app/ledger_reads.py": {"names_a_person"},
         "erasure/app/saga_steps.py": {"_tied_spellings"},
     }
     assert tied == {"erasure/app/saga_steps.py": {"folded_spellings"}}
     assert verified == {"erasure/app/saga_steps.py": {"_verified_person_hashes"}}
+    assert holders == {"erasure/app/saga_steps.py": {"_held_alone"}}

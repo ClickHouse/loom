@@ -1,7 +1,8 @@
 """`insights.query` over named document sets against a running server: a set holds the
 documents a `knowledge.search` ordered by date lists with the same filters, paged to its
 end, and no text, and no document for a match in a chunk hidden from agents; a statement
-reads eight sets at once; a set past its cap is cut and flagged while the statement runs;
+reads eight sets at once; a categorisation counts each member of a set under the first of
+six other sets that holds it; a set past its cap is cut and flagged while the statement runs;
 a statement and its sets must name each other, and a raised limit on the sets serves at
 once; and two calls that send a set of the same name each read only their own members.
 
@@ -16,6 +17,7 @@ import hashlib
 import json
 import time
 import uuid
+from collections import Counter
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
@@ -261,6 +263,37 @@ def test_eight_sets_run_in_one_statement(
         zip(names, range(1, 9), strict=True)
     )
     assert len(answer["statement"].split("\n")) == 9
+
+
+def test_a_categorisation_counts_each_member_under_the_first_set_that_holds_it(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    # Fails when a member is counted under a set other than the first that holds it, under
+    # two labels or none, or when a document outside the base set is counted.
+    org = unique_org("insights-sets-first")
+    token = mint_test_token(org=org, namespaces=[NS])
+    # Member n of the base set carries tag `c<k>` for each bit k set in n, so the six
+    # sets overlap in every combination; two documents outside the base carry all six.
+    tags = {f"in-{n:02d}": ["base", *(f"c{k}" for k in range(6) if n >> k & 1)] for n in range(64)}
+    tags |= {f"out-{n}": [f"c{k}" for k in range(6)] for n in range(2)}
+    _write(control_plane_url, token, org, {uri: (OOM, held) for uri, held in tags.items()})
+    order = [3, 0, 5, 1, 4, 2]
+    cases = ", ".join(f"source_uri IN docs_c{k}, 'label_{k}'" for k in order)
+    sql = (
+        f"SELECT multiIf({cases}, 'other') AS category, count() AS n FROM docs_base "
+        "GROUP BY category ORDER BY n DESC"
+    )
+    sets = {"base": {"tags": ["base"]}, **{f"c{k}": {"tags": [f"c{k}"]} for k in range(6)}}
+    answer = _answer(control_plane_url, token, org, sql, sets)
+    expected = Counter(
+        next((f"label_{k}" for k in order if f"c{k}" in held), "other")
+        for held in tags.values()
+        if "base" in held
+    )
+    assert [c["name"] for c in answer["columns"]] == ["category", "n"]
+    assert dict(answer["rows"]) == expected and len(answer["rows"]) == len(expected)
+    documents = {r["name"]: r["documents"] for r in answer["doc_sets"]}
+    assert sum(n for _, n in answer["rows"]) == documents["base"] == 64
 
 
 def test_a_set_over_its_cap_is_flagged_and_the_statement_still_runs(

@@ -347,3 +347,25 @@ describe("the Overview's unfurl row", () => {
     expect(screen.queryByRole("button", { name: "Edit unfurl links" })).toBeNull();
   });
 });
+
+/** The value beside a label of the Overview's list: the <dd> after its <dt>. */
+const rowValue = (label: string) => screen.getByText(label, { selector: "dt" }).nextElementSibling;
+
+describe("the Overview's terms and window", () => {
+  // Fails when an attested Drive source that keeps no window shows a window beside its
+  // lifted terms, or one that sets its own window loses its row.
+  it("shows an attested source's lifted terms, and a window only when it sets one", async () => {
+    const attested: KnowledgeSourceDetail = {
+      ...DETAIL,
+      terms_attested_at: "2026-12-02T09:00:00Z",
+      kind_options: { include_comments: false, rolling_days: null, rolling_rederive: null },
+    };
+    const { rerender } = render(overview(attested));
+    await screen.findByText(/^Content:/, {}, { timeout: 5000 });
+    expect(rowValue("Terms")).toHaveTextContent("No limit (attested Dec 2, 2026)");
+    expect(screen.queryByText("Derived copies", { selector: "dt" })).toBeNull();
+    rerender(overview({ ...attested, kind_options: { rolling_days: 60, rolling_rederive: true } }));
+    expect(rowValue("Derived copies")).toHaveTextContent("Copies re-derived before they are 60 days old");
+    expect(rowValue("Terms")).toHaveTextContent("No limit (attested Dec 2, 2026)");
+  });
+});

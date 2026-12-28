@@ -2109,6 +2109,8 @@ One document source: its items, sync state, documents and who reads its copies.
 | `repo` | `str` | The repository id the source's documents are tagged `repo:<id>` with; '' none. |
 | `kind_options` | `KnowledgeSourceKindOptions \| None` | A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker source) and for a caller not shown the items. |
 | `author_tag_types` | `list[str] \| None` | The document item types (metadata `source_item_type`, '' for a kind's plain documents) the stored `author_tags` choice covers; None when `kind_options` is. |
+| `terms_attested_at` | `str` | When an org admin recorded the content owner's written permission for the source (kind_options.terms_attestation), ISO UTC; '' with none, and for a caller not shown the items. |
+| `removal_purges` | `bool` | Whether removing the source deletes every copy it wrote for good, whatever delete_documents says: a rolling source's terms keep no copy once it is removed. |
 | `worker` | `KnowledgeSourceWorker \| None` | A source worker's registration: how it reads and what it runs on; None for every other source. |
 | `assignment` | `KnowledgeSourceAssignment \| None` | The assignment of a source assigned to a worker subject, as the subject that assigned it wrote it; None for any other caller and every other source. |
 | `exclusions` | `list[KnowledgeSourceExclusion]` | The documents the source's exclusion list keeps out of it, in the order they were excluded, at most 1,000; [] for a list that cannot be read, and for a mirrored source, whose list is withheld. |
@@ -2315,8 +2317,8 @@ Present your own connected account to an observed source, or stop presenting.
 | `source_id` | `UUID` | required | The observed source's id, as knowledge.source.list with presentable answers it. |
 | `present` | `bool` | required | true presents your connected account of the source's kind to it; false stops presenting. |
 | `notice_version` | `int \| None` | `None` | With present true, required: the version of the notice you were shown, as knowledge.source.list with presentable names it; another version is refused with preview_changed. |
-| `single_presenter_opt_in` | `bool` | `False` | With present true: store the items only you can open in this source, readable by you only; default false. |
-| `opt_in_spaces` | `list[str]` | *(computed)* | With present true: the upstream spaces whose items only you can open are stored, readable by you only, when single_presenter_opt_in is false; default none. |
+| `single_presenter_opt_in` | `bool` | `False` | With present true: store the items no other presenter can open in this source, readable by you only; default false. |
+| `opt_in_spaces` | `list[str]` | *(computed)* | With present true: the upstream spaces whose items no other presenter can open are stored, readable by you only, when single_presenter_opt_in is false; default none. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

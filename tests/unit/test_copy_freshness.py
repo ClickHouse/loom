@@ -627,9 +627,9 @@ def test_every_chunk_statement_goes_through_the_checked_where() -> None:
     counts the namespaces an audience cut, in `_label_nearest`, which counts the shadow
     rows it withheld for their label, and in `_copy_where`, the same scope over the copy
     rows, which `_scanned` leaves the withheld documents out of as it does the chunks' and
-    `_cut_scan` does not. The two counts scan through `_nearest_keys`, which answers keys
-    and distances alone and which nothing else calls: they serve no row and count each
-    whatever the state of its copies. A leg added later cannot read without the check."""
+    `_cut_scan` does not. The two counts' scans of `loom.chunks` go through `_nearest_keys`,
+    which answers keys and distances alone and which nothing else calls: they serve no row
+    and count each whatever the state of its copies. A leg added later cannot read without the check."""
     # A function nested in another is read as part of it.
     functions = {
         node.name: node

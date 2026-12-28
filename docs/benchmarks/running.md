@@ -2080,12 +2080,13 @@ verdict exits 1.
 capacity class and can store them ([results](./results.md#class-run)). It spends: the
 server embeds every probe query with the corpus's model, and the legs beside the load mix
 replay its `assistant.ask` answers, so the run takes a spend cap. A run that will store
-settings needs a listed corpus at its own width:
+settings needs a listed corpus at its own width, and one for admission the report of a
+passed restore drill ([below](#a-class-runs-restore-drill)):
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_class.py --capacity-class 10m \
     --corpus <name> --corpus-dir <dir> --dim <width> --tokens tokens.json \
-    --spend-cap-usd <cap> --admission
+    --spend-cap-usd <cap> --admission --drill-report drill.json
 ```
 
 This run measures every leg but the failover, labelled and governance legs, so it admits
@@ -2105,11 +2106,12 @@ documents scope it loaded through the server, and refuses a server that returns 
 clusters is off or stalled, and the `cold` and `backfill` legs while no process runs it.
 `--tokens` is the load mix's tokens file ([documents load mix](#documents-load-mix));
 its `admin` token is a platform admin's, which the settings ops need. `--leg` runs one
-leg, and may be repeated, or every leg with `--leg all`; the legs `thresholds`, `metadata-filter`, `concurrency`,
-`scoped`, `stored-bytes`, `lexical`, `literal`, `cold` and `backfill` run beside the
-load mix, so the corpus that `--shape` names (`full` by default) is loaded first. A
-scope's namespace stays for the next run, so a second run of the same class loads
-nothing. The report is written as each row is judged, to
+leg, and may be repeated, or every leg of the class with `--leg all`; a leg that does not
+run at the class, `ivf-vs-scan` at `10m`, is refused. The legs `thresholds`,
+`metadata-filter`, `concurrency`, `scoped`, `stored-bytes`, `lexical`, `literal`, `cold`
+and `backfill` run beside the load mix, so the corpus that `--shape` names (`full` by
+default) is loaded first. A scope's namespace stays for the next run, so a second run of
+the same class loads nothing. The report is written as each row is judged, to
 `bench/out/documents_scale/class-<class>.json` unless `--out` names another file.
 
 The `cold` leg restarts ClickHouse replicas through an operator's
@@ -2145,6 +2147,81 @@ graph tables take a new quantization only at the next embedding rebuild, and unt
 the memory budget prices each at the quantization it declares. A column's codec is held
 in its table's definition, so the run reports it and sets nothing for it.
 
+A run that admits a deployment to its class takes `--admission` and every leg
+(`--leg all`) on the reference shape: the class's scopes loaded from a listed corpus at
+the sizes the class sets ([results](./results.md#class-run)), beside the load mix's
+`full` corpus (`--shape full`, the default). `--admission` with another `--shape` stops the run before
+any leg, with exit status 3. The report's header and its `admission` block record the
+load mix's corpus as `shape`. The block lists each target the class publishes with its
+measured value, the verdict of each leg that runs at the class, the failover, labelled
+and governance legs included, and the memory authorities a passing failover row proved
+([overview](./overview.md)). `ivf-vs-scan` runs at `100m` only, so a `10m` run leaves it
+out of its legs, its verdict and its block. The warm vector targets read the documents
+graph's cell at the `ef` and rescore multiplier the `graph` leg chose for every class,
+and the metadata-filtered p95 the slowest filter on either method of the chosen filter
+cell. The lexical and literal targets read those legs' p95 and CPU, the cold vector
+target the slowest method's p95 over the cold leg's restarts, and the sync rate the
+documents an hour the `backfill` leg wrote. The knowledge targets read the load mix's
+`search.plain` p95 and p99, the permission-filtered target its `search.permissioned`
+p95, and the link targets its `links.depth1` and `links.walk3` p95, each the worst over
+every leg the mix ran beside. The report's `mix` keeps, per entry, its worst p95 and p99
+and the count of windows that sent it a call, by its verdict in each. Such a target is
+measured only once a window passed its entry and each other window passed it too or read
+`unresolved`, as a window too short to bound the entry's bar does: a window that failed
+the entry, on a bar or on its errors, or answered none of its calls, leaves the target
+unmeasured. A target nothing measured reads `measured: null` and is not met, and six
+targets are read from nothing yet (`SOURCES` in `bench/documents_scale_class.py`
+reads them as unmeasured): `unfiltered_p95_ms`, `backfill_days`, `memory_search_p95_ms`,
+`code_search_p95_ms`, `conversations_p95_ms` and `other_p95_ms`. So no class run reads
+admissible until legs measure them. A run whose verdict is not `pass`, as when a sweep
+left a setting moved, is not admissible either, nor is one without a passing failover row
+of each memory authority ([failover leg](#failover-leg)). Only when a report reads
+`admissible: true` does the run print
+`admit: set capacity_class to <class> through settings.set`; a platform admin of a
+deployment of that release then sets `capacity_class`
+([capacity class](../operations/monitoring.md#capacity-class)). A report that is not
+admissible names the targets not met or not measured, the legs that did not pass, the
+memory authorities not proved, the run's verdict and the drill's verdict, leaves the
+setting as it is, and exits with status 3 even when every row passed.
+
+#### A class run's restore drill
+
+The recovery time of a class is one of its objectives, so an admission run takes
+`--drill-report`: the report of a [restore drill](../operations/backup-and-recovery.md#the-restore-drill)
+of the class-run deployment's own backups, at the class, by the build the server under
+test serves. The run reads it before it stages the corpus, and exits with status 3,
+naming the reason, when the flag or the file is missing, when the file is no drill
+report, or when the drill is of another class, did not pass, or ran another build: its
+`loom_version` older or newer than the `version` the server's `/v1/health` answers. The
+`admission` block records the drill as `restore_drill`: its verdict, its end, its build,
+its total time against the class's bound (`total_s`, `bound_s`), the vector indexes the
+reconcile reset (`index_resets`) and each vector class's rebuild (`index_rebuild`). The
+block is admissible only with a drill that passed.
+
+The drill needs, on the class-run deployment, a
+[governance journal store](../operations/backup-and-recovery.md#governance-journal-store),
+which the drill reconciles from, and a `backup_destination`
+([native backups](../operations/backup-and-recovery.md#native-backups)); and a drill
+deployment with a ClickHouse of its own, whose Keeper or `keeper_map_path_prefix` is its
+own, and the other stores the drill lists. Then, in this order:
+
+1. Load the class's corpus on the class-run deployment: a run of the class without
+   `--admission` loads its scopes and the load mix's corpus, which stay for the next run.
+2. Back up every group there with `loom backup run`.
+3. On the drill deployment, restore those backups, with the path `loom backup run`
+   printed for each group:
+
+   ```bash
+   loom restore-drill run --capacity-class <class> \
+     --from governance=<path> --from memory=<path> --from content=<path> \
+     --report drill.json
+   ```
+
+4. Start the class run with `--admission --drill-report drill.json --leg all` and the
+   extra legs' flags ([below](#class-run-failover-labelled-and-governance-legs)).
+
+In this order, the drill times the restore of the same corpus the class run measures.
+
 ### Class run: failover, labelled and governance legs
 
 The class run runs three more legs only when `--leg` names them or `--leg all` is given,
@@ -2174,7 +2251,8 @@ PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_class.py --capacity-class
 Add `--dry-run` to the same command to check it first. It sends no request, prints the
 legs in the order they run, the corpus admission and each precondition it can read
 offline (the tokens file, the server URL, the shape file, the earlier report and its
-rates, the ops each extra leg needs), and exits 0 when each holds, else 3. A governance
+rates, the ops each extra leg needs, and with `--admission` the shape and the drill
+report, all but the drill's build), and exits 0 when each holds, else 3. A governance
 leg without `--plan-rates`, or with a report that holds no rates, exits 3.
 
 Every row the legs write is in the bench org. Every setting a leg changes is set back

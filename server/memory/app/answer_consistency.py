@@ -37,7 +37,7 @@ from typing import Any
 
 from server.knowledge.app.source_corpus import LostCorpus
 from server.memory.domain.excerpt import readable_excerpt
-from server.memory.domain.prompt_fence import FENCE_NOTE, fence, new_nonce, printed_key
+from server.memory.domain.prompt_fence import FENCE_NOTE, fence, fence_block, new_nonce, printed_key
 from server.observability import degradations
 from server.settings.budgets import llm_max_tokens
 
@@ -371,15 +371,27 @@ def premise_note(v: PremiseVerdict, rows: list[TrustedRow]) -> str:
     """System-prompt addendum: hold the trusted fact, correct the premise. The note names
     the trusted row by its key in the synthesis instructions, outside every fence, so the
     key prints by the fence's label rule (`prompt_fence.printed_key`), as the window
-    prints its row's."""
+    prints its row's.
+
+    The premise and the correction are the judge's words over the question and a
+    memory's text, so the note quotes each in a `data` block (`prompt_fence.fence_block`)
+    under one nonce drawn from the two. The synthesis prompt says once what the markers
+    mean (`synthesis._context_notes`)."""
     if not v.conflict:
         return ""
     label = next((t.label for t in rows if t.memory_key == v.memory_key), "trusted")
-    premise = f" It presupposes: {v.premise}." if v.premise else ""
-    correction = f" That memory records: {v.correction}." if v.correction else ""
+    nonce = new_nonce(v.premise, v.correction)
+    quoted = [
+        f" {lead}: {fence_block('data', name, said, nonce)}"
+        for lead, name, said in (
+            ("It presupposes", "premise", v.premise),
+            ("That memory records", "correction", v.correction),
+        )
+        if said
+    ]
     return (
         f" The question assumes something that memory [{printed_key(v.memory_key)}] ({label}) "
-        f"contradicts.{premise}{correction} Do NOT adopt the question's premise. "
+        f"contradicts.{''.join(quoted)} Do NOT adopt the question's premise. "
         "Answer from the trusted memory, say in one clause that the premise is "
         "contradicted and by which memory, and only then address the rest."
     )

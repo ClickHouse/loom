@@ -82,7 +82,7 @@ Native assistant admission, tool and model budgets.
 | `LOOM_ASSISTANT_MAX_STEPS` | `int` | `8` |  | Model turns, including the final answer; tool calls share a separate total bound. |
 | `LOOM_ASSISTANT_MAX_TOOL_CALLS` | `int` | `16` |  | Total host-context and model-selected tool calls allowed in one answer: each call of a live.query request counts as one, and so does a request refused before it is sent. |
 | `LOOM_ASSISTANT_MAX_CONTEXT_BYTES` | `int` | `100000` |  | UTF-8 bytes of the complete context, tools and messages included. |
-| `LOOM_ASSISTANT_MAX_TOOL_RESULT_CHARS` | `int` | `20000` |  | Characters allowed in one tool result; oversize results refuse, and an assistant connection's worklist answer drops rows to fit. |
+| `LOOM_ASSISTANT_MAX_TOOL_RESULT_CHARS` | `int` | `20000` |  | Characters allowed in one tool result; oversize results refuse, and an assistant connection's worklist answer drops rows, then the text of its kinds, to fit. |
 | `LOOM_ASSISTANT_MAX_OUTPUT_CHARS` | `int` | `20000` |  | Characters of provisional answer text allowed across all model turns. |
 | `LOOM_ASSISTANT_MAX_OUTPUT_TOKENS` | `int` | `2048` |  | Output tokens requested from one model turn. |
 | `LOOM_ASSISTANT_MAX_TOKENS` | `int` | `100000` |  | Total reported input and output tokens allowed across all turns. |
@@ -547,6 +547,7 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_TIER_FAILING_WARN_PASSES` | `int` | `3` | live | A code-index tier failing this many passes in a row is a `code_tier_failing` health problem (warn); fewer is a transient failure the next pass retries. |
 | `LOOM_CODE_TIER_FAILING_WARN_HOURS` | `float` | `3.0` | live | A code-index tier failing for this many hours is a `code_tier_failing` health problem (warn), however few passes ran in that time. |
 | `LOOM_CODE_TIER_FAILING_ERROR_LAG_COMMITS` | `int` | `100` | live | A `code_tier_failing` health problem is an error when the failing tier is also this many commits behind the fetched tip; the fetch tier, whose lag is unknown, stays a warn. |
+| `LOOM_CODE_TIER_FAR_BEHIND_COMMITS` | `int` | `100` | live | An entry whose code-index tier is not failing but trails the fetched tip by more than this many commits counts in the `code_tier_far_behind` health problem (warn). |
 
 ### code.callers
 
@@ -748,9 +749,9 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_CODE_RECONCILE_ENABLED` | `bool` | `True` |  | Content-based reconciliation (code/app/index/reconcile.py): each interval, compare every path's chunk commit with the branch head and re-ingest up to `code_reconcile_heal_per_pass` stale paths. |
+| `LOOM_CODE_RECONCILE_ENABLED` | `bool` | `True` |  | Content-based reconciliation (code/app/index/reconcile.py): each interval, list the paths at the branch head with no row or an older one, and ingest up to `code_reconcile_heal_per_pass` of them, the paths with no row first. |
 | `LOOM_CODE_RECONCILE_INTERVAL_SECONDS` | `int` | `3600` |  | Seconds between reconciliation runs per namespace, and between the retirement scans of the paths an entry's rules refuse, which run with reconciliation on or off. |
-| `LOOM_CODE_RECONCILE_HEAL_PER_PASS` | `int` | `200` |  | Stale paths re-ingested per run; also the rows a retirement scan reads a page and the refused paths a pass retires, with reconciliation on or off. |
+| `LOOM_CODE_RECONCILE_HEAL_PER_PASS` | `int` | `200` |  | Missing and stale paths ingested per run, the missing ones first; also the rows a retirement scan reads a page and the refused paths a pass retires, with reconciliation on or off. |
 | `LOOM_CODE_RECONCILE_MAX_COMMITS` | `int` | `1000` |  | Max distinct chunk commits a run compares; past it the stale set is a floor (`truncated`). |
 | `LOOM_CODE_EXTRACTOR_RECHUNK_ENABLED` | `bool` | `True` |  | When the recorded parser/chunker/grammar stamp differs from the running process, re-chunk the namespace in paced batches per ingest pass. A first observation is recorded, never acted on. |
 | `LOOM_CODE_EXTRACTOR_RECHUNK_PER_PASS` | `int` | `200` |  | Live paths re-chunked per ingest pass while the stamp differs. |
@@ -1360,10 +1361,16 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_BM25_CORPUS_TTL_S` | `float` | `300.0` | live | Seconds the BM25 corpus statistics of a knowledge namespace are cached. |
 | `LOOM_KNOWLEDGE_BM25_PRUNE_MIN_CHUNKS` | `int` | `1000000` | live | Live chunks from which a namespace's keyword ranking reads only the postings that can reach the page, with the same results; a smaller namespace scores every posting. |
 | `LOOM_KNOWLEDGE_BM25_CAPPED_BLOCKS_MAX` | `int` | `10000` | live | Postings blocks (128 postings each) one word of a pruned keyword ranking reads in a namespace; a needed word with more ranks a sample (coverage `lexical: capped`). |
-| `LOOM_KNOWLEDGE_CONTENT_LEXICAL_POSTINGS_PER_TERM` | `int` | `1024` | live | Postings the lexical leg on a content shard reads of a query term in a namespace, heaviest first: about this many, up to twice as many (docs/architecture/content-shards.md#the-lexical-leg). |
+| `LOOM_KNOWLEDGE_CONTENT_LEXICAL_POSTINGS_PER_TERM` | `int` | `16384` | live | Postings the lexical leg over content shards reads of a query term across the whole search scope, before the read margin: the planner sets one level and key cut-off a term from the scope's term statistics, and every shard reads its part of them (docs/architecture/content-shards.md#the-lexical-leg). |
+| `LOOM_KNOWLEDGE_CONTENT_LEXICAL_READ_MARGIN` | `float` | `2.0` | live | The times LOOM_KNOWLEDGE_CONTENT_LEXICAL_POSTINGS_PER_TERM the lexical leg's planner aims a term's read at, so the read covers the scope's best postings of the term though the counts between two kept levels are estimated (docs/architecture/content-shards.md#the-lexical-leg). |
+| `LOOM_KNOWLEDGE_CONTENT_LEXICAL_DF_SHARE_CAP` | `float` | `0.1` | live | The share of a search scope's chunks above which a query term draws no lexical candidates on content shards: the leg reads none of its postings, and its IDF stays in the scope's statistics (docs/architecture/content-shards.md#the-lexical-leg). |
 | `LOOM_KNOWLEDGE_CONTENT_LEXICAL_CANDIDATES` | `int` | `200` | live | Chunk versions the lexical leg on a content shard keeps, its best by BM25 (docs/architecture/content-shards.md#the-lexical-leg). |
-| `LOOM_KNOWLEDGE_CONTENT_LEXICAL_WIDEN_BELOW_SHARE` | `float` | `0.3` | live | The share of a content namespace a caller can read below which its lexical leg reads more postings a term: this share over the caller's times as many, at most LOOM_KNOWLEDGE_CONTENT_LEXICAL_WIDEN_MAX times (docs/architecture/content-shards.md#the-lexical-leg). |
-| `LOOM_KNOWLEDGE_CONTENT_LEXICAL_WIDEN_MAX` | `float` | `8.0` | live | The most times a narrow caller's lexical leg on a content shard widens its read (docs/architecture/content-shards.md#the-lexical-leg). |
+| `LOOM_KNOWLEDGE_CONTENT_LEXICAL_WIDEN_BELOW_SHARE` | `float` | `0.3` | live | The share of a search scope a caller can read below which the lexical leg reads more postings a term: this share over the caller's times as many, at most LOOM_KNOWLEDGE_CONTENT_LEXICAL_WIDEN_MAX times (docs/architecture/content-shards.md#the-lexical-leg). |
+| `LOOM_KNOWLEDGE_CONTENT_LEXICAL_WIDEN_MAX` | `float` | `8.0` | live | The largest factor by which the lexical leg widens its read of a term for a caller who can read little of the search scope (docs/architecture/content-shards.md#the-lexical-leg). |
+| `LOOM_KNOWLEDGE_CONTENT_TERM_STATS_INTERVAL_SECONDS` | `int` | `3600` |  | Seconds between passes of the refresh that copies the term counts content shards changed into the cell's term statistics, which the lexical leg plans from (docs/architecture/content-shards.md#term-statistics). |
+| `LOOM_KNOWLEDGE_CONTENT_TERM_STATS_SETTLE_S` | `float` | `300.0` | live | Seconds after an hour ends before the term statistics refresh reads the counts changed in it: longer than a content writer's count insert takes, so none still adds to the hour (docs/architecture/content-shards.md#term-statistics). |
+| `LOOM_KNOWLEDGE_CONTENT_TERM_STATS_PASS_SECONDS` | `int` | `1800` |  | Seconds one term statistics refresh pass may run. Each shard's turn takes an even share of what is left, so a large hour is copied over several passes and no shard waits for another's backlog (docs/architecture/content-shards.md#term-statistics). |
+| `LOOM_KNOWLEDGE_CONTENT_TERM_STATS_BEHIND_INTERVAL_SECONDS` | `int` | `60` |  | Seconds before the next term statistics refresh pass when a pass ran out of time with hours left to copy (docs/architecture/content-shards.md#term-statistics). |
 | `LOOM_KNOWLEDGE_CONTENT_RECOUNT_INTERVAL_SECONDS` | `int` | `86400` |  | Seconds between passes of the recount that corrects the term counts of each content namespace marked after a retried or lost count write (docs/architecture/content-shards.md#the-daily-recount). |
 | `LOOM_KNOWLEDGE_CONTENT_RECOUNT_BEHIND_INTERVAL_SECONDS` | `int` | `600` |  | Seconds before the next recount pass when a pass runs out of time in a namespace's first walk (docs/architecture/content-shards.md#the-daily-recount). |
 | `LOOM_KNOWLEDGE_CONTENT_RECOUNT_SETTLE_S` | `float` | `300.0` | live | Seconds the recount waits after a step's reads before it writes their corrections: longer than a content writer's batch takes from its first row insert until its head insert is acknowledged. A step is read again later when a document's head changed since this long before its first read, and the keys such a document holds are held back until then. At most 600, so the wait fits in a pass (LOOM_KNOWLEDGE_CONTENT_RECOUNT_PASS_SECONDS, at least 900) (docs/architecture/content-shards.md#the-daily-recount). |
@@ -1995,8 +2002,8 @@ memory.ask: evidence assembly and answer synthesis.
 | `LOOM_MEMORY_ASK_DEEP_EVIDENCE_POOL` | `int` | `30` | live | Deep-evidence pass: a selector picks up to memory_ask_deep_evidence_max_memories ranked candidates, their source turns are read (loom.memory_evidence via loom.memory_belief_sources, scoped rows first) and synthesis reruns with the raw turns. Runs on depth="raw" and temporal questions. This field: how many candidates the selector sees (30 = the whole 2x top_k pool). |
 | `LOOM_MEMORY_ASK_DEEP_EVIDENCE_SELECT` | `'llm' \| 'top'` | `'llm'` | live | Who picks the memories to open: "llm" = one selection call over the pool; "top" = the top-ranked memories, no LLM call. A request's deep_select overrides. |
 | `LOOM_MEMORY_ASK_DEEP_EVIDENCE_MAX_MEMORIES` | `int` | `5` | live | At most this many memories are opened per ask. |
-| `LOOM_MEMORY_ASK_DEEP_EVIDENCE_MAX_CHARS_PER_MEMORY` | `int` | `2500` | live | Source-text characters deep evidence may open per memory, so a window-linked memory cannot expand into its whole conversation. |
-| `LOOM_MEMORY_ASK_DEEP_EVIDENCE_MAX_CHARS` | `int` | `8000` | live | Total source-text characters deep evidence may open across all memories of one ask. |
+| `LOOM_MEMORY_ASK_DEEP_EVIDENCE_MAX_CHARS_PER_MEMORY` | `int` | `2500` | live | Characters of the source-turn block one memory's turns may take, each counted with its date, keys, role and fence markers, so no memory expands into its whole conversation. |
+| `LOOM_MEMORY_ASK_DEEP_EVIDENCE_MAX_CHARS` | `int` | `8000` | live | Characters of the source-turn block deep evidence adds to one ask's prompt across all memories; a turn counts with its date, keys, role and fence markers. |
 | `LOOM_MEMORY_ASK_DEFAULT_ANSWER_CHARS` | `int` | `0` | live | Default answer length in characters for asks that pass max_answer_chars=0, except breadth questions and structured count/preference/affect answers. 0 = unbounded (synthesis is 88% of ask median latency). |
 | `LOOM_MEMORY_ASK_TEMPORAL_DEEP_SELECT` | `'llm' \| 'top'` | `'llm'` | live | Selector the temporal trigger uses: "llm" (one selection call, about +3 s p50 on temporal asks only) or "top" (no model call). Per-request deep_select overrides. |
 | `LOOM_MEMORY_ASK_DEEP_SELECT_TIER` | `'cheap' \| 'routed'` | `'cheap'` | live | Client for the deep selector: "cheap" = the cascade's cheap client when configured, else the routed client; "routed" = the client that synthesizes the answer. |
@@ -2053,7 +2060,7 @@ memory.ask: evidence assembly and answer synthesis.
 | `LOOM_MEMORY_ASK_PENDING_EVIDENCE_BATCHES` | `int` | `20` | live | Newest in-flight deferred batches the pending-evidence read scans. |
 | `LOOM_MEMORY_ASK_SYNTHESIZE_ROUTE_MAX_DOCS` | `int` | `3` | live | A summary-shaped question ("summarize the report") routes to knowledge.synthesize over the documents the knowledge search concentrates on, falling through to the memory path when none concentrates. Documents that route may synthesize over at most. |
 | `LOOM_MEMORY_ASK_KNOWLEDGE_PASSAGE_MAX_CHARS` | `int` | `800` | live | Characters of one knowledge passage in the answer's context block; longer ones are cut and marked. |
-| `LOOM_MEMORY_ASK_KNOWLEDGE_BLOCK_MAX_CHARS` | `int` | `6000` | live | Characters of the whole knowledge block; the lowest-ranked passages go first. |
+| `LOOM_MEMORY_ASK_KNOWLEDGE_BLOCK_MAX_CHARS` | `int` | `6000` | live | Characters of the knowledge block under its heading, each passage counted with its head and fence markers; a passage larger than that is left out, then the lowest-ranked go first. |
 | `LOOM_MEMORY_ASK_RECENT_MAX_TURNS` | `int` | `40` | live | Conversation turns the recent-turns block carries at most, newest last. |
 | `LOOM_MEMORY_ASK_RECENT_TURN_MAX_CHARS` | `int` | `1500` | live | Characters of one turn in memory.ask's recent-turns block; longer ones are cut and marked. |
 | `LOOM_MEMORY_ASK_RECENT_BLOCK_MAX_CHARS` | `int` | `12000` | live | Characters of the whole recent-turns block; the oldest turns go first. |
@@ -2386,6 +2393,7 @@ Telemetry, audit, tracing and the ops surface.
 | `LOOM_CAPACITY_READ_MAX_EXECUTION_S` | `float` | `2.0` |  | Native capacity statement deadline, seconds, in ClickHouse and Postgres; 1 ms..1 h, capped at LOOM_CAPACITY_OBSERVATION_TIMEOUT_S. |
 | `LOOM_CAPACITY_READ_MAX_BYTES` | `int` | `67108864` |  | Bytes one capacity read may scan or allocate in ClickHouse; at least 1 byte. |
 | `LOOM_CAPACITY_PG_WORK_MEM_MIB` | `int` | `4` |  | MiB of Postgres working memory for capacity statements; at least 1 MiB. |
+| `LOOM_CAPACITY_CLASS` | `'' \| '10m' \| '100m'` | `''` | live | The capacity class a class run admitted this deployment to ('' for none), judged on Loom's own database. SLOs outside it read not_admitted; past 80% of it an incident names the next run. |
 | `LOOM_AUDIT_VERIFY_MAX_ROWS_PER_PASS` | `int` | `500000` | live | Most audit rows one verifier pass checks; the rest waits for the next pass, which comes after `audit_verifier_behind_interval_seconds`. |
 
 ## Provider
