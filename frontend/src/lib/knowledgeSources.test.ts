@@ -38,6 +38,7 @@ import {
   credentialLabel,
   cutLine,
   durationWords,
+  observedLines,
   emptyAssignmentDraft,
   emptySourceForm,
   evidenceWords,
@@ -2630,6 +2631,43 @@ describe("an assignment typed in Add a source", () => {
       ownerWebhook: "",
       derived: false,
     });
+  });
+});
+
+describe("an observed source's presenters", () => {
+  // Fails when a count of nobody is shown, or the cadence and requests line is dropped.
+  it("words the counts it has and always the cadence", () => {
+    expect(
+      observedLines({
+        presenters: 12,
+        stale: 2,
+        waiting: 1,
+        in_progress: 3,
+        cadence_s: 1800,
+        smallest_cadence_s: 900,
+        listing_requests_per_day: 4800,
+      }),
+    ).toEqual([
+      "12 people presenting their own account",
+      "3 still on their first listing",
+      "2 past the listing bound: they read nothing until their next listing",
+      "1 person waiting until the source's rate can list them",
+      "Each listed every 30 minutes (the rate meets 15 minutes at the least) · about 4,800 listing requests a day",
+    ]);
+    expect(
+      observedLines({
+        presenters: 1,
+        stale: 0,
+        waiting: 0,
+        in_progress: 0,
+        cadence_s: 3600,
+        smallest_cadence_s: 900,
+        listing_requests_per_day: 24,
+      }),
+    ).toEqual([
+      "1 person presenting their own account",
+      "Each listed every 1 hour (the rate meets 15 minutes at the least) · about 24 listing requests a day",
+    ]);
   });
 });
 

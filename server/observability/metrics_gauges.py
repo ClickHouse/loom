@@ -172,6 +172,12 @@ class SourceFreshness:
 # callbacks read it without a lock.
 _source_freshness: SourceFreshness | None = None
 
+# The observed sources' presenters, as the sync pass last published them
+# (`observed_listing.publish`): (kind, state) -> presenters, and kind -> the largest share
+# of a source's presenters whose last complete listing is stale. Replaced whole, so the
+# callbacks read it without a lock; None exports no series.
+_observed_presenters: tuple[Mapping[tuple[str, str], int], Mapping[str, float]] | None = None
+
 # When the next compaction pass is due, an interval after the start of the last one with
 # no failed mask (Unix seconds), from the pass's last look
 # (`server/erasure/workers/reclaim.py`), and the monotonic time that reading stops being
@@ -1989,6 +1995,22 @@ def _register_success_gauges(meter: Any) -> None:
         unit="s",
     )
     meter.create_observable_gauge(
+        name="loom.knowledge.observed_presenters",
+        callbacks=[_observed_presenter_counts],
+        description="People presenting their own account to the observed sources of a kind, "
+        "by state (presenting, waiting, stopped), as the sync pass last published them; "
+        "nothing outside the process that runs the observed sources' turns.",
+        unit="{person}",
+    )
+    meter.create_observable_gauge(
+        name="loom.knowledge.observed_stale",
+        callbacks=[_observed_stale_ratio],
+        description="The largest share, among the observed sources of a kind, of one "
+        "source's presenting people whose last complete listing is older than "
+        "knowledge_source_acl_stale_seconds or missing, as the sync pass last published it.",
+        unit="1",
+    )
+    meter.create_observable_gauge(
         name="loom.knowledge.source.behind",
         callbacks=[_sources_behind],
         description="Unpaused sources of a kind whose last successful sync turn is older "
@@ -2708,8 +2730,38 @@ def set_source_freshness(
 
 def clear_source_freshness() -> None:
     """Stop exporting the sources' freshness: this process runs no more sync passes."""
-    global _source_freshness
+    global _source_freshness, _observed_presenters
     _source_freshness = None
+    _observed_presenters = None
+
+
+def set_observed_presenters(
+    states: Mapping[tuple[str, str], int], stale_ratio: Mapping[str, float]
+) -> None:
+    """Publish the observed sources' presenters by (kind, state), and by kind the largest
+    share of one source's presenters whose last complete listing is stale."""
+    global _observed_presenters
+    _observed_presenters = (dict(states), dict(stale_ratio))
+
+
+def _observed_presenter_counts(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    snapshot = _observed_presenters
+    if snapshot is None:
+        return []
+    return [
+        Observation(n, {"kind": kind, "state": state}) for (kind, state), n in snapshot[0].items()
+    ]
+
+
+def _observed_stale_ratio(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    snapshot = _observed_presenters
+    if snapshot is None:
+        return []
+    return [Observation(ratio, {"kind": kind}) for kind, ratio in snapshot[1].items()]
 
 
 def _source_success_age(_options: Any) -> Any:

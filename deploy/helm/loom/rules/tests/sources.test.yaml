@@ -161,6 +161,35 @@ tests:
               summary: 2 gdrive source(s) have not synced within their freshness bound
               description: "Their last successful turn, or the read of one of their channels, projects or repositories, is older than the sync interval times knowledge_source_age_objective_factor. Health → Sources names each late source with its state, status, error, admin action and the container it lags in; knowledge.source.list shows the same within one namespace."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomsourcesyncbehind
+  - name: an observed source with a third of its presenters stale for an hour
+    interval: 1m
+    input_series:
+      - series: loom_knowledge_observed_stale_ratio{job="loom/loom.loom",instance="loom-workers-1:12",kind="notion"}
+        values: 0.1x10 0.34x90
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: LoomObservedListingStale
+        exp_alerts: []
+      - eval_time: 75m
+        alertname: LoomObservedListingStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              kind: notion
+            exp_annotations:
+              summary: "An observed notion source's presenters read nothing from it"
+              description: "For an hour more than a fifth of one observed source's presenters held no complete listing within knowledge_source_acl_stale_seconds, so they read none of its items. knowledge.source.inspect answers each observed source's stale and waiting counts to the administrators of its namespace; the runbook lists the causes."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomobservedlistingstale
+  - name: an observed source's stale share at a fifth fires nothing
+    interval: 1m
+    input_series:
+      - series: loom_knowledge_observed_stale_ratio{job="loom/loom.loom",instance="loom-workers-1:12",kind="notion"}
+        values: 0.2x120
+    alert_rule_test:
+      - eval_time: 110m
+        alertname: LoomObservedListingStale
+        exp_alerts: []
   - name: sources within their bound, or paused, fire nothing
     interval: 1m
     input_series:
