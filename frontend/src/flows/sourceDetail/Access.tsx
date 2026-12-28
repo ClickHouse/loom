@@ -86,13 +86,13 @@ function PrivacySummary({ detail, onEdit }: { detail: KnowledgeSourceDetail; onE
  * Slack source has, then how its documents were retired when the server answers it. A
  * namespace admin sets who may publish rows drawn from a mirrored source's items
  * (`DisclosureSetting`), shown with no choice when the server could not read the one
- * stored. Where the source keeps an exclusion list, an excluded document is
- * let back in through `letInButton`. The place's administrator, and a platform
- * administrator, ask there why a person can or cannot read an item (`ExplainAccess`). The
- * place's administrator sets there the age past which a per-item source's copies are
- * rechecked with the source before they are shown (`RecheckAge`), and the source's
- * environment tier with the override a namespace admin recorded, whose reason the server
- * shows them alone (`TierSetting`).
+ * stored. Where the source keeps an exclusion list, an excluded document is let back in
+ * through `letInButton`. The place's administrator, and a platform administrator, ask
+ * there why a person can or cannot read an item (`ExplainAccess`). The place's
+ * administrator sets there the age past which a per-item source's copies are rechecked
+ * with the source before they are shown (`RecheckAge`), and the source's environment tier
+ * with the override a namespace admin recorded, whose reason the server shows them alone
+ * (`TierSetting`).
  */
 export function Access({
   org,
