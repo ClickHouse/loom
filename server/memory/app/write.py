@@ -1412,6 +1412,9 @@ def _answer_stored(out: MemorySetOutput, w: _SetWrite, pin_step: str) -> None:
     (`_set_merge` decides a merge's), its notes and the count of its types."""
     out._label = w.label
     if not out.noop or out.dry_run:
+        # Planned here for every write, though only a batch entry written alone reads it
+        # (`bulk_labels._answer_alone`): a dry run's answer carries no `_row` that reader
+        # could plan from.
         planned = set_chunks.planned(w.memory_row, w.input.value)
         out._set_chunks = planned if out.dry_run else planned.stored(out.chunks_written)
     if not out.noop:

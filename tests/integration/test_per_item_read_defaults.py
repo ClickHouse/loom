@@ -13,7 +13,9 @@ a brief, the brief list, a key's backlinks, the proposals, conflicts or link sug
 sent `own` that serves none. The previous release's SDK and
 its `loom` CLI send the SDK's build, and its plugins send none. x's `memory.get` and
 `memory.search` from the previous release's SDK, or from a request that names no build,
-serve x's kept row and not w's, and each counts `P`. This release's SDKs and a later build
+serve x's kept row and not w's, and each counts `P`. Such a search's later page serves x's
+own rows its first page ranked, x's labelled row labelled by the shadow it is stored in, and
+none of them to r, who sends the page's handle. This release's SDKs and a later build
 are served both by each. r's reads of w's row answer as those of a key,
 or a query, that matches nothing, with the count 0. A pack serves neither the copy nor a
 per-item row unless asked, and so does a pack from an SDK workflow under a consented bot's
@@ -82,6 +84,8 @@ from tests.integration.per_item_writes import (  # noqa: F401 — fixture reuse
 pytestmark = pytest.mark.asyncio
 
 NOTE = "The list price rises four percent next quarter."
+# x's labelled note, which the later page's search asks for.
+LEAD = "The list price holds through the quarter for every supplier."
 # A note long enough that its write stores chunks beside its row.
 LONG = " ".join(f"Supplier {n} holds the list price through the quarter." for n in range(60))
 # A line of `P`'s text, which any read that serves `P` holds.
@@ -290,6 +294,30 @@ async def test_an_earlier_clients_keyed_read_serves_its_own_row_alone(
     matched, unmatched = [await _search(w, "r", q) for q in (ROWS["pricing"], uuid4().hex)]
     assert matched["results"] == unmatched["results"] == []
     assert _per_item(matched) == _per_item(unmatched) == unseen
+
+
+async def test_an_earlier_clients_later_search_page_serves_its_own_rows(
+    writes: Writes,  # noqa: F811
+) -> None:
+    """Fails when the later page of a `memory.search` sent with no build drops x's own rows
+    its first page ranked, labels x's labelled row by `eng` and not by the shadow it is
+    stored in, serves w's rows, or serves x's rows to r, whom `P`'s list leaves out."""
+    w = writes.w
+    await writes.read(w.item_p)
+    await writes.ok("kept-note", NOTE)
+    await writes.ok("labelled-note", LEAD, per_item_outcome="labelled")
+    asked = {"namespace": ENG, "query": LEAD, "read_scope": "namespace", "min_similarity": 0}
+    first = await w.ok("xw", "memory.search", {**asked, "top_k": 1, "paging": True})
+    assert len(first["results"]) == 1 and first["next_page"], first
+    # The page is stored by an insert the search does not wait for.
+    await w.store.execute("SYSTEM FLUSH ASYNC INSERT QUEUE loom.context_blobs")
+    page = {**asked, "top_k": 5, "page": first["next_page"]}
+    later = await w.ok("xw", "memory.search", page)
+    hits = {hit["memory_key"]: hit for hit in [*first["results"], *later["results"]]}
+    assert later["results"] and set(hits) == {"kept-note", "labelled-note"}, (first, later)
+    labels = {key: hit.get("audience_label") for key, hit in hits.items()}
+    assert labels == {"kept-note": "personal", "labelled-note": "labelled"}, labels
+    assert (await w.ok("r", "memory.search", page))["results"] == []
 
 
 async def test_a_pack_serves_per_item_content_only_when_asked(

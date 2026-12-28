@@ -1965,15 +1965,17 @@ and shared duplicate selection by phrase completion.
    it (`pool.py`, `fold_set_chunks`): one read of the writer's served rows of the key with
    the newest vectors over `memory_embeddings` (`memory_search_set_chunk_rows` of them),
    then keyed reads of their values over `memory` (the rows' heads under the Postgres
-   authority), a form field at a time, only under private scope. With two ClickHouse slots
-   free, one for the reads and one for stage 2, and under Postgres a free connection, the
-   reads start once stage 1 of the chunk leg returns, for the writer keys of its set chunks,
-   and run beside stage 2 (`SetRowsAhead`); otherwise, and for a pooled chunk's writer key
-   they did not take (every key when they failed), the rows are read after the legs. The
-   `memory_embeddings` read also takes each row's class and attestation at its newest
-   version. A chunk none of those rows' values cuts is dropped, and so is every chunk whose
-   key the read after the legs failed to take. Under shared scope the read checks the
-   promoted row `(_shared, -, -)` against the same search conditions as the fact leg.
+   authority, in the namespace and in each shadow the label scope reads, keyed by the
+   namespace as the served rows are), a form field at a time, only under private scope.
+   With two ClickHouse slots free, one for the reads and one for stage 2, and under
+   Postgres a free connection, the reads start once stage 1 of the chunk leg returns, for
+   the writer keys of its set chunks, and run beside stage 2 (`SetRowsAhead`); otherwise,
+   and for a pooled chunk's writer key they did not take (every key when they failed), the
+   rows are read after the legs. The `memory_embeddings` read also takes each row's class
+   and attestation at its newest version. A chunk none of those rows' values cuts is
+   dropped, and so is every chunk whose key the read after the legs failed to take. Under
+   shared scope the read checks the promoted row `(_shared, -, -)` against the same search
+   conditions as the fact leg.
    The live copy must have the same type and content hash as its vector and its value
    must contain the passage. A promotion under a new key cannot add a hit under the
    writer's original key. A passage that scores higher than its fact supplies the excerpt.

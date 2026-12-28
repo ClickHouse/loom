@@ -13,8 +13,9 @@ do, under a scope that marks no mirror read, as an earlier client's read that se
 and its own rows alone checks them, and a copy such a read then serves still marks it; a
 read that serves no item and counts checks every set's items for its count apart, letting
 none in and checking none of a shadow whose namespace the audience cut, and names no count
-when its label sets cannot be read or a set that carries items is refused for a grant the
-gate could not verify; an unverified answer (marked the server's), a failed check, no
+when its label sets cannot be read, a shadow is capped or a set that carries items is
+refused for a grant the gate could not verify, but in a shadow whose namespace the audience
+cut; an unverified answer (marked the server's), a failed check, no
 check and a set past the request's item bound admit nothing, and a set past the bound is
 not loaded. The bound counts the item rows a request loaded, once a load succeeds, a
 count's loads within a bound of their own, and a set that does not fit refuses itself
@@ -959,6 +960,38 @@ async def test_a_count_checks_no_set_in_the_shadow_of_a_namespace_the_audience_c
         reach.note_withheld("c")
         scope, entry = await _entry_of_a_get(sent)
     assert scope.shadows == {SHADOW: (24,)} and scope.left_out == frozenset()
+    assert entry is not None and entry.left_out == 0
+    assert world.check.asked == [] and world.loads == []
+
+
+@pytest.mark.parametrize("sent", [False, "own"])
+@pytest.mark.parametrize("how", ["unverified", "capped", "unread"])
+async def test_the_shadow_of_a_namespace_the_audience_cut_takes_no_count_away(
+    world: Any, monkeypatch: pytest.MonkeyPatch, sent: object, how: str
+) -> None:
+    """Fails when a read that counts what it leaves out, under an audience that cut the
+    namespace, names no count for a set of its shadow refused for a grant the gate could
+    not verify, for a capped shadow, or for label sets it could not read: no
+    `include_per_item` serves those rows, so no count holds them."""
+
+    async def row_reach(org: str, name: str, role: Any = None) -> bool | None:
+        return None if name == "r1" else False
+
+    async def capped(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        return {s: ShadowSets(SETS, capped=True) for s in shadows}
+
+    async def unread(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        raise ConnectionError("replica down")
+
+    if how == "unverified":
+        monkeypatch.setattr(authz, "row_reach", row_reach)
+    else:
+        monkeypatch.setattr(namespace_labels, "shadow_sets", capped if how == "capped" else unread)
+    audience = reach.Reach(org=ORG, audience=reach.parse_audience("group:g"))
+    with reach.bound(audience, metered=False):
+        reach.note_withheld("c")
+        scope, entry = await _entry_of_a_get(sent)
+    assert scope.left_out == frozenset()
     assert entry is not None and entry.left_out == 0
     assert world.check.asked == [] and world.loads == []
 
