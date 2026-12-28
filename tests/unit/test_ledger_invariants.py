@@ -421,6 +421,7 @@ def test_error_message_keeps_no_bytes_value_an_exception_echoes() -> None:
             "they'd open '…'; we're past '…'; it'll fail",
         ),
         ("v2's key 'secret' fails", "v2's key '…' fails"),
+        ("eu-1's key 'secret' fails", "eu-1's key '…' fails"),
         ("café's key 'secret' fails", "café's key '…' fails"),
         ("'a/b/' doesn't exist", "'…' doesn't exist"),
         ('{"a": "it\'s"} and \'b\'', "{'…': '…'} and '…'"),
@@ -432,16 +433,17 @@ def test_error_message_keeps_no_bytes_value_an_exception_echoes() -> None:
         "first_person",
         "other_endings",
         "after_a_digit",
+        "after_a_digit_alone",
         "after_a_letter_outside_ascii",
         "after_a_value",
         "inside_a_span",
     ],
 )
 def test_error_message_reads_a_words_apostrophe_as_part_of_the_word(text: str, kept: str) -> None:
-    """The apostrophe of a contraction or possessive, after two word characters or the
-    word "I", opens no span and is no mark left over: the spans beside it are replaced
-    one by one and the words between them stay. Fails when a line that holds one loses
-    the words that say what was refused."""
+    """The apostrophe of a contraction or possessive, after two word characters, a digit
+    or the word "I", opens no span and is no mark left over: the spans beside it are
+    replaced one by one and the words between them stay. Fails when a line that holds
+    one loses the words that say what was refused."""
     from server.observability.event_args import bounded_error
 
     assert bounded_error(ValueError(text)) == ("ValueError", kept)
@@ -460,6 +462,8 @@ def test_error_message_with_marks_it_can_pair_keeps_the_words_between_them() -> 
     for alone in (
         "the row can't be read",
         "Part p1's request is longer than 4096 characters as JSON.",
+        "Part 1's request is longer than 4096 characters as JSON.",
+        "the 5' rail is refused",
         "the repositories' grants could not be read",
         'a 5" disk is refused',
     ):

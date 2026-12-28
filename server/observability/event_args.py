@@ -1055,10 +1055,10 @@ RESULT_PREFIX = "out_"
 
 _MAX_ERROR_CHARS = 200
 # What stands around the apostrophe of a word's contraction or possessive ("can't",
-# "namespace's", "p1's", "I'm"), read from behind the mark: such a mark is part of the
-# word, and no quote mark. Two word characters stand before it, or the word "I", so the
-# mark after a one-letter string prefix (b'…') is not one.
-_IN_A_WORD = r"(?:(?<=\w{2}')|(?<=\bI'))(?=(?:s|t|d|m|re|ve|ll)\b)"
+# "namespace's", "eu-1's", "I'm"), read from behind the mark: such a mark is part of the
+# word, and no quote mark. Two word characters stand before it, or a digit, or the word
+# "I", so the mark after a one-letter string prefix (b'…') is not one.
+_IN_A_WORD = r"(?:(?<=\w{2}')|(?<=\d')|(?<=\bI'))(?=(?:s|t|d|m|re|ve|ll)\b)"
 # A quoted span: two marks of one kind, read left to right. A single mark opens a span
 # only where no word character stands before it, so neither a word's apostrophe nor the
 # mark that ends "holders'" opens one.
@@ -1074,8 +1074,8 @@ _PAIRED_RE = re.compile(rf"(?:[^'\"]+|'{_IN_A_WORD}|(?:{_QUOTED_RE.pattern})(?!\
 # a long line looks for before anything else, and reads a run of them once.
 _ESCAPED_QUOTE_RE = re.compile(r"\\(?<!\\\\)(?:\\\\)*+['\"]")
 # A line whose only mark ends a word: a `'` after two word characters ("holders'") or a
-# `"` after a digit (`5"`), with no word character after it.
-_LONE_MARK_RE = re.compile(r"[^'\"]*(?:\w{2}'|\d\")(?!\w)[^'\"]*")
+# mark of either kind after a digit (`5"`), with no word character after it.
+_LONE_MARK_RE = re.compile(r"[^'\"]*(?:\w{2}'|\d['\"])(?!\w)[^'\"]*")
 _FROM_FIRST_MARK_RE = re.compile(r"['\"].*")
 # Exceptions whose quoted span is a Python identifier or dotted module path,
 # never caller text: NameError("name 'x' is not defined"),
