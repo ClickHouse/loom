@@ -2359,9 +2359,10 @@ _DECISION_SAMPLE = (
 )
 _MINING_STATE = (
     "a document's mining state: its address, the revision to mine and where its mining "
-    "stands, never its text or its writer; only the mining worker reads a row, and a reply "
-    "carries a source's totals (its counts by state, last mining time and newest reason "
-    "code), never a row or an address"
+    "stands, never its text or its writer; only the mining worker fetches a row, and a "
+    "reply carries counts (a source's by state, a pass's held for a channel's notice), a "
+    "source's last mining time and newest reason code, and the namespace of a namespace's "
+    "uploads its reader's scope admits, never a row or an address"
 )
 _CAPTURE_WAITING = (
     "a capture waiting to land in loom.memory, its row and that row's label columns kept "
