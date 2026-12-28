@@ -1,9 +1,9 @@
 /**
  * A mirrored source's disclosure setting: picking a choice saves it alone, and an answer
  * from a server that did not apply it (`ignored_args`) leaves the choice as it was and
- * says why. A setting the server could not read says so and shows no choice, so either
- * pick is sent. A choice saved here shows until a later read of the details reads the
- * setting.
+ * says why. A setting the server could not read shows no choice, and the line that says so
+ * describes the choices; either pick is sent. A choice saved here shows until a later read
+ * of the details reads the setting.
  */
 import { cleanup, render, screen, waitFor } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
@@ -34,6 +34,7 @@ function renderSetting() {
 }
 
 const radio = (name: RegExp) => screen.getByRole("radio", { name });
+const group = () => screen.getByRole("radiogroup", { name: "Who may publish rows drawn from its items" });
 
 beforeEach(() => {
   update.mockReset();
@@ -69,7 +70,7 @@ describe("DisclosureSetting", () => {
   it("shows a setting the server could not read with no choice, and sends either pick", async () => {
     update.mockResolvedValue({ name: "team-drive", disclosure: "off" } as never);
     render(setting({ value: "off", unread: true }));
-    expect(screen.getByRole("status")).toHaveTextContent(UNREAD_LINE);
+    expect(screen.getByText(UNREAD_LINE)).toBeInTheDocument();
     expect(radio(/Nobody/)).not.toBeChecked();
     expect(radio(/Holders of the declassify role/)).not.toBeChecked();
     await userEvent.click(radio(/Nobody/));
@@ -89,9 +90,20 @@ describe("DisclosureSetting", () => {
     expect(update).toHaveBeenCalledWith({ org: "acme", namespace: "eng" }, "team-drive", {
       disclosure: "declassify_role",
     });
-    expect(screen.getByRole("status")).toHaveTextContent(UNREAD_LINE);
+    expect(screen.getByText(UNREAD_LINE)).toBeInTheDocument();
     expect(radio(/Holders of the declassify role/)).not.toBeChecked();
     expect(radio(/Nobody/)).not.toBeChecked();
+  });
+
+  // Fails when the line that says the setting could not be read is not the description of
+  // the choices, which a reader who moves to them hears, or is drawn twice.
+  it("describes the choices by the line that says the setting could not be read", () => {
+    const { rerender } = render(setting({ value: "off", unread: true }, 1));
+    expect(group()).toHaveAccessibleDescription(UNREAD_LINE);
+    expect(screen.getAllByText(UNREAD_LINE)).toHaveLength(1);
+    // A setting the server read has no such line.
+    rerender(setting({ value: "off", unread: false }, 2));
+    expect(group()).not.toHaveAccessibleDescription();
   });
 
   // Fails when a setting read after one that failed keeps the alert, or a choice saved

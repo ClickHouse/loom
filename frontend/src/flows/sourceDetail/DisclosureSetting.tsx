@@ -17,12 +17,17 @@ export const DISCLOSURE_OPTIONS = [
   { value: "off", label: "Nobody", hint: "No row drawn from its items is published past what their lists admit." },
 ] as const;
 
+/** Why no choice is selected: the description of the choices, which a reader who moves to
+ *  them hears. */
+const UNREAD =
+  "Loom couldn't read this source's disclosure setting. Pick a choice to set it, or open the source again in a minute.";
+
 /**
  * A mirrored source's disclosure setting, shown to the place's administrator: who may
  * publish a memory drawn from its items to readers their lists do not admit. A change is
  * saved as soon as it is picked, alone, as the server takes it. A setting the server could
- * not read shows no choice: either pick is sent. A choice saved here shows until a later
- * read of the details reads the setting.
+ * not read shows no choice, which the choices' description says: either pick is sent. A
+ * choice saved here shows until a later read of the details reads the setting.
  */
 export function DisclosureSetting({
   org,
@@ -75,13 +80,6 @@ export function DisclosureSetting({
   return (
     <section className="space-y-2">
       <SectionHeading label="Disclosure" level={4} />
-      {held === "" && (
-        <Alert
-          role="status"
-          state="warning"
-          text="Loom couldn't read this source's disclosure setting. Pick a choice to set it, or open the source again in a minute."
-        />
-      )}
       {error !== null && <Alert role="alert" state="danger" text={humanizeError(error)} />}
       <ChoiceGroup<SourceDisclosure | "">
         label="Who may publish rows drawn from its items"
@@ -89,6 +87,7 @@ export function DisclosureSetting({
         onChange={(v) => void save(v)}
         options={DISCLOSURE_OPTIONS}
         disabled={busy}
+        description={held === "" ? UNREAD : undefined}
       />
     </section>
   );
