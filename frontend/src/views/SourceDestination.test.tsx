@@ -23,6 +23,7 @@ import {
   previewAssignment,
 } from "../api/knowledgeSources";
 import { toast } from "../components/Toast";
+import type { ModalProps } from "../components/ui/Modal";
 import { repeatedTitles } from "../lib/collections";
 import { ApiError } from "../lib/errors";
 import {
@@ -191,7 +192,7 @@ function Harness({
   opened: { namespace: string; label: string; noun: "collection" | "namespace"; switches?: SourceSwitches } | null;
   own?: string;
   admin: boolean;
-  layer?: "dialog" | "confirm";
+  layer?: ModalProps["layer"];
 }) {
   const [state, set] = useState(list);
   setList = set;

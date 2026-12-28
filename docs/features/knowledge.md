@@ -769,15 +769,19 @@ request and never shown again; changing the kind or the account clears it, so it
 goes to the store it was typed for.
 
 Add a source and Edit items draw each native kind's fields from the same form parts, so a
-field reads the same in both. Add a source sets what a new source reads and the options
-it takes; Edit items changes what a source holds, and sends only what changed:
+field both offer reads the same in both. Add a source sets what a new source reads and the
+options it takes. Edit items lists what a source holds, adds repositories and links in
+fields of its own, and sends only what changed. It offers the other fields of Add a source
+but three: a `slack` source's contact for its notice, which Loom does not store; who reads
+a `linear` source's private teams, which is fixed when the source is added; and a `linear`
+team to add.
 
-| Kind     | Add a source                                                                                                                                      | Edit items                                                                                                                           |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `github` | **Repositories**, **Pull requests** and **Filters** (the issue labels and logins left out), with the checklist Check answers                      | **Repositories to add**, each held repository's **Pull requests** switch and boards, **Board rules**, and a refused save's checklist |
-| `notion` | **Pages** and **Databases**, or, for a shared source of the whole workspace, **Excluded data sources** and **Excluded creators**                  | the held exclusions as items to remove, and **Excluded data sources** and **Excluded creators** to add                               |
-| `slack`  | **Follow channels** and **Propose channels by name** with their patterns, **Channels**, the days of earlier threads, and a contact for the notice | the channels to remove, channel links to add, **Follow channels**, **Propose channels by name** and the days of earlier threads      |
-| `linear` | **Projects**, or **Teams** or the whole workspace with the **Data sets to read**, **Private teams** and **Archived issues**                       | each team's data sets, **Archived issues**, and who reads its private teams, shown without a control                                 |
+| Kind     | Add a source                                                                                                                                      | Edit items                                                                                                                                                                                             |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `github` | **Repositories**, **Pull requests** and **Filters** (the issue labels and logins left out), with the checklist Check answers                      | **Repositories to add** with the **Pull requests** and **Filters** they take, each held repository's **Pull requests** switch, **Filters** and boards, **Board rules**, and a refused save's checklist |
+| `notion` | **Pages** and **Databases**, or, for a shared source of the whole workspace, **Excluded data sources** and **Excluded creators**                  | the held exclusions as items to remove, and **Excluded data sources** and **Excluded creators** to add                                                                                                 |
+| `slack`  | **Follow channels** and **Propose channels by name** with their patterns, **Channels**, the days of earlier threads, and a contact for the notice | the channels to remove, channel links to add, **Follow channels**, **Propose channels by name** and the days of earlier threads                                                                        |
+| `linear` | **Projects**, or **Teams** or the whole workspace with the **Data sets to read**, **Private teams** and **Archived issues**                       | each team's data sets, **Archived issues**, and who reads its private teams, shown without a control                                                                                                   |
 
 Both forms offer customer requests on a restricted namespace only, and Add a source draws
 **Private channels** only on a restricted namespace whose deployment allows them. Off a

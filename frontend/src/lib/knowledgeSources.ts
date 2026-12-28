@@ -4100,6 +4100,18 @@ export interface SourceForm {
 /** Sets one field of a source form; each form's fields take it. */
 export type SetField = <K extends keyof SourceForm>(key: K, value: SourceForm[K]) => void;
 
+/** A github repository's ignore lists as a form types them, comma-separated. */
+export type IgnoreLists = Pick<SourceForm, "ignoreLabels" | "ignoreIssueAuthors" | "ignoreCommentAuthors">;
+/** What every repository a github form adds takes: its pull requests and ignore lists. */
+export type RepositoryOptions = Pick<SourceForm, "pulls"> & IgnoreLists;
+/** Those options before a person sets one: no pull requests and no ignore list. */
+export const REPOSITORY_DEFAULTS: Readonly<RepositoryOptions> = {
+  pulls: false,
+  ignoreLabels: "",
+  ignoreIssueAuthors: "",
+  ignoreCommentAuthors: "",
+};
+
 /** Whether the form adds a tracker source of team or workspace items: a shared one. */
 export function linearTeams(f: SourceForm): boolean {
   return f.kind === "linear" && f.credentialMode === "shared" && f.linearScope !== "projects";
@@ -4290,10 +4302,7 @@ export function emptySourceForm(): SourceForm {
     githubAppId: "",
     githubInstallationId: "",
     repositories: "",
-    pulls: false,
-    ignoreLabels: "",
-    ignoreIssueAuthors: "",
-    ignoreCommentAuthors: "",
+    ...REPOSITORY_DEFAULTS,
     privateAttested: false,
     credential: "",
     linearCredential: "key",
@@ -4374,23 +4383,69 @@ export function ignoreEntries(text: string): string[] {
   return pieces(text, LINES, (p) => p.trim());
 }
 
-/** The repository items a github add sends, each with the ignore lists the form names and
- *  `pulls` when the form reads pull requests. */
-export function githubItems(f: SourceForm): Record<string, unknown>[] {
-  const lists = {
-    ...(f.pulls ? { pulls: true } : {}),
-    ...(ignoreEntries(f.ignoreLabels).length ? { ignore_labels: ignoreEntries(f.ignoreLabels) } : {}),
-    ...(ignoreEntries(f.ignoreIssueAuthors).length
-      ? { ignore_issue_authors: ignoreEntries(f.ignoreIssueAuthors) }
-      : {}),
-    ...(ignoreEntries(f.ignoreCommentAuthors).length
-      ? { ignore_comment_authors: ignoreEntries(f.ignoreCommentAuthors) }
-      : {}),
-  };
+/** Each ignore list's form field and the repository item field it is sent as. */
+const IGNORE_FIELDS = [
+  ["ignoreLabels", "ignore_labels"],
+  ["ignoreIssueAuthors", "ignore_issue_authors"],
+  ["ignoreCommentAuthors", "ignore_comment_authors"],
+] as const;
+
+/** The ignore lists `f` names, as a repository item's fields: each only with an entry. */
+function ignoreListFields(f: IgnoreLists): Record<string, string[]> {
+  return Object.fromEntries(
+    IGNORE_FIELDS.flatMap(([key, field]) => {
+      const entries = ignoreEntries(f[key]);
+      return entries.length ? [[field, entries]] : [];
+    }),
+  );
+}
+
+/** A repository item's ignore entries under `field`. */
+const heldEntries = (item: Record<string, unknown>, field: string): string[] => {
+  const value = item[field];
+  return Array.isArray(value) ? value.map(String) : [];
+};
+
+/** A held repository item's ignore lists, as the form types them. */
+export function storedIgnoreLists(item: Record<string, unknown>): IgnoreLists {
+  return Object.fromEntries(
+    IGNORE_FIELDS.map(([key, field]) => [key, heldEntries(item, field).join(", ")]),
+  ) as IgnoreLists;
+}
+
+/** Whether `lists` names other entries than the held repository `item` holds. */
+export function ignoreListsChanged(lists: IgnoreLists, item: Record<string, unknown>): boolean {
+  return IGNORE_FIELDS.some(
+    ([key, field]) => ignoreEntries(lists[key]).join("\n") !== heldEntries(item, field).join("\n"),
+  );
+}
+
+/** The held repository `item` with the ignore lists `lists` names in place of its own: an
+ *  update's added item replaces the held one whole. */
+export function withIgnoreLists(item: Record<string, unknown>, lists: IgnoreLists): Record<string, unknown> {
+  const { ignore_labels: _, ignore_issue_authors: __, ignore_comment_authors: ___, ...kept } = item;
+  return { ...kept, ...ignoreListFields(lists) };
+}
+
+/** The repository items a github form adds, each with `pulls` when the form reads pull
+ *  requests and the ignore lists it names: a new source's, and those Edit items adds. */
+export function githubItems(f: Pick<SourceForm, "repositories"> & RepositoryOptions): Record<string, unknown>[] {
+  const options = { ...(f.pulls ? { pulls: true } : {}), ...ignoreListFields(f) };
   return githubRepositories(f.repositories).map((full) => {
     const [owner, name] = full.split("/");
-    return { type: "repository", owner, name, ...lists };
+    return { type: "repository", owner, name, ...options };
   });
+}
+
+/** What is wrong with a github form's ignore lists: the server's bounds on each. */
+export function ignoreListProblems(f: IgnoreLists): string[] {
+  const lists = IGNORE_FIELDS.map(([key]) => ignoreEntries(f[key]));
+  const problems: string[] = [];
+  if (lists.some((l) => l.length > MAX_IGNORE_ENTRIES))
+    problems.push(`An ignore list holds at most ${MAX_IGNORE_ENTRIES} entries.`);
+  if (lists.some((l) => l.some((e) => e.length > MAX_IGNORE_CHARS)))
+    problems.push(`An ignore list's entry holds at most ${MAX_IGNORE_CHARS} characters.`);
+  return problems;
 }
 
 /** What keeps a github form from being checked: the repositories, the App's id and the
@@ -4402,11 +4457,7 @@ function githubProblems(f: SourceForm): string[] {
   if (!GITHUB_APP_ID_RE.test(f.githubAppId.trim())) problems.push("App ID: the GitHub App's id or client id.");
   if (!/^[1-9][0-9]{0,18}$/.test(f.githubInstallationId.trim()))
     problems.push("Installation ID: the number in the installation's settings address.");
-  const lists = [f.ignoreLabels, f.ignoreIssueAuthors, f.ignoreCommentAuthors].map(ignoreEntries);
-  if (lists.some((l) => l.length > MAX_IGNORE_ENTRIES))
-    problems.push(`An ignore list holds at most ${MAX_IGNORE_ENTRIES} entries.`);
-  if (lists.some((l) => l.some((e) => e.length > MAX_IGNORE_CHARS)))
-    problems.push(`An ignore list's entry holds at most ${MAX_IGNORE_CHARS} characters.`);
+  problems.push(...ignoreListProblems(f));
   return problems;
 }
 

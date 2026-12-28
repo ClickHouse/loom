@@ -1057,10 +1057,10 @@ function ScopedSourcesList({
     const items = menu(s);
     const edit = items.find((item) => item.verb === "edit");
     const sync = items.find((item) => item.verb === "sync");
-    const reason = (item: RowMenuItem) => ({ reason: item.reason ?? null, disabled: item.disabled === true });
+    const availability = (item: RowMenuItem) => ({ reason: item.reason ?? null, disabled: item.disabled === true });
     return {
-      edit: edit ? { ...reason(edit), source: s, canManage: canManage(s) } : null,
-      sync: sync ? { ...reason(sync), worker: workerKind(s) } : null,
+      edit: edit ? { ...availability(edit), source: s, canManage: canManage(s) } : null,
+      sync: sync ? { ...availability(sync), worker: workerKind(s) } : null,
       onEditClosed: closeEdit,
       onUpdated: () => toast(`Updated ${s.name}`, "ok"),
       onSynced: reload,

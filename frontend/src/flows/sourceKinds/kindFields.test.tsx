@@ -1,24 +1,26 @@
 /**
  * Each native kind's fields come from one module: Add a source draws its items and options
- * from `KIND_FIELDS`, and Edit items draws the controls the two share from the same kind
- * module, so a field the add form offers reads the same in the edit dialog.
+ * from `KIND_FIELDS`, and Edit items draws the fields the two share from the same kind
+ * module. The census derives each kind's labelled fields from the add form and finds every
+ * one in Edit items, but for those `ADD_ONLY` names with the reason Edit items has none.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getNamespace } from "../../api";
 import { inspectKnowledgeSource, listKnowledgeSources } from "../../api/knowledgeSources";
 import {
-  LINEAR_DATA_SETS,
+  emptySourceForm,
   NOTION_WORKSPACE_WORDS,
+  PRIVATE_TEAMS_WORDS,
   SLACK_PRIVATE_WORDS,
   type KnowledgeSource,
   type KnowledgeSourceDetail,
+  type SourceForm,
 } from "../../lib/knowledgeSources";
 import { useStore } from "../../lib/state";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "../../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import { EditSourceItemsDialog } from "../EditSourceItemsDialog";
 import { AddSourceDialog } from "../KnowledgeSourceDialog";
 import { KIND_FIELDS, kindFieldsFor, type NativeKind } from "./index";
-import { PULLS_LABEL } from "./github";
 import { FOLLOW_CHANNELS_LABEL, PROPOSE_CHANNELS_LABEL } from "./slack";
 
 vi.mock("../../api", async (load) => ({
@@ -75,7 +77,11 @@ function listed(kind: NativeKind): KnowledgeSource {
         ...base,
         name: "chat",
         kind,
-        items: [{ type: "channel", id: "C0123DSGN" }],
+        items: [
+          { type: "channel", id: "C0123DSGN" },
+          { type: "follow", include: ["eng-*"], exclude: [] },
+          { type: "propose", include: ["help-*"], exclude: [] },
+        ],
         channels: [{ id: "C0123DSGN", name: "design", status: "ok", read_from: "2026-11-01T00:00:00+00:00" }],
         backfill_days: 0,
       } as KnowledgeSource;
@@ -86,6 +92,7 @@ function listed(kind: NativeKind): KnowledgeSource {
         kind,
         items: [TEAM],
         teams: [{ id: TEAM.id, key: "ENG", name: "Engineering", status: "ok", private: false }],
+        kind_options: { archived: "keep" },
       } as KnowledgeSource;
   }
 }
@@ -93,53 +100,99 @@ function listed(kind: NativeKind): KnowledgeSource {
 /** The kinds that have fields of their own. */
 const NATIVE_KINDS = Object.keys(KIND_FIELDS) as NativeKind[];
 
-/** The kind's radio on Add a source, and what the form asks before it draws the kind's items. */
-const PICK: Record<NativeKind, () => void> = {
-  github: () => fireEvent.click(screen.getByRole("radio", { name: "GitHub issues" })),
-  notion: () => {
-    fireEvent.click(screen.getByRole("radio", { name: "Notion" }));
-    fireEvent.click(screen.getByRole("radio", { name: "Shared credential" }));
-    fireEvent.click(screen.getByRole("switch", { name: NOTION_WORKSPACE_WORDS.label }));
+/** What Add a source asks of each kind before it draws the kind's fields: as the form holds
+ *  it, and as a person picks it in the dialog. Each turns on what draws more fields. */
+const ASKED: Record<NativeKind, { form: Partial<SourceForm>; pick: () => void }> = {
+  github: {
+    form: {},
+    pick: () => fireEvent.click(screen.getByRole("radio", { name: "GitHub issues" })),
   },
-  slack: () => fireEvent.click(screen.getByRole("radio", { name: "Slack channels" })),
-  linear: () => {
-    fireEvent.click(screen.getByRole("radio", { name: "Linear" }));
-    fireEvent.click(screen.getByRole("radio", { name: "Shared credential" }));
-    fireEvent.click(screen.getByRole("radio", { name: "Teams" }));
+  notion: {
+    form: { credentialMode: "shared", notionWorkspace: true },
+    pick: () => {
+      fireEvent.click(screen.getByRole("radio", { name: "Notion" }));
+      fireEvent.click(screen.getByRole("radio", { name: "Shared credential" }));
+      fireEvent.click(screen.getByRole("switch", { name: NOTION_WORKSPACE_WORDS.label }));
+    },
+  },
+  slack: {
+    form: { follow: true, propose: true },
+    pick: () => {
+      fireEvent.click(screen.getByRole("radio", { name: "Slack channels" }));
+      fireEvent.click(screen.getByRole("switch", { name: FOLLOW_CHANNELS_LABEL }));
+      fireEvent.click(screen.getByRole("switch", { name: PROPOSE_CHANNELS_LABEL }));
+    },
+  },
+  linear: {
+    form: { credentialMode: "shared", linearScope: "teams" },
+    pick: () => {
+      fireEvent.click(screen.getByRole("radio", { name: "Linear" }));
+      fireEvent.click(screen.getByRole("radio", { name: "Shared credential" }));
+      fireEvent.click(screen.getByRole("radio", { name: "Teams" }));
+    },
   },
 };
 
-/** The controls both forms draw from the kind's module, by role and accessible name. A
- *  github repository's pull request switch is one for the new source's repositories on the
- *  add form and one for each held repository in Edit items. */
-const DATA_SETS = LINEAR_DATA_SETS.filter((o) => o.value !== "customer_requests").map((o) => o.label);
-const SHARED: Record<NativeKind, { add: [string, string][]; edit: [string, string][] }> = {
-  github: { add: [["switch", PULLS_LABEL]], edit: [["switch", `${PULLS_LABEL} of acme/api`]] },
-  notion: {
-    add: [
-      ["textbox", NOTION_WORKSPACE_WORDS.dataSources],
-      ["textbox", NOTION_WORKSPACE_WORDS.creators],
-    ],
-    edit: [
-      ["textbox", NOTION_WORKSPACE_WORDS.dataSources],
-      ["textbox", NOTION_WORKSPACE_WORDS.creators],
-    ],
+const PRIVATE_TEAMS_FIXED =
+  "Who reads a source's private teams is fixed when it is added: Edit items shows it as text.";
+/** The fields Add a source draws for a kind that Edit items does not, each with why. */
+const ADD_ONLY: Record<NativeKind, Record<string, string>> = {
+  github: {
+    "textbox: Repositories (owner/name or repository links, one per line)":
+      "Edit items lists the held repositories and adds others under Repositories to add.",
   },
+  notion: {},
   slack: {
-    add: [
-      ["switch", FOLLOW_CHANNELS_LABEL],
-      ["switch", PROPOSE_CHANNELS_LABEL],
-    ],
-    edit: [
-      ["switch", FOLLOW_CHANNELS_LABEL],
-      ["switch", PROPOSE_CHANNELS_LABEL],
-    ],
+    "textbox: Channels (optional)": "Edit items lists the held channels and adds others under Channel links to add.",
+    "textbox: Contact for removal requests (optional)": "The contact goes into the notice; Loom does not store it.",
   },
   linear: {
-    add: DATA_SETS.map((label) => ["checkbox", label]),
-    edit: DATA_SETS.map((label) => ["checkbox", label]),
+    "textbox: Teams (keys such as ENG, or team ids, one per line)":
+      "Edit items changes the held teams' data sets and adds no team.",
+    [`radio: ${PRIVATE_TEAMS_WORDS.leaveOut}`]: PRIVATE_TEAMS_FIXED,
+    [`radio: ${PRIVATE_TEAMS_WORDS.namespace}`]: PRIVATE_TEAMS_FIXED,
   },
 };
+
+/** The roles of the controls a person fills in or sets. */
+const FIELD_ROLES = ["textbox", "spinbutton", "switch", "checkbox", "radio"] as const;
+
+/** Each control under `container` a person fills in or sets, as `role: accessible name`.
+ *  The name matcher is handed each control's name as the role query computes it. */
+function labelledFields(container: HTMLElement): string[] {
+  return FIELD_ROLES.flatMap((role) => {
+    const names: string[] = [];
+    within(container).queryAllByRole(role, {
+      name: (name) => {
+        names.push(`${role}: ${name}`);
+        return true;
+      },
+    });
+    return names;
+  });
+}
+
+/** The labelled fields Add a source draws for `kind` from its module, on a standard
+ *  namespace whose deployment offers no member access. */
+function kindFields(kind: NativeKind): string[] {
+  const { ItemsFields, OptionsFields } = KIND_FIELDS[kind];
+  const props = {
+    form: { ...emptySourceForm(), kind, ...ASKED[kind].form },
+    set: () => {},
+    noun: "namespace" as const,
+    restricted: false,
+    teamMembers: false,
+  };
+  const { container, unmount } = render(
+    <>
+      <ItemsFields {...props} />
+      {OptionsFields && <OptionsFields {...props} />}
+    </>,
+  );
+  const fields = labelledFields(container);
+  unmount();
+  return fields;
+}
 
 /** Lets every read made so far answer and render, so an absence asserted after it holds. */
 const settled = () => act(() => new Promise<void>((done) => setTimeout(done, 0)));
@@ -163,7 +216,7 @@ function openAdd(kind: NativeKind, slackPrivateChannels = false) {
       onAdded={vi.fn()}
     />,
   );
-  PICK[kind]();
+  ASKED[kind].pick();
 }
 
 beforeEach(() => {
@@ -197,14 +250,20 @@ describe("the native kinds' fields", () => {
     for (const kind of ["gdrive", "recording", "mcp", "constructor", ""]) expect(kindFieldsFor(kind), kind).toBeNull();
   });
 
-  // Fails when Add a source and Edit items stop drawing a kind's shared control from the
-  // same module, so one of them names or offers it differently.
-  it.each(NATIVE_KINDS)("Add a source and Edit items draw the same %s controls", async (kind) => {
+  // Fails when Add a source draws a field for a kind that Edit items lacks, and ADD_ONLY
+  // gives no reason; or when ADD_ONLY names a field the add form no longer draws.
+  it.each(NATIVE_KINDS)("Edit items offers every %s field Add a source does but those it leaves out", async (kind) => {
+    const fields = kindFields(kind);
+    expect(Object.keys(ADD_ONLY[kind]).filter((f) => !fields.includes(f))).toEqual([]);
     openAdd(kind);
-    for (const [role, name] of SHARED[kind].add) expect(await screen.findByRole(role, { name }), name).toBeVisible();
+    await settled();
+    const added = labelledFields(screen.getByRole("dialog"));
+    expect(fields.filter((f) => !added.includes(f))).toEqual([]);
     cleanup();
     render(<EditSourceItemsDialog {...NS} source={listed(kind)} canManage onClose={vi.fn()} onUpdated={vi.fn()} />);
-    for (const [role, name] of SHARED[kind].edit) expect(await screen.findByRole(role, { name }), name).toBeVisible();
+    await settled();
+    const edit = labelledFields(screen.getByRole("dialog"));
+    expect(fields.filter((f) => !Object.hasOwn(ADD_ONLY[kind], f) && !edit.includes(f))).toEqual([]);
   });
 
   // Fails when either form offers customer requests on a standard namespace, or withholds

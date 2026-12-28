@@ -18,6 +18,7 @@ import { listKnowledgeSources } from "../api/knowledgeSources";
 import { toast } from "../components/Toast";
 import { CollectionsListNote } from "../components/ui/CollectionsListNote";
 import { Loading } from "../components/ui/Loading";
+import type { ModalProps } from "../components/ui/Modal";
 import { CREATE_COLLECTION_PARENT_ID, CreateCollectionDialog } from "../flows/CreateCollectionDialog";
 import { AddSourceDialog, type AudienceConfirmed, type SourceDestination } from "../flows/KnowledgeSourceDialog";
 import { ErrorNote } from "../flows/TaskDialogFrame";
@@ -159,7 +160,7 @@ export function AddSourceToDestination({
   /** The form the dialog opens with, in place of an empty one. */
   seed?: SourceForm;
   /** Opened over another dialog. */
-  layer?: "dialog" | "confirm";
+  layer?: ModalProps["layer"];
   /** Opens a second Add a source with this form, for a tracker's customer requests. */
   onRouteCustomerRequests?: (form: SourceForm) => void;
 }) {

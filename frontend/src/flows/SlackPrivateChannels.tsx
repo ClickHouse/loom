@@ -18,6 +18,7 @@ import { humanizeError } from "../lib/errorWords";
 import { useAbortableEffect } from "../lib/hooks";
 import {
   SLACK_PRIVATE_WORDS as WORDS,
+  type PlaceNoun,
   type PrivateAccess,
   type SetField,
   type SourceForm,
@@ -36,10 +37,14 @@ export interface ClassificationRead {
   retry: () => void;
 }
 
-/** What a read that found no such place says. */
-const NOT_FOUND = "The namespace was not found.";
-
-export function useClassification(org: string, namespace: string, enabled: boolean): ClassificationRead {
+/** The place's classification read. A read that finds no such place says so with `noun`,
+ *  what the form calls the place. */
+export function useClassification(
+  org: string,
+  namespace: string,
+  enabled: boolean,
+  noun: PlaceNoun = "namespace",
+): ClassificationRead {
   const [read, setRead] = useState<{ key: string; classification: Classification | null; error: string | null } | null>(
     null,
   );
@@ -54,7 +59,7 @@ export function useClassification(org: string, namespace: string, enabled: boole
       try {
         const info = await getNamespace({ org, namespace }, { signal });
         if (info) classification = info.classification === "restricted" ? "restricted" : "standard";
-        else error = NOT_FOUND;
+        else error = `The ${noun} was not found.`;
       } catch (e) {
         // The server's checks still refuse what a failed read leaves unknown.
         error = humanizeError(e, { read: true });

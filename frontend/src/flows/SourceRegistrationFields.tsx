@@ -159,12 +159,14 @@ function SourceFileTypes({ form, set }: { form: SourceForm; set: SetField }) {
 function SourceFields({
   form,
   set,
+  noun,
   restricted,
   teamMembers,
   onRouteCustomerRequests,
 }: {
   form: SourceForm;
   set: SetField;
+  noun: PlaceNoun;
   restricted: boolean;
   teamMembers: boolean;
   onRouteCustomerRequests?: () => void;
@@ -172,7 +174,7 @@ function SourceFields({
   const fields = kindFieldsFor(form.kind);
   if (fields) {
     const { ItemsFields, OptionsFields } = fields;
-    const props = { form, set, restricted, teamMembers, onRouteCustomerRequests };
+    const props = { form, set, noun, restricted, teamMembers, onRouteCustomerRequests };
     return (
       <>
         <ItemsFields {...props} />
@@ -669,6 +671,7 @@ export function SourceRegistrationFields({
               <SourceFields
                 form={form}
                 set={set}
+                noun={noun}
                 restricted={restricted}
                 teamMembers={teamMembers}
                 onRouteCustomerRequests={onRouteCustomerRequests}

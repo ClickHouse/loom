@@ -1,6 +1,8 @@
 """The answers the dashboard's journey specs stub for an op (`frontend/e2e/journeys/*.json`,
-each `{"op": ..., "answer": ...}`) hold the shape that op's output model serves: a renamed
-or retyped field fails here before a spec passes on an answer no server sends."""
+each `{"op": ..., "answer": ...}`) hold the shape that op's output model serves, and the
+refusals they stub (`{"op": ..., "refusal": {"status": ..., "detail": ...}}`) the error body
+the server answers for the refusal's reason: a renamed or retyped field fails here before a
+spec passes on an answer no server sends."""
 
 from __future__ import annotations
 
@@ -14,12 +16,21 @@ from typing import Any
 import pytest
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
+from server.core.errors import classified, coded_statuses
+from server.core.refusals import REFUSALS_BY_REASON
+from server.knowledge.api.models_catalog import CardLintFinding
 from server.knowledge.api.models_sources import KnowledgeSourceEntry
 from server.operations.registry import OPERATIONS_BY_NAME
 
 ROOT = Path(__file__).resolve().parents[2]
 JOURNEYS = ROOT / "frontend/e2e/journeys"
 FIXTURES = sorted(JOURNEYS.glob("*.json"))
+ANSWERS = [p for p in FIXTURES if "answer" in json.loads(p.read_text())]
+REFUSALS = [p for p in FIXTURES if "refusal" in json.loads(p.read_text())]
+# The fields every coded error body holds, besides those a refusal's reason carries.
+CODED_FIELDS = frozenset({"code", "message", "reason", "category", "retryable", "next_step"})
+# The model of each field a journeys refusal carries for its reason.
+CARRIED: dict[str, Any] = {"findings": list[CardLintFinding]}
 
 
 @functools.cache
@@ -83,13 +94,44 @@ def test_there_are_journey_fixtures() -> None:
 
 
 @pytest.mark.parametrize("path", FIXTURES, ids=[p.name for p in FIXTURES])
+def test_each_journey_fixture_names_an_op_and_holds_an_answer_or_a_refusal(path: Path) -> None:
+    fixture = json.loads(path.read_text())
+    assert set(fixture) in ({"op", "answer"}, {"op", "refusal"}), path.name
+    assert fixture["op"] in OPERATIONS_BY_NAME, (
+        f"{path.name} names {fixture['op']!r}, which no op is"
+    )
+
+
+@pytest.mark.parametrize("path", ANSWERS, ids=[p.name for p in ANSWERS])
 def test_each_journey_answer_is_one_its_op_serves(path: Path) -> None:
     fixture = json.loads(path.read_text())
-    assert set(fixture) == {"op", "answer"}, path.name
-    op = OPERATIONS_BY_NAME.get(fixture["op"])
-    assert op is not None, f"{path.name} names {fixture['op']!r}, which no operation is"
-    op.output_model.model_validate(fixture["answer"])
-    assert _unknown_keys(op.output_model, fixture["answer"], "answer") == [], path.name
+    model = OPERATIONS_BY_NAME[fixture["op"]].output_model
+    model.model_validate(fixture["answer"])
+    assert _unknown_keys(model, fixture["answer"], "answer") == [], path.name
+
+
+@pytest.mark.parametrize("path", REFUSALS, ids=[p.name for p in REFUSALS])
+def test_each_journey_refusal_is_the_servers_error_body_for_its_reason(path: Path) -> None:
+    """The status and code are those of the reason's row in the refusal table, else of the
+    error class that declares the code; the detail holds what every served body gets on its
+    way out (`classified`) and every field the reason carries, each carried field in the
+    model the server builds it from."""
+    refusal = json.loads(path.read_text())["refusal"]
+    assert set(refusal) == {"status", "detail"}, path.name
+    status, detail = refusal["status"], refusal["detail"]
+    row = REFUSALS_BY_REASON.get(detail.get("reason", ""))
+    if row is not None:
+        assert (status, detail["code"]) == (row.status, row.code), path.name
+        assert set(row.carries) <= set(detail), path.name
+    else:
+        assert coded_statuses().get(detail["code"]) == status, path.name
+    assert isinstance(detail["message"], str), path.name
+    assert detail == classified(detail, status), path.name
+    for key, value in detail.items():
+        if key not in CODED_FIELDS:
+            assert key in CARRIED, f"{path.name}: detail.{key} is no field a refusal carries"
+            _adapter(CARRIED[key]).validate_python(value)
+            assert _unknown(CARRIED[key], value, f"detail.{key}") == [], path.name
 
 
 def test_a_source_reads_alike_as_listed_and_inspected() -> None:
@@ -102,7 +144,7 @@ def test_a_source_reads_alike_as_listed_and_inspected() -> None:
     inspect = OPERATIONS_BY_NAME["knowledge.source.inspect"].output_model.model_fields
     shapes = {"a list row": KnowledgeSourceEntry.model_fields, "an inspect answer": inspect}
     wrong: list[str] = []
-    for path in FIXTURES:
+    for path in ANSWERS:
         fixture = json.loads(path.read_text())
         op, answer = fixture["op"], fixture["answer"]
         if not op.startswith("knowledge.source."):
@@ -129,6 +171,7 @@ class _Other(BaseModel):
 
 class _Holder(BaseModel):
     either: _Leaf | _Other | None = None
+    maybe: _Leaf | None = None
     by_name: dict[str, _Leaf] = {}
     rows: list[_Leaf] = []
 
@@ -139,6 +182,8 @@ class _Holder(BaseModel):
         ({"either": {"kept": 1}}, []),
         ({"either": {"other": 1}}, []),
         ({"either": {"kept": 1, "stray": 2}}, ["answer.either.stray"]),
+        ({"maybe": {"kept": 1, "stray": 2}}, ["answer.maybe.stray"]),
+        ({"maybe": None}, []),
         ({"by_name": {"a": {"kept": 1}}}, []),
         ({"by_name": {"a": {"stray": 1}}}, ["answer.by_name['a'].stray"]),
         ({"rows": [{"kept": 1}, {"stray": 1}]}, ["answer.rows[1].stray"]),

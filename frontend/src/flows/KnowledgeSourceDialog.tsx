@@ -136,6 +136,7 @@ import { miningAppliedLine, miningDefault } from "../lib/decisionMining";
 import { toast } from "../components/Toast";
 import { Alert } from "../components/ui/Alert";
 import { Loading } from "../components/ui/Loading";
+import type { ModalProps } from "../components/ui/Modal";
 import { CancelButton, DialogFrame, ErrorNote } from "./TaskDialogFrame";
 
 // The form of a worker subject's connection, fetched when that account is chosen.
@@ -145,11 +146,11 @@ const AssignedSourceCreate = lazy(() =>
 
 /** Why Check waits on a tracker form with customer requests: only a restricted place reads
  *  them, and this one is not read as restricted yet. */
-export const REQUESTS_WAIT =
-  "Customer requests are read on a restricted namespace only: Check waits until this place is read as restricted.";
+export const requestsWait = (noun: PlaceNoun) =>
+  `Customer requests are read on a restricted ${noun} only: Check waits until this ${noun} is read as restricted.`;
 /** Why Check waits on such a form once reading the place failed, before the read's error. */
-export const REQUESTS_UNREAD =
-  "Customer requests are read on a restricted namespace only, and this place could not be read.";
+export const requestsUnread = (noun: PlaceNoun) =>
+  `Customer requests are read on a restricted ${noun} only, and this ${noun} could not be read.`;
 
 interface DialogProps {
   open: boolean;
@@ -371,7 +372,7 @@ type AddSourceProps = DialogProps & {
   /** The form the dialog opens with, in place of an empty one. */
   seed?: SourceForm;
   /** Opened over another dialog. */
-  layer?: "dialog" | "confirm";
+  layer?: ModalProps["layer"];
   /** Opens a second Add a source with this form, for the customer requests of a tracker
    *  source that the place picked does not read; absent where none can be opened. */
   onRouteCustomerRequests?: (form: SourceForm) => void;
@@ -614,10 +615,11 @@ function SourceRegistration({
     org,
     namespace,
     namespace !== "" && form.credentialMode === "shared" && ((slackPrivateChannels && slack) || linearTeams(form)),
+    noun,
   );
   const privateOffered = slack && classification === "restricted";
   const restricted = classification === "restricted";
-  // Customer requests go with a place read as standard. While the place is unread, or its
+  // A place read as standard drops customer requests. While the place is unread, or its
   // read failed, they stay out of sight and Check waits: none is sent where none is shown.
   // A failed read says why, with Retry.
   const standard = classification === "standard";
@@ -955,11 +957,11 @@ function SourceRegistration({
         (!destination || picked !== null) &&
         (classificationError === null ? (
           <p className="text-xs text-text-muted" role="status">
-            {REQUESTS_WAIT}
+            {requestsWait(noun)}
           </p>
         ) : (
           <div className="flex flex-wrap items-center gap-x-2 text-xs text-text-muted">
-            <p role="status">{`${REQUESTS_UNREAD} ${classificationError}`}</p>
+            <p role="status">{`${requestsUnread(noun)} ${classificationError}`}</p>
             <Button type="empty" htmlType="button" onClick={readClassification}>
               Retry
             </Button>
@@ -1190,7 +1192,7 @@ export function SyncNowDialog({
   worker?: WorkerKind | null;
   onRequested: () => void;
   /** `confirm` where it opens over the source's details. */
-  layer?: "dialog" | "confirm";
+  layer?: ModalProps["layer"];
 }) {
   const [full, setFull] = useState(false);
   const [busy, setBusy] = useState(false);

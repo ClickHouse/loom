@@ -1,9 +1,9 @@
 /**
- * A github source's fields: its App credential, its repositories and the options they take
- * (pull requests, ignore lists) on the add form, and each held repository's pull request
- * switch in Edit items.
+ * A github source's fields: its App credential and its repositories on the add form; the
+ * options every repository added takes (pull requests, ignore lists) on the add form and in
+ * Edit items; and each held repository's pull request switch and ignore lists in Edit items.
  */
-import { useRef } from "react";
+import { useId, useRef } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { PasswordField } from "@clickhouse/click-ui/PasswordField";
 import { Switch } from "@clickhouse/click-ui/Switch";
@@ -14,7 +14,9 @@ import {
   GITHUB_INSTALLATION_HELP,
   pullsOffLine,
   pullsStatusLine,
+  type IgnoreLists,
   type KnowledgeSourceRepositoryState,
+  type RepositoryOptions,
   type SetField,
   type SourceForm,
 } from "../../lib/knowledgeSources";
@@ -87,9 +89,17 @@ export function GithubItemsFields({ form, set }: KindFieldsProps) {
   );
 }
 
-/** What every repository of a new github source takes: its pull requests, and the ignore
- *  lists in a collapsed Filters part. */
-export function GithubOptionsFields({ form, set }: KindFieldsProps) {
+/** What every repository a github form adds takes: its pull requests, and the ignore lists
+ *  in a collapsed Filters part. A new source's repositories take it on the add form, and the
+ *  repositories Edit items adds take it there. */
+export function GithubOptionsFields({
+  form,
+  set,
+}: {
+  form: RepositoryOptions;
+  set: (key: keyof RepositoryOptions, value: boolean | string) => void;
+}) {
+  const helpId = useId();
   return (
     <>
       <div>
@@ -97,37 +107,53 @@ export function GithubOptionsFields({ form, set }: KindFieldsProps) {
           label={PULLS_LABEL}
           checked={form.pulls}
           onCheckedChange={(on) => set("pulls", on === true)}
-          aria-describedby="ksrc-pulls-help"
+          aria-describedby={helpId}
         />
-        <p id="ksrc-pulls-help" className="mt-1 text-xs text-text-muted">
+        <p id={helpId} className="mt-1 text-xs text-text-muted">
           {PULLS_HELP}
         </p>
       </div>
-      <details className="rounded-lg border border-border">
-        <Summary className="px-3 py-2.5 text-sm">Filters</Summary>
-        <fieldset className="space-y-3 px-3 pb-3">
-          <legend className="text-sm">Leave out, in every repository (comma-separated)</legend>
-          <TextField
-            label="Issues with these labels"
-            autoComplete="off"
-            value={form.ignoreLabels}
-            onChange={(v) => set("ignoreLabels", v)}
-          />
-          <TextField
-            label="Issues opened by these logins"
-            autoComplete="off"
-            value={form.ignoreIssueAuthors}
-            onChange={(v) => set("ignoreIssueAuthors", v)}
-          />
-          <TextField
-            label="Comments by these logins"
-            autoComplete="off"
-            value={form.ignoreCommentAuthors}
-            onChange={(v) => set("ignoreCommentAuthors", v)}
-          />
-        </fieldset>
-      </details>
+      <GithubFilters lists={form} onChange={set} />
     </>
+  );
+}
+
+/** A github repository's ignore lists in a collapsed Filters part: those every repository
+ *  added takes, or, `of` a held repository, its own. */
+export function GithubFilters({
+  of,
+  lists,
+  onChange,
+}: {
+  of?: string;
+  lists: IgnoreLists;
+  onChange: (key: keyof IgnoreLists, value: string) => void;
+}) {
+  return (
+    <details className="rounded-lg border border-border">
+      <Summary className="px-3 py-2.5 text-sm">{of ? `Filters of ${of}` : "Filters"}</Summary>
+      <fieldset className="space-y-3 px-3 pb-3">
+        <legend className="text-sm">Leave out, in {of ?? "every repository added"} (comma-separated)</legend>
+        <TextField
+          label="Issues with these labels"
+          autoComplete="off"
+          value={lists.ignoreLabels}
+          onChange={(v) => onChange("ignoreLabels", v)}
+        />
+        <TextField
+          label="Issues opened by these logins"
+          autoComplete="off"
+          value={lists.ignoreIssueAuthors}
+          onChange={(v) => onChange("ignoreIssueAuthors", v)}
+        />
+        <TextField
+          label="Comments by these logins"
+          autoComplete="off"
+          value={lists.ignoreCommentAuthors}
+          onChange={(v) => onChange("ignoreCommentAuthors", v)}
+        />
+      </fieldset>
+    </details>
   );
 }
 

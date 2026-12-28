@@ -21,7 +21,7 @@ import {
 } from "../lib/knowledgeSources";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
-import { AddSourceDialog, REQUESTS_UNREAD, REQUESTS_WAIT } from "./KnowledgeSourceDialog";
+import { AddSourceDialog, requestsUnread, requestsWait } from "./KnowledgeSourceDialog";
 import { ROUTE_CUSTOMER_REQUESTS } from "./sourceKinds/linear";
 
 vi.mock("../api", async (importOriginal) => ({
@@ -185,17 +185,17 @@ describe("customer requests routed to a second source", () => {
         onOpenChange={() => {}}
         {...NS}
         label="Research"
-        noun="namespace"
+        noun="collection"
         onAdded={vi.fn()}
         seed={seed}
       />,
     );
-    expect(screen.getByText(REQUESTS_WAIT)).toBeTruthy();
+    expect(screen.getByText(requestsWait("collection"))).toBeTruthy();
     expect(screen.getByRole("button", { name: "Check" })).toBeDisabled();
     answer({ namespace: NS.namespace, classification: "restricted" } as Awaited<ReturnType<typeof getNamespace>>);
     expect(await screen.findByRole("checkbox", { name: "Customer requests" })).toBeChecked();
     expect(screen.getByRole("checkbox", { name: "Issues and their comments" })).not.toBeChecked();
-    expect(screen.queryByText(REQUESTS_WAIT)).toBeNull();
+    expect(screen.queryByText(requestsWait("collection"))).toBeNull();
     await check(1);
     expect(vi.mocked(addKnowledgeSource).mock.calls[0]?.[1]).toMatchObject({ linearInclude: ["customer_requests"] });
   });
@@ -219,13 +219,13 @@ describe("customer requests routed to a second source", () => {
         onOpenChange={() => {}}
         {...NS}
         label="Research"
-        noun="namespace"
+        noun="collection"
         onAdded={vi.fn()}
         seed={seed}
       />,
     );
-    expect(await screen.findByText(`${REQUESTS_UNREAD} Lost connection to Loom.`)).toBeTruthy();
-    expect(screen.queryByText(REQUESTS_WAIT)).toBeNull();
+    expect(await screen.findByText(`${requestsUnread("collection")} Lost connection to Loom.`)).toBeTruthy();
+    expect(screen.queryByText(requestsWait("collection"))).toBeNull();
     expect(screen.getByRole("button", { name: "Check" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("checkbox", { name: "Customer requests" })).toBeChecked();

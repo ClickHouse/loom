@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { updateKnowledgeSource } from "../api/knowledgeSources";
+import type { ModalProps } from "../components/ui/Modal";
 import { humanizeError } from "../lib/errorWords";
 import { ApiError } from "../lib/errors";
 import { useMounted } from "../lib/hooks";
@@ -29,7 +30,7 @@ interface Props {
   onUpdated: () => void;
   onCloseAutoFocus?: (event: Event) => void;
   /** `confirm` where it opens over the source's details. */
-  layer?: "dialog" | "confirm";
+  layer?: ModalProps["layer"];
 }
 
 /** A recording update the server answered with the notice: the change reads more people or

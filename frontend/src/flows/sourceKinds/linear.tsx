@@ -58,7 +58,7 @@ export const ROUTE_CUSTOMER_REQUESTS = "Route customer requests to another sourc
 /** A new tracker source's teams (unless it reads the whole workspace) and the data sets
  *  each reads; or, read by project, its projects. Where the place is not restricted, its
  *  customer requests can go to a second source on a restricted place. */
-export function LinearItemsFields({ form, set, restricted, onRouteCustomerRequests }: KindFieldsProps) {
+export function LinearItemsFields({ form, set, noun, restricted, onRouteCustomerRequests }: KindFieldsProps) {
   if (!linearTeams(form))
     return (
       <TextAreaField
@@ -93,7 +93,7 @@ export function LinearItemsFields({ form, set, restricted, onRouteCustomerReques
         </div>
         {!restricted && (
           <p className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-text-muted">
-            <span>Customer requests are offered on a restricted namespace only.</span>
+            <span>Customer requests are offered on a restricted {noun} only.</span>
             {onRouteCustomerRequests && (
               <Link component="button" type="button" size="sm" onClick={onRouteCustomerRequests}>
                 {ROUTE_CUSTOMER_REQUESTS}
