@@ -556,6 +556,38 @@ def test_the_rate_row_tells_the_sustained_pieces_apart() -> None:
     ]
 
 
+def test_a_schedule_cut_short_is_judged_over_the_part_it_ran() -> None:
+    plan = _plan(seconds=10.0, rate=10.0)
+    full = _on_schedule(100, 10.0)
+    started = tuple(t if t < 4.0 else None for t in full.due)  # stopped at 4 s
+    loop = dataclasses.replace(full, started=40, skipped=60, started_at=started)
+    driven = dsl.Driven(calls=_calls("search.plain", [10.0] * 40), loops={"main": loop})
+    assert dsl.rate_row(plan.parts, driven.loops)["verdict"] == "withheld"
+    assert dsl.cut_short(plan, driven, 12.0) is plan  # it ended before
+    cut = dsl.cut_short(plan, driven, 4.0)
+    assert [(s.start, s.seconds) for s in cut.parts] == [(0.0, 4.0)]
+    assert driven.loops["main"].scheduled == 40
+    row = dsl.rate_row(cut.parts, driven.loops)
+    assert row["verdict"] == "pass" and row["segments"][0]["skipped"] == 0
+
+
+def test_a_stop_set_beside_the_schedule_starts_no_send_after_it() -> None:
+    run = _run()
+    plan = _plan(seconds=3.0, rate=60.0)
+
+    async def go() -> dsl.Driven:
+        stop = asyncio.Event()
+        async with dsl.Consumers(run, plan.max_in_flight, _transport(_ok)) as consumers:
+            await consumers.open_sessions(plan.entries)
+            asyncio.get_running_loop().call_later(0.3, stop.set)
+            return await dsl.drive(run, plan, consumers, random.Random(1), stop)
+
+    driven = asyncio.run(go())
+    main = driven.loops["main"]
+    assert driven.ended - driven.started < 2.0 and driven.spend_cap_at is None
+    assert main.skipped > main.started  # the rest of the schedule never started
+
+
 def test_a_questions_file_that_is_not_jsonl_refuses_the_setup(tmp_path: Path) -> None:
     path = tmp_path / "q.jsonl"
     path.write_text('{"question": "What is due?"}\n{"question": \n')
@@ -714,7 +746,10 @@ async def test_the_mix_runs_a_legs_stream_beside_it_and_reports_both(
 ) -> None:
     seen: list[str] = []
 
-    async def measure(run: Any, plan: Any, mirrored: Any, keep: Any, extra: Any) -> str:
+    async def measure(
+        run: Any, plan: Any, mirrored: Any, keep: Any, extra: Any, *, ends_with_extra: bool
+    ) -> str:
+        assert not ends_with_extra  # a leg's stream is sized to the schedule
         keep("rows.core", {"verdict": "pass"})
         await extra()
         keep("verdict", {"verdict": "pass", "reasons": []})
@@ -955,12 +990,51 @@ def test_an_arm_after_the_spend_cap_is_unresolved_and_not_measured(
     assert rows["observed"]["reason"] == "spend cap reached at $3.50"
 
 
+def test_an_arm_whose_setup_measure_or_teardown_raises_keeps_the_runs_report(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    order: list[str] = []
+    world = _arm_world(order)
+
+    async def raises(run: Any, args: Any) -> Any:
+        raise RuntimeError("the upstream went away")
+
+    assert world["observed"].shared is not None
+    shared = dataclasses.replace(world["observed"].shared, teardown=raises)
+    world = {
+        "observed": dataclasses.replace(world["observed"], measure=raises, shared=shared),
+        "recheck": dataclasses.replace(world["recheck"], shared=shared),
+    }
+    monkeypatch.setattr(dsl, "ARMS", world)
+    run = _run()
+    run.plan = _plan()
+    kept, keep = _kept()
+    args = dsl.parser().parse_args(_argv("--observed-teardown"))
+    rows = asyncio.run(dsl.measure_arms(run, args, ["observed", "recheck"], {}, keep))
+    assert rows["observed"]["verdict"] == "unresolved"
+    assert rows["observed"]["unresolved"] == ["the arm raised RuntimeError: the upstream went away"]
+    assert rows["recheck"]["verdict"] == "fail"  # measured after the one that raised
+    assert kept["teardown.observed"] == {"error": "RuntimeError: the upstream went away"}
+
+    order.clear()
+    broken = dataclasses.replace(shared, setup=raises)
+    world = {name: dataclasses.replace(arm, shared=broken) for name, arm in world.items()}
+    monkeypatch.setattr(dsl, "ARMS", world)
+    rows = asyncio.run(dsl.measure_arms(run, args, ["observed", "recheck"], {}, keep))
+    why = "the observed setup raised RuntimeError: the upstream went away"
+    assert {(r["verdict"], r["reason"]) for r in rows.values()} == {("withheld", why)}
+    assert order == []  # no arm measured past a setup that raised
+
+
 async def test_an_arms_window_runs_the_mix_at_the_sustained_rate_under_the_cap_left(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     seen: list[dsl.Plan] = []
 
-    async def run_mix(run: Any, plan: dsl.Plan, mirrored: Any, extra: Any) -> Any:
+    async def run_mix(
+        run: Any, plan: dsl.Plan, mirrored: Any, extra: Any, *, ends_with_extra: bool = False
+    ) -> Any:
+        assert ends_with_extra  # the arm's stream ends the window, not the schedule
         seen.append(plan)
         return {
             "spend": {"usd": 2.5},

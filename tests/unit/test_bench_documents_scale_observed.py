@@ -1,8 +1,9 @@
-"""The observed and recheck arms of the cutover load test (`bench/documents_scale_observed.py`),
-the bench upstream they serve (`bench/notion_upstream.py`) and the people and arm helpers they
-share (`bench/documents_scale_arms.py`): the workload, the judging, the statements, the setup
-steps, the people's sign-in and the server's own readers on the upstream. No server, no store,
-no spend: requests go to a fake transport or to the upstream's app in process."""
+"""The observed and recheck arms of the documents load test
+(`bench/documents_scale_observed.py`), the bench upstream they serve (`bench/notion_upstream.py`)
+and the people and arm helpers they share (`bench/documents_scale_arms.py`): the workload, the
+judging, the statements, the setup steps, the people's sign-in and the server's own readers on
+the upstream. No server, no store, no spend: requests go to a fake transport or to the
+upstream's app in process."""
 
 from __future__ import annotations
 
@@ -28,6 +29,7 @@ from bench import documents_scale as ds
 from bench import documents_scale_arms as arms
 from bench import documents_scale_observed as dso
 from bench import notion_upstream as nu
+from bench.scale_load import _pct
 from server.clients import connected_oauth, notion, upstream_draw
 from server.settings import settings
 from tests.integration import _fake_idp
@@ -146,17 +148,30 @@ def test_a_change_moves_fifty_items_out_and_fifty_in_for_each_changed_presenter(
     assert list(w.listing(untouched)) == list(changed.listing(untouched))
 
 
-def test_a_late_presenter_lists_only_the_first_items_of_their_listing(
+def test_every_listing_holds_only_the_first_items_of_its_sets(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(dso, "LISTING_SAMPLE_MAX", 30)
     w = _w()
-    p = w.sampled()[1][0]
-    full = w._page(p, -1, w.items, cut=False)
-    assert list(w.listing(p)) == full[:30]
-    beyond = full[30]
-    assert not w.lists(p, beyond) and p not in w.set_of(beyond)
-    assert w.listing_page(p, full[28], 100) == [full[29]]
+    for p in (0, w.sampled()[0][0], w.sampled()[1][0]):
+        t = w.team(p)
+        full = sorted(i for i in range(w.items) if t in w._sets[w._item_set[i]])
+        assert list(w.listing(p)) == full[:30]
+        beyond = full[30]
+        assert not w.lists(p, beyond) and p not in w.set_of(beyond)
+        assert w.listing_page(p, full[28], 100) == [full[29]]
+
+
+def test_the_stored_items_and_sets_are_those_of_two_presenting_listers_or_more(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for most in (10_000, 30):
+        monkeypatch.setattr(dso, "LISTING_SAMPLE_MAX", most)
+        for w in (_w(), _w().with_changes(2)) if most > 30 else (_w(),):
+            presenting = dso.presenting(w)
+            listers = [w.set_of(i) & presenting for i in range(w.items)]
+            assert w.stored_items(presenting) == sum(len(s) >= 2 for s in listers)
+            assert w.stored_sets(presenting) == len({s for s in listers if len(s) >= 2})
 
 
 def test_the_stored_sets_count_only_presenting_people_and_two_listers_or_more() -> None:
@@ -190,7 +205,15 @@ def test_the_page_read_times_are_drawn_from_their_distribution() -> None:
     w = _w()
     times = [w.latency_ms(i) for i in range(5_000)]
     assert set(times) == {40, 400} and 0.03 < times.count(400) / len(times) < 0.09
-    assert dso.UPSTREAM_P95_MS == 400
+    # No read is past the distribution's own p95: every recheck pair is in scope.
+    assert max(dso.LOOKUP_MS) == _pct(list(dso.LOOKUP_MS), 0.95)
+
+
+def test_an_item_title_is_the_first_line_of_its_text_and_its_query() -> None:
+    for item in (0, 7, 12_345):
+        title = dso.item_title(1, item)
+        assert dso.item_text(1, item).split("\n")[0] == title == dso.item_query(1, item)
+        assert title.endswith(f"obs{item:07d}")
 
 
 # --- judging ------------------------------------------------------------------------------
@@ -220,60 +243,126 @@ async def test_a_pass_past_the_cadence_is_a_miss(monkeypatch: pytest.MonkeyPatch
     clock = iter([1_100.0, 4_800.0])
     monkeypatch.setattr(dso.time, "time", lambda: next(clock))
     states = iter([[{"person": "a", "state": "presenting", "listed_ms": 0}], []])
-    ch = _CH(("knowledge_source_presenters", lambda: next(states)), ("agent_events", []))
+    ch = _CH(
+        ("knowledge_source_presenters", lambda: next(states)),
+        ("agent_events_private", [{"usd": 0.25}]),
+    )
     held = _held(_w())
-    held.cadence_s = 3_600
+    held.cadence_s, held.mirror = 3_600, "mirror-of-obs"
     obs = dso.Observed(_Run(ch=ch), held, arms.ArmResult(), time.monotonic() + 60)
     await obs.first_pass(1_000.0)
     assert obs.result.measured["pass_s"] == 3_800.0
     assert obs.result.measured["pending_by_minute"] == [1, 0]
+    assert obs.result.measured["spend_usd"] == 0.25
     assert obs.result.misses == ["pass 3800.0 s > cadence 3600 s"]
+    assert obs.result.unresolved == []
+    # The listing turns' spend is read from the mirror's private ledger, by source.
+    [(sql, params)] = [(s, p) for s, p in ch.asked if "agent_events_private" in s]
+    assert params["mirror"] == "mirror-of-obs" and params["id"] == "s1"
+    assert params["op"] == "worker.knowledge_source_sync" and "args['source_id']" in sql
 
 
-def test_rewrites_count_the_listing_workers_tagged_inserts_by_table() -> None:
-    tags = {"worker.knowledge_source_sync:s1", "worker.knowledge_source_sync.turn t1"}
-    rows = [
-        {"tag": "worker.knowledge_source_sync.turn t1", "tbl": "loom.documents", "written": 40},
-        {"tag": "worker.knowledge_source_sync.turn t1 ab12", "tbl": "loom.documents", "written": 2},
-        {"tag": "worker.knowledge_source_sync:s1", "tbl": "loom.chunks", "written": 9},
-        {"tag": "worker.knowledge_source_sync.turn t9", "tbl": "loom.documents", "written": 500},
-        {"tag": "worker.knowledge_source_sync:s1", "tbl": "loom.sources", "written": 7},
+async def test_a_pass_the_upstream_was_busy_through_is_unresolved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(dso, "POLL_S", 0.0)
+    clock = iter([1_100.0])
+    monkeypatch.setattr(dso.time, "time", lambda: next(clock))
+    ch = _CH(("knowledge_source_presenters", []), ("agent_events_private", [{"usd": None}]))
+    held = _held(_w())
+    busy = iter([0.0, 60.0])
+    held.upstream.busy_s = lambda: next(busy)  # type: ignore[method-assign]
+    obs = dso.Observed(_Run(ch=ch), held, arms.ArmResult(), time.monotonic() + 60)
+    await obs.first_pass(1_000.0)
+    assert obs.result.measured["upstream"]["busy_share"] == 0.6
+    assert obs.result.unresolved == [
+        "the bench upstream spent 60% of the pass rendering listing pages: it, not the "
+        "server, may set the pass time"
     ]
-    assert dso.rewrites(rows, tags) == {
-        "loom.documents": 42,
-        "loom.chunks": 9,
-        "loom.chunk_ivf": 0,
-    }
-    sql = dso.rewrites_sql("loom")
-    assert "clusterAllReplicas('loom', system.query_log)" in sql and "written_rows" in sql
-    assert "FROM system.query_log" in dso.rewrites_sql("")
+
+
+def test_rewrites_count_the_mirrors_copy_versions_by_item() -> None:
+    mirrored = f"{nu.page_url(3)}#s1"  # a mirrored copy's stored address
+    rows = [
+        {"source_uri": mirrored, "n": 1},
+        {"source_uri": nu.page_url(4), "n": 2},
+        {"source_uri": nu.page_url(9), "n": 3},
+        {"source_uri": "https://example.com/elsewhere", "n": 1},
+    ]
+    assert dso.rewrite_counts(rows, {3, 4}, {9}) == {"changed": 3, "late": 3, "other": 1}
+    # The rows are the mirror's own versions, not statements, so the empty log comment
+    # private work runs under hides none of them.
+    for sql in (dso.REWRITTEN_SQL, dso.CHUNK_ROWS_SQL):
+        assert "query_log" not in sql and "log_comment" not in sql
+        assert "namespace = {mirror:String}" in sql
+    assert "FROM loom.documents WHERE" in dso.REWRITTEN_SQL and "uniqExact(version)" in (
+        dso.REWRITTEN_SQL
+    )
 
 
 async def test_rewrites_past_the_changed_items_fail_and_equal_pass(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(dso, "LISTING_SAMPLE_MAX", 30)
-    w = _w().with_changes(2)
-    late = {i for p in w.sampled()[1] for i in w.listing(p)}
-    bound = len(w.items_changed | late)
-    monkeypatch.setattr(dso, "log_cluster", lambda ch, env: "")
-    monkeypatch.setattr(dso, "flush_logs", lambda ch, **kw: None)
+    monkeypatch.setattr(dso, "POLL_S", 0.0)
     monkeypatch.setattr(dso, "pg_authority", lambda: False)
-    for written, misses in ((bound, 0), (bound + 1, 1)):
-        rows = [
-            {"tag": "worker.knowledge_source_sync:s1", "tbl": "loom.documents", "written": written}
-        ]
-        ch = _CH(("query_log", rows), ("agent_events", []))
-        held = _held(w)
-        obs = dso.Observed(_Run(ch=ch), held, arms.ArmResult(), time.monotonic() + 60)
-        await obs.check_rewrites(100.0, 200.0)
-        assert len(obs.result.misses) == misses
-        assert obs.result.measured["rewrites"]["changed_items"] == w.changed_items
-    # Under Postgres the publication writes the copies' rows: reported, not judged.
+    base = _w()
+    w = base.with_changes(2)
+    late = {i for p in w.sampled()[1] for i in w.listing(p)}
+    changed = sorted(w.items_changed - late)
+    assert changed and late
+
+    def judged(rows: list[dict[str, Any]]) -> dso.Observed:
+        ch = _CH(
+            ("knowledge_source_passes", [{"ended_ms": 300_000}]),
+            ("uniqExact(version)", rows),
+            ("loom.chunks", [{"chunks": 7, "chunk_ivf": 5}]),
+        )
+        held = _held(base)
+        held.mirror = "mirror-of-obs"
+        held.upstream.workload = w  # the changed workload the upstream serves
+        return dso.Observed(_Run(ch=ch), held, arms.ArmResult(), time.monotonic() + 60)
+
+    once = [{"source_uri": f"{nu.page_url(i)}#s1", "n": 1} for i in changed]
+    lates = [{"source_uri": f"{nu.page_url(i)}#s1", "n": 2} for i in sorted(late)]
+    obs = judged(once + lates)
+    await obs.check_rewrites(100.0, 200_000)
+    assert obs.result.misses == []
+    assert obs.result.measured["rewrites"] == {
+        "documents": len(changed),
+        "late_documents": 2 * len(late),
+        "chunks": 7,
+        "chunk_ivf": 5,
+        "per_change": round(len(changed) / dso.CHANGED, 1),
+        "changed_items": len(changed),
+        "late_items": len(late),
+        "judged": True,
+    }
+    asked = {s: params for s, params in obs.run.ch.asked}
+    turn = next(p for s, p in asked.items() if "knowledge_source_passes" in s)
+    assert turn == {"org": ds.ORG, "id": "s1", "ns": "obs", "after": 200_000}
+    window = next(p for s, p in asked.items() if "uniqExact(version)" in s)
+    assert (window["s"], window["u"]) == (100_000_000_000, 300_000_000_000)
+    unchanged = next(i for i in range(w.items) if i not in w.items_changed and i not in late)
+    obs = judged([*once, {"source_uri": nu.page_url(unchanged), "n": 1}])
+    await obs.check_rewrites(100.0, 200_000)
+    assert obs.result.misses == [
+        f"list rewrites {len(changed) + 1} > {len(changed)} items whose set changed"
+    ]
+    # Under Postgres a copy's row can be published after its turn: reported, not judged.
     monkeypatch.setattr(dso, "pg_authority", lambda: True)
-    obs = dso.Observed(_Run(ch=ch), _held(w), arms.ArmResult(), time.monotonic() + 60)
-    await obs.check_rewrites(100.0, 200.0)
+    obs = judged([*once, {"source_uri": nu.page_url(unchanged), "n": 1}])
+    await obs.check_rewrites(100.0, 200_000)
     assert obs.result.misses == [] and obs.result.measured["rewrites"]["judged"] is False
+
+
+async def test_rewrites_with_no_recorded_end_of_the_changed_pass_are_unresolved() -> None:
+    ch = _CH(("knowledge_source_passes", []))
+    obs = dso.Observed(_Run(ch=ch), _held(_w()), arms.ArmResult(), time.monotonic())
+    await obs.check_rewrites(100.0, 200_000)
+    assert obs.result.unresolved == [
+        "the changed pass's last turn recorded no end within the window: its rewrites are unread"
+    ]
+    assert "rewrites" not in obs.result.measured
 
 
 def test_the_access_set_statements_read_the_live_copies_of_the_mirror() -> None:
@@ -324,11 +413,11 @@ async def test_the_access_sets_are_counted_before_the_changes_and_the_late_prese
 
     obs.wait_t0 = lambda: step("t0", 1.0)  # type: ignore[method-assign]
     obs.first_pass = lambda t0: step("pass")  # type: ignore[method-assign]
-    obs.next_pass = lambda name: step(name, 2.0)  # type: ignore[method-assign]
+    obs.next_pass = lambda name: step(name, 2.0)  # type: ignore[method-assign,assignment]
     obs.check_latest = lambda: step("latest")  # type: ignore[method-assign]
     obs.check_access_sets = lambda: step("access-sets")  # type: ignore[method-assign]
     obs.late_presents = lambda readable: step("late")  # type: ignore[method-assign]
-    obs.check_rewrites = lambda a, b: step("rewrites")  # type: ignore[method-assign]
+    obs.check_rewrites = lambda a, b: step("rewrites")  # type: ignore[method-assign,assignment]
     await obs.steps()
     assert order[:5] == [
         "t0:0",
@@ -376,8 +465,10 @@ async def test_readable_is_the_first_search_that_returns_the_presenters_item(
             return httpx.Response(200, json={})
         who = request.headers["authorization"]
         searches[who] = searches.get(who, 0) + 1
+        if searches[who] == 1:
+            return httpx.Response(503, json={"detail": {"code": "OVERLOADED"}})
         item = int(body["query"].rsplit("obs", 1)[1])
-        found = [{"source_uri": nu.page_url(item)}] if searches[who] >= 3 else []
+        found = [{"source_uri": f"{nu.page_url(item)}#s1"}] if searches[who] >= 3 else []
         return httpx.Response(200, json={"knowledge": {"results": found}})
 
     run = _Run(transport=_transport(answer, seen))
@@ -390,6 +481,45 @@ async def test_readable_is_the_first_search_that_returns_the_presenters_item(
     assert ops.count("/v1/knowledge.source.presenter_set") == len(late)
     assert "/v1/knowledge.source.list" not in ops
     assert all(n == 3 for n in searches.values())
+    assert obs.poll_errors == len(late)  # each one's refused first poll, read again
+
+
+async def test_a_poll_or_a_read_whose_session_cannot_be_renewed_counts_as_an_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(dso, "READABLE_POLL_S", 0.0)
+    monkeypatch.setattr(dso, "LATE_EVERY_S", 0.0)
+    w = _w()
+    held = _held(w, signed_in=True)
+    renewals = 0
+
+    async def headers(p: int, arm: str, step: str) -> dict[str, str]:
+        nonlocal renewals
+        renewals += 1
+        if renewals % 2:
+            raise arms.PeopleRefused("the sign-in of a presenter answered 503")
+        return {"Authorization": f"Bearer tok-{p}"}
+
+    held.headers = headers  # type: ignore[method-assign,assignment]
+
+    def answer(request: httpx.Request, body: dict[str, Any]) -> httpx.Response:
+        if request.url.path != "/v1/search.query" or " obs" not in body["query"]:
+            return httpx.Response(200, json={})
+        item = int(body["query"].rsplit("obs", 1)[1])
+        return httpx.Response(
+            200, json={"knowledge": {"results": [{"source_uri": nu.page_url(item)}]}}
+        )
+
+    run = _Run(transport=_transport(answer, []))
+    obs = dso.Observed(run, held, arms.ArmResult(), time.monotonic() + 60)
+    readable: dict[str, float | None] = {}
+    await obs.late_presents(readable)
+    assert all(t is not None for t in readable.values()) and obs.poll_errors > 0
+
+    run.entry_rate = lambda entry: 1_000.0  # type: ignore[method-assign]
+    obs = dso.Observed(run, held, arms.ArmResult(), time.monotonic() + 0.02)
+    await obs.mirror_reads()
+    assert obs.reads.calls and 0 < obs.reads.errors < obs.reads.calls
 
 
 def test_a_hit_outside_the_searching_presenters_listing_is_a_leak() -> None:
@@ -406,29 +536,37 @@ def test_a_hit_outside_the_searching_presenters_listing_is_a_leak() -> None:
 # --- the recheck arm ----------------------------------------------------------------------
 
 
-def _pair(i: int, rechecked: list[int], plain: list[int], applied: Any = ()) -> tuple[Any, Any]:
-    def hits(items: list[int], **extra: Any) -> httpx.Response:
-        body = {"knowledge": {"results": [{"source_uri": nu.page_url(x)} for x in items]}, **extra}
-        return httpx.Response(200, json=body)
+def _answer(items: list[int], *, unavailable: tuple[int, ...] = (), **extra: Any) -> dict[str, Any]:
+    """A search answer whose hits name `items`, each hit's ref `r<item>`, with the refs of
+    `unavailable` in `coverage.recheck_unavailable`."""
+    hits = [{"source_uri": f"{nu.page_url(x)}#s1", "ref": f"r{x}"} for x in items]
+    coverage = {"recheck_unavailable": [f"r{x}" for x in unavailable]}
+    return {"knowledge": {"results": hits}, "coverage": coverage, **extra}
 
+
+def _pair(
+    i: int, rechecked: list[int], plain: list[int], applied: Any = (), **kw: Any
+) -> tuple[int, Any, Any]:
     return (
-        arms.Sent(10.0, hits(rechecked, applied=list(applied))),
-        arms.Sent(5.0, hits(plain)),
+        i,
+        arms.Sent(10.0, httpx.Response(200, json=_answer(rechecked, applied=list(applied), **kw))),
+        arms.Sent(5.0, httpx.Response(200, json=_answer(plain))),
     )
 
 
-def _paired(sent: list[tuple[Any, Any]], delta: float) -> arms.Paired:
-    return arms.Paired(10.0 + delta, 10.0, delta, len(sent), 0, 0, len(sent), tuple(sent))
+def _paired(sent: list[tuple[int, Any, Any]], delta: float, judged: int = -1) -> arms.Paired:
+    n = len(sent) if judged < 0 else judged
+    return arms.Paired(10.0 + delta, 10.0, delta, len(sent), 0, 0, n, tuple(sent))
 
 
 def test_the_recheck_judges_its_clamps_its_delta_and_the_items_it_drops() -> None:
     w = _w()
     readers = list(w.sampled()[0])
-    p = readers[0]
-    mine = list(w.listing(p))[:3]
+    mine = list(w.listing(readers[0]))[:3]
+    theirs = list(w.listing(readers[1]))[:3]
 
     def judge(sent: list[Any], delta: float) -> list[str]:
-        return dso.judge_recheck(_paired(sent, delta), lambda i: False, w.lists, readers)[1]
+        return dso.judge_recheck(_paired(sent, delta), w.lists, readers)[1]
 
     assert judge([_pair(0, mine, mine)], 999.0) == []
     assert judge([_pair(0, mine, mine)], 1_001.0) == ["recheck adds 1001.0 ms at p95 > 1000 ms"]
@@ -437,33 +575,64 @@ def test_the_recheck_judges_its_clamps_its_delta_and_the_items_it_drops() -> Non
         "recheck_permissions clamped below 10 on 1 calls"
     ]
     assert judge([_pair(0, mine[:2], mine)], 0.0) == ["recheck dropped an admitted item: 1"]
+    # A pair is read as the reader its number sent it as, whatever pairs went unsent.
+    assert judge([_pair(1, theirs[:2], theirs)], 0.0) == ["recheck dropped an admitted item: 1"]
 
 
-async def test_a_pair_with_an_item_slower_than_the_upstreams_p95_is_not_judged(
+def test_a_pair_whose_top_hits_were_not_rechecked_is_counted_and_not_judged() -> None:
+    w = _w()
+    readers = list(w.sampled()[0])
+    mine = list(w.listing(readers[0]))[:3]
+    assert dso.rechecked(_answer(mine)) and not dso.rechecked(_answer([]))
+    assert not dso.rechecked(_answer(mine, unavailable=(mine[1],)))
+    sent = [_pair(0, mine[:1], mine, unavailable=(mine[0],))]
+    figures, misses = dso.judge_recheck(_paired(sent, 0.0, judged=0), w.lists, readers)
+    assert figures["recheck_unavailable"] == 1 and figures["dropped"] == 0 and misses == []
+
+
+async def test_with_no_rechecked_pair_the_recheck_is_withheld_naming_why(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     w = _w()
-    slow_item = w.listing(w.sampled()[0][0])[0]
-    monkeypatch.setattr(
-        dso.ObservedWorkload,
-        "latency_ms",
-        lambda self, item: 5_000 if item == slow_item else 40,
-    )
+    item = w.listing(w.sampled()[0][0])[0]
 
     def answer(request: httpx.Request, body: dict[str, Any]) -> httpx.Response:
-        found = [{"source_uri": nu.page_url(slow_item)}] if "x" in body["query"] else []
-        return httpx.Response(200, json={"knowledge": {"results": found}})
+        asked = body.get("recheck_permissions")
+        return httpx.Response(200, json=_answer([item], unavailable=(item,) if asked else ()))
 
     monkeypatch.setattr(dso, "PAIRS", 4)
     monkeypatch.setattr(dso, "PAIR_RATE", 1_000.0)
-    queries = iter(["x", "y", "x", "y"])
-    monkeypatch.setattr(dso.ds, "query_text", lambda rng, n=6: next(queries))
     held = _held(w, signed_in=True)
     held.set_up = True
     run = _Run(transport=_transport(answer, []), held={dso.NAME: held})
     row = await dso.measure_recheck(run, None)  # type: ignore[arg-type]
-    assert row["measured"]["judged"] == 2 and row["measured"]["over_upstream_p95"] == 2
-    assert run.windows == ["recheck"]
+    assert row["verdict"] == "withheld" and run.windows == ["recheck"]
+    assert row["reason"] == "the build rechecks no observed copy: every hit is recheck_unavailable"
+    assert row["measured"]["judged"] == 0 and row["measured"]["recheck_unavailable"] == 4
+    assert row["measured"]["reader_page_reads"] == 0
+
+
+async def test_paired_calls_keep_each_pairs_number_past_an_unsent_pair(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def loop(times: Any, cap: int, send: Any, **kw: Any) -> None:
+        for n in range(len(times)):
+            if n != 2:  # pair 1's first call is not started
+                await send(n)
+
+    monkeypatch.setattr(arms, "open_loop_at", loop)
+    seen: list[int] = []
+
+    async def send(i: int) -> httpx.Response:
+        return httpx.Response(200, json={"i": i})
+
+    def judged(i: int, a: arms.Sent, b: arms.Sent) -> bool:
+        seen.append(i)
+        return True
+
+    paired = await arms.paired_delta(send, send, pairs=3, rate=1.0, judged=judged)
+    assert [i for i, _a, _b in paired.sent] == [0, 2] and seen == [0, 2]
+    assert all(a.response.json()["i"] == i for i, a, _b in paired.sent)  # type: ignore[union-attr]
 
 
 async def test_a_recheck_limit_below_ten_withholds_the_arm_before_any_search() -> None:
@@ -596,6 +765,43 @@ async def test_the_upstream_pages_each_credentials_listing_and_reads_each_page()
         assert me["type"] == "bot" and me["bot"]["workspace_id"] == up.workspace
     assert up.count("page", w.credential(p)) == 2 and up.count("token", "x") == 1
     assert up.presenter_requests("search") == len(mine) // 100 + 2
+
+
+async def test_the_upstream_titles_each_listed_page_once_and_keeps_its_time_and_peak() -> None:
+    w = _w(items=450, access_sets=21)
+    titled: list[int] = []
+    entered = 0
+    both = asyncio.Event()
+
+    def text(item: int) -> str:
+        raise AssertionError("a listing or a page object renders no body")
+
+    def title(item: int) -> str:
+        titled.append(item)
+        return dso.item_title(w.seed, item)
+
+    async def sleep(s: float) -> None:  # two page reads held at once
+        nonlocal entered
+        entered += 1
+        if entered == 2:
+            both.set()
+        await both.wait()
+
+    up = nu.NotionUpstream(
+        w, text, title=title, integration_token=dso.INTEGRATION_TOKEN, sleep=sleep
+    )
+    async with _asgi(up) as http:
+        every = await _search_all(http, dso.INTEGRATION_TOKEN)
+        assert every == await _search_all(http, dso.INTEGRATION_TOKEN)
+        assert up.busy_s() > 0 and up.peak() == 1 and up.peak() == 0
+        own = {"Authorization": f"Bearer {dso.INTEGRATION_TOKEN}"}
+        read = [http.get(f"/v1/pages/{nu.page_id(i)}", headers=own) for i in (3, 4)]
+        assert [r.status_code for r in await asyncio.gather(*read)] == [200, 200]
+        assert up.peak() == 2 and up.peak() == 0
+    assert sorted(titled) == list(range(w.items))  # each title drawn once
+    first = every[7]["properties"]["title"]["title"][0]["plain_text"]
+    assert first == dso.item_title(w.seed, 7) == dso.item_text(w.seed, 7).split("\n", 1)[0]
+    assert nu.item_of(f"{nu.page_url(7)}#s1") == 7 and nu.item_of("obs-src#s1") is None
 
 
 @pytest.fixture
@@ -1008,6 +1214,74 @@ async def test_the_add_names_the_source_and_proves_the_deployments_route() -> No
     assert why == "knowledge.source.add answered 409:OBSERVED_NOT_READY: not on every server yet"
     why = await dso._add_source(_Run(transport=_transport(_ok, [])), held, _args())
     assert why == "the deployment's requests do not reach the bench upstream"
+
+
+async def test_an_add_of_a_source_an_earlier_run_kept_checks_that_source() -> None:
+    w = _w()
+    held = _held(w, signed_in=True)
+    seen: list[_Sent] = []
+    exists = {"code": "SOURCE_EXISTS", "message": "a source named 'obs-src' exists in 'obs'"}
+
+    def answer(request: httpx.Request, body: dict[str, Any]) -> httpx.Response:
+        if request.url.path == "/v1/knowledge.source.add":
+            return httpx.Response(422, json={"detail": exists})
+        held.upstream._seen("search", dso.INTEGRATION_TOKEN)
+        return httpx.Response(200, json={"ok": True})
+
+    assert await dso._add_source(_Run(transport=_transport(answer, seen)), held, _args()) is None
+    assert [s.path for s in seen] == ["/v1/knowledge.source.add", "/v1/knowledge.source.check"]
+    assert seen[1].body == {"org": ds.ORG, "namespace": "obs", "name": "obs-src"}
+    assert seen[1].headers["authorization"] == "Bearer tok-admin"
+
+    def unreached(request: httpx.Request, body: dict[str, Any]) -> httpx.Response:
+        if request.url.path == "/v1/knowledge.source.add":
+            return httpx.Response(422, json={"detail": exists})
+        return httpx.Response(200, json={"ok": True})
+
+    why = await dso._add_source(_Run(transport=_transport(unreached, [])), held, _args())
+    assert why == "the deployment's requests do not reach the bench upstream"
+
+    def refused(request: httpx.Request, body: dict[str, Any]) -> httpx.Response:
+        if request.url.path == "/v1/knowledge.source.add":
+            return httpx.Response(422, json={"detail": exists})
+        return httpx.Response(404, json={"detail": {"code": "NOT_FOUND", "message": "no source"}})
+
+    why = await dso._add_source(_Run(transport=_transport(refused, [])), held, _args())
+    assert why == "knowledge.source.check answered 404:NOT_FOUND: no source"
+
+
+async def test_the_server_versions_count_the_live_servers_of_each_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import ch, instances
+
+    @asynccontextmanager
+    async def stores() -> AsyncIterator[None]:
+        yield
+
+    live = [
+        {"build_commit": "b2", "schema_version": 42},
+        {"build_commit": "b1", "schema_version": 41},
+        {"build_commit": "b2", "schema_version": 42},
+    ]
+
+    async def read_live(client: Any, *, cache: bool = True) -> list[dict[str, Any]]:
+        assert client == "server-ch" and cache is False
+        return live
+
+    monkeypatch.setattr(dso, "server_stores", stores)
+    monkeypatch.setattr(ch, "get_client", lambda: "server-ch")
+    monkeypatch.setattr(instances, "read_live", read_live)
+    assert await dso.server_versions() == [
+        {"build": "b1", "schema_version": 41, "servers": 1},
+        {"build": "b2", "schema_version": 42, "servers": 2},
+    ]
+
+    async def unread(client: Any, *, cache: bool = True) -> list[dict[str, Any]]:
+        raise ConnectionError("refused")
+
+    monkeypatch.setattr(instances, "read_live", unread)
+    assert await dso.server_versions() == "the instance registry was not read: ConnectionError"
 
 
 async def test_an_unconfigured_kind_client_withholds_before_anything_is_sent(

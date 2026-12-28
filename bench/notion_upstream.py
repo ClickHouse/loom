@@ -1,7 +1,7 @@
-"""An HTTPS stand-in for the `notion` kind's upstream, which the cutover load test's observed
-and recheck arms serve from the bench process: the deployment reaches it at the kind's own
-host through a hosts entry and a certificate authority it trusts (docs/benchmarks/running.md),
-so the server's client code runs unchanged.
+"""An HTTPS stand-in for the `notion` kind's upstream, which the documents load test's
+observed and recheck arms serve from the bench process: the deployment reaches it at the
+kind's own host through a hosts entry and a certificate authority it trusts
+(docs/benchmarks/running.md), so the server's client code runs unchanged.
 
 It answers, from an observed workload (`documents_scale_observed.ObservedWorkload`), the
 requests the server sends for an observed source:
@@ -17,12 +17,15 @@ requests the server sends for an observed source:
 - `GET /v1/users/me`: a bot of the bench workspace.
 
 Every answer carries the header `MARKER`, and `served` counts the requests by route and
-credential, so the arms can tell the deployment's requests reached it.
+credential, so the arms can tell the deployment's requests reached it. It also keeps the
+seconds it spent rendering search pages (`busy_s`) and the most requests it held at once
+(`peak`), so an arm can tell when the upstream, not the server, set a pass's pace.
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import socket
 import threading
@@ -63,9 +66,10 @@ def page_url(item: int) -> str:
 
 
 def item_of(address: str) -> int | None:
-    """The item a page link or a page id names; None for any other text."""
+    """The item a page link or a page id names, with or without the `#<source id>` a
+    mirrored copy's stored address ends with; None for any other text."""
     try:
-        return uuid.UUID(address.rstrip("/").rsplit("/", 1)[-1]).int
+        return uuid.UUID(address.partition("#")[0].rstrip("/").rsplit("/", 1)[-1]).int
     except ValueError:
         return None
 
@@ -111,27 +115,47 @@ def _not_found() -> JSONResponse:
 
 
 class NotionUpstream:
-    """The stand-in upstream of `workload`, whose item `i` holds `text(i)`. `workload` may be
-    replaced while it serves (`ObservedWorkload.with_changes`). `sleep` waits out a page
-    read's time; a test passes its own clock."""
+    """The stand-in upstream of `workload`, whose item `i` holds `text(i)` and is titled
+    `title(i)`, the first line of its text, which a listing page renders without the body
+    (default: taken from the text). `workload` may be replaced while it serves
+    (`ObservedWorkload.with_changes`). `sleep` waits out a page read's time; a test passes
+    its own clock."""
 
     def __init__(
         self,
         workload: ObservedWorkload,
         text: Callable[[int], str],
         *,
+        title: Callable[[int], str] | None = None,
         integration_token: str,
         sleep: Sleep = asyncio.sleep,
     ) -> None:
         self.workload = workload
         self.text = text
+        # Cached: a listing page names items other presenters' pages named before.
+        self.title = functools.cache(title or (lambda item: text(item).split("\n", 1)[0]))
         self.integration_token = integration_token
         self.sleep = sleep
         # Requests by (route, credential): a route of `ROUTES`, and the bearer credential or,
         # for the token endpoint, the refresh token it presented.
         self.served: Counter[tuple[str, str]] = Counter()
         self._lock = threading.Lock()
+        self._rendering_s = 0.0
+        self._in_flight = 0
+        self._peak = 0
         self.workspace = str(uuid.UUID(int=workload.seed, version=4))
+
+    def busy_s(self) -> float:
+        """Seconds spent rendering search pages so far."""
+        with self._lock:
+            return self._rendering_s
+
+    def peak(self) -> int:
+        """The most requests held at once since the last call, which starts the next
+        count."""
+        with self._lock:
+            peak, self._peak = self._peak, self._in_flight
+        return peak
 
     def count(self, route: str, credential: str) -> int:
         """Requests to `route` under `credential` so far."""
@@ -165,7 +189,14 @@ class NotionUpstream:
 
         @app.middleware("http")
         async def marked(request: Request, call_next: Any) -> Response:
-            response: Response = await call_next(request)
+            with self._lock:
+                self._in_flight += 1
+                self._peak = max(self._peak, self._in_flight)
+            try:
+                response: Response = await call_next(request)
+            finally:
+                with self._lock:
+                    self._in_flight -= 1
             response.headers[MARKER] = str(self.workload.seed)
             return response
 
@@ -180,6 +211,7 @@ class NotionUpstream:
             if reader is False:
                 return JSONResponse({"object": "error", "status": 401}, status_code=401)
             body = json.loads(await request.body() or b"{}")
+            started = time.perf_counter()
             wanted = (body.get("filter") or {}).get("value", "page")
             cursor = str(body.get("start_cursor") or "")
             after = int(cursor) if cursor.isdecimal() else -1
@@ -189,15 +221,18 @@ class NotionUpstream:
                 self.workload.listing_page(reader, after, PAGE_SIZE + 1) if wanted == "page" else []
             )
             items, more = found[:PAGE_SIZE], len(found) > PAGE_SIZE
-            return JSONResponse(
+            response = JSONResponse(
                 {
                     "object": "list",
-                    "results": [page_of(i, self._title(i)) for i in items],
+                    "results": [page_of(i, self.title(i)) for i in items],
                     "has_more": more,
                     "next_cursor": str(items[-1]) if more else None,
                     "type": "page_or_data_source",
                 }
             )
+            with self._lock:
+                self._rendering_s += time.perf_counter() - started
+            return response
 
         @app.get("/v1/pages/{object_id}")
         async def page(object_id: str, request: Request) -> Response:
@@ -207,7 +242,7 @@ class NotionUpstream:
             if item is None:
                 return _not_found()
             await self.sleep(self.workload.latency_ms(item) / 1000)
-            return JSONResponse(page_of(item, self._title(item)))
+            return JSONResponse(page_of(item, self.title(item)))
 
         @app.get("/v1/blocks/{object_id}/children")
         async def blocks(object_id: str, request: Request) -> Response:
@@ -259,9 +294,6 @@ class NotionUpstream:
             )
 
         return app
-
-    def _title(self, item: int) -> str:
-        return self.text(item).split("\n", 1)[0]
 
     def _opened(self, object_id: str, credential: str) -> int | None:
         """The item `object_id` names when `credential` opens it, else None."""

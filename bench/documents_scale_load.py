@@ -229,8 +229,9 @@ class LoadRun:
     async def mix_window[T](
         self, name: str, seconds: float, extra: Callable[[], Awaitable[T]]
     ) -> tuple[arms.MixWindow, T]:
-        """`extra` beside the mix at the sustained rate for `seconds`, with no burst and no
-        restart, under what is left of the spend cap."""
+        """`extra` beside the mix at the sustained rate for up to `seconds`, with no burst
+        and no restart, under what is left of the spend cap. The mix stops when `extra`
+        returns, and is judged over the part it ran."""
         assert self.plan is not None
         plan = replace(
             self.plan,
@@ -238,7 +239,7 @@ class LoadRun:
             spend_cap_usd=max(self.plan.spend_cap_usd - self.spent_usd, 0.0),
             restart=None,
         )
-        report, value = await run_mix(self, plan, self.mirrored, extra)
+        report, value = await run_mix(self, plan, self.mirrored, extra, ends_with_extra=True)
         self.spent_usd += float((report.get("spend") or {}).get("usd") or 0.0)
         return arms.MixWindow(name, report), value
 
@@ -924,12 +925,18 @@ async def restart_replica(restart: Restart, driven: Driven, stop: asyncio.Event)
     driven.restart_s = time.perf_counter() - t
 
 
-async def drive(run: LoadRun, plan: Plan, consumers: Consumers, rng: random.Random) -> Driven:
+async def drive(
+    run: LoadRun,
+    plan: Plan,
+    consumers: Consumers,
+    rng: random.Random,
+    stop: asyncio.Event | None = None,
+) -> Driven:
     """The main schedule, the peak namespace's searches and the back-fill (on the `sync`
     client), started together, each with at most `plan.max_in_flight` sends in flight,
-    and the spend poller and the restart step beside them. The schedule's and the peak's
-    bodies are drawn before the start and the back-fill's in threads, so drawing one
-    delays no send."""
+    and the spend poller and the restart step beside them, until the schedule ends or
+    `stop` is set. The schedule's and the peak's bodies are drawn before the start and
+    the back-fill's in threads, so drawing one delays no send."""
     parts = plan.parts
     span = parts[-1].end
     every = schedule([(s.seconds, s.rate) for s in parts])
@@ -943,7 +950,8 @@ async def drive(run: LoadRun, plan: Plan, consumers: Consumers, rng: random.Rand
     peak_times = schedule([(span, plan.peak_rate)])
     peak_bodies = [_search(NS_PEAK, ds.query_text(rng)) for _ in peak_times]
     driven = Driven(started=time.time())
-    stop, done = asyncio.Event(), asyncio.Event()
+    stop = stop if stop is not None else asyncio.Event()
+    done = asyncio.Event()
 
     async def send_main(i: int) -> None:
         due, entry = main[i]
@@ -1631,7 +1639,9 @@ async def measure_arms(
     keep: Callable[[str, Any], None],
 ) -> dict[str, dict[str, Any]]:
     """Each requested arm's row, in order, kept at `arms.<name>`: a withheld one's
-    reason, else its measure, after its shared setup has run once."""
+    reason, else its measure, after its shared setup has run once. A setup that raises
+    withholds its arms and a measure that raises leaves its arm unresolved, each naming
+    the error, so the run still reports every arm and tears down."""
     rows: dict[str, dict[str, Any]] = {}
     set_up: dict[str, str | None] = {}
     assert run.plan is not None
@@ -1644,16 +1654,36 @@ async def measure_arms(
             if not why and arm.shared is not None:
                 if arm.shared.name not in set_up:
                     print(f"{arm.shared.name} setup, with no mix running", flush=True)
-                    set_up[arm.shared.name] = await arm.shared.setup(run, args)
+                    set_up[arm.shared.name] = await _setup_of(arm.shared, run, args)
                 why = set_up[arm.shared.name]
-            row = arms.withheld_row(why) if why else await arm.measure(run, args)
+            row = arms.withheld_row(why) if why else await _measure_of(arm, run, args)
         rows[name] = row
         keep(f"arms.{name}", row)
     if args.observed_teardown:
         for shared in shared_of(requested):
             if shared.name in set_up:
-                keep(f"teardown.{shared.name}", await shared.teardown(run, args))
+                try:
+                    torn = await shared.teardown(run, args)
+                except Exception as e:  # noqa: BLE001 — a failed teardown must not lose the report
+                    torn = {"error": f"{type(e).__name__}: {e}"}
+                keep(f"teardown.{shared.name}", torn)
     return rows
+
+
+async def _setup_of(shared: arms.Shared, run: LoadRun, args: argparse.Namespace) -> str | None:
+    """`shared`'s setup: why its arms cannot run, an error it raised among the reasons."""
+    try:
+        return await shared.setup(run, args)
+    except Exception as e:  # noqa: BLE001 — one setup must not lose the run's report
+        return f"the {shared.name} setup raised {type(e).__name__}: {e}"
+
+
+async def _measure_of(arm: arms.Arm, run: LoadRun, args: argparse.Namespace) -> dict[str, Any]:
+    """`arm`'s row, or an unresolved one naming the error its measure raised."""
+    try:
+        return await arm.measure(run, args)
+    except Exception as e:  # noqa: BLE001 — one arm must not lose the run's report
+        return arms.ArmResult(unresolved=[f"the arm raised {type(e).__name__}: {e}"]).row()
 
 
 async def _measured(
@@ -1697,6 +1727,21 @@ def place(result: dict[str, Any], path: str, value: Any) -> None:
         result[section] = value
 
 
+def cut_short(plan: Plan, driven: Driven, seconds: float) -> Plan:
+    """`plan` as far as its first `seconds`, the part a schedule stopped then ran, with
+    `driven`'s loops read as far as that too (`LoopResult.window`), so the sends the stop
+    left unstarted count as no shortfall; `plan` unchanged when it ended before."""
+    if not 0 < seconds < plan.parts[-1].end:
+        return plan
+    driven.loops = {name: loop.window(0.0, seconds) for name, loop in driven.loops.items()}
+    parts = tuple(
+        replace(s, seconds=min(s.seconds, seconds - s.start))
+        for s in plan.parts
+        if s.start < seconds
+    )
+    return replace(plan, parts=parts)
+
+
 def in_flight_median(calls: Sequence[Call], span_s: float) -> int:
     """The median, over each second of the main schedule's `span_s`, of its calls in
     flight then: each from its due time for as long as it took."""
@@ -1715,18 +1760,28 @@ async def run_mix[T](
     plan: Plan,
     mirrored: tuple[Any, cf.Reader] | str,
     extra: Callable[[], Awaitable[T]],
+    *,
+    ends_with_extra: bool = False,
 ) -> tuple[dict[str, Any], T]:
     """The mix at `plan`, probed, driven and judged as `run_load` does, with `extra` (a
     leg's own stream) started beside its schedule: the mix's report and what `extra`
     returned. The leg sizes `plan`'s schedule to its stream, so the stream runs under
-    the mix from start to end."""
+    the mix from start to end; with `ends_with_extra` the mix stops when `extra` returns
+    and is judged over the part it ran."""
     report: dict[str, Any] = {}
     got: list[T] = []
 
     async def beside() -> None:
         got.append(await extra())
 
-    await _measure(run, plan, mirrored, lambda path, value: place(report, path, value), beside)
+    await _measure(
+        run,
+        plan,
+        mirrored,
+        lambda path, value: place(report, path, value),
+        beside,
+        ends_with_extra=ends_with_extra,
+    )
     return report, got[0]
 
 
@@ -1736,10 +1791,25 @@ async def _measure(
     mirrored: tuple[Any, cf.Reader] | str,
     keep: Callable[[str, Any], None],
     extra: Callable[[], Awaitable[None]] | None = None,
+    *,
+    ends_with_extra: bool = False,
 ) -> Verdict:
     """Probe, drive and judge, with the mirror's listing kept fresh throughout and
-    `extra` running beside the schedule."""
+    `extra` running beside the schedule; with `ends_with_extra`, the schedule stops when
+    `extra` returns or raises, and is judged up to then (`cut_short`)."""
     from bench.documents_scale_remedy import Listing
+
+    stop = asyncio.Event()
+    ended: list[float] = []
+
+    async def beside() -> None:
+        assert extra is not None
+        try:
+            await extra()
+        finally:
+            if ends_with_extra and not stop.is_set():
+                ended.append(time.time())
+                stop.set()
 
     listing = nullcontext() if isinstance(mirrored, str) else Listing(mirrored[0], [mirrored[1]])
     with listing:
@@ -1750,11 +1820,13 @@ async def _measure(
                 unbuilt["search.permissioned"] = mirrored
             keep("not_built", unbuilt)
             built = tuple(e for e in MIX if e.name not in unbuilt)
-            mix = drive(run, replace(plan, entries=built), consumers, run.docs.rng)
+            mix = drive(run, replace(plan, entries=built), consumers, run.docs.rng, stop)
             if extra is None:
                 driven = await mix
             else:
-                driven, _ = await asyncio.gather(mix, extra())
+                driven, _ = await asyncio.gather(mix, beside())
+    if ended:
+        plan = cut_short(plan, driven, ended[0] - driven.started)
     ch = run.docs.ch
     flush_logs(ch, log="query_log")
     calls_by_op = Counter(

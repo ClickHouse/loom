@@ -1,4 +1,4 @@
-"""Arms of the cutover load test: measurements beside the load mix that need what the base
+"""Arms of the documents load test: measurements beside the load mix that need what the base
 schedule does not set up, such as signed-in people, a source of their own or a stand-in
 upstream. `documents_scale_load.ARMS` maps each arm's name to its `Arm`, and `--arms` names
 the ones a run measures.
@@ -270,7 +270,8 @@ class Sent:
 @dataclass(frozen=True)
 class Paired:
     """The p95 of each side over the answered calls of the judged pairs, their difference,
-    the calls sent of each side, the errors of each, and every pair as sent."""
+    the calls sent of each side, the errors of each, and every pair as sent, with the pair
+    number its calls were sent with."""
 
     p95_a_ms: float
     p95_b_ms: float
@@ -279,7 +280,7 @@ class Paired:
     errors_a: int
     errors_b: int
     judged: int
-    sent: tuple[tuple[Sent, Sent], ...] = field(repr=False)
+    sent: tuple[tuple[int, Sent, Sent], ...] = field(repr=False)
 
 
 Send = Callable[[int], Awaitable[httpx.Response]]
@@ -294,8 +295,10 @@ async def paired_delta(
     judged: Callable[[int, Sent, Sent], bool] = lambda i, a, b: True,
 ) -> Paired:
     """`pairs` calls of each side, interleaved a, b, a, b, open loop at `rate` calls a
-    second; the p95 of each side over the answered calls of the pairs `judged` keeps.
-    Failed calls are counted apart and judge nothing."""
+    second; the p95 of each side over the answered calls of the pairs `judged` keeps,
+    which it reads by their pair number. Failed calls, a session that could not be
+    renewed among them, are counted apart and judge nothing; a pair one of whose calls
+    the loop did not start is left out."""
     got: list[list[Sent | None]] = [[None, None] for _ in range(pairs)]
 
     async def one(n: int) -> None:
@@ -303,14 +306,14 @@ async def paired_delta(
         t = time.perf_counter()
         try:
             r: httpx.Response | None = await (send_b if side else send_a)(i)
-        except httpx.HTTPError:
+        except (httpx.HTTPError, PeopleRefused):
             r = None
         got[i][side] = Sent((time.perf_counter() - t) * 1000, r)
 
     total = 2 * pairs
     await open_loop_at([n / rate for n in range(total)], PAIRED_IN_FLIGHT, one, span_s=total / rate)
-    sent = tuple((a, b) for a, b in got if a is not None and b is not None)
-    kept = [(a, b) for i, (a, b) in enumerate(sent) if a.ok and b.ok and judged(i, a, b)]
+    sent = tuple((i, a, b) for i, (a, b) in enumerate(got) if a is not None and b is not None)
+    kept = [(a, b) for i, a, b in sent if a.ok and b.ok and judged(i, a, b)]
     p95_a = _pct([a.ms for a, _b in kept], 0.95)
     p95_b = _pct([b.ms for _a, b in kept], 0.95)
     return Paired(
@@ -318,8 +321,8 @@ async def paired_delta(
         p95_b_ms=round(p95_b, 1),
         delta_ms=round(p95_a - p95_b, 1),
         calls=len(sent),
-        errors_a=sum(not a.ok for a, _b in sent),
-        errors_b=sum(not b.ok for _a, b in sent),
+        errors_a=sum(not a.ok for _i, a, _b in sent),
+        errors_b=sum(not b.ok for _i, _a, b in sent),
         judged=len(kept),
         sent=sent,
     )

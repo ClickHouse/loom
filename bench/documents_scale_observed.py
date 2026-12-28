@@ -1,9 +1,10 @@
-"""The observed and recheck arms of the cutover load test (`documents_scale_load --arms`).
+"""The observed and recheck arms of the documents load test (`documents_scale_load --arms`).
 
 `observed` runs one observed `notion` source at the presenter cap
 (`knowledge_observed_presenters_max`) over `--observed-items` items, every presenter's
-listing served by the bench upstream (`bench/notion_upstream.py`), under the load mix at the
-design rate. Over four cadences it measures:
+listing, at most `LISTING_SAMPLE_MAX` items, served by the bench upstream
+(`bench/notion_upstream.py`), under the load mix at the design rate. Over four cadences it
+measures:
 
 - pass duration: from the first listing request of the first pass after setup (T0) until
   no presenting person's last complete listing is older than T0, judged against the cadence;
@@ -11,17 +12,17 @@ design rate. Over four cadences it measures:
   listing holds exactly what the upstream lists to them, and nothing of an earlier listing;
 - distinct access sets: the presenter set ids of the mirror's live copies, against the sets
   the workload's presenting people make, read at once after the second pass;
-- list rewrites: the rows the listing worker writes into `loom.documents`, `loom.chunks`
-  and `loom.chunk_ivf` over the pass after `CHANGED` presenters' listings change, against
-  the items whose presenter set changed;
+- list rewrites: the copies the mirror writes over the pass after `CHANGED` presenters'
+  listings change, read from its `loom.documents` rows by version, against the items whose
+  presenter set changed, with the late presenters' items counted apart;
 - mirror reads: the permission-filtered p95 of the reading presenters' searches, and no hit
   outside the searching presenter's listing;
 - presenting to readable: the time from each late presenter's present to the first search
   of theirs that returns an item of their listing, its p95 judged.
 
 `recheck` sends paired `search.query` calls with `recheck_permissions: 10` and with 0 and
-judges what the recheck adds to the p95, over pairs whose items the upstream answers within
-its own p95.
+judges what the recheck adds to the p95, over the pairs whose top hits the build rechecked:
+a hit it could not recheck is named in `coverage.recheck_unavailable`.
 
 Both arms read one setup (`OBSERVED`), run once with the mix stopped: the presenters'
 accounts and grants, the source, every presenter's connection and presenter row, the
@@ -34,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import bisect
 import functools
 import hashlib
 import heapq
@@ -44,9 +46,17 @@ import time
 import uuid
 from array import array
 from collections import Counter
-from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from collections.abc import Set as AbstractSet
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import cached_property
@@ -71,31 +81,28 @@ from bench.documents_scale_arms import (
     withheld_row,
 )
 from bench.notion_upstream import HOST, MARKER, NotionUpstream, item_of
-from bench.scale_load import (
-    LOGGED_SINCE,
-    LOGGED_UNTIL,
-    _pct,
-    call_outcome,
-    flush_logs,
-    open_loop_at,
-)
+from bench.scale_load import _pct, call_outcome, open_loop_at
 
 INTEGRATION_TOKEN: Final = "bench-integration-token"  # the source's credential: one printable word
 SAMPLED: Final = 100  # presenters who sign in and keep sessions: half read, half present late
 CHANGED: Final = 100  # presenters whose listings change between two passes
 CHANGE_ITEMS: Final = 50  # items each of them loses from their team's set, and gains from another
-LISTING_SAMPLE_MAX: Final = 10_000  # a late presenter's listing: up to this many items
+LISTING_SAMPLE_MAX: Final = 10_000  # a presenter's listing: up to this many items
 PRESENTING_READABLE_P95_S: Final = 3_600
 MIRROR_P95_MS: Final = 2_000  # the permission-filtered search p95
 RECHECK_ITEMS: Final = 10  # hits a recheck reads again
 RECHECK_ADDED_P95_MS: Final = 1_000
 PAIRS: Final = 500
 PAIR_RATE: Final = 1.0  # calls a second of the paired stream, both sides together
-LOOKUP_MS: Final = (40,) * 94 + (400,) * 6  # the upstream's page-read times, drawn per item
-UPSTREAM_P95_MS: Final = round(_pct(list(LOOKUP_MS), 0.95))
+# The upstream's page-read times, drawn per item. None is past the distribution's own p95,
+# so every recheck pair is one where the upstream answers within its p95.
+LOOKUP_MS: Final = (40,) * 94 + (400,) * 6
+# The share of a pass the bench upstream may spend rendering listing pages: past it, the
+# upstream, which shares the bench process with the mix, may set the pass time.
+UPSTREAM_BUSY_MAX: Final = 0.5
 
 TEAM_SIZE: Final = 50
-SHARED_SHARE: Final = 0.2  # items every presenter lists: spaces meant for everyone
+SHARED_SHARE: Final = 0.2  # items in every presenter's sets: spaces meant for everyone
 ZIPF_S: Final = 1.1  # the skew of the items' sets
 ITEMS: Final = 1_000_000
 CADENCE_S: Final = 3_600
@@ -116,8 +123,9 @@ LATEST_RETRY_S: Final = 60.0  # an earlier listing's rows are deleted asynchrono
 PRESENTER_BATCH: Final = 10_000
 FIRST_INGEST_MAX_S: Final = 86_400.0
 CONNECT_CONCURRENCY: Final = 16
-LISTING_WORKER: Final = "knowledge_source_sync"
-REWRITE_TABLES: Final = ("loom.documents", "loom.chunks", "loom.chunk_ivf")
+# The operation a mirror's listing turn books its spend under, in the mirror's private
+# ledger (`loom.agent_events_private`).
+LISTING_OP: Final = "worker.knowledge_source_sync"
 NAME: Final = "observed"  # the shared setup's name, and its key in `ArmRun.held`
 
 Row = dict[str, Any]
@@ -139,9 +147,10 @@ class ObservedWorkload:
     `i` below the set count is in set `i`, so every set holds an item; any other is in the
     all-presenters set with probability `shared_share`, else in a set drawn by a Zipf draw
     (s = `ZIPF_S`). A listing names its items in ascending order, which is the upstream's
-    latest-edit-first order. A late presenter lists only the first `LISTING_SAMPLE_MAX`
-    items of theirs. `changes`, a seed, changes `CHANGED` presenters' listings
-    (`with_changes`); 0 changes none."""
+    latest-edit-first order, and holds at most the first `LISTING_SAMPLE_MAX` of its
+    sets' items: a set's later items are listed only by the teams whose listing reaches
+    them, and an item no team's listing reaches is listed by nobody. `changes`, a seed,
+    changes `CHANGED` presenters' listings (`with_changes`); 0 changes none."""
 
     presenters: int
     items: int
@@ -224,6 +233,43 @@ class ObservedWorkload:
         )
 
     @cached_property
+    def _cut(self) -> dict[int, int]:
+        """Each team whose sets hold more than `LISTING_SAMPLE_MAX` items -> the last item
+        its listing holds."""
+        cuts = {}
+        for t, sets in enumerate(self._team_sets):
+            first = list(
+                itertools.islice(
+                    heapq.merge(*(self._by_set[s] for s in sets)), LISTING_SAMPLE_MAX + 1
+                )
+            )
+            if len(first) > LISTING_SAMPLE_MAX:
+                cuts[t] = first[LISTING_SAMPLE_MAX - 1]
+        return cuts
+
+    def _reaches(self, team: int, item: int) -> bool:
+        """Whether `team`'s listing reaches as far as `item` in its sets' order."""
+        cut = self._cut.get(team)
+        return cut is None or item <= cut
+
+    def _within(self, s: int, team: int) -> Sequence[int]:
+        """The items of set `s` that `team`'s listing reaches."""
+        items, cut = self._by_set[s], self._cut.get(team)
+        return items if cut is None else items[: _after(items, cut)]
+
+    def _spans(self, s: int) -> Iterator[tuple[int, int, frozenset[int]]]:
+        """The runs of set `s`'s items, (lo, hi) positions in `_by_set[s]`, that the same
+        teams' listings reach, with those teams."""
+        items, teams = self._by_set[s], self._sets[s]
+        ends = {len(items)} | {_after(items, self._cut[t]) for t in teams if t in self._cut}
+        lo = 0
+        for hi in sorted(ends):
+            if hi > lo:
+                last = items[hi - 1]
+                yield lo, hi, frozenset(t for t in teams if self._reaches(t, last))
+            lo = hi
+
+    @cached_property
     def _sampled(self) -> tuple[tuple[int, ...], tuple[int, ...]]:
         rng = random.Random(f"{self.seed}:sampled")
         picks: list[int] = []
@@ -242,23 +288,14 @@ class ObservedWorkload:
         return self._sampled
 
     @cached_property
-    def _late_cut(self) -> dict[int, int]:
-        """Each late presenter whose listing passes `LISTING_SAMPLE_MAX` -> its last item."""
-        cuts = {}
-        for p in self._sampled[1]:
-            first = self._page(p, -1, LISTING_SAMPLE_MAX + 1, cut=False)
-            if len(first) > LISTING_SAMPLE_MAX:
-                cuts[p] = first[LISTING_SAMPLE_MAX - 1]
-        return cuts
-
-    @cached_property
     def _changes(self) -> dict[int, tuple[frozenset[int], tuple[int, ...]]]:
-        """Each changed presenter -> (the items they lost, those they gained, ascending)."""
+        """Each changed presenter -> (the items they lost, those they gained, ascending),
+        each drawn from what the team's listing reaches."""
         if not self.changes:
             return {}
         rng = random.Random(f"{self.seed}:changes:{self.changes}")
         sampled = {*self._sampled[0], *self._sampled[1]}
-        big = [t for t in range(self.teams) if len(self._by_set[t]) >= CHANGE_ITEMS]
+        big = [t for t in range(self.teams) if len(self._within(t, t)) >= CHANGE_ITEMS]
         chosen = [p for p in range(self.presenters) if p not in sampled and self.team(p) in big]
         if len(big) < 2 or len(chosen) < CHANGED:
             raise ValueError(
@@ -268,9 +305,10 @@ class ObservedWorkload:
         out = {}
         for p in sorted(rng.sample(chosen, CHANGED)):
             t = self.team(p)
-            lost = frozenset(rng.sample(self._by_set[t], CHANGE_ITEMS))
+            lost = frozenset(rng.sample(self._within(t, t), CHANGE_ITEMS))
             other = rng.choice([u for u in big if u != t])
-            out[p] = (lost, tuple(sorted(rng.sample(self._by_set[other], CHANGE_ITEMS))))
+            gained = sorted(rng.sample(self._within(other, other), CHANGE_ITEMS))
+            out[p] = (lost, tuple(gained))
         return out
 
     def latest_sample(self) -> tuple[int, ...]:
@@ -287,7 +325,7 @@ class ObservedWorkload:
         each loses `CHANGE_ITEMS` items of their team's set and gains as many of another
         team's. What does not depend on the changes is shared with this one."""
         changed = replace(self, changes=seed)
-        for name in ("_sets", "_item_set", "_by_set", "_team_sets", "_sampled", "_late_cut"):
+        for name in ("_sets", "_item_set", "_by_set", "_team_sets", "_cut", "_sampled"):
             if name in self.__dict__:
                 changed.__dict__[name] = self.__dict__[name]
         return changed
@@ -306,18 +344,16 @@ class ObservedWorkload:
     def changed_items(self) -> int:
         return len(self.items_changed)
 
-    def _page(self, presenter: int, after: int, n: int, *, cut: bool = True) -> list[int]:
+    def _page(self, presenter: int, after: int, n: int) -> list[int]:
         lost, gained = self._changes.get(presenter, (frozenset(), ()))
-        last = self._late_cut.get(presenter) if cut else None
-        streams = [
-            _from(self._by_set[s], _after(self._by_set[s], after))
-            for s in self._team_sets[self.team(presenter)]
-        ]
-        streams.append(_from(gained, _after(gained, after)))
+        t = self.team(presenter)
+        base: Iterable[int] = heapq.merge(
+            *(_from(self._by_set[s], _after(self._by_set[s], after)) for s in self._team_sets[t])
+        )
+        if (cut := self._cut.get(t)) is not None:
+            base = itertools.takewhile(lambda item: item <= cut, base)
         out: list[int] = []
-        for item in heapq.merge(*streams):
-            if last is not None and item > last:
-                break
+        for item in heapq.merge(base, _from(gained, _after(gained, after))):
             if item not in lost:
                 out.append(item)
                 if len(out) == n:
@@ -341,10 +377,8 @@ class ObservedWorkload:
             return False
         if item in gained:
             return True
-        last = self._late_cut.get(presenter)
-        if last is not None and item > last:
-            return False
-        return self.team(presenter) in self._sets[self._item_set[item]]
+        t = self.team(presenter)
+        return self._reaches(t, item) and t in self._sets[self._item_set[item]]
 
     def set_of(self, item: int) -> frozenset[int]:
         """The presenters who list `item`."""
@@ -353,22 +387,30 @@ class ObservedWorkload:
         listers.update(p for p, (_lost, gained) in self._changes.items() if item in gained)
         return frozenset(listers)
 
+    def _groups(self, presenting: AbstractSet[int]) -> Iterator[tuple[frozenset[int], int]]:
+        """The items in groups the same people of `presenting` list, as (those people,
+        how many items): a run of a set's items the same teams' listings reach, less the
+        changed items, each a group of its own."""
+        presenting = frozenset(presenting)
+        changed = self.items_changed
+        for s in range(len(self._sets)):
+            items = self._by_set[s]
+            for lo, hi, teams in self._spans(s):
+                special = [i for i in items[lo:hi] if i in changed] if changed else []
+                if len(special) < hi - lo:
+                    people = frozenset(p for t in teams for p in self.members(t) if p in presenting)
+                    yield people, hi - lo - len(special)
+                for i in special:
+                    yield self.set_of(i) & presenting, 1
+
     def stored_sets(self, presenting: AbstractSet[int]) -> int:
         """The distinct presenter sets the items make, counting only `presenting`, of two
         presenters or more: an item only one presenter lists is held back unstored."""
-        presenting = frozenset(presenting)
-        cut_teams = {self.team(p) for p in self._late_cut if p in presenting}
-        found: set[frozenset[int]] = set()
-        for s, teams in enumerate(self._sets):
-            items = self._by_set[s]
-            plain = frozenset(p for t in teams for p in self.members(t) if p in presenting)
-            special = [i for i in items if i in self.items_changed] if self._changes else []
-            if teams & cut_teams:
-                special = list(items)
-            elif len(special) < len(items):
-                found.add(plain)
-            found.update(frozenset(self.set_of(i) & presenting) for i in special)
-        return sum(len(s) >= 2 for s in found)
+        return len({people for people, _n in self._groups(presenting) if len(people) >= 2})
+
+    def stored_items(self, presenting: AbstractSet[int]) -> int:
+        """The items `presenting`'s listings store: those two of them or more list."""
+        return sum(n for people, n in self._groups(presenting) if len(people) >= 2)
 
     def latency_ms(self, item: int) -> int:
         """The upstream's page-read time for `item`, drawn from `LOOKUP_MS`."""
@@ -392,27 +434,35 @@ class ObservedWorkload:
 
 def _after(values: Sequence[int], after: int) -> int:
     """The index of the first of the ascending `values` above `after`."""
-    lo, hi = 0, len(values)
-    while lo < hi:
-        mid = (lo + hi) // 2
-        if values[mid] <= after:
-            lo = mid + 1
-        else:
-            hi = mid
-    return lo
+    return bisect.bisect_right(values, after)
+
+
+def _text_rng(seed: int, item: int) -> random.Random:
+    return random.Random(f"{seed}:text:{item}")
+
+
+def _title(rng: random.Random, item: int) -> str:
+    return f"{ds.query_text(rng, 4)} obs{item:07d}"
+
+
+def item_title(seed: int, item: int) -> str:
+    """Item `item`'s title, which names it: the first line of its text, drawn alone, so
+    a listing page renders no body."""
+    return _title(_text_rng(seed, item), item)
 
 
 def item_text(seed: int, item: int) -> str:
-    """Item `item`'s text: a title line naming the item, then `ITEM_LINES` lines of corpus
+    """Item `item`'s text: its title (`item_title`), then `ITEM_LINES` lines of corpus
     words drawn with the corpus's skew."""
-    rng = random.Random(f"{seed}:text:{item}")
-    title = f"{ds.query_text(rng, 4)} obs{item:07d}"
-    return "\n".join([title, *(ds.query_text(rng, LINE_WORDS) for _ in range(ITEM_LINES))])
+    rng = _text_rng(seed, item)
+    return "\n".join(
+        [_title(rng, item), *(ds.query_text(rng, LINE_WORDS) for _ in range(ITEM_LINES))]
+    )
 
 
 def item_query(seed: int, item: int) -> str:
     """The search that should find `item`: its title."""
-    return item_text(seed, item).split("\n", 1)[0]
+    return item_title(seed, item)
 
 
 # --- what the arms read -------------------------------------------------------------------
@@ -516,16 +566,29 @@ def _result_paths() -> tuple[str, ...]:
     return tuple(search_op.reply_shape.paths)  # type: ignore[union-attr]
 
 
+def _hits(answer: Mapping[str, Any]) -> Iterator[Mapping[str, Any]]:
+    """A search answer's hits, section by section in rank order."""
+    for path in _result_paths():
+        section, key = path.split(".")
+        yield from (answer.get(section) or {}).get(key) or []
+
+
 def hit_items(answer: Mapping[str, Any]) -> list[int]:
     """The items a search answer's hits name, in rank order; a hit of no item is left out."""
     out: list[int] = []
-    for path in _result_paths():
-        section, key = path.split(".")
-        for h in (answer.get(section) or {}).get(key) or []:
-            item = item_of(str(h.get("source_uri") or ""))
-            if item is not None and item not in out:
-                out.append(item)
+    for h in _hits(answer):
+        item = item_of(str(h.get("source_uri") or ""))
+        if item is not None and item not in out:
+            out.append(item)
     return out
+
+
+def rechecked(answer: Mapping[str, Any]) -> bool:
+    """Whether a search with `recheck_permissions` rechecked its top hits: it served a hit
+    and `coverage.recheck_unavailable` names none of its first `RECHECK_ITEMS`."""
+    refs = {str(h.get("ref") or "") for h in itertools.islice(_hits(answer), RECHECK_ITEMS)}
+    unavailable = (answer.get("coverage") or {}).get("recheck_unavailable") or []
+    return bool(refs) and refs.isdisjoint(unavailable)
 
 
 def leaked(w: ObservedWorkload, presenter: int, answer: Mapping[str, Any]) -> int:
@@ -548,6 +611,12 @@ def refusal(r: httpx.Response) -> str:
     detail = _answer(r).get("detail")
     message = detail.get("message") if isinstance(detail, dict) else detail
     return f"{call_outcome(r)}: {str(message or r.text)[:300]}"
+
+
+def refusal_code(r: httpx.Response) -> str:
+    """A refused call's `detail.code`, '' when it names none."""
+    detail = _answer(r).get("detail")
+    return str(detail.get("code") or "") if isinstance(detail, dict) else ""
 
 
 # --- statements ---------------------------------------------------------------------------
@@ -583,44 +652,37 @@ LIVE_ITEMS_SQL: Final = (
     "SELECT count() AS n FROM loom.documents FINAL WHERE org = {org:String} "
     "AND namespace = {mirror:String} AND superseded_at IS NULL"
 )
-TURNS_SQL: Final = (
-    "SELECT request_id AS turn, sum(upstream_cost_usd) AS usd FROM loom.agent_events "
-    "WHERE org = {org:String} AND operation = {op:String} AND args['source_id'] = {id:String} "
-    "AND ts >= fromUnixTimestamp64Milli({s:Int64}) AND ts <= fromUnixTimestamp64Milli({u:Int64}) "
-    "GROUP BY turn"
+# The spend a mirror's listing turns booked to the source over a window.
+SPEND_SQL: Final = (
+    "SELECT sum(upstream_cost_usd) AS usd FROM loom.agent_events_private "
+    "WHERE org = {org:String} AND namespace = {mirror:String} AND operation = {op:String} "
+    "AND args['source_id'] = {id:String} "
+    "AND ts >= fromUnixTimestamp64Milli({s:Int64}) AND ts <= fromUnixTimestamp64Milli({u:Int64})"
 )
-CLUSTER_SQL_DB: Final = "loom"
-
-
-def rewrites_sql(cluster: str) -> str:
-    """The rows each tagged insert of the listing worker wrote into the copy tables, from
-    every replica's query log when `cluster` names their cluster."""
-    log = f"clusterAllReplicas('{cluster}', system.query_log)" if cluster else "system.query_log"
-    return (
-        "SELECT log_comment AS tag, t AS tbl, sum(written_rows) AS written "
-        f"FROM {log} ARRAY JOIN tables AS t "
-        f"WHERE {LOGGED_SINCE} AND {LOGGED_UNTIL} AND type = 'QueryFinish' "
-        "AND query_kind = 'Insert' AND t IN {tables:Array(String)} "
-        f"AND startsWith(log_comment, 'worker.{LISTING_WORKER}') GROUP BY tag, tbl"
-    )
-
-
-def log_cluster(ch: Any, env: Mapping[str, str]) -> str:
-    """The cluster whose replicas the query-log reads ask, as the server finds it: the
-    database's own name when it is Replicated, else `LOOM_CH_CLUSTER` when it lists more
-    than one server; '' for the connected server alone."""
-    from server.core.replicas import CLUSTER_SQL
-
-    name = env.get("LOOM_CH_CLUSTER") or "default"
-    found = ch.query(
-        CLUSTER_SQL,
-        parameters={"db": CLUSTER_SQL_DB, "c": name},
-        settings=comment("observed", "cluster"),
-    ).result_rows
-    replicated, servers = found[0] if found else (False, 0)
-    if replicated:
-        return CLUSTER_SQL_DB
-    return name if int(servers) > 1 else ""
+# The end of the source's first turn that ended past a time: its record in its home
+# collection, written once the turn's copies are.
+TURN_ENDED_SQL: Final = (
+    "SELECT toUnixTimestamp64Milli(ended_at) AS ended_ms FROM loom.knowledge_source_passes "
+    "WHERE org = {org:String} AND namespace = {ns:String} AND source_id = {id:String} "
+    "AND ended_at > fromUnixTimestamp64Milli({after:Int64}) ORDER BY ended_at LIMIT 1"
+)
+# The versions the mirror wrote of each copy over a window: a document's version is its
+# writer's clock in nanoseconds. Every version row is read, not the merged head, so each
+# write counts; a version written twice, as a delivery under the Postgres authority can,
+# counts once.
+REWRITTEN_SQL: Final = (
+    "SELECT source_uri, uniqExact(version) AS n FROM loom.documents "
+    "WHERE org = {org:String} AND namespace = {mirror:String} "
+    "AND version >= {s:UInt64} AND version < {u:UInt64} GROUP BY source_uri"
+)
+# The chunk and vector rows written for the copies' versions of a window.
+CHUNK_ROWS_SQL: Final = (
+    "SELECT (SELECT count() FROM loom.chunks WHERE org = {org:String} "
+    "AND namespace = {mirror:String} AND doc_version >= {s:UInt64} AND doc_version < {u:UInt64}) "
+    "AS chunks, (SELECT count() FROM loom.chunk_ivf WHERE org = {org:String} "
+    "AND namespace = {mirror:String} AND doc_version >= {s:UInt64} AND doc_version < {u:UInt64}) "
+    "AS chunk_ivf"
+)
 
 
 # --- judging ------------------------------------------------------------------------------
@@ -658,18 +720,16 @@ def pass_seconds(samples: Sequence[tuple[float, int]], t0: float) -> float | Non
     return next((round(t - t0, 1) for t, n in samples if n == 0), None)
 
 
-def tagged(comment_text: str, tags: AbstractSet[str]) -> bool:
-    """Whether a statement's `log_comment` is one of `tags`, a digest after it or not."""
-    return any(comment_text == t or comment_text.startswith(t + " ") for t in tags)
-
-
-def rewrites(rows: Iterable[Mapping[str, Any]], tags: AbstractSet[str]) -> dict[str, int]:
-    """The rows written into each copy table by the statements `tags` names."""
-    out = dict.fromkeys(REWRITE_TABLES, 0)
+def rewrite_counts(
+    rows: Iterable[Mapping[str, Any]], changed: AbstractSet[int], late: AbstractSet[int]
+) -> dict[str, int]:
+    """The copy versions of `rows` (`source_uri`, `n`) by item: of the `changed` items no
+    late presenter lists, of the `late` presenters' items, and of every other item."""
+    out = {"changed": 0, "late": 0, "other": 0}
     for r in rows:
-        table = str(r["tbl"])
-        if table in out and tagged(str(r["tag"]), tags):
-            out[table] += int(r["written"])
+        item = item_of(str(r["source_uri"]))
+        key = "late" if item in late else "changed" if item in changed else "other"
+        out[key] += int(r["n"])
     return out
 
 
@@ -682,7 +742,7 @@ def latest_only(
     have: set[int] = set()
     for pass_id, address in stored:
         item = item_of(str(address))
-        if str(pass_id) != current or item not in expected:
+        if item is None or str(pass_id) != current or item not in expected:
             extra += 1
         else:
             have.add(item)
@@ -765,7 +825,10 @@ def serve(run: ArmRun, args: argparse.Namespace) -> Iterator[str]:
         yield f"the observed workload cannot be built: {e}"
         return
     upstream = NotionUpstream(
-        workload, functools.partial(item_text, workload.seed), integration_token=INTEGRATION_TOKEN
+        workload,
+        functools.partial(item_text, workload.seed),
+        title=functools.partial(item_title, workload.seed),
+        integration_token=INTEGRATION_TOKEN,
     )
     held = run.held[NAME] = Held(workload, upstream)
     with ExitStack() as stack:
@@ -871,9 +934,14 @@ async def _register(run: ArmRun, http: httpx.AsyncClient) -> str | None:
     return None if r.status_code in (200, 409) else f"namespace.register {OBS_NS}: {refusal(r)}"
 
 
+def presenting(w: ObservedWorkload) -> set[int]:
+    """The presenters who present before the arm's window: every one but the late."""
+    return set(range(w.presenters)) - set(w.sampled()[1])
+
+
 async def _reusable(run: ArmRun, held: Held) -> bool:
-    """Whether an earlier run left this workload's source: its stored items are the
-    workload's and every presenter but the late has a presenter row."""
+    """Whether an earlier run left this workload's source: its stored items are those the
+    workload's listings store and every presenter but the late has a presenter row."""
     from server.knowledge.app import mirrors
     from server.knowledge.store import sources as source_store
 
@@ -884,34 +952,37 @@ async def _reusable(run: ArmRun, held: Held) -> bool:
     params = {"org": run.org, "mirror": mirror, "id": src.source_id}
     stored = await read(run.ch, LIVE_ITEMS_SQL, params, "setup", "reuse")
     rows = await read(run.ch, PRESENTERS_SQL, params, "setup", "reuse")
-    return int(stored[0]["n"]) == held.workload.items and len(rows) >= (
-        held.workload.presenters - len(held.late)
+    w = held.workload
+    return int(stored[0]["n"]) == w.stored_items(presenting(w)) and len(rows) >= (
+        w.presenters - len(held.late)
     )
 
 
 async def _add_source(run: ArmRun, held: Held, args: argparse.Namespace) -> str | None:
     """The source added by the collection admin, and the deployment's route to the bench
-    upstream proved by the add's probe; why not, else None. A source an earlier run added
-    is kept."""
+    upstream proved by the add's probe of the source's credential; why not, else None. A
+    source an earlier run added is kept: the add answers SOURCE_EXISTS, and a
+    `knowledge.source.check` of it sends the same probe."""
     assert held.admin is not None
     before = held.upstream.count("search", INTEGRATION_TOKEN)
+    named = {"org": run.org, "namespace": OBS_NS, "name": SOURCE_NAME}
     body = {
-        "org": run.org,
-        "namespace": OBS_NS,
-        "name": SOURCE_NAME,
+        **named,
         "kind": "notion",
         "items": [{"type": "workspace"}],
         "access": "observed",
         "credential": INTEGRATION_TOKEN,
         "kind_options": {"listing_cadence_s": args.observed_cadence_s},
     }
+    op = "knowledge.source.add"
     headers = {**await held.admin.headers(ADMIN_EMAIL), **request_headers(held, "setup", "add")}
     async with client(run, headers) as http:
-        r = await http.post("/v1/knowledge.source.add", json=body)
-    if r.status_code == 409 and "already_registered" in r.text:
-        return None
+        r = await http.post(f"/v1/{op}", json=body)
+        if r.status_code == 422 and refusal_code(r) == "SOURCE_EXISTS":
+            op = "knowledge.source.check"
+            r = await http.post(f"/v1/{op}", json=named)
     if not r.is_success:
-        return f"knowledge.source.add answered {refusal(r)}"
+        return f"{op} answered {refusal(r)}"
     if held.upstream.count("search", INTEGRATION_TOKEN) <= before:
         return "the deployment's requests do not reach the bench upstream"
     return None
@@ -931,7 +1002,11 @@ async def _source(run: ArmRun, held: Held) -> str | None:
         )
     if not r.is_success:
         return f"knowledge.source.list answered {refusal(r)}"
-    found = [s for s in _answer(r).get("presentable") or [] if s.get("name") == SOURCE_NAME]
+    found = [
+        s
+        for s in _answer(r).get("presentable") or []
+        if s.get("name") == SOURCE_NAME and s.get("namespace") == OBS_NS
+    ]
     if not found:
         return f"{SOURCE_NAME} is not presentable on {OBS_NS}"
     held.source_id, held.notice_version = str(found[0]["id"]), int(found[0]["notice_version"])
@@ -1103,47 +1178,56 @@ async def first_ingest(
     run: ArmRun, held: Held, deadline_s: float = FIRST_INGEST_MAX_S
 ) -> str | None:
     """Wait for a completed listing of every presenter but the late, which the first pass
-    gives: it fetches and embeds every item once."""
+    gives: it fetches and embeds every item the listings store once."""
     assert held.people is not None
     started = time.monotonic()
     late = {held.people.subject(held.workload.email(p)) for p in held.late}
     params = {"org": run.org, "id": held.source_id}
     while True:
         rows = await read(run.ch, PRESENTERS_SQL, params, "setup", "first-ingest")
-        waiting = [
+        unlisted = [
             r
             for r in rows
             if str(r["person"]) not in late
             and r["state"] == "presenting"
             and int(r["listed_ms"]) <= 0
         ]
-        if rows and not waiting:
+        if rows and not unlisted:
             held.first_ingest_s = round(time.monotonic() - started, 1)
             return None
         if time.monotonic() - started > deadline_s:
             return (
                 f"the first ingest did not end within {deadline_s:,.0f} s: "
-                f"{len(waiting)} presenters unlisted"
+                f"{len(unlisted)} presenters unlisted"
             )
         await asyncio.sleep(POLL_S)
 
 
-async def _setup(run: ArmRun, args: argparse.Namespace) -> str | None:
-    """The source's arms' setup, once a run, with the mix stopped (module docstring)."""
+@asynccontextmanager
+async def server_stores() -> AsyncIterator[None]:
+    """The server's own store clients, connected for the block: the setup's writes in this
+    process and the instance registry's read go through them."""
     from server.core import pg
     from server.core.ch import get_client
 
-    held = held_of(run)
     server = get_client()
     await server.connect()
     try:
-        return await _set_up(run, args, held)
-    except PeopleRefused as e:
-        return str(e)
+        yield
     finally:
         await server.disconnect()
         if pg.enabled():
             await pg.close_pool()
+
+
+async def _setup(run: ArmRun, args: argparse.Namespace) -> str | None:
+    """The source's arms' setup, once a run, with the mix stopped (module docstring)."""
+    held = held_of(run)
+    async with server_stores():
+        try:
+            return await _set_up(run, args, held)
+        except PeopleRefused as e:
+            return str(e)
 
 
 async def _set_up(run: ArmRun, args: argparse.Namespace, held: Held) -> str | None:
@@ -1231,18 +1315,11 @@ class Observed:
     deadline: float  # monotonic: the end of the arm's window
     done: asyncio.Event = field(default_factory=asyncio.Event)
     reads: Reads = field(default_factory=Reads)
+    poll_errors: int = 0  # readable polls that raised or were refused
 
     @property
     def params(self) -> dict[str, Any]:
         return {"org": self.run.org, "id": self.held.source_id}
-
-    def turns_params(self, started: float, ended: float) -> dict[str, Any]:
-        return {
-            **self.params,
-            "op": f"worker.{LISTING_WORKER}.turn",
-            "s": int(started * 1000),
-            "u": int(ended * 1000) + 60_000,
-        }
 
     def subject(self, p: int) -> str:
         assert self.held.people is not None
@@ -1292,8 +1369,13 @@ class Observed:
         return None
 
     async def first_pass(self, t0: float) -> None:
+        """The pass from T0, judged against the cadence, with its listing requests, its
+        spend and what it asked of the bench upstream; a pass the upstream may have set
+        the time of is unresolved."""
         up = self.held.upstream
         asked = {r: up.presenter_requests(r) for r in ("search", "page", "blocks")}
+        busy = up.busy_s()
+        up.peak()
         samples: list[tuple[float, int]] = []
 
         async def done() -> bool:
@@ -1305,14 +1387,27 @@ class Observed:
         ended = samples[-1][0]
         pass_s = pass_seconds(samples, t0)
         cadence = self.held.cadence_s
-        turns = await read(self.run.ch, TURNS_SQL, self.turns_params(t0, ended), NAME, "pass-spend")
+        span = max(ended - t0, 1.0)
+        listed = {r: up.presenter_requests(r) - n for r, n in asked.items()}
+        share = round((up.busy_s() - busy) / span, 3)
+        spend = await read(self.run.ch, SPEND_SQL, self.spend_params(t0, ended), NAME, "spend")
         self.result.measured.update(
             cadence_s=cadence,
             pass_s=pass_s,
             pending_by_minute=[n for _t, n in samples],
-            listing_requests={r: up.presenter_requests(r) - n for r, n in asked.items()},
-            spend_usd=round(sum(float(t["usd"]) for t in turns), 4),
+            listing_requests=listed,
+            spend_usd=round(float(spend[0]["usd"] or 0) if spend else 0.0, 4),
+            upstream={
+                "pages_per_s": round(listed["search"] / span, 1),
+                "busy_share": share,
+                "in_flight_peak": up.peak(),
+            },
         )
+        if share > UPSTREAM_BUSY_MAX:
+            self.result.unresolved.append(
+                f"the bench upstream spent {share:.0%} of the pass rendering listing pages: "
+                "it, not the server, may set the pass time"
+            )
         if pass_s is None:
             self.result.miss(
                 f"the pass from T0 did not end within the window (cadence {cadence} s)"
@@ -1320,14 +1415,49 @@ class Observed:
         elif pass_s > cadence:
             self.result.miss(f"pass {pass_s} s > cadence {cadence} s")
 
-    async def next_pass(self, step: str) -> float | None:
-        """Wait until every presenting person but the late has listed again; its end."""
+    def spend_params(self, started: float, ended: float) -> dict[str, Any]:
+        """The mirror's private ledger rows of the source's listing turns from `started`
+        until a minute past `ended`, by which a turn running at `ended` has booked them."""
+        return {
+            **self.params,
+            "mirror": self.held.mirror,
+            "op": LISTING_OP,
+            "s": int(started * 1000),
+            "u": int(ended * 1000) + 60_000,
+        }
+
+    async def next_pass(self, step: str) -> int | None:
+        """Wait until every presenting person but the late has listed again: when the
+        last of those listings started (milliseconds since the epoch), or None when the
+        window ends first."""
         snapshot = complete_passes(await self.rows(step), self.late_subjects())
+        last: list[int] = []
 
         async def done() -> bool:
-            return passed(snapshot, await self.rows(step))
+            rows = await self.rows(step)
+            if not passed(snapshot, rows):
+                return False
+            listed = (int(r["listed_ms"]) for r in rows if str(r["person"]) in snapshot)
+            last.append(max(listed, default=0))
+            return True
 
-        return time.time() if await self.until(done, POLL_S) else None
+        return last[0] if await self.until(done, POLL_S) else None
+
+    async def turn_ended(self, after_ms: int) -> int | None:
+        """When the source's first turn that ended past `after_ms` ended (milliseconds),
+        read every `POLL_S` up to the window's end: a turn's record is written once its
+        copies are."""
+        params = {**self.params, "ns": OBS_NS, "after": after_ms}
+        ended: list[int] = []
+
+        async def recorded() -> bool:
+            ended.extend(
+                int(r["ended_ms"])
+                for r in await read(self.run.ch, TURN_ENDED_SQL, params, NAME, "turn")
+            )
+            return bool(ended)
+
+        return ended[0] if await self.until(recorded, POLL_S) else None
 
     async def check_latest(self) -> None:
         """`LATEST_SAMPLE` presenters' stored listings hold exactly their listing's
@@ -1365,8 +1495,7 @@ class Observed:
         """The distinct presenter sets of the mirror's live copies against the workload's,
         with the copies' unstamped vector rows reported."""
         w = self.held.workload
-        presenting = set(range(w.presenters)) - set(self.held.late)
-        expected = w.stored_sets(presenting)
+        expected = w.stored_sets(presenting(w))
         stored = await access_set_count(self.run, self.held.mirror)
         mirror = {"org": self.run.org, "mirror": self.held.mirror}
         stamped = await read(self.run.ch, UNSTAMPED_SQL, mirror, NAME, "access-sets")
@@ -1383,7 +1512,8 @@ class Observed:
 
     async def late_presents(self, readable: dict[str, float | None]) -> None:
         """The late present one every `LATE_EVERY_S`; each one's time from its present to
-        the first search of theirs that returns an item of their listing."""
+        the first search of theirs that returns an item of their listing. A poll that
+        raises or is refused counts in `poll_errors` and is read again."""
         w = self.held.workload
         rng = random.Random(f"{w.seed}:readable")
 
@@ -1393,62 +1523,79 @@ class Observed:
             item = rng.choice(w.listing(p))
             readable[email] = None
             sent = time.monotonic()
-            r = await present(self.run, self.held, p, True, "late")
+            try:
+                r = await present(self.run, self.held, p, True, "late")
+            except (httpx.HTTPError, PeopleRefused) as e:
+                self.result.miss(f"the present of {email} raised {type(e).__name__}")
+                return
             if not r.is_success:
                 self.result.miss(f"the present of {email} answered {refusal(r)}")
                 return
             query = item_query(w.seed, item)
 
             async def found() -> bool:
-                headers = await self.held.headers(p, NAME, "readable")
-                async with client(self.run, headers) as http:
-                    got = await http.post("/v1/search.query", json=obs_search(self.run, query))
-                return got.is_success and item in hit_items(_answer(got))
+                try:
+                    headers = await self.held.headers(p, NAME, "readable")
+                    async with client(self.run, headers) as http:
+                        got = await http.post("/v1/search.query", json=obs_search(self.run, query))
+                except (httpx.HTTPError, PeopleRefused):
+                    got = None
+                if got is None or not got.is_success:
+                    self.poll_errors += 1
+                    return False
+                return item in hit_items(_answer(got))
 
             if await self.until(found, READABLE_POLL_S):
                 readable[email] = round(time.monotonic() - sent, 1)
 
         await asyncio.gather(*(one(k, p) for k, p in enumerate(self.held.late)))
 
-    async def check_rewrites(self, started: float, ended: float) -> None:
-        """The rows the listing worker wrote over the changed pass, against the items whose
-        presenter set changed: the workload's changes and the late presenters' items."""
-        w = self.held.workload
-        ch = self.run.ch
-        cluster = await asyncio.to_thread(log_cluster, ch, self.run.env)
-        await asyncio.to_thread(functools.partial(flush_logs, ch, log="query_log", cluster=cluster))
-        turns = await read(ch, TURNS_SQL, self.turns_params(started, ended), NAME, "rewrites")
-        tags = {f"worker.{LISTING_WORKER}:{self.held.source_id}"}
-        tags.update(f"worker.{LISTING_WORKER}.turn {t['turn']}" for t in turns)
-        logged = await read(
-            ch,
-            rewrites_sql(cluster),
-            {"s": int(started), "u": int(ended) + 1, "tables": list(REWRITE_TABLES)},
-            NAME,
-            "rewrites",
-        )
-        written = rewrites(logged, tags)
-        late_items = {i for p in self.held.late for i in w.listing(p)}
-        bound = len(w.items_changed | late_items)
-        documents = written["loom.documents"]
-        # Under the Postgres authority the copies' ClickHouse rows are written by the
-        # publication, not by the listing worker's statements: reported, not judged.
+    async def check_rewrites(self, started: float, last_listed_ms: int) -> None:
+        """The copy versions the mirror wrote over the changed pass, from `started` until
+        the end of the turn that ran the pass's last listing, against the items whose
+        presenter set the changes moved. The late presenters present over the same pass,
+        and each turn that lists one of them changes the sets of their items, so those
+        items' versions are counted apart and not judged."""
+        w = self.held.upstream.workload  # the changed one
+        ended_ms = await self.turn_ended(last_listed_ms)
+        if ended_ms is None:
+            self.result.unresolved.append(
+                "the changed pass's last turn recorded no end within the window: "
+                "its rewrites are unread"
+            )
+            return
+        window = {
+            "org": self.run.org,
+            "mirror": self.held.mirror,
+            "s": int(started * 1_000_000_000),
+            "u": ended_ms * 1_000_000,
+        }
+        written = await read(self.run.ch, REWRITTEN_SQL, window, NAME, "rewrites")
+        rows = await read(self.run.ch, CHUNK_ROWS_SQL, window, NAME, "rewrites")
+        late = {i for p in self.held.late for i in w.listing(p)}
+        changed = w.items_changed - late
+        counts = rewrite_counts(written, changed, late)
+        documents = counts["changed"] + counts["other"]
+        # Under the Postgres authority a copy's ClickHouse row can be published after the
+        # turn that wrote it, so the count can trail the pass: reported, not judged.
         judged = not pg_authority()
         self.result.measured["rewrites"] = {
             "documents": documents,
-            "chunks": written["loom.chunks"],
-            "chunk_ivf": written["loom.chunk_ivf"],
-            "per_change": round(documents / CHANGED, 1),
-            "changed_items": w.changed_items,
-            "late_items": len(late_items),
+            "late_documents": counts["late"],
+            "chunks": int(rows[0]["chunks"]) if rows else 0,
+            "chunk_ivf": int(rows[0]["chunk_ivf"]) if rows else 0,
+            "per_change": round(counts["changed"] / CHANGED, 1),
+            "changed_items": len(changed),
+            "late_items": len(late),
             "judged": judged,
         }
-        if judged and documents > bound:
-            self.result.miss(f"list rewrites {documents} > {bound} items whose set changed")
+        if judged and documents > len(changed):
+            self.result.miss(f"list rewrites {documents} > {len(changed)} items whose set changed")
 
     async def mirror_reads(self) -> None:
         """The reading presenters' searches, round robin, at the mix's permission-filtered
-        search rate, until the steps end."""
+        search rate, until the steps end. A call that raises, a session renewal among
+        them, or is refused counts as an error."""
         w = self.held.workload
         readers = list(self.held.readers)
         rate = self.run.entry_rate("search.permissioned")
@@ -1461,14 +1608,14 @@ class Observed:
 
         async def send(i: int) -> None:
             p = readers[i % len(readers)]
-            headers = await self.held.headers(p, NAME, "reads")
-            t = time.perf_counter()
             try:
+                headers = await self.held.headers(p, NAME, "reads")
+                t = time.perf_counter()
                 async with client(self.run, headers) as http:
                     r: httpx.Response | None = await http.post(
                         "/v1/search.query", json=obs_search(self.run, queries[i])
                     )
-            except httpx.HTTPError:
+            except (httpx.HTTPError, PeopleRefused):
                 r = None
             self.reads.calls += 1
             if r is None or not r.is_success:
@@ -1498,14 +1645,14 @@ class Observed:
             changed_from = time.time()
             readable: dict[str, float | None] = {}
             late = asyncio.create_task(self.late_presents(readable))
-            changed_to = await self.next_pass("changed-pass")
-            if changed_to is None:
+            last_listed = await self.next_pass("changed-pass")
+            if last_listed is None:
                 result.miss("the pass after the changes did not end within the window")
             else:
-                await self.check_rewrites(changed_from, changed_to)
+                await self.check_rewrites(changed_from, last_listed)
             await late
             figures, misses = readable_misses(readable)
-            result.measured["readable_s"] = figures
+            result.measured["readable_s"] = {**figures, "poll_errors": self.poll_errors}
             for m in misses:
                 result.miss(m)
         finally:
@@ -1546,12 +1693,25 @@ async def pg_access_set_count(conn: Any, org: str, mirror: str) -> int:
     return int(await conn.fetchval(ACCESS_SETS_PG, org, mirror) or 0)
 
 
-async def server_versions(run: ArmRun) -> Any:
-    async with client(run) as http:
-        try:
-            return _answer(await http.get("/v1/health")).get("version")
-        except httpx.HTTPError as e:
-            return type(e).__name__
+async def server_versions() -> list[Row] | str:
+    """Each build the deployment's live servers run, with its schema version and how many
+    run it, from the instance registry: a mixed fleet shows as more than one; why it was
+    not read, as text."""
+    from server.core import instances
+    from server.core.ch import get_client
+
+    try:
+        async with server_stores():
+            live = await instances.read_live(get_client(), cache=False)
+    except Exception as e:  # noqa: BLE001 — an unread registry leaves the row without versions
+        return f"the instance registry was not read: {type(e).__name__}"
+    builds = Counter(
+        (str(r.get("build_commit") or ""), int(r.get("schema_version") or 0)) for r in live
+    )
+    return [
+        {"build": build, "schema_version": schema, "servers": n}
+        for (build, schema), n in sorted(builds.items())
+    ]
 
 
 def _ready(run: ArmRun) -> Held | str:
@@ -1581,10 +1741,11 @@ async def measure_observed(run: ArmRun, args: argparse.Namespace) -> Row:
     w = held.workload
     result.measured.update(
         items=w.items,
+        stored_items=w.stored_items(presenting(w)),
         reads=obs.reads.figures(),
         first_ingest_s=held.first_ingest_s,
         reused=held.reused,
-        server_version=await server_versions(run),
+        server_versions=await server_versions(),
     )
     reads = obs.reads
     if reads.ms and _pct(reads.ms, 0.95) > MIRROR_P95_MS:
@@ -1644,33 +1805,34 @@ def clamped(answer: Mapping[str, Any]) -> bool:
 
 
 def judge_recheck(
-    paired: Paired,
-    slow: Callable[[int], bool],
-    listed: Callable[[int, int], bool],
-    readers: Sequence[int],
+    paired: Paired, listed: Callable[[int, int], bool], readers: Sequence[int]
 ) -> tuple[dict[str, Any], list[str]]:
-    """The recheck arm's figures and misses from its pairs (`documents_scale_arms.Paired`)."""
+    """The recheck arm's figures and misses from its pairs (`documents_scale_arms.Paired`).
+    A pair is judged when its rechecked call rechecked its top hits (`rechecked`); the
+    others are counted in `recheck_unavailable`."""
     misses: list[str] = []
-    clamps = dropped = over = 0
-    for i, (a, b) in enumerate(paired.sent):
+    clamps = dropped = unavailable = 0
+    for i, a, b in paired.sent:
         if not (a.ok and b.ok):
             continue
-        rechecked, plain = hit_items(_answer(a.response)), hit_items(_answer(b.response))
-        clamps += clamped(_answer(a.response))
-        top = plain[:RECHECK_ITEMS]
-        over += any(slow(item) for item in {*top, *rechecked[:RECHECK_ITEMS]})
+        answer = _answer(a.response)
+        clamps += clamped(answer)
+        if not rechecked(answer):
+            unavailable += 1
+            continue
+        kept, top = hit_items(answer), hit_items(_answer(b.response))[:RECHECK_ITEMS]
         p = readers[i % len(readers)]
-        dropped += sum(1 for item in top if listed(p, item) and item not in rechecked)
+        dropped += sum(1 for item in top if listed(p, item) and item not in kept)
     if clamps:
         misses.append(f"recheck_permissions clamped below {RECHECK_ITEMS} on {clamps} calls")
-    if paired.delta_ms > RECHECK_ADDED_P95_MS:
+    if paired.judged and paired.delta_ms > RECHECK_ADDED_P95_MS:
         misses.append(f"recheck adds {paired.delta_ms} ms at p95 > {RECHECK_ADDED_P95_MS} ms")
     if dropped:
         misses.append(f"recheck dropped an admitted item: {dropped}")
     figures = {
         "pairs": paired.calls,
         "judged": paired.judged,
-        "over_upstream_p95": over,
+        "recheck_unavailable": unavailable,
         "p95_rechecked_ms": paired.p95_a_ms,
         "p95_plain_ms": paired.p95_b_ms,
         "delta_ms": paired.delta_ms,
@@ -1684,7 +1846,10 @@ def judge_recheck(
 
 async def measure_recheck(run: ArmRun, args: argparse.Namespace) -> Row:
     """Paired searches over the collection from the reading presenters, with
-    `recheck_permissions: 10` and with 0, the same query in each pair."""
+    `recheck_permissions: 10` and with 0, the same query in each pair. With no pair whose
+    top hits the build rechecked the arm is withheld, with the page reads the bench
+    upstream served under the readers' credentials over the window, which a recheck of
+    their hits would send."""
     held = _ready(run)
     if isinstance(held, str):
         return withheld_row(held)
@@ -1692,9 +1857,6 @@ async def measure_recheck(run: ArmRun, args: argparse.Namespace) -> Row:
     readers = list(held.readers)
     rng = random.Random(f"{w.seed}:recheck")
     queries = [ds.query_text(rng) for _ in range(PAIRS)]
-
-    def slow(item: int) -> bool:
-        return w.latency_ms(item) > UPSTREAM_P95_MS
 
     def sender(recheck: int) -> Callable[[int], Awaitable[httpx.Response]]:
         async def send(i: int) -> httpx.Response:
@@ -1711,21 +1873,28 @@ async def measure_recheck(run: ArmRun, args: argparse.Namespace) -> Row:
         return send
 
     def judged(i: int, a: Sent, b: Sent) -> bool:
-        items = {
-            *hit_items(_answer(a.response))[:RECHECK_ITEMS],
-            *hit_items(_answer(b.response))[:RECHECK_ITEMS],
-        }
-        return not any(slow(item) for item in items)
+        return rechecked(_answer(a.response))
 
     async def pairs() -> Paired:
         return await paired_delta(
             sender(RECHECK_ITEMS), sender(0), pairs=PAIRS, rate=PAIR_RATE, judged=judged
         )
 
+    def page_reads() -> int:
+        return sum(held.upstream.count("page", w.credential(p)) for p in readers)
+
+    before = page_reads()
     window, paired = await run.mix_window("recheck", 2 * PAIRS / PAIR_RATE, pairs)
     result = ArmResult()
-    figures, misses = judge_recheck(paired, slow, w.lists, readers)
-    result.measured.update(figures)
+    figures, misses = judge_recheck(paired, w.lists, readers)
+    result.measured.update(figures, reader_page_reads=page_reads() - before)
+    if not paired.judged:
+        result.withheld = (
+            "the build rechecks no observed copy: every hit is recheck_unavailable"
+            if figures["recheck_unavailable"]
+            else "no pair was answered with a hit to recheck"
+        )
+        return result.row()
     for m in misses:
         result.miss(m)
     if why := window.invalid:
@@ -1744,7 +1913,7 @@ def add_args(parser: argparse.ArgumentParser) -> None:
         "--observed-items",
         type=int,
         default=ITEMS,
-        help="items of the observed source: the census item count of the kind",
+        help="items of the observed source: the deployment's item count of the kind",
     )
     parser.add_argument(
         "--observed-access-sets",
@@ -1794,5 +1963,6 @@ __all__ = [
     "ObservedWorkload",
     "add_args",
     "item_text",
-    "rewrites",
+    "item_title",
+    "rewrite_counts",
 ]

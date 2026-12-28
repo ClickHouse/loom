@@ -2046,18 +2046,21 @@ PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size full \
     --upstream-cert api-notion.pem --upstream-key api-notion-key.pem
 ```
 
-**Wall time and spend.** Each arm runs the mix at the design rate for its window: the
-observed arm for four cadences (four hours at the default `--observed-cadence-s` of
-3,600 s), the recheck arm for about 17 minutes. Its spend is that time at the base
-schedule's spend an hour, and `--spend-cap-usd` covers the whole run, arms included: an
-arm whose window reaches the cap is `unresolved`, and one that starts past it is not
-run. Before the first arm a setup runs once with no mix running: the presenters'
-accounts, grants, connections and presenter rows, the source, and its first ingest,
-which fetches, chunks and embeds every item once. With a local embedder the first ingest
-takes hours and spends nothing. Everything is kept in the bench org, so a later run with
-the same workload passes `--observed-reuse` and skips it; `--observed-teardown` removes
-the source and revokes the presenters' `viewer` grants after the arms, and keeps the
-collection admin's grant, which the collection's last admin cannot lose.
+**Wall time and spend.** Each arm runs the mix at the design rate until its own steps
+end, at most for its window: the observed arm for up to four cadences (four hours at the
+default `--observed-cadence-s` of 3,600 s), the recheck arm for about 17 minutes. Its
+spend is that time at the base schedule's spend an hour, and `--spend-cap-usd` covers
+the whole run, arms included: an arm whose window reaches the cap is `unresolved`, and
+one that starts past it is not run. Before the first arm a setup runs once with no mix
+running: the presenters' accounts, grants, connections and presenter rows, the source,
+and its first ingest, which fetches, chunks and embeds every item once. With a local
+embedder the first ingest takes hours and spends nothing. Everything is kept in the
+bench org, so a later run with the same workload passes `--observed-reuse` and skips it.
+A later run without it keeps the source an earlier run added: the add answers
+`SOURCE_EXISTS`, and a `knowledge.source.check` of the source sends the same probe.
+`--observed-teardown` removes the source and revokes the presenters' `viewer` grants
+after the arms, and keeps the collection admin's grant, which the collection's last
+admin cannot lose.
 
 | Flag                     | Default                             | What it sets                                                  |
 | ------------------------ | ----------------------------------- | ------------------------------------------------------------- |
@@ -2119,8 +2122,8 @@ environment (its stores, its secrets-at-rest key, its sign-in settings and its
 `SSL_CERT_FILE`) on a host that resolves `api.notion.com` as the server replicas do,
 since it makes the unsampled presenters' accounts and seals their connections in its own
 process. The route is checked from the bench host before anything is written, from the
-replica that serves the source's add before any credential is written, and from the
-listing worker at the arm's start.
+replica that serves the source's add, or the check of a kept source, before any
+credential is written, and from the listing worker at the arm's start.
 
 ### Documents scale ladder
 
