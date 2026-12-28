@@ -3001,13 +3001,15 @@ whose op or setting the build lacks is withheld as "not built":
 
 - `codes-grid`: per class and per codec ClickHouse accepts, a scratch copy of the class's
   largest scope searched by the codes-first statement at shortlist multipliers 3, 5, 10,
-  30 and 100, against the exact scan. A multiplier is raised to the server's shortlist
-  floor, and multipliers raised to one value are one cell. The passing cell of least
-  median CPU sets `vector_codes_first_multiplier_<class>`. A scanned class with no
-  passing cell sets `vector_method_default_<class>` to `exact`. Documents keeps its graph
-  default and sets `vector_graph_fallback` to `exact`, which a graph that cannot serve a
-  search and a namespace below the graph's minimum read. A column's codec is fixed when
-  its table is created, so the codec is reported, not set.
+  30 and 100, against the exact scan. Each cell asks for the rows the class's scan asks
+  for, 20 for documents (a page of 10 and its spare keys) and 10 for a scoped class, at
+  the shortlist that count sends, and is scored on its first 10. A multiplier is raised
+  to the server's shortlist floor, and multipliers raised to one value are one cell. The
+  passing cell of least median CPU sets `vector_codes_first_multiplier_<class>`. A
+  scanned class with no passing cell sets `vector_method_default_<class>` to `exact`.
+  Documents keeps its graph default and sets `vector_graph_fallback` to `exact`, which a
+  graph that cannot serve a search and a namespace below the graph's minimum read. A
+  column's codec is fixed when its table is created, so the codec is reported, not set.
 - `thresholds`: scopes of 50,000 to 4,000,000 rows, up to the class's largest, each
   searched 300 times at 4 a second beside the [load mix](#load-mix), once by the
   codes-first statement and once by the exact one, up to the first scope past both bars
@@ -3028,7 +3030,9 @@ whose op or setting the build lacks is withheld as "not built":
   `knowledge.vector_search_set` and built by its worker, then recall and CPU over
   `vector_hnsw_ef_search` (64 to 512) and `vector_hnsw_rescore_multiplier` (4 to 16):
   documents through `knowledge.search`, every other class by the server's own candidate
-  statement on its graph table, after which the scope is set back to its class default.
+  statement on its graph table, after which the scope is set back to its class default;
+  a set-back that does not finish within the wait is named on the row, which keeps its
+  cells.
   The smallest `ef`, then the smallest rescore multiplier, at which every class meets the
   probe rule sets both; a class not measured withholds them. Each documents answer's
   `vector_methods` and `vector_index_skipped` must show that the graph ranked it: a cell
@@ -3064,9 +3068,10 @@ whose op or setting the build lacks is withheld as "not built":
   not rank every graph search withholds the leg.
 - `metadata-filter`: searches of the largest documents scope, one set to `hnsw` and one
   to `ivf`, beside the load mix, over `vector_filter_postfilter_min_share` and
-  `vector_filter_fetch_multiplier`. The filters are a date filter that keeps 10%, 1% and
-  0.1% of the scope's documents and a source filter that keeps 10%: the loader spreads
-  the documents' dates and sources alone, so no kind or facet filter is measured. The
+  `vector_filter_fetch_multiplier`. The filters are a date filter and a source filter,
+  each at 10%, 1% and 0.1% of the scope's documents. The leg is partial, and its row says
+  so: a kind or facet filter selects through a registered source, by its kind or by the
+  facet fields it declares, and the run writes its documents with no source. The
   cell of least CPU whose every filter meets a mean recall of 0.95 and a p95 of 1,500 ms,
   with no graph statement asking for more than `vector_index_candidate_ceiling` rows (its
   `LIMIT` as `system.query_log` holds it, else the rows it returned), sets both. A
@@ -3078,8 +3083,8 @@ whose op or setting the build lacks is withheld as "not built":
   16 callers and by the load mix's median calls in flight, with
   `vector_scan_concurrent_read_min_rows` at its default (1,024) and at 0. A scan
   statement whose `merge_tree_min_rows_for_concurrent_read` in `system.query_log` is not
-  the value fails the row. 0 is set only where its p95 at the mix's calls in flight is
-  lower at every scope; the default is kept wherever it is faster.
+  the value fails the row. 0 is set where its p95 at the mix's calls in flight is no
+  higher at every scope: the default is kept only where it is faster.
 - `scoped`: each scoped class at ten times its largest expected scope, set through
   `knowledge.vector_search_set` to the method the threshold report recommends for it,
   beside the load mix, against its p95 and CPU bars; and the statements of `memory.set`

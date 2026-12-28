@@ -51,6 +51,9 @@ QUERY_EVERY: Final = 1000  # cityHash64(id) % 1000 = 0 is held out as a query
 FIELDS: Final = ("id", "text", "embedding")
 DOMAIN: Final = "bench.invalid"  # a reserved name: no address of the load reaches anyone
 _SETTINGS = "non_replicated_deduplication_window = 1000"
+# The share of a documents scope's documents under each of its leading sources, `src00/`,
+# `src01/` and `src02/`.
+SOURCE_SHARES: Final = (0.1, 0.01, 0.001)
 
 
 @dataclass(frozen=True)
@@ -377,8 +380,9 @@ def load_scope(
             raise ScopeRefused(
                 f"a documents scope holds whole documents of {ds.CHUNKS_PER_DOC} chunks"
             )
-        # A tenth of the documents under `src00/`: a source filter that keeps 10%.
-        ds.load_documents(ch, namespace, docs, largest=docs // 10, corpus=spec)
+        # The leading sources hold `SOURCE_SHARES` of the documents: a source filter keeps each.
+        heads = [round(docs * share) for share in SOURCE_SHARES]
+        ds.load_documents(ch, namespace, docs, largest=heads[0], narrow=heads[1:], corpus=spec)
         return scope_rows(ch, cls, org, namespace, spec.model)
     loader = SCOPE_LOADERS[cls]
     columns = {

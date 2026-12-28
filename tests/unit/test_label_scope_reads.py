@@ -433,6 +433,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.source_candidates:rows_at",
             "server.knowledge.store.source_candidates:statement",
             "server.knowledge.store.vector_copy:_run_end_sql",
+            "server.knowledge.store.vector_copy:candidates_sql",
             "server.knowledge.store.vector_copy:ranked",
             "server.knowledge.store.vector_copy:ranked_in_runs",
             "server.knowledge.store.vector_copy:ranked_within",
@@ -1345,6 +1346,19 @@ def test_a_converted_read_keeps_no_namespace_term_of_its_own(server: dict[str, M
     (`namespace = {`, `namespace IN {`, `not_reserved_sql(`): AND-ed with the condition it
     leaves out the rows the condition admits under another name."""
     assert _own_terms(server) == []
+
+
+def test_a_search_s_copy_read_takes_the_label_condition(server: dict[str, Module]) -> None:
+    """Fails when the documents copy read every search sends (`vector_copy.candidates`)
+    no longer counts as a read of the copy through its statement builder, or reads it
+    without the label condition: the census would pass over the hottest read of a
+    dependent table in silence."""
+    (fn,) = (
+        fn
+        for fn in server["server.knowledge.store.vector_copy"].functions
+        if fn.name == "candidates"
+    )
+    assert "chunk_ivf" in fn.tables and fn.guarded
 
 
 def test_every_exempt_entry_names_an_unguarded_read(server: dict[str, Module]) -> None:

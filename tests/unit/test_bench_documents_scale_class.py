@@ -33,6 +33,7 @@ from server.core.vectors.index.classes import (
 from server.core.vectors.search_settings import shortlist_multiplier_at
 from server.settings import Settings, settings
 from server.settings._live import is_live
+from tests.unit import clickhouse_local
 
 ROOT = Path(__file__).resolve().parents[2]
 LISTED = next(iter(cf.corpora().values()))
@@ -314,8 +315,10 @@ def test_a_better_cell_on_another_codec_is_information_only() -> None:
 
 def test_multipliers_the_floor_raises_to_one_value_are_one_cell() -> None:
     # A floor of 90 rows raises 3 and 5 to the same 9.05 for ten rows.
-    assert dsc.grid_multipliers(90) == {9.05: (3, 5), 10: (10,), 30: (30,), 100: (100,)}
-    assert list(dsc.grid_multipliers(10).values()) == [(m,) for m in dsc.GRID_MULTIPLIERS]
+    assert dsc.grid_multipliers(90, 10) == {9.05: (3, 5), 10: (10,), 30: (30,), 100: (100,)}
+    assert list(dsc.grid_multipliers(10, 10).values()) == [(m,) for m in dsc.GRID_MULTIPLIERS]
+    # Twenty rows at 5 already hold the floor: 3 alone is raised.
+    assert dsc.grid_multipliers(90, 20) == {4.525: (3,), 5: (5,), 10: (10,), 30: (30,), 100: (100,)}
 
 
 def test_recall_counts_tied_neighbours() -> None:
@@ -364,6 +367,34 @@ def test_the_grid_reads_the_exact_scan_once_a_class(monkeypatch: pytest.MonkeyPa
     assert all("FROM loom.memory_embeddings" in sql for sql in exact)
     # Every cell's statement reads as the server's scans do, from many threads.
     assert all(f"{dsc.CONCURRENT_STATEMENT} = {CONCURRENT}" in sql for sql in sent)
+
+
+def test_a_documents_grid_cell_asks_for_the_rows_a_search_s_scan_asks_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A documents search's copy read asks for its page and spare keys, at the shortlist
+    that count sends: each cell does too, and is scored on its first ten rows."""
+    run = _run()
+    run.codecs = (("rabitq",), ())
+    run._queries = PROBES
+    cells: list[str] = []
+
+    def ranked_rows(_ch: Any, sql: str, *_a: Any) -> dict[str, float]:
+        if "vector_search_use_quantized_codes = 1" in sql:
+            cells.append(sql)
+        return {"a": 0.1}
+
+    monkeypatch.setattr(dsc, "codec_of", lambda *_a: "rabitq")
+    monkeypatch.setattr(dsc.ClassRun, "scope", lambda self, cls, n: f"class-{cls}-{n}")
+    monkeypatch.setattr(dsc, "ranked_rows", ranked_rows)
+    monkeypatch.setattr(dsc, "statement_stats", lambda *_a: {})
+    out = dsc.grid_class(run, "documents")
+    count = dsc.scan_count("documents")
+    assert count > dsc.TOP_K
+    assert [c["effective_multiplier"] for c in out["cells"]] == list(
+        dsc.grid_multipliers(FLOOR, count)
+    )
+    assert cells and all(f" LIMIT {count} SETTINGS " in sql for sql in cells)
 
 
 # --- the thresholds -----------------------------------------------------------------------
@@ -632,6 +663,19 @@ def test_the_filter_cell_is_the_cheapest_meeting_recall_and_p95_within_the_ceili
     assert dsc.choose_filter_cell(cells) == cells[3]
 
 
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_each_source_filter_keeps_its_share_of_a_scope() -> None:
+    docs = 2_000
+    heads = [round(docs * share) for share in cf.SOURCE_SHARES]
+    rows = ds._rows_sql(0, docs, heads[0], 1, narrow=heads[1:])
+    prefixes = {k: f["uri_prefix"][0] for k, f in dsc.FILTERS.items() if "uri_prefix" in f}
+    counts = ", ".join(f"countIf(startsWith(uri, '{p}')) AS `{k}`" for k, p in prefixes.items())
+    (got,) = clickhouse_local.run([], f"SELECT {counts} FROM ({rows}) WHERE c = 0")
+    assert {k: int(n) for k, n in got.items()} == {
+        f"source {share:g}": round(docs * share) for share in dsc.FILTER_SHARES
+    }
+
+
 def test_the_date_filters_keep_their_share_of_the_dated_span() -> None:
     for share in dsc.FILTER_SHARES:
         since = dsc.FILTERS[f"date {share:g}"]["since"]
@@ -717,6 +761,9 @@ def test_a_documents_scan_is_the_copy_read_a_search_sends(
         "log_comment = 'bench.class.t'"
     )
     assert sql == vector_copy.candidates_sql(dsc.ONE_NAMESPACE, settings)
+    # A copy of the copy's rows takes the same statement, pointed at it.
+    copied = dsc.copy_read(settings, "loom_bench.t")
+    assert copied == sql.replace(f"FROM {vector_copy.COPY_TABLE} ", "FROM loom_bench.t ")
     assert "set_id = 0 AND hidden = 0" in sql and "chunk_supersessions" in sql
     params = dsc.scan_params(run, "documents", "class-documents-50000")(PROBES[0])
     assert params["nss"] == ["class-documents-50000"] and params["c"] == count
@@ -1245,7 +1292,8 @@ def test_a_documents_scope_goes_in_through_the_documents_loader(
     ch = _Ch()
     ch.query = lambda sql, **kw: _Result([(next(counts),)])  # type: ignore[method-assign]
     cf.load_scope(ch, LISTED, "documents", ds.ORG, "ns", 50_000, agent="a")
-    assert loaded == [("ns", 10_000, {"largest": 1_000, "corpus": LISTED})]
+    # A tenth, a hundredth and a thousandth of the documents each under a source.
+    assert loaded == [("ns", 10_000, {"largest": 1_000, "narrow": [100, 10], "corpus": LISTED})]
 
 
 # --- searches through the server ----------------------------------------------------------
@@ -1350,6 +1398,31 @@ def test_a_class_graph_is_set_back_to_its_default_after_its_sweep(
     assert set_to == [("hnsw", "code"), (dsc.DEFAULT, "code")]
 
 
+def test_a_set_back_that_does_not_finish_keeps_the_cells_and_is_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def set_method(_r: Any, _n: str, method: str, cls: str) -> dict[str, Any]:
+        if method == dsc.DEFAULT:
+            raise dsc.NotBuilt("the scan did not serve within 600 s")
+        return {}
+
+    monkeypatch.setattr(dsc, "set_method", set_method)
+    monkeypatch.setattr(dsc.ClassRun, "scope", lambda self, cls, n, tag="": f"class-{cls}-{n}")
+    cells = [{"ef": 64, "rescore": 4, "misses": []}]
+    monkeypatch.setattr(dsc, "direct_graph_cells", lambda *_a: cells)
+    out = dsc.measure_graph(_run(), "code")
+    assert out["verdict"] == "pass" and out["cells"] == cells
+    assert out["set_back"] == "not built: the scan did not serve within 600 s"
+
+    # The sweep's own error is the one raised.
+    def failed(*_a: Any) -> list[dict[str, Any]]:
+        raise dsc.Withheld("the graph read failed")
+
+    monkeypatch.setattr(dsc, "direct_graph_cells", failed)
+    with pytest.raises(dsc.Withheld, match="the graph read failed"):
+        dsc.measure_graph(_run(), "code")
+
+
 def _graph_row(failing: set[tuple[int, int]], verdict: Verdict = "pass") -> dict[str, Any]:
     cells = [
         {"ef": ef, "rescore": r, "misses": ["under"] if (ef, r) in failing else []}
@@ -1432,6 +1505,7 @@ def test_the_filter_sweep_stops_at_its_first_withheld_cell(
     assert rows["documents"]["reason"] == (
         "at share 0.1 and multiplier 5, the load mix was withheld: short of its rate"
     )
+    assert rows["documents"]["partial"] == dsc.UNFILTERED
     # Both settings are put back.
     assert [body for _p, body in sent[2:]] == [
         {"name": names[0], "expected": 0.1, "value": 8},
@@ -1669,10 +1743,14 @@ def _arms(default_p95: float, zero_p95: float, sent: dict[str, int] | None = Non
 
 def test_the_concurrent_read_default_is_kept_only_where_it_is_faster() -> None:
     kept = dsc.concurrency_row(_arms(10.0, 20.0), 4, 1024)
-    assert kept["verdict"] == "pass" and not kept["zero_faster"]
-    assert "the default is faster" in kept["reason"]
+    assert kept["verdict"] == "pass" and not kept["zero_no_slower"]
+    assert kept["reason"].endswith("the default is faster")
     zero = dsc.concurrency_row(_arms(20.0, 10.0), 4, 1024)
-    assert zero["verdict"] == "pass" and zero["zero_faster"]
+    assert zero["verdict"] == "pass" and zero["zero_no_slower"]
+    assert zero["reason"].endswith("0 is faster")
+    # A tie keeps no default: it is kept only where it is faster.
+    tie = dsc.concurrency_row(_arms(10.0, 10.0), 4, 1024)
+    assert tie["zero_no_slower"] and "they tie" in tie["reason"]
 
 
 def test_a_scan_statement_without_the_concurrent_read_setting_fails() -> None:
@@ -1692,7 +1770,7 @@ def test_a_concurrency_arm_an_index_ranked_is_withheld() -> None:
     assert out["verdict"] == "withheld" and "at 0 and 4 callers" in out["reason"]
 
 
-def test_the_concurrent_read_setting_is_stored_only_where_zero_is_faster_at_every_scope(
+def test_the_concurrent_read_setting_is_stored_where_zero_is_no_slower_at_every_scope(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _serve(monkeypatch, lambda _p, _b: httpx.Response(200, json={}))
@@ -1704,7 +1782,7 @@ def test_the_concurrent_read_setting_is_stored_only_where_zero_is_faster_at_ever
     for slower in ("class-memory-1000000", ""):
 
         def row_of(arms: Any, _in_flight: int, _default: int, slower: str = slower) -> Any:
-            return {**dsc.row("pass", "measured"), "zero_faster": arms[0][1]["ns"] != slower}
+            return {**dsc.row("pass", "measured"), "zero_no_slower": arms[0][1]["ns"] != slower}
 
         monkeypatch.setattr(dsc, "concurrency_row", row_of)
         run = _sweep_run((dsc.CONCURRENT_SETTING,))

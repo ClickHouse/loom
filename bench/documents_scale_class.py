@@ -23,11 +23,12 @@ The legs (`LEGS`), each a row per class or per measurement with a verdict:
 - `codes-grid`: per class and per codec the running ClickHouse accepts, a scratch copy of
   the class's largest scope with the column re-declared under that codec, searched at
   each shortlist multiplier of `GRID_MULTIPLIERS` (at least the server's shortlist
-  floor's; multipliers the floor raises to one value are one cell) against the exact
-  scan of the scope's live rows, read once a class. A cell passes at a mean recall@10 of
-  0.99 with no probe under 0.95; the chosen cell is the passing one of least median CPU.
-  It stores `vector_codes_first_multiplier_<class>`. A scanned class with no passing cell
-  plans its default method `exact`; documents, whose default is the graph, plans
+  floor's; multipliers the floor raises to one value are one cell) for the rows the
+  class's scan asks for, against the exact scan of the scope's live rows, read once a
+  class. A cell passes at a mean recall@10 of 0.99 with no probe under 0.95; the chosen
+  cell is the passing one of least median CPU. It stores
+  `vector_codes_first_multiplier_<class>`. A scanned class with no passing cell plans its
+  default method `exact`; documents, whose default is the graph, plans
   `vector_graph_fallback` `exact`, which a graph fallback and a namespace below the
   graph's minimum read. The codec is fixed when a table is created, so it is reported
   only.
@@ -62,16 +63,17 @@ The legs (`LEGS`), each a row per class or per measurement with a verdict:
   `vector_index_part_budget`.
 - `min-chunks`: the documents ladder rung where a graph first beats the scan on CPU and
   p95, stored as `knowledge_vector_index_min_chunks`.
-- `metadata-filter`: filtered searches keeping 10%, 1% and 0.1% of the largest documents
-  scope, one set to `hnsw` and one to `ivf`, beside the mix, over
-  `vector_filter_postfilter_min_share` x `vector_filter_fetch_multiplier`; no graph
-  statement may ask for more than `vector_index_candidate_ceiling` rows.
+- `metadata-filter`: searches filtered by date and by source, each keeping 10%, 1% and
+  0.1% of the largest documents scope, one set to `hnsw` and one to `ivf`, beside the
+  mix, over `vector_filter_postfilter_min_share` x `vector_filter_fetch_multiplier`; no
+  graph statement may ask for more than `vector_index_candidate_ceiling` rows. Kind and
+  facet filters are not measured (`UNFILTERED`).
 - `concurrency`: scans of scopes of 100,000 and 1M rows, of documents through
   `knowledge.search` and of each scoped class by its codes-first statement, by 1, 4 and
   16 callers and by the mix's median calls in flight, with
   `vector_scan_concurrent_read_min_rows` at its default and at 0. A scan statement that
-  does not carry the value fails the row; 0 is stored only where it is faster at every
-  scope.
+  does not carry the value fails the row; 0 is stored where it is no slower at every
+  scope, since the default is kept only where it is faster.
 - `scoped`: each scoped class at ten times its largest scope, set through
   `knowledge.vector_search_set` to the method the threshold report recommends for it,
   beside the mix, against its latency and CPU bars, and the memory write's statements
@@ -300,7 +302,9 @@ PLANNING_MS: Final = 25.0  # a tenth of the warm vector statement's p95
 ATTACH_S: Final = 60.0
 PLANNING_PROBES: Final = 50
 MIN_CHUNKS_QUERIES: Final = 100
-FILTER_SHARES: Final = (0.1, 0.01, 0.001)
+# The shares of a documents scope each filter keeps: the loader puts each share of the
+# documents under a source of its own, and their dates spread evenly.
+FILTER_SHARES: Final = cf.SOURCE_SHARES
 FILTER_QUERIES: Final = 100
 FILTER_P95_MS: Final = 1500.0
 POSTFILTER_SHARES: Final = (0.1, 0.2, 0.3, 0.5)
@@ -487,13 +491,13 @@ class GridCell:
         }
 
 
-def grid_multipliers(floor: int) -> dict[float, tuple[float, ...]]:
-    """Each multiplier a codes-first read of `TOP_K` rows sends under the server's
+def grid_multipliers(floor: int, count: int) -> dict[float, tuple[float, ...]]:
+    """Each multiplier a codes-first read of `count` rows sends under the server's
     shortlist floor `floor` (`shortlist_multiplier_at`), with the multipliers of
     `GRID_MULTIPLIERS` that send it: those the floor raises to one value are one cell."""
     out: dict[float, tuple[float, ...]] = {}
     for m in GRID_MULTIPLIERS:
-        eff = shortlist_multiplier_at(TOP_K, m, floor)
+        eff = shortlist_multiplier_at(count, m, floor)
         out[eff] = (*out.get(eff, ()), m)
     return out
 
@@ -1064,14 +1068,23 @@ def scan_settings(concurrent: int, *, codes: bool, multiplier: float | None, com
     return f"SETTINGS {', '.join(settings)}"
 
 
-def vector_sql(*, table: str, column: str, key: str, settings: str) -> str:
+def vector_sql(*, table: str, column: str, key: str, settings: str, limit: int = TOP_K) -> str:
     """A scoped class's vector statement as its search sends it: the bare distance
-    ordered ascending, under the `SETTINGS` clause `settings` (`scan_settings`)."""
+    ordered ascending, `limit` rows, under the `SETTINGS` clause `settings`
+    (`scan_settings`)."""
     return (
         f"SELECT {key} AS k, cosineDistance({column}, {{q:Array(Float32)}}) AS distance "
         f"FROM {table} WHERE org = {{org:String}} AND namespace = {{ns:String}} "
-        f"AND embedding_model = {{model:String}} ORDER BY distance ASC LIMIT {TOP_K} {settings}"
+        f"AND embedding_model = {{model:String}} ORDER BY distance ASC LIMIT {limit} {settings}"
     )
+
+
+def copy_read(settings: str, table: str, *, clustered: bool = False) -> str:
+    """The copy read a documents search of one namespace sends
+    (`vector_copy.candidates_sql`) under the `SETTINGS` clause `settings`, pointed at
+    `table`: the copy, or a copy of its rows."""
+    sql = vector_copy.candidates_sql(ONE_NAMESPACE, settings, clustered=clustered)
+    return sql.replace(f"FROM {vector_copy.COPY_TABLE} ", f"FROM {table} ", 1)
 
 
 def base_sql(
@@ -1097,7 +1110,7 @@ def base_sql(
     )
     source = table or f"loom.{loader.table}"
     if cls == "documents":
-        return vector_copy.candidates_sql(ONE_NAMESPACE, settings, table=source)
+        return copy_read(settings, source)
     return vector_sql(table=source, column=loader.column, key=loader.key, settings=settings)
 
 
@@ -1694,7 +1707,10 @@ def grid_class(run: ClassRun, cls: VectorClass) -> Row:
     if live not in served:
         raise NotBuilt(f"ClickHouse refuses the live codec {live} at {run.dim} dimensions")
     namespace = run.scope(cls, largest_scope(run.size, cls))
-    multipliers = grid_multipliers(run.floor())
+    # Each cell asks for the rows the class's scan asks for, at the shortlist that count
+    # sends, and is scored on its first `TOP_K` (`ranked_rows`).
+    count = scan_count(cls)
+    multipliers = grid_multipliers(run.floor(), count)
     params = scan_params(run, cls, namespace)
     # The exact scan of the scope's live rows, which each codec's copy holds: once a class.
     exact_sql = base_sql(run, cls, codes=False, comment=f"bench.class.grid.{cls}.exact")
@@ -1710,7 +1726,9 @@ def grid_class(run: ClassRun, cls: VectorClass) -> Row:
                 settings = scan_settings(
                     run.concurrent_rows(), codes=True, multiplier=eff, comment=comment
                 )
-                cell_sql = vector_sql(table=table, column="embedding", key="k", settings=settings)
+                cell_sql = vector_sql(
+                    table=table, column="embedding", key="k", settings=settings, limit=count
+                )
                 since = time.time()
                 found = [ranked_rows(run.ch, cell_sql, params(q)) for q in run.probes()]
                 stats = statement_stats(run.ch, [comment], since).get(comment, {})
@@ -1868,13 +1886,14 @@ def scratch_recall(run: ClassRun, table: str, ef: int, count: int) -> Recall:
                 run.ch, f"{scratch_distance(table)} ORDER BY distance ASC, k LIMIT {TOP_K}", params
             )
         )
-        rows = ranked_rows(
-            run.ch,
-            f"{scratch_distance(table)} ORDER BY distance ASC LIMIT {count}",
-            params,
-            graph_read_settings(count, max(ef, count), GRAPH_READ_S),
+        found.append(
+            ranked_rows(
+                run.ch,
+                f"{scratch_distance(table)} ORDER BY distance ASC LIMIT {count}",
+                params,
+                graph_read_settings(count, max(ef, count), GRAPH_READ_S),
+            )
         )
-        found.append(dict(list(rows.items())[:TOP_K]))
     return recall_of(found, ground_truth(exact, table))
 
 
@@ -2085,13 +2104,26 @@ def documents_graph_cells(run: ClassRun, namespace: str) -> list[Row] | Row:
     return cells
 
 
+def set_back(run: ClassRun, namespace: str, cls: VectorClass) -> dict[str, str]:
+    """Set the class's scope back to its default method: {} once it serves it, else
+    `set_back` naming why. A move off a graph keeps it serving until the move's check
+    passes, which the run's wait may not see."""
+    try:
+        set_method(run, namespace, DEFAULT, cls)
+    except NotBuilt as e:
+        return {"set_back": str(e)}
+    return {}
+
+
 def measure_graph(run: ClassRun, cls: VectorClass) -> Row:
     """The class's graph at its largest scope, set to `hnsw` through the method op and
     built by its worker: the sweep's cells, passing while one meets the recall rules. A
     class other than documents, whose default is a scan, is set back to its default after,
-    so the scoped leg reads the threshold report at it."""
+    so the scoped leg reads the threshold report at it; a set-back that fails is named on
+    the row (`set_back`) and keeps the cells measured."""
     namespace = run.scope(cls, largest_scope(run.size, cls))
     status = set_method(run, namespace, HNSW, cls)
+    back: dict[str, str] = {}
     try:
         cells = (
             documents_graph_cells(run, namespace)
@@ -2100,10 +2132,10 @@ def measure_graph(run: ClassRun, cls: VectorClass) -> Row:
         )
     finally:
         if cls != "documents":
-            set_method(run, namespace, DEFAULT, cls)
+            back = set_back(run, namespace, cls)
     if isinstance(cells, dict):
-        return cells
-    figures = {"cells": cells, "parts": status.get("parts"), "table": status.get("table")}
+        return {**cells, **back}
+    figures = {"cells": cells, "parts": status.get("parts"), "table": status.get("table"), **back}
     good = [(c["ef"], c["rescore"]) for c in cells if not c["misses"]]
     if not good:
         return row("fail", "no cell meets the recall rules", **figures)
@@ -2571,8 +2603,16 @@ def since_for(share: float) -> str:
 
 FILTERS: Final[dict[str, dict[str, Any]]] = {
     **{f"date {share:g}": {"since": since_for(share)} for share in FILTER_SHARES},
-    "source 0.1": {"uri_prefix": ["src00/"]},
+    **{
+        f"source {share:g}": {"uri_prefix": [f"src{i:02d}/"]}
+        for i, share in enumerate(FILTER_SHARES)
+    },
 }
+# What the filter leg's row leaves out, and why.
+UNFILTERED: Final = (
+    "no kind or facet filter: each selects through a registered source, by its kind or by "
+    "the facet fields it declares, and the run writes its documents with no source"
+)
 
 
 def graph_limits(run: ClassRun, since: float, until: float) -> list[tuple[str, int]]:
@@ -2653,7 +2693,12 @@ def metadata_filter(run: ClassRun, put: Put) -> None:
     """Filtered searches of the largest documents scope set to `hnsw` and of one set to
     `ivf` over `vector_filter_postfilter_min_share` x `vector_filter_fetch_multiplier`:
     the cell of least CPU whose every filter of both meets the mean recall and the
-    filtered p95, with no graph statement over the candidate ceiling."""
+    filtered p95, with no graph statement over the candidate ceiling. The row names the
+    filters it leaves out (`UNFILTERED`)."""
+
+    def done(verdict: Verdict, reason: str, **figures: Any) -> None:
+        put("documents", row(verdict, reason, partial=UNFILTERED, **figures))
+
     graph_ns = run.scope("documents", run.size.largest)
     set_method(run, graph_ns, HNSW)
     ceiling = int(run.setting(CANDIDATE_CEILING))
@@ -2676,39 +2721,30 @@ def metadata_filter(run: ClassRun, put: Put) -> None:
                 # The leg is no evidence from here on: the cells left would spend for nothing.
                 if why := mix_withholds(cell["mix"]) or cell["off_method"]:
                     why = f"at share {share} and multiplier {fetch}, {why}"
-                    put("documents", row("withheld", why, cells=cells))
+                    done("withheld", why, cells=cells)
                     return
     over = sorted({n for c in cells for n in c["over_ceiling"]})
     if over:
-        put(
-            "documents",
-            row(
-                "fail",
-                f"graph statements asked for {over} rows, over the ceiling {ceiling}",
-                cells=cells,
-            ),
+        done(
+            "fail",
+            f"graph statements asked for {over} rows, over the ceiling {ceiling}",
+            cells=cells,
         )
         return
     chosen = choose_filter_cell(cells)
     if chosen is None:
-        put(
-            "documents",
-            row("fail", "no cell meets recall and the filtered p95 at every filter", cells=cells),
-        )
+        done("fail", "no cell meets recall and the filtered p95 at every filter", cells=cells)
         return
     run.measured += [
         Measured(names[0], chosen["postfilter_min_share"], "metadata-filter"),
         Measured(names[1], chosen["fetch_multiplier"], "metadata-filter"),
     ]
-    put(
-        "documents",
-        row(
-            "pass",
-            f"post-filter cut {chosen['postfilter_min_share']:g}, fetch multiplier "
-            f"{chosen['fetch_multiplier']:g}",
-            chosen=chosen,
-            cells=cells,
-        ),
+    done(
+        "pass",
+        f"post-filter cut {chosen['postfilter_min_share']:g}, fetch multiplier "
+        f"{chosen['fetch_multiplier']:g}",
+        chosen=chosen,
+        cells=cells,
     )
 
 
@@ -2821,12 +2857,17 @@ def concurrency_row(
             if why := got["no_evidence"]:
                 return row("withheld", f"at {value} and {clients} callers, {why}", arms=arms)
     kept, zero = (value_arms[v][in_flight]["p95_ms"] for v in (default, 0))
-    faster = "the default" if kept < zero else "0"
+    if kept < zero:
+        faster = "the default is faster"
+    elif zero < kept:
+        faster = "0 is faster"
+    else:
+        faster = "they tie, and the default is kept only where it is faster"
     said = (
         f"at {in_flight} callers the default's p95 is {kept:,.0f} ms and 0's {zero:,.0f} ms: "
-        f"{faster} is faster"
+        f"{faster}"
     )
-    return row("pass", said, zero_faster=zero <= kept, arms=arms)
+    return row("pass", said, zero_no_slower=zero <= kept, arms=arms)
 
 
 async def _idle() -> None:
@@ -2839,8 +2880,8 @@ def concurrency(run: ClassRun, put: Put) -> None:
     16 callers and by as many as the load mix keeps in flight (its median, read from a
     mix run first), with `vector_scan_concurrent_read_min_rows` at its default and at 0,
     set through the settings op. Every scan statement must carry the setting's value.
-    0 is stored only when its p95 at the mix's calls in flight is lower at every scope:
-    the default is kept wherever it is faster."""
+    0 is stored when its p95 at the mix's calls in flight is no higher at every scope:
+    the default is kept only where it is faster."""
     from server.settings import Settings
 
     mix, _ = under_mix(run, CONCURRENCY_MIX_S, _idle)
@@ -2872,10 +2913,10 @@ def concurrency(run: ClassRun, put: Put) -> None:
         put(f"{cls}.{n}", {**got_row, "in_flight": in_flight})
     if any(r["verdict"] != "pass" for r in rows.values()):
         return
-    if all(r["zero_faster"] for r in rows.values()):
+    if all(r["zero_no_slower"] for r in rows.values()):
         run.measured.append(Measured(CONCURRENT_SETTING, 0, "concurrency"))
         run.chosen[CONCURRENT_SETTING] = 0
-        put("setting", row("pass", "0 is faster at every scope: stored", value=0))
+        put("setting", row("pass", "0 is no slower at every scope: stored", value=0))
         return
     put(
         "setting", row("pass", f"the default ({default}) is faster at a scope: kept", value=default)
@@ -3150,7 +3191,7 @@ def ivf_vs_scan(run: ClassRun, put: Put) -> None:
             settings = scan_settings(
                 run.concurrent_rows(), codes=True, multiplier=shortlist, comment=comment
             )
-            sql = vector_copy.candidates_sql(ONE_NAMESPACE, settings, table=source, clustered=True)
+            sql = copy_read(settings, source, clustered=True)
             clustered = [
                 {**params(q), "c": count, "cids": cids}
                 for q, cids in zip(probes, routed, strict=True)

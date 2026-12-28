@@ -1052,18 +1052,13 @@ async def candidates(
 
 
 def candidates_sql(
-    namespaces: str,
-    settings: str,
-    *,
-    table: str = COPY_TABLE,
-    clustered: bool = False,
-    shared_only: bool = False,
+    namespaces: str, settings: str, *, clustered: bool = False, shared_only: bool = False
 ) -> str:
-    """The statement `candidates` sends to `table`, the copy or a copy of its rows: the
-    `{c}` live, shown rows nearest `{q}` of the namespaces the condition `namespaces`
-    keeps (`{nss}` names them for the liveness read) and of `{model}`, of the clusters
-    `{cids}` where `clustered`, written for no one user where `shared_only`, under the
-    `SETTINGS` clause `settings` (`vector_search_settings`). Pure."""
+    """The statement `candidates` sends to the copy: the `{c}` live, shown rows nearest
+    `{q}` of the namespaces the condition `namespaces` keeps (`{nss}` names them for the
+    liveness read) and of `{model}`, of the clusters `{cids}` where `clustered`, written
+    for no one user where `shared_only`, under the `SETTINGS` clause `settings`
+    (`vector_search_settings`). Pure."""
     where = [
         "org = {org:String}",
         namespaces,
@@ -1078,7 +1073,7 @@ def candidates_sql(
         where.append("user_id = '-'")
     return (
         "SELECT namespace, source_uri, chunk_idx, doc_version, "
-        f"cosineDistance(embedding, {{q:Array(Float32)}}) AS distance FROM {table} "
+        f"cosineDistance(embedding, {{q:Array(Float32)}}) AS distance FROM {COPY_TABLE} "
         f"WHERE {' AND '.join(where)} ORDER BY distance ASC LIMIT {{c:UInt32}} {settings}"
     )
 
