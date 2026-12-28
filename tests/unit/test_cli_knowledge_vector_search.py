@@ -712,6 +712,16 @@ def test_the_dry_run_rounds_a_half_up_as_the_dashboard_does() -> None:
     assert "Search p95: 13 ms; CPU per search: 1 ms" in lines
     assert "Organization share of loaded memory: 13%" in lines
     assert "Deployment share of loaded memory: 63%" in lines
+    cost = {
+        "share": 0.125,
+        "searches_per_second": 1_000.5,
+        "cpu_seconds_per_search": 0.25,
+        "cpu_seconds_per_second": 0.015,
+        "source": "measured",
+    }
+    assert cli.fallback_cost_line("exact", cost).startswith(
+        "When the graph cannot serve, the exact scan: 13% of 1,001 searches a second"
+    )
 
 
 def test_set_default_names_the_method_it_resolves_to(

@@ -15,6 +15,8 @@ import {
   classLabel,
   copyText,
   durationText,
+  fallbackCostLine,
+  figure,
   followsUnbuilt,
   methodAlert,
   methodLabel,
@@ -126,6 +128,34 @@ describe("vector method words", () => {
     expect(durationText(4 * 3600)).toBe("4 h");
     expect(durationText(86400)).toBe("1 day");
     expect(durationText(7 * 86400)).toBe("7 days");
+  });
+
+  // Fails when a figure the command line prints whole, or without an exponent, reads
+  // otherwise here, or the cost line's share drops its percent sign.
+  it("print a fallback's cost figures as the command line does", () => {
+    const wide = {
+      share: 0.12,
+      searches_per_second: 2212.6,
+      cpu_seconds_per_search: 0.000123456,
+      cpu_seconds_per_second: 1e-7,
+      source: "measured" as const,
+    };
+    expect(fallbackCostLine("copy", wide)).toBe(
+      "When the graph cannot serve, the coded copy: 12% of 2,213 searches a second, " +
+        "0.000123 CPU seconds each, 0.0000001 CPU seconds a second (measured).",
+    );
+    expect(fallbackCostLine("exact", null)).toBe(
+      "When the graph cannot serve, the exact scan: its cost could not be read.",
+    );
+    expect([0, 0.5, 12.34, 999.4, 999.6, 1000, 1234567.8].map(figure)).toEqual([
+      "0",
+      "0.5",
+      "12.3",
+      "999",
+      "1,000",
+      "1,000",
+      "1,234,568",
+    ]);
   });
 
   // Fails when a link opens a page on the wrong namespace or names a scope.

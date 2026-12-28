@@ -19,6 +19,7 @@ import type {
   VectorClass,
   VectorClassStatus,
   VectorDryRun,
+  VectorFallbackCost,
   VectorScopeStatus,
   VectorScopeThreshold,
   VectorSearchStatus,
@@ -29,7 +30,8 @@ vi.mock("../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), Toa
 const WAIT = { timeout: 5000 };
 const CLASSES: VectorClass[] = ["documents", "memory", "code", "conversations", "entities", "tracker", "other"];
 const WHOLE = "Change method: Documents, Whole namespace";
-const MEMORY = "Change method: Memory, Whole namespace";
+const MEMORY = "Change method: Memory, Shared memories";
+const CODE = "Change method: Code, Whole namespace";
 
 const info: NamespaceInfo = {
   namespace: "docs",
@@ -126,6 +128,18 @@ function dryRun(over: Partial<VectorDryRun> = {}): VectorDryRun {
   };
 }
 
+/** What a dry run that names a fallback answers of its cost. */
+const COST: VectorFallbackCost = {
+  share: 0.12,
+  searches_per_second: 0.5,
+  cpu_seconds_per_search: 0.25,
+  cpu_seconds_per_second: 0.015,
+  source: "measured",
+};
+const COST_LINE =
+  "When the graph cannot serve, the exact scan: 12% of 0.5 searches a second, 0.25 CPU seconds each, " +
+  "0.015 CPU seconds a second (measured).";
+
 const respond = (body: unknown, code = 200, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status: code, headers });
 
@@ -140,7 +154,7 @@ const fetchMock = vi.fn(async (path: string, init: { body: string }) => {
   if (path === "/v1/extraction_policy.get")
     return respond({ detail: { code: "AUTH_INSUFFICIENT", message: "refused" } }, 403);
   if (path === "/v1/insights.sql_access")
-    return respond({ detail: { code: "NOT_FOUND", message: "unknown operation" } }, 404);
+    return respond({ detail: { code: "UNKNOWN_OP", message: "no such operation" } }, 404);
   if (path === "/v1/knowledge.vector_search_status") {
     const next = statuses.length > 1 ? statuses.shift() : statuses[0];
     return next instanceof Response ? next.clone() : respond(next);
@@ -227,11 +241,14 @@ async function change(name: string) {
   await settle();
   await settle();
 }
-async function pick(label: string) {
-  fireEvent.click(within(dialog()).getByRole("radio", { name: label }));
+async function pick(label: string, group = "Method") {
+  fireEvent.click(
+    within(within(dialog()).getByRole("radiogroup", { name: group })).getByRole("radio", { name: label }),
+  );
   await settle();
   await settle();
 }
+const FALLBACK = "When the graph cannot serve";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -255,14 +272,14 @@ describe("NamespaceVectorSearchControl", () => {
       answer(
         {
           documents: [scope()],
-          memory: [scope({ configured: "ivf", serving: "ivf", source: "override" })],
+          memory: [scope({ scope: "shared", configured: "ivf", serving: "ivf", source: "override" })],
         },
         { org_budget: null },
       ),
       { readOnly: true },
     );
     for (const name of ["Documents", "Memory"]) expect(within(table(name)).queryAllByRole("button")).toEqual([]);
-    expect(within(row("Memory", "Whole namespace")).getByText("Serving IVF")).toBeInTheDocument();
+    expect(within(row("Memory", "Shared memories")).getByText("Serving IVF")).toBeInTheDocument();
     expect(screen.queryByText(/^Organization budget use/)).toBeNull();
     expect(sets()).toEqual([]);
   });
@@ -414,13 +431,15 @@ describe("NamespaceVectorSearchControl", () => {
   // Fails when opening the dialog sends anything before the pick changes, or a pick sends a
   // body that misses the class.
   it("opens on the recommended method and weighs it at once, else sends nothing until a pick", async () => {
-    await show(answer({ memory: [scope({ threshold: PAST })] }));
+    await show(answer({ memory: [scope({ scope: "shared", threshold: PAST })] }));
     await change(MEMORY);
     expect(within(dialog()).getByRole("radio", { name: "Graph index (HNSW)" })).toBeChecked();
-    expect(sets()).toEqual([{ org: "dev", namespace: "docs", method: "hnsw", vector_class: "memory", dry_run: true }]);
+    expect(sets()).toEqual([
+      { org: "dev", namespace: "docs", method: "hnsw", vector_class: "memory", scope: "shared", dry_run: true },
+    ]);
     cleanup();
     fetchMock.mockClear();
-    await show(answer({ memory: [scope()] }));
+    await show(answer({ memory: [scope({ scope: "shared" })] }));
     await change(MEMORY);
     expect(within(dialog()).getByRole("radio", { name: "Compressed scan" })).toBeChecked();
     expect(sets()).toEqual([]);
@@ -526,7 +545,7 @@ describe("NamespaceVectorSearchControl", () => {
       "This build needs 1.4 GiB of loaded memory, past the deployment's index memory budget (vector_index_memory_budget_bytes).";
     setAnswer = () =>
       respond({ detail: { code: "VALIDATION_FAILED", message: refusal } }, 422, { "x-request-id": "req-123" });
-    await show(answer({ memory: [scope()] }));
+    await show(answer({ memory: [scope({ scope: "shared" })] }));
     await change(MEMORY);
     await pick("Graph index (HNSW)");
     const alert = within(dialog()).getByRole("alert");
@@ -540,8 +559,13 @@ describe("NamespaceVectorSearchControl", () => {
   // apply to the documents in place of the scope asked for.
   it("disables Confirm when the dry run's server ignored the class", async () => {
     setAnswer = () =>
-      respond({ ...answer({ memory: [scope()] }), dry_run: dryRun(), changed: false, ignored_args: ["vector_class"] });
-    await show(answer({ memory: [scope()] }));
+      respond({
+        ...answer({ memory: [scope({ scope: "shared" })] }),
+        dry_run: dryRun(),
+        changed: false,
+        ignored_args: ["vector_class"],
+      });
+    await show(answer({ memory: [scope({ scope: "shared" })] }));
     await change(MEMORY);
     await pick("Graph index (HNSW)");
     expect(
@@ -558,7 +582,7 @@ describe("NamespaceVectorSearchControl", () => {
   // status names on every scope of the class.
   it.each([
     ["documents", WHOLE, "hnsw", "Graph index (HNSW)", "The version of every ClickHouse replica could not be read."],
-    ["memory", MEMORY, "ivf", "Clusters (IVF)", "The memory class cannot use IVF yet."],
+    ["code", CODE, "ivf", "Clusters (IVF)", "The code class cannot use IVF yet."],
   ] as const)(
     "lists a method the server refuses on a %s row as unavailable with its sentence",
     async (cls, button, method, label, refusal) => {
@@ -582,6 +606,86 @@ describe("NamespaceVectorSearchControl", () => {
     fireEvent.click(confirm());
     await settle();
     expect(sets().at(-1)).toEqual({ org: "dev", namespace: "docs", method: "hnsw", dry_run: false });
+  });
+
+  // Fails when a documents graph scope offers no fallback, its row does not name it, the
+  // fallback's cost is not on screen before Confirm, or Confirm sends a method beside it,
+  // which would begin a failed build again.
+  it("weighs a fallback pick alone and Confirm sends the fallback alone", async () => {
+    setAnswer = (body) => respond({ ...statuses[0], dry_run: dryRun({ fallback_cost: COST }), changed: !body.dry_run });
+    await show(
+      answer({
+        documents: [
+          scope({ configured: "hnsw", serving: "hnsw", phase: "failed", source: "override", fallback: "copy" }),
+        ],
+      }),
+    );
+    expect(within(row("Documents", "Whole namespace")).getByText("Falls back to the coded copy")).toBeInTheDocument();
+    await change(WHOLE);
+    const group = within(dialog()).getByRole("radiogroup", { name: FALLBACK });
+    expect(within(group).getByRole("radio", { name: "Coded copy" })).toBeChecked();
+    expect(confirm()).toHaveTextContent("Retry build");
+    await pick("Exact scan", FALLBACK);
+    expect(sets().at(-1)).toEqual({ org: "dev", namespace: "docs", fallback: "exact", dry_run: true });
+    const figures = within(dialog()).getByRole("region", { name: "Dry run" });
+    expect(figures).toHaveTextContent(COST_LINE);
+    // A change of the fallback alone builds nothing: no build figures, no warning.
+    expect(within(figures).queryByText("Build time")).toBeNull();
+    expect(within(figures).queryByText("A replica takes 8 s to load it after a restart.")).toBeNull();
+    expect(confirm()).toHaveTextContent("Confirm");
+    fireEvent.click(confirm());
+    await settle();
+    await settle();
+    expect(sets().at(-1)).toEqual({ org: "dev", namespace: "docs", fallback: "exact", dry_run: false });
+    expect(toast).toHaveBeenCalledWith("Fallback set", "ok");
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  // Fails when the fallback is offered beside a method that reads no graph, or a graph pick
+  // with a fallback of its own sends them in two calls or prints the cost line alone.
+  it("offers the fallback only beside the graph index, and weighs both in one call", async () => {
+    setAnswer = (body) =>
+      respond({ ...statuses[0], dry_run: dryRun({ fallback_cost: body.fallback ? COST : null }), changed: false });
+    await show(answer({ documents: [scope({ source: "override", fallback: "copy" })] }));
+    expect(within(row("Documents", "Whole namespace")).queryByText(/^Falls back/)).toBeNull();
+    await change(WHOLE);
+    expect(within(dialog()).queryByRole("radiogroup", { name: FALLBACK })).toBeNull();
+    await pick("Graph index (HNSW)");
+    await pick("Exact scan", FALLBACK);
+    expect(sets()).toEqual([
+      { org: "dev", namespace: "docs", method: "hnsw", dry_run: true },
+      { org: "dev", namespace: "docs", method: "hnsw", fallback: "exact", dry_run: true },
+    ]);
+    const figures = within(dialog()).getByRole("region", { name: "Dry run" });
+    expect(within(figures).getByText("1.4 GiB loaded")).toBeInTheDocument();
+    expect(within(figures).getByText(COST_LINE)).toBeInTheDocument();
+    await pick("Clusters (IVF)");
+    expect(within(dialog()).queryByRole("radiogroup", { name: FALLBACK })).toBeNull();
+    expect(sets().at(-1)).toEqual({ org: "dev", namespace: "docs", method: "ivf", dry_run: true });
+    // A scope whose status holds no fallback, as any class but documents, is offered none.
+    cleanup();
+    await show(
+      answer({ memory: [scope({ scope: "shared", configured: "hnsw", serving: "hnsw", source: "override" })] }),
+    );
+    await change(MEMORY);
+    expect(within(dialog()).queryByRole("radiogroup", { name: FALLBACK })).toBeNull();
+  });
+
+  // Fails when a fallback whose cost the server could not read shows no line, or a server
+  // that ignored the fallback can be sent the change.
+  it("says a fallback's cost could not be read, and refuses Confirm where the server ignored it", async () => {
+    setAnswer = () => respond({ ...statuses[0], dry_run: dryRun(), changed: false, ignored_args: ["fallback"] });
+    await show(
+      answer({ documents: [scope({ configured: "hnsw", serving: "hnsw", source: "override", fallback: "copy" })] }),
+    );
+    await change(WHOLE);
+    await pick("Exact scan", FALLBACK);
+    const figures = within(dialog()).getByRole("region", { name: "Dry run" });
+    expect(figures).toHaveTextContent("When the graph cannot serve, the exact scan: its cost could not be read.");
+    expect(
+      within(dialog()).getByText("This server does not take a fallback yet; nothing was changed."),
+    ).toBeInTheDocument();
+    expect(confirm()).toHaveAttribute("aria-disabled", "true");
   });
 
   // Fails when a scope that follows a graph default no build reads says it waits for a
@@ -610,8 +714,11 @@ describe("NamespaceVectorSearchControl", () => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       // Every index switched off refuses a graph and clusters on the scope, as the set does.
       const refused = refusal ? { hnsw: refusal, ivf: refusal } : {};
-      await show(answer({ [cls]: [scope({ configured: "hnsw", phase: "queued", reason, detail: waits, refused })] }));
-      const cell = row(cls === "memory" ? "Memory" : "Documents", "Whole namespace");
+      const id = cls === "memory" ? "shared" : "";
+      await show(
+        answer({ [cls]: [scope({ scope: id, configured: "hnsw", phase: "queued", reason, detail: waits, refused })] }),
+      );
+      const cell = cls === "memory" ? row("Memory", "Shared memories") : row("Documents", "Whole namespace");
       expect(within(cell).getByText(waits)).toBeInTheDocument();
       expect(within(cell).queryByText("Waiting for a build slot")).toBeNull();
       await act(async () => void (await vi.advanceTimersByTimeAsync(30_000)));
@@ -626,7 +733,7 @@ describe("NamespaceVectorSearchControl", () => {
         expect(confirm()).toHaveAttribute("aria-disabled", "true");
         return;
       }
-      const target = cls === "memory" ? { vector_class: "memory" } : {};
+      const target = cls === "memory" ? { vector_class: "memory", scope: "shared" } : {};
       expect(sets()).toEqual([{ org: "dev", namespace: "docs", method: "hnsw", ...target, dry_run: true }]);
       expect(confirm()).toHaveTextContent("Confirm");
       expect(confirm()).not.toHaveAttribute("aria-disabled");
@@ -676,7 +783,7 @@ describe("NamespaceVectorSearchControl", () => {
     await show(respond({ detail: { code: "INTERNAL", message: "boom" } }, 500, { "x-request-id": "req-9" }));
     expect(screen.getByRole("alert")).toHaveTextContent("req-9");
     cleanup();
-    await show(respond({ detail: { code: "NOT_FOUND", message: "unknown operation" } }, 404));
+    await show(respond({ detail: { code: "UNKNOWN_OP", message: "no such operation" } }, 404));
     expect(screen.getByText("Nothing to set here yet.")).toBeInTheDocument();
   });
 

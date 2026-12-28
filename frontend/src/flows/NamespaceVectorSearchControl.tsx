@@ -17,6 +17,7 @@ import { isOpAbsent } from "../lib/opAbsent";
 import { useStore } from "../lib/state";
 import { useOpReason } from "../lib/useOpReason";
 import {
+  FALLBACK_LABEL,
   budgetText,
   classLabel,
   copyText,
@@ -219,6 +220,12 @@ function ClassTable({
                 <span className="whitespace-normal">
                   {methodLabel(scope.configured)}
                   {scope.source === "default" && <span className="block text-xs text-text-muted">Class default</span>}
+                  {/* What a graph's searches read while it cannot serve; no other method reads it. */}
+                  {scope.fallback && scope.configured === "hnsw" && (
+                    <span className="block text-xs text-text-muted">
+                      {`Falls back to the ${FALLBACK_LABEL[scope.fallback].toLowerCase()}`}
+                    </span>
+                  )}
                 </span>
               ),
             },
@@ -357,9 +364,7 @@ export function NamespaceVectorSearchControl({
       const call = ++calls.current;
       vectorSearchStatus({ org, namespace }, { signal })
         .then((status) => live() && take(call, status))
-        .catch(
-          (error) => live() && call === calls.current && setRead(isOpAbsent(error) ? "absent" : { error }),
-        );
+        .catch((error) => live() && call === calls.current && setRead(isOpAbsent(error) ? "absent" : { error }));
     },
     [org, namespace, reads],
   );

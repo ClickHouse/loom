@@ -264,10 +264,12 @@ test("a collection's refused status reads in the server's words", async ({ page 
 
 test("a server that ignores the class sent leaves Confirm disabled", async ({ page }) => {
   await installApi(page);
-  const sent = await serve(page, status("memory"), { answer: { ignored_args: ["vector_class"] } });
+  const sent = await serve(page, status("memory", { scope: "shared" }), {
+    answer: { ignored_args: ["vector_class", "scope"] },
+  });
   await page.goto(SETTINGS);
   const settings = page.getByRole("dialog", { name: `Settings · ${NAMESPACE}` });
-  const name = "Change method: Memory, Whole namespace";
+  const name = "Change method: Memory, Shared memories";
   await settings.getByRole("button", { name }).click();
   const change = page.getByRole("dialog", { name });
   await change.getByRole("radio", { name: "Graph index (HNSW)" }).click();
@@ -275,5 +277,7 @@ test("a server that ignores the class sent leaves Confirm disabled", async ({ pa
     "This server does not take a class or scope yet; nothing was changed.",
   );
   await expect(change.getByRole("button", { name: "Confirm" })).toHaveAttribute("aria-disabled", "true");
-  expect(sent).toEqual([{ org: "dev", namespace: NAMESPACE, vector_class: "memory", method: "hnsw", dry_run: true }]);
+  expect(sent).toEqual([
+    { org: "dev", namespace: NAMESPACE, vector_class: "memory", scope: "shared", method: "hnsw", dry_run: true },
+  ]);
 });

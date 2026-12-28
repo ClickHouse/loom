@@ -5,6 +5,7 @@ import {
   vectorSetTarget,
   type VectorClassStatus,
   type VectorDryRun,
+  type VectorGraphFallback,
   type VectorScopeStatus,
   type VectorSearchMethod,
   type VectorSearchSetAnswer,
@@ -19,9 +20,12 @@ import { fmtInt } from "../lib/format";
 import { useAbortableEffect } from "../lib/hooks";
 import { notApplied } from "../lib/notApplied";
 import {
+  FALLBACKS,
+  FALLBACK_LABEL,
   METHODS,
   classLabel,
   durationText,
+  fallbackCostLine,
   followsUnbuilt,
   methodLabel,
   percent,
@@ -42,16 +46,34 @@ const DOES: Record<VectorSearchMethod, string> = {
   ivf: "Reads the clusters nearest the query from a compressed copy and ranks the candidates at full precision.",
 };
 
+// What a graph scope's searches read while the graph cannot serve.
+const FALLBACK_DOES: Record<VectorGraphFallback, string> = {
+  copy: "Reads the compressed copy, through its nearest clusters once they are checked.",
+  exact: "Compares the query with every vector at full precision.",
+};
+
 // What the dialog says in place of Confirm while a field it sent was not applied.
 const NOT_TAKEN = "This server does not take a class or scope yet; nothing was changed.";
+const FALLBACK_NOT_TAKEN = "This server does not take a fallback yet; nothing was changed.";
 
 /** A figure in milliseconds, or "not measured" with none. */
 const ms = (value: number | null | undefined) =>
   typeof value === "number" ? `${fmtInt(Math.round(value))} ms` : "not measured";
 
-/** What the dry run says the change takes, a label and its value a row, then each warning
- *  with the setting it is weighed against. */
-function DryRunFigures({ dry }: { dry: VectorDryRun }) {
+/** What the dry run says the change takes, a label and its value a row, what the
+ *  `fallback` it names costs, then each warning with the setting it is weighed against. A
+ *  change of the fallback alone (`builds` false) builds nothing: its cost line alone. */
+function DryRunFigures({
+  dry,
+  builds,
+  fallback,
+}: {
+  dry: VectorDryRun;
+  builds: boolean;
+  fallback: VectorGraphFallback | null;
+}) {
+  const cost = fallback && <p className="m-0 text-sm">{fallbackCostLine(fallback, dry.fallback_cost ?? null)}</p>;
+  if (!builds) return cost;
   return (
     <>
       <MetaList>
@@ -81,6 +103,7 @@ function DryRunFigures({ dry }: { dry: VectorDryRun }) {
         )}
         {typeof dry.clusters === "number" && <MetaRow label="Clusters">{fmtInt(dry.clusters)}</MetaRow>}
       </MetaList>
+      {cost}
       {dry.warnings.map((w) => (
         <Alert
           key={w.code}
@@ -111,17 +134,21 @@ function Failure({ error }: { error: unknown }) {
   );
 }
 
-/** The latest dry run: of `pick`, out while it has neither an answer nor an error. */
-type Dry = { pick: Choice; answer?: VectorSearchSetAnswer; error?: unknown };
+/** The latest dry run: of the change `key` names, out while it has neither an answer nor
+ *  an error. */
+type Dry = { key: string; answer?: VectorSearchSetAnswer; error?: unknown };
 
 /**
  * The change of one scope's method. It opens on the first method the threshold watch
  * recommends that the server does not refuse now, else the one the scope holds, and offers
- * the class default (which clears the scope's override) while the scope has one. It sends a
- * dry run only once the pick differs from what the scope holds and is not refused, or at
- * once for a failed build, which Retry build starts again; every new pick aborts the dry run
- * before it, so only the latest answer shows. Confirm sends the same change for real once
- * that dry run answered, with every field it sent applied; Cancel sends nothing.
+ * the class default (which clears the scope's override) while the scope has one. A documents
+ * scope picked for the graph index also chooses what its searches read while the graph
+ * cannot serve (`fallback`). It sends a dry run only once the pick differs from what the
+ * scope holds and is not refused, or at once for a failed build, which Retry build starts
+ * again; a fallback of its own is sent beside the method, or alone while the method is the
+ * one the scope holds, so a failed build is not begun again. Every new pick aborts the dry
+ * run before it, so only the latest answer shows. Confirm sends the same change for real
+ * once that dry run answered, with every field it sent applied; Cancel sends nothing.
  */
 export function VectorSearchChangeDialog({
   id,
@@ -143,17 +170,27 @@ export function VectorSearchChangeDialog({
   const [pick, setPick] = useState<Choice>(
     () => scope.threshold?.recommended.find((m) => !refusal(m)) ?? scope.configured,
   );
+  // What the scope reads while its graph cannot serve; a scope whose status holds no
+  // fallback, as any class but documents, is offered none.
+  const [fallback, setFallback] = useState<VectorGraphFallback | null>(scope.fallback ?? null);
   const [dry, setDry] = useState<Dry | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   // The live region's sentence: the dry run's answer as it lands, cleared while one is out.
   // A failure stays out of it: its alert announces it.
   const [said, setSaid] = useState("");
-  const again = scope.phase === "failed" && pick === current;
+  // The fallback answers while a graph cannot serve, so only a pick of the graph index
+  // chooses one, and only one other than the scope's is sent.
+  const offersFallback = pick === "hnsw" && !!scope.fallback;
+  const sentFallback = offersFallback && fallback !== scope.fallback ? fallback : null;
+  const again = scope.phase === "failed" && pick === current && sentFallback === null;
   // A refused pick, which only an unbuilt default the dialog opens on can be, is not weighed.
-  const differs = pick === "default" ? scope.source !== "default" : !refusal(pick) && (pick !== current || again);
+  const changesMethod = pick === "default" ? scope.source !== "default" : !refusal(pick) && (pick !== current || again);
+  const method = changesMethod ? pick : null;
+  const differs = method !== null || sentFallback !== null;
+  const key = `${method ?? ""}/${sentFallback ?? ""}`;
   const target = vectorSetTarget(cls.vector_class, scope.scope);
-  const options = { vectorClass: cls.vector_class, scope: scope.scope };
+  const options = { vectorClass: cls.vector_class, scope: scope.scope, fallback: sentFallback };
 
   useAbortableEffect(
     (signal, live) => {
@@ -163,24 +200,25 @@ export function VectorSearchChangeDialog({
         setDry(null);
         return;
       }
-      setDry({ pick });
-      vectorSearchSet(id, pick, { ...options, dryRun: true, signal })
+      setDry({ key });
+      vectorSearchSet(id, method, { ...options, dryRun: true, signal })
         .then((answer) => {
           if (!live()) return;
-          setDry({ pick, answer });
+          setDry({ key, answer });
           setSaid("Cost calculated");
         })
         .catch((e: unknown) => {
-          if (live()) setDry({ pick, error: e });
+          if (live()) setDry({ key, error: e });
         });
     },
-    [pick, differs],
+    [key],
   );
 
-  const answer = dry?.pick === pick ? dry.answer : undefined;
-  const calculating = !!dry && dry.pick === pick && !dry.answer && dry.error === undefined;
-  // A server that ignored the class or the scope would set the documents whole namespace.
-  const ignored = answer ? notApplied(answer, Object.keys(target)) : [];
+  const answer = dry?.key === key ? dry.answer : undefined;
+  const calculating = !!dry && dry.key === key && !dry.answer && dry.error === undefined;
+  // A server that ignored the class or the scope would set the documents whole namespace,
+  // and one that ignored the fallback would set nothing it was asked to.
+  const ignored = answer ? notApplied(answer, [...Object.keys(target), ...(sentFallback ? ["fallback"] : [])]) : [];
   const ready = differs && !!answer && ignored.length === 0 && !busy;
 
   const confirm = async () => {
@@ -188,9 +226,10 @@ export function VectorSearchChangeDialog({
     setBusy(true);
     setError(null);
     try {
-      const done = await vectorSearchSet(id, pick, options);
+      const done = await vectorSearchSet(id, method, options);
       // Another admin may have set the same method since the dry run: nothing was written.
-      toast(done.changed ? "Vector search method set" : "Already set; nothing changed", "ok");
+      const what = method === null ? "Fallback set" : "Vector search method set";
+      toast(done.changed ? what : "Already set; nothing changed", "ok");
       onClose(true);
     } catch (e) {
       setError(e);
@@ -234,6 +273,18 @@ export function VectorSearchChangeDialog({
             })),
           ]}
         />
+        {offersFallback && fallback && (
+          <ChoiceGroup<VectorGraphFallback>
+            label="When the graph cannot serve"
+            value={fallback}
+            onChange={setFallback}
+            options={FALLBACKS.map((f) => ({
+              value: f,
+              label: FALLBACK_LABEL[f],
+              hint: FALLBACK_DOES[f],
+            }))}
+          />
+        )}
         <section aria-label="Dry run" aria-busy={calculating || undefined} className="space-y-2">
           {!differs ? (
             <p className="m-0 text-sm text-text-muted">
@@ -244,9 +295,15 @@ export function VectorSearchChangeDialog({
           ) : dry?.error !== undefined ? (
             <Failure error={dry.error} />
           ) : answer?.dry_run ? (
-            <DryRunFigures dry={answer.dry_run} />
+            <DryRunFigures dry={answer.dry_run} builds={method !== null} fallback={sentFallback} />
           ) : null}
-          {ignored.length > 0 && <Alert role="alert" state="danger" text={NOT_TAKEN} />}
+          {ignored.length > 0 && (
+            <Alert
+              role="alert"
+              state="danger"
+              text={ignored.every((f) => f === "fallback") ? FALLBACK_NOT_TAKEN : NOT_TAKEN}
+            />
+          )}
         </section>
         {error !== null && <Failure error={error} />}
         <p role="status" aria-live="polite" className="sr-only">

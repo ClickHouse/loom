@@ -1997,7 +1997,7 @@ for (const width of [1400, 375]) {
           json: {
             entries: [
               entry,
-              { ...entry, vector_class: "memory", scope_kind: "memory" },
+              { ...entry, vector_class: "memory", scope: "shared", scope_kind: "memory" },
               { ...entry, org: "acme", namespace: "ops" },
             ],
             next_cursor: null,
@@ -2054,7 +2054,7 @@ for (const width of [1400, 375]) {
           embedding_model: "text-embedding-3-small",
           embedding_dim: 1536,
           vector_copy: null,
-          scopes: [scope],
+          scopes: [c === "memory" ? { ...scope, scope: "shared" } : scope],
         })),
         can_change_defaults: false,
         org_budget: { memory_share: 0.42, parts_share: null },
@@ -2087,7 +2087,7 @@ for (const width of [1400, 375]) {
       const names = await settings
         .getByRole("button", { name: /^Change method/ })
         .evaluateAll((buttons) => buttons.map((b) => b.getAttribute("aria-label")));
-      expect(names).toEqual(["Change method: Documents, Whole namespace", "Change method: Memory, Whole namespace"]);
+      expect(names).toEqual(["Change method: Documents, Whole namespace", "Change method: Memory, Shared memories"]);
       await page.waitForLoadState("networkidle");
       expect(await violations(page)).toEqual([]);
       await settings.getByRole("button", { name: names[1] ?? "" }).click();

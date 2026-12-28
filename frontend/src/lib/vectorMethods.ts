@@ -9,6 +9,8 @@ import type {
   VectorBinding,
   VectorClass,
   VectorCopyStatus,
+  VectorFallbackCost,
+  VectorGraphFallback,
   VectorGraphRefusal,
   VectorPendingBuild,
   VectorScopeStatus,
@@ -139,6 +141,37 @@ export const CLASS_LABEL: Record<VectorClass, string> = {
   tracker: "Tracker",
   other: "Other",
 };
+
+/** What a documents scope reads while its graph cannot serve, as the dialog offers them. */
+export const FALLBACKS: readonly VectorGraphFallback[] = ["copy", "exact"];
+
+/** Each fallback's name; the cost line, like the command line, gives it in lower case. */
+export const FALLBACK_LABEL: Record<VectorGraphFallback, string> = {
+  copy: "Coded copy",
+  exact: "Exact scan",
+};
+
+const _smallFigure = new Intl.NumberFormat(undefined, {
+  maximumSignificantDigits: 3,
+  useGrouping: false,
+});
+/** A cost figure as the command line prints it: a whole number with separators from 1,000
+ *  up, else three significant digits, never in exponent form. The branch is taken on the
+ *  rounded figure, so 999.6 prints as 1,000. */
+export const figure = (n: number): string => (Number(n.toPrecision(3)) >= 1000 ? fmtInt(n) : _smallFigure.format(n));
+
+/** What the searches a graph cannot serve cost through `fallback`, as the command line
+ *  prints it, or with no `cost`, the searches of the last day not read, that it could not
+ *  be read. */
+export function fallbackCostLine(fallback: VectorGraphFallback, cost: VectorFallbackCost | null): string {
+  const head = `When the graph cannot serve, the ${FALLBACK_LABEL[fallback].toLowerCase()}:`;
+  if (!cost) return `${head} its cost could not be read.`;
+  return (
+    `${head} ${percent(cost.share)}% of ${figure(cost.searches_per_second)} searches a second, ` +
+    `${figure(cost.cpu_seconds_per_search)} CPU seconds each, ` +
+    `${figure(cost.cpu_seconds_per_second)} CPU seconds a second (${cost.source}).`
+  );
+}
 
 // A method or class a later server adds reads as it is sent, in every place that names it.
 /** A method's name. */

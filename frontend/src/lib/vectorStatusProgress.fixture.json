@@ -147,7 +147,7 @@
     {
       "follows": true,
       "scope": {
-        "scope": "",
+        "scope": "shared",
         "label": "",
         "configured": "hnsw",
         "serving": "codes_first",

@@ -283,7 +283,7 @@ def _table_line(scope: dict[str, Any]) -> str:
     if not figures:
         return f"Index table: {table}." if table else ""
     held = f"{figures['parts']:,} of {figures['budget']:,} parts"
-    share = f"your organization holds {figures['share']:.0%} of its share"
+    share = f"your organization holds {percent(figures['share'])}% of its share"
     if table:
         return f"Index table: {table} ({held}; {share})."
     return f"Index table: not placed yet; {figures['table']} holds {held}; {share}."
@@ -416,7 +416,7 @@ def figure(n: float) -> str:
     on the rounded figure, so 999.6 prints as 1,000."""
     rounded = Decimal(f"{n:.3g}")
     if rounded >= 1000:
-        return f"{n:,.0f}"
+        return f"{whole(n):,}"
     return format(rounded, "f")
 
 
@@ -428,7 +428,7 @@ def fallback_cost_line(fallback: str, cost: dict[str, Any] | None) -> str:
     if cost is None:
         return f"{head} {_COST_UNREAD}"
     return (
-        f"{head} {cost['share']:.0%} of {figure(cost['searches_per_second'])} searches a "
+        f"{head} {percent(cost['share'])}% of {figure(cost['searches_per_second'])} searches a "
         f"second, {figure(cost['cpu_seconds_per_search'])} CPU seconds each, "
         f"{figure(cost['cpu_seconds_per_second'])} CPU seconds a second ({cost['source']})."
     )

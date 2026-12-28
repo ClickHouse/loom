@@ -46,9 +46,7 @@ is `hnsw`, a namespace that follows it gets its graph past that size with no set
 `knowledge.vector_search_status` answers each vector class with its default and, for a
 class the namespace holds, each scope's method, state and figures.
 `loom knowledge vector-search status` prints the same, a block per class that holds a
-scope (`--class` prints one class whatever it holds), except that a scope that follows
-a class default of `hnsw` or `ivf`, which no build reads, names no phase, as the
-dashboard shows none: its sentence, on the next line, says why it is scanned.
+scope (`--class` prints one class whatever it holds):
 
 ```bash
 loom knowledge vector-search status --namespace docs
@@ -72,6 +70,9 @@ of the memory budget (`memory_share`), and once the namespace's index is placed,
 a move off its graph keeps that graph serving, the org's active parts in that index table
 (`chunk_vectors` for an index with no graph slot row) over its share of the part budget
 (`parts_share`). The index table's own parts are printed to a platform admin alone.
+
+A scope that follows a class default of `hnsw` or `ivf`, which no build reads, prints no
+phase, as the dashboard shows none: its sentence, on the next line, says why it is scanned.
 
 The documents whole-namespace scope answers:
 
@@ -288,35 +289,38 @@ namespaces are ranked by the new default.
 The **Vector search** tab of a namespace's **Settings**, and of a shared collection's
 **Settings…** in the Library, shows a table for each vector class the namespace holds, a
 row for each scope: the method set, with **Class default** under it while the scope
-follows the class default; the method searches read now, with the clusters of a clustered
-read; and the state. The state is the phase with its progress, as in
-**Waiting for a build slot**, **Clustering 42%** or **Loading on replicas**, then the
-server's sentence, each warning, the clusters line the command prints, and for a ready
-graph its checked recall, its sizes and one line per replica. A scope that follows a class
-default of `hnsw` or `ivf`, which no build reads, shows no phase: its status says `queued`
-for a build that begins only once the method is set for it, whatever its `reason`, and
-its sentence says why it is scanned. Under each class's name the coded copy reads as the
-command prints it, `Vector copy: backfilling 42% (1,234,567 of 2,939,445 rows)`. Above
-the tables are the org's share of the vector index budget and each
-class's default, read-only; a platform admin gets a link to the default on
-**Deployment settings**. The status is read again every ten seconds while a copy fills or
-a scope waits for a build slot, builds, verifies, backfills, clusters or loads, and a
-screen reader hears each scope whose phase changed.
+follows the class default and, under `hnsw`, what its searches fall back to; the method
+searches read now, with the clusters of a clustered read; and the state. The state is the
+phase with its progress, as in **Waiting for a build slot**, **Clustering 42%** or
+**Loading on replicas**, then the server's sentence, each warning, the clusters line the
+command prints, and for a ready graph its checked recall, its sizes and one line per
+replica. A scope that follows a class default of `hnsw` or `ivf`, which no build reads,
+shows no phase: its status says `queued` for a build that begins only once the method is
+set for it, whatever its `reason`, and its sentence says why it is scanned. Under each
+class's name the coded copy reads as the command prints it,
+`Vector copy: backfilling 42% (1,234,567 of 2,939,445 rows)`. Above the tables are the
+org's share of the vector index budget and each class's default, read-only; a platform
+admin gets a link to the default on **Deployment settings**. The status is read again
+every ten seconds while a copy fills or a scope waits for a build slot, builds, verifies,
+backfills, clusters or loads, and a screen reader hears each scope whose phase changed.
 
-An admin of the namespace, or of the collection, gets **Change** on each row a set
-reaches (not on the `chunks` memory scope or mirrored sources). The dialog lists the four
-methods with what each does, and **Class default** while the scope has a method of its
-own. It opens on the first method the [threshold report](#threshold-reports)
-recommends that the server does not refuse now, else on the one the scope holds. Picking
-another method sends the dry run `loom knowledge vector-search set` sends without
-`--apply` and shows its figures and warnings; a newer pick drops the answer of the one
-before. **Confirm** sends the change once the dry run has answered, and **Cancel** sends
-nothing. A method the class does not serve, as **Clusters (IVF)** for memory, or one the
-server refuses now is unavailable with its sentence and sends no dry run; a failed build
-offers **Retry build**, and Confirm stays disabled when the server did not take the class
-or the scope sent. A scope that follows a default no build reads takes the default's own
-method like any other, and opens on it with no dry run while the server refuses it.
-Anyone else reads the same tables with no **Change**.
+An admin of the namespace, or of the collection, gets **Change** on each row a set reaches
+(not on the `chunks` memory scope or mirrored sources). The dialog lists the four methods
+with what each does, and **Class default** while the scope has a method of its own. It
+opens on the first method the [threshold report](#threshold-reports) recommends that the
+server does not refuse now, else on the one the scope holds. Picking another method sends
+the dry run `loom knowledge vector-search set` sends without `--apply` and shows its
+figures and warnings; a newer pick drops the answer of the one before. Beside `hnsw` on a
+documents scope it offers **When the graph cannot serve**
+([below](#warm-up-and-fallback)): a pick of it is weighed with the method, or alone, with
+its cost line, while the method stays. **Confirm** sends the change once the dry run has
+answered, and **Cancel** sends nothing. A method the class does not serve, as
+**Clusters (IVF)** for code, or one the server refuses now is unavailable with its
+sentence and sends no dry run; a failed build offers **Retry build**, and Confirm stays
+disabled when the server did not take the class or the scope sent. A scope that follows a
+default no build reads takes the default's own method like any other, and opens on it with
+no dry run while the server refuses it. Anyone else reads the same tables with no
+**Change**.
 
 Health links here: each row of the current org on the **Index methods** tab opens the
 Vector search tab of the namespace that sets it, and for an admin of the namespace, the
@@ -430,8 +434,9 @@ ranks a sixteenth of the bytes, and a read of the clusters only the rows its pro
 as many probes as the clusters' recall check settled on, and the rows of no cluster
 yet.
 `source` is `estimated` while the last day holds fewer than 100 searches, `measured`
-after. The dashboard's "When the graph cannot serve" choice (Coded copy or Exact scan)
-shows the cost line before Confirm, and `loom knowledge vector-search status` prints
+after. The dashboard's change dialog offers "When the graph cannot serve" (Coded copy or
+Exact scan) beside `hnsw` and shows the cost line before Confirm. Its row names the
+fallback under the method, and `loom knowledge vector-search status` prints
 `fallback copy` or `fallback exact` on the documents scope's line; both show it while the
 namespace's method is `hnsw`, its own or the documents default, the one method it
 applies to. The status field is `fallback`, which a namespace set to another method also

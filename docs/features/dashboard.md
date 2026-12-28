@@ -1025,8 +1025,9 @@ The **Vector search** tab shows a table for each
 [vector class](document-vector-search.md#vector-classes-and-their-default-method) the
 namespace holds, a row for each scope: the method set (**Exact scan**, **Compressed
 scan**, **Graph index (HNSW)** or **Clusters (IVF)**, with **Class default** under it while
-the scope follows the class default), the method searches read now and the state: the
-phase with its progress, the server's sentence, each warning, the clusters line
+the scope follows the class default and, under a graph, what its searches
+[fall back to](document-vector-search.md#warm-up-and-fallback)), the method searches read
+now and the state: the phase with its progress, the server's sentence, each warning, the clusters line
 `loom knowledge vector-search status` prints, and for a ready graph its checked recall,
 its sizes, the embedding model, when it was built and last verified, its parts, the share
 of its rows that are dead and one row for each ClickHouse replica
@@ -1038,8 +1039,9 @@ while a copy fills or a scope's build moves on, and a screen reader hears each s
 phase changed. An admin gets **Change** on each row a set reaches, which opens on the
 first method the threshold report recommends that the server does not refuse now, else on
 the one the scope holds: picking another method sends a dry run and shows what the change
-would cost, one figure a line, with each warning and its setting; **Confirm** applies it,
-**Cancel** changes nothing, a method the class does not serve or the server refuses now is
+would cost, one figure a line, with each warning and its setting, and beside a documents
+graph a choice of what its searches fall back to, with that choice's cost; **Confirm**
+applies it, **Cancel** changes nothing, a method the class does not serve or the server refuses now is
 unavailable with its sentence, and a failed build offers **Retry build**
 ([in the dashboard](document-vector-search.md#in-the-dashboard)). The address
 `?settings=open&settings_tab=vector_search` on Namespaces in your org opens this tab, and
