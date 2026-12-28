@@ -3211,7 +3211,7 @@ describe("SourcesList", () => {
     );
   });
 
-  it("words a source's details and the add dialog for the place the list belongs to", async () => {
+  it("words a source's details for the place the list belongs to, and its add dialog states no rule before Check", async () => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
     const listed = LISTED.sources[0]!;
     const access_rule = { reader_policy: "collection_wide", stores_copy: true, later_matches: true };
@@ -3229,7 +3229,8 @@ describe("SourcesList", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     await userEvent.click(screen.getByRole("button", { name: "Add a source" }));
     await userEvent.click(await screen.findByRole("radio", { name: "Shared credential" }));
-    expect(screen.getByText(rule)).toBeInTheDocument();
+    // A shared credential's rule follows the Who reads path among Check's offers.
+    expect(screen.queryByText(rule)).not.toBeInTheDocument();
   });
 
   /** The Library's list of Team library, with Research to pick, for an admin who adds with a
@@ -3461,6 +3462,7 @@ describe("SourcesList", () => {
       ["Items", "page-1"],
     ];
     for (const [label, value] of fields) fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    fireEvent.click(screen.getByRole("radio", { name: "Every item is meant for the whole namespace" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Review" })).toBeEnabled());
     await userEvent.click(screen.getByRole("button", { name: "Review" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled());

@@ -2155,6 +2155,28 @@ the worker until a build that recognises the decision takes over. A combined ser
 with that setting also stops queuing new writes for the resolver. If those checks must
 continue, roll forward with the corrected resolver.
 
+## Collection-wide acknowledgements
+
+Migration 514 marks the first release that keeps a person's acknowledgement of a source
+read by every reader of its collection ([acknowledging a collection-wide
+source](../features/knowledge.md#acknowledging-a-collection-wide-source)). Until every
+live replica runs it, an add or assignment that needs one and carries no valid hash is
+stored with the acknowledgement due and `applied` naming it, no grant is checked or
+stamped, and no join turns into a request; from then on a person's add needs the hash its
+dry run answered, and a grant that adds readers past a source's count is renewed in its
+own confirm. An older replica names `collection_wide_ack` and `upstream_rights` in
+`ignored_args`, and would run a grant's `dry_run` for real, so the dashboard sends that
+only after this release refused the grant ([rolling
+upgrades](../architecture/rolling-upgrades.md), rule 1044). No step is needed. Sources
+added before the upgrade keep no acknowledgement and are not refused: an admin
+acknowledges one with **Renew** on its card, or
+`loom knowledge source update --namespace <ns> --name <source> --dry-run`, then
+`--collection-wide-ack` with the printed hash. A rollback leaves the acknowledgements in
+each source's options until an older build rewrites the source, which drops them from a
+source holding its own credential, and from a worker source on an assignment that changes
+it. Such a source reads as never acknowledged, a worker source as `declaration_due`, until
+its admin declares and renews it after the next upgrade.
+
 ## Upgrade procedure
 
 Before replacing replicas, check whether the
