@@ -14,10 +14,11 @@ another replica. A listing is written a page at a time under its pass id
 (`write_listing`); the source's current listings, the `complete_pass` of each presenting
 row, are read back whole, grouped by address, off one streamed response
 (`current_addresses`), and the addresses one listing held that a later one did not
-(`dropped_addresses`). A listing no presenter row names any more is deleted once a pass
-has moved past it (`delete_superseded`). A source's presenter and listing rows leave with
-it (`delete_of_source`); its presenter sets stay with the mirror, whose other observed
-sources may name them."""
+(`dropped_addresses`). A read of a page of observed copies asks which of their sets name
+the reader (`sets_naming`). A listing no presenter row names any more is deleted once a
+pass has moved past it (`delete_superseded`). A source's presenter and listing rows leave
+with it (`delete_of_source`); its presenter sets stay with the mirror, whose other
+observed sources may name them."""
 
 from __future__ import annotations
 
@@ -475,6 +476,36 @@ async def known_sets(
     return {str(r["set_id"]) for r in found}
 
 
+async def sets_naming(
+    org: str,
+    mirrors: Collection[str],
+    set_ids: Collection[str],
+    spellings: Collection[str],
+    *,
+    ch: _CHClient | None = None,
+) -> set[tuple[str, str]]:
+    """The (mirror, set id) of each presenter set one of `mirrors` holds under one of
+    `set_ids` that names one of `spellings`, a reader's own: one statement for a page of
+    copies, which tests each set for the reader and returns no member to Loom; ClickHouse
+    scans each matched set's members, so the bytes it reads grow with the sets' sizes. A
+    set id a mirror does not hold names nobody there. None of any reads nothing."""
+    if not mirrors or not set_ids or not spellings:
+        return set()
+    with query_tag("knowledge.presenters.named"), decision_reads():
+        found = await (ch or _default_client()).query_all(
+            f"SELECT DISTINCT mirror, set_id FROM {SETS_TABLE} FINAL WHERE org = {{org:String}} "
+            "AND mirror IN {mirrors:Array(String)} AND set_id IN {ids:Array(String)} "
+            "AND hasAny(presenters, {spellings:Array(String)})",
+            params={
+                "org": org,
+                "mirrors": sorted(set(mirrors)),
+                "ids": sorted(set(set_ids)),
+                "spellings": sorted(set(spellings)),
+            },
+        )
+    return {(str(r["mirror"]), str(r["set_id"])) for r in found}
+
+
 async def write_sets(
     org: str,
     mirror: str,
@@ -539,6 +570,7 @@ __all__ = [
     "next_version",
     "own_rows",
     "presenter_row",
+    "sets_naming",
     "source_rows",
     "tally",
     "write",

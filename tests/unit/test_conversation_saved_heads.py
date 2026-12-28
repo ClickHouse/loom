@@ -6,7 +6,9 @@ no statement rewrites the rows' saved state (docs/architecture/storage-layout.md
 from __future__ import annotations
 
 import ast
+import io
 import re
+import tokenize
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -609,26 +611,121 @@ UPDATES = {
     ),
     "server/erasure/store/steps_principals.py:remove_from_frozen_groups": "loom.principal_groups",
     "server/erasure/store/steps_principals.py:forget_frozen_owner": "loom.collections",
-    "server/memory/app/blacklist_guard.py:_write_hits": "loom.blacklist",
     "server/memory/store/lifecycle.py:_tombstone_where": "the memory tables",
     "server/cli/secrets.py:_reseal_pg_table": "Postgres tables",
     "server/knowledge/store/pg_heads.py:<module>": "Postgres tables: the report and correction heads",
     "server/core/governance_replay.py:pg_update": "Postgres tables: the governance heads",
 }
 
+# A string literal's prefix and opening quote. An f-string's start token is all of it, and
+# its end token is the quote alone.
+_OPENING = re.compile(r"[A-Za-z]*('''|\"\"\"|'|\")")
+# The end of a literal that names a mutation's table and stops before its command.
+_TABLE_END = re.compile(r"ALTER\s+TABLE\s+loom\.(\w+)\s*('''|\"\"\"|'|\")$")
+_CONVERSATION_TABLES = frozenset({"conversations", "conversation_embeddings"})
+
+
+def _other_tables_joined(source: str) -> str:
+    """`source` with a string literal joined to the literal before it where that one ends
+    with `ALTER TABLE` and a table of `loom` that is no conversation table: the closing
+    quote of the first and the prefix and opening quote of the second are cut, so the
+    second reads as that table's command and as no mutation's text of its own. Every
+    other literal stays as it is written, a literal after a conversation table or after
+    a table in a replacement field included, and every line keeps its number."""
+    lines = io.StringIO(source).readlines()
+    cuts: list[tuple[int, int, int]] = []
+    last: tokenize.TokenInfo | None = None  # the token that ends the literal before
+    tail = middle = ""  # how that literal ends; the text piece just read in an f-string
+    for token in tokenize.generate_tokens(io.StringIO(source).readline):
+        if token.type in (tokenize.NL, tokenize.COMMENT):
+            continue
+        if last is not None and token.type in (tokenize.STRING, tokenize.FSTRING_START):
+            named = _TABLE_END.search(tail)
+            if named and named.group(1) not in _CONVERSATION_TABLES:
+                closing = len(named.group(2))
+                opening = _OPENING.match(token.string).end()
+                cuts.append((last.end[0], last.end[1] - closing, last.end[1]))
+                cuts.append((token.start[0], token.start[1], token.start[1] + opening))
+        if token.type == tokenize.STRING:
+            last, tail = token, token.string
+        elif token.type == tokenize.FSTRING_END:
+            last, tail = token, middle + token.string
+        else:
+            last = None
+        middle = token.string if token.type == tokenize.FSTRING_MIDDLE else ""
+    for row, start, end in sorted(cuts, reverse=True):
+        lines[row - 1] = lines[row - 1][:start] + lines[row - 1][end:]
+    return "".join(lines)
+
+
+def test_a_literal_after_another_tables_alter_is_that_tables_command() -> None:
+    """A literal that follows `ALTER TABLE` and another table of `loom`, over a line end
+    or a comment, is no mutation's text of its own. One that follows a conversation
+    table, a table in a replacement field or a comma stays a mutation's text."""
+    source = (
+        "run(\n"
+        '    "ALTER TABLE loom.blacklist "  # the table\n'
+        '    f"UPDATE hit_count = {n} "\n'
+        "    'WHERE a = 1',\n"
+        '    "ALTER TABLE loom.conversations "  # the turns\n'
+        '    "UPDATE is_saved = 0",\n'
+        '    f"ALTER TABLE {name} " \\\n'
+        '    "UPDATE saved_at = 0",\n'
+        '    f"ALTER TABLE loom.{name} "\n'
+        '    "UPDATE user_id = 0",\n'
+        "    f'''ALTER TABLE loom.tasks''' 'UPDATE answer = 0',\n"
+        '    "UPDATE b = 2",\n'
+        ")\n"
+    )
+    text = _other_tables_joined(source)
+    assert text == (
+        "run(\n"
+        '    "ALTER TABLE loom.blacklist   # the table\n'
+        '    UPDATE hit_count = {n} "\n'
+        "    'WHERE a = 1',\n"
+        '    "ALTER TABLE loom.conversations "  # the turns\n'
+        '    "UPDATE is_saved = 0",\n'
+        '    f"ALTER TABLE {name} " \\\n'
+        '    "UPDATE saved_at = 0",\n'
+        '    f"ALTER TABLE loom.{name} "\n'
+        '    "UPDATE user_id = 0",\n'
+        "    f'''ALTER TABLE loom.tasks UPDATE answer = 0',\n"
+        '    "UPDATE b = 2",\n'
+        ")\n"
+    )
+    assert len(text.splitlines()) == len(source.splitlines())
+    assert _MUTATION_TEXT.findall(text) == [
+        '"UPDATE is_saved =',
+        '"UPDATE saved_at =',
+        '"UPDATE user_id =',
+        '"UPDATE b =',
+    ]
+    assert not _UPDATE.search(text)
+
 
 def _update_senders() -> set[str]:
     """Each function whose body holds such an UPDATE or a mutation's text, or names a
     module-level constant of its file that holds a mutation's text, and each module that
-    holds such an UPDATE outside its functions."""
+    holds such an UPDATE outside its functions. A mutation's text written after a literal
+    that ends with `ALTER TABLE` and another table of `loom` is that table's command
+    (`_other_tables_joined`); any other mutation's text is listed, whatever its table.
+
+    The scan does not read: a text a helper builds (`_acts_scrub` in
+    server/erasure/store/steps_memory.py); a constant imported from another module; in a
+    class method, a constant's name, or a mutation's text that no `mutation=` precedes; a
+    mutation's text whose first column is interpolated, unless `mutation=` precedes it;
+    and a statement written as one text whose table is a variable not named `table`."""
     found = set()
     for path in sorted((ROOT / "server").rglob("*.py")):
-        text = path.read_text()
+        source = path.read_text()
+        if "UPDATE" not in source:
+            continue
+        text = _other_tables_joined(source)
         if not _UPDATE.search(text) and not _MUTATION_TEXT.search(text):
             continue
         name = str(path.relative_to(ROOT))
         lines = text.splitlines(keepends=True)
-        tree = ast.parse(text)
+        tree = ast.parse(source)
         constants = [
             target.id
             for node in tree.body

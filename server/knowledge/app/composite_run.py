@@ -661,7 +661,7 @@ def _held_for_audience(w: CompositePart) -> bool:
     """Whether part `w` was skipped or read partly for the audience alone. Its coverage
     decides (`incomplete_for_audience_alone`), not its reason: a search part's reason is
     only its first leg not searched's (`dom.completeness`), none when it searched every
-    leg and withheld copies for the audience."""
+    leg."""
     return w.status in ("skipped", "partial") and incomplete_for_audience_alone(w.coverage)
 
 

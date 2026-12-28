@@ -259,7 +259,7 @@ def asked(world: Any, monkeypatch: pytest.MonkeyPatch) -> _Questions:
     monkeypatch.setattr(curator_questions.memory_repo, "get_by_key", get_by_key)
     monkeypatch.setattr(curator_questions.knowledge_search, "shared_passages", shared_passages)
     monkeypatch.setattr(gates.capture_consent, "level_uncached", level_uncached)
-    monkeypatch.setattr(gates.source_access, "has_active_mirrored_sources", mirrored)
+    monkeypatch.setattr(gates.source_access, "has_active_per_item_sources", mirrored)
     monkeypatch.setattr(gates.document_reads, "has_shared_document", has_shared_document)
     monkeypatch.setattr(gates, "namespace_over_cap", namespace_over_cap)
     monkeypatch.setattr(

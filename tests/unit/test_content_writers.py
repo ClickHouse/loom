@@ -19,15 +19,23 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import asyncpg
 import httpx
 import numpy as np
 import pytest
+from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server import boot
 from server.core import ch, content_directory, content_placement, leases, pg, rmt_carry
 from server.core.content_directory import Entry as Directory
 from server.core.content_directory import Resolution, ShardRange
-from server.core.errors import BackendUnavailableError, ErasureRunningError, LoomServerError
+from server.core.errors import (
+    BackendTimeoutError,
+    BackendUnavailableError,
+    ErasureRunningError,
+    LoomServerError,
+    OverloadedError,
+)
 from server.knowledge.app import content_writer as cw
 from server.knowledge.app import writer_client, writer_listener
 from server.knowledge.domain import content_batch as cb
@@ -37,12 +45,13 @@ from server.knowledge.domain.access_groups import (
     PRINCIPAL_ALL,
     PRINCIPAL_NAMESPACE,
     Group,
+    IndexesExhausted,
     Member,
     index_range,
     namespace_group,
 )
 from server.knowledge.domain.content_batch import Entry, Op, Read, Refusal, StoredHead
-from server.knowledge.domain.content_seal import DIRECT, SourceKey, doc_address
+from server.knowledge.domain.content_seal import DIRECT, SealBroken, SourceKey, doc_address
 from server.knowledge.domain.content_vectors import sign_code
 from server.knowledge.domain.legal_holds import (
     MAX_ACTIVE_HOLDS,
@@ -1026,7 +1035,8 @@ async def test_a_failed_head_insert_answers_outcome_unknown_and_a_failed_close_w
     second = cw.write("acme", "team", 0, [_write("doc://b")], sync=False)
     answers = await asyncio.gather(first, second, return_exceptions=True)
     assert [type(a) for a in answers] == [cw.OutcomeUnknown, cw.OutcomeUnknown]
-    assert f"content writer {b.name}: head insert failed: heads insert failed" in caplog.text
+    line = f"content writer {b.name}: head insert failed: RuntimeError: heads insert failed"
+    assert line in caplog.text
     # The close of that batch fails the same way before the next batch sends anything:
     # that batch answers writer_starting, as none of its entries was sent.
     fakes.fail = "heads"
@@ -1079,7 +1089,7 @@ async def test_a_batch_whose_heads_landed_unanswered_is_closed_without_a_withdra
 
 
 async def test_a_failed_recount_mark_answers_the_write_and_the_next_batch_marks_it(
-    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     fakes.heads = [_head(100, cb.head_version(1, 1))]
     marked = cw.mark_recount
@@ -1094,6 +1104,8 @@ async def test_a_failed_recount_mark_answers_the_write_and_the_next_batch_marks_
     assert await cw.run(b, [_write(over=Read(100, cb.head_version(1, 1)))]) == [None]
     assert "recheck" in [n for n, _ in fakes.calls] and b.prev_landed
     assert b.unclosed is not None
+    line = f"content writer {b.name}: recount mark failed: RuntimeError: mark insert failed"
+    assert line in caplog.text
     fakes.held = {cb.version_of(h): b.unclosed.at for h in b.unclosed.heads}
     fakes.calls.clear()
     assert await cw.run(b, [_write("doc://b")]) == [None]
@@ -1102,6 +1114,51 @@ async def test_a_failed_recount_mark_answers_the_write_and_the_next_batch_marks_
     assert names.index("pass_marks") < names.index("heads_of")
     assert [log.head_version for log in _logs(fakes)] == [cb.head_version(2, 2)]
     assert b.unclosed is None
+
+
+async def test_a_sync_entries_insert_that_fails_after_the_commit_answers_the_batch(
+    fakes: _Fakes, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Once the heads landed and the re-check passed, the batch is committed: a sync
+    entries insert that fails is logged, and the batch answers its results. The source's
+    cursor stays behind entries that landed, and its next sync sends them again."""
+    fakes.fail = "sync_entries"
+    b = _bucket()
+    assert await cw.run(b, [_write(sync=({"entry": "e"},))]) == [None]
+    names = [n for n, _ in fakes.calls]
+    assert names.index("heads") < names.index("recheck") and "sync_entries" not in names
+    assert b.prev_landed and b.unclosed is None
+    line = "sync entries insert failed: RuntimeError: sync_entries insert failed"
+    assert f"content writer {b.name}: {line}" in caplog.text
+    # Nothing is left to close: the next batch writes its own rows alone.
+    fakes.calls.clear()
+    assert await cw.run(b, [_write("doc://b")]) == [None]
+    assert [log.kind for log in _logs(fakes)] == ["batch"] and "pass_marks" not in _tables(fakes)
+
+
+async def test_a_release_and_a_renewal_that_fail_log_the_errors_type_and_message(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A failure line names the error's type beside its message, so one with no message,
+    as a TimeoutError has none, still says what failed."""
+    b = _bucket()
+
+    async def release(_b: cw.Bucket, **_k: Any) -> None:
+        raise ConnectionResetError("reset by peer")
+
+    async def renew(_held: list[leases.RowLease]) -> set[str]:
+        cw._writers.buckets.clear()  # the loop's last tick
+        raise TimeoutError
+
+    monkeypatch.setattr(cw, "release", release)
+    monkeypatch.setattr(leases, "renew_writer_rows", renew)
+    monkeypatch.setattr(cw, "_ttl", lambda: 0.006)
+    await cw._release_quietly(b)
+    await asyncio.wait_for(cw._renew_loop(), 1)
+    assert [r.getMessage() for r in caplog.records] == [
+        f"content writer {b.name}: release failed: ConnectionResetError: reset by peer",
+        "content writer renewal failed: TimeoutError: ",
+    ]
 
 
 @pytest.mark.parametrize("landed", [True, False])
@@ -1663,7 +1720,7 @@ async def test_a_forward_and_a_handover_request_pass_through_no_proxy(
 
 
 async def test_a_forward_reads_a_holders_unexpected_failure_as_an_outcome_unknown(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setattr(settings, "content_writer_secret", "s3cret")
     holder = cw._Writers(pod_address=HOLDER_ADDRESS)
@@ -1678,6 +1735,8 @@ async def test_a_forward_reads_a_holders_unexpected_failure_as_an_outcome_unknow
     _through(monkeypatch, _as_holder(holder))
     with pytest.raises(cw.OutcomeUnknown):
         await writer_client.forward(HOLDER_ADDRESS, "acme", "team", 0, [_write()], sync=True)
+    line = "the writer listener could not answer a forward: KeyError: 'a driver failed'"
+    assert line in caplog.text
     # A plain-text server error, which no listener answer is, reads the same.
     _through(monkeypatch, handler=lambda _r: httpx.Response(500, text="Internal Server Error"))
     with pytest.raises(cw.OutcomeUnknown):
@@ -1777,7 +1836,8 @@ async def test_a_handover_whose_release_fails_answers_500_and_the_holder_lets_th
         )
     assert answer.status_code == 500
     assert holder.buckets == {} and b.stopping
-    assert "could not hand a lease over: BackendUnavailableError" in caplog.text
+    line = "could not hand a lease over: BackendUnavailableError: the shard cannot be read"
+    assert line in caplog.text
     # The operation reads that answer as no token and waits the row out (`take_for_operation`).
     _through(monkeypatch, handler=lambda _r: httpx.Response(500, content=answer.content))
     lease = leases.RowLease(b.name, ttl_s=30, holder=operation.holder)
@@ -2479,6 +2539,259 @@ async def test_a_bucket_let_go_before_it_started_is_never_started(
     b.lease.lost = False
     await cw.ready(b, 5)
     assert started == [b.name]
+
+
+def _starts(monkeypatch: pytest.MonkeyPatch, fakes: _Fakes) -> dict[str, Exception]:
+    """Fakes of what a bucket's start reads and writes beside the batch's: the shard's
+    epochs, as its `writer_epochs` inserts left them, the placement row, the holds and the
+    largest group index. The last holder left its batch 3 of epoch 1 unclosed, and it did
+    not land. The errors to raise once, by step: `epochs`, `holds`, `largest`, or the table
+    whose insert fails (`writer_epochs`, `heads`)."""
+    failing: dict[str, Exception] = {}
+
+    def fail(step: str) -> None:
+        if step in failing:
+            raise failing.pop(step)
+
+    async def epochs(*_a: Any) -> shard_writes.Epochs:
+        fail("epochs")
+        inserted = [r["epoch"] for n, rows in fakes.calls if n == "writer_epochs" for r in rows]
+        top = max([1, *inserted])
+        return shard_writes.Epochs(own=top, top=top)
+
+    insert = shard_writes.insert
+
+    async def insert_or_fail(c: Any, table: str, rows: Any, token: str = "") -> None:
+        fail(table)
+        await insert(c, table, rows, token)
+
+    async def placed(*_a: Any) -> None:
+        return None
+
+    async def owners(_org: str, _namespaces: Any) -> dict[str, str]:
+        fail("holds")
+        return {}
+
+    async def largest(*_a: Any) -> int | None:
+        fail("largest")
+        return None
+
+    monkeypatch.setattr(shard_writes, "epochs", epochs)
+    monkeypatch.setattr(shard_writes, "insert", insert_or_fail)
+    monkeypatch.setattr(content_placement, "insert", placed)
+    monkeypatch.setattr(cw, "hold_owners", owners)
+    monkeypatch.setattr(cw.group_store, "largest_index", largest)
+    at = cb.head_version(1, 3)
+    payload = cb.payload({"heads": [{**_head_row(200, "live"), "head_version": at}]})
+    fakes.newest = batch_logs.Log(7, NS_ID, 0, at, "batch", True, payload, datetime.now(UTC))
+    return failing
+
+
+def _fail_once(monkeypatch: pytest.MonkeyPatch, owner: Any, name: str, error: Exception) -> None:
+    """`owner.name` raises `error` at its next call, then runs as before."""
+    real = getattr(owner, name)
+
+    async def failing(*_a: Any, **_k: Any) -> Any:
+        monkeypatch.setattr(owner, name, real)
+        raise error
+
+    monkeypatch.setattr(owner, name, failing)
+
+
+# The errors the stores raise: the ClickHouse client's own for a statement past its
+# deadline, a send started too late or a connection lost past its retry, a Postgres
+# outage as the driver raises it, and a state of ClickHouse's own that clears.
+@pytest.mark.parametrize(
+    ("step", "error"),
+    [
+        ("epochs", BackendTimeoutError("the read ran past its 30 s deadline")),
+        ("writer_epochs", ch.LateSendError("the insert started past its deadline")),
+        ("heads", BackendUnavailableError("the shard's connection was reset")),
+        ("holds", asyncpg.exceptions.TooManyConnectionsError("too many clients already")),
+        ("largest", DatabaseError("Code: 252. DB::Exception: Too many parts (3000)")),
+    ],
+    ids=["epoch read", "epoch insert", "withdrawn heads", "holds", "largest index"],
+)
+async def test_a_start_that_fails_answers_writer_starting_and_the_next_write_starts_it(
+    fakes: _Fakes,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    step: str,
+    error: Exception,
+) -> None:
+    """A failure while the bucket starts, in its epoch read or insert, in the withdrawn
+    heads that close the last holder's batch, or in the holds or largest index read,
+    answers writer_starting: none of the write was sent. The next write starts the bucket
+    again, and closes the epoch a failed start left with no row."""
+    _starts(monkeypatch, fakes)[step] = error
+    b = _bucket()
+    b.started = False
+    with pytest.raises(cw.WriterStarting) as e:
+        await cw.write("acme", "team", 0, [_write()])
+    assert type(e.value) is cw.WriterStarting and e.value.extra["retry_after_s"] == 1
+    assert e.value.__cause__ is error and not b.started
+    line = f"content writer {b.name}: start failed: {type(error).__name__}: {error}"
+    assert line in [r.getMessage() for r in caplog.records]
+    assert "segments" not in _tables(fakes)
+    # The next start reads the closing record of the last holder's batch, if one landed.
+    fakes.newest = (_logs(fakes) or [fakes.newest])[-1]
+    assert await cw.write("acme", "team", 0, [_write()]) == [None]
+    assert b.started and "segments" in _tables(fakes)
+    # The last holder's batch 3 of epoch 1 is closed once. A start that failed after its
+    # epoch 2 was in left that epoch with no row, so the next start closes it at batch 0.
+    closed = [cb.head_version(1, 3)]
+    if step in ("heads", "holds", "largest"):
+        closed.append(cb.head_version(2, 0))
+    logs = _logs(fakes)
+    assert [log.kind for log in logs] == ["closing"] * len(closed) + ["batch"]
+    assert [log.head_version for log in logs[:-1]] == closed
+
+
+@pytest.mark.parametrize(
+    ("owner", "name", "error", "wait"),
+    [
+        (shard_writes, "heads_of", BackendTimeoutError("the read ran past its deadline"), 1),
+        (source_keys, "batch_keys", pg.PostgresUnavailableError("Postgres did not answer"), 1),
+        # ClickHouse short of memory asks for 5 s, which the answer keeps.
+        (shard_writes, "heads_of", OverloadedError("short of memory", retry_after_s=5), 5),
+        (content_directory, "resolve", OverloadedError("the Postgres pool stayed busy"), 1),
+    ],
+    ids=["heads read", "keys", "short of memory", "directory refresh"],
+)
+async def test_a_batch_that_fails_before_its_log_answers_writer_starting_and_sends_nothing(
+    fakes: _Fakes,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    owner: Any,
+    name: str,
+    error: Exception,
+    wait: int,
+) -> None:
+    """A store that fails a step before the batch's log, its heads read, its keys and
+    holds statement or its directory refresh, answers writer_starting with the store's
+    wait, at least 1 s: none of the batch was sent. The next batch runs, at the same batch
+    number."""
+    b = _bucket()
+    _fail_once(monkeypatch, owner, name, error)
+    with pytest.raises(cw.WriterStarting) as e:
+        await cw.run(b, [_write()])
+    assert type(e.value) is cw.WriterStarting and e.value.extra["retry_after_s"] == wait
+    assert e.value.__cause__ is error and _tables(fakes) == []
+    line = f"content writer {b.name}: batch failed: {type(error).__name__}: {error}"
+    assert line in [r.getMessage() for r in caplog.records]
+    assert await cw.run(b, [_write()]) == [None]
+    assert [log.kind for log in _logs(fakes)] == ["batch"] and b.batch == 1
+
+
+def _no_index_left(monkeypatch: pytest.MonkeyPatch, _f: _Fakes, _b: cw.Bucket) -> list[Entry]:
+    def exhausted(*_a: Any, **_k: Any) -> Any:
+        raise IndexesExhausted("the batch's new groups pass the bucket's indexes")
+
+    monkeypatch.setattr(cw, "intern", exhausted)
+    return [_write()]
+
+
+def _key_does_not_open(_m: pytest.MonkeyPatch, fakes: _Fakes, _b: cw.Bucket) -> list[Entry]:
+    fakes.heads = [_head(100, cb.head_version(1, 1), wrapped_key=b"corrupt")]
+    read = Read(100, cb.head_version(1, 1))
+    return [Entry(URI, Op.METADATA, over=read, content_version=100, sealed={"d": "x"})]
+
+
+def _bug_in_the_start(monkeypatch: pytest.MonkeyPatch, fakes: _Fakes, b: cw.Bucket) -> list[Entry]:
+    _starts(monkeypatch, fakes)["largest"] = KeyError("largest")
+    b.started = False
+    return [_write()]
+
+
+@pytest.mark.parametrize(
+    ("cause", "error"),
+    [
+        (_no_index_left, IndexesExhausted),
+        (_key_does_not_open, SealBroken),
+        (_bug_in_the_start, KeyError),
+    ],
+    ids=["indexes exhausted", "key does not open", "bug in the start"],
+)
+async def test_a_failure_no_store_caused_raises_as_it_is_and_sends_no_batch(
+    fakes: _Fakes,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    cause: Callable[[pytest.MonkeyPatch, _Fakes, cw.Bucket], list[Entry]],
+    error: type[Exception],
+) -> None:
+    """A failure before the batch's log that a retry would meet again, a refusal or a
+    bug, raises as it is, never writer_starting, so its sender does not retry it every
+    second and the transport logs its traceback. None of the batch was sent."""
+    b = _bucket()
+    entries = cause(monkeypatch, fakes, b)
+    with pytest.raises(error) as e:
+        await cw.write("acme", "team", 0, entries)
+    assert type(e.value) is error
+    assert "batch" not in [log.kind for log in _logs(fakes)] and "segments" not in _tables(fakes)
+    assert " failed: " not in caplog.text and b.batch == 0
+
+
+@pytest.mark.parametrize("step", ["epochs", "heads_of"], ids=["start", "batch"])
+async def test_a_failure_before_the_batch_log_on_the_holder_answers_its_sender_writer_starting(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    """Through the listener, a start or a batch that fails before the batch's log answers
+    503 writer_starting, never a server error the sender would read as an outcome it
+    cannot know: nothing of the write was sent."""
+    monkeypatch.setattr(settings, "content_writer_secret", "s3cret")
+    _starts(monkeypatch, fakes)
+    _fail_once(monkeypatch, shard_writes, step, BackendTimeoutError("the read timed out"))
+    holder = cw._Writers(pod_address=HOLDER_ADDRESS)
+    cw._writers, sender = holder, cw._writers
+    b = _bucket()
+    b.started = False
+    cw._writers = sender
+    _through(monkeypatch, _as_holder(holder))
+    with pytest.raises(cw.WriterStarting) as e:
+        await writer_client.forward(HOLDER_ADDRESS, "acme", "team", 0, [_write()], sync=True)
+    assert type(e.value) is cw.WriterStarting and e.value.extra["retry_after_s"] == 1
+    assert "batch" not in [log.kind for log in _logs(fakes)] and "segments" not in _tables(fakes)
+
+
+@pytest.mark.parametrize(
+    ("refusal", "answer"),
+    [
+        (None, writer_client.NamespaceMoved),
+        (ErasureRunningError("this namespace is being deleted"), ErasureRunningError),
+        (content_directory.NamespaceRestoring(), content_directory.NamespaceRestoring),
+    ],
+    ids=["moved", "dropping", "restoring"],
+)
+async def test_a_placement_refusal_while_a_bucket_starts_keeps_its_own_answer(
+    fakes: _Fakes,
+    monkeypatch: pytest.MonkeyPatch,
+    refusal: Exception | None,
+    answer: type[Exception],
+) -> None:
+    """A placement guard's refusal of the withdrawn heads that close the last holder's
+    batch answers as itself, with what the directory row, read again, says: namespace_moved,
+    ERASURE_RUNNING for a dropping namespace, namespace_restoring for one being restored."""
+    _starts(monkeypatch, fakes)
+
+    async def guarded(_c: Any, table: str, rows: Any, token: str = "") -> None:
+        if table == "heads":
+            raise RuntimeError("refused")
+
+    async def read_for_write(_org: str, _ns: str) -> Directory:
+        if refusal is not None:
+            raise refusal
+        return DIRECTORY
+
+    monkeypatch.setattr(shard_writes, "insert", guarded)
+    monkeypatch.setattr(
+        cw, "is_throw_if_refusal", lambda e, m: m == content_placement.GUARD_MESSAGE
+    )
+    monkeypatch.setattr(cw.content_directory, "read_for_write", read_for_write)
+    b = _bucket()
+    b.started = False
+    with pytest.raises(answer):
+        await cw.write("acme", "team", 0, [_write()])
+    assert b.key not in cw._writers.buckets and not b.started
 
 
 async def test_a_live_row_of_this_process_with_no_bucket_is_never_forwarded_to(

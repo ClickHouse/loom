@@ -433,9 +433,10 @@ def _acknowledgement_required() -> ValidationError:
 async def recheck(src: KnowledgeSource) -> None:
     """After an acknowledgement's write: read the readers again past every acknowledged
     write and stamp `src` due when a grant landed since widened it past the count stored.
-    The write has landed, so nothing here fails the call: readers that cannot be read
-    stamp the source due, as a widening would, and a stamp that fails is logged, the
-    grant's own check after its write being the other half of the race."""
+    Readers that cannot be read stamp the source due, as a widening would. A stamp that
+    fails raises, though the write has landed: a grant whose own check after its write
+    ran before this write landed found nothing to stamp, so this stamp is the only one,
+    and the call answers the store's error, not an acknowledgement its readers outgrew."""
     ack = src.collection_wide_ack
     if not ack:
         return
@@ -447,10 +448,7 @@ async def recheck(src: KnowledgeSource) -> None:
         readers = None
     if readers is not None and (readers.public or readers.count <= stored):
         return
-    try:
-        await _stamp([Stale(src, stored, readers.count if readers is not None else stored)])
-    except Exception as e:  # noqa: BLE001 — the acknowledged write landed
-        log.warning("acknowledged source not stamped due: %s", type(e).__name__)
+    await _stamp([Stale(src, stored, readers.count if readers is not None else stored)])
 
 
 # -- an update: the source card's Renew
