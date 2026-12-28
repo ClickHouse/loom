@@ -1131,7 +1131,7 @@ async def _holder_work(ready: list[KnowledgeSource], details: dict[str, dict[str
     return any(served(s) for s in await store.pending_delete_sources())
 
 
-def _pass_end(run: Pass) -> float:
+def pass_end(run: Pass) -> float:
     """The pass's deadline (time.monotonic()), where the supervisor cuts it."""
     return run.budget.started + float(settings.knowledge_source_sync_max_pass_seconds)
 
@@ -1147,11 +1147,25 @@ def _held(result: PassResult, hold: dependency_holds.Hold) -> PassResult:
 
 
 def _publish_freshness(active: list[KnowledgeSource], details: dict[str, dict[str, Any]]) -> None:
-    """Publish the sources' freshness for the gauges; a failure stops nothing."""
+    """Publish the sources' freshness for the gauges, and the observed sources' presenter
+    gauges from what their turns in this process last recorded; a failure stops
+    nothing."""
     try:
         source_freshness.publish(active, details, datetime.now(UTC))
     except Exception as e:  # noqa: BLE001 — freshness telemetry must not stop the sync pass
         log.debug("knowledge_source_sync: freshness not published: %s", e)
+    _publish_observed(active)
+
+
+def _publish_observed(active: list[KnowledgeSource]) -> None:
+    """Publish the observed sources' presenter gauges from what their turns in this
+    process recorded; a failure stops nothing."""
+    from server.knowledge.app import observed_listing  # it imports this module
+
+    try:
+        observed_listing.publish(active)
+    except Exception as e:  # noqa: BLE001 — presenter telemetry must not stop the sync pass
+        log.debug("knowledge_source_sync: observed presenters not published: %s", e)
 
 
 def _detail_of(details: dict[str, dict[str, Any]], src: KnowledgeSource) -> dict[str, Any]:
@@ -1247,7 +1261,7 @@ async def _sync_mirrored(
     mirrored source's turn runs alone, once those in flight finish. Their archive import
     legs spend the pass's leg time, as the namespace sources' do."""
     run = Pass(
-        budget=whole.budget.phase(1 - _MIRROR_SHARE),
+        budget=_mirrored_phase(whole.budget),
         left=int(settings.knowledge_source_mirror_documents_per_pass),
         leg_time=whole.leg_time,
     )
@@ -1258,6 +1272,18 @@ async def _sync_mirrored(
     order = _in_turn(mirrored, synced_at)
     turns = InFlight(settings.knowledge_source_worker_turn_concurrency)
     await turns.run(functools.partial(_start_mirrored, order, run, result))
+
+
+def _mirrored_phase(whole: PassBudget) -> PassBudget:
+    """The part of a pass's budget its mirrored sources' turns start in: the first
+    _MIRROR_SHARE of the time the pass starts work in."""
+    return whole.phase(1 - _MIRROR_SHARE)
+
+
+def mirrored_phase_s() -> float:
+    """Seconds from a pass's start in which its mirrored sources' turns start, an
+    observed source's listings among them (`_mirrored_phase`)."""
+    return _mirrored_phase(_budget()).seconds
 
 
 def _in_turn(
@@ -1298,7 +1324,9 @@ async def _start_mirrored(
     """Start each mirrored turn in order. Once the phase is out of time, stopped, a turn
     raised, a shared dependency is held or the deployment lease went stale
     (`leader.runs_deployment_part`), none starts; those in flight finish before the phase
-    ends."""
+    ends. A native turn past the document bound is skipped, but an observed source's,
+    whose listings and lists spend none of it: only its fetches wait for a pass with
+    room."""
 
     def stopped() -> bool:
         return (
@@ -1315,12 +1343,13 @@ async def _start_mirrored(
         if stopped():
             return
         if not worker_copied(src):
-            if run.left <= 0:
+            bounded = not is_observed(src)
+            if bounded and run.left <= 0:
                 continue  # past the document bound: skipped without waiting for the others
             await turns.settle(0)
             if stopped():
                 return
-            if run.left > 0:
+            if run.left > 0 or not bounded:
                 await _sync_one(src, run, result)
             continue
         # A worker copy's access checks spend only time, so its turn starts past the
@@ -1329,12 +1358,10 @@ async def _start_mirrored(
 
 
 def _syncable(src: KnowledgeSource) -> bool:
-    """Whether a pass syncs `src`: a source this build serves, or a mirrored one its
-    worker writes (worker copies among them) while auth is on. An observed source is
-    listed only through its presenters' own accounts, never by a turn under the source's
-    credential, so no pass of this build syncs it."""
-    if is_observed(src):
-        return False
+    """Whether a pass syncs `src`: a source this build serves, or a mirrored or observed
+    one its worker writes (worker copies among them) while auth is on. An observed
+    source's turn is its listing pass, through its presenters' own accounts, never a turn
+    under the source's credential (`observed_listing`)."""
     # With auth off there is no reader a mirror's lists could be checked against.
     return served(src) or (_mirrored(src) and settings.auth_actually_required())
 
@@ -1657,7 +1684,7 @@ async def _sync_turn(
                 # out a refusal until the pass's end: a turn runs past the pass's start
                 # window.
                 with (
-                    source_draw.sync_scope(src, deadline=_pass_end(run)) as draws,
+                    source_draw.sync_scope(src, deadline=pass_end(run)) as draws,
                     source_unread.collecting(src) as unread,
                 ):
                     try:
@@ -1687,7 +1714,7 @@ async def _sync_turn(
                     # A mirror's copies are retagged in its private scope, never by the
                     # governance pass, under bounds of their own from the turn's end.
                     mirrored = dataclasses.replace(src, mirror=turn.mirror)
-                    await catalog_leg.in_turn(mirrored, pass_end=_pass_end(run))
+                    await catalog_leg.in_turn(mirrored, pass_end=pass_end(run))
                 outcome.error_code = turn.status if _turn_failed(src, turn) else ""
     except leases.LeaseBusy:
         log.info("knowledge_source_sync: %s is being synced by another copy", _cursor_of(src))
@@ -1798,7 +1825,7 @@ async def _kind_turn(
             await item_links_write.catch_up(src, turn.links_behind, run.budget.exhausted)
             # Its upstream's tenant, and what it holds in common with the other
             # registrations of that tenant.
-            await overlap.after_turn(src, state, turn, deadline=_pass_end(run))
+            await overlap.after_turn(src, state, turn, deadline=pass_end(run))
         turn.secrets_masked, turn.secrets_held = screened.masked, screened.held
         turn.documents_refused = screened.refused
         if src.credential_mode == "connected":
@@ -2134,8 +2161,10 @@ def _turn_of(src: KnowledgeSource) -> Callable[..., Awaitable[TurnResult]]:
     mirrored folder source writes into its namespace's mirror."""
     # Imported here: a kind's module builds on this one's helpers.
     if is_observed(src):
-        # `_syncable` keeps it out: no kind's turn lists an observed source.
-        raise ValueError(f"this build does not sync an observed {src.kind!r} source")
+        # Its presenters' own accounts list it, never the source's credential.
+        from server.knowledge.app import observed_listing
+
+        return observed_listing.turn
     if worker_copied(src):
         from server.knowledge.app import source_sync_worker
 
@@ -5719,9 +5748,11 @@ __all__ = [
     "listed_size",
     "mark_refetch",
     "mirror_state",
+    "mirrored_phase_s",
     "newest_first",
     "open_listing",
     "ours",
+    "pass_end",
     "require_current",
     "retire",
     "retire_absent",

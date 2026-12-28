@@ -346,21 +346,43 @@ Call `shortlist(question, expected_commit=checkout_sha)` on the result as
 above. Named declarations usually take precedence. In a Python-only catalog,
 the source index checks the operands for a default path built from a root
 and a field even when a filename matches. It also verifies supported pairs
-of constructor questions even when both class names identify files. If the
-catalog abstains, the source index can suggest files for a question
+of constructor questions even when both class names identify files.
+For two Python classes in different files, name the field and encoding
+or describe the decoding error and the prefix check. For example,
+“Where does Importer get the title, and which encoding does Record try
+if the bytes are not valid UTF-8?” Another example is “How does Reader
+report a decoding failure and where does Predicate check for a match at
+the start of the text?” In Python source catalogs up to 1 MiB with the
+optional parser installed, these checks take precedence over names.
+For the retry question, use UTF-8, UTF-16, UTF-32, ASCII or Latin-1.
+Other encodings can lead to suggestions based on class names alone.
+The check stops at a branch whose condition uses `and`, `or` or a
+conditional expression.
+If the catalog abstains, the source index can suggest files for a question
 of up to 256 ASCII characters. It compares whole files, 48-term passages
 and declarations.
 Keep the live lookup for an empty tuple. Verify the source before relying
 on a suggestion, especially for questions that span files.
 
+In an eligible Python source catalog of at least two files totaling at
+most 1 MiB, you can ask about fields of unequal length. Name the class,
+counts and position. Write numbers as digits from 0 to 9999 or as words
+from zero through twelve. Use single-word field names whose plurals
+add `s`, such as `item` and `items`.
+For example, “When we pass five items and two names, what does RowSet
+use as the name for item four?” The client looks for a method that pads
+the shorter tuple to the length of the first and returns the paired
+values. The position must fall within the padded portion. Read the
+method to find the fill value.
+
 For a Python question that names two classes independently, the source
 index can suggest a file for each part without a call between them.
 For example, “Which method in Envelope separates the header from the
 contents and which method in Basket rejects a negative invoice total?”
-The Python parser checks the indexed class and method spans. Each method
-must contain a condition, a matching operation and identifiers from its
-part of the question. A pair of file suggestions does not establish a
-call or verify an example input.
+The Python parser checks the indexed class and method spans. In this
+example, each method must contain a condition, a matching operation and
+identifiers from its part of the question. A pair of file suggestions
+does not establish a call or verify an example input.
 
 A constructor can answer either part of a pair. For example, “Which
 fields of a Label are converted to uppercase when it’s created, and
@@ -487,7 +509,9 @@ to live search.
 
 In a Python-only catalog with `include_links=True`, “Where does the queue
 build its default cache directory using the root and its label?” can
-identify the caller alone. The client checks that the helper returns an
+identify the caller alone. You can also name the root in a condition,
+as in “Given a root, where does the code join it with the queue label
+to build the default cache path?” The client checks that the helper returns an
 optional root and a fallback directory. The caller must join the root
 with the queue label when the root is present and use the fallback
 when it is `None`. The check skips helpers with more than 128 statements,
@@ -509,6 +533,16 @@ result into the division. It can also check a helper that strips quotes
 from a named input before a constructor passes it to an encoder, or a
 callback that replaces a value before the caller reads its collection.
 These checks use Python source and a cataloged call between files.
+
+For an encoder with several optional inputs, report both inputs and the
+result. For example, “Our message arrived as XML even though we supplied
+both JSON and XML. Which branch chooses the body to encode?” This check
+requires a Python-only catalog and top-level functions named
+`encode_<subject>` and `encode_<format>` in the same file. In a simple
+`if`/`elif` chain, each branch must pass the parameter it tests for
+`None` to the corresponding encoder. The reported format must be tested
+first among the supplied inputs. The check does not verify the encoded
+bytes.
 
 A named parameter can also connect a lookup to an encoder. For example,
 “Our shipment must reuse the label supplied in Parcel-Info. Where is the

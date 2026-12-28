@@ -429,7 +429,7 @@ async def test_a_budget_store_outage_ends_the_pass_and_never_the_turn(
         world.pages.add(i, written=NOW - timedelta(days=30))
     rv = _registered(world, draws=True)
     src, run = _source(), _pass()
-    with source_draw.sync_scope(src, deadline=source_sync._pass_end(run)) as turn_draws:
+    with source_draw.sync_scope(src, deadline=source_sync.pass_end(run)) as turn_draws:
         await upstream_draw.draw()  # the turn's own call, answered
         upstream_budgets.down = True
         turn, state = await _phase(src=src, run=run)
@@ -447,7 +447,7 @@ async def test_a_turn_whose_budget_store_failed_runs_no_pass(
     world.pages.add(0, written=NOW - timedelta(days=30))
     rv = _registered(world)
     src, run = _source(), _pass()
-    with source_draw.sync_scope(src, deadline=source_sync._pass_end(run)):
+    with source_draw.sync_scope(src, deadline=source_sync.pass_end(run)):
         upstream_budgets.down = True
         with pytest.raises(upstream_budget.Unavailable):
             await upstream_draw.draw()

@@ -103,3 +103,44 @@ def test_shape_schema_strips_titles_and_identity_props() -> None:
     # a tracker op's namespace names a tracker index, which no default fills
     tracker = _strip_org_from_input_schema(_shape_schema(schema), "tracker.item")
     assert tracker["required"] == ["query", "namespace"]
+
+
+def test_a_field_named_properties_loses_its_generated_title() -> None:
+    """A key of a `properties` mapping is a field's name and what it holds is a schema
+    again: a field named `properties` loses the title pydantic generates, and a field named
+    `title` under it stays."""
+    from pydantic import BaseModel
+
+    from server.operations.base import strip_titles
+
+    class Row(BaseModel):
+        title: str = ""
+        properties: dict[str, str] | None = None
+
+    assert strip_titles(Row.model_json_schema()) == {
+        "properties": {
+            "title": {"default": "", "type": "string"},
+            "properties": {
+                "anyOf": [
+                    {"additionalProperties": {"type": "string"}, "type": "object"},
+                    {"type": "null"},
+                ],
+                "default": None,
+            },
+        },
+        "type": "object",
+    }
+    nested = {
+        "properties": {
+            "properties": {
+                "title": "Properties",
+                "type": "object",
+                "properties": {"title": {"title": "Title", "type": "string"}},
+            }
+        }
+    }
+    assert strip_titles(nested) == {
+        "properties": {
+            "properties": {"type": "object", "properties": {"title": {"type": "string"}}}
+        }
+    }

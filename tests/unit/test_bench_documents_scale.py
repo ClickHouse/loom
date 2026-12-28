@@ -312,6 +312,7 @@ def test_a_server_on_a_paid_embedder_or_another_width_is_refused(
         "embedding_model": "text-embedding-3-large",
         "embedding_dim_configured": 3072,
         "build_commit": "b",
+        "version": "1.2.0",
     }
     monkeypatch.setattr(ds.httpx, "get", lambda url, timeout: httpx.Response(200, json=health))
     with pytest.raises(SystemExit, match="LOOM_EMBEDDING_MODEL=fake-ngram-3072"):
@@ -322,7 +323,11 @@ def test_a_server_on_a_paid_embedder_or_another_width_is_refused(
     with pytest.raises(SystemExit, match="at 384 dimensions.*LOOM_EMBEDDING_DIM=3072"):
         ds.free_server("http://x")
     health["embedding_dim_configured"] = 3072
-    assert ds.free_server("http://x") == {"build": "b", "embedding_model": "fake-ngram-3072"}
+    assert ds.free_server("http://x") == {
+        "build": "b",
+        "version": "1.2.0",
+        "embedding_model": "fake-ngram-3072",
+    }
 
 
 def test_a_server_that_does_not_read_the_loaded_store_is_refused(

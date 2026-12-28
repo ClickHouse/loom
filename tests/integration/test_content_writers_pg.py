@@ -1,18 +1,21 @@
 """The content writer on a Postgres database and content shards of the test's own
 (LOOM_PG_DSN, LOOM_CH_*) (docs/architecture/content-writers.md): a write lands its version's
 head, segments, postings, epoch and batch log row, and a write over it supersedes it; a
-release writes the epoch's closing record and leaves the row released, which the next take
-starts on at once under synchronous durability, in a new epoch; a live row refuses another
-holder's take; a lease lost before the head's re-check answers outcome_unknown; a batch
-whose heads did not land is closed by its holder, or by the next take after its holder died,
-with `withdrawn` heads the document's head never reads, and a take whose predecessor's log
-expired marks the recount; a write forwarded through the listener lands, and a handover on
-request stops the holder until the hand-back; an idle lease is released; the lease sweep
-keeps writer rows; a vector the embedder returned lands while its version is live and is
-dropped once it ended; and a change of bucket count takes every lease of the namespace, after
-which each bucket starts above the namespace's epochs, closes the epoch of a holder that
-stopped unheard, and leaves a bucket a smaller count dropped untaken, even by a take that
-read the count before the change."""
+take-back leaves its document with no head until the next write; a batch whose lease went
+stale by its log write lands no log row and no head, and leaves its batch number to the
+next; a release writes the epoch's closing record and leaves the row released, which the
+next take starts on at once under synchronous durability, in a new epoch; a live row refuses
+another holder's take; a lease lost before the head's re-check answers outcome_unknown; a
+batch whose heads did not land is closed by its holder, or by the next take after its holder
+died, with `withdrawn` heads the document's head never reads, and a take whose predecessor's
+log expired marks the recount; a take ends a newest epoch that holds no row with a closing
+row; a write forwarded through the listener lands, and a handover on request stops the
+holder until the hand-back; an idle lease is released; the lease sweep keeps writer rows; a
+vector the embedder returned lands while its version is live and is dropped once it ended;
+and a change of bucket count takes every lease of the namespace, after which each bucket
+starts above the namespace's epochs, closes the epoch of a holder that stopped unheard, and
+leaves a bucket a smaller count dropped untaken, even by a take that read the count before
+the change."""
 
 from __future__ import annotations
 
@@ -36,7 +39,7 @@ from server.knowledge.domain.content_batch import Entry, Op, Read, StoredHead
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.segments import Segment
 from server.knowledge.store import batch_logs, shard_writes
-from server.knowledge.store.content_postings import marks
+from server.knowledge.store.content_postings import clear_mark, marks
 from server.settings import settings
 from tests.integration._content_shards import Shards, own_shards
 from tests.integration._resources import unique_org
@@ -156,6 +159,59 @@ async def test_a_write_lands_its_version_and_a_write_over_it_supersedes_it(
     assert len(await _logs(entry)) == 2 and b.batch == 2
 
 
+async def test_a_take_back_leaves_its_document_with_no_head(shards: Shards) -> None:
+    entry = await _namespace(shards, "cw-take-back")
+    assert await cw.write(entry.org, entry.namespace, 0, [_write(entry, "first")]) == [None]
+    [first] = await _heads(entry)
+    over = Read(first.content_version, first.head_version)
+    assert await cw.write(entry.org, entry.namespace, 0, [_write(entry, "second", over)]) == [None]
+    second = cb.current(await _heads(entry))
+    assert second is not None and second.content_version > first.content_version
+    # The mark the second write set is cleared, so the take-back's own mark is the one read.
+    shard = await content_directory.writer_client(entry.shard_of_bucket(0))
+    for mark in await marks(shard):
+        if (mark.org_id, mark.ns_id) == (entry.org_id, entry.ns_id):
+            await clear_mark(shard, mark)
+    own = {(entry.org_id, entry.ns_id)}
+    assert not own & {(m.org_id, m.ns_id) for m in await marks(shard)}
+
+    taken = second.content_version
+    # A take-back of the superseded version built on the head names another version.
+    aside = Entry(
+        URI,
+        Op.TAKE_BACK,
+        over=Read(taken, second.head_version),
+        content_version=first.content_version,
+    )
+    assert await cw.write(entry.org, entry.namespace, 0, [aside]) == [cb.Refusal.MOVED]
+    assert cb.current(await _heads(entry)) == second
+    take_back = Entry(
+        URI, Op.TAKE_BACK, over=Read(taken, second.head_version), content_version=taken
+    )
+    assert await cw.write(entry.org, entry.namespace, 0, [take_back]) == [None]
+    heads = await _heads(entry)
+    assert cb.current(heads) is None
+    assert {h.content_version: h.state for h in heads} == {
+        first.content_version: "superseded",
+        taken: "taken_back",
+    }
+    assert own <= {(m.org_id, m.ns_id) for m in await marks(shard)}
+    # A write built on the superseded version is refused; one that read no head lands.
+    stale = _write(entry, "third", Read(first.content_version, second.head_version))
+    assert await cw.write(entry.org, entry.namespace, 0, [stale]) == [cb.Refusal.MOVED]
+    again = Entry(URI, Op.TAKE_BACK, over=None, content_version=taken)
+    assert await cw.write(entry.org, entry.namespace, 0, [again]) == [cb.Refusal.ABSENT]
+    assert await cw.write(entry.org, entry.namespace, 0, [_write(entry, "third")]) == [None]
+    heads = await _heads(entry)
+    third = cb.current(heads)
+    assert third is not None and third.state == "live" and third.content_version > taken
+    assert {h.content_version: h.state for h in heads} == {
+        first.content_version: "superseded",
+        taken: "taken_back",
+        third.content_version: "live",
+    }
+
+
 async def test_a_release_closes_the_epoch_and_the_next_take_starts_the_next_at_once(
     shards: Shards,
 ) -> None:
@@ -206,6 +262,39 @@ async def test_a_lease_lost_before_the_recheck_answers_outcome_unknown(shards: S
         await cw.write(entry.org, entry.namespace, 0, [_write(entry, "second", over)])
     assert e.value.extra["outcome_unknown"] and b.lease.lost and b.key not in cw._writers.buckets
     assert len(await _heads(entry)) == 2
+
+
+async def test_a_lease_gone_stale_by_the_log_write_lands_no_log_row_and_no_head(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = await _namespace(shards, "cw-stale-log")
+    assert await cw.write(entry.org, entry.namespace, 0, [_write(entry, "first")]) == [None]
+    [head] = await _heads(entry)
+    b = _bucket(entry)
+    read_keys = cw._keys
+
+    async def stalled(*a: Any) -> Any:
+        # The holder's loop stalls in step 2, past half the TTL with no renewal.
+        found = await read_keys(*a)
+        b.lease._renewed = time.monotonic() - b.lease.ttl_s
+        return found
+
+    monkeypatch.setattr(cw, "_keys", stalled)
+    over = Read(head.content_version, head.head_version)
+    with pytest.raises(cw.WriterStarting):
+        await cw.write(entry.org, entry.namespace, 0, [_write(entry, "second", over)])
+    assert [log.kind for log in await _logs(entry)] == ["batch"]
+    assert [h.head_version for h in await _heads(entry)] == [head.head_version]
+    assert cw.held_bucket(entry.org, entry.namespace, 0) is b
+    # After a renewal, the next write takes batch 2, and its row says batch 1 landed.
+    monkeypatch.setattr(cw, "_keys", read_keys)
+    b.lease.renewal_landed(time.monotonic())
+    assert await cw.write(entry.org, entry.namespace, 0, [_write(entry, "third", over)]) == [None]
+    logs = await _logs(entry)
+    assert [(log.kind, log.head_version, log.prev_landed) for log in logs] == [
+        ("batch", cb.head_version(1, 1), True),
+        ("batch", cb.head_version(1, 2), True),
+    ]
 
 
 async def test_the_lease_sweep_keeps_writer_rows(shards: Shards) -> None:
@@ -322,10 +411,12 @@ async def test_a_take_after_its_holders_died_closes_the_batch_they_left(
     )
     assert found[head.content_version].state == "superseded"
     logs = await _logs(entry)
+    # Then epoch 2, which holds no row, gets its closing row.
     assert [(log.kind, log.head_version, log.prev_landed) for log in logs] == [
         ("batch", cb.head_version(1, 1), True),
         ("batch", cb.head_version(1, 2), True),
         ("closing", cb.head_version(1, 2), False),
+        ("closing", cb.head_version(2, 0), True),
         ("batch", cb.head_version(3, 1), True),
     ]
     closed = cb.rows_of(logs[2].payload)["heads"]
@@ -343,7 +434,11 @@ async def test_a_take_after_its_holders_log_expired_marks_the_recount(shards: Sh
     assert not await _marked(entry)
     assert await cw.write(entry.org, entry.namespace, 0, [_write(entry, "first")]) == [None]
     assert _bucket(entry).epoch == 2 and await _marked(entry)
-    assert [log.kind for log in await _logs(entry)] == ["batch"]
+    # Epoch 1 holds no row: the take ends it before it inserts epoch 2.
+    assert [(log.kind, log.head_version) for log in await _logs(entry)] == [
+        ("closing", cb.head_version(1, 0)),
+        ("batch", cb.head_version(2, 1)),
+    ]
 
 
 async def _listener() -> tuple[writer_listener.Listener, str]:

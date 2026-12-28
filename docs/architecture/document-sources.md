@@ -4960,12 +4960,191 @@ that does not run the migration that adds the presenter table
 (`observed.OBSERVED_MIGRATION`; 503 `OVERLOADED`, `rollout_incomplete`, retry after
 30 s; a dry run does not wait); sign-in or mirrored sources off (409
 `mirrored_sources_off`); and [mirror readiness](#mirror-readiness) not green (409
-`mirror_readiness_red` naming each red prerequisite). Until the listing pass that reads
-presenters runs, a registered observed source takes no sync turn and stores no copy.
-Only its presenters' own accounts list it, never its credential, so `check`, `rotate`,
-`sync_now` and an update of its items, file kinds, kind options or config answer 422
-`SOURCE_NOT_SERVED`, naming the removal with its documents and the new add that change
-what it reads.
+`mirror_readiness_red` naming each red prerequisite). Only its presenters' own accounts
+list it, never its credential, so `check`, `rotate`, `sync_now` and an update of its
+items, file kinds, config or other kind options answer 422 `SOURCE_NOT_SERVED`, naming
+the removal with its documents and the new add that change what it reads.
+
+#### The listing pass
+
+An observed source's sync turn is its listing pass (`observed_listing.turn`), run in its
+namespace's mirror with no request auth. A mirrored source is due every pass, so the
+pass runs each sync interval and decides itself which presenters are due. Its turn
+starts past the mirrored phase's document bound, which its listings and lists do not
+spend; only its fetches wait for a pass with room. Until every live process runs the
+migration that adds the listing tables (`observed.LISTING_MIGRATION`, read through
+`instances.fleet_at_cached`), the turn lists nothing and ends incomplete
+(`observed_listing.ROLLOUT_NOTE`): an older process's erasure knows neither table, so no
+row of them names a person while one could run.
+
+1. **Admit.** Waiting presenters are set `presenting`, in the order they presented, while
+   the source's rate can list them at its cadence beside those presenting
+   (`observed.admitted`). A present that the rate cannot list starts `waiting`
+   (`observed_cadence.join_state`), and so does any present while someone waits ahead.
+2. **Check each presenter.** A presenter is due at once until their first listing
+   completes or fails, then a cadence after their last listing, complete or failed. Before a due
+   presenter's listing the pass reads the person's own standing
+   (`presenters.still_presents`): provisioning must not refuse them
+   (`scim.refuses_subject`), and their own grants must give them viewer on the collection
+   (`sharing.person_role`), read for the person, never for a caller. A person who fails
+   the check is set `stopped` and their account sends no request. A read that fails skips
+   them for the pass and leaves their row, so their last listing ages past the bound.
+   Once the listings of step 3 end and their pointers are written, every other presenter
+   whose current listing counts toward an item's set is checked the same way,
+   `observed_listing.STANDINGS_AT_ONCE` at a time, until the turn's listing part (step 3)
+   is out of time. The checks go round those people in person order from where the last
+   pass's stopped, a
+   place the turn's state keeps as a count (`observed_listing.STANDINGS_FROM`), so a pass
+   short of time checks the next people and every one is reached in turn. A person
+   deactivated or removed from the collection while their listing was not due counts
+   toward no set from the first pass that checks them, and an item only they listed
+   admits nobody.
+3. **List.** The listing runs through the presenter's own connected account
+   (`connected_accounts.presenter_access`), in an upstream draw scope keyed by their
+   connection (`upstream_draw.credential_ref(connection_id=...)`), so every request
+   counts against their own credential's budget, and the requests the scope drew
+   (`DrawScope.drawn`), lookups included, are the listing's count: the presenter row's
+   `listing_requests` once it completes, and the
+   `loom.knowledge.observed_listing_requests` counter. Each request reads the presenter row
+   again and is refused unless the person still presents, or waits, through that
+   connection, so a stop or a re-present through another account during the pass sends
+   no further request. Up to `observed.LISTINGS_AT_ONCE` presenters are listed at once,
+   and none starts once the turn's listing part is out of time: the first
+   `observed.LISTING_PHASE_SHARE`, half, of what is left of the pass's mirrored phase
+   when the turn starts. The rest of the phase is steps 4 and 5's, so a pass whose due
+   listings would take the whole phase still fetches and retires, and the presenters it
+   had no time for are listed at a later pass. The listing writes its rows into
+   `loom.knowledge_presenter_listing` a page at a time, under a new pass id. Only once
+   it completes does the presenter row's `complete_pass` move to that pass id, with
+   `last_complete_listing_at` set to the listing's start; the pass writes the pointers as
+   soon as its listings end, before anything else it does. A listing that fails, or one
+   that lists nothing where the presenter's last complete listing still holds rows, sets
+   `listing_failed_at` and leaves the last complete listing standing until it ages past
+   the bound. A first listing that fails reads `failed`. Once the pointers moved, the
+   pass deletes every
+   listing that began before it and that no presenting or waiting person's row names
+   (`presenters.delete_superseded`): one a later listing replaced, one that failed, a
+   stopped person's.
+4. **Store.** The pass streams the source's current listings (each presenting person's
+   `complete_pass`) back grouped by address in one read
+   (`presenters.current_addresses`), each presenter set held once in memory however many
+   addresses share it. Each address comes with its presenters, its latest edit and the
+   presenter who listed it first. An item is held back unstored when the kind reports it
+   private to one person, or when only one presenter lists it and the kind cannot tell,
+   unless every presenter who lists it opted in to storing the items only they open
+   (`observed.held_back`) while the source offers that opt-in (the
+   `single_presenter_offer` kind option, default on). Every other item's presenter set
+   is interned in `loom.knowledge_presenter_sets` before any copy names it. Every stored
+   copy's access list is then brought to its item's set, with no embedding and only
+   where it changed, before any fetch: a copy whose item no current listing holds, or
+   holds only held back, is written unread, which admits nobody. A copy whose listed
+   revision differs from its stored one takes only what its stored list and its set both
+   admit (`access_list.common`): its set while that did not change, nobody while it did,
+   so a fetch that waits or is given up leaves no presenter who lost the item reading the
+   old text. Then each listed item is synced as the kind's sync syncs each item it lists
+   (`source_sync.sync_item`): a copy stored at the listed revision is skipped, unless its
+   chunks are not searchable (a write cut between its row and its chunks), it is marked
+   to be fetched again (a narrowed strip rule) or the kind reads it again
+   (`ListingAdapter.refetch`: the page store's copy read within
+   `source_sync_notion.SETTLE_S` of its revision, whose stamp is coarser than its
+   edits), and its links are derived again when they are behind its text. Any other item
+   is fetched once, through the presenter who listed it first (the next one whose
+   account opens when theirs does not), whose account is opened only then and only while
+   the pass's bound has room, and written as the kind's sync writes it. How a fetch's
+   error reads, given up or waiting, is the kind's (`ListingAdapter.failure_of`). An
+   item given up stays so at its revision: as for every mirrored source, a turn lists in
+   full once the full interval
+   (`knowledge_source_sync_full_interval_seconds`) has passed or on a full sync request,
+   and only such a turn gives each given-up item one more try. The fetches stop at the
+   pass's document bound (`knowledge_source_mirror_documents_per_pass`, shared by the
+   mirrored phase) or its time, and the rest wait for a later pass; no list waits on
+   them. Nothing a page shows of another page is fetched into its text
+   (`source_sync_notion.read_blocks` without `other_pages`): every synced block copy is
+   left out unread, since its original may live on another page, and a page or database
+   mention, in its blocks or its properties, reads `[a linked page]` instead of the title the
+   store answers the fetching account (`kinds.notion.leave_out_mentions`), each counted
+   with the page's left-out blocks, in the copy's `skipped_blocks` and the turn's
+   (`observed.Fetched.left_out`). That page may be one only the fetching presenter
+   opens, and the copy is read by every presenter of this one. Neither goes through
+   `parts.split_parts`, which places a part by its own access list: the pass knows no
+   list for another page's part, and a mention loses only its title, so it reads as a
+   link with no title rather than as a cut part's placeholder.
+5. **Retire.** In a pass whose fetches all ran, a stored copy whose item no current
+   listing holds, or holds only held back, is retired, so once nobody presents every copy
+   is retired; until then step 4 has written its list unread. Every pass drops the wait
+   of an item no current listing holds, given up or waiting, since the current listings
+   are read whole. A listing of nothing where
+   the presenter's last complete listing still holds rows fails (step 3) and moves no
+   current listing, so an upstream outage that empties a listing retires nothing.
+
+For a kind whose listing is a complete enumeration (its `person_listing` proof), an item
+missing from a complete listing leaves that presenter's set at the next pass. For any
+other kind, an item the presenter's last complete listing held and the new one lacks is
+looked up through their account and stays in their listing while the lookup opens it. A
+lookup that fails fails the listing.
+
+A copy's access list names only its presenter set:
+`{"presenters": "<set id>", "unread": false}`, the set id being the first 32 hex
+characters of the SHA-256 of the sorted, distinct members as a JSON array
+(`observed.presenter_set_id`). The access check admits
+nobody by a presenter set in this build, so a copy is stored and kept current but
+answers no read; a set's readers are to be its members whose own presenter row is
+`presenting` with a complete listing started within the bound
+(`knowledge_source_acl_stale_seconds`, `observed.fresh`), read as 604,800 s at most
+(`observed.LISTING_BOUND_MAX_S`), half the listing rows' TTL, so no listing a presenter
+is judged by expires. A list that names a set and
+anything else, and a set id that does not parse, read as unread. A pass writes the
+presenter rows under the namespace's sources lease, and each row only where its version
+is still the one the pass read, so a present or a stop made during the pass keeps its
+own row.
+
+The cadence is the source's `listing_cadence_s` kind option (default 1,800 s), used
+within a sync interval (`knowledge_source_sync_interval_seconds`) and half the bound, at
+most the option's day (`observed_cadence.cadence_ceiling_s`). An
+add or update with a cadence above half the bound is refused 422 `BAD_CONFIG`
+(`kind_options`), as is either option on a source of any other access. One
+below the smallest cadence the source's rate meets for every presenter and waiting
+person is refused 422 `cadence_unmeetable`, naming that smallest cadence
+(`observed_cadence.cadence_check`). An update of an observed source takes these two
+options sent alone, which only the listing pass reads; one that sends any other change
+with them answers 422 `SOURCE_NOT_SERVED` (`sources._observed_options_alone`). The estimate takes each listing to send as many
+requests as the most any presenting or waiting person's last complete listing sent, and
+at least what listing the stored items takes at the kind's page size, all a source no
+presenter has listed yet has to go on. Each presenter's listing may use half their
+credential's rate (`observed.LISTING_RATE_SHARE`), and every listing, up to
+`observed.LISTINGS_AT_ONCE` at a time, must fit in the share of one cadence that listings
+start in (`observed_cadence.listing_share`): the source's turn runs in a pass's mirrored
+phase, the first third of the three quarters of `knowledge_source_sync_max_pass_seconds`
+in which a pass starts work, and its listings start in the first half of it, so the share
+is half that phase over the sync interval (75 s of each 900 s with the defaults). The
+other half is left to storing what they list, whose fetches and retirements stop at the
+phase's end, so at every load the check admits a pass still fetches each new revision and
+retires each copy no listing holds. A listing begun in its half may run past it, and the
+estimate does not count that time. The estimate takes the phase to be the source's own,
+which it is not: the deployment's other mirrored sources start their turns in it too, a
+native one alone at a time, so where they take the phase the source's listings fall
+behind the cadence. Its presenters then go stale and admit nobody, the closed side, and
+`LoomObservedListingStale` fires; the admission it made stands. Inspect's counts and
+the worklist entry come from one aggregate read of the presenter rows
+(`presenters.tally`). When the smallest cadence that lists everyone is above the most an
+add or update takes, the worklist entry says that no cadence lists everyone, naming the
+declared rate, and the bound while raising it raises that most
+(`observed_cadence.bound_raises_ceiling`).
+
+`loom.knowledge_presenter_listing` (`MergeTree`, partitioned by day of `listed_at` and
+ordered by org, source, presenter, pass and address) holds one row per item per listing,
+with the presenter in `user_id`. Each pass deletes the listings no presenter row names,
+so the table holds about one listing per presenter, and the one a pass is writing. A row
+expires after 14 days, a whole day's part at a time, the backstop for a delete that did
+not run. Removing the source deletes its rows with its presenter rows, and
+a user erasure deletes every row that names the user
+(`knowledge_presenter_listing.delete`). `loom.knowledge_presenter_sets`
+(`ReplacingMergeTree`, ordered by org, mirror and set id) is content-addressed: a pass
+that needs a new set writes a new row and leaves the old one. The sets belong to the
+mirror and hold person subjects, no content, so removing a source leaves them. A user
+erasure deletes every set row that names the user (`knowledge_presenter_sets.delete`),
+and the next pass writes each item's set without them. A namespace erasure deletes the
+namespace's listing rows and its mirror's sets.
 
 ### Threat model
 

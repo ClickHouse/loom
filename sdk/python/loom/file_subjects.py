@@ -274,7 +274,7 @@ class _Scope(NamedTuple):
     redirected: frozenset[str]
 
 
-def _scope(tree: ast.Module) -> _Scope:
+def _scope(tree: ast.Module | ast.ClassDef) -> _Scope:
     guards = {"TYPE_CHECKING"}
     redirected: set[str] = set()
     # Imports and global declarations are statements. Visit nested
@@ -282,6 +282,11 @@ def _scope(tree: ast.Module) -> _Scope:
     pending: list[ast.stmt | ast.ExceptHandler | ast.match_case] = list(tree.body)
     while pending:
         node = pending.pop()
+        if isinstance(tree, ast.ClassDef) and isinstance(
+            node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+        ):
+            # A nested global declaration cannot redirect a class member.
+            continue
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             for alias in node.names:
                 if alias.name == "TYPE_CHECKING" and alias.asname:

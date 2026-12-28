@@ -6,12 +6,12 @@ declaration's types. The parts run in dependency waves, the parts of a wave at o
 under the call's one deadline. Each part runs its own op's registered handler in process
 under the caller's identity, so the op's validation, receipts and answer shape hold. Before
 it runs, a part passes the caller's reach on its namespace (a part out of reach answers as
-one naming a namespace that does not exist, but a live part in a namespace the caller reads
-and the request's audience does not answers `skipped: audience`, as its call sent alone
-does), the read-scope rule and the policy gate a direct call of its op passes, and leaves
-the restricted-access audit row that call leaves. A part that fails answers its own status
-and reason, and the others still return. The parts of one `live.query` request run at most
-`PARTS_AT_ONCE` at a time, across its calls.
+one naming a namespace that does not exist), the read-scope rule and the policy gate a
+direct call of its op passes, and leaves the restricted-access audit row that call leaves.
+A live part in a namespace the caller reads and the request's audience does not answers
+`skipped: audience` instead, as its call sent alone does. A part that fails answers its own
+status and reason, and the others still return. The parts of one `live.query` request run
+at most `PARTS_AT_ONCE` at a time, across its calls.
 
 The entry is fitted to the call's share of the reply budget, the last part's result left
 out first, and only the parts whose result the entry keeps record their read receipts. A

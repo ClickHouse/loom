@@ -1,4 +1,5 @@
-"""Checks for the numbers a client or a shared document hands the server."""
+"""Checks for the numbers a client or a shared document hands the server, and the forms
+a reader is shown them in."""
 
 from __future__ import annotations
 
@@ -51,3 +52,8 @@ def float32_shown(value: Any) -> float | None:
     which a Float32 read back holds digits nobody set (0.1 reads 0.10000000149011612);
     None for NULL."""
     return None if value is None else round(float(value), 6)
+
+
+def percent(share: float) -> int:
+    """A share as a whole percent, halves rounded up as the dashboard rounds them."""
+    return math.floor(share * 100 + 0.5)

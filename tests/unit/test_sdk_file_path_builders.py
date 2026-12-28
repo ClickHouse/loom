@@ -328,3 +328,72 @@ def test_normalization_does_not_hide_unsupported_input(space: str) -> None:
     catalog = _catalog(_FILES, _LINKS)
     assert not catalog.source_paths_for(query, expected_commit=_REV)
     _check(_FILES, query, (), links=_LINKS)
+
+
+_COMPARE = "Our cache folder differs between the development tree and the installed queue. "
+_JOIN = "When there's a root, where does the code combine it with the queue label to get the default cache directory?"
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _JOIN,
+        _COMPARE + _JOIN,
+        _JOIN.replace("there's", "there’s"),
+        _JOIN.replace("When there's", "If there is").replace("combine", "merge"),
+        _JOIN.replace("When there's", "Given").replace("to get", "to form"),
+        _JOIN.replace("the code combine", "the queue join").replace("the queue label", "its label"),
+        _COMPARE.replace(
+            "the development tree and the installed queue",
+            "my installed queue and a source checkout",
+        )
+        + _JOIN,
+    ],
+)
+def test_an_explicit_root_can_be_the_first_join_operand(query: str) -> None:
+    _check(_FILES, query, (_CALLER,), links=_LINKS)
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("the installed queue", "the installed worker"),
+        ("cache folder", "archive folder"),
+        ("the development tree", "tests"),
+        ("When there's a root, ", ""),
+        ("a root", "no root"),
+        ("a root", "a prefix"),
+        ("a root", "a root and a base"),
+        ("the code", "the worker"),
+        ("queue label", "queue region"),
+        ("the queue label", "its label"),
+        ("combine it", "combine the local folder"),
+        ("to get", "to ignore"),
+        ("directory?", "directory in a different module?"),
+        ("directory?", "directory and which helper returns the root?"),
+    ],
+)
+def test_a_join_needs_one_consistent_condition_and_owner(old: str, new: str) -> None:
+    question = _COMPARE + _JOIN
+    assert old in question
+    _check(_FILES, question.replace(old, new), (), links=_LINKS)
+
+
+def test_a_matching_owner_file_cannot_confirm_the_join() -> None:
+    files = {
+        "lib/queue.py" if p == _CALLER else p: text.replace("self.label", "self.user")
+        for p, text in _FILES.items()
+    }
+    question = "Given a root, where does the code join it with the queue label to build the default cache path?"
+    assert _catalog(files, _LINKS).shortlist(question, expected_commit=_REV) == ("lib/queue.py",)
+    _check(files, question, (), links=_LINKS)
+    _check(_FILES, _JOIN, (), links=())
+
+
+@pytest.mark.parametrize("actor", ["Code", "the Code", "code"])
+def test_a_class_called_code_is_still_an_explicit_owner(actor: str) -> None:
+    files = {
+        **_FILES,
+        "lib/other.py": "class Code:\n    def join(self, root, label):\n        return root, label\n",
+    }
+    _check(files, _JOIN.replace("the code", actor), (), links=_LINKS)

@@ -40,9 +40,7 @@ def _sorted(value: Any) -> Any:
 
 
 # One constant, so the tool is sent byte for byte the same on every turn of every answer
-# that offers it; it holds no setting, so none moves the provider's cached prefix. Its
-# schema holds no `title` pydantic generates, as an op tool's holds none
-# (`Tools.descriptors`).
+# that offers it; it holds no setting, so none moves the provider's cached prefix.
 _DESCRIPTOR: Final[dict[str, Any]] = _sorted(
     {
         "type": "function",
