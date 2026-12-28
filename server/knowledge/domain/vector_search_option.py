@@ -2,13 +2,16 @@
 it: the scopes each class takes, the refusals, the reason sentences every surface
 prints, and what a viewer of the status may see.
 
-A set names one of the four methods, `brute_force` (the class's scan method, named in
-the reply) or `default` (the scope's override cleared, so it reads the class default
-and follows a later change of it), what a documents scope reads while its graph cannot
-serve (`fallback`), or both. A scope is `''` (the whole namespace) for every class but
-memory, or `agent:<agent>` for conversations; memory's are `private` and `shared`, and
-its status lists `chunks` beside them, which follows them and no set writes
-(`READ_ONLY`).
+A set names one of the four methods, `brute_force` (the scope's scan method, named in
+the reply) or `default` (the scope's override cleared, so it reads the scope's default:
+the class default, whose later change it follows, or a derived shadow's scan), what a
+documents scope reads while its graph cannot serve (`fallback`), or both. A scope is
+`''` (the whole namespace) for every class but memory, or `agent:<agent>` for
+conversations; memory's are `private` and `shared`, and its status lists `chunks` beside
+them, which follows them and no set writes (`READ_ONLY`). Documents, memory and
+conversations also take `derived`, the namespace's derived shadow, whose rows a reader
+reads by their label set: it takes a scan alone (`derived_refusal`), and memory's follows
+the memory scan of its fact statement, which no set writes (`READ_ONLY`).
 
 Every sentence a surface prints as it arrives names methods in plain words
 (`METHOD_WORDS`) and durations in one unit (`duration_text`), so no server text carries
@@ -25,12 +28,21 @@ Pure: no I/O.
 from __future__ import annotations
 
 import hashlib
+import math
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Final, Literal, NamedTuple
 
 from server.core.vectors.index import domain as vi
-from server.core.vectors.index.classes import CHUNKS_SCOPE, MEMORY_SCOPES, Method, VectorClass
+from server.core.vectors.index.classes import (
+    CHUNKS_SCOPE,
+    DERIVED_SCOPE,
+    MEMORY_SCOPES,
+    SHADOWED_CLASSES,
+    Method,
+    VectorClass,
+)
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.settings import (
     VECTOR_BUDGET_SETTING,
     VECTOR_BUILDS_SETTING,
@@ -58,6 +70,7 @@ WarningCode = Literal[
     "default_not_built",
     "index_rows_expire",
     "kept_by_upgrade",
+    "rarely_served",
 ]
 
 # How every sentence names a method: the dashboard's short method labels.
@@ -73,10 +86,10 @@ AGENT_SCOPE: Final = re.compile(r"agent:[A-Za-z0-9_.:-]{1,128}")
 _AGENT_PREFIX: Final = "agent:"
 # The scopes each class takes, as the invalid-scope sentence lists them.
 _SCOPES_TAKEN: Final[Mapping[VectorClass, str]] = {
-    "documents": "'' (the whole namespace) or mirror",
-    "memory": "private or shared",
+    "documents": "'' (the whole namespace), mirror or derived",
+    "memory": "private, shared or derived",
     "code": "'' (the whole namespace)",
-    "conversations": "'' (the whole namespace) or agent:<agent>",
+    "conversations": "'' (the whole namespace), agent:<agent> or derived",
     "entities": "'' (the whole namespace)",
     "tracker": "'' (the whole namespace)",
     "other": "'' (the whole namespace)",
@@ -90,11 +103,12 @@ FALLBACK_NOT_OFFERED: Final = (
 )
 INVALID_SCOPE: Final = "{scope} is not a scope of the {cls} class, which takes {scopes}."
 # The memory scope `chunks`, which takes the method its two scopes name
-# (`classes.chunks_method`).
-CHUNKS_NOT_SETTABLE: Final = (
-    "The chunks scope follows the namespace's private and shared memory scopes; set "
-    "those scopes to change it."
+# (`classes.chunks_method`): a set of it is refused with these words, and a report of it
+# says them in a recommendation's place (`NO_RECOMMENDATION`).
+_CHUNKS_FOLLOW: Final = (
+    "follows the namespace's private and shared memory scopes; set those scopes to change it."
 )
+CHUNKS_NOT_SETTABLE: Final = f"The chunks scope {_CHUNKS_FOLLOW}"
 METHOD_UNAVAILABLE: Final = "The {cls} class cannot use {method} yet."
 # An agent's conversations are a partition of the namespace's conversation graph, which
 # one build fills for every agent at once: the graph is set for the whole namespace.
@@ -141,6 +155,42 @@ MIRROR_REMEDY: Final = (
 )
 MIRROR_FIXED: Final = f"{_MIRROR_READ}; this scope has no method to set."
 NO_MIRROR: Final = "This namespace has no mirrored sources, so it has no mirror scope."
+
+# The scope of a namespace's derived shadow: the rows written from reads of other
+# namespaces, each read only by a reader its label set admits. Its rows are scanned:
+# a graph would rank them before that per-reader predicate, and no coded copy, which
+# clusters are built over, holds them. A memory search ranks a shadow's memories in the
+# statement that ranks the namespace's, by its own scan, so memory's takes no set.
+REASON_LABEL_PREDICATE: Final = "label_predicate"
+REASON_NO_DERIVED_SCOPE: Final = "no_derived_scope"
+LABEL_PREDICATE: Final = (
+    "A derived shadow takes no graph: its rows are read through a per-reader label "
+    "predicate, which a graph cannot apply. Use an exact or compressed scan "
+    "(docs/architecture/vector-index-methods.md)."
+)
+DERIVED_UNCLUSTERED: Final = (
+    "A derived shadow takes no IVF in this release: no coded copy holds its rows, so it "
+    "is read by an exact or compressed scan."
+)
+NO_DERIVED_SCOPE: Final = (
+    "The {cls} class has no derived shadow: only documents, memory and conversations "
+    "are written to a derived shadow."
+)
+REASON_MEMORY_SCAN: Final = "memory_scan"
+MEMORY_SHADOW_FIXED: Final = (
+    "A derived shadow's memories are ranked by the memory scan, in the statement that "
+    "ranks the namespace's own; this scope has no method to set."
+)
+DERIVED_NO_FALLBACK: Final = (
+    "A derived shadow takes no graph, so it has no fallback to set: its rows are always "
+    "read by an exact or compressed scan."
+)
+# The methods a derived shadow's scope does not take, each with the reason and the
+# sentence a set of it is refused with.
+DERIVED_REFUSALS: Final[Mapping[str, tuple[str, str]]] = {
+    vi.HNSW: (REASON_LABEL_PREDICATE, LABEL_PREDICATE),
+    vi.IVF: ("method_unavailable", DERIVED_UNCLUSTERED),
+}
 BUDGET_UNREAD: Final = "The vector index memory budget could not be read."
 PARTS_UNREAD: Final = "The active parts of the vector index tables could not be read."
 PART_BUDGET_REFUSAL: Final = (
@@ -305,6 +355,12 @@ DETAIL: Final[Mapping[str, str]] = {
     "unknown_method": ("The stored method is one this release does not know; {serving} serves."),
     "state_unread": "The method could not be read; {serving} serves.",
     REASON_MIRROR_REMEDY: f"{_MIRROR_READ}; they take no other method in this release.",
+    REASON_MEMORY_SCAN: (
+        "Ranked by the memory scan, in the statement that ranks the namespace's own "
+        "memories. That statement reads the compressed codes first only while "
+        "vector_search_quantized_codes is on, the memory default is not an exact scan and "
+        "the memory table holds no patch parts; otherwise it reads at full precision."
+    ),
 }
 # Why an `ivf` build failed, by the reason its `build` row names, then what its searches
 # read meanwhile (`{read}`, `ivf_read`).
@@ -319,6 +375,119 @@ IVF_FAILED: Final[Mapping[str, str]] = {
 QUEUED_FOR_PASS: Final = (
     "The build is queued for the index worker's next pass; {serving} serves until it is ready."
 )
+
+
+# What a threshold report's `share` is a share of, by its binding: every surface that
+# words a report (the incident, the CLI, the dashboard) reads these templates. `{share}`
+# and `{filtered}` are whole percents, `{method}` the serving method.
+# frontend/src/lib/vectorMethods.ts holds the same map, and both are tested against
+# frontend/src/lib/vectorBindingText.fixture.json.
+BINDING_TEXT: Final[dict[str, str]] = {
+    "vector_rows": "{share}% of the {method} row threshold",
+    "ivf_clusters": "{share}% of the 32,768-cluster cap",
+    "conflict_scan": "write-time conflict check p95 at {share}% of its 200 ms target",
+    "graph_memory": "{share}% of the organization's share of index memory",
+    "graph_parts": "{share}% of the index part budget",
+    "graph_rebuild": "graph rebuild at {share}% of its 22-hour bound",
+    "filtered_share": (
+        "{filtered}% of reads filtered, key-range or version-resolved, which the graph does "
+        "not serve"
+    ),
+    "below_minimum": "fewer rows than the graph minimum",
+}
+# What a report with no recommended method says in its place: a scope's no set writes
+# (`READ_ONLY`), else the phase of the scope's configured method that serves nothing yet,
+# else why a graph or clusters that would help are refused now, else the last.
+NO_RECOMMENDATION: Final[dict[str, str]] = {
+    "mirror": "No method to change: mirrored sources keep compressed scan in this release.",
+    "chunks": f"No method to change: the chunks scope {_CHUNKS_FOLLOW}",
+    "queued": (
+        "No method to change: the graph or cluster index configured for this scope waits "
+        "to be built, and searches scan until it is ready."
+    ),
+    "building": (
+        "No method to change: the graph or cluster index configured for this scope is "
+        "building, and searches scan until it is ready."
+    ),
+    "held": (
+        "No method to change: the build of the graph configured for this scope is held, "
+        "and searches scan until it is ready."
+    ),
+    "moving": (
+        "No method to change: the method set for this scope serves once its recall check "
+        "passes, and the method it moves from serves until then."
+    ),
+    "indexes_off": (
+        "No method to change: a graph or cluster index would bring this scope below its "
+        "threshold, but vector indexes are turned off for this deployment while "
+        "vector_index_memory_budget_bytes is 0."
+    ),
+    "fleet_upgrading": (
+        "No method to change now: a graph or cluster index would bring this scope below its "
+        "threshold, but both are refused until every server runs this release."
+    ),
+    "clickhouse_release": (
+        "No method to change now: a graph would bring this scope below its threshold, but "
+        "graphs are refused while a ClickHouse replica is below Loom's floor or its "
+        "version cannot be read."
+    ),
+    "part_budget": (
+        "No method to change now: a graph would bring this scope below its threshold, but "
+        "every index table it could take is at its part budget or the organization's "
+        "share of it, or their parts cannot be read."
+    ),
+    "memory_budget": (
+        "No method to change now: a graph or cluster index would bring this scope below its "
+        "threshold, but it would pass the vector index memory budget or the organization's "
+        "share of it."
+    ),
+    "other": "No method this release serves would bring this scope below its threshold.",
+}
+
+
+def percent(share: float) -> int:
+    """A share as a whole percent, halves rounded up as the dashboard rounds them."""
+    return math.floor(share * 100 + 0.5)
+
+
+def binding_text(binding: str, share: float, method: str, filtered: float | None) -> str:
+    """What `share` is a share of, in `BINDING_TEXT`'s words."""
+    return BINDING_TEXT[binding].format(
+        share=percent(share), method=method, filtered=percent(filtered or 0.0)
+    )
+
+
+def no_recommendation(scope: str, pending_build: str | None, graph_refused: str | None) -> str:
+    """The sentence a report of `scope` with no recommended method ends with, whose
+    configured method still to serve is in phase `pending_build`, and whose graph or
+    clusters that would help are refused for `graph_refused` (None for none). A scope no
+    set writes (`READ_ONLY`), a mirror or memory's `chunks`, names why it has none; a
+    `derived` scope, which only memory's leaves unset, takes the other sentences."""
+    if scope in _READ_ONLY_SCOPES:
+        return NO_RECOMMENDATION[scope]
+    key = pending_build or graph_refused or "other"
+    return NO_RECOMMENDATION.get(key, NO_RECOMMENDATION["other"])
+
+
+def report_detail(
+    binding: str,
+    share: float,
+    method: str,
+    filtered: float | None,
+    *,
+    recommended: Sequence[str],
+    scope: str,
+    pending_build: str | None,
+    graph_refused: str | None,
+) -> str:
+    """One report as a line: its binding text, then the methods recommended, or the
+    sentence that says why there are none."""
+    text = binding_text(binding, share, method, filtered)
+    if recommended:
+        return f"{text}; recommended: {', '.join(recommended)}"
+    return f"{text}. {no_recommendation(scope, pending_build, graph_refused)}"
+
+
 # A held build whose row names no setting: one the release before this one wrote as
 # failed for the index cache.
 HELD_UNNAMED: Final = (
@@ -407,13 +576,21 @@ class ReadOnly(NamedTuple):
 READ_ONLY: Final[Mapping[tuple[VectorClass, str], ReadOnly]] = {
     ("memory", CHUNKS_SCOPE): ReadOnly(REASON_FOLLOWS_MEMORY, CHUNKS_NOT_SETTABLE),
     ("documents", MIRROR_SCOPE): ReadOnly(REASON_MIRROR_REMEDY, MIRROR_FIXED),
+    ("memory", DERIVED_SCOPE): ReadOnly(REASON_MEMORY_SCAN, MEMORY_SHADOW_FIXED),
 }
+# Their scope names, each read-only in the one class that takes it, which a report names
+# in a recommendation's place (`NO_RECOMMENDATION`). Not memory's `derived`: documents
+# and conversations take a set of their `derived` scope.
+_READ_ONLY_SCOPES: Final = frozenset(scope for _, scope in READ_ONLY) - {DERIVED_SCOPE}
 
 
 def valid_scope(cls: VectorClass, scope: str) -> bool:
     """Whether a set takes `scope` for `cls`: `private` or `shared` for memory, `''` for
     every other class, `mirror` for documents too (a namespace's mirrored sources, a
-    read-only scope), and `agent:<agent>` for conversations."""
+    read-only scope), `agent:<agent>` for conversations, and `derived` for each class
+    a derived shadow holds rows of (`SHADOWED_CLASSES`)."""
+    if scope == DERIVED_SCOPE:
+        return cls in SHADOWED_CLASSES
     if cls == "memory":
         return scope in MEMORY_SCOPES
     return (
@@ -427,13 +604,36 @@ def invalid_scope(cls: VectorClass, scope: str) -> str:
     return INVALID_SCOPE.format(scope=scope or "''", cls=cls, scopes=_SCOPES_TAKEN[cls])
 
 
+def fallback_refusal(cls: VectorClass, scope: str) -> str | None:
+    """The sentence a set of a fallback on a scope of `cls` is refused with: a class but
+    documents reads its exact path, and a derived shadow takes no graph whose fallback it
+    could read; None for any other documents scope."""
+    if cls != "documents":
+        return FALLBACK_NOT_OFFERED
+    return DERIVED_NO_FALLBACK if scope == DERIVED_SCOPE else None
+
+
+def derived_refusal(cls: VectorClass, requested: str | None) -> tuple[str, str] | None:
+    """The `reason` and the sentence a set of the scope `derived` to `requested` is
+    refused with: `no_derived_scope` for a class no derived shadow holds rows of,
+    `label_predicate` for a graph, `method_unavailable` for clusters; None for a scan,
+    `brute_force` or `default`, which is the scope's scan, and for no method, each of
+    which memory's scope then refuses as read-only (`READ_ONLY`)."""
+    if cls not in SHADOWED_CLASSES:
+        return REASON_NO_DERIVED_SCOPE, NO_DERIVED_SCOPE.format(cls=cls)
+    return DERIVED_REFUSALS.get(requested) if requested else None
+
+
 def listed_scopes(cls: VectorClass, held: Iterable[str]) -> list[str]:
-    """The scopes a class's status lists: memory's `private`, `shared` and `chunks`;
-    any other class's whole namespace first, then each scope of `held` (those with a
-    row of their own) in order."""
+    """The scopes a class's status lists: memory's `private`, `shared` and `chunks`,
+    then `derived` where `held` holds it; any other class's whole namespace first, then
+    each scope of `held` (those with a row of their own, or the derived shadow's rows)
+    in order."""
+    held = set(held)
     if cls == "memory":
-        return [*MEMORY_SCOPES, CHUNKS_SCOPE]
-    return ["", *sorted(set(held) - {""})]
+        derived = [DERIVED_SCOPE] if DERIVED_SCOPE in held else []
+        return [*MEMORY_SCOPES, CHUNKS_SCOPE, *derived]
+    return ["", *sorted(held - {""})]
 
 
 def unavailable(cls: VectorClass, method: Method) -> str:
@@ -448,8 +648,8 @@ def agent_graph(scope: str, requested: str) -> str:
 
 
 def resolve(requested: RequestedMethod, *, scan: Method, default: Method) -> Method:
-    """The method a set asks for: `brute_force` is the class's scan method, `default`
-    the class default."""
+    """The method a set asks for: `brute_force` is the scope's scan method (`scan`),
+    `default` the scope's default (`default`)."""
     if requested == vi.BRUTE_FORCE:
         return scan
     if requested == vi.DEFAULT:
@@ -566,6 +766,30 @@ def refusal(facts: Facts, method: Method) -> str:
             template = PART_LIMIT_REFUSAL if facts.half_limit else PART_BUDGET_REFUSAL
             return template.format(budget=f"{facts.part_budget:,}")
     return ""
+
+
+def placed_table(index: vi.IndexState) -> str | None:
+    """The index table a documents namespace's index is in: the one its graph slot names,
+    the first for a build that holds partitions with none; None when it is not placed
+    yet."""
+    if index.placed in DOCUMENT_INDEX.tables:
+        return index.placed
+    if index.asks_graph() and index.holds_partitions():
+        return DOCUMENT_INDEX.index_table
+    return None
+
+
+def kept_table(index: vi.IndexState) -> str | None:
+    """The index table a set of a graph keeps a documents namespace's index in: the one it
+    is in (`placed_table`), but none for an index with no graph slot row whose build
+    failed. A set of `hnsw` begins that build again from a `queued` row
+    (`methods.Switch.builds`), and a build that begins from it with no slot row places
+    the index like a new one (`build._placement`): so the set and the status judge it by
+    the part budget, as the build will."""
+    failed = index.build == vi.FAILED and not index.failed_for_cache()
+    if failed and index.placed not in DOCUMENT_INDEX.tables:
+        return None
+    return placed_table(index)
 
 
 def _failed(index: vi.IndexState) -> bool:

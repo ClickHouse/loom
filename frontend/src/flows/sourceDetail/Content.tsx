@@ -1,9 +1,11 @@
 import { useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
+import { Button } from "@clickhouse/click-ui/Button";
 import { listGrants } from "../../api";
 import { listKnowledgeSources } from "../../api/knowledgeSources";
 import { humanizeError } from "../../lib/errorWords";
 import {
+  EDIT_RECORDING_LABEL,
   type ExtractorListing,
   extractorListing,
   isAssignedSource,
@@ -16,10 +18,11 @@ import { useAbortableEffect } from "../../lib/hooks";
 import { CopyButton } from "../../components/CopyButton";
 import { PageLink } from "../../components/PageLink";
 import { HeldCases } from "../../components/SuiteHoldNotice";
-import { SectionHeading } from "../../components/ui";
+import { SectionHeading, Unavailable } from "../../components/ui";
 import { heldWords } from "../../views/admin/ProposalChecksCell";
 import { SourceProfileSection } from "../SourceProfileSection";
 import { DecisionMining } from "./DecisionMining";
+import type { RowActionControl } from "./view";
 
 /** What the Content section says while a required regression suite holds none of the
  *  source's files. */
@@ -27,6 +30,9 @@ export const CONTENT_EMPTY = "No file of this source waits for a regression suit
 
 /** The heading over an extractor's counters. */
 export const EXTRACTORS_SINCE = "Since this version first ran";
+
+/** The button that opens Edit items over the details. */
+export const EDIT_ITEMS_AND_OPTIONS = "Edit items and options";
 
 /**
  * The place's administrator's view of what the source's copies hold: its decision mining
@@ -36,7 +42,9 @@ export const EXTRACTORS_SINCE = "Since this version first ran";
  * editor offers are the namespace's list answer's, which inspect does not hold: the page's
  * (`listed`) when it has read one, which an apply that changed the profile has the page
  * read again (`onChanged`), else one read here, and again after each such apply. The field
- * classes a facet rule may name are the grant list's.
+ * classes a facet rule may name are the grant list's. Where the row menu offers Edit items
+ * (`editItems`), the section opens it first: what the source reads and the options its
+ * kind takes, in the fields Add a source draws.
  */
 export function Content({
   org,
@@ -46,10 +54,13 @@ export function Content({
   onChanged,
   onMiningChanged,
   onShowWaiting,
+  editItems,
 }: {
   org: string;
   namespace: string;
   detail: KnowledgeSourceDetail;
+  /** The row menu's Edit items; absent where it offers none to this caller. */
+  editItems?: RowActionControl;
   /** The page's list answer for the source; absent when the page holds none. */
   listed?: ExtractorListing;
   /** The server stored a change of the source's profile. */
@@ -99,6 +110,15 @@ export function Content({
   );
   return (
     <div className="space-y-6">
+      {editItems && (
+        <div>
+          <Unavailable reason={editItems.reason}>
+            <Button type="secondary" htmlType="button" disabled={editItems.disabled} onClick={editItems.onPress}>
+              {detail.kind === "recording" ? EDIT_RECORDING_LABEL : EDIT_ITEMS_AND_OPTIONS}
+            </Button>
+          </Unavailable>
+        </div>
+      )}
       <DecisionMining
         org={org}
         namespace={namespace}

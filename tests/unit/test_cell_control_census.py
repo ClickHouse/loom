@@ -144,7 +144,7 @@ GUARDED_WRITERS = {
 # audit rows only. Trigger setup only enables/installs guards under the migration lock.
 EXEMPT_WRITERS = {
     "server/core/cell_triggers.py": {
-        ("_create", "CREATE TRIGGER", "{qualified}"): 2,
+        ("_create", "CREATE TRIGGER", "{qualified}"): 3,
         ("ensure", "ALTER TABLE", "loom.cell_first"): 1,
         ("_table_statements", "ALTER TABLE", "loom.{_ident(table)}"): 1,
     },
@@ -326,6 +326,12 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/memory/store/vector_index.py": {("_fill", "INSERT INTO", "{table}"): 1},
     "server/memory/store/chunk_vector_index.py": {("_fill", "INSERT INTO", "{table}"): 1},
     "server/core/vectors/index/class_store.py": {("fill_sql", "INSERT INTO", "{target}"): 1},
+    # An access mirror's sets (`loom.vector_access_sets`): a sync turn's count writes again
+    # the sets whose rows changed and deletes those no copy row holds.
+    "server/knowledge/store/access_sets.py": {
+        ("", "INSERT INTO", "{TABLE}"): 1,
+        ("_delete_orphans", "DELETE FROM", "{TABLE}"): 1,
+    },
     # The unconfirmed markers of a clear or a direct write, and the confirm's delete.
     "server/core/unconfirmed.py": {("", "INSERT INTO", "{TABLE}"): 1},
     "server/memory/store/pg_memory.py": {
@@ -899,6 +905,8 @@ MIGRATION_WRITERS = {
     "schemas/router_migrations/011_org_domains.sql": {
         ("CREATE TABLE IF NOT EXISTS", "loom_router.org_domains"): 1,
     },
+    # A cell's `retired` state: the state check dropped and added again.
+    "schemas/router_migrations/012_cell_retired.sql": {("ALTER TABLE", "loom_router.cells"): 2},
 }
 
 

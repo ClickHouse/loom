@@ -12,6 +12,8 @@ import { addKnowledgeSource, parseKnowledgeSourceLinks } from "../api/knowledgeS
 import { DEFAULT_EVENT_FIELDS, EVENT_FIELDS } from "../lib/discussion";
 import {
   ARCHIVED_WORDS,
+  customerRequestsForm,
+  emptySourceForm,
   PRIVATE_TEAMS_ATTESTATION,
   PRIVATE_TEAMS_WORDS,
   sourceAddBody,
@@ -19,7 +21,8 @@ import {
 } from "../lib/knowledgeSources";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
-import { AddSourceDialog } from "./KnowledgeSourceDialog";
+import { AddSourceDialog, requestsUnread, requestsWait } from "./KnowledgeSourceDialog";
+import { ROUTE_CUSTOMER_REQUESTS } from "./sourceKinds/linear";
 
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
@@ -123,6 +126,112 @@ describe("teams on a tracker add", () => {
     open();
     expect(screen.getByRole("radio", { name: "Paste links" })).toBeTruthy();
     expect(getNamespace).not.toHaveBeenCalled();
+  });
+});
+
+describe("customer requests routed to a second source", () => {
+  // Fails when a standard place offers no way to the customer requests it does not read,
+  // or the second add's form reads more than them, or loses the first form's teams and key.
+  it("routes customer requests from a standard place with the teams and key, and nothing else", async () => {
+    classified("standard");
+    const route = vi.fn();
+    render(
+      <AddSourceDialog
+        open
+        onOpenChange={() => {}}
+        {...NS}
+        label="Research"
+        noun="namespace"
+        onAdded={vi.fn()}
+        onRouteCustomerRequests={route}
+      />,
+    );
+    fireEvent.click(screen.getByRole("radio", { name: "Linear" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Shared credential" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Teams" }));
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "tracker" } });
+    fireEvent.change(screen.getByRole("textbox", { name: /^Teams/ }), { target: { value: "ENG" } });
+    fireEvent.change(screen.getByLabelText(/^Read-only API key/), { target: { value: "lin_api_example_key" } });
+    await waitFor(() => expect(getNamespace).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole("button", { name: ROUTE_CUSTOMER_REQUESTS }));
+    expect(route).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "linear",
+        name: "tracker-requests",
+        linearScope: "teams",
+        teams: "ENG",
+        credential: "lin_api_example_key",
+        linearInclude: ["customer_requests"],
+      }),
+    );
+  });
+
+  // Fails when a routed form sends customer requests before the place is read as
+  // restricted, or drops them once it is.
+  it("checks a routed form only once the place is read as restricted, with customer requests ticked", async () => {
+    let answer: (v: Awaited<ReturnType<typeof getNamespace>>) => void = () => {};
+    vi.mocked(getNamespace).mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    vi.mocked(addKnowledgeSource).mockRejectedValue(new Error("not answered here"));
+    const seed = customerRequestsForm({
+      ...emptySourceForm(),
+      kind: "linear",
+      name: "tracker",
+      linearScope: "workspace",
+      credential: "lin_api_example_key",
+    });
+    render(
+      <AddSourceDialog
+        open
+        onOpenChange={() => {}}
+        {...NS}
+        label="Research"
+        noun="collection"
+        onAdded={vi.fn()}
+        seed={seed}
+      />,
+    );
+    expect(screen.getByText(requestsWait("collection"))).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Check" })).toBeDisabled();
+    answer({ namespace: NS.namespace, classification: "restricted" } as Awaited<ReturnType<typeof getNamespace>>);
+    expect(await screen.findByRole("checkbox", { name: "Customer requests" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Issues and their comments" })).not.toBeChecked();
+    expect(screen.queryByText(requestsWait("collection"))).toBeNull();
+    await check(1);
+    expect(vi.mocked(addKnowledgeSource).mock.calls[0]?.[1]).toMatchObject({ linearInclude: ["customer_requests"] });
+  });
+
+  // Fails when a failed read of the place leaves a routed form waiting with no way on, or
+  // still says the read is out.
+  it("says a routed form's place could not be read, and Retry reads it again", async () => {
+    vi.mocked(getNamespace).mockRejectedValueOnce(new Error("Lost connection to Loom."));
+    classified("restricted");
+    vi.mocked(addKnowledgeSource).mockRejectedValue(new Error("not answered here"));
+    const seed = customerRequestsForm({
+      ...emptySourceForm(),
+      kind: "linear",
+      name: "tracker",
+      linearScope: "workspace",
+      credential: "lin_api_example_key",
+    });
+    render(
+      <AddSourceDialog
+        open
+        onOpenChange={() => {}}
+        {...NS}
+        label="Research"
+        noun="collection"
+        onAdded={vi.fn()}
+        seed={seed}
+      />,
+    );
+    expect(await screen.findByText(`${requestsUnread("collection")} Lost connection to Loom.`)).toBeTruthy();
+    expect(screen.queryByText(requestsWait("collection"))).toBeNull();
+    expect(screen.getByRole("button", { name: "Check" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("checkbox", { name: "Customer requests" })).toBeChecked();
+    expect(getNamespace).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(/could not be read/)).toBeNull();
+    await check(1);
   });
 });
 

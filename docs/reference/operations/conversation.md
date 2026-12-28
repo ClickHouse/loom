@@ -131,9 +131,10 @@ Fetch one thread by id, or the turns around a search hit's `ref`.
 | `thread_id` | `str \| None` | `None` | The thread to fetch; pass it or `ref`. |
 | `ref` | `str \| None` | `None` | A turn of a search hit (`session:<id>#<n>`): reads `window` turns on each side of it. |
 | `window` | `int` | `3` | Turns read on each side of the `ref` turn (0-20). |
-| `max_chars` | `int` | `2000` | Characters of each turn a `ref` read returns (40-8000); a longer turn is cut and marked `truncated`. |
+| `mode` | `Literal['default', 'sketch']` | `'default'` | Use sketch to sample the thread page or ref window without a model call or default for the usual read. |
+| `max_chars` | `int` | `2000` | Characters of text (40-8000) across a sketch, or per turn in a default `ref` read. |
 | `include_messages` | `bool` | `False` | Default off: keeps the metadata lookup to two point reads. |
-| `limit` | `int` | `100` | At most this many messages when `include_messages` is set (1-1000). |
+| `limit` | `int` | `100` | At most this many messages for replay or the page sampled by sketch (1-1000). |
 | `offset` | `int` | `0` | Messages to skip from the end `order` counts from. |
 | `order` | `Literal['asc', 'desc']` | `'asc'` | Which end of the thread the page is counted from. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
@@ -155,7 +156,7 @@ Fetch one thread by id, or the turns around a search hit's `ref`.
 | `next_cursor` | `str \| None` | With `order="asc"`, the `conversation.list` cursor for the turns after this page; None when the page reaches the end, or the order is `desc`. |
 | `source` | `Literal['conversation', 'evidence', '']` | On a `ref` read: where the turns were read from, the recorded conversation or the turns kept for memory extraction; empty on a thread read. |
 | `namespace` | `str` | On a `ref` read: the namespace the session was read in; empty on a thread read. |
-| `turns` | `list[_SessionTurn]` | On a `ref` read: the ref's turn and its live neighbours within `window`, in order. |
+| `turns` | `list[_SessionTurn]` | A sketch returns its sampled turns here. |
 | `deletable` | `bool` | Whether the caller may delete this session with `conversation.delete`: an admin of the namespace, or every row of the session is the caller's. |
 
 ## `conversation.import`

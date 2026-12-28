@@ -32,6 +32,9 @@ MAX_GRANT_CLASSES: Final = 32  # not a setting: the classes one grant lists
 # not a setting: a value shorter than this masks its own cell and never the text around it,
 # where it would replace parts of ordinary words
 MIN_TERM_CHARS: Final = 3
+# not a setting: the longest value a stored record holds (an attribute of an entity
+# record; a facet value is shorter), so a text of a stored item never reads whole by it
+SCANNED_SPELLING_CHARS_MAX: Final = 1_024
 # schemas/migrations/393_grant_field_classes.sql: no class is written until every live
 # replica runs it, so no older build drops or serves one.
 FIELD_CLASSES_MIGRATION: Final = 393
@@ -241,7 +244,8 @@ def _lower(text: str) -> str:
 @dataclass(frozen=True, slots=True)
 class MaskedText:
     """A text with each hidden spelling replaced by MASKED: the text, the ranges of the
-    original it replaced, in order, and the classes of what they held."""
+    original it replaced, in order and sharing no character, and the classes of the
+    values that widened them (`_merged`)."""
 
     text: str
     cuts: tuple[tuple[int, int], ...] = ()
@@ -289,8 +293,10 @@ class Terms:
         """`text` with each whole-word occurrence of a spelling, in any case, replaced, and
         on each side `cut` names the fragment of a spelling the text begins or ends with
         there. A whole value (a title, a tag, a cell) has no cut side, so a short word that
-        happens to start or end a value is left in it. The spellings the text holds go in
-        one alternation, longest first, so one inside a longer one never splits it."""
+        happens to start or end a value is left in it. Occurrences and fragments that
+        share a character are replaced as one range (`_merged`). A text that holds a
+        spelling longer than SCANNED_SPELLING_CHARS_MAX is replaced whole
+        (`_occurrences`)."""
         if not text:
             return MaskedText(text)
         if self.whole:
@@ -298,22 +304,10 @@ class Terms:
         if not self.spellings:
             return MaskedText(text)
         lowered = _lower(text)
-        present = sorted((s for s in self.spellings if s in lowered), key=lambda s: (-len(s), s))
-        cuts: list[tuple[int, int, str]] = []
-        if present:
-            pattern = re.compile(
-                r"(?<!\w)(?:" + "|".join(map(re.escape, present)) + r")(?!\w)", re.IGNORECASE
-            )
-            cuts = [
-                (
-                    m.start(),
-                    m.end(),
-                    self.spellings.get(lowered[m.start() : m.end()], self.spellings[present[0]]),
-                )
-                for m in pattern.finditer(text)
-            ]
+        found = self._occurrences(text, lowered)
         if cut:
-            cuts = self._edges(text, lowered, cuts, cut)
+            found += self._edges(text, lowered, cut)
+        cuts = _merged(found)
         if not cuts:
             return MaskedText(text)
         parts, at = [], 0
@@ -324,43 +318,82 @@ class Terms:
         return MaskedText(
             "".join(parts),
             tuple((start, stop) for start, stop, _ in cuts),
-            frozenset(c for _, _, c in cuts),
+            frozenset(c for _, _, classes in cuts for c in classes),
         )
 
-    def _edges(
-        self, text: str, lowered: str, cuts: list[tuple[int, int, str]], cut: Cut
-    ) -> list[tuple[int, int, str]]:
-        """`cuts` with, on each side `cut` names, the longest fragment of a spelling the
-        text begins or ends with there, outside every cut; on a tie, the first spelling's
-        class. Each spelling is scanned once a side, so a window costs time linear in the
-        item's spellings, and a whole value none."""
+    def _occurrences(self, text: str, lowered: str) -> list[tuple[int, int, str]]:
+        """The whole-word occurrences of the spellings in `text`, in any case, as (start,
+        stop, class) in text order: at each start the longest, also at a start inside
+        another occurrence. The spellings the text holds go in one alternation, longest
+        first, inside a lookahead: a lookahead takes no character, so the scan tries every
+        start. A text that holds a spelling longer than SCANNED_SPELLING_CHARS_MAX is
+        answered as one range, the whole text under the class of the longest spelling it
+        holds, and no pattern is compiled. The pattern holds no repeat, so a start costs at
+        most the summed length of the spellings scanned, each at most
+        SCANNED_SPELLING_CHARS_MAX, and the scan at most the text's length times that
+        sum."""
+        present = sorted((s for s in self.spellings if s in lowered), key=lambda s: (-len(s), s))
+        if not present:
+            return []
+        if len(present[0]) > SCANNED_SPELLING_CHARS_MAX:
+            return [(0, len(text), self.spellings[present[0]])]
+        pattern = re.compile(
+            r"(?<!\w)(?=((?:" + "|".join(map(re.escape, present)) + r")(?!\w)))", re.IGNORECASE
+        )
+        found = []
+        for m in pattern.finditer(text):
+            start, stop = m.span(1)
+            cls = self.spellings.get(lowered[start:stop], self.spellings[present[0]])
+            found.append((start, stop, cls))
+        return found
+
+    def _edges(self, text: str, lowered: str, cut: Cut) -> list[tuple[int, int, str]]:
+        """On each side `cut` names, the longest fragment of a spelling the text begins or
+        ends with there, as (start, stop, class), at most one a side; on a tie, the first
+        spelling's class. Each spelling is scanned once a side, so a window costs time
+        linear in the item's spellings, and a whole value none."""
         n = len(text)
+        found = []
         if cut & Cut.START:
-            limit = cuts[0][0] if cuts else n
             q, c = max(
-                ((_ending_at_start(s, text, lowered, limit), c) for s, c in self.spellings.items()),
+                ((_ending_at_start(s, text, lowered), c) for s, c in self.spellings.items()),
                 key=itemgetter(0),
             )
             if q:
-                cuts = [(0, q, c), *cuts]
+                found.append((0, q, c))
         if cut & Cut.END:
-            after = cuts[-1][1] if cuts else 0
             p, c = min(
-                ((_starting_at_end(s, text, lowered, after), c) for s, c in self.spellings.items()),
+                ((_starting_at_end(s, text, lowered), c) for s, c in self.spellings.items()),
                 key=itemgetter(0),
             )
             if p < n:
-                cuts = [*cuts, (p, n, c)]
-        return cuts
+                found.append((p, n, c))
+        return found
 
 
-def _ending_at_start(s: str, text: str, lowered: str, limit: int) -> int:
+def _merged(found: Iterable[tuple[int, int, str]]) -> list[tuple[int, int, frozenset[str]]]:
+    """The ranges of `found` (start, stop, class) in text order, those that share a
+    character joined into one, each with the classes of the values that widened it: the
+    first of the range and each later one that ends after the range ended so far. A value
+    that lies inside what is already replaced adds no class, and two ranges that only
+    touch stay two. At one start the longer range comes first, and of two of one extent
+    the one `found` lists first (an occurrence before a fragment) gives the class."""
+    out: list[tuple[int, int, frozenset[str]]] = []
+    for start, stop, cls in sorted(found, key=lambda r: (r[0], -r[1])):
+        if not out or start >= out[-1][1]:
+            out.append((start, stop, frozenset({cls})))
+        elif stop > out[-1][1]:
+            out[-1] = (out[-1][0], stop, out[-1][2] | {cls})
+    return out
+
+
+def _ending_at_start(s: str, text: str, lowered: str) -> int:
     """The length of the longest fragment that ends the spelling `s` and begins `text`
-    (`lowered`): at least MIN_TERM_CHARS and shorter than `s`, at most `limit`, ending
-    where a word of `text` ends; 0 for none. A fragment starts with the text's first
-    characters, so each place `s` holds them is one candidate, found in one scan of `s`."""
+    (`lowered`): at least MIN_TERM_CHARS and shorter than `s`, ending where a word of
+    `text` ends; 0 for none. A fragment starts with the text's first characters, so each
+    place `s` holds them is one candidate, found in one scan of `s`."""
     head = lowered[:MIN_TERM_CHARS]
-    p = s.find(head, max(1, len(s) - limit))
+    p = s.find(head, max(1, len(s) - len(text)))
     while p != -1 and len(s) - p >= MIN_TERM_CHARS:
         q = len(s) - p
         if (q == len(text) or not _WORD.match(text[q])) and lowered.startswith(s[p:]):
@@ -369,15 +402,15 @@ def _ending_at_start(s: str, text: str, lowered: str, limit: int) -> int:
     return 0
 
 
-def _starting_at_end(s: str, text: str, lowered: str, after: int) -> int:
+def _starting_at_end(s: str, text: str, lowered: str) -> int:
     """Where the longest fragment that begins the spelling `s` and ends `text` (`lowered`)
-    starts: at least MIN_TERM_CHARS and shorter than `s`, at `after` or later, where a word
-    of `text` starts; len(text) for none. A fragment starts with the spelling's first
-    characters, so each place the text's last len(s) characters hold them is one
-    candidate, found in one scan of them."""
+    starts: at least MIN_TERM_CHARS and shorter than `s`, where a word of `text` starts;
+    len(text) for none. A fragment starts with the spelling's first characters, so each
+    place the text's last len(s) characters hold them is one candidate, found in one scan
+    of them."""
     n = len(text)
     head = s[:MIN_TERM_CHARS]
-    p = lowered.find(head, max(after, n - len(s) + 1))
+    p = lowered.find(head, max(0, n - len(s) + 1))
     while p != -1 and n - p >= MIN_TERM_CHARS:
         if (p == 0 or not _WORD.match(text[p - 1])) and s.startswith(lowered[p:]):
             return p

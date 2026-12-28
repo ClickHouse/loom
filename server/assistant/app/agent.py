@@ -1241,13 +1241,13 @@ async def _corpus_system(tools: Tools, read: CatalogueRead) -> tuple[frozenset[s
 
 
 async def _guides(tools: Tools, bound: int) -> list[tuple[str, str | None]]:
-    """Each namespace of the answer's set, home first, with its guide (`catalogue.guide`),
+    """Each namespace of the answer's set, home first, with its guide (`catalogue.guides`),
     None for one that could not be read. The set is what the answer's token reads, so a
     namespace its reach left out adds no guide. Nothing, and no read, when `bound` is too
     small to hold a guide, 0 among them, so the guides are left out unnamed."""
     if bound < corpus_context.GUIDE_MIN_CHARS:
         return []
-    texts = await asyncio.gather(*(catalogue.guide(tools.org, ns) for ns in tools.members))
+    texts = await catalogue.guides(tools.org, tools.members)
     return list(zip(tools.members, texts, strict=True))
 
 

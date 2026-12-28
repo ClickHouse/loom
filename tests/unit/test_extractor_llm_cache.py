@@ -329,3 +329,37 @@ def test_cost_per_row_gauge_records_dollars_per_row_by_kind(monkeypatch) -> None
     )
     monkeypatch.setattr(m, "_extract_cost_per_row", None)
     m.record_extract_cost_per_row(namespace_kind="bench", cost_usd=1.0, rows=1)  # no meter: no-op
+
+
+@pytest.mark.parametrize("pin", [None, "balanced"])
+async def test_one_profile_across_segments_when_the_live_default_changes(monkeypatch, pin) -> None:
+    import server.memory.app.extract as mx
+    from server.memory.app import pipeline
+    from server.memory.app.pipeline_state import WorkflowState
+    from server.settings import settings
+
+    profiles = []
+    released = asyncio.Event()
+
+    async def segments(_state):
+        return [SimpleNamespace(start=n, end=n + 1) for n in range(5)]
+
+    async def capture(messages, **kw):
+        profiles.append(kw["extract_profile"])
+        if len(profiles) == 4:
+            monkeypatch.setattr(settings, "memory_extract_profile", "quality")
+            released.set()
+        await asyncio.wait_for(released.wait(), timeout=5)
+        return mx.ExtractionResult(
+            facts=[],
+            llm_result=LLMResult(text="{}", tokens_in=1, tokens_out=1, provider="p", model="m"),
+        )
+
+    monkeypatch.setattr(settings, "memory_extract_profile", "compact")
+    monkeypatch.setattr(mx, "extract_from_messages", capture)
+    monkeypatch.setattr(pipeline, "_plan_segments", segments)
+    state = WorkflowState(
+        org="dev", namespace="kcurve-0", agent="a", messages=_MSGS * 5, extract_profile=pin
+    )
+    await pipeline._step_llm_extract(state, {})
+    assert profiles == [pin or "compact"] * 5

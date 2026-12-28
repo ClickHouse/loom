@@ -1,0 +1,12 @@
+{
+  "op": "knowledge.source.update",
+  "answer": {
+    "name": "acme-wiki",
+    "items": [{ "type": "workspace" }],
+    "card": {
+      "description": "The product team's design pages since 2025; dates are edit dates.",
+      "tags": [],
+      "authority": "unrated"
+    }
+  }
+}

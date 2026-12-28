@@ -52,17 +52,18 @@ _COPY = (
     "created_at) SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], "
     "$5::text[], $6::timestamptz[]) ON CONFLICT (org, namespace, commit_sha, inbox) DO NOTHING"
 )
+_UNFENCED = org_registry.pg_unfenced_sql("code_coverage_watches.org")
 _EXPIRE_DELIVERED = (
     "WITH gone AS (DELETE FROM loom.code_coverage_watches WHERE ctid IN ("
     "SELECT ctid FROM loom.code_coverage_watches WHERE delivered_at IS NOT NULL "
-    f"AND delivered_at < now() - make_interval(days => {DELIVERED_DAYS}) "
+    f"AND delivered_at < now() - make_interval(days => {DELIVERED_DAYS}) AND {_UNFENCED} "
     "ORDER BY delivered_at LIMIT $1 FOR UPDATE SKIP LOCKED) RETURNING 1) "
     "SELECT count(*) FROM gone"
 )
 _EXPIRE_UNDELIVERED = (
     "WITH gone AS (DELETE FROM loom.code_coverage_watches WHERE ctid IN ("
     "SELECT ctid FROM loom.code_coverage_watches WHERE delivered_at IS NULL "
-    f"AND created_at < now() - make_interval(days => {UNDELIVERED_DAYS}) "
+    f"AND created_at < now() - make_interval(days => {UNDELIVERED_DAYS}) AND {_UNFENCED} "
     "ORDER BY created_at LIMIT $1 FOR UPDATE SKIP LOCKED) RETURNING 1) "
     "SELECT count(*) FROM gone"
 )

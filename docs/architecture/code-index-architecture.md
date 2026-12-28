@@ -471,6 +471,25 @@ flowchart LR
 
 Lanes help because a lane waits on ClickHouse round trips, not CPU.
 
+**A commit the walk reaches late.** The [heal](#reconciliation), the re-chunk and the
+backfill write at head while the walk can be behind it, so a walked commit keeps the live
+row of each file a descendant of that commit wrote, by ancestry in the mirror
+(`newer_content.newer_paths`). Such a file counts as done and gets the commit's risk
+refresh. A dependent of the commit that a newer commit wrote is queued for the drain, which
+re-resolves it at the head; a dependents step at the branch head asks nothing. The commit's
+context pack lists the live symbols of a kept file whose row holds the walked commit's blob,
+and counts the kept files a later commit changed again, whose symbols it does not list. A
+re-walk after `code.reindex` moves the watermark back keeps every file a later commit wrote,
+so the packs it writes over complete ones lack the symbols of the files a later commit
+changed again (`loom code repack` rebuilds them from the index). A review brief and a merged
+pull request's change diagram read the rows of the changed source files at one commit. A
+file whose rows hold another blob than the file at that commit is drifted, and what was
+built over it is not kept, so a read after the rows catch up builds it again. A tombstone
+keeps the commit that wrote the file, so a walked commit that changed a file a later commit
+deleted writes it live again, until the walk reaches the delete or the reconcile retires it.
+The pass counts the files and dependents it kept as `kept_newer_files`, `kept_newer_deletes`
+and `kept_newer_dependents`.
+
 **Admission.** A file is refused before parsing when it matches the denylist
 (`code/app/index/denylist.py`, `LOOM_CODE_INGEST_EXCLUDE`,
 `LOOM_CODE_INGEST_IGNORE_FILE`), is binary, or exceeds `LOOM_CODE_INGEST_MAX_FILE_BYTES`.

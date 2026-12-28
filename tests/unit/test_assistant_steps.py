@@ -403,7 +403,7 @@ def test_blank_text_before_tool_calls_leaves_the_answering_step_last(
 def test_a_sql_query_step_shows_its_statement_and_none_of_its_rows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     query = OPERATIONS_BY_NAME["insights.query"].mcp_tool_name
 
     def reads(name: str, _arguments: dict[str, Any]) -> dict[str, Any]:

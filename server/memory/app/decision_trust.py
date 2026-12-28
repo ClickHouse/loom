@@ -45,7 +45,7 @@ from pydantic import BaseModel
 from server.auth import aliases as auth_aliases
 from server.auth.authz import row_reach
 from server.core.datetimes import as_aware_utc
-from server.knowledge.app import discussion_reads
+from server.knowledge.app import discussion_reads, field_masking
 from server.knowledge.app.discussion_reads import ItemFacts
 from server.memory.api.models_crud import MemoryGetByIdOutput, MemoryGetOutput
 from server.memory.api.models_trust import (
@@ -754,6 +754,8 @@ async def _document(
     the facts of its cited documents when it may, or with `for_emails` whether it may or
     not (their participants decide only whether the caller took part); None when
     they could not be read, named in `degraded` as `decision_trust: <unread_reason>`. The
+    facts of a namespace the caller may read are those a read of the documents serves
+    (`_masked_facts`), and field classes that cannot be read leave them unread. The
     facts add to an answer the caller gets either way, so a grant that cannot be read
     answers no and is named in `degraded` (`identity: decision_source_unverified`), since
     the answer may then be short."""
@@ -761,10 +763,26 @@ async def _document(
     if not (with_facts and (readable or for_emails)):
         return readable, {}
     try:
-        return readable, await discussion_reads.item_facts(org, ns, sorted(uris))
+        facts = await discussion_reads.item_facts(org, ns, sorted(uris))
+        return readable, await _masked_facts(org, ns, facts) if readable else facts
     except Exception as e:  # noqa: BLE001 — trust fields degrade, never fail a read
         degradations.partial("decision_trust", unread_reason, e)
         return readable, None
+
+
+async def _masked_facts(org: str, ns: str, facts: Mapping[str, ItemFacts]) -> dict[str, ItemFacts]:
+    """`facts` with each document's title and topic masked under it, as a search serves
+    them (`field_masking.mask_texts`, surface `search`): the values of a field class the
+    request does not read in `ns` read `masked`. The participants, matched and never
+    served, stay as read."""
+    held = list(facts.items())
+    texts = await field_masking.mask_texts(
+        org, [((ns, f.source_uri), (f.title, f.topic)) for _, f in held], "search"
+    )
+    return {
+        uri: replace(f, title=title, topic=topic)
+        for (uri, f), (title, topic) in zip(held, texts, strict=True)
+    }
 
 
 async def cited_documents(
@@ -851,8 +869,13 @@ async def speaking_documents(
     except Exception as e:  # noqa: BLE001 — trust fields degrade, never fail a read
         degradations.partial("decision_trust", reason, e)
         return unread
+    # A namespace the first read found the caller does not read stays so for this answer:
+    # with `for_emails` its facts were read as stored, for their participants alone.
+    refused = set(asked) - docs.readable
     return CitedDocs(
-        docs.readable | more.readable, docs.facts | more.facts, docs.unread | more.unread
+        docs.readable | (more.readable - refused),
+        docs.facts | more.facts,
+        docs.unread | more.unread,
     )
 
 

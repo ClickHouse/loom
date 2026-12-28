@@ -65,9 +65,8 @@ callers whose profile is withheld get no extra pack on activation.
 Loom records an implicit run per MCP session and names the
 agent after the client's `clientInfo.name` (`Cursor` becomes `cursor`). To teach the agent
 when to call the tools, add the [agent instructions](agent-instructions.md) block to a
-coding client's rule file, with `?toolset=coding` on the entry's URL (`--toolset coding`
-with `loom install`, the default only for Claude Code, Codex, Cursor, Gemini CLI, OpenCode
-and GitHub Copilot CLI).
+coding client's rule file. For a connection without a repository header, use
+`?toolset=coding&schema_profile=compact`. The install flags below list the clients that get this URL by default.
 
 Where the connection reaches `skill.get`, the rules also say what to do with a
 [skill a pack lists](../skills.md#what-a-session-is-listed): load it with `skill.get` when
@@ -134,7 +133,10 @@ loom install --client cursor --server-url https://loom.example.com --token "$LOO
 | `--server-url`        | `LOOM_BASE_URL`, then `~/.loom/config.json`, else `http://localhost:7777`                                                                                                                          | the Loom base URL; the entry points at `<url>/mcp`                                                                                                                                                                                          |
 | `--token`             | `LOOM_API_KEY`, then `~/.loom/config.json`, then `~/.loom/token`                                                                                                                                   | the JWT the entry authenticates with; required                                                                                                                                                                                              |
 | `--name`              | `loom`                                                                                                                                                                                             | the server key in the config file, and the name `claude mcp add` / `codex mcp add` registers                                                                                                                                                |
-| `--toolset`           | empty: `coding` for Claude Code, Codex, Cursor, Gemini CLI, OpenCode and GitHub Copilot CLI, else the server default (`LOOM_MCP_TOOLSET`)                                                          | appended as `?toolset=`; a toolset name or a `+` union of curated rosters such as `coding+tracker`; anything else is rejected before writing                                                                                                |
+| `--toolset`           | `coding` for Claude Code, Codex, Cursor, Gemini CLI, OpenCode, GitHub Copilot CLI, VS Code, Windsurf and Devin. Other clients use the server default (`LOOM_MCP_TOOLSET`).                         | A toolset name or a `+` union such as `coding+tracker`.                                                                                                                                                                                     |
+| `--schema-profile`    | `compact` for those coding clients and any toolset that includes `coding`. Other entries use the server default.                                                                                   | Use `standard` for longer descriptions or `full` for output schemas too. The Claude Code and Codex plugins use `plugin`.                                                                                                                    |
+| `--shunt-max-lines`   | 800                                                                                                                                                                                                | Whole-file reads up to this many lines run locally. Writes `shunt_max_lines` to `~/.loom/config.json`.                                                                                                                                      |
+| `--shunt-read-cap`    | 0                                                                                                                                                                                                  | Ranged reads stay local at zero. A positive value sets the line limit for a local range. Writes `shunt_read_cap` to the same file.                                                                                                          |
 | `--dry-run`           | off                                                                                                                                                                                                | print what would be written or run, touching nothing                                                                                                                                                                                        |
 | `--force`             | off                                                                                                                                                                                                | Claude Code only: add the user-scope entry even when the `clickhouse-loom` plugin is installed                                                                                                                                              |
 | `--hook`, `--no-hook` | a client named with `--client` gets the hook; auto-detect asks on a terminal                                                                                                                       | `cursor`, `copilot`, `gemini`, `opencode`: install the [code hook](../../guides/code-hook-in-other-clients.md) with the MCP entry, or not; `--hook` without `--client` installs it for every one found without asking                       |
@@ -210,7 +212,7 @@ The two entry shapes, the first as the Cursor command above writes it:
 
 ```json
 {
-  "url": "https://loom.example.com/mcp?toolset=coding",
+  "url": "https://loom.example.com/mcp?toolset=coding&schema_profile=compact",
   "headers": { "Authorization": "Bearer <JWT>", "X-Loom-Client": "cursor" }
 }
 ```
@@ -242,7 +244,7 @@ Without the plugin, `loom install --client claude-code` runs, or prints when `cl
 not on `PATH`:
 
 ```bash
-claude mcp add --transport http loom "https://loom.example.com/mcp?toolset=coding" \
+claude mcp add --transport http loom "https://loom.example.com/mcp?toolset=coding&schema_profile=compact" \
   -H 'Authorization: Bearer ${LOOM_API_KEY}' -s user
 ```
 
@@ -262,7 +264,7 @@ memory, code and status skills install on their own as
 `loom install --client codex` runs, or prints when `codex` is not on `PATH`:
 
 ```bash
-codex mcp add loom --url "https://loom.example.com/mcp?toolset=coding" --bearer-token-env-var LOOM_API_KEY
+codex mcp add loom --url "https://loom.example.com/mcp?toolset=coding&schema_profile=compact" --bearer-token-env-var LOOM_API_KEY
 ```
 
 Codex reads the token from the environment, so export `LOOM_API_KEY` in your shell
@@ -313,6 +315,10 @@ nothing: the token still needs to read that namespace. The [Claude Code](claude-
 and [Codex](codex.md) plugins send it for the checkout a session starts in and need
 nothing from this section.
 
+These examples use `schema_profile=standard` so memory, search and code tools
+stay listed together. With this header, `schema_profile=compact` lists only
+code tools on the `coding` toolset.
+
 1. **Find the two names.** Ask the agent to run `loom_op` with `{"op": "code.repos"}`:
    each row has the `org` and the `namespace` of one indexed branch, and says whether the
    token reads it (`readable`). Take the row of the branch you start work from, usually
@@ -350,7 +356,7 @@ plugin first.
 {
   "mcpServers": {
     "loom": {
-      "url": "https://loom.example.com/mcp?toolset=coding",
+      "url": "https://loom.example.com/mcp?toolset=coding&schema_profile=standard",
       "headers": {
         "Authorization": "Bearer ${env:LOOM_API_KEY}",
         "X-Loom-Code-Scope": "acme/code-myrepo"
@@ -368,7 +374,7 @@ at the repository root:
   "mcpServers": {
     "loom": {
       "type": "http",
-      "url": "https://loom.example.com/mcp?toolset=coding",
+      "url": "https://loom.example.com/mcp?toolset=coding&schema_profile=standard",
       "headers": {
         "Authorization": "Bearer ${LOOM_API_KEY}",
         "X-Loom-Code-Scope": "acme/code-myrepo"
@@ -389,7 +395,7 @@ Copilot offers every tool without it, and Claude Code skips an entry that has it
 {
   "mcpServers": {
     "loom": {
-      "httpUrl": "https://loom.example.com/mcp?toolset=coding",
+      "httpUrl": "https://loom.example.com/mcp?toolset=coding&schema_profile=standard",
       "headers": {
         "Authorization": "Bearer ${LOOM_API_KEY}",
         "X-Loom-Code-Scope": "acme/code-myrepo"
@@ -403,7 +409,7 @@ Copilot offers every tool without it, and Claude Code skips an entry that has it
 
 ```toml
 [mcp_servers.loom]
-url = "https://loom.example.com/mcp?toolset=coding"
+url = "https://loom.example.com/mcp?toolset=coding&schema_profile=standard"
 bearer_token_env_var = "LOOM_API_KEY"
 http_headers = { "X-Loom-Code-Scope" = "acme/code-myrepo" }
 ```
@@ -421,7 +427,7 @@ in the client:
     "servers": {
       "loom": {
         "type": "remote",
-        "url": "https://loom.example.com/mcp?toolset=coding",
+        "url": "https://loom.example.com/mcp?toolset=coding&schema_profile=standard",
         "headers": {
           "Authorization": "Bearer {env:LOOM_API_KEY}",
           "X-Loom-Code-Scope": "acme/code-myrepo"
@@ -481,7 +487,7 @@ context when a client loads it in full. Clients can also load tools on demand.
 The byte size of each listing is in the
 [tool-schema footprint](../../reference/mcp.md#tool-schema-footprint).
 
-The server default is `LOOM_MCP_TOOLSET` (`core`). Coding agents use `?toolset=coding`.
+The server default is `LOOM_MCP_TOOLSET` (`core`). Coding agents use `?toolset=coding&schema_profile=compact`.
 Curated rosters combine with `,` or `+` (`?toolset=coding,tracker`). The rosters are
 tabled in the [MCP reference](../../reference/mcp.md#toolsets).
 
@@ -500,7 +506,7 @@ Two more URL parameters shape a connection:
   header binds to a repository lists the code tools alone when its URL carries
   `schema_profile=compact` ([MCP reference](../../reference/mcp.md#endpoint)).
 - A **second registration** on another toolset adds a roster without changing the first:
-  register `loom-tracker` at `?toolset=tracker` beside `loom` at `?toolset=coding`, for
+  register `loom-tracker` at `?toolset=tracker` beside `loom` at `?toolset=coding&schema_profile=compact`, for
   example with `loom install --client cursor --name loom-tracker --toolset tracker`.
 
 ## Other editors and agents
@@ -508,7 +514,7 @@ Two more URL parameters shape a connection:
 [`loom install`](#what-it-writes-per-client) covers the clients in its table. Each client
 below reaches `<loom>/mcp` with its own config. In the entries, `URL` is
 `http://localhost:7777/mcp` for a single-user server on the same machine (no header
-needed) or `https://loom.example.com/mcp` with a token; add `?toolset=coding` for a coding
+needed) or `https://loom.example.com/mcp` with a token; add `?toolset=coding&schema_profile=compact` for a coding
 agent that uses the code index ([choosing a toolset](#choosing-a-toolset)). Restart or
 reload the client afterwards.
 
@@ -647,7 +653,7 @@ copilot plugin install ClickHouse/loom
 ```
 
 Copilot CLI installs it from the default branch. The plugin adds the `loom` MCP server at
-`http://localhost:7777/mcp?toolset=coding`, a single-user server on the same machine, and
+`http://localhost:7777/mcp?toolset=coding&schema_profile=compact`, a single-user server on the same machine, and
 the `loom`, `loom-memory`, `loom-code` and `loom-status` skills; `copilot mcp get loom` shows the entry.
 
 - **Team server**: the URL is fixed and a user entry named `loom` does not replace it, so

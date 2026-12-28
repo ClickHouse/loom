@@ -18,6 +18,8 @@ from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
 from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.memory.api.models_common import IdentityName, RecordTime
+from server.memory.api.models_labels import LabelFields, LabelReply
+from server.memory.domain.labels import LabelSet
 from server.memory.domain.provenance import DeclaredSourceClass
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
@@ -186,7 +188,7 @@ class RecordFieldInput(BaseModel):
         )
 
 
-class MemoryRecordWriteInput(PerItemInput, AudienceInput):
+class MemoryRecordWriteInput(LabelFields, PerItemInput, AudienceInput):
     org: str
     namespace: str
     # An `active` schema of the namespace, else 404 SCHEMA_NOT_FOUND.
@@ -222,6 +224,11 @@ class MemoryRecordWriteInput(PerItemInput, AudienceInput):
 
     # Refused at the wire, as in both modes the record's Nullable(UUID) column cannot hold
     # it: no statement is sent for a write that would fail.
+    # The label the wire handler computed for the write, and the removal entries the
+    # stored record carries: not on the wire, read by the op's audit row.
+    _label: LabelSet | None = PrivateAttr(default=None)
+    _stored_removals: tuple[str, ...] = PrivateAttr(default=())
+
     @field_validator("memory_id", mode="before")
     @classmethod
     def _memory_id_is_uuid_or_none(cls, v: object) -> str | None:
@@ -239,7 +246,7 @@ class FindingLink(BaseModel):
     to_address: str
 
 
-class MemoryRecordWriteOutput(AudienceEcho):
+class MemoryRecordWriteOutput(LabelReply, AudienceEcho):
     # The new record's id; every write mints a fresh one.
     record_id: str
     # Typed field rows written, including fields kept from the superseded record.
@@ -274,6 +281,8 @@ class MemoryRecordWriteOutput(AudienceEcho):
     # Under Postgres with `retire_unless_live`, the record was written retired: its writer
     # had no live row at the key. Not on the wire.
     _retired: bool = PrivateAttr(default=False)
+    # The removal entries the record written and its field rows carry. Not on the wire.
+    _reach_removed: tuple[str, ...] = PrivateAttr(default=())
 
 
 class RecordPredicate(BaseModel):

@@ -27,6 +27,8 @@ from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 
 ORG, OWNER, EMAIL, SOURCE, TEAM = "acme", "alice", "alice@example.com", "notes", "team"
+# The alias read the fixture replaces: one case runs it over the accounts it gives.
+_VERIFIED_SPELLINGS = aliases.verified_spellings
 # The consent, to the microsecond as a save stores it, and its unix second.
 CONSENT, ISSUED = datetime(2031, 5, 7, 12, 0, 0, 250_000), 1935921600
 
@@ -272,6 +274,32 @@ async def test_a_failed_read_is_unverified_and_names_no_cause(
             assert await answer() == "unverified", name
             assert type(failure).__name__ in caplog.text and str(failure) not in caplog.text
     assert await answer() == "ok"
+
+
+@pytest.mark.parametrize(
+    ("others", "expected"),
+    [(aliases.TIE_ROWS - 2, "owner_revoked"), (aliases.TIE_ROWS, "unverified")],
+    ids=["every account read", "a read at its bound"],
+)
+async def test_a_read_that_may_leave_an_account_out_is_unverified(
+    world: Any, monkeypatch: pytest.MonkeyPatch, others: int, expected: str
+) -> None:
+    """Fails when the owner's standing is decided from a tie read that returned its
+    bound of accounts. The owner's email was cut off after the consent, and the
+    revocations are read under the spellings the read returns: the statement takes any
+    `TIE_ROWS` of the accounts that name the owner, here leaving out the owner's own,
+    which holds the email. A read of fewer accounts returns it and decides."""
+    own = {"owner_email": OWNER, "contact_email": EMAIL}
+    named = [{"owner_email": f"handle-{i}", "contact_email": OWNER} for i in range(others)]
+
+    async def stored(org: str, subject: str, ch: Any, **_kw: Any) -> list[dict[str, Any]]:
+        assert (org, subject) == (ORG, OWNER)
+        return [*named, own][: aliases.TIE_ROWS]
+
+    monkeypatch.setattr(aliases, "verified_spellings", _VERIFIED_SPELLINGS)
+    monkeypatch.setattr(aliases, "_rows_in_clickhouse", stored)
+    world.cutoffs = {EMAIL: ISSUED + 1}
+    assert await answer() == expected
 
 
 @pytest.mark.parametrize(

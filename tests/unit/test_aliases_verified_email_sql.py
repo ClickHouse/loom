@@ -289,6 +289,43 @@ async def test_the_grant_read_holds_the_subject_first_and_verified_pairs_only(
     assert unheld <= got.spellings and not unheld & set(got.held)
 
 
+# A service account's grants, two rows under its one spelling.
+_SA_ROWS = (
+    _grant("team-x", "sa:ci@corp.example-0a1b2c"),
+    _grant("team-y", "sa:ci@corp.example-0a1b2c"),
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "profile",
+    [
+        "SET empty_result_for_aggregation_by_empty_set = 1",
+        "SET join_default_strictness = 'ANY'",
+        "SET join_use_nulls = 1",
+    ],
+)
+@pytest.mark.parametrize(
+    "subject",
+    [
+        "dave",  # several rows under one spelling
+        "erin",  # a held spelling with no row, and a capping one with a row
+        "sa:ci@corp.example-0a1b2c",  # two rows under its one spelling
+        "nobody@corp.example",
+    ],
+)
+async def test_a_profile_setting_leaves_the_grant_map_as_it_is(
+    monkeypatch: pytest.MonkeyPatch, profile: str, subject: str
+) -> None:
+    """The grant read answers the same map whatever the profile sets: an aggregation over no
+    rows still answers its row, the join keeps every row of a spelling, and a spelling with
+    no row reads as none whether it joins with '' or NULL."""
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _CH(*SETUP, *_SA_ROWS))
+    expected = await grant_cache._read(ORG, subject)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _CH(*SETUP, *_SA_ROWS, profile))
+    assert await grant_cache._read(ORG, subject) == expected
+
+
 # The revocation key of the end user `user:u-1@acme.example` of another org, and the
 # subject of a personal token named `ci@corp.example`.
 _USER_KEY = "globex/user:u-1@acme.example"

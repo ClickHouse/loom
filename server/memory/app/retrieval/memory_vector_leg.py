@@ -83,6 +83,9 @@ last 30 s (`failed`), is noted in `degraded` as
 the fact leg's skips are. The chunk plan names no entry of `coverage.legs[].vector`:
 that list holds one entry for each namespace, which the fact leg's plan fills, and a
 second of the chunk leg's would need a field of the wire model to tell the two apart.
+The request's ledger row notes it as the memory class's `chunks` scope
+(`request_work.note_vector_leg`), with why a graph could not serve it whatever the
+scope's state (`LegPlan.would_skip`), as the fact leg is noted.
 
 A write's conflict read (`conflicts.nearest_peer_rows`) takes its candidates the same
 way (`peer_keys`): on a scope whose graph or clusters serve, the keys of the
@@ -103,7 +106,7 @@ import re
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from typing import Any, Final, NamedTuple, Protocol
 
-from server.core import instances, label_scope
+from server.core import instances, label_scope, request_work
 from server.core.background import gather_or_cancel
 from server.core.ch_errors import TIMEOUT_EXCEEDED_CODE
 from server.core.ch_errors import error_code as ch_error_code
@@ -224,13 +227,17 @@ class MemoryLegPlan:
     full: bool = False
     # The probes a clustered read routed and kept, when the scan threshold cut them.
     clamped: tuple[int, int] | None = None
+    # The memory scope the leg reads, `private` or `shared`: every plan names it, so a
+    # private read is never counted as a shared one.
+    scope: str = dataclasses.field(kw_only=True)
 
     def fell(self) -> MemoryLegPlan:
         """The plan once the graph's page came back short: the scan, named with the
         reason the plan gave a short page, else `filtered`: the clock's terms and the
         heads' state filter what the graph proposes."""
         reason = self.leg.fallback or vi.SKIP_FILTERED
-        return MemoryLegPlan(LegPlan(self.leg.namespace, self.scan, reason), self.scan)
+        leg = LegPlan(self.leg.namespace, self.scan, reason, would_skip=reason)
+        return MemoryLegPlan(leg, self.scan, scope=self.scope)
 
 
 class FactRows(NamedTuple):
@@ -316,7 +323,7 @@ async def _scan(ch: _CHClient) -> Method:
 
 
 def _scanned(q: SearchQuery, scan: Method, reason: str | None = None) -> MemoryLegPlan:
-    return MemoryLegPlan(LegPlan(q.namespace, scan, reason), scan)
+    return MemoryLegPlan(LegPlan(q.namespace, scan, reason), scan, scope=q.scope)
 
 
 def _index_serves(state: methods.MethodState) -> tuple[bool, str | None]:
@@ -384,8 +391,27 @@ async def plan_leg(
     q: SearchQuery, where: Sequence[str], params: Mapping[str, Any], *, ch: _CHClient
 ) -> MemoryLegPlan:
     """How the fact statement whose WHERE is `where`, with its `params`, ranks the
-    request's scope. An unreadable state serves the scan."""
+    request's scope, with why a graph could not serve it whatever the scope's method
+    (`LegPlan.would_skip`): on a scope a scan serves, the request's own reason or what its
+    filters and label removals narrow; on one whose graph serves, only the filter that
+    sent the read to the scan. An unreadable state serves the scan."""
     state = await methods.method_for(q.org, q.namespace, "memory", q.scope, spec=MEMORY_INDEX)
+    plan = await _plan_leg(q, state, where, params, ch=ch)
+    would = ""
+    if budget.switched_off() or state.serving != "hnsw":
+        narrowing = _narrowing(q, where)
+        would = _request_reason(q) or (narrowing.reason() if narrowing.terms() else "")
+    return dataclasses.replace(plan, leg=vector_index_read.with_would_skip(plan.leg, would))
+
+
+async def _plan_leg(
+    q: SearchQuery,
+    state: methods.MethodState,
+    where: Sequence[str],
+    params: Mapping[str, Any],
+    *,
+    ch: _CHClient,
+) -> MemoryLegPlan:
     scan = await _scan(ch)
     serves, reason = _index_serves(state)
     if not serves:
@@ -424,7 +450,7 @@ async def past_leg(org: str, namespace: str, scope: str, *, ch: _CHClient) -> Me
     scan = await _scan(ch)
     serves, reason = _index_serves(state)
     reason = vi.SKIP_VERSION_RESOLVED if serves else reason
-    return MemoryLegPlan(LegPlan(namespace, scan, reason), scan)
+    return MemoryLegPlan(LegPlan(namespace, scan, reason), scan, scope=scope)
 
 
 def _graph_state(
@@ -497,7 +523,7 @@ async def _graph(q: SearchQuery, count: int, fallback: str | None, scan: Method)
         return _scanned(q, scan, vi.SKIP_FAILED)
     full = sum(int(r["n"]) for r in rows) >= count
     leg = LegPlan(q.namespace, "hnsw", count=count, fallback=fallback)
-    return MemoryLegPlan(leg, scan, tuple(map(_fact_key, rows)), full)
+    return MemoryLegPlan(leg, scan, tuple(map(_fact_key, rows)), full, scope=q.scope)
 
 
 async def _narrowed_count(
@@ -603,7 +629,7 @@ async def _clustered(
         return _scanned(q, scan, vi.SKIP_FAILED)
     full = sum(int(r["n"]) for r in rows) >= count
     leg = LegPlan(q.namespace, "ivf", count=count, fallback=fallback)
-    return MemoryLegPlan(leg, scan, tuple(map(_fact_key, rows)), full, clamped)
+    return MemoryLegPlan(leg, scan, tuple(map(_fact_key, rows)), full, clamped, scope=q.scope)
 
 
 class PeerKeys(NamedTuple):
@@ -1008,32 +1034,40 @@ class ChunkPlan:
 
 
 _CHUNK_SCAN: Final = ChunkPlan()
+# A chunk leg's plan, and why the scan serves it where the chunk scope names a graph or
+# clusters or the request keeps them from it; None where they serve.
+_ChunkLeg = tuple[ChunkPlan, str | None]
 
 
-def _noted_scan(q: SearchQuery, reason: str) -> ChunkPlan:
+def _noted_scan(q: SearchQuery, reason: str) -> _ChunkLeg:
     """The scan of a namespace whose chunk graph does not serve for a reason that is no
     part of how the method works (`vi.NOTED_SKIPS`), noted in `degraded` for the request's
     own leg, as `record` notes the fact leg's."""
     if q.reports_vector_leg:
         degradations.partial("memory.search", "chunk_index_fallback", reason)
-    return _CHUNK_SCAN
+    return _CHUNK_SCAN, reason
 
 
-def _scans_chunks(q: SearchQuery) -> bool:
-    """Whether no chunk graph serves this request, whatever its state. The graph's rows
-    hold the namespace's own chunks and their identity alone: a readable shadow's
-    chunks, a run, and the tests of a chunk's parent that keep few of its chunks (a
-    required tag, a pack's repositories, a named private note) are not in them, and
-    label removals hide rows no count of them weighs. An excluded tag, the exclusion of
-    private notes and the parents the read does not serve leave few chunks out: stage 1
-    applies them, and a page they leave short falls to the scan."""
+def _chunk_request_reason(q: SearchQuery) -> str:
+    """Why no chunk graph serves this request, whatever its state; '' when one may. The
+    graph's rows hold the namespace's own chunks and their identity alone: a readable
+    shadow's chunks, a run, and the tests of a chunk's parent that keep few of its chunks
+    (a required tag, a pack's repositories, a named private note) are not in them
+    (`filtered`), and label removals hide rows no count of them weighs (`permission`). An
+    excluded tag, the exclusion of private notes and the parents the read does not serve
+    leave few chunks out: stage 1 applies them, and a page they leave short falls to the
+    scan."""
     labels = label_of(q)
-    if label_scope.read_names(labels, table=CHUNKS) != [q.namespace] or labels.narrows:
-        return True
     hard = hard_tag_filter(q)
-    return bool(
-        q.run_id is not None or q.repo_tags or q.private_tag or (hard is not None and hard.tags)
-    )
+    if (
+        label_scope.read_names(labels, table=CHUNKS) != [q.namespace]
+        or q.run_id is not None
+        or q.repo_tags
+        or q.private_tag
+        or (hard is not None and hard.tags)
+    ):
+        return vi.SKIP_FILTERED
+    return vi.SKIP_PERMISSION if labels.narrows else ""
 
 
 def _chunk_identity(q: SearchQuery) -> tuple[list[str], dict[str, Any]]:
@@ -1061,22 +1095,54 @@ async def chunk_candidates(q: SearchQuery, limit: int, *, ch: _CHClient) -> Chun
     """How the chunk leg's stage 1 of `limit` rows reads the request's namespace: the
     chunk rows its graph or its clusters propose, or the scan. The chunk index follows
     the namespace's memory scopes (`IndexSpec.follows`). An unreadable state serves the
-    scan."""
+    scan. The request's own leg is noted for its ledger row (`_note_chunk_leg`)."""
     state = await methods.method_for(
         q.org, q.namespace, "memory", CHUNKS_SCOPE, spec=MEMORY_CHUNK_INDEX
     )
-    if budget.switched_off() or state.serving not in INDEXED_METHODS or _scans_chunks(q):
-        return _CHUNK_SCAN
+    plan, reason = await _chunk_plan(q, state, limit, ch)
+    if q.reports_vector_leg:
+        _note_chunk_leg(q, state, plan, reason)
+    return plan
+
+
+def _note_chunk_leg(
+    q: SearchQuery, state: methods.MethodState, plan: ChunkPlan, reason: str | None
+) -> None:
+    """Note the chunk leg as the memory class's `chunks` scope
+    (`request_work.note_vector_leg`): the method that ranked its chunks, why the scan did
+    where the scope names a graph or clusters, and why a graph could not serve it
+    whatever the scope's state (`vector_index_read.with_would_skip`): on a scope no graph
+    serves, the request's own reason or the identity terms a scan weighs no share of, as
+    `plan_leg` names the fact leg's."""
+    method = state.serving if plan.chunks is not None else methods.scan_method(CHUNKS)
+    would = ""
+    if budget.switched_off() or state.serving != "hnsw":
+        would = _chunk_request_reason(q) or (vi.SKIP_FILTERED if _chunk_identity(q)[0] else "")
+    leg = vector_index_read.with_would_skip(LegPlan(q.namespace, method, reason), would)
+    request_work.note_vector_leg(
+        q.namespace, "memory", CHUNKS_SCOPE, leg.method, leg.skipped, leg.would_skip
+    )
+
+
+async def _chunk_plan(
+    q: SearchQuery, state: methods.MethodState, limit: int, ch: _CHClient
+) -> _ChunkLeg:
+    """`chunk_candidates`' plan under the chunk scope's `state`, with why the scan serves
+    it (`_ChunkLeg`), as `plan_leg` names the fact leg's."""
+    serves, reason = _index_serves(state)
+    if not serves:
+        return _CHUNK_SCAN, reason
+    if reason := _chunk_request_reason(q):
+        return _CHUNK_SCAN, reason
     if state.serving == "ivf":
         return await _chunk_clustered(q, limit, ch)
     verified = await index_state.verified_states(MEMORY_CHUNK_INDEX, q.org)
-    if verified is None:
+    # The chunk index's one build unit of the namespace.
+    graph = _graph_state(verified, (q.namespace, ""), q.embedding_model, len(q.query_vec))
+    if graph == vi.SKIP_UNVERIFIED:
         return _noted_scan(q, vi.SKIP_UNVERIFIED)
-    unit = (q.namespace, "")  # the chunk index's one build unit of the namespace
-    if unit not in verified.states:
-        return _CHUNK_SCAN
-    if verified.refusal(*unit, model=q.embedding_model, width=len(q.query_vec)):
-        return _CHUNK_SCAN
+    if isinstance(graph, str):
+        return _CHUNK_SCAN, graph
     if (q.org, q.namespace, CHUNKS_SCOPE) in _skips:
         return _noted_scan(q, vi.SKIP_FAILED)
     count = await _chunk_narrowed_count(
@@ -1088,10 +1154,10 @@ async def chunk_candidates(q: SearchQuery, limit: int, *, ch: _CHClient) -> Chun
         scope=CHUNKS_SCOPE,
         span="ch.query.memory_chunk_vector_counts",
     )
-    if count is None:
-        return _CHUNK_SCAN
-    if _merging(verified.states[unit], count):
-        return _CHUNK_SCAN
+    if isinstance(count, str):
+        return _CHUNK_SCAN, count
+    if _merging(graph, count):
+        return _CHUNK_SCAN, vi.SKIP_MERGING
     return await _chunk_graph(q, count)
 
 
@@ -1104,18 +1170,18 @@ async def _chunk_narrowed_count(
     kept: Callable[..., Awaitable[int]],
     scope: str,
     span: str,
-) -> int | None:
+) -> int | str:
     """The candidates a read of the namespace's chunks for a stage 1 of `limit` rows
     asks for (`_chunk_count`), raised for the postfilter when the request's identity
-    terms (`_chunk_identity`) may keep less than every row (`_share_count`); None, the
-    scan, when `limit` passes the ceiling, the terms keep less than
-    `vector_filter_postfilter_min_share` of the rows, or a count failed. `rows` counts
-    the namespace's rows of the graph or the copy and `kept` those the terms keep, as
-    `chunk_vector_index.index_rows_count` and `kept_count` do, each answer kept under
-    `scope`."""
+    terms (`_chunk_identity`) may keep less than every row (`_share_count`); or why the
+    scan serves instead: `page_size` when `limit` passes the ceiling, `filtered` when the
+    terms keep less than `vector_filter_postfilter_min_share` of the rows or a count
+    failed. `rows` counts the namespace's rows of the graph or the copy and `kept` those
+    the terms keep, as `chunk_vector_index.index_rows_count` and `kept_count` do, each
+    answer kept under `scope`."""
     count = _chunk_count(limit)
     if count is None:
-        return None
+        return vi.SKIP_PAGE_SIZE
     terms, params = _chunk_identity(q)
     if not terms:
         return count
@@ -1124,8 +1190,9 @@ async def _chunk_narrowed_count(
             span, _chunk_share(q, terms, params, ch, rows=rows, kept=kept, scope=scope)
         )
     except CountFailed:
-        return None
-    return _share_count(share, count)
+        return vi.SKIP_FILTERED
+    asked = _share_count(share, count)
+    return vi.SKIP_FILTERED if asked is None else asked
 
 
 async def _chunk_share(
@@ -1159,7 +1226,7 @@ async def _chunk_share(
     return None if total_rows is None or kept_rows is None else kept_rows / total_rows
 
 
-async def _chunk_graph(q: SearchQuery, count: int) -> ChunkPlan:
+async def _chunk_graph(q: SearchQuery, count: int) -> _ChunkLeg:
     """The plan of a namespace whose chunk graph serves: the chunk rows its read
     proposes, or the scan, noted `failed`, when the read fails, which this process then
     skips for `INDEX_SKIP_SECONDS`."""
@@ -1188,10 +1255,10 @@ async def _chunk_graph(q: SearchQuery, count: int) -> ChunkPlan:
         (str(r["session_id"]), int(r["chunk_index"]), str(r["sha"]), float(r["distance"]))
         for r in rows
     )
-    return ChunkPlan(chunks, full=sum(int(r["n"]) for r in rows) >= count)
+    return ChunkPlan(chunks, full=sum(int(r["n"]) for r in rows) >= count), None
 
 
-async def _chunk_clustered(q: SearchQuery, limit: int, ch: _CHClient) -> ChunkPlan:
+async def _chunk_clustered(q: SearchQuery, limit: int, ch: _CHClient) -> _ChunkLeg:
     """How stage 1 reads a namespace whose chunk clusters serve: the chunk rows the
     clustered read of its coded copy proposes (`vector_copy.candidates`), under the
     chunk graph's refusals over the copy's rows, or the scan, noted `failed`, when the
@@ -1211,8 +1278,8 @@ async def _chunk_clustered(q: SearchQuery, limit: int, ch: _CHClient) -> ChunkPl
         scope=f"{IVF_SCOPE}{CHUNKS_SCOPE}",
         span="ch.query.memory_chunk_ivf_counts",
     )
-    if count is None:
-        return _CHUNK_SCAN
+    if isinstance(count, str):
+        return _CHUNK_SCAN, count
     try:
         cids, multiplier, _clamped = await _probes(
             MEMORY_CHUNK_INDEX, q.org, q.namespace, CHUNKS_SCOPE, q.embedding_model, q.query_vec
@@ -1243,7 +1310,7 @@ async def _chunk_clustered(q: SearchQuery, limit: int, ch: _CHClient) -> ChunkPl
         (str(r["session_id"]), int(r["chunk_index"]), str(r["sha"]), float(r["distance"]))
         for r in rows
     )
-    return ChunkPlan(chunks, full=sum(int(r["n"]) for r in rows) >= count)
+    return ChunkPlan(chunks, full=sum(int(r["n"]) for r in rows) >= count), None
 
 
 def record(plan: MemoryLegPlan) -> None:
@@ -1254,4 +1321,10 @@ def record(plan: MemoryLegPlan) -> None:
     answer, or of the count of a namespace the request's audience cut, records nothing
     (`SearchQuery.reports_vector_leg`)."""
     clamped = {plan.leg.namespace: plan.clamped} if plan.clamped else None
-    vector_index_read.record(vector_index_read.Plan((plan.leg,)), clamped, op="memory.search")
+    vector_index_read.record(
+        vector_index_read.Plan((plan.leg,)),
+        clamped,
+        op="memory.search",
+        cls="memory",
+        scope=plan.scope,
+    )

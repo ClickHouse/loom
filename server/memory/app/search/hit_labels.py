@@ -49,17 +49,18 @@ async def label_memory_hits(org: str, namespace: str, hits: Sequence[_MemorySear
 
 async def _homes(org: str, stored: Collection[str]) -> dict[str, str]:
     """The namespace to label a row served under each of `stored` by: its derived shadow
-    when the request's label scope reads a row of that shadow, else the namespace itself.
-    The request keeps each scope it built (`label_scope.scope`), so a search over the same
-    namespaces pays nothing here, and a page served from parked hits, which builds none,
-    reads it. Empty when the scope cannot be read: every hit then reads `unknown`."""
+    when the request's label scope reads a row of that shadow, the caller's own rows of it
+    included, else the namespace itself. The request keeps each scope it built
+    (`label_scope.scope`), so a search over the same namespaces pays nothing here, and a
+    page served from parked hits, which builds none, reads it. Empty when the scope cannot
+    be read: every hit then reads `unknown`."""
     try:
         scope = await label_scope.scope(org, stored)
     except Exception as e:  # noqa: BLE001 — an unread scope labels the hits unknown and never fails the read
         log.warning("label scope in %s not read: %s", log_value(org), error_summary(e))
         degradations.partial("audience_label", "labels_unknown", error_summary(e))
         return {}
-    shadows = set(label_scope.reads_shadows(scope, stored))
+    shadows = set(label_scope.reads_shadows(scope, stored, table="loom.memory"))
     return {ns: shadow if (shadow := naming.shadow_of(ns)) in shadows else ns for ns in stored}
 
 

@@ -19,6 +19,7 @@ import server.memory.store as memory_repo
 from server.auth import authz, reach
 from server.core import pg
 from server.core.read_envelope import Coverage
+from server.knowledge.app import coverage_tally
 from server.memory.api.models_crud import (
     MemoryGetByIdInput,
     MemoryGetByIdOutput,
@@ -90,6 +91,27 @@ def test_a_namespace_the_audience_cut_reads_the_leg_partly_and_counts_nothing() 
     assert not cov.complete
     assert cov.withheld == {}
     assert cov.legs[0].state == "partial"
+
+
+def test_a_read_that_counted_for_its_audience_reads_partly_only_for_what_went_uncounted() -> None:
+    """A record read for an audience counts what the audience withheld for its label in
+    its tally: the count is the answer's, and the leg reads searched whatever namespace
+    the label sets named that the audience cut, unless part of the cost went uncounted or
+    no count covers it (`lost`). Fails when a counted read still reads partial, or an
+    uncounted one reads searched."""
+    with _audience_bound(), coverage_tally.collect() as tally:
+        reach.note_withheld("acme-finance")
+        reach.note_label_withheld(frozenset({"support~derived"}))
+        coverage_tally.add_withheld("label", {("support", "r1")})
+        uncounted = present_read_coverage(1, tally=tally)
+        coverage_tally.labels_counted({"support~derived"})
+        counted = present_read_coverage(1, tally=tally)
+        lost = present_read_coverage(1, tally=tally, lost=True)
+    assert [leg.state for leg in uncounted.legs] == ["partial"]
+    assert [leg.state for leg in counted.legs] == ["searched"]
+    assert [leg.state for leg in lost.legs] == ["partial"]
+    assert uncounted.withheld == counted.withheld == lost.withheld == {"label": 1}
+    assert not counted.complete
 
 
 # An id held where the request's audience does not read, one held where the caller does
@@ -268,7 +290,7 @@ def test_record_reads_answer_the_block(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(records, "_records_by_ids", _by_ids)
     monkeypatch.setattr(records.label_scope, "scope", _scope)
-    monkeypatch.setattr(records, "_build_record_query", lambda *_: ("SELECT 1", {}))
+    monkeypatch.setattr(records, "_build_record_query", lambda *_, **__: ("SELECT 1", {}))
     monkeypatch.setattr(
         records, "get_client", lambda: _Rows([{"record_id": RID, "memory_key": "refunds"}])
     )

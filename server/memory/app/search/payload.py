@@ -9,6 +9,7 @@ import logging
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, NamedTuple
 
 from server.core import label_scope, pg
@@ -19,8 +20,13 @@ from server.core.naming import SENTINEL, target_of
 from server.core.read_envelope import current_budget
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_and
-from server.memory.api.models_search import SEARCH_BODY_BUDGET_MAX
+from server.memory.api.models_search import (
+    SEARCH_BODY_BUDGET_MAX,
+    MemorySearchInput,
+    _MemorySearchHit,
+)
 from server.memory.app.read_receipts import note_memory, note_row
+from server.memory.app.search.knobs import _ground_relative_excerpts_enabled
 from server.memory.app.search.named_memories import (
     MemoryTerm,
     links_of,
@@ -33,21 +39,23 @@ from server.memory.app.search.request import apply_explain_default
 from server.memory.app.search.tiers import _reader_user_id
 from server.memory.app.search_tag_filter import RowTags, stamp_row_tags, tags_of_hit
 from server.memory.app.search_tag_filter import read_row_tags as _read_row_tags
+from server.memory.domain import recall
 from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT
-from server.memory.domain.decision_schema import is_whole_row
-from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt
-from server.memory.domain.memory_kinds import served_by_its_head
+from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt, excerpt_value, query_snippet
+from server.memory.domain.memory_kinds import served_by_its_head, served_whole
 from server.memory.domain.probation import is_probationary, turn_is_probationary
 from server.memory.domain.provenance import strictest_of
 from server.memory.domain.redaction_lineage import is_content_hash
-from server.memory.domain.search_types import is_shared_row
+from server.memory.domain.search_types import hit_row, is_shared_row
 from server.memory.domain.sensitivity import reads_high, value_reads_high
 from server.memory.domain.trust import live_sha256, row_content_sha256
 from server.memory.store import pg_memory
+from server.memory.store.rows import identity_key
 from server.memory.store.usage import LABEL_KEPT, USAGE_WINDOW, usage_window_params
 from server.observability import degradations
 
 log = logging.getLogger(__package__)
+SNIPPET_SCAN_CHARS = SEARCH_BODY_BUDGET_MAX * 4
 
 
 def _resolve_relative_words(hits: list[Any]) -> None:
@@ -70,6 +78,8 @@ def _resolve_relative_words(hits: list[Any]) -> None:
             # facts. The write-time note carries the session-relative words.
             new = resolve_relative_phrase(text, anchor)
             if new != text:
+                if len(text) >= EXCERPT_LIMIT and isinstance(h, _MemorySearchHit):
+                    h._clipped_before_dates = True
                 h.content_excerpt = new
         except Exception as exc:  # noqa: BLE001 — a rendering nicety never breaks a search
             degradations.partial("memory.search", "relative_dates_unresolved", exc)
@@ -116,7 +126,7 @@ async def _usage_rows(
 ) -> list[dict[str, Any]]:
     """`_usage_rows_sql`'s rows of `keys` in the namespaces `nss`."""
     params: dict[str, Any] = {"org": org, "keys": keys, **scope_params}
-    names = await label_scope.where(params, org=org, targets=nss)
+    names = await label_scope.where(params, org=org, targets=nss, table="loom.memory")
     return await ch.query_all(_usage_rows_sql(scope_params, names), params)
 
 
@@ -162,9 +172,11 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
     `greatest(folded, write-time base)` like the leg), `used_count` (an agent's label),
     `used_cited_count` (memory.ask's own credit), `harm_count`, `evidence_count`,
     `acted_count` and `pinned`. Three keyed statements over the served fact keys only; chunk /
-    digest / derived hits read 0 / false. Off (the default) this touches nothing, so a client
-    that never asked sees its payload unchanged. Fail-open: a failed read leaves zeros rather
-    than failing the search."""
+    digest / derived hits read 0 / false. A hit's row is the one in the namespace it is stored
+    in (`hit_row`), a labelled row's shadow, where the hit names its target; the ledger holds
+    such a row's credits under either name, so they are matched by target and row id. Off
+    (the default) this touches nothing, so a client that never asked sees its payload
+    unchanged. Fail-open: a failed read leaves zeros rather than failing the search."""
     if not bool(getattr(input, "include_usage", False)) or not hits:
         return 0
     for h in hits:
@@ -179,10 +191,9 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
     ]
     if not facts:
         return 0
-    nss = sorted(
-        {str(getattr(h, "namespace", "") or input.namespace) for h in facts} | set(namespaces or [])
-    )
-    keys = sorted({str(h.memory_key) for h in facts})
+    idents = [(hit_row(h, input.namespace)[0], str(h.memory_key)) for h in facts]
+    nss = sorted({target_of(ns) for ns, _k in idents} | set(namespaces or []))
+    keys = sorted({key for _ns, key in idents})
     rows_by_key: dict[tuple[str, str], dict[str, Any]] = {}
     counts_by_key: dict[tuple[str, str], dict[str, int]] = {}
     folded_by_key: dict[tuple[str, str], int] = {}
@@ -204,19 +215,19 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
             ns, key = str(r["namespace"]), str(r["memory_key"])
             rows_by_key[(ns, key)] = r
             for mid in r.get("mids") or []:
-                key_of_mid[(ns, str(mid))] = (ns, key)
+                key_of_mid[(target_of(ns), str(mid))] = (ns, key)
         if key_of_mid:
             counts = await ch.query_all(
                 _USAGE_COUNTS_SQL,
                 {
                     "org": input.org,
-                    "nss": nss,
+                    "nss": sorted(set(nss) | {ns for ns, _k in rows_by_key}),
                     "ids": [m for _ns, m in key_of_mid],
                     **usage_window_params(),
                 },
             )
             for c in counts:
-                owner = key_of_mid.get((str(c["namespace"]), str(c["mid"])))
+                owner = key_of_mid.get((target_of(str(c["namespace"])), str(c["mid"])))
                 if owner is None:
                     continue
                 acc = counts_by_key.setdefault(owner, dict.fromkeys(_USAGE_COUNTERS, 0))
@@ -241,8 +252,7 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
         log.warning("memory.search: include_usage read failed: %s", e)
         return 0
     filled = 0
-    for h in facts:
-        ident = (str(getattr(h, "namespace", "") or input.namespace), str(h.memory_key))
+    for h, ident in zip(facts, idents, strict=True):
         row = rows_by_key.get(ident)
         if row is None:
             continue
@@ -365,6 +375,9 @@ def _get_call(h: Any, input: Any) -> str:
         fields += [
             (n, v) for n, v in (("user_id", user_id), ("session_id", session_id)) if v != SENTINEL
         ]
+    if getattr(input, "as_of", None) is not None or getattr(input, "known_as_of", None) is not None:
+        # A historical excerpt must lead back to the revision it quotes.
+        fields.append(("version", str(h.version)))
     args = (f"{name}={_call_value(value)}" for name, value in fields)
     return f"memory.get({', '.join(args)})"
 
@@ -429,10 +442,23 @@ async def _expand_unit_bodies(
         or getattr(input, "_merged_into_parent", False)
     ):
         return (0, 0, 0)
+    budget = int(getattr(input, "body_budget_tokens", 4000) or 4000)
+    bodied = await _read_bodies(hits, input, prefer_entities, checked_page=checked_page)
+    return await _spend_bodies(bodied, budget, input)
+
+
+async def _read_bodies(
+    hits: list[Any],
+    input: Any,
+    prefer_entities: list[str] | None = None,
+    *,
+    checked_page: bool = False,
+    max_value_chars: int | None = None,
+) -> _Bodied:
+    """Read each fact's value under its writer's identity, or its own shared copy."""
     from server.memory.store import Identity, get_many_by_keys
     from server.memory.store import shared as shared_repo
 
-    budget = int(getattr(input, "body_budget_tokens", 4000) or 4000)
     read_sid = str(getattr(input, "session_id", None) or "-")
 
     def _ns(h: Any) -> str:
@@ -462,16 +488,27 @@ async def _expand_unit_bodies(
         else:
             by_writer.setdefault(_writer(h), []).append(h)
 
+    # Concurrent reads share one allowance. Check the stored JSON before
+    # decoding or hashing it, including the copies in shared namespaces.
+    groups = len(by_writer) + len(copies_by_ns)
+    share = max_value_chars // groups if groups and max_value_chars is not None else None
+
+    read_many = (
+        get_many_by_keys if share is None else partial(get_many_by_keys, max_value_chars=share)
+    )
+
     async def _read(writer: tuple[str, str, str, str], group: list[Any]) -> list[Any]:
         ns, agent, user_id, sid = writer
         try:
-            return await get_many_by_keys(
+            return await read_many(
                 Identity(org=input.org, namespace=ns, agent=agent, user_id=user_id, session_id=sid),
                 [str(h.memory_key) for h in group],
                 scope=request_scope(),
                 exclude_high_sensitivity=True,
             )
         except Exception as e:  # noqa: BLE001 — a body read never fails a search
+            if share is not None and isinstance(e, TimeoutError):
+                return []  # The optional batch exceeded its hydration budget.
             degradations.partial("memory.search", "unit_bodies_unread", e)
             log.debug("unit bodies read failed for %s/%s: %s", ns, sid, e)
             return []
@@ -484,7 +521,12 @@ async def _expand_unit_bodies(
             log.debug("unit bodies shared read failed for %s: %s", ns, e)
             return {}
         out: dict[str, _Copy] = {}
+        left = share
         for key, (value, version) in got.items():
+            if left is not None:
+                if len(value) > left:
+                    continue
+                left -= len(value)
             try:
                 text = _value_text(json.loads(value))
             except ValueError:  # that copy alone is left its clip
@@ -549,7 +591,106 @@ async def _expand_unit_bodies(
                 h._body_unconfirmed = True
                 text, read = None, None
             bodied.append((h, text, 0 if text is None else max(1, len(text) // 4), read))
-    return await _spend_bodies(bodied, budget, input)
+    return bodied
+
+
+def _set_excerpt(hit: Any, text: str, input: Any, *, value: str | None = None) -> None:
+    """A summary served short keeps its read call whichever limit cut it first."""
+    previous = getattr(hit, "content_excerpt", "")
+    if text == previous:
+        return
+    hit.content_excerpt = text
+    if text and getattr(input, "short_summaries", False) and served_by_its_head(hit):
+        if getattr(input, "snippet_chars", None) is not None:
+            whole = value if value is not None else excerpt_value(previous, hit.memory_key)
+            if text == whole:
+                return  # Only the key or JSON quoting was removed.
+        hit.body_truncated = True
+        hit.next = _get_call(hit, input)
+
+
+def _resolve_dates(hits: list[_MemorySearchHit], input: MemorySearchInput) -> int:
+    """Resolve an event day first, then ground any remaining bare relative phrase."""
+    from server.memory.domain.reader_dates import ground_hits
+
+    _resolve_relative_words(hits)
+    return ground_hits(hits) if _ground_relative_excerpts_enabled(input) else 0
+
+
+async def _snippet_bodies(hits: list[_MemorySearchHit], input: MemorySearchInput) -> _Bodied:
+    """Read clipped hits in rank order, stopping when another clip cannot fit."""
+    left = SNIPPET_SCAN_CHARS
+    rows: _Bodied = []
+    # Limit the keys fetched together even when the store rejects an oversized batch.
+    width = 8
+    for start in range(0, min(len(hits), SNIPPET_SCAN_CHARS // EXCERPT_LIMIT), width):
+        if left < EXCERPT_LIMIT:
+            break
+        batch = hits[start : start + min(width, left // EXCERPT_LIMIT)]
+        for row in await _read_bodies(batch, input, max_value_chars=left):
+            text = row[1]
+            if text is not None and len(text) <= left:
+                left -= len(text)
+                rows.append(row)
+    return rows
+
+
+async def _apply_snippets(
+    hits: list[_MemorySearchHit],
+    input: MemorySearchInput,
+    *,
+    read_clipped: bool = True,
+    dates_resolved: bool = False,
+) -> int | None:
+    """Fit the served revision, returning the grounded count or None for ordinary bodies."""
+    chars = input.snippet_chars
+    if chars is None or input.bodies not in ("full", "excerpt"):
+        return None
+    if input._merged_into_parent:
+        return 0  # Keep the clip intact until the parent scores it under its own query.
+    terms = recall.query_tokens(input.query)
+    eligible = [h for h in hits if not served_whole(h)]
+    clipped = [
+        h
+        for h in eligible
+        if (len(h.content_excerpt) >= EXCERPT_LIMIT or h._clipped_before_dates)
+        and h._row_identity is not None
+        and not h._row_chunk
+        and not h.governed
+        and (h.version or h._row_version)
+    ]
+    values: dict[int, str] = {}
+    if read_clipped and terms and clipped:
+        from server.memory.domain.search_types import hit_row
+
+        for h, text, _, row in await _snippet_bodies(clipped, input):
+            if text is None or row.version != (h._row_version or h.version):
+                continue
+            if not isinstance(row, _Copy):
+                ns, key = hit_row(h, input.namespace)
+                if identity_key(row) != (input.org, ns, *h._row_identity, key):
+                    continue
+            # A parked hit keeps the digest but not the guidance head's version.
+            # Its own version was checked above.
+            served = h._guidance_content_sha256 or h._row_content_sha256
+            if served and served != (
+                row.sha256 if isinstance(row, _Copy) else row_content_sha256(row)
+            ):
+                continue
+            if not await _copy_reads_high(h, text):
+                values[id(h)] = text
+    # The anchor belongs to the first relative phrase of the original text.
+    # Cutting first could assign it to a later event instead.
+    grounded = 0 if dates_resolved else _resolve_dates(hits, input)
+    for hit in eligible:
+        value = values.get(id(hit))
+        if value is not None:
+            whole = hit.model_copy(update={"content_excerpt": value})
+            _resolve_dates([whole], input)
+            value = whole.content_excerpt
+        snippet = query_snippet(hit.content_excerpt, terms, chars, value=value, key=hit.memory_key)
+        _set_excerpt(hit, snippet, input, value=value)
+    return grounded
 
 
 def _fills(bodied: _Bodied, cap: int) -> set[int]:
@@ -936,6 +1077,12 @@ def _apply_bodies(hits: list[Any], input: Any) -> int:
     apply_explain_default(hits, input)
     bodies = getattr(input, "bodies", "full") or "full"
     short = bool(getattr(input, "short_summaries", False))
+    if (
+        bodies in ("full", "excerpt")
+        and getattr(input, "snippet_chars", None) is not None
+        and input._merged_into_parent
+    ):
+        return 0
     if bodies in ("unit", "source") or (bodies == "full" and not short) or not hits:
         return 0
     from server.settings import settings as _s
@@ -944,21 +1091,20 @@ def _apply_bodies(hits: list[Any], input: Any) -> int:
     shortened = 0
     for h in hits:
         body = getattr(h, "content_excerpt", "") or ""
-        tags = getattr(h, "_row_tags", None) or ()
         summary = short and served_by_its_head(h)
         if bodies == "none":
             new = ""
-        elif is_whole_row(str(getattr(h, "memory_type", "") or ""), tags):
+        elif served_whole(h):
             new = body
         elif bodies == "excerpt" or summary:
-            new = body if len(body) <= limit else body[: limit - 1] + "…"
+            # The excerpt limit can be smaller than the window the caller requested.
+            if getattr(input, "snippet_chars", None) is not None:
+                new = query_snippet(body, recall.query_tokens(input.query), limit, key=h.memory_key)
+            else:
+                new = body if len(body) <= limit else body[: limit - 1] + "…"
         else:
             new = body
-        if new != body:
-            h.content_excerpt = new
-            if summary and new:
-                h.body_truncated = True
-                h.next = _get_call(h, input)
+        _set_excerpt(h, new, input)
         # a summary the iterative retry's pass clipped is served short here too
         shortened += bool(summary and getattr(h, "body_truncated", False))
     return shortened

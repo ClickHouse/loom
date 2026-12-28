@@ -890,6 +890,23 @@ async def _vector_retirement(ch: RecordingCH, c: dict[str, Any]) -> None:
     await reemit_embedding_rows_for_keys([(key, {"expires_at": None})], ch=ch)
 
 
+async def _vector_method_watch(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The vector method threshold watch's reads: the scope sizes of every vector base
+    table, the rows and parts of every graph table, the ledger's vector legs and conflict
+    check p95, and the threshold and not-helping slots of every org, of one org and of one
+    namespace."""
+    from server.core.vectors.index.classes import VECTOR_CLASSES
+    from server.knowledge.store import vector_method_watch as store
+
+    await store.scope_rows(model="m", ch=ch)
+    await store.graph_rows(ch=ch)
+    await store.ledger_legs(window_s=3600, ch=ch)
+    await store.conflict_p95(window_s=3600, ch=ch)
+    await store.report_slots(ch=ch)
+    await store.report_slots(ORG, ch=ch)
+    await store.namespace_slots(ORG, NS, VECTOR_CLASSES, ch=ch)
+
+
 async def _kind_records(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A kind's record retired with its writer's row and a decision's superseded once none
     of its rows stands (under Postgres a reconcile's, against the writers whose heads the
@@ -1406,6 +1423,12 @@ def cases() -> list[Case]:
             "server.memory.store.embeddings",
             _vector_retirement,
             {"bare": (False, True)},
+        ),
+        Case(
+            "workers.vector_method_watch",
+            "server.knowledge.store.vector_method_watch",
+            _vector_method_watch,
+            {},
         ),
         Case("boot.authority_record", "server.core.pg_profile", _authority_record, {}),
         Case("cli.export_shadow_probe", "server.cli.instance_export", _export_shadow_probe, {}),
