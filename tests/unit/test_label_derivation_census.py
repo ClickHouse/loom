@@ -458,6 +458,10 @@ UNLABELLED: dict[str, str] = {
         "copies a skill of another namespace into the namespace with no label; a source with a default label is refused"
     ),
     "skill.save": "stores a skill in the namespace",
+    "working_memory.compact": (
+        "refuses labelled blocks and labelled writes before offloading to unlabelled "
+        "loom.context_blobs"
+    ),
 }
 
 # Ops that compute their write's label from the writer's reads and declarations, as an op

@@ -33,10 +33,50 @@ export const DEFAULT_MAX_LINES = 800;
 // Read-window cap. A RANGED read (offset/limit given) of an indexed file,
 // unchanged since the indexed commit, whose span is longer than this many
 // lines is refused with the declarations in its lines; 0 = off, the default
-// until a bench sets one. The cap has a per-session, per-file budget so a
+// until a limit is set. The cap has a per-session, per-file budget so a
 // model that insists is never denied the same file forever.
 export const DEFAULT_READ_CAP = 0;
 export const READ_CAP_DENIALS_PER_FILE = 2;
+
+// A whole-file line count or a ranged-read cap from the environment, then
+// ~/.loom/config.json, then the default. A value that is not an integer in
+// range is skipped, so a bad setting leaves the default in force. A boolean
+// and a blank string are not integers: Number(true) is 1 and Number(" ") is 0.
+function shuntLimit(raw, max = Number.MAX_SAFE_INTEGER) {
+  if (typeof raw !== "number" && typeof raw !== "string") return null;
+  if (typeof raw === "string" && raw.trim() === "") return null;
+  const n = Number(raw);
+  if (!Number.isSafeInteger(n) || n < 0 || n > max) return null;
+  return n;
+}
+
+/** `{maxLines, readWindow, maxLinesFrom, readWindowFrom}`. `env` wins over
+ *  `config` (`shunt_max_lines`, `shunt_read_cap`); either may be unset. */
+export function shuntLimits(env = process.env, config = {}) {
+  // The installer's ceiling applies only to saved settings.
+  const maxEnv = shuntLimit(env.LOOM_SHUNT_MAX_LINES);
+  const maxCfg = shuntLimit(config.shunt_max_lines, 100000);
+  const readEnv = shuntLimit(env.LOOM_SHUNT_READ_CAP);
+  const readCfg = shuntLimit(config.shunt_read_cap, 100000);
+  return {
+    maxLines: maxEnv ?? maxCfg ?? DEFAULT_MAX_LINES,
+    readWindow: readEnv ?? readCfg ?? DEFAULT_READ_CAP,
+    maxLinesFrom: maxEnv != null ? "env" : maxCfg != null ? "config" : "default",
+    readWindowFrom: readEnv != null ? "env" : readCfg != null ? "config" : "default",
+  };
+}
+
+/** Only a definite miss warrants advice. A lookup that timed out stays silent. */
+export function skipNoticeText(reason, { repo = "" } = {}) {
+  const fix = "Use Repositories → Add repository in the dashboard or ask your operator to index it.";
+  if (reason === "no_remote") {
+    return "This checkout has no git remote Loom can match, so Read and Grep run locally. Add a remote first. " + fix;
+  }
+  if (reason === "not_indexed") {
+    return (repo || "This repository") + " is not in this Loom's code index, so Read and Grep run locally. " + fix;
+  }
+  return "";
+}
 
 // The token budget of the code.outline call behind a read refusal: the
 // refusal carries every declaration of the lines asked for, so a file whose

@@ -3201,6 +3201,10 @@
               "body",
               "options"
             ],
+            "compact": [
+              "body",
+              "options"
+            ],
             "delete": [
               "body",
               "options"
@@ -3618,6 +3622,7 @@
           "situation",
           "token_budget",
           "top_k",
+          "snippet_chars",
           "mode",
           "startup_pins_only",
           "include_knowledge",
@@ -4859,6 +4864,7 @@
           "auto_touch",
           "namespace_scope",
           "bodies",
+          "snippet_chars",
           "body_budget_tokens",
           "recipe",
           "hyde",
@@ -5791,6 +5797,9 @@
           "addition",
           "block_key",
           "separator",
+          "on_overflow",
+          "compact_summary",
+          "ttl_seconds",
           "user_id",
           "session_id",
           "run_id",
@@ -5807,6 +5816,21 @@
           "user_id",
           "session_id",
           "agent_id"
+        ],
+        "compact": [
+          "block_key",
+          "replace_prefix_chars",
+          "target_text",
+          "keep_tail_chars",
+          "summary",
+          "ttl_seconds",
+          "user_id",
+          "session_id",
+          "run_id",
+          "agent_id",
+          "derived_from_run",
+          "labels",
+          "derived_from_complete"
         ],
         "delete": [
           "block_key",

@@ -81,7 +81,7 @@ from server.memory.app.scope_ended import scoped_ended
 from server.memory.app.scratchpad import carried, note_served_blocks
 from server.memory.app.search import taken_up
 from server.memory.app.search.guidance import hit_trust_row
-from server.memory.app.search.payload import _get_call
+from server.memory.app.search.payload import _apply_bodies, _apply_snippets, _get_call
 from server.memory.app.serve_line import (
     OUT_OF_LINE_SLACK,
     UNSETTLED_SLACK,
@@ -148,6 +148,7 @@ from server.memory.domain.evidence_pack import (
 )
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.lineage import DISCUSSION_ORIGINS
+from server.memory.domain.memory_kinds import served_whole
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.provenance import copied_of, names_copied
 from server.memory.domain.quote_turns import turn_labels
@@ -2242,6 +2243,7 @@ def _hit_evidence(
     checks = tuple(check_lines(getattr(h, "check_flags", None) or ()))
     return EvidenceItem(
         citation=_hit_citation(h, home),
+        whole=served_whole(h),
         text=_code_now(h, event or label.startswith(served_label.UPSTREAM_MARK)) + served,
         served_label=label,
         names_lead=replaced_names.lead(h),
@@ -2378,7 +2380,12 @@ def _cut_lines(
     budget, each cut to its share of it; the hits printed; and whether one was left out, also
     when its label filled its share and it has no line."""
     budget = _section_budget(input, name, tokens) - _fence_reserve(name, whole)
-    evidence = cut_to_fit(whole, [_get_call(h, input) for h in hits], char_budget=budget)
+    evidence = cut_to_fit(
+        whole,
+        [_get_call(h, input) for h in hits],
+        char_budget=budget,
+        query=input.query if input.snippet_chars is not None else "",
+    )
     packed = pack_evidence(evidence, char_budget=budget)
     hit_behind = {id(item): h for item, h in zip(evidence, hits, strict=True)}
     printed = [hit_behind[id(item)] for item in packed.kept]
@@ -2391,9 +2398,20 @@ def _standing_only(hits: list[Any]) -> list[Any]:
     return [h for h in hits if not record_kinds.pursuit(getattr(h, "kind_state", None))]
 
 
+async def _pack_snippets(
+    hits: list[Any], search: MemorySearchInput, chars: int | None, *, read_clipped: bool
+) -> None:
+    """Find the matching part of a summary before applying its shorter body limit."""
+    if chars is None or not hits:
+        return
+    request = search.model_copy(update={"snippet_chars": chars, "short_summaries": True})
+    # Home excerpts have already had their dates resolved by the search.
+    await _apply_snippets(hits, request, read_clipped=read_clipped, dates_resolved=read_clipped)
+    _apply_bodies(hits, request)
+
+
 async def _pack_memories(st: _PackState) -> None:
     input = st.input
-    default_section_tokens = st.default_section_tokens
     memories = _runs(st.wanted, input, "memories")
     notes = _wants_private_notes(st)
     if not memories and not (notes and input.query):
@@ -2412,9 +2430,7 @@ async def _pack_memories(st: _PackState) -> None:
     # The block assembler runs inside memory.search, so thread pack's
     # per-section budget down in TOKENS to match it. _section_budget
     # returns chars (tokens*4); convert back.
-    _memories_token_budget = (
-        _section_budget(input, "memories", default_section_tokens.get("memories", 300)) // 4
-    )
+    room = _section_budget(input, "memories", st.default_section_tokens.get("memories", 300))
     others = await _taken_up_scope(st)
     st.asked_taken_up = bool(others)
     # The user SENTINEL ("-") means unset; memory.search reads None as "no filter", so
@@ -2435,10 +2451,10 @@ async def _pack_memories(st: _PackState) -> None:
         exclude_keys=input.exclude_keys,
         auto_touch=False,
         quality_filter=True,  # facts, not junk
-        # The write-time clip whatever the namespace's retrieval defaults set; the pack
-        # budgets tokens itself.
+        # The pack budgets the excerpts itself, independent of namespace defaults.
         bodies="full",
-        short_summaries=True,  # a summary's head, so it leaves the budget to the rest
+        # The assembler charges the summary head even when _pack_snippets cuts it later.
+        short_summaries=input.snippet_chars is None,
         recipe=(
             "quality"
             if input.mode == "debug"
@@ -2453,7 +2469,7 @@ async def _pack_memories(st: _PackState) -> None:
         # Unset, the search follows the deployment's default scope.
         namespace_scope="taken_up" if others else None,
     )
-    search_input._context_pack_block_tokens = int(_memories_token_budget)
+    search_input._context_pack_block_tokens = room // 4
     search_input._reader_session_id = named(input.session_id)
     # A pack runs on every chat turn: its read costs embeddings and ClickHouse reads,
     # and no LLM call in any mode, while the recipe keeps its recall width, less the
@@ -2478,6 +2494,13 @@ async def _pack_memories(st: _PackState) -> None:
     )
     with scope:
         out = await handle_memory_search(search_input)
+    # Reading another body after the side searches finish would bypass their deadline.
+    await _pack_snippets(
+        [*out.private_results, *out.taken_up_results],
+        search_input,
+        input.snippet_chars,
+        read_clipped=False,
+    )
     _put_private_hits(st, out)
     if not memories:
         return
@@ -2514,12 +2537,18 @@ async def _pack_memories(st: _PackState) -> None:
                 for h in hits
                 if not (getattr(h, "governed", None) and _governed_names(h) & plan.shadow)
             ]
+    decision_hits = []
     if input.include_decisions and st.wanted("decisions"):
         decision_hits = [h for h in hits if str(getattr(h, "memory_type", "") or "") == "decision"]
         if decision_hits:
             dec_ids = {id(h) for h in decision_hits}
             hits = [h for h in hits if id(h) not in dec_ids]
-            await _pack_decisions_from_hits(st, decision_hits, actors, out)
+    # Read past the clip only for the rows the section kept. Decisions need their
+    # stored statement intact until the pack has matched it to its record.
+    await _pack_snippets(hits, search_input, input.snippet_chars, read_clipped=True)
+    # A deadline during the body read must leave both sections unpublished.
+    if decision_hits:
+        await _pack_decisions_from_hits(st, decision_hits, actors, out)
     # Put whatever the home search found: a taken-up row is the answer exactly when
     # the pack's own namespace has none. No await from here to the `memories` put, so
     # a deadline that stops this section leaves the taken-up one out with it.
@@ -2572,11 +2601,22 @@ def _put_memories(
             changed_in=session_change.changed_in(tags_of[id(h)]),
         )
         section.add(item, h)
-    lines = section.with_other_claims()
     room = _section_budget(input, "memories", st.default_section_tokens.get("memories", 300))
-    room -= _fence_reserve("memories", lines)
+    if input.snippet_chars is not None:
+        overhead = len(DATA_NOTE) + len("\n\n<memories>\n\n</memories>")
+        room = min(room, input.token_budget * 4 - overhead)
     if hidden:
         room -= len(hidden) + 1  # the lines and their newline lead the section
+    if input.snippet_chars is not None:
+        # Fit before attaching dispute labels and recording receipts by item identity.
+        section.items = cut_to_fit(
+            section.items,
+            [""] * len(hits),
+            char_budget=room - _fence_reserve("memories", section.items),
+            query=input.query,
+        )
+    lines = section.with_other_claims()
+    room -= _fence_reserve("memories", lines)
     packed = pack_evidence(
         lines,
         char_budget=room,
@@ -2609,7 +2649,8 @@ def _put_memories(
         extra_chars=packed.names_chars,
         extra_meta={
             "evidence_groups": packed.groups,
-            "evidence_truncated": packed.truncated,
+            "evidence_truncated": packed.truncated
+            or (input.snippet_chars is not None and any(not i.text for i in section.items)),
             "abstain": out.abstain,
             "abstain_reason": out.abstain_reason,
             "retrieval_confidence": out.retrieval_confidence,

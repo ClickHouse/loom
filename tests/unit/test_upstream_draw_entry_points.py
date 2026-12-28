@@ -67,7 +67,7 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.knowledge.app.overlap": (_UNDER, "source_sync._sync_turn: a tenant after a turn"),
     "server.knowledge.app.person_directory": (
         _OPENS,
-        "member_names: live_scope on the workspace's drawer",
+        "member_names: live_scope on the workspace's drawer; lookup: on each credential's",
     ),
     "server.knowledge.app.read_item_github": (_UNDER, "a fresh read's verify leg: the broker's"),
     "server.knowledge.app.read_item_native": (_UNDER, "a fresh read's verify leg: the broker's"),

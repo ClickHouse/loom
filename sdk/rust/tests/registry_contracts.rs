@@ -17713,7 +17713,7 @@ fn working_memory_append() {
     let value: clickhouse_loom::WorkingMemoryAppendInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"agent\":\"sample\",\"addition\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::WorkingMemoryMutationOutput = serde_json::from_str(
+    let value: clickhouse_loom::WorkingMemoryAppendOutput = serde_json::from_str(
         "{\"block_key\":\"sample\",\"version\":1,\"char_limit\":1,\"value_length\":1}",
     )
     .unwrap();
@@ -17748,6 +17748,21 @@ fn working_memory_append() {
         encoded["fill_ratio"],
         serde_json::from_str::<serde_json::Value>("0.0").unwrap(),
         "working_memory.append:fill_ratio"
+    );
+    assert_eq!(
+        encoded["archived_blob_key"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "working_memory.append:archived_blob_key"
+    );
+    assert_eq!(
+        encoded["archived_chars"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "working_memory.append:archived_chars"
+    );
+    assert_eq!(
+        encoded["pointer"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "working_memory.append:pointer"
     );
 }
 #[test]
@@ -17793,6 +17808,40 @@ fn working_memory_replace() {
         encoded["fill_ratio"],
         serde_json::from_str::<serde_json::Value>("0.0").unwrap(),
         "working_memory.replace:fill_ratio"
+    );
+}
+#[test]
+fn working_memory_compact() {
+    let value: clickhouse_loom::WorkingMemoryCompactInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"agent\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::WorkingMemoryCompactOutput = serde_json::from_str(
+        "{\"block_key\":\"sample\",\"version\":1,\"char_limit\":1,\"value_length\":1}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["fill_ratio"],
+        serde_json::from_str::<serde_json::Value>("0.0").unwrap(),
+        "working_memory.compact:fill_ratio"
+    );
+    assert_eq!(
+        encoded["archived_blob_key"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "working_memory.compact:archived_blob_key"
+    );
+    assert_eq!(
+        encoded["archived_chars"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "working_memory.compact:archived_chars"
+    );
+    assert_eq!(
+        encoded["pointer"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "working_memory.compact:pointer"
     );
 }
 #[test]

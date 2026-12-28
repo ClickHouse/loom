@@ -20,7 +20,7 @@ import logging
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from html import escape
 from typing import Any, Final
 
@@ -39,15 +39,25 @@ from server.core import (
 )
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now as _now
-from server.core.errors import BackendUnavailableError, DerivationPendingError, ValidationError
+from server.core.datetimes import to_naive_utc
+from server.core.errors import (
+    AuthInsufficientError,
+    BackendUnavailableError,
+    DerivationPendingError,
+    ValidationError,
+)
 from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient
-from server.identity.app.request_scope import request_scope
+from server.identity.app.request_scope import request_narrowed, request_scope
 from server.identity.domain.read_scope import row_in_read_scope
+from server.memory.api.models_context_offload import ContextFetchInput, ContextOffloadInput
 from server.memory.api.models_working_memory import (
     DEFAULT_CHAR_LIMIT,
     WorkingMemoryAppendInput,
+    WorkingMemoryAppendOutput,
     WorkingMemoryBlock,
+    WorkingMemoryCompactInput,
+    WorkingMemoryCompactOutput,
     WorkingMemoryDeleteInput,
     WorkingMemoryDeleteOutput,
     WorkingMemoryGetInput,
@@ -58,7 +68,7 @@ from server.memory.api.models_working_memory import (
     WorkingMemoryReplaceInput,
     WorkingMemorySetInput,
 )
-from server.memory.app import labels, private_echo
+from server.memory.app import context_offload, labels, private_echo
 from server.memory.app.provenance import writer_actor
 from server.memory.app.scratchpad import carried, note_served_blocks, run_rows
 from server.memory.domain import labels as label_rules
@@ -72,6 +82,7 @@ from server.settings import settings
 WORKING_MEMORY_SET: Final = "working_memory.set"
 WORKING_MEMORY_APPEND: Final = "working_memory.append"
 WORKING_MEMORY_REPLACE: Final = "working_memory.replace"
+WORKING_MEMORY_COMPACT: Final = "working_memory.compact"
 
 # A block is read by its exact identity, so a write whose label names a person names that
 # person's login handle as its user_id itself: under another, the writer would not read back
@@ -256,9 +267,45 @@ class _NoBlock(Exception):
     """Raised by a delete when the block has no live row under either name."""
 
 
+class _NoOpCompact(Exception):
+    """Raised by compact when the block already satisfies `keep_tail_chars`."""
+
+    def __init__(self, head: dict[str, Any], stored: LabelSet) -> None:
+        self.head = head
+        self.stored = stored
+
+
+@dataclass(frozen=True)
+class _CompactionRecord:
+    blob_key: str
+    archived_chars: int
+    block_pointer: str
+    response_pointer: str
+
+
+@dataclass(frozen=True)
+class _OffloadPlan:
+    archived_slice: str
+    summary: str
+    ttl_seconds: int
+    rebuild: Callable[[str], str]
+    char_limit: int
+
+
+class _NeedsOffload(Exception):
+    """Raised from a synchronous write decision when a slice must be offloaded outside
+    the Postgres transaction / block lease before committing."""
+
+    def __init__(self, plan: _OffloadPlan) -> None:
+        self.plan = plan
+
+
+_COMPACT_MAX_ATTEMPTS: Final = 5
+
 # A write's change: the new content and char_limit from the served head (None for a
 # missing or deleted block), raising to write nothing.
-_Change = Callable[[dict[str, Any] | None], tuple[str, int]]
+_Change = Callable[[dict[str, Any] | None, LabelSet], tuple[str, int]]
+_OffloadAwareChange = Callable[[dict[str, Any] | None, LabelSet], tuple[str, int] | _OffloadPlan]
 
 # The answer to a write whose send or commit may have landed.
 _MAY_HAVE_LANDED = "the working-memory write may have landed; read the block before resending"
@@ -348,7 +395,7 @@ def _new_row(
     namespace = labels.store_namespace(input.namespace, stored)
     under = next((r for r in pair.live if r["namespace"] == namespace), None)
     labels.refuse_over_other_side(pair, under, stored)
-    content, char_limit = change(head)
+    content, char_limit = change(head, stored)
     row = {
         **_row_identity(input),
         "namespace": namespace,
@@ -723,17 +770,258 @@ def _stays(label: LabelSet, other: dict[str, Any]) -> bool:
     return labels.is_kept(label) or label_rules.holds_kept(other)
 
 
-def _mutation_output(row: dict[str, Any], label: LabelSet) -> WorkingMemoryMutationOutput:
-    """The answer to a write: the block as written, and the label it stores with its
-    per-item outcome (`labels.answer_fields`)."""
+def _mutation_fields(row: dict[str, Any], label: LabelSet) -> dict[str, Any]:
+    """The written block and its label, with the per-item outcome."""
     content, char_limit = row["content"], row["char_limit"]
-    return WorkingMemoryMutationOutput(
+    return dict(
         block_key=row["block_key"],
         version=row["version"],
         char_limit=char_limit,
         value_length=len(content),
         fill_ratio=fill_ratio(len(content), char_limit),
         **labels.answer_fields(label, stored=True),
+    )
+
+
+def _choose_prefix_cut(content: str, min_cut: int) -> int:
+    """Choose a prefix cut >= `min_cut` (<= len(content)), snapping forward to the next
+    newline boundary when one exists so lines are not split mid-line."""
+    if min_cut <= 0:
+        return 0
+    if min_cut >= len(content):
+        return len(content)
+    if content[min_cut - 1] == "\n":
+        return min_cut
+    nl = content.find("\n", min_cut)
+    if nl != -1:
+        return nl + 1
+    return min_cut
+
+
+def _join_pointer_and_tail(pointer: str, tail: str) -> str:
+    if not tail:
+        return pointer
+    if tail.startswith("\n"):
+        return pointer + tail
+    return f"{pointer}\n{tail}"
+
+
+def _effective_summary(
+    archived_slice: str,
+    caller_summary: str,
+    *,
+    max_summary_chars: int | None = None,
+) -> str:
+    clean = caller_summary.strip()
+    if clean:
+        return clean
+    limit = context_offload._SUMMARY_CHARS
+    if max_summary_chars is not None:
+        limit = min(limit, max(1, max_summary_chars))
+    return context_offload.default_summary(archived_slice, chars=limit)
+
+
+def _preview_pointer(archived_slice: str, summary: str, user_id: str) -> str:
+    """Compute the pointer the archive writer will produce."""
+    raw = archived_slice.encode("utf-8")
+    _, blob_key = context_offload.content_key(archived_slice, archive_user=user_id)
+    lines = archived_slice.count("\n") + (0 if archived_slice.endswith("\n") else 1)
+    return context_offload.render_pointer(blob_key, len(raw), lines, summary)
+
+
+def _plan_overflow_compaction(
+    existing: str,
+    kept: str,
+    separator: str,
+    char_limit: int,
+    caller_summary: str,
+    user_id: str,
+) -> tuple[str, str, str]:
+    """Plan prefix compaction for `working_memory.append(..., on_overflow='compact')`.
+
+    Returns `(archived_slice, tail, effective_summary)` such that the resulting block
+    length fits within `char_limit`. Raises 422 `WORKING_MEMORY_LIMIT_EXCEEDED` when even
+    archiving all of `existing` cannot fit the pointer + `kept`.
+    """
+    if not existing:
+        _trim_to_limit(kept, char_limit)
+
+    sep_kept = f"{separator}{kept}" if kept else ""
+    base_ptr_len = len(_preview_pointer(existing, "x", user_id)) - 1
+
+    min_summary = _effective_summary(
+        existing,
+        caller_summary,
+        max_summary_chars=max(1, char_limit - len(sep_kept) - base_ptr_len - 2),
+    )
+    full_ptr = _preview_pointer(existing, min_summary, user_id)
+    full_content = separator.join(p for p in (full_ptr, kept) if p)
+    if len(full_content) > char_limit:
+        _trim_to_limit(full_content, char_limit)
+
+    summary_budget = max(
+        1, min(context_offload._SUMMARY_CHARS, char_limit - len(sep_kept) - base_ptr_len - 2)
+    )
+    est_summary_len = (
+        len(caller_summary.strip()) if caller_summary.strip() else min(summary_budget, 80)
+    )
+    est_ptr_len = base_ptr_len + 1 + est_summary_len
+    max_tail = char_limit - est_ptr_len - 1 - len(sep_kept)
+    min_cut = len(existing) if max_tail <= 0 else max(1, len(existing) - max_tail)
+
+    for _ in range(8):
+        cut = _choose_prefix_cut(existing, min_cut)
+        archived_slice = existing[:cut]
+        tail = existing[cut:]
+        tail_overhead = len(tail) + (0 if not tail or tail.startswith("\n") else 1)
+        avail_for_summary = char_limit - len(sep_kept) - tail_overhead - base_ptr_len - 2
+        eff_summary = _effective_summary(
+            archived_slice,
+            caller_summary,
+            max_summary_chars=avail_for_summary if avail_for_summary > 0 else 1,
+        )
+        pointer = _preview_pointer(archived_slice, eff_summary, user_id)
+        prefix_block = _join_pointer_and_tail(pointer, tail)
+        candidate = separator.join(p for p in (prefix_block, kept) if p)
+        if len(candidate) <= char_limit:
+            return archived_slice, tail, eff_summary
+        if cut >= len(existing):
+            break
+        overflow = len(candidate) - char_limit
+        min_cut = min(len(existing), cut + overflow)
+
+    return existing, "", min_summary
+
+
+def _refuse_labelled_compaction(stored: LabelSet) -> None:
+    """Refuse archiving labelled content to `context.offload`, which is an unlabelled
+    table and would strip block labels and audience restrictions on recovery."""
+    if stored.stored_apart or stored.reach_removed:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "LABELLED_COMPACTION_UNSUPPORTED",
+                "message": (
+                    "working-memory compaction cannot archive labelled content because "
+                    "context.offload does not carry block labels"
+                ),
+            },
+        )
+
+
+def _metadata_pointer(archived_slice: str, blob_key: str) -> str:
+    """Server-generated offload bookmark carrying only key and byte/line counts (no user
+    text or summary), safe to return on non-content write responses."""
+    raw = archived_slice.encode("utf-8")
+    lines = archived_slice.count("\n") + (0 if archived_slice.endswith("\n") else 1)
+    return context_offload.render_pointer(blob_key, len(raw), lines, "")
+
+
+async def _offload_slice(
+    input: Any,
+    archived_slice: str,
+    summary: str,
+    ttl_seconds: int,
+) -> _CompactionRecord:
+    """Serialize the expiry decision and write across blocks sharing an archive.
+
+    The block lease or row transaction is already released. This separate lease uses
+    KeeperMap or Postgres rows and covers only the content key in this namespace.
+    """
+    if request_narrowed():
+        raise AuthInsufficientError(
+            "Working memory compaction requires a namespace-scoped token to recover "
+            "archived text with context.fetch."
+        )
+    _, blob_key = context_offload.content_key(archived_slice, archive_user=input.user_id)
+    key = json.dumps([input.org, input.namespace, blob_key], separators=(",", ":")).encode()
+    name = "working_memory_archive/" + hashlib.sha256(key).hexdigest() + "/0"
+    identity = _row_identity(input)
+    request = ContextFetchInput(**identity, blob_key=blob_key)
+    ch = None if pg.enabled() else _lease_client(get_client())
+    async with lease_writes.fenced_many([name], ch=ch, wait_s=_admission_wait_s()) as uncertain:
+        with own_write_reads():
+            existing = await context_offload._stored(request)
+        if (
+            existing is not None
+            and existing.content == archived_slice
+            and existing.expires_at is not None
+            and to_naive_utc(existing.expires_at) >= _now() + timedelta(seconds=ttl_seconds)
+        ):
+            return _CompactionRecord(
+                blob_key=blob_key,
+                archived_chars=len(archived_slice),
+                block_pointer=_preview_pointer(archived_slice, summary, input.user_id),
+                response_pointer=_metadata_pointer(archived_slice, blob_key),
+            )
+
+        offload = ContextOffloadInput(
+            **identity, content=archived_slice, summary=summary, ttl_seconds=ttl_seconds
+        )
+        offload_out = await context_offload._write_offload(
+            offload,
+            archive=True,
+            uncertain=uncertain,
+            previous_version=existing.version if existing is not None else None,
+        )
+        uncertain(False)
+    return _CompactionRecord(
+        blob_key=offload_out.blob_key,
+        archived_chars=len(archived_slice),
+        block_pointer=offload_out.pointer,
+        response_pointer=_metadata_pointer(archived_slice, offload_out.blob_key),
+    )
+
+
+async def _write_block_with_offload(
+    input: Any,
+    plan_fn: _OffloadAwareChange,
+    label: LabelSet,
+    *,
+    ctx: labels.WriteContext,
+) -> tuple[dict[str, Any], LabelSet, _CompactionRecord | None]:
+    """Run a working-memory mutation that may archive a slice via `context.offload`.
+
+    `context.offload` is never invoked while holding the Postgres `FOR UPDATE` transaction
+    or ClickHouse block lease, avoiding nested connection-pool acquisition and long-held
+    locks across external I/O.
+
+    A refusal or superseded plan leaves its archive to the offload TTL. Another block
+    can already have adopted the same key without changing its write ID. An uncertain
+    send may also have committed this very bookmark. Propagate the original outcome
+    in either case: neither a prior miss nor a later head read proves sole ownership."""
+    offloaded: dict[tuple[str, str], _CompactionRecord] = {}
+    used: _CompactionRecord | None = None
+
+    def change(head: dict[str, Any] | None, stored: LabelSet) -> tuple[str, int]:
+        nonlocal used
+        used = None
+        result = plan_fn(head, stored)
+        if not isinstance(result, _OffloadPlan):
+            return result
+        key = (result.archived_slice, result.summary)
+        rec = offloaded.get(key)
+        if rec is None:
+            raise _NeedsOffload(result)
+        compacted = result.rebuild(rec.block_pointer)
+        _trim_to_limit(compacted, result.char_limit)
+        used = rec
+        return compacted, result.char_limit
+
+    for _ in range(_COMPACT_MAX_ATTEMPTS):
+        try:
+            row, stored = await _write_block(input, change, label, keeps_text=True, ctx=ctx)
+            return row, stored, used
+        except _NeedsOffload as need:
+            plan = need.plan
+            offloaded[(plan.archived_slice, plan.summary)] = await _offload_slice(
+                input, plan.archived_slice, plan.summary, plan.ttl_seconds
+            )
+
+    raise BackendUnavailableError(
+        "working-memory block changed concurrently during compaction; retry",
+        operation="working_memory",
+        retryable=True,
     )
 
 
@@ -807,17 +1095,17 @@ async def handle_working_memory_set(
     char_limit = _set_limit(input)
     row, stored = await _write_block(
         input,
-        lambda head: (input.content, char_limit),
+        lambda head, stored: (input.content, char_limit),
         label,
         keeps_text=False,
         ctx=_context(input, WORKING_MEMORY_SET),
     )
-    return _mutation_output(row, stored)
+    return WorkingMemoryMutationOutput(**_mutation_fields(row, stored))
 
 
 async def handle_working_memory_append_op(
     input: WorkingMemoryAppendInput,
-) -> WorkingMemoryMutationOutput:
+) -> WorkingMemoryAppendOutput:
     """working_memory.append over the wire: the evidence part of the label is computed once,
     before the lease; the served head's label joins it under the lease. A stored write is
     counted as `set`'s is."""
@@ -829,26 +1117,59 @@ async def handle_working_memory_append_op(
 
 async def handle_working_memory_append(
     input: WorkingMemoryAppendInput, *, label: LabelSet
-) -> WorkingMemoryMutationOutput:
+) -> WorkingMemoryAppendOutput:
     """Write head + separator + addition, or the addition alone to a missing block, less what
     the addition repeats of a private note of the caller's, under `label` with the head's
     label added: the separator stands between two texts only, and nothing may be left of
-    one. `label`'s set is already stored (`_label`)."""
+    one. When `on_overflow="compact"` and appending would exceed `char_limit`, archives the
+    oldest prefix outside the lease, rechecks the head under the lease, prepends the
+    pointer bookmark, and appends atomically. `label`'s set is already stored (`_label`)."""
     kept = await private_echo.unechoed(input.org, input.namespace, input.addition)
+    kept_summary = (
+        await private_echo.unechoed(input.org, input.namespace, input.compact_summary)
+        if input.compact_summary
+        else ""
+    )
 
-    def change(head: dict[str, Any] | None) -> tuple[str, int]:
+    def plan(head: dict[str, Any] | None, stored: LabelSet) -> tuple[str, int] | _OffloadPlan:
         if head is None:
             content, char_limit = kept, DEFAULT_CHAR_LIMIT
-        else:
-            texts = str(head.get("content") or ""), kept
-            content = input.separator.join(t for t in texts if t)
-            char_limit = _char_limit(head)
-        _trim_to_limit(content, char_limit)
-        return content, char_limit
+            _trim_to_limit(content, char_limit)
+            return content, char_limit
+        existing = str(head.get("content") or "")
+        char_limit = _char_limit(head)
+        content = input.separator.join(t for t in (existing, kept) if t)
+        if len(content) <= char_limit:
+            return content, char_limit
+        if input.on_overflow != "compact":
+            _trim_to_limit(content, char_limit)
+            return content, char_limit
+        _refuse_labelled_compaction(stored)
+        archived_slice, tail, eff_summary = _plan_overflow_compaction(
+            existing, kept, input.separator, char_limit, kept_summary, input.user_id
+        )
 
-    ctx = _context(input, WORKING_MEMORY_APPEND)
-    row, stored = await _write_block(input, change, label, keeps_text=True, ctx=ctx)
-    return _mutation_output(row, stored)
+        def rebuild(ptr: str) -> str:
+            prefix_block = _join_pointer_and_tail(ptr, tail)
+            return input.separator.join(p for p in (prefix_block, kept) if p)
+
+        return _OffloadPlan(
+            archived_slice=archived_slice,
+            summary=eff_summary,
+            ttl_seconds=input.ttl_seconds,
+            rebuild=rebuild,
+            char_limit=char_limit,
+        )
+
+    row, stored, rec = await _write_block_with_offload(
+        input, plan, label, ctx=_context(input, WORKING_MEMORY_APPEND)
+    )
+    return WorkingMemoryAppendOutput(
+        **_mutation_fields(row, stored),
+        archived_blob_key=rec.blob_key if rec else None,
+        archived_chars=rec.archived_chars if rec else 0,
+        pointer=rec.response_pointer if rec else None,
+    )
 
 
 async def handle_working_memory_replace_op(
@@ -869,7 +1190,7 @@ async def handle_working_memory_replace(
     (`_label`)."""
     kept = await private_echo.unechoed(input.org, input.namespace, input.new)
 
-    def change(head: dict[str, Any] | None) -> tuple[str, int]:
+    def change(head: dict[str, Any] | None, _stored: LabelSet) -> tuple[str, int]:
         if head is None:
             raise HTTPException(
                 status_code=404,
@@ -894,7 +1215,155 @@ async def handle_working_memory_replace(
 
     ctx = _context(input, WORKING_MEMORY_REPLACE)
     row, stored = await _write_block(input, change, label, keeps_text=True, ctx=ctx)
-    return _mutation_output(row, stored)
+    return WorkingMemoryMutationOutput(**_mutation_fields(row, stored))
+
+
+async def handle_working_memory_compact_op(
+    input: WorkingMemoryCompactInput,
+) -> WorkingMemoryCompactOutput:
+    """working_memory.compact over the wire; refuses labelled content before writing a blob."""
+    ctx = labels.WriteContext.current(
+        input.org, input.namespace, WORKING_MEMORY_COMPACT, user_id=input.user_id
+    )
+    if input.summary:
+        await labels.refuse_drawn_from_items(
+            ctx, "A working memory summary cannot carry restrictions from per-item reads."
+        )
+    label = await labels.label_for_write(ctx, labels.Declared.of(input, ()))
+    _refuse_labelled_compaction(label)
+    out = await handle_working_memory_compact(input, label=label)
+    if out.archived_chars > 0:
+        labels.count_stored(WORKING_MEMORY_COMPACT, label)
+    return out
+
+
+async def handle_working_memory_compact(
+    input: WorkingMemoryCompactInput, *, label: LabelSet
+) -> WorkingMemoryCompactOutput:
+    """Archive a slice of the block via `context.offload` and replace it with a
+    deterministic pointer bookmark under the block's lease, under `label` with the head's
+    label added. `label`'s set is already stored (`_label`)."""
+    kept_summary = (
+        await private_echo.unechoed(input.org, input.namespace, input.summary)
+        if input.summary
+        else ""
+    )
+
+    def plan(head: dict[str, Any] | None, stored: LabelSet) -> tuple[str, int] | _OffloadPlan:
+        if head is None:
+            raise HTTPException(
+                status_code=404,
+                detail={
+                    "code": "WORKING_MEMORY_BLOCK_NOT_FOUND",
+                    "message": f"working-memory block {input.block_key!r} does not exist",
+                },
+            )
+        _refuse_labelled_compaction(stored)
+        content = str(head.get("content") or "")
+        char_limit = _char_limit(head)
+
+        if input.target_text is not None:
+            idx = content.find(input.target_text)
+            if idx == -1:
+                raise HTTPException(
+                    status_code=422,
+                    detail={
+                        "code": "SUBSTRING_NOT_FOUND",
+                        "message": (
+                            f"substring {input.target_text!r} not found in {input.block_key!r}"
+                        ),
+                    },
+                )
+            archived_slice = input.target_text
+            before = content[:idx]
+            after = content[idx + len(archived_slice) :]
+
+            def rebuild(ptr: str) -> str:
+                return f"{before}{ptr}{after}"
+
+            fixed_overhead = len(before) + len(after)
+        elif input.replace_prefix_chars is not None:
+            if not content:
+                raise HTTPException(
+                    status_code=422,
+                    detail={
+                        "code": "WORKING_MEMORY_EMPTY",
+                        "message": (
+                            f"working-memory block {input.block_key!r} is empty; nothing to compact"
+                        ),
+                    },
+                )
+            cut = min(input.replace_prefix_chars, len(content))
+            archived_slice = content[:cut]
+            tail = content[cut:]
+
+            def rebuild(ptr: str) -> str:
+                return _join_pointer_and_tail(ptr, tail)
+
+            fixed_overhead = len(tail) + (0 if not tail or tail.startswith("\n") else 1)
+        else:
+            assert input.keep_tail_chars is not None
+            if len(content) <= input.keep_tail_chars:
+                raise _NoOpCompact(head, stored)
+            min_cut = len(content) - input.keep_tail_chars
+            cut = _choose_prefix_cut(content, min_cut)
+            archived_slice = content[:cut]
+            tail = content[cut:]
+
+            def rebuild(ptr: str) -> str:
+                return _join_pointer_and_tail(ptr, tail)
+
+            fixed_overhead = len(tail) + (0 if not tail or tail.startswith("\n") else 1)
+
+        base_ptr_len = len(_preview_pointer(archived_slice, "x", input.user_id)) - 1
+        avail_for_summary = char_limit - fixed_overhead - base_ptr_len - 2
+        eff_summary = _effective_summary(
+            archived_slice,
+            kept_summary,
+            max_summary_chars=avail_for_summary if avail_for_summary > 0 else 1,
+        )
+        preview = rebuild(_preview_pointer(archived_slice, eff_summary, input.user_id))
+        _trim_to_limit(preview, char_limit)
+
+        return _OffloadPlan(
+            archived_slice=archived_slice,
+            summary=eff_summary,
+            ttl_seconds=input.ttl_seconds,
+            rebuild=rebuild,
+            char_limit=char_limit,
+        )
+
+    ctx = labels.WriteContext.current(
+        input.org, input.namespace, WORKING_MEMORY_COMPACT, user_id=input.user_id
+    )
+    try:
+        row, stored, rec = await _write_block_with_offload(input, plan, label, ctx=ctx)
+    except _NoOpCompact as noop:
+        content = str(noop.head.get("content") or "")
+        char_limit = _char_limit(noop.head)
+        return WorkingMemoryCompactOutput(
+            block_key=input.block_key,
+            version=int(noop.head.get("version") or 0),
+            char_limit=char_limit,
+            value_length=len(content),
+            fill_ratio=fill_ratio(len(content), char_limit),
+            archived_blob_key="",
+            archived_chars=0,
+            pointer="",
+        )
+
+    assert rec is not None
+    content, char_limit = row["content"], row["char_limit"]
+    return WorkingMemoryCompactOutput(
+        block_key=row["block_key"],
+        version=row["version"],
+        char_limit=char_limit,
+        value_length=len(content),
+        fill_ratio=fill_ratio(len(content), char_limit),
+        archived_blob_key=rec.blob_key,
+        archived_chars=rec.archived_chars,
+        pointer=rec.response_pointer,
+    )
 
 
 async def handle_working_memory_delete(

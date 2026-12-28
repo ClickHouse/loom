@@ -29,6 +29,7 @@ writer deletes it or an erasure covers it.
 | ------------------------ | ------ | ------------------------------------------------------------------------------- |
 | `working_memory.set`     | writer | Replace a block's content; `char_limit` is enforced.                            |
 | `working_memory.append`  | writer | Append `addition` with `separator` (default newline).                           |
+| `working_memory.compact` | writer | Archive part of a block and replace it with a bookmark.                         |
 | `working_memory.replace` | writer | Replace every occurrence of `old` with `new` inside a block.                    |
 | `working_memory.delete`  | writer | Tombstone a block.                                                              |
 | `working_memory.get`     | viewer | Read one block, with `fill_ratio`.                                              |
@@ -63,6 +64,32 @@ async with Agent(org="acme", namespace="support", agent="triage-bot") as bot:
     print(await bot.working_memory.render(run_id="run-7"))
     # <working-memory block="state">cursor: ticket 4812 ...</working-memory>
 ```
+
+### Archive part of a block
+
+Use `working_memory.compact` with one selector. `replace_prefix_chars` archives a
+prefix, `target_text` archives the first exact match, and `keep_tail_chars` keeps at
+most that many characters at the end. If the block already fits the requested tail,
+the operation returns `archived_chars: 0` and leaves the block unchanged.
+
+Archiving requires a namespace-scoped token because recovering the text with
+`context.fetch` requires the same scope. A narrower token can still append when the
+addition fits or request compaction that leaves the block unchanged.
+
+The result names the archived text in `archived_blob_key`. Read it with `context.fetch`
+in the same namespace before `ttl_seconds` expires. The bookmark stays in the block
+after the archive expires. Set `on_overflow` to `compact` on `working_memory.append` to
+archive a prefix only when the addition would exceed the block limit.
+
+Identical text in the same namespace can reuse an archive for the same user. Erasing
+one user leaves other users' archives in place. A writer that needs to declare an
+unlabelled write can pass `labels: []` when its sources allow it.
+
+A block with namespace restrictions, item restrictions or pending removals cannot be
+archived. The same rule applies to a summary you supply. The archive does not
+carry those restrictions. The writer checks the block again after storing the archive.
+If the block has changed, the writer plans the edit again. An unused archive expires
+under the same time limit.
 
 ### Concurrent writes
 
