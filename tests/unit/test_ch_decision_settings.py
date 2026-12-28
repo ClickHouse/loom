@@ -2506,6 +2506,59 @@ async def _reader_check(client: _SettingsRecorder) -> None:
     assert got is not None and len(client.sent) == 2, client.sent
 
 
+async def _source_cover(client: _SettingsRecorder) -> None:
+    """A connected turn's covering decisions, each of which may retire a person's only
+    readable copy (`source_covering.Cover`): the org's sources that may hold the tenant,
+    the owner's role on each one's namespace and their spellings, the per-item source's
+    mirror and listing, and the central copies' rows. The registry read answers a
+    collection-wide and a per-item central source and the grant read a viewer, so every
+    read is sent."""
+    from server.knowledge.app import source_covering
+    from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource, mirror_uri
+    from server.knowledge.store import sources as source_store
+
+    tenant = "linear:org-1"
+    centrals = [
+        KnowledgeSource("acme", "eng", "wiki", "linear", "s-wide", tenant_key=tenant),
+        KnowledgeSource(
+            "acme",
+            "support",
+            "tickets",
+            "linear",
+            "s-item",
+            access=MIRRORED_ACCESS,
+            tenant_key=tenant,
+        ),
+    ]
+    person = KnowledgeSource(
+        "acme",
+        "ada",
+        "issues",
+        "linear",
+        "s-ada",
+        access=MIRRORED_ACCESS,
+        credential_mode="connected",
+        owner_subject="ada@example.com",
+    )
+    shared, one = source_store.shared_sources_of, client.query_one
+
+    async def registry(org: str, kinds: Any, **kw: Any) -> list[KnowledgeSource]:
+        await shared(org, kinds, **kw)
+        return centrals
+
+    async def grant(sql: str, *args: Any, **kw: Any) -> Any:
+        row = await one(sql, *args, **kw)
+        return {"role": "viewer"} if "namespace_grants" in sql else row
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(source_store, "shared_sources_of", registry)
+        patch.setattr(client, "query_one", grant)
+        cover = await source_covering.cover_for(person, {"tenant_key": tenant})
+        assert cover is not None
+        await cover.prefetch([mirror_uri("linear://org-1/issue/i1", "s-ada")])
+    assert len(client.sent) >= 4
+
+
 # Each decision funnel, driven against the recording client.
 async def _duplicate_preview(client: _SettingsRecorder) -> None:
     from server.memory.api.models_graph import MemoryDedupListInput
@@ -4101,6 +4154,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         [("ops", "00000000-0000-4000-8000-000000000001")],
         ch=c,  # type: ignore[arg-type]
     ),
+    "connected source cover": _source_cover,
 }
 
 

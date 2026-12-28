@@ -58,6 +58,7 @@ def _args(**kw: Any) -> SimpleNamespace:
     base |= {"example_json": [], "clear_examples": False}
     base |= {"declared_rps": None, "burst": None, "class_rps": [], "no_rate_budget": None}
     base |= {"recheck_after_s": None, "tier": None, "tier_override_reason": None}
+    base |= {"duplicate_reason": None}
     base |= {"profile_file": None, "apply": False, "json": False, "derivation": None}
     base |= {"mailbox": None, "attest_mailbox": [], "withdraw_attestation": []}
     base |= {"acknowledge_wide_credential": None}

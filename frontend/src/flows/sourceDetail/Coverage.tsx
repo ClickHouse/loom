@@ -27,6 +27,7 @@ import { fmtInt, listTimeTitle, utcDay } from "../../lib/format";
 import { progressText } from "../../lib/sourceColumns";
 import { derivationLine, unprocessedReasons } from "../../lib/sourceDerivation";
 import { boardLine, withheldLine, type KnowledgeSourceBoard } from "../../lib/sourceBoards";
+import { COVERED_LABEL, coveredWords, overlapLine } from "../../lib/sourceCovering";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { ListTime, MetaList, MetaRow, SectionHeading } from "../../components/ui";
 import {
@@ -378,8 +379,10 @@ export function Coverage({
             <ListTime time={detail.sync.last_full_at} />
           </MetaRow>
         )}
+        {!!detail.covered && <MetaRow label={COVERED_LABEL}>{coveredWords(detail.covered)}</MetaRow>}
       </MetaList>
       <Derivation detail={detail} />
+      {!hidden && <Overlaps detail={detail} />}
       {notRead && <NotReadSection detail={detail} />}
       {admin && (
         <div>
@@ -418,6 +421,30 @@ export function Coverage({
       {!hidden && !!detail.sync.repositories?.length && <Repositories repositories={detail.sync.repositories} />}
       {!hidden && !!detail.boards?.length && <Boards boards={detail.boards} />}
     </div>
+  );
+}
+
+/** The items the source and each other registration of its upstream both hold, the most
+ *  first, as its last pass counted them, and why an administrator keeps it beside them.
+ *  Nothing before a pass counted any and for a server that does not count them. */
+export function Overlaps({ detail }: { detail: KnowledgeSourceDetail }) {
+  const overlaps = detail.overlaps ?? [];
+  const reason = detail.duplicate_reason ?? "";
+  if (!overlaps.length && !reason) return null;
+  return (
+    <section className="space-y-2">
+      <SectionHeading label="Also registered" level={4} count={overlaps.length || undefined} />
+      {overlaps.length > 0 && (
+        <ul aria-label="Items in common with other registrations" className="space-y-0.5 text-sm">
+          {overlaps.map((o, i) => (
+            <li key={`${i}:${o.namespace}/${o.name}`} className="break-words">
+              {overlapLine(o)}
+            </li>
+          ))}
+        </ul>
+      )}
+      {reason && <p className="text-sm break-words">Kept for: {reason}</p>}
+    </section>
   );
 }
 

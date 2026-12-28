@@ -58647,7 +58647,7 @@
             "inspect": {
              "prog": "loom knowledge source inspect",
              "usage": null,
-             "description": "Print one source: its settings, who reads its copies, its sync state, its assignment, its items and documents, its exclusion list, its transcripts' turn times, its mined decisions, its link profile and, to an admin of its namespace, its recent retirements, its archive import jobs, its declared upstream rate and its budget (knowledge.source.inspect). A value that is empty or 0 prints no line. A list prints its first 50 rows and how many more the answer holds; --json prints the answer whole. The answer holds at most the 200 documents ingested last, and none for a worker source: an assigned source's uri_prefix starts the address of every copy.",
+             "description": "Print one source: its settings, who reads its copies, its sync state, its assignment, its items and documents, its exclusion list, its transcripts' turn times, its mined decisions, its link profile, the items it holds in common with other registrations of its upstream and, to an admin of its namespace, its recent retirements, its archive import jobs, its declared upstream rate and its budget (knowledge.source.inspect). A value that is empty or 0 prints no line. A list prints its first 50 rows and how many more the answer holds; --json prints the answer whole. The answer holds at most the 200 documents ingested last, and none for a worker source: an assigned source's uri_prefix starts the address of every copy.",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -59200,7 +59200,8 @@
                 "burst",
                 "class_rps",
                 "tier",
-                "tier_override_reason"
+                "tier_override_reason",
+                "duplicate_reason"
                ]
               }
              ],
@@ -59947,6 +59948,21 @@
                "required": false,
                "help": "A namespace admin's reason the source runs on a deployment of another tier, recorded with who gave it and when; used only when the tiers differ",
                "metavar": "TEXT"
+              },
+              {
+               "option_strings": [
+                "--duplicate-reason"
+               ],
+               "dest": "duplicate_reason",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Why the source is kept beside another registration of the same upstream, at most 200 characters, shown by inspect; a source with a shared credential only",
+               "metavar": "TEXT"
               }
              ]
             },
@@ -60038,7 +60054,8 @@
                 "unfurl_max_chars",
                 "unfurl_key_pattern",
                 "no_unfurl_key_patterns",
-                "no_unfurl"
+                "no_unfurl",
+                "duplicate_reason"
                ]
               }
              ],
@@ -61105,6 +61122,21 @@
                "required": false,
                "help": "Turn unfurl off: no link of the source's items is quoted from its next change",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--duplicate-reason"
+               ],
+               "dest": "duplicate_reason",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Why the source is kept beside another registration of the same upstream, at most 200 characters, shown by inspect; '' clears it. A namespace admin's, given alone.",
+               "metavar": "TEXT"
               }
              ]
             },
@@ -66425,7 +66457,7 @@
             },
             {
              "dest": "inspect",
-             "help": "Print one source: its settings, who reads its copies, its sync state, its assignment, its items and documents, its exclusion list, its transcripts' turn times, its mined decisions, its link profile and, to an admin of its namespace, its recent retirements, its archive import jobs, its declared upstream rate and its budget (knowledge.source.inspect). A value that is empty or 0 prints no line. A list prints its first 50 rows and how many more the answer holds; --json prints the answer whole. The answer holds at most the 200 documents ingested last, and none for a worker source: an assigned source's uri_prefix starts the address of every copy.",
+             "help": "Print one source: its settings, who reads its copies, its sync state, its assignment, its items and documents, its exclusion list, its transcripts' turn times, its mined decisions, its link profile, the items it holds in common with other registrations of its upstream and, to an admin of its namespace, its recent retirements, its archive import jobs, its declared upstream rate and its budget (knowledge.source.inspect). A value that is empty or 0 prints no line. A list prints its first 50 rows and how many more the answer holds; --json prints the answer whole. The answer holds at most the 200 documents ingested last, and none for a worker source: an assigned source's uri_prefix starts the address of every copy.",
              "metavar": "inspect"
             },
             {

@@ -6330,6 +6330,7 @@ type ConnectionEntry struct {
 	AccountEmail     Optional[string] `json:"account_email,omitempty"`
 	Scopes           *[]string        `json:"scopes,omitempty"`
 	ConnectURL       string           `json:"connect_url"`
+	Covered          Optional[int64]  `json:"covered,omitempty"`
 }
 
 // ConnectionListInput is the request to connection.list.
@@ -14524,6 +14525,7 @@ type KnowledgeSourceAddInput struct {
 	Profile            Optional[SourceProfile]                `json:"profile,omitempty"`
 	Tier               Optional[string]                       `json:"tier,omitempty"`
 	TierOverrideReason Optional[string]                       `json:"tier_override_reason,omitempty"`
+	DuplicateReason    Optional[string]                       `json:"duplicate_reason,omitempty"`
 	DryRun             *bool                                  `json:"dry_run,omitempty"`
 	IncludePerItem     json.RawMessage                        `json:"include_per_item,omitempty"`
 }
@@ -14559,6 +14561,7 @@ type KnowledgeSourceAddOutput struct {
 	TierCheck           Optional[TierCheckView]                `json:"tier_check,omitempty"`
 	Applied             *[]Applied                             `json:"applied,omitempty"`
 	MiningOrigin        *string                                `json:"mining_origin,omitempty"`
+	Warnings            *[]KnowledgeSourceWarning              `json:"warnings,omitempty"`
 }
 
 // KnowledgeSourceArchiveImport is a model used by Loom operations.
@@ -15002,6 +15005,9 @@ type KnowledgeSourceInspectOutput struct {
 	Sync                    *KnowledgeSourceSync                        `json:"sync,omitempty"`
 	Documents               *[]KnowledgeSourceDocument                  `json:"documents,omitempty"`
 	AccessRule              Optional[KnowledgeSourceAccessRule]         `json:"access_rule,omitempty"`
+	Covered                 Optional[int64]                             `json:"covered,omitempty"`
+	Overlaps                Optional[[]KnowledgeSourceOverlap]          `json:"overlaps,omitempty"`
+	DuplicateReason         *string                                     `json:"duplicate_reason,omitempty"`
 	PermissionEvidence      *string                                     `json:"permission_evidence,omitempty"`
 	WorkerSubject           *string                                     `json:"worker_subject,omitempty"`
 	Reader                  *string                                     `json:"reader,omitempty"`
@@ -15336,6 +15342,13 @@ type KnowledgeSourceMissingScope struct {
 	Scope   string `json:"scope"`
 }
 
+// KnowledgeSourceOverlap is a model used by Loom operations.
+type KnowledgeSourceOverlap struct {
+	Namespace *string `json:"namespace,omitempty"`
+	Name      *string `json:"name,omitempty"`
+	Items     *int64  `json:"items,omitempty"`
+}
+
 // KnowledgeSourceParseLinksInput is the request to knowledge.source.parse_links.
 type KnowledgeSourceParseLinksInput struct {
 	ReplyChars      Optional[int64]  `json:"reply_chars,omitempty"`
@@ -15461,6 +15474,12 @@ type KnowledgeSourceRateBudget struct {
 	DeclaredRps Optional[float64]   `json:"declared_rps,omitempty"`
 	Burst       Optional[float64]   `json:"burst,omitempty"`
 	Classes     *map[string]float64 `json:"classes,omitempty"`
+}
+
+// KnowledgeSourceRegistration is a model used by Loom operations.
+type KnowledgeSourceRegistration struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
 }
 
 // KnowledgeSourceRemoveInput is the request to knowledge.source.remove.
@@ -15911,6 +15930,7 @@ type KnowledgeSourceUpdateInput struct {
 	GroupEvidence        Optional[KnowledgeSourceGroupEvidence]        `json:"group_evidence,omitempty"`
 	PreviewSHA256        *string                                       `json:"preview_sha256,omitempty"`
 	RecheckAfterS        Optional[int64]                               `json:"recheck_after_s,omitempty"`
+	DuplicateReason      Optional[string]                              `json:"duplicate_reason,omitempty"`
 	Mailboxes            Optional[[]string]                            `json:"mailboxes,omitempty"`
 	MailboxAttestations  Optional[[]KnowledgeSourceMailboxAttestation] `json:"mailbox_attestations,omitempty"`
 	MailboxCredentialAck Optional[bool]                                `json:"mailbox_credential_ack,omitempty"`
@@ -15966,6 +15986,14 @@ type KnowledgeSourceUpdateOutput struct {
 	TierCheck        Optional[TierCheckView]                       `json:"tier_check,omitempty"`
 	BoardsAdded      *[]string                                     `json:"boards_added,omitempty"`
 	BoardsRemoved    *[]string                                     `json:"boards_removed,omitempty"`
+}
+
+// KnowledgeSourceWarning is a model used by Loom operations.
+type KnowledgeSourceWarning struct {
+	Code          string                         `json:"code"`
+	Message       string                         `json:"message"`
+	Registrations *[]KnowledgeSourceRegistration `json:"registrations,omitempty"`
+	Hidden        *int64                         `json:"hidden,omitempty"`
 }
 
 // KnowledgeSourceWorker is a model used by Loom operations.

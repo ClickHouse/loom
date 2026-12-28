@@ -183,8 +183,10 @@ from server.knowledge.app import (
     mining_view,
     mirror_readiness,
     mode_advice,
+    overlap,
     screening,
     source_access,
+    source_covering,
     source_draw,
     source_gates,
     source_items_view,
@@ -350,6 +352,10 @@ _CARD_AFTER_ADD = (
     "knowledge.source.update once the source is added"
 )
 _NO_KIND_OPTIONS = "kind_options: only a shared source of a native kind takes them"
+_DUPLICATE_SHARED = (
+    "duplicate_reason: only a source holding its own credential that Loom syncs records why "
+    "it is kept beside another registration of its upstream"
+)
 _RATE_ADMIN = "rate_budget is set by a namespace administrator"
 _RATE_CRAWL = (
     "rate_budget applies to a source Loom reads with its own client; a crawl source's "
@@ -2452,10 +2458,10 @@ async def _fill_coverage(
     mirror_figures_shown: bool,
     sync_block_shown: Container[str],
     include_samples: bool = False,
-) -> None:
-    """Read the mirror once for progress, last good passes and unread items.
-    Only sources in `sync_block_shown` show their last good pass. Only inspect asks
-    for sampled items. The viewer must administer the namespace to see unread counts."""
+) -> source_passes.MirrorSide:
+    """Read the mirror once for progress, last good passes and unread items, and answer
+    that read. Only sources in `sync_block_shown` show their last good pass. Only inspect
+    asks for sampled items. The viewer must administer the namespace to see unread counts."""
     side = await source_passes.mirror_side(
         org, namespace, found, mirror_figures_shown=mirror_figures_shown
     )
@@ -2483,6 +2489,7 @@ async def _fill_coverage(
         entry.unread = unread.get(src.name)
         shown = covered[src.name]
         entry.progress, entry.last_good_pass = shown.progress, shown.last_good_pass
+    return side
 
 
 async def source_syncs(org: str, namespace: str) -> list[tuple[str, str, KnowledgeSourceSync]]:
@@ -2828,8 +2835,63 @@ async def handle_knowledge_source_inspect(
         await _fill_controls(src, output, views, viewer)
         await _fill_tiers([src], [output], viewer)
         output.archive_imports = await _archive_imports(src, viewer)
-        await _fill_inspected_coverage(src, output, detail, viewer, details=details)
+        side = await _fill_inspected_coverage(src, output, detail, viewer, details=details)
+        await _fill_overlaps(src, output, detail, side, details=details)
         return output
+
+
+async def _fill_overlaps(
+    src: KnowledgeSource,
+    output: KnowledgeSourceInspectOutput,
+    detail: Mapping[str, Any],
+    side: source_passes.MirrorSide,
+    *,
+    details: bool,
+) -> None:
+    """Inspect's `duplicate_reason`, `covered` and `overlaps` of `src`, to a caller shown
+    its details: the items a connected source of a kind that covers left to a central copy
+    at its last complete turn, None before such a turn counted them, and the items each
+    other registration of its upstream also holds (`overlap.shown`), from the sync state
+    its turns write them to: the namespace row's `detail`, or a mirrored source's own row
+    under its namespace's mirror. A count describes copies of both registrations, so a
+    shared source whose copies are read per item answers its overlaps only to a caller
+    shown a mirror's figures (`mirror_figures_shown`), from the row `side` holds, the
+    request's one read of the mirror (`_fill_inspected_coverage`). A connected source's
+    owner, who reads every copy of it, reads its row as that read does. A state that does
+    not read leaves them out and is noted."""
+    if not details:
+        return
+    output.duplicate_reason = src.duplicate_reason
+    if src.kind not in source_covering.TENANT_KINDS:
+        return
+    figures = mirror_figures_shown()
+    connected = src.credential_mode == "connected"
+    if not (connected or (source_covering.central(src) and (figures or counts_shown(src)))):
+        return
+    try:
+        if src.access == domain.MIRRORED_ACCESS:
+            if not figures:
+                side = await _owner_mirror_side(src)
+            if side.failed:
+                return  # `mirror_side` noted it
+            detail = side.states.get(src.source_id, {})
+        if connected:
+            covered = detail.get(source_covering.COVERED_KEY)
+            output.covered = covered if type(covered) is int else None
+        output.overlaps = await overlap.shown(src, detail, figures=figures)
+    except Exception as e:  # noqa: BLE001 — the overlap counts must not fail the source's inspect
+        degradations.partial("knowledge.source.inspect", "overlaps_unread", e)
+
+
+async def _owner_mirror_side(src: KnowledgeSource) -> source_passes.MirrorSide:
+    """The mirror side of `src`, a connected source, for its owner, who is shown its own
+    copies' figures: marked and private as `source_passes.mirror_side` reads it, and
+    sequential as the handler's own state read; empty while the namespace has no live
+    mirror and for a request that cannot be marked."""
+    with sequential_reads():
+        return await source_passes.mirror_side(
+            src.org, src.namespace, [src], mirror_figures_shown=True
+        )
 
 
 async def _boards_shown(src: KnowledgeSource, *, details: bool) -> dict[str, Any]:
@@ -2997,7 +3059,7 @@ async def _fill_inspected_coverage(
     viewer: _WorkerViewer,
     *,
     details: bool,
-) -> None:
+) -> source_passes.MirrorSide:
     """Inspect's `progress`, `last_good_pass` and `unread` (with its sampled items) of
     `src`, from the sync-state `detail` the handler read (`_inspected_states`), with
     sequential consistency as that read: inspect right after a turn shows the pass it
@@ -3005,7 +3067,7 @@ async def _fill_inspected_coverage(
     not read is read here once, only for a caller shown the source's counts or one whose
     unread record that row holds (an administrator of the namespace, of a source not every
     item of which is private). The mirror is read once for both, for a caller shown its
-    figures."""
+    figures, and that read is answered."""
     figures_shown = mirror_figures_shown()
     reread = not _inspect_reads_state(src, details) and (
         figures_shown
@@ -3016,7 +3078,7 @@ async def _fill_inspected_coverage(
         if reread:
             states = await store.read_states(src.org, src.namespace, {src.name: src.source_id})
             detail = _state_detail(states.get(src.name))
-        await _fill_coverage(
+        return await _fill_coverage(
             src.org,
             src.namespace,
             [src],
@@ -3262,6 +3324,8 @@ async def _add_admitted(
         raise BadConfigError(_MIRRORED_REPO)
     if input.credential_mode != "shared" and catalog_admin.card_fields_sent(input):
         raise BadConfigError(_CARD_AFTER_ADD, reason="card_after_add")
+    if input.credential_mode != "shared" and input.duplicate_reason is not None:
+        raise BadConfigError(_DUPLICATE_SHARED, reason="duplicate_reason")
     options = sent_options(input.kind_options)
     if options and not kinds.takes_options(kind, input.credential_mode):
         raise BadConfigError(_NO_KIND_OPTIONS, reason="kind_options")
@@ -3446,6 +3510,7 @@ async def _add_shared(
         await slack_sources.require_one_audience(
             input.org, input.namespace, config["team_id"], private=bool(private), name=name
         )
+    tenant = await _added_tenant(kind, input.credential, config, op="knowledge.source.add")
     src = KnowledgeSource(
         org=input.org,
         namespace=input.namespace,
@@ -3463,6 +3528,8 @@ async def _add_shared(
         access=domain.MIRRORED_ACCESS if mirrored else domain.NAMESPACE_ACCESS,
         tier=tier,
         tier_override=tier_override,
+        tenant_key=tenant,
+        duplicate_reason=input.duplicate_reason or "",
     )
     src = _with_credential(src, input.credential)
     _require_governable_add(src, controls, rules)
@@ -3488,6 +3555,7 @@ async def _add_shared(
         card=card,
         applied=mining_defaults.applied(choice),
         mining_origin="" if not_mined else mining_defaults.source_origin(kind),
+        warnings=[w] if (w := await source_covering.warning_for(input.org, tenant)) else [],
         **shown,
     )
     if input.dry_run:
@@ -3535,6 +3603,21 @@ def _per_item_add(input: KnowledgeSourceAddInput, kind: str, *, members: bool) -
     if input.repo.strip():
         raise BadConfigError(_MIRRORED_REPO)
     return not members
+
+
+async def _added_tenant(kind: str, credential: str, config: dict[str, Any], *, op: str) -> str:
+    """The tenant key a source added or rotated with `credential` keeps
+    (`source_covering`): '' for a kind that reports none and when the upstream does not
+    answer, which `op` notes (`tenant_unread`): an add then checks no other registration,
+    and the source's next turn that ends ok learns it."""
+    if kind not in source_covering.TENANT_KINDS:
+        return ""
+    try:
+        tenant = await source_covering.tenant_id(kind, credential, config)
+    except Exception as e:  # noqa: BLE001 — an unanswered tenant must not refuse the add
+        degradations.partial(op, "tenant_unread", e)
+        return ""
+    return source_covering.key_of(kind, tenant)
 
 
 async def _land_add(
@@ -4245,6 +4328,14 @@ async def _rotate(
         # A credential that reads no participants would write each later copy for its
         # host and groups alone.
         _require_participants_readable(probe)
+    # A shared source's tenant is its credential's: a token of another workspace may pass
+    # the probe.
+    shared = src.credential_mode == "shared"
+    tenant = (
+        await _added_tenant(src.kind, input.credential, config, op="knowledge.source.rotate")
+        if shared
+        else ""
+    )
     async with sources_lease(input.org, input.namespace):
         # The probe ran outside the lease: the source may have been removed, or removed
         # and added again as another source this credential was not probed against.
@@ -4265,10 +4356,12 @@ async def _rotate(
         from server.knowledge.app.source_push import retire
 
         await retire(fresh)
-        # Only the credential changes; every other column is carried forward, and a
-        # slack source's config is written back, which an older build's rewrite lost.
+        # Only the credential and the tenant it reads change; every other column is
+        # carried forward, and a slack source's config is written back, which an older
+        # build's rewrite lost.
         if fresh.kind == "slack":
             fresh = dataclasses.replace(fresh, config={**fresh.config, **config})
+        fresh = dataclasses.replace(fresh, tenant_key=tenant)
         await store.insert_source(_with_credential(fresh, input.credential))
         await _stop_revoked_clock(fresh)
     return KnowledgeSourceRotateOutput(name=src.name, probe=probe, rotated_at=_now_iso())
@@ -4581,10 +4674,12 @@ async def _set_alone(
 ) -> KnowledgeSourceUpdateOutput | None:
     """The answer of a change set in a call of its own, beside only its dry run and its
     confirm: the `reads_as` mapping, the discovery switch, the recheck age, the group
-    evidence, a source's mining options or an assigned source's mining switch. None when
-    the call sends none of them."""
+    evidence, a source's mining options, an assigned source's mining switch or the
+    duplicate reason. None when the call sends none of them."""
     if input.reads_as is not None:
         return await _set_reads_as(src, input, input.reads_as)
+    if input.duplicate_reason is not None:
+        return await _set_duplicate_reason(src, input, input.duplicate_reason)
     if input.discover_org_wide is not None:
         return await _set_discovery(src, input, input.discover_org_wide)
     if input.recheck_after_s is not None:
@@ -5166,6 +5261,24 @@ async def _set_recheck_age(
         fresh = await fresh_under_lease(src, "knowledge.source.update")
         if fresh.recheck_after_s != seconds:
             await store.insert_source(dataclasses.replace(fresh, recheck_after_s=seconds))
+    return KnowledgeSourceUpdateOutput(name=fresh.name, **await card_update_registration(fresh))
+
+
+async def _set_duplicate_reason(
+    src: KnowledgeSource, input: KnowledgeSourceUpdateInput, reason: str
+) -> KnowledgeSourceUpdateOutput:
+    """Set why the source is kept beside another registration of its upstream ('' clears
+    it), sent with no other change, for a namespace administrator, under the sources
+    lease; a value the source holds writes nothing. Only a source holding its own
+    credential that Loom syncs takes one."""
+    domain.changed_alone(input, ("duplicate_reason",), reason="duplicate_reason_alone")
+    if src.credential_mode != "shared" or domain.is_worker_source(src):
+        raise BadConfigError(_DUPLICATE_SHARED, reason="duplicate_reason")
+    await require_source_admin(input.org, input.namespace)
+    async with sources_lease(input.org, input.namespace):
+        fresh = await fresh_under_lease(src, "knowledge.source.update")
+        if fresh.duplicate_reason != reason:
+            await store.insert_source(dataclasses.replace(fresh, duplicate_reason=reason))
     return KnowledgeSourceUpdateOutput(name=fresh.name, **await card_update_registration(fresh))
 
 

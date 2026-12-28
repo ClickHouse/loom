@@ -1902,6 +1902,7 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `profile` | `SourceProfile \| None` | `None` | Changes to the source's link profile: metadata fields that declare links, URL links from text, person edges (off by default), reference extractors and the container rule bare references resolve in, trusted origins, facet rules that read… |
 | `tier` | `Literal['production', 'staging', 'development'] \| None` | `None` | The source's environment tier: production, staging or development. |
 | `tier_override_reason` | `str \| None` | `None` | Namespace admins only, a person: why a source of another tier than this deployment's belongs here, 1-500 characters, recorded with who gave it and when; used only when the tiers differ. |
+| `duplicate_reason` | `str \| None` | `None` | Why the source is kept beside another registration of the same upstream (a second permission path, a segment of its readers), at most 200 characters, shown by inspect. |
 | `dry_run` | `bool` | `False` | Probe and write nothing. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
@@ -1932,6 +1933,7 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `tier_check` | `TierCheckView \| None` | The source's tier against this deployment's: unchecked, inherited, match or override. |
 | `applied` | `list[Applied]` | The defaults the add took: a `mine_decisions` entry with the switch stored (`served`) and the setting that chose it. |
 | `mining_origin` | `str` | What the source's documents are mined as (meeting, chat, email, issue or document); '' for a source whose documents are never mined. |
+| `warnings` | `list[KnowledgeSourceWarning]` | What the add stored the source despite, a dry run's included: already_registered when an active registration of the same upstream tenant exists in the org. [] for none. |
 
 ## `knowledge.source.check`
 
@@ -2085,6 +2087,9 @@ One document source: its items, sync state, documents and who reads its copies.
 | `sync` | `KnowledgeSourceSync` | The source's sync state: a waiting request and the last pass. |
 | `documents` | `list[KnowledgeSourceDocument]` | The source's live documents a read serves the caller, most recently ingested first, at most 200: of a source every reader of the namespace reads, the 200 the sync most recently wrote, less those a read leaves out for the caller. |
 | `access_rule` | `KnowledgeSourceAccessRule \| None` | Who reads the source's copies; None from a build that does not state it. |
+| `covered` | `int \| None` | Of a connected page store or tracker source, to its owner whose standing holds: the items its last complete pass did not store because a central copy of the same upstream holds them and admits the owner, who reads them there. |
+| `overlaps` | `list[KnowledgeSourceOverlap] \| None` | To a caller shown the source's details: the items it and each other registration of its upstream tenant both hold, as its last pass counted them, the most first; a registration in a namespace the caller does not read is shown unnamed. |
+| `duplicate_reason` | `str` | To a caller shown the source's details: why an administrator keeps it beside another registration of its upstream; '' none. |
 | `permission_evidence` | `str` | Whether the read check holds a current listing of the provider's permissions (`fresh`, `stale` or `unknown`), to a connected source's owner and, for a source no person owns, the namespace's administrators; '' to anyone else. |
 | `worker_subject` | `str` | The subject whose token syncs a source assigned to a worker subject; '' for every other source. |
 | `reader` | `str` | The reader an assigned source's worker subject runs; '' for every other source. |
@@ -2588,6 +2593,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `group_evidence` | `KnowledgeSourceGroupEvidence \| None` | `None` | Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin, and on a source assigned to a worker the subject that assigned it; sent with no other change but dry_run and preview_sha256: where the source's… |
 | `preview_sha256` | `str` | `''` | With reads_as: the preview_sha256 of the dry run of this mapping, required when it adds a target; it holds while the source and the mapping sent are unchanged. |
 | `recheck_after_s` | `int \| None` | `None` | Namespace admins only, sent with no other change, on a shared or connected source whose copies are read per item: seconds after a copy's access list was read past which it is rechecked live before it is served, and withheld when the source… |
+| `duplicate_reason` | `str \| None` | `None` | Namespace admins only, sent with no other change, on a source holding its own credential: why the source is kept beside another registration of the same upstream (a second permission path, a segment of its readers), at most 200 characters… |
 | `mailboxes` | `list[str] \| None` | `None` | Of a mail source, a card field: The mailboxes or list archives a mail source reads, 1 to the deployment's LOOM_KNOWLEDGE_MAIL_MAILBOXES_PER_SOURCE_MAX, each an email address. |
 | `mailbox_attestations` | `list[KnowledgeSourceMailboxAttestation] \| None` | `None` | Of a mail source, a card field: A person admin's attestations to add or replace, by address; others are kept. {address, withdraw: true} withdraws one, [] withdraws all. |
 | `mailbox_credential_ack` | `bool \| None` | `None` | Of a mail source, a card field: A person admin's acknowledgement that the credential's reach cannot be checked (the provider cannot scope it, or the mapping reports no scope): the mailboxes are then read and shown as… |
