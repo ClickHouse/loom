@@ -919,6 +919,49 @@ def test_a_new_upper_bound_does_not_replace_the_lower_one(high: str) -> None:
     assert not vu.is_value_update(upper, low)
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("before", [False, True])
+@pytest.mark.parametrize(
+    "subject", ["Retry window", "A retry window", "Our retry window", "The new retry window"]
+)
+@pytest.mark.parametrize(
+    ("one", "two"),
+    [
+        ("for billing", "for shipping"),
+        ("on node 1", "on node 2"),
+        ("in production", "in staging"),
+        ("at station 1", "at station 2"),
+        ("for billing at 08:00 east-1", "for billing at 08:00 west-1"),
+        ("for billing at 8 a.m. east.edge", "for billing at 8 a.m. west.edge"),
+        ("for billing at 08:00 east/db", "for billing at 08:00 west/db"),
+        ("for billing at 08:00 test", "for billing at 08:00 cost"),
+    ],
+)
+def test_different_services_block_imports_when_the_subject_changes(
+    reverse: bool, before: bool, subject: str, one: str, two: str
+) -> None:
+    if before:
+        a = f"The retry window {one} is 12 seconds."
+        b = f"{subject} {two} is 40 seconds."
+    else:
+        a = f"The retry window is 12 seconds {one}."
+        b = f"{subject} is 40 seconds {two}."
+    previous, current = (a, b) if reverse else (b, a)
+    assert not vu.is_value_update(previous, current)
+
+
+@pytest.mark.parametrize("parsed", [True, False])
+@pytest.mark.parametrize(
+    "stamp", ["2023-05-30T00:00:00.123Z", "2023-05-30T05:30:00+05:30", "2023-05-29T20:00:00-04:00"]
+)
+def test_an_import_uses_the_day_and_second_the_store_keeps(stamp: str, parsed: bool) -> None:
+    earlier = _peer("p", "previous", OLD, "2023-05-29")
+    reported = datetime.fromisoformat(stamp) if parsed else stamp
+    (link,) = vu.decide_links("n", "next", NEW, reported, [earlier])
+    assert link.newer_at == datetime(2023, 5, 30)
+    assert not vu.decide_links("n", "next", NEW, "2023-05-30T00:30:00+01:00", [earlier])
+
+
 def test_decide_links_marks_the_older_side() -> None:
     peers = [_peer("p1", "user_running_personal_best", OLD, "2023-05-23")]
     links = vu.decide_links("n1", "user_5k_personal_best_time", NEW, "2023-05-30", peers)
@@ -1011,6 +1054,11 @@ async def test_the_import_checks_both_values_and_the_review_under_lock(
             memory_key=key,
             value_text=content,
             valid_at=datetime(2023, 5, day),
+            version=day,
+            memory_type="semantic",
+            source_class="extracted",
+            tags=[],
+            session_id="-",
             content_sha256=sha256_value_json(content),
             status="active",
             tombstoned_at=None,
@@ -1059,7 +1107,7 @@ async def test_the_import_checks_both_values_and_the_review_under_lock(
     monkeypatch.setattr(conflicts, "allowed_pair", allowed)
     async with vu._review_update("o", "ns", link, object()) as guard:
         if change in {"none", "edited"}:
-            assert locked and guard == {"old": first.content_sha256, "new": second.content_sha256}
+            assert locked and guard == ({"old": first.version, "new": second.version}, 0.0)
         else:
             assert guard is None
     assert not locked
@@ -1094,7 +1142,7 @@ async def test_link_value_updates_writes_supersession_on_the_older_row(
 
     monkeypatch.setattr(memory_repo, "write_versions_by_ids", fake_write)
     monkeypatch.setattr(
-        vu, "_review_update", lambda org, ns, link, ch: nullcontext({link.newer_id: "current"})
+        vu, "_review_update", lambda org, ns, link, ch: nullcontext(({link.newer_id: 1}, 0.0))
     )
     ch = _FakeCH([_peer("p1", "user_running_personal_best", OLD, "2023-05-23")])
     rows = [
@@ -1209,7 +1257,7 @@ async def test_a_value_update_leaves_an_older_row_rewritten_as_a_definition(monk
 
     monkeypatch.setattr(memory_repo, "write_versions_by_ids", fake_write)
     monkeypatch.setattr(
-        vu, "_review_update", lambda org, ns, link, ch: nullcontext({link.newer_id: "current"})
+        vu, "_review_update", lambda org, ns, link, ch: nullcontext(({link.newer_id: 1}, 0.0))
     )
     old = "User's personal best for 5k is 25 minutes"
     ch = _FakeCH([_peer("p1", "user_running_personal_best", old, "2023-05-23")])

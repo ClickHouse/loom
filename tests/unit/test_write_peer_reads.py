@@ -59,7 +59,7 @@ async def test_value_update_peers_are_read_codes_first_then_by_key(monkeypatch) 
     monkeypatch.setattr(
         value_updates,
         "_review_update",
-        lambda org, ns, link, ch: nullcontext({link.newer_id: "current"}),
+        lambda org, ns, link, ch: nullcontext(({link.newer_id: 1}, 0.0)),
     )
     ch = StubCH()
     peer = {
@@ -179,7 +179,7 @@ async def test_a_value_update_retires_its_peer_only_as_the_postgres_head_holds_i
     monkeypatch.setattr(
         value_updates,
         "_review_update",
-        lambda org, ns, link, ch: nullcontext({link.newer_id: "current"}),
+        lambda org, ns, link, ch: nullcontext(({link.newer_id: 1}, 0.0)),
     )
     ch = StubCH()
     ch.query_all_returns = [
@@ -489,7 +489,7 @@ async def test_a_value_update_row_whose_peer_read_fails_counts_one_error_and_the
     monkeypatch.setattr(
         value_updates,
         "_review_update",
-        lambda org, ns, link, ch: nullcontext({link.newer_id: "current"}),
+        lambda org, ns, link, ch: nullcontext(({link.newer_id: 1}, 0.0)),
     )
     old = {
         "agent": "a",

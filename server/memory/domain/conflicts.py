@@ -339,12 +339,19 @@ _SERVICE_DAY = re.compile(
     re.I,
 )
 _MERIDIEM = r"[ap]\.?\s*m"
+# Compare a complete zone. A prefix like "west" in "west-1" belongs to a site.
+# The word "at" can itself introduce a site after the time.
+_SERVICE_ZONE = (
+    r"(?:z|utc|gmt|[ecmp]t|at(?=$|[.!?,;)]|\s+(?:at|in|on|for)\b)|"
+    r"[acehmnp][sd]t|(?:ac|ae|ak|ce|ee|nz|cha)[sd]t|awst|acwst|azost|bst|chst|"
+    r"east|idt|ist|jst|kst|sast|pkst|sgt|sst|west|wgst|[cew]et|[cew]at|hkt|msk|pkt|wib|wita?|"
+    r"(?:africa|america|antarctica|arctic|asia|atlantic|australia|europe|indian|pacific|etc|us|canada)"
+    r"(?:/[\w+-]+){1,2})(?![./:+-][\w+-])"
+)
 _SERVICE_TIME = re.compile(
     rf"\s+at\s+(?:\d{{1,2}}:\d\d(?::\d\d)?(?:\s*{_MERIDIEM})?|\d{{1,2}}\s*{_MERIDIEM})"
-    # A change can already have folded the service and its zone to lower case.
-    r"(?:\.?\s*(?:(?:(?:utc|gmt)\s*)?[+\-−]\s*\d{1,2}(?::?\d\d)?|z|utc|gmt|"
-    r"(?:[a-z]|ak|ha|a[cew]|nz|ce|ee)[sd]t|cet|[ew]et|[aecmp]t|sgt|hkt|msk|"
-    r"[a-z]\w+(?:/[\w+-]+){1,2}))?\b(?:\.(?=\s+(?:at|in|on|for)\b))?",
+    rf"(?:\.?\s*(?:(?:(?:utc|gmt)\s*)?[+\-−]\s*\d{{1,2}}(?::?\d\d)?|{_SERVICE_ZONE}))?"
+    r"\b(?:\.(?=\s+(?:at|in|on|for)\b))?",
     re.I,
 )
 _CHANGE_PREFIX = (
@@ -1621,10 +1628,33 @@ def _compound_site(text: str) -> bool:
 _SITE_READING = re.compile(_VALUE_PREFIX + _VALUE_RE.pattern, re.I)
 
 
+def _reading_context(text: str) -> str:
+    """A leading article can differ between a heading and a sentence."""
+    return re.sub(r"^(?:an?|the) ", "", canonical(text))
+
+
 def _other_site_claims(text: str) -> str:
     """Remove the measurement, not the rest of its sentence. A decision
     can precede a reading in parentheses or follow it without a comma."""
-    return canonical(_SITE_READING.sub(" ", _PLACE_NUMBER.sub(" ", text)))
+    return _reading_context(_SITE_READING.sub(" ", _PLACE_NUMBER.sub(" ", text)))
+
+
+_CLAUSES = re.compile(rf"({_CLAUSE_GAP.pattern})", re.I)
+
+
+def different_sites_only(a: str, b: str) -> bool:
+    """A shared decision beside two different sites needs no new flag.
+    Compare separators as well, since 'and' and 'or' need not mean the same thing."""
+    if not (_PLACE_NUMBER.search(a) and _PLACE_NUMBER.search(b)):
+        return False
+    first, second = _CLAUSES.split(a), _CLAUSES.split(b)
+    if len(first) < 3 or len(first) != len(second):
+        return False
+    changes = [(x, y) for x, y in zip(first, second, strict=True) if x != y]
+    if len(changes) != 1:
+        return False
+    left, right = changes[0]
+    return separate_facts_reason(left, right) == "different_locations"
 
 
 def _locations(text: str) -> dict[str, set[Decimal]]:
@@ -1825,7 +1855,7 @@ def _different_services(a: str, b: str) -> bool:
     right, new = _split_target(b)
     # A service on the final measurement cannot settle an earlier disagreement.
     if (one := _MEASURE.search(left)) and (two := _MEASURE.search(right)):
-        if canonical(left[: one.start()]) != canonical(right[: two.start()]):
+        if _reading_context(left[: one.start()]) != _reading_context(right[: two.start()]):
             return False
     # A change from MB to Mb can need review on the same service.
     if old and new and old.casefold() != new.casefold():
@@ -1885,7 +1915,7 @@ def _reading_targets(text: str) -> dict[tuple[str, str], str]:
     directions = set(_DIRECTION.findall(subject.casefold()))
     if len(directions) == 1:
         targets["direction"] = directions.pop()
-    context = canonical(_DIRECTION.sub(" ", subject))
+    context = _reading_context(_DIRECTION.sub(" ", subject))
     return {(context, field): value for field, value in targets.items()}
 
 
@@ -2580,11 +2610,7 @@ def _compare_amounts(a: str, b: str, *, allow_history: bool) -> _Reading | None:
         _QUALIFIED_MEASURE.search(a.rstrip(".!?")),
         _QUALIFIED_MEASURE.search(b.rstrip(".!?")),
     )
-    if (
-        not left
-        or not right
-        or not (_QUANTITY.search(a[: left.start()]) or _QUANTITY.search(b[: right.start()]))
-    ):
+    if not left or not right:
         return None
     if not allow_history and (left["history"] or right["history"]):
         # The change parser left a comparison intact. Its history can still matter.
@@ -2594,6 +2620,22 @@ def _compare_amounts(a: str, b: str, *, allow_history: bool) -> _Reading | None:
         # A qualifier may continue onto another line with a second measurement.
         # Treat its unit symbols as carefully as those of the first.
         return text if re.search(r"\d", text) else _symbol_case(text, prose=True)
+
+    if not (_QUANTITY.search(a[: left.start()]) or _QUANTITY.search(b[: right.start()])):
+        # An unfamiliar property does not establish an update. A qualifier
+        # on either side can still identify another site or service.
+        def scope(m: re.Match[str]) -> str:
+            prefix = " " + m.string[: m.start()].rstrip()
+            if match := _QUALIFIER.search(prefix):
+                prefix = prefix[match.start() :]
+            elif _VALUE_RE.search(prefix):
+                # An earlier amount can be the reading that changed.
+                prefix = ""
+            return _service_text(prefix + m["context"]).strip()
+
+        if context(scope(left)) != context(scope(right)):
+            return "different_targets"
+        return None
 
     if context(a[: left.start("value")]) != context(b[: right.start("value")]) or context(
         left["context"]
@@ -2657,6 +2699,11 @@ def kept_versions(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return kept
 
 
+# Stop before materializing an entire dense set of sibling pairs. A partial
+# set could make the write retire one of the records a reviewer allowed.
+_MAX_SIBLING_PAIRS = 1024  # not a setting: bounds one write's exception checks
+
+
 def intra_batch_supersessions(
     values: list[str], keys: list[str], types: list[str] | None = None
 ) -> list[tuple[int, int]]:
@@ -2678,6 +2725,8 @@ def intra_batch_supersessions(
                 continue
             vi = values[i] or ""
             if vi and updates_value(vi, vj, old_key=keys[i], new_key=keys[j]):
+                if len(out) == _MAX_SIBLING_PAIRS:
+                    return []
                 out.append((i, j))
     return out
 

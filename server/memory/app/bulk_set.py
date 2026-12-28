@@ -10,7 +10,7 @@ import json
 import logging
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from contextlib import nullcontext
+from contextlib import AsyncExitStack, nullcontext
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, cast
 
@@ -25,7 +25,7 @@ from server.core.errors import (
     LoomServerError,
     ValidationError,
 )
-from server.core.hashing import hash_text
+from server.core.hashing import hash_text, sha256_value_json
 from server.core.hashing import sha256_value as _content_sha256
 from server.core.vectors import codes_state
 from server.embedding import get_embedder
@@ -755,8 +755,54 @@ async def _bulk_mark_same_key(ch: Any, input: MemoryBulkSetInput, state: _BulkWr
             row["conflict_checked_at"] = OWED_MARK
 
 
+# Each existing key needs a renewed lease through the insert. Past this
+# limit leave both records live for the usual resolver pass.
+_MAX_SIBLING_LOCKS = 16  # not a setting: simultaneous lease renewals in one write
+
+
+async def _unsettled_siblings(
+    ch: Any,
+    input: MemoryBulkSetInput,
+    state: _BulkWriteState,
+    pairs: list[tuple[int, int]],
+    locks: AsyncExitStack,
+) -> list[tuple[int, int]]:
+    """An exception applies to siblings too. Check existing keys under the
+    same locks as Allow both, through the batch insert."""
+    from server.memory.app.conflict_resolver import hold_review_keys
+    from server.memory.domain.conflicts import pair_exempts
+
+    if not pairs:
+        return []
+    rows = state.memory_rows
+    keys = {i: str(rows[i]["memory_key"]) for pair in pairs for i in pair}
+    held = [state.existing_rows[k] for k in set(keys.values()) if k in state.existing_rows]
+    if len(held) > _MAX_SIBLING_LOCKS:
+        return []
+    await hold_review_keys(locks, input.org, input.namespace, held)
+    ordered = [(i, j) if keys[i] <= keys[j] else (j, i) for i, j in pairs]
+    allowed = await conflicts_store.allowlist_pairs(
+        input.org, input.namespace, [(keys[i], keys[j]) for i, j in ordered], ch=ch
+    )
+    if not allowed:
+        return pairs
+    hashes: dict[int, str] = {}
+
+    def digest(i: int) -> str:
+        if i not in hashes:
+            hashes[i] = sha256_value_json(str(rows[i]["value"]))
+        return hashes[i]
+
+    pending = []
+    for original, (i, j) in zip(pairs, ordered, strict=True):
+        exception = allowed.get((keys[i], keys[j]))
+        if exception is None or not pair_exempts(exception, digest(i), digest(j)):
+            pending.append(original)
+    return pending
+
+
 async def _bulk_intra_batch_pairs(
-    ch: Any, input: MemoryBulkSetInput, state: _BulkWriteState
+    ch: Any, input: MemoryBulkSetInput, state: _BulkWriteState, locks: AsyncExitStack
 ) -> list[tuple[str, str]]:
     """Phase 9: under `newest_wins`, stamp the earlier row of each templated
     pair inside the batch as superseded (before the insert); returns the
@@ -795,6 +841,7 @@ async def _bulk_intra_batch_pairs(
                     # Nor does a row of another scope key.
                     and fact_scope.one_scope(rows[i], rows[j])
                 ]
+                _ib = await _unsettled_siblings(ch, input, state, _ib, locks)
                 # An earlier row whose standing is above the later one's, or under whose key
                 # a protected memory is stored, is not retired: the pair goes to review once
                 # the rows are in.
@@ -2089,17 +2136,18 @@ async def _bulk_phases(
     _bulk_log_skips(state)
 
     _intra_pairs: list[tuple[str, str]] = []
-    # A batch of proposals marks and supersedes no row, its own included.
-    if not strict_append and not state.review:
-        await _bulk_mark_same_key(ch, input, state)
-        _intra_pairs = await _bulk_intra_batch_pairs(ch, input, state)
+    async with AsyncExitStack() as review_locks:
+        # A batch of proposals marks and supersedes no row, its own included.
+        if not strict_append and not state.review:
+            await _bulk_mark_same_key(ch, input, state)
+            _intra_pairs = await _bulk_intra_batch_pairs(ch, input, state, review_locks)
 
-    try:
-        await _bulk_insert(ch, state)
-    except ChecksRequiredError as e:
-        # The call carried every entry's value, so the hash of a `high` entry is its own.
-        e.mark_value_carried()
-        raise
+        try:
+            await _bulk_insert(ch, state)
+        except ChecksRequiredError as e:
+            # The call carried every entry's value, so the hash of a `high` entry is its own.
+            e.mark_value_carried()
+            raise
     _bulk_clock.mark("insert")
     if not strict_append:  # an append states no graph fact
         _mark_stated_facts(input, state)

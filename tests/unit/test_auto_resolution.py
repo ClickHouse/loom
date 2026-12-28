@@ -760,6 +760,7 @@ async def _value_updates(
     the store runs it; the re-read cannot confirm the `unconfirmed` ones."""
     from server.memory import store
     from server.memory.app import value_updates as vu
+    from server.memory.domain import standing
 
     olds = list(older) + ["gone"]
 
@@ -794,10 +795,10 @@ async def _value_updates(
         skip=None,
         strong=False,
         on_written=None,
-        guard_sha256,
+        guard_versions,
         on_unconfirmed=None,
     ):
-        assert guard_sha256
+        assert guard_versions
         assert strong, "the retirement reads read-your-writes"
         found = [
             SimpleNamespace(
@@ -823,7 +824,11 @@ async def _value_updates(
 
     monkeypatch.setattr(vu, "_peers_codes_first", peers)
     monkeypatch.setattr(
-        vu, "_review_update", lambda org, ns, link, ch: nullcontext({link.newer_id: "current"})
+        vu,
+        "_review_update",
+        lambda org, ns, link, ch: nullcontext(
+            ({link.newer_id: 1}, standing.as_successor(new or {}))
+        ),
     )
     monkeypatch.setattr(vu, "decide_links", links)
     monkeypatch.setattr(store, "write_versions_by_ids", write)

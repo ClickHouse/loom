@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from server.core.datetimes import to_naive_utc_second
 from server.memory.app import standing as row_standing
 from server.memory.app.auto_resolution import (
     VALUE_UPDATE,
@@ -46,7 +47,7 @@ from server.memory.app.auto_resolution import (
     retired_entry,
 )
 from server.memory.app.conflicts import _writer_scope
-from server.memory.domain import fact_scope
+from server.memory.domain import fact_scope, memory_stage, standing
 from server.memory.domain.conflicts import (
     current_claims,
     different_readings,
@@ -105,11 +106,10 @@ def is_value_update(a: str, b: str, *, min_overlap: float = 0.5) -> bool:
 def _as_dt(v: Any) -> datetime | None:
     if v is None or v == "":
         return None
-    if isinstance(v, datetime):
-        return v.replace(tzinfo=None)
+    # Compare the UTC day and precision both stores will return.
     try:
-        return datetime.fromisoformat(str(v)[:19])
-    except ValueError:
+        return to_naive_utc_second(v if isinstance(v, datetime) else datetime.fromisoformat(str(v)))
+    except (ValueError, OverflowError):
         return None
 
 
@@ -249,9 +249,10 @@ async def _peers_codes_first(
 @asynccontextmanager
 async def _review_update(
     org: str, namespace: str, link: UpdateLink, ch: Any
-) -> AsyncIterator[dict[str, str] | None]:
+) -> AsyncIterator[tuple[dict[str, int], float] | None]:
     """Allow both writes the exception after the status change. Share both
-    review locks through the retirement and guard the two values at commit."""
+    review locks through the retirement. The write reads both versions again
+    under the locks and checks them through commit."""
     import server.memory.store as memory_repo
     from server.memory.app import conflict_resolver as resolver
     from server.memory.store.reads import heads_by_ids_for_write
@@ -269,6 +270,10 @@ async def _review_update(
     if (
         older.memory_key != link.older_key
         or newer.memory_key != link.newer_key
+        or older.memory_type != newer.memory_type
+        or judged_alone(newer)
+        or memory_stage.disputes_nothing(newer)
+        or fact_scope.scope_key(newer.tags, newer.session_id) != fact_scope.EVERYWHERE_KEY
         or memory_repo.stored_value_text(older) != link.older_value
         or memory_repo.stored_value_text(newer) != link.newer_value
         or _as_dt(newer.valid_at) != link.newer_at
@@ -281,10 +286,9 @@ async def _review_update(
         if await resolver._allowed(org, namespace, older, newer):
             yield None
         else:
-            yield {
-                link.older_id: str(older.content_sha256 or ""),
-                link.newer_id: str(newer.content_sha256 or ""),
-            }
+            # The source and attestation can change without changing the words.
+            rank = await row_standing.as_successor(newer, org=org, namespace=namespace, ch=ch)
+            yield {link.older_id: older.version, link.newer_id: newer.version}, rank
 
 
 async def link_value_updates(
@@ -371,7 +375,8 @@ async def link_value_updates(
             {"memory_id": older_id, "superseded_by": ln.newer_id, "superseded_by_key": ln.newer_key}
             for older_id, ln in by_older.items()
         ]
-        behind = await row_standing.behind(org, namespace, planned, ch=ch, known=rows)
+        # Fill each standing from the same successor version as the write guard.
+        behind = dict.fromkeys(by_older, standing.LOWEST)
 
         def _refused(row: Any) -> bool:
             # Revised or rescoped since it was judged: the peer read can trail the head, and
@@ -384,11 +389,12 @@ async def link_value_updates(
             for older_id, ln in by_older.items():
                 async with _review_update(org, namespace, ln, ch) as checked:
                     if checked is not None:
+                        versions, behind[older_id] = checked
                         await memory_repo.write_versions_by_ids(
                             org,
                             [older_id],
                             _supersession_update(ln.newer_id, ln.newer_at),
-                            guard_sha256=checked,
+                            guard_versions=versions,
                             **how,
                         )
 

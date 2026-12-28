@@ -1038,7 +1038,7 @@ async def test_value_update_peers_everywhere_only(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(
         value_updates,
         "_review_update",
-        lambda org, ns, link, ch: nullcontext({link.newer_id: "current"}),
+        lambda org, ns, link, ch: nullcontext(({link.newer_id: 1}, 0.0)),
     )
 
     def dated(mid: str, value: str, dist: float, tags: list[str]) -> dict[str, Any]:
@@ -1092,10 +1092,17 @@ async def test_intra_batch_pairs_one_scope(monkeypatch: pytest.MonkeyPatch) -> N
         return state
 
     write = NS(org="o", namespace="n", agent="a")
-    assert await bulk_set._bulk_intra_batch_pairs(None, write, batch([])) == [("old", "new")]
-    state = batch(SESSION)
-    assert await bulk_set._bulk_intra_batch_pairs(None, write, state) == []
-    assert [r["status"] for r in state.memory_rows] == ["active", "active"]
+    from contextlib import AsyncExitStack
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(bulk_set.conflicts_store, "allowlist_pairs", AsyncMock(return_value={}))
+    async with AsyncExitStack() as locks:
+        assert await bulk_set._bulk_intra_batch_pairs(None, write, batch([]), locks) == [
+            ("old", "new")
+        ]
+        state = batch(SESSION)
+        assert await bulk_set._bulk_intra_batch_pairs(None, write, state, locks) == []
+        assert [r["status"] for r in state.memory_rows] == ["active", "active"]
 
 
 # ---- a batch's identity duplicates and restatements

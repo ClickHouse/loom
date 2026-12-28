@@ -437,21 +437,24 @@ async def _clear(org: str, row: Any, peer: Any) -> bool:
     return a or b
 
 
-@asynccontextmanager
-async def _pair_locks(org: str, namespace: str, row: Any, peer: Any) -> AsyncIterator[None]:
-    """Both rows' key write locks, in lock-name order, so two settles of one pair never
-    wait on each other."""
+async def hold_review_keys(
+    stack: AsyncExitStack, org: str, namespace: str, rows: Sequence[Any]
+) -> None:
+    """Take each key once in lock-name order, including across pairs in an import."""
     from server.memory.store.key_write_lock import key_write_locks, lock_name
 
     keys = sorted(
-        {queue.key_identity(row), queue.key_identity(peer)},
+        {queue.key_identity(row) for row in rows},
         key=lambda k: lock_name(org, namespace, *k),
     )
+    for k in keys:
+        await stack.enter_async_context(key_write_locks.hold(org, namespace, *k, for_review=True))
+
+
+@asynccontextmanager
+async def _pair_locks(org: str, namespace: str, row: Any, peer: Any) -> AsyncIterator[None]:
     async with AsyncExitStack() as stack:
-        for k in keys:
-            await stack.enter_async_context(
-                key_write_locks.hold(org, namespace, *k, for_review=True)
-            )
+        await hold_review_keys(stack, org, namespace, (row, peer))
         yield
 
 
@@ -525,6 +528,7 @@ def _check_values(row: Any, head: Any, action: str, confidence: float) -> tuple[
         current_claims,
         different_measured_amounts,
         different_restored_values,
+        different_sites_only,
         different_targets,
         explicit_replacement,
         first_statement,
@@ -544,6 +548,8 @@ def _check_values(row: Any, head: Any, action: str, confidence: float) -> tuple[
     right = plain_claim(memory_repo.stored_value_text(head))
     linked = str(head.memory_id) in row.conflict_with or str(row.memory_id) in head.conflict_with
     if several_changes(left, right):
+        if action in (cr.FLAG, cr.RETIRE) and different_sites_only(left, right):
+            return cr.NOTHING, "different_locations"
         if action != cr.FLAG and same_change_elsewhere(left, right):
             if linked and action == cr.CLEAR:
                 return cr.CLEAR, ""

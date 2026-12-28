@@ -905,6 +905,13 @@ When the rules name different services this way, the resolver records
 Neither suggestion changes the notes. A confident verdict that the notes are
 unrelated can clear the flag. Check each scope before choosing **Allow both**.
 
+When you import two different readings together under `newest_wins`, Loom checks
+for a saved exception before one reading replaces the other. This step can check
+up to 1,024 candidate pairs and hold up to 16 existing keys for review at once.
+If either limit is exceeded, this step leaves all the readings in place. The
+ordinary conflict checks still apply. Review the results before splitting the
+import into smaller batches.
+
 A minimum and a maximum can define one range. When both notes use the same property
 and unit, a minimum of −5 degrees and a maximum of 5 degrees can coexist. If the
 judge suggests replacing one with the other, the audit records `compatible_bounds`.

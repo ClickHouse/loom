@@ -3408,6 +3408,40 @@ async def test_a_later_limit_can_agree_or_name_two_different_services(
 
 
 @pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("before", [False, True])
+@pytest.mark.parametrize(
+    "subject", ["Retry window", "A retry window", "Our retry window", "The new retry window"]
+)
+@pytest.mark.parametrize(
+    ("one", "two"),
+    [
+        ("for billing", "for shipping"),
+        ("on node 1", "on node 2"),
+        ("in production", "in staging"),
+        ("at station 1", "at station 2"),
+        ("for billing at 08:00 east-1", "for billing at 08:00 west-1"),
+        ("for billing at 8 a.m. east.edge", "for billing at 8 a.m. west.edge"),
+        ("for billing at 08:00 east/db", "for billing at 08:00 west/db"),
+        ("for billing at 08:00 test", "for billing at 08:00 cost"),
+    ],
+)
+async def test_different_services_block_retirement_when_the_subject_changes(
+    row_env: NS, reverse: bool, before: bool, subject: str, one: str, two: str
+) -> None:
+    if before:
+        a = f"The retry window {one} is 12 seconds."
+        b = f"{subject} {two} is 40 seconds."
+    else:
+        a = f"The retry window is 12 seconds {one}."
+        b = f"{subject} is 40 seconds {two}."
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    row_env.answer = _answer(_entry("p1", "update", 1.0))
+    await _resolve("newest_wins")
+    assert not row_env.acted
+    assert row_env.audits[0][0]["reason"] in {"different_locations", "different_targets"}
+
+
+@pytest.mark.parametrize("reverse", [False, True])
 async def test_a_rollout_decision_is_independent_of_a_measurement_site(
     row_env: NS, reverse: bool
 ) -> None:
@@ -3426,6 +3460,10 @@ async def test_a_rollout_decision_is_independent_of_a_measurement_site(
     [
         (
             "The rollout {decision} and the retry delay is {n}ms at station {n}.",
+            "different_locations",
+        ),
+        (
+            "The handoff changed from pending to {decision} and the retry delay is {n}ms at station {n}.",
             "different_locations",
         ),
         (
@@ -3508,9 +3546,19 @@ async def test_an_independent_decision_must_agree_before_dismissing_different_si
         ("at 8 AM UTC +05:30", "at 08:00+0530"),
         ("at 8 AM GMT - 7", "at 08:00-0700"),
         ("at 8 AM SGT", "at 08:00+0800"),
+        ("at 8 AM SAST", "at 08:00+02:00"),
+        ("at 8 AM chst", "at 08:00+1000"),
+        ("at 8 AM WEST", "at 08:00+0100"),
+        ("at 8 AM CHADT", "at 08:00+1345"),
+        ("at 8 AM CAT", "at 08:00+0200"),
+        ("at 8 AM WITA", "at 08:00+0800"),
         ("at 8am ET", "at 08:00 EST"),
         ("at 8 AM PT", "at 08:00 PST"),
         ("at 8 a.m. in production", "at 08:00 in production"),
+        ("at 8 a.m. at the office", "at the office"),
+        ("at 08:00 at station 1", "at station 1"),
+        ("at 8 AM AT", "at 8 a.m. AST"),
+        ("at 8 AM AT at station 1", "at 08:00 AST at station 1"),
         ("at 8 a.m. on node 1", "at 08:00 on node 1"),
         ("on 12.03.2025", "on March 12, 2025"),
         ("at 8am UTC+05:30", "at 08:00+0530"),

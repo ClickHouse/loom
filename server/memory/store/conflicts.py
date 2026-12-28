@@ -591,13 +591,14 @@ async def allowlist_pairs(
 ) -> dict[tuple[str, str], tuple[str, str]]:
     """The content hashes each live pair of `pairs` holds, by pair: ('', '') for an
     exception by key. Each pair is in canonical (min, max) order. No pair, no
-    statement."""
+    statement. Confirming a dispute creates no exception."""
     if not pairs:
         return {}
     if pg.enabled():
         rows = await pg_conflict_allowlist.pairs_of(org, namespace, pairs)
     else:
-        rows = await _allowlist_pairs_ch(org, namespace, pairs, ch)
+        with sequential_reads(), decision_reads():
+            rows = await _allowlist_pairs_ch(org, namespace, pairs, ch)
     return {
         (r["memory_key_a"], r["memory_key_b"]): (r["content_sha256_a"], r["content_sha256_b"])
         for r in rows
@@ -608,16 +609,19 @@ async def _allowlist_pairs_ch(
     org: str, namespace: str, pairs: list[tuple[str, str]], ch: _CHClient | None
 ) -> list[dict[str, Any]]:
     ch = ch or _default_client()
-    return await ch.query_all(
+    return await query_all_sliced(
+        ch,
         """
         SELECT memory_key_a, memory_key_b, content_sha256_a, content_sha256_b
         FROM loom.conflict_allowlist FINAL
         WHERE org = {org:String} AND namespace = {ns:String}
           AND tombstoned_at IS NULL
+          AND confirmed_sha256_a = '' AND confirmed_sha256_b = ''
           AND (memory_key_a, memory_key_b) IN {pairs:Array(Tuple(String, String))}
         LIMIT {n:UInt32}
         """,
-        params={"org": org, "ns": namespace, "pairs": pairs, "n": len(pairs)},
+        {"org": org, "ns": namespace, "pairs": pairs, "n": len(pairs)},
+        "pairs",
     )
 
 

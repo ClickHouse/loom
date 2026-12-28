@@ -141,9 +141,18 @@ async def test_semantic_conflict_flags_both_rows(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reverse", [True, False])
-@pytest.mark.parametrize("unit", ["ms", "seconds"])
+@pytest.mark.parametrize(
+    ("unit", "current_at"),
+    [
+        ("ms", "2026-01-02T00:00:00Z"),
+        ("seconds", "2026-01-02T00:00:00Z"),
+        ("ms", "2026-01-02T00:00:00.123Z"),
+        ("ms", "2026-01-02T05:30:00+05:30"),
+        ("ms", "2026-01-01T20:30:00-04:00"),
+    ],
+)
 async def test_a_bulk_import_counts_only_the_readings_it_replaces(
-    control_plane_url, mint_test_token, reverse: bool, unit: str
+    control_plane_url, mint_test_token, reverse: bool, unit: str, current_at: str
 ) -> None:
     from loom import Agent
 
@@ -167,7 +176,7 @@ async def test_a_bulk_import_counts_only_the_readings_it_replaces(
                 "memory_key": key,
                 "value": intro + claim,
                 "memory_type": "semantic",
-                "valid_at": f"2026-01-0{day}T00:00:00Z",
+                "valid_at": "2026-01-01T00:00:00Z" if day == 1 else current_at,
                 "labels": [],
             }
             result = await a.transport.post(
@@ -191,7 +200,7 @@ async def test_a_bulk_import_counts_only_the_readings_it_replaces(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("repeat", ["rules/first", "rules/second"])
+@pytest.mark.parametrize("repeat", ["rules/first", "rules/second", "both", "reverse"])
 async def test_a_bulk_import_keeps_both_values_the_reviewer_allowed(
     control_plane_url, mint_test_token, repeat: str
 ) -> None:
@@ -240,19 +249,26 @@ async def test_a_bulk_import_keeps_both_values_the_reviewer_allowed(
         assert allowed["resolved"]
         before = {key: await a.memory.get(key) for key in entries}
         assert all(row["status"] == "active" for row in before.values())
+        keys = [repeat]
+        if repeat in ("both", "reverse"):
+            # The batch can retire a sibling even before it checks stored peers.
+            await a.namespaces.register(
+                owner_email="test-suite", default_conflict_policy="newest_wins"
+            )
+            keys = [first, second] if repeat == "both" else [second, first]
         result = await a.transport.post(
             "/v1/memory.bulk_set",
             {
                 "org": ORG,
                 "namespace": ns,
                 "agent": "t",
-                "entries": [{**entries[repeat], "ttl_seconds": 86400}],
+                "entries": [{**entries[k], "ttl_seconds": 86400} for k in keys],
                 "detect_updates": True,
             },
         )
-        assert len(result["written"]) == 1
+        assert len(result["written"]) == len(keys)
         after = {key: await a.memory.get(key) for key in entries}
-        assert after[repeat]["expires_at"]
+        assert all(after[key]["expires_at"] for key in keys)
         assert result["value_updates_linked"] == 0
         for key, row in after.items():
             assert row["status"] == "active"

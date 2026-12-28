@@ -137,6 +137,7 @@ async def pairs_of(
     rows = await pg.fetch(
         "SELECT memory_key_a, memory_key_b, content_sha256_a, content_sha256_b "
         "FROM loom.conflict_allowlist WHERE org = $1 AND namespace = $2 "
+        f"AND {_EXEMPTS} "
         "AND (memory_key_a, memory_key_b) IN (SELECT * FROM unnest($3::text[], $4::text[]))",
         org,
         namespace,
