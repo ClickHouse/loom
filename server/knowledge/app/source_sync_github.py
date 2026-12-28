@@ -253,6 +253,9 @@ class _Repository:
     # Why the turn could not read it (`_no_access`, `_stuck`): the turn's error when it
     # could read none of its repositories.
     failed_with: str = ""
+    # Its status is this turn's: False once a refused credential ended the turn at its own
+    # lookup, which leaves an earlier turn's status.
+    status_known: bool = True
 
 
 @dataclass
@@ -364,7 +367,8 @@ def _note_repositories(
     the health its status maps to (`_HEALTH`) and its status reason as the code, or the
     health itself for a rate-limited one. An `ok` one is synced through the start of its
     listing of changes, less the stamp's margin, once that listing reached its end; any
-    other keeps its time, and a repository the turn did not reach keeps its entry. Each
+    other keeps its time, and a repository the turn did not reach, or whose own lookup a
+    refused credential ended (`status_known`), keeps its entry. Each
     waiting issue counts under its repository (`listed_in`), which keeps that repository's
     time (`source_sync._record_containers`). The turn fails, with the first error it met,
     only when none of the source's repositories reads, withdrawn ones aside, by their
@@ -375,8 +379,9 @@ def _note_repositories(
         f: key for f in (*result.waits, *result.waited) if (key := _repository_of(f)) in named
     }
     for repo in read:
-        if (health := _HEALTH.get(str(repo.state.get("status") or ""))) is None:
-            continue
+        status = str(repo.state.get("status") or "")
+        if not repo.status_known or (health := _HEALTH.get(status)) is None:
+            continue  # no status of this turn's: it keeps its stored entry
         listed = parse_iso_aware(repo.listed_at) if health == "ok" else None
         synced = listed - timedelta(seconds=sync.STAMP_SKEW_S) if listed is not None else None
         # A rate limit leaves the reason an earlier failure set, which is not its own.
@@ -1137,6 +1142,7 @@ async def _access(
             _limited(result, state)
             return None
         except github_issues.CredentialRefused as e:
+            repo.status_known = False
             result.fail("credential_invalid", sync.client_error(e))
             return None
         except github_issues.NotFound:

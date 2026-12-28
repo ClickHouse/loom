@@ -560,6 +560,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
     and a re-run on N answers the item `skipped` (`unchanged`) and writes none, so the
     item is found by its excerpt alone until its key is written again. The chunks N
     writes are a `memory.set` key's, which N-1 serves, retires and erases as its own.
+    A source's state notice (`source.state_changed`) is one more such side effect, of a
+    type N-1 does not know: `webhook.register` refuses a registration that names it, 503
+    `OVERLOADED` with reason `rollout_incomplete`, until every live replica runs
+    migration 505 (`SOURCE_NOTICE_MIGRATION`, `machines.fleet_at`), which adds the
+    outbox's `source_id`, `source_state` and `previous_state` columns, and N-1 refuses
+    the type as invalid input (422 `VALIDATION_FAILED`); the memory events alone
+    register on either build. N-1 inserts memory rows that leave the three columns empty,
+    and its delivery worker selects its own columns. N records the last notice it sent in
+    the source's sync detail, under `notified`; N-1 writes that key back as it read it,
+    as it does every detail key it does not know, and sends no notice, so a status N-1
+    writes during the rollout is sent by N's next write of the source's state, which
+    compares with the record. A rollback leaves the key in place, and N-1 ignores it.
+    Before a rollback to N-1, remove every webhook whose only event is
+    `source.state_changed`, whose pending events are then never sent, and register every
+    webhook that names it beside memory events again with those memory events alone and
+    let its pending source events go out: N-1's `webhook.list` cannot answer a webhook
+    that names the type, and its worker would send a source row in the memory event's
+    body.
 23. **Assistant-turn learnings** (`memory_extract_agent_learnings`): N-1 does not
     erase `loom.learnings_supporters`, where a user's quotes behind a bot's rule live,
     and on `learnings.review` it promotes an `assistant_turn` candidate as the
@@ -25392,6 +25410,83 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_source_containers.py` and `tests/unit/test_container_cursors.py`
       check N's side, and the mixed-version gate does not check this rule
       ([a source's containers](document-sources.md#a-sources-containers)).
+
+1022. **A search's `linked_to` reads a board and matches link attributes** (no
+      migration; wire change; nothing stored). N's `linked_to` takes `attributes`, the
+      values a link's attributes hold, with `relations`, and at a board's address,
+      `github://<owner>/projects/<n>`, reads the board's links, where no item is stored.
+      N-1's `linked_to` takes no unknown key, so it refuses a filter that sends
+      `attributes` with 422 `VALIDATION_FAILED` and searches nothing, a later page's call
+      too, by its cursor or a parked page's `next`, which sends the arguments again: no
+      replica answers such a filter unfiltered by its attributes. N-1 keeps no document
+      for a `linked_to` at a board's address, as for any address no item is stored at, so
+      the same search answers the board's items on N and an empty page on N-1 until N-1
+      stops serving. A filter that sends no `attributes` dumps without the field
+      (`exclude_if`), so a cursor's digest of it is the same on both builds and a cursor
+      either issued reads on the other. Nothing is stored, so a rollback needs no step.
+      `tests/unit/test_link_filters.py` and `tests/unit/test_search_link_terms.py` check
+      N's side; the mixed-version gate does not check this rule.
+
+1023. **A document drafted from code and the worklist entry of an owner who left name
+      the class of the text they quote** (no migration; no wire field added; nothing
+      stored differs in shape). N's `code.draft_doc` stores a draft with the strictest
+      class of the decisions it lists: `imported` or `external` when a listed decision
+      is read by that class, else `derived`. N-1 stores every such draft `derived`. A
+      draft keeps the class it was stored with, and the document published from it takes
+      that class, on either build, unless the publish leaves a live document's text as
+      it is: that document keeps the class it holds. Neither build drafts a document
+      again while its inputs digest as before, and the digest holds no class, so a draft
+      N-1 stored over a copied decision stays `derived` until the code or a decision it
+      lists changes. N's `namespace.worklist` names in `source_class`, the field a
+      `names_replaced` entry already sends, the class the owner's name in a
+      `decision_owner_inactive` entry's `label` is read by: the copied class of the
+      decision that quotes it, and `imported` for an owner a source named. N's MCP fence
+      wraps that label; N-1 sends no class on such an entry and serves its label as it
+      is. So while both builds serve, the same call stores a draft as copied text or as
+      `derived`, and serves that label fenced or not, by the replica that answers. Both
+      of N's reads select `source_class` of `loom.memory`, a column N-1's schema holds.
+      No operator step is needed, and a rollback needs none: N-1 reads a draft N stored
+      as a draft of the class it names. `tests/unit/test_code_draft_doc.py`,
+      `tests/unit/test_code_drafts.py`, `tests/unit/test_memory_code_plane_reads.py`,
+      `tests/unit/test_decision_owners.py`, `tests/unit/test_namespace_worklist.py` and
+      `tests/unit/test_untrusted_fence.py` check N's side; the mixed-version gate does
+      not check this rule.
+
+1024. **The absent share is judged per partition once every replica runs N** (`partitions`
+      in the `server_features` of every `knowledge.source.worker.claim` answer;
+      `partition` on `knowledge.source.worker.put`, on each entry of
+      `knowledge.source.worker.put_batch` and in the `stored` items;
+      `counts.absent_by_partition` on `knowledge.source.worker.commit` and
+      `held_partitions` in its answer and in a source's `sync`; the metadata key
+      `source_partition`; the sync state keys `absent_groups`, `absent_groups_turn`,
+      `absent_seen_by`, `absent_unfound` and `held_partitions`; no migration). A worker of
+      N sends `partition` and `counts.absent_by_partition` only after a claim answer that
+      lists `partitions`, so it sends neither to N-1, which judges the source whole as
+      before. A put an N claim led to that an N-1 replica serves is stored without its
+      partition, as is every copy N-1 writes: such a copy is pooled, the rule for a copy
+      of no partition, and the worker puts it again under its partition in the next turn
+      an N replica claims, a row-only rewrite answered `unchanged`, or a batch's whole
+      write answered `stored`. A `stored` page an N-1 replica answers names no partition,
+      so the worker takes each partitioned copy on it for moved and puts it again, to be
+      answered `unchanged` with nothing written, or `stored` in a batch; those puts count
+      within the turn's `documents_per_turn`, so a mixed fleet spends at most a turn's
+      bound of them in a turn. One turn's commits can land on both builds. N-1 counts a
+      commit's observations in `absent_seen` alone and keeps the groups as it read them,
+      and N reads the groups only when they are stamped with the turn that wrote last
+      (`absent_groups_turn`). When N-1 answered the turn's first `absent` commit, no
+      groups are stamped with the turn, so N's next commit measures them again from the
+      documents left; when N-1 answered a later one, the groups N stamped stay. Either way
+      N pools the observations N-1 counted, so a partition's own count can miss them, and
+      each partition is held to its own share only once every replica runs N. While N-1
+      measures a source that an N turn held by partition, the source's
+      `sync.held_partitions` and `ops.incidents` show the partitions that turn held until
+      an N turn measures or clears the source again. A worker of N-1 reads no `partitions`
+      and sends the puts and commits it sent before. A rollback leaves `source_partition`
+      in the copies' metadata and the new state keys, which N-1 neither reads nor clears.
+      `source_worker/tests/test_sync_engine.py` checks that a worker sends the fields only
+      with the word, `tests/unit/test_absent_share_guard.py` that a commit after another
+      turn's groups measures them again and that one after N-1 counted observations under
+      N's groups pools them, and the mixed-version gate does not check this rule.
 
 ## What checks them
 

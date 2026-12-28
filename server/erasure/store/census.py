@@ -961,10 +961,11 @@ _CENSUS: tuple[Substrate, ...] = (
         "delete_version_checks.delete",
         "delete_version_checks.delete",
     ),
-    # Memory webhook events: a row's identity, key and id, never its text; read for 3
-    # days, a day's part dropped within about 4 (the TTL drops whole parts). An
-    # erasure's own memory.erased announcements (no key, user '-') and its notices to
-    # source owners (a source's name and id, user '-') are not residue.
+    # Namespace webhook events: a memory row's identity, key and id, or a source's id and
+    # two states, never text; read for 3 days, a day's part dropped within about 4 (the
+    # TTL drops whole parts). An erasure's own memory.erased announcements (no key, user
+    # '-') and its notices to source owners (a source's name and id, user '-') are not
+    # residue.
     Substrate(
         "loom.memory_webhook_outbox",
         UID,
@@ -1594,6 +1595,11 @@ CONTENT_NO_MEMORY_CONTENT: dict[str, str] = {
 #                                       memory content. Every other code table is a
 #                                       census row.
 STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
+    # The content writers' batch logs, on the cell's service and keyed by the directory's
+    # ids, not names: a content namespace's drop deletes its rows by (org_id, ns_id), an
+    # org's deletion every row of its org_id, and a document's or a user's rows leave with
+    # the table's 8-day TTL (docs/architecture/content-writers.md#the-batch-log).
+    CONTENT_DROP: ("loom.content_batch_logs",),
     # A `loom authority migrate` pre-copy's Postgres rows: counted, while the copy
     # exists, by `authority_copy.residue` with the Postgres substrates, not by this
     # registry of ClickHouse tables.

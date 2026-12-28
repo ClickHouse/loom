@@ -1823,6 +1823,24 @@ class KnowledgeSourceContainer(BaseModel):
     )
 
 
+class KnowledgeSourceHeldPartition(BaseModel):
+    """A partition of a source assigned to a worker subject whose documents the last full
+    listing no longer named, more than its share: they were not retired."""
+
+    partition: str = Field(
+        ...,
+        description="The partition's name, as the worker put its documents; empty for the "
+        "pooled documents: those of no partition, or of one under 20 documents or past the "
+        "256 largest.",
+    )
+    absent: int = Field(..., description="How many of the partition's documents were not retired.")
+    copies: int = Field(
+        ...,
+        description="The documents the partition held when that listing was measured, an "
+        "email thread once whatever its parts.",
+    )
+
+
 class KnowledgeSourceSync(BaseModel):
     """A source's sync state: the request waiting for the worker, and what its last
     pass over the source did."""
@@ -1894,7 +1912,8 @@ class KnowledgeSourceSync(BaseModel):
         default=0,
         description="Only for a source assigned to a worker subject: how many documents "
         "its last full listing no longer named and did not retire, because they were more "
-        "than the share one sync pass may retire. They stay searchable until "
+        "than the share one sync pass may retire of the source, or of their partition "
+        "(`held_partitions`). They stay searchable until "
         "`knowledge.source.sync_now` with `accept_absent` accepts the loss, or a full "
         "listing names them again. 0 when none is held.",
     )
@@ -1902,6 +1921,13 @@ class KnowledgeSourceSync(BaseModel):
         default=0,
         description="With `absent_held` above 0: the documents the source held when that "
         "listing was measured, an email thread once whatever its parts. 0 otherwise.",
+    )
+    held_partitions: list[KnowledgeSourceHeldPartition] = Field(
+        default_factory=list,
+        description="With `absent_held` above 0, for a source whose worker puts its "
+        "documents in partitions: the partitions whose documents were held, by name, each "
+        "judged on its own; the other partitions' were retired. Empty otherwise, and for a "
+        "source whose copies are in a mirror.",
     )
     silent: bool = Field(
         default=False,
@@ -2570,8 +2596,9 @@ class KnowledgeSourceWorker(BaseModel):
     """A source worker's registration: how it reads, and for its operators what it runs on.
 
     Its owner with the writer role and a namespace administrator see the worker and
-    profile; that owner alone sees the account, the registration's id and its team
-    access."""
+    profile; that owner alone sees the account and its team access, and the
+    registration's id here as a replacement's input (the entry's `source_id` shows the id
+    to every reader)."""
 
     # How it reads: `live` at query time, `snapshot` once, `selected_refresh` on an
     # interval.
@@ -2606,9 +2633,10 @@ class KnowledgeSourceWorker(BaseModel):
     # The selected resource ids in stored order, on inspect alone; None on the list and
     # unless the caller is its owner with the writer role.
     resources: list[str] | None = None
-    # The registration's id, which a replacement of its selection sends as `replaces`,
-    # and whether other members read it through their own accounts; None unless the
-    # caller is its owner with the writer role.
+    # The registration's id, filled here as the `replaces` a replacement of its selection
+    # sends (the entry's `source_id` shows the id to every reader), and whether other
+    # members read it through their own accounts; None unless the caller is its owner
+    # with the writer role.
     source_id: UUID | None = None
     team_access: bool | None = None
 
@@ -3136,6 +3164,9 @@ class KnowledgeSourceMiningView(BaseModel):
 class KnowledgeSourceEntry(BaseModel):
     # The source's name, unique in the namespace.
     name: str
+    # The source's id, as source.state_changed webhook events name it; "" from a build
+    # that does not answer it.
+    source_id: str = ""
     # The source's kind (`gdrive`: a shared folder of docs, slides, spreadsheets, PDFs,
     # .pptx decks, .docx documents, .xlsx workbooks and Markdown, text, CSV and HTML
     # files; `linear`: a project tracker's project documents; `notion`: a

@@ -65,6 +65,7 @@ def _row(
     expires: str | None = None,
     valid_to: str | None = None,
     label_set: int = 0,
+    source_class: str = "asserted",
 ) -> str:
     def at(value: str | None) -> str:
         return "NULL" if value is None else f"toDateTime('{value}')"
@@ -73,7 +74,7 @@ def _row(
         f"('{org}', '{namespace}', '{agent}', '{user}', '{session}', '{key}', '{_id(key, agent)}',"
         f" '{memory_type}', 'v', {version}, '{status}', {tags!r}, {at(said)}, {at(valid_to)},"
         f" toDateTime('2026-01-05 00:00:00'), {at(expires)},"
-        f" {at('2026-01-04 00:00:00' if tombstoned else None)}, {label_set})"
+        f" {at('2026-01-04 00:00:00' if tombstoned else None)}, {label_set}, '{source_class}')"
     )
 
 
@@ -81,22 +82,25 @@ def _insert(rows: list[str]) -> str:
     return (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
         " memory_id, memory_type, value, version, status, tags, valid_at, valid_to,"
-        " created_at, expires_at, tombstoned_at, label_set_id) VALUES " + ", ".join(rows)
+        " created_at, expires_at, tombstoned_at, label_set_id, source_class) VALUES "
+        + ", ".join(rows)
     )
 
 
 ROWS = [
     _row("open-1", [_owner(ANN[0])]),
-    # Both of one person's keys on one decision: the person counts it once.
+    # Both of one person's keys on one decision: the person counts it once. A copy wrote
+    # this row, the oldest of the person's.
     _row(
         "open-2",
         [_owner(ANN[0]), _owner(ANN[1])],
         said="2026-01-01 00:00:00",
         user="u-1",
         session="s-1",
+        source_class="external",
     ),
     # No said time: the write time is the decision's.
-    _row("open-bo", [_owner(BO[0])], said=None),
+    _row("open-bo", [_owner(BO[0])], said=None, source_class="imported"),
     _row("superseded", [_owner(ANN[0])], status="superseded"),
     _row("rejected", [_owner(ANN[0])], status="rejected"),
     # Served, but waiting on its conflict: the review queue lists no conflicted decision.
@@ -133,11 +137,11 @@ async def test_only_open_decisions_count_once_per_person_in_the_namespace_or_the
     deleted, with a known outcome, expired, past its stated validity, not a decision, or
     owned by a tag its newest version dropped), when a person holding two keys counts one
     decision twice, when a same-key row of another writer clears the row it restates,
-    when the oldest decision is not named by its key, id and whole writer, when another
-    namespace counts in the namespace's read, when the rows of its derived shadow the
-    request reads are not counted in the person's one entry for the namespace, or when
-    the org's read does not count each namespace apart or counts an internal namespace or
-    another org."""
+    when the oldest decision is not named by its key, id, whole writer and the class its
+    row stores, when another namespace counts in the namespace's read, when the rows of
+    its derived shadow the request reads are not counted in the person's one entry for
+    the namespace, or when the org's read does not count each namespace apart or counts
+    an internal namespace or another org."""
 
     async def scope(org: str, targets: Any) -> LabelScope:
         return LabelScope(targets=targets, shadows={"n~derived": (7,)} if targets else {})
@@ -146,8 +150,17 @@ async def test_only_open_decisions_count_once_per_person_in_the_namespace_or_the
     ch = LocalCH(ddl("memory"), _insert(ROWS))
     counted = await store.count_by_owner("o", "n", OWNERS, ch=ch)  # type: ignore[arg-type]
     assert [tuple(c) for c in counted] == [
-        ("n", 1, 5, "2026-01-01 00:00:00", "open-2", _id("open-2"), ("bot", "u-1", "s-1")),
-        ("n", 2, 1, "2026-01-05 00:00:00", "open-bo", _id("open-bo"), BOT),
+        (
+            "n",
+            1,
+            5,
+            "2026-01-01 00:00:00",
+            "open-2",
+            _id("open-2"),
+            ("bot", "u-1", "s-1"),
+            "external",
+        ),
+        ("n", 2, 1, "2026-01-05 00:00:00", "open-bo", _id("open-bo"), BOT, "imported"),
     ]
     whole = await store.count_by_owner("o", None, OWNERS, ch=ch)  # type: ignore[arg-type]
     assert [(c.namespace, c.person, c.open) for c in whole] == [
@@ -333,14 +346,26 @@ async def test_a_directory_read_that_fails_raises_and_is_never_kept(directory: _
     assert len(directory.reads) == 2
 
 
-def _record(key: str, owner: str | None, writer: tuple[str, str, str] = BOT) -> DecisionRecord:
+def _record(
+    key: str,
+    owner: str | None,
+    writer: tuple[str, str, str] = BOT,
+    source_class: str = "asserted",
+    basis: str | None = "asserted",
+) -> DecisionRecord:
+    """The active record of `key`: its owner as its writer sent it (`asserted`), or known
+    by `basis`, None for a record that stores no basis."""
     record: dict[str, Any] = {"decision": "Ship the import tool"}
     if owner is not None:
         record |= {
             "owner": owner,
             "owner_ref": json.dumps({"group": "", "keys": list(ANN), "name": owner}),
         }
-    return DecisionRecord(key, json.dumps(record), NOW, False, "r-1", writer)
+        if basis is not None:
+            record["owner_basis"] = basis
+    return DecisionRecord(
+        key, json.dumps(record), NOW, False, "r-1", writer, source_class=source_class
+    )
 
 
 async def test_the_lister_names_each_person_by_the_owner_their_oldest_decision_quotes(
@@ -357,9 +382,16 @@ async def test_the_lister_names_each_person_by_the_owner_their_oldest_decision_q
     async def counted(org: str, namespace: str | None, owners: Any) -> list[store.OwnerCount]:
         asked.append((org, namespace, dict(owners)))
         return [
-            store.OwnerCount("n", 1, 3, said, "decision:ship", "m-1", BOT),
+            store.OwnerCount("n", 1, 3, said, "decision:ship", "m-1", BOT, "asserted"),
             store.OwnerCount(
-                "n", 2, 1, said + timedelta(days=1), "decision:hire", "m-2", ("rec", "-", "-")
+                "n",
+                2,
+                1,
+                said + timedelta(days=1),
+                "decision:hire",
+                "m-2",
+                ("rec", "-", "-"),
+                "asserted",
             ),
         ]
 
@@ -417,8 +449,8 @@ async def test_each_label_is_the_owner_the_oldest_decisions_own_writer_quotes(
 
     async def counted(org: str, namespace: str | None, owners: Any) -> list[store.OwnerCount]:
         return [
-            store.OwnerCount("n", 1, 1, NOW, "decision:ship", "m-1", BOT),
-            store.OwnerCount("n", 2, 1, NOW, "decision:ship", "m-2", recorder),
+            store.OwnerCount("n", 1, 1, NOW, "decision:ship", "m-1", BOT, "asserted"),
+            store.OwnerCount("n", 2, 1, NOW, "decision:ship", "m-2", recorder, "asserted"),
         ]
 
     async def records(org: str, namespace: str, keys: list[str]) -> list[DecisionRecord]:
@@ -436,6 +468,86 @@ async def test_each_label_is_the_owner_the_oldest_decisions_own_writer_quotes(
         ("Ann Lee", "bot", "m-1"),
         ("Bo Chen", "recorder", "m-2"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("row_class", "record_class", "basis", "named"),
+    [
+        ("external", "external", "asserted", "external"),
+        ("imported", "imported", "asserted", "imported"),
+        # A write in Loom replaced the row: the record a copy wrote stays copied.
+        ("asserted", "external", "asserted", "external"),
+        ("asserted", "imported", "asserted", "imported"),
+        # A record that stores no class is read by its writer's row, and a row that stores
+        # none either as copied.
+        ("imported", "", "asserted", "imported"),
+        ("", "", "asserted", "imported"),
+        ("asserted", "", "asserted", None),
+        ("asserted", "asserted", "reviewed", None),
+        ("extracted", "derived", "asserted", None),
+        # An owner a source named is the source's words on a decision of any class:
+        # quoted from it, read from its own field, or stored with no basis.
+        ("derived", "derived", "stated", "imported"),
+        ("derived", "derived", "field", "imported"),
+        ("asserted", "asserted", None, "imported"),
+        # A copied decision names its own class, whoever named its owner.
+        ("external", "external", "stated", "external"),
+    ],
+)
+async def test_an_entry_names_the_class_the_owner_its_label_quotes_is_read_by(
+    monkeypatch: pytest.MonkeyPatch,
+    directory: _Directory,
+    row_class: str,
+    record_class: str,
+    basis: str | None,
+    named: str | None,
+) -> None:
+    """Fails when an entry whose label quotes the owner of a decision copied from outside
+    Loom does not name the copied class that decision is read by, its record's and its
+    writer's row's, when one whose owner a source named on a decision written in Loom
+    does not name `imported`, so the fence cannot tell the label, or when one whose owner
+    a writer or a person signed in gave of a decision written in Loom names a class."""
+    directory.users = [("ann@example.com", NOW)]
+    directory.keys = {"ann@example.com": ANN}
+
+    async def counted(org: str, namespace: str | None, owners: Any) -> list[store.OwnerCount]:
+        return [store.OwnerCount("n", 1, 1, NOW, "decision:ship", "m-1", BOT, row_class)]
+
+    async def records(org: str, namespace: str, keys: list[str]) -> list[DecisionRecord]:
+        return [_record("decision:ship", "Ann Lee", source_class=record_class, basis=basis)]
+
+    monkeypatch.setattr(app.store, "count_by_owner", counted)
+    monkeypatch.setattr(app, "active_decision_records", records)
+    _, _, (entry,) = await app.owners_inactive("o", "n", 5, Caller("writer", "ann"))
+    assert (entry.label, entry.source_class) == ("Ann Lee", named)
+
+
+async def test_an_entry_whose_label_quotes_no_owner_names_no_class(
+    monkeypatch: pytest.MonkeyPatch, directory: _Directory
+) -> None:
+    """Fails when an entry labelled in Loom's own words names a class: one whose copied
+    decision quotes no owner, and one whose decision has no active record of its writer,
+    whose class is read from another writer's record of the key."""
+    directory.users = [("ann@example.com", NOW), ("bo@example.com", NOW)]
+    directory.keys = {"ann@example.com": ANN, "bo@example.com": BO}
+    recorder = ("recorder", "-", "-")
+
+    async def counted(org: str, namespace: str | None, owners: Any) -> list[store.OwnerCount]:
+        return [
+            store.OwnerCount("n", 1, 1, NOW, "decision:ship", "m-1", BOT, "imported"),
+            store.OwnerCount("n", 2, 1, NOW, "decision:hire", "m-2", BOT, "imported"),
+        ]
+
+    async def records(org: str, namespace: str, keys: list[str]) -> list[DecisionRecord]:
+        return [
+            _record("decision:ship", None, source_class="imported"),
+            _record("decision:hire", "Cy Park", recorder, source_class="imported"),
+        ]
+
+    monkeypatch.setattr(app.store, "count_by_owner", counted)
+    monkeypatch.setattr(app, "active_decision_records", records)
+    _, _, entries = await app.owners_inactive("o", "n", 5, Caller("writer", "ann"))
+    assert [(e.label, e.source_class) for e in entries] == [(app.UNNAMED, None)] * 2
 
 
 def _directory_orgs(monkeypatch: pytest.MonkeyPatch, *orgs: str) -> None:
@@ -488,8 +600,8 @@ async def test_the_gauge_counts_the_decisions_of_people_who_left_past_the_alert_
     async def counted(org: str, namespace: str | None, owners: Any) -> list[store.OwnerCount]:
         asked.append((namespace, dict(owners)))
         return [
-            store.OwnerCount("n", 1, 3, NOW, "a", "m-1", BOT),
-            store.OwnerCount("m", 1, 2, NOW, "b", "m-2", BOT),
+            store.OwnerCount("n", 1, 3, NOW, "a", "m-1", BOT, "asserted"),
+            store.OwnerCount("m", 1, 2, NOW, "b", "m-2", BOT, "asserted"),
         ]
 
     monkeypatch.setattr(app.store, "count_by_owner", counted)
@@ -552,7 +664,7 @@ async def test_a_capped_directory_counts_a_floor_that_is_published_and_no_failur
 
     async def counted(org: str, namespace: str | None, owners: Any) -> list[store.OwnerCount]:
         assert owners == {_owner(k): 1 for k in ANN}
-        return [store.OwnerCount("n", 1, 2, NOW, "a", "m-1", BOT)]
+        return [store.OwnerCount("n", 1, 2, NOW, "a", "m-1", BOT, "asserted")]
 
     monkeypatch.setattr(app.store, "count_by_owner", counted)
     assert await app.aged_open("o", NOW) == ({"n": 2}, True)

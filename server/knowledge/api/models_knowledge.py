@@ -795,10 +795,10 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # extractor declares; with `sources`, both must hold. A key kind needs a term
     # (`key_kind_needs_query`). At most `search_sources_max` kinds. Empty = every kind.
     kinds: list[SourceKind] = Field(default_factory=list, max_length=SOURCE_FILTER_WIRE_MAX)
-    # Keep only documents with a visible link to the item at `address`, of `relations`
-    # (unset: any), `direction` read from the address's side (default both). A link counts
-    # only when the caller reads the item that asserts it and both its ends. Unset = no
-    # such filter.
+    # Keep only documents with a visible link to the item or board at `address`, of
+    # `relations` (unset: any), `direction` read from the address's side (default both),
+    # whose `attributes` hold the values named (unset: any). A link counts only when the
+    # caller reads the item that asserts it and both its ends. Unset = no such filter.
     linked_to: LinkedTo | None = None
     # Keep only documents with no visible link of `relations`, `direction` read from the
     # document's side. Unset = no such filter.

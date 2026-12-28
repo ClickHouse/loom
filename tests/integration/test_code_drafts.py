@@ -142,6 +142,7 @@ async def _draft(namespace: str, text: str, **fields: Any) -> Any:
         tags=["code-doc"],
         metadata=meta_json(meta),
         change_note="drafted from code",
+        source_class=fields.get("source_class", "derived"),
         expected_draft_sha256=fields.get("expected"),
     )
 
@@ -334,3 +335,33 @@ async def test_publishing_a_code_draft_creates_revision_one(trunk: str) -> None:
     assert (live.found, live.revision, live.content_sha256) == (True, 1, held.content_sha256)
     meta = meta_of(live.metadata)
     assert meta is not None and meta.drafted_sha256 == live.content_sha256
+
+
+@pytest.mark.parametrize("source_class", ["imported", "external"])
+async def test_a_code_draft_and_the_document_published_from_it_store_its_copied_class(
+    trunk: str, source_class: str
+) -> None:
+    """A draft from code written with a copied class is stored with it, and the document
+    a maintainer publishes from it at a new address stores the same class."""
+    from server.knowledge.api.models_drafts import KnowledgeDraftDecideInput
+    from server.knowledge.app.drafts import handle_knowledge_draft_decide
+    from server.knowledge.store import document_drafts
+    from server.knowledge.store import documents as documents_repo
+
+    with acting(MAINTAINER, trunk, "admin"):
+        held = await _draft(trunk, _text(), source_class=source_class)
+        (stored,) = await document_drafts.full_rows(ORG, [(trunk, URI, held.draft_id)])
+        out = await handle_knowledge_draft_decide(
+            KnowledgeDraftDecideInput(
+                org=ORG,
+                namespace=trunk,
+                source_uri=URI,
+                draft_id=held.draft_id,
+                decision="publish",
+                approved_sha256=held.content_sha256,
+            )
+        )
+        live = await documents_repo.get_one(ORG, trunk, URI)
+    assert stored.source_class == source_class
+    assert (out.outcome, out.revision) == ("published", 1)
+    assert live is not None and live.source_class == source_class

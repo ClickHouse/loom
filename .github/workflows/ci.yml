@@ -2385,6 +2385,7 @@ jobs:
           tests/integration/test_copy_refusal_names_rows.py
           tests/integration/test_memory_conflicts.py
           tests/integration/test_memory_set_after_answer.py
+          tests/integration/test_conflict_allow_hashes.py
           tests/integration/test_ended_memory_peers.py
           tests/integration/test_restate_flags.py
           tests/integration/test_memory_touch.py
@@ -2525,6 +2526,7 @@ jobs:
           tests/integration/test_access_groups_pg.py
           tests/integration/test_content_postings_pg.py
           tests/integration/test_shard_segments_pg.py
+          tests/integration/test_content_writers_pg.py
           tests/integration/test_content_vectors_shard.py
           tests/integration/test_content_embedder.py
           tests/integration/test_namespace_registry_columns.py
@@ -2595,6 +2597,7 @@ jobs:
           tests/integration/test_decision_lineage_pg.py
           tests/integration/test_decision_version_cascade_pg.py
           tests/integration/test_decision_rederive_pg.py
+          tests/integration/test_decision_rederive_strip_ch.py::test_a_retired_change_is_not_found_once_a_stripped_version_is_current
           tests/integration/test_records_writers_pg.py
           tests/integration/test_pg_reports_erasure.py
           tests/integration/test_pg_reports_writes.py

@@ -21,7 +21,10 @@ failed one that does not name its recall; a set of a scope that follows a class 
 of `ivf` that moves from clusters its searches do not read; a dry run that prices a
 build no change starts, or another table's parts; a set that reads the budget again for
 its answer, or a failed write that leaves the cached state; a graph that follows the
-class default reported as coming; a status field left outside its one home; a scope
+class default reported as coming; a scope whose `refused` leaves out a method the set
+refuses on it, or names one the set takes, or any on memory's `chunks`; a clustering
+build with no progress, or a memory scope on `ivf` with no progress or clusters of its
+copy build; a status field left outside its one home; a scope
 listed for the memory chunk index, which no setting names; a reason without its
 sentence, or a sentence that names a method by its id; a status whose `serving`
 disagrees with what a search does; a graph that waits for its copy's clusters reported
@@ -54,6 +57,8 @@ from server.core.vectors.index.classes import (
     CLASS_INDEX_MIGRATION,
     CLASS_INDEXES,
     VECTOR_CLASSES,
+    Method,
+    VectorClass,
 )
 from server.knowledge.api.models_vector_search import (
     DryRun,
@@ -1520,6 +1525,16 @@ async def test_a_graph_past_the_orgs_share_names_its_setting(
     assert VECTOR_ORG_SHARE_SETTING in refused.message and "is 0.1)" in refused.message
 
 
+def test_the_org_share_refusal_rounds_a_half_up_as_the_dry_runs_figure_does() -> None:
+    """An org share on a half reads the percent the dry run's figure and warning read: a
+    format spec would round the refusal's half to even, a point below them."""
+    reason, text = rules.budget_refusal(
+        VECTOR_ORG_SHARE_SETTING, switched_off=False, need=GIB, used=1.125, share=0.1
+    )
+    assert reason == "org_share_exceeded"
+    assert "would use 113% of its share" in text and "is 0.1)" in text
+
+
 @pytest.mark.parametrize("method", ["hnsw", "ivf"])
 async def test_at_budget_zero_a_graph_or_clusters_are_switched_off(
     world: World, method: str
@@ -1530,9 +1545,62 @@ async def test_at_budget_zero_a_graph_or_clusters_are_switched_off(
     assert "off a graph" not in refused.message
 
 
+async def test_at_budget_zero_refused_names_a_graph_and_clusters_switched_off(
+    world: World,
+) -> None:
+    """Budget 0 refuses every graph and router a set queues, whatever its size: each scope
+    of a class that serves one names it in the set's sentence, after the deployment states
+    the set answers first."""
+    world.present = frozenset({"documents", "memory"})
+    world.weight = budget.Weight(limit=0, deployment=0, org=0, own=0)
+    answer = await _status()
+
+    off = {"hnsw": rules.SWITCHED_OFF, "ivf": rules.SWITCHED_OFF}
+    assert _scope(answer).refused == off
+    for scope in ("private", "shared"):
+        assert _scope(answer, "memory", scope).refused == off, scope
+    # No set writes the chunks scope, whatever the method.
+    assert _scope(answer, "memory", "chunks").refused == {}
+    for method in ("hnsw", "ivf"):
+        for asked in ({}, {"vector_class": "memory", "scope": "private"}):
+            refused = await _refused(
+                world, ValidationError, "budget_exceeded", method=method, **asked
+            )
+            assert refused.message == off[method], asked
+    world.version = RuntimeError("down")
+    assert _scope(await _status()).refused == {**off, "hnsw": rules.VERSION_UNREAD}
+
+
+async def test_at_budget_zero_clusters_the_other_memory_scope_builds_are_no_refusal(
+    world: World,
+) -> None:
+    """A set of `ivf` on a memory scope whose namespace's one `ivf` build the other scope
+    asks for queues none, so budget 0 does not refuse it and the status's `refused` leaves
+    it out; a graph stays refused, as does `ivf` once that build failed, which the set
+    begins again."""
+    world.present = frozenset({"documents", "memory"})
+    world.weight = budget.Weight(limit=0, deployment=0, org=0, own=0)
+    world.memory_slots[(NS, _SHARED)] = vi.IVF
+    off = {"hnsw": rules.SWITCHED_OFF, "ivf": rules.SWITCHED_OFF}
+    answer = await _status()
+
+    assert _scope(answer, "memory", "private").refused == {"hnsw": rules.SWITCHED_OFF}
+    assert _scope(answer, "memory", "shared").refused == off
+    asked = {"vector_class": "memory", "scope": "private"}
+    weighed = await _set(vi.IVF, **asked, dry_run=True)
+    assert weighed.dry_run is not None and weighed.changed is False
+    refused = await _refused(world, ValidationError, "budget_exceeded", method="hnsw", **asked)
+    assert refused.message == rules.SWITCHED_OFF
+
+    world.memory_slots[(NS, vi.BUILD)] = vi.FAILED
+    assert _scope(await _status(), "memory", "private").refused == off
+    refused = await _refused(world, ValidationError, "budget_exceeded", method="ivf", **asked)
+    assert refused.message == rules.SWITCHED_OFF
+
+
 async def test_a_build_past_the_budget_is_no_refused_entry_of_the_status(world: World) -> None:
-    """A budget refusal depends on the change: the status's `refused` holds the
-    deployment states alone, and the set answers the 422."""
+    """A refusal of a budget above 0 depends on the change: the status's `refused` holds
+    the deployment states alone, and the set answers the 422."""
     world.weight = budget.Weight(limit=GIB, deployment=GIB, org=0, own=0)
     assert _scope(await _status()).refused == {}
     await _refused(world, ValidationError, "budget_exceeded")
@@ -1547,6 +1615,48 @@ async def test_refused_holds_the_deployment_states_of_each_method(world: World) 
         "hnsw": rules.VERSION_UNREAD,
         "ivf": rules.BUDGET_UNREAD,
     }
+
+
+async def test_refused_names_on_every_scope_the_methods_a_set_of_it_refuses(
+    world: World,
+) -> None:
+    """Every scope of an admin's status refuses what a set of it is refused, in the set's
+    sentence: a method the class does not serve, a graph of an agent's scope, then a
+    deployment state of a graph or clusters it serves. Only documents and memory take
+    clusters, and no agent's conversations take a graph of their own; a viewer reads no
+    refusal."""
+    world.present = frozenset(VECTOR_CLASSES)
+    world.slots_of("conversations")[(NS, "method/conversations/agent:bot-1")] = "exact"
+    world.version = RuntimeError("down")
+    answer = await _status()
+
+    def unavailable(cls: VectorClass, *names: Method) -> dict[str, str]:
+        return {m: rules.unavailable(cls, m) for m in names}
+
+    assert _scope(answer).refused == {"hnsw": rules.VERSION_UNREAD}
+    for scope in ("private", "shared"):
+        assert _scope(answer, "memory", scope).refused == {"hnsw": rules.VERSION_UNREAD}, scope
+    # A set of the chunks scope is refused whatever the method, for no state of now.
+    assert _scope(answer, "memory", "chunks").refused == {}
+    for cls in VECTOR_CLASSES[2:]:
+        assert _scope(answer, cls).refused == {
+            "hnsw": rules.VERSION_UNREAD,
+            **unavailable(cls, "ivf"),
+        }, cls
+    agent = _scope(answer, "conversations", "agent:bot-1")
+    assert agent.refused == {"hnsw": rules.AGENT_GRAPH, **unavailable("conversations", "ivf")}
+    for asked, scope, method, error, reason in [
+        ("code", "", "ivf", ValidationError, "method_unavailable"),
+        ("conversations", "agent:bot-1", "hnsw", ValidationError, "method_unavailable"),
+        ("conversations", "agent:bot-1", "ivf", ValidationError, "method_unavailable"),
+        ("memory", "private", "hnsw", PreconditionFailedError, "not_eligible"),
+    ]:
+        refused = await _refused(
+            world, error, reason, method=method, vector_class=asked, scope=scope
+        )
+        assert refused.message == _scope(answer, asked, scope).refused[method]
+    world.admin = False
+    assert not any(s.refused for c in (await _status()).classes for s in c.scopes)
 
 
 async def test_a_namespace_whose_chunks_expire_takes_hnsw(world: World) -> None:
@@ -1662,7 +1772,7 @@ async def test_a_set_reads_the_budget_and_the_deployment_once(
     """The answer of a set reuses the budget and the deployment states the set read, which
     no write changes, and a dry run, which answers its own class alone, reads no other
     class's presence. The deployment states are read only for a graph or clusters, or an
-    answer that holds the documents class's refusals."""
+    answer that holds a scope's refusals."""
     calls: list[str] = []
     weigh, present, version = (
         budget.weigh,
@@ -1689,7 +1799,7 @@ async def test_a_set_reads_the_budget_and_the_deployment_once(
     assert calls == ["weigh", "version", "present"]
     calls.clear()
     await _set("exact", vector_class="memory", scope="private", dry_run=True)
-    assert calls == ["weigh"]
+    assert calls == ["weigh", "version"]
     calls.clear()
     await _set("exact", vector_class="memory", scope="private")
     assert calls == ["weigh", "present", "version"]
@@ -2390,6 +2500,46 @@ async def test_clusters_with_every_index_turned_off_leave_the_scan_serving(
     assert (scope.generation, scope.clusters) == (3, 220)
 
 
+@pytest.mark.parametrize("build", [vi.BUILDING, vi.OFF])
+async def test_with_every_index_turned_off_a_memory_scope_is_served_by_its_scan(
+    world: World, monkeypatch: pytest.MonkeyPatch, build: str
+) -> None:
+    """Budget 0 turns every graph a memory scope asks for `off` (`build.disable`: a
+    `building` drop row, then `off`), and no memory search reads a graph or clusters
+    (`memory_vector_leg`): a scope set to `hnsw`, one whose `ivf` served, and the chunks
+    that follow them are served by their scan, reason `disabled`, as the documents scope
+    is, not queued for a build slot that never frees. The chunks' scan is their own
+    table's, here one with no codec."""
+    world.present = frozenset({"documents", "memory"})
+    world.memory_slots.update(
+        {
+            (NS, _PRIVATE): vi.HNSW,
+            (NS, _BUILDS["private"]): build,
+            (NS, _SHARED): vi.IVF,
+            (NS, vi.BUILD): vi.READY,
+        }
+    )
+    world.clustered.add((NS, vi.BUILD))
+    assert _memory(await _status())["shared"] == ("ivf", "ivf", "ready", "override")
+
+    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
+    columns = {f"loom.{t}.{c}" for t, (cols, _) in CODED_TABLES.items() for c in cols}
+    codes_state.set_coded(columns - {"loom.memory_chunks.embedding"})
+    try:
+        answer = await _status()
+    finally:
+        codes_state.reset()
+
+    for name, scan in (("private", "codes_first"), ("shared", "codes_first"), ("chunks", "exact")):
+        scope = _scope(answer, "memory", name)
+        assert (scope.serving, scope.reason) == (scan, rules.REASON_DISABLED), name
+        assert scope.detail.startswith("Graph and cluster indexes are switched off"), name
+    # The phase stays what the rows say; the reason says no build moves it on.
+    assert _scope(answer, "memory", "private").phase == (
+        "building" if build == vi.BUILDING else "queued"
+    )
+
+
 async def test_an_ivf_scope_reports_when_its_upkeep_is_due(world: World) -> None:
     """The upkeep is due with an oversized cluster, or a cluster a delete took rows from
     that is not re-centred yet."""
@@ -2447,6 +2597,124 @@ async def test_an_ivf_build_says_why_it_failed_or_what_it_waits_for(
     scope = _scope(await _status())
     assert (scope.phase, scope.reason) == (build, reason)
     assert said in scope.detail and bool(scope.detail) == bool(said)
+
+
+async def test_a_clustering_ivf_build_reports_the_share_its_rewrite_moved(world: World) -> None:
+    """A build that clusters reports, as its progress, the share of the copy's rows its
+    rewrite moved into their clusters, the figure the command line and the dashboard print
+    after its phase; a build past its rewrite reports none."""
+    rewriting = {"method": vi.IVF, "phase": vi.PHASE_REWRITE, "rows": 1_000, "rewritten": 420}
+    world.row.update(method=vi.IVF, build=vi.CLUSTERING, build_detail=json.dumps(rewriting))
+    scope = _scope(await _status())
+    assert (scope.configured, scope.phase, scope.progress) == ("ivf", "clustering", 42)
+
+    world.row.update(build=vi.VERIFYING)
+    scope = _scope(await _status())
+    assert (scope.phase, scope.progress) == ("verifying", None)
+
+
+async def test_a_memory_scope_reports_its_copy_builds_progress_and_clusters(
+    world: World,
+) -> None:
+    """A memory scope on `ivf` reports what the namespace's one copy build records, as the
+    documents scope does: while it clusters, the share of the copy's rows its rewrite
+    moved, from its `build` row; once it serves, the clusters its `generation` row
+    records, none for a copy read as one cluster. A viewer reads the progress and no
+    count."""
+    world.present = frozenset({"documents", "memory"})
+    served = methods.slot("generation", "memory")
+    rewriting = {"method": vi.IVF, "phase": vi.PHASE_REWRITE, "rows": 1_000, "rewritten": 420}
+    world.memory_slots.update({(NS, _PRIVATE): vi.IVF, (NS, vi.BUILD): vi.CLUSTERING})
+    world.generation = [{"slot": vi.BUILD, "value": vi.CLUSTERING, "detail": rewriting}]
+    private = _scope(await _status(), "memory", "private")
+    assert (private.serving, private.phase, private.progress, private.clusters) == (
+        "codes_first",
+        "clustering",
+        42,
+        None,
+    )
+
+    world.memory_slots[(NS, vi.BUILD)] = vi.READY
+    world.clustered.add((NS, vi.BUILD))
+    world.generation = [{"slot": served, "value": "", "detail": {"clusters": 812}}]
+    private = _scope(await _status(), "memory", "private")
+    assert (private.serving, private.phase, private.progress, private.clusters) == (
+        "ivf",
+        "ready",
+        None,
+        None,
+    )
+
+    world.memory_slots[(NS, served)] = methods.generation_value(3, "beef")
+    private = _scope(await _status(), "memory", "private")
+    assert (private.serving, private.clusters) == ("ivf", 812)
+    assert _scope(await _status(), "memory", "shared").clusters is None
+    world.admin = False
+    assert _scope(await _status(), "memory", "private").clusters is None
+    world.memory_slots[(NS, vi.BUILD)] = vi.CLUSTERING
+    world.generation = [{"slot": vi.BUILD, "value": vi.CLUSTERING, "detail": rewriting}]
+    assert _scope(await _status(), "memory", "private").progress == 42
+
+
+async def test_the_memory_chunks_report_their_own_copy_build_and_each_build_is_read_once(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With both memory scopes on `ivf`, the status reads the namespace's one copy build
+    once for both, and the memory chunks report their chunk copy's own build: its
+    progress while it clusters, then the clusters of its serving generation."""
+    world.present = frozenset({"documents", "memory"})
+    reads: list[tuple[vi.IndexSpec, tuple[str, ...]]] = []
+    read_slots = index_state.read_slots
+
+    async def counted(spec: vi.IndexSpec, slots: Any, **kw: Any) -> list[dict[str, Any]]:
+        reads.append((spec, tuple(slots)))
+        return await read_slots(spec, slots, **kw)
+
+    monkeypatch.setattr(index_state, "read_slots", counted)
+    unit = (methods.slot("build", "memory"), methods.slot("generation", "memory"))
+    chunk_build = methods.slot("build", "memory", "chunks")
+    chunk_served = methods.slot("generation", "memory", "chunks")
+    rewriting = {"method": vi.IVF, "phase": vi.PHASE_REWRITE, "rows": 800, "rewritten": 200}
+    world.memory_slots.update(
+        {
+            (NS, _PRIVATE): vi.IVF,
+            (NS, _SHARED): vi.IVF,
+            (NS, unit[0]): vi.READY,
+            (NS, unit[1]): methods.generation_value(3, "beef"),
+            (NS, chunk_build): vi.CLUSTERING,
+        }
+    )
+    world.clustered.add((NS, unit[0]))
+    world.generation = [
+        {"slot": unit[1], "value": "", "detail": {"clusters": 812}},
+        {"slot": chunk_build, "value": vi.CLUSTERING, "detail": rewriting},
+    ]
+    answer = await _status()
+    assert [_scope(answer, "memory", s).clusters for s in ("private", "shared")] == [812, 812]
+    chunks = _scope(answer, "memory", "chunks")
+    assert (chunks.serving, chunks.phase, chunks.progress, chunks.clusters) == (
+        "codes_first",
+        "clustering",
+        25,
+        None,
+    )
+    assert [s for spec, s in reads if spec in (MEMORY_INDEX, MEMORY_CHUNK_INDEX)] == [
+        unit,
+        (chunk_build, chunk_served),
+    ]
+
+    world.memory_slots.update(
+        {(NS, chunk_build): vi.READY, (NS, chunk_served): methods.generation_value(2, "cafe")}
+    )
+    world.clustered.add((NS, chunk_build))
+    world.generation.append({"slot": chunk_served, "value": "", "detail": {"clusters": 96}})
+    chunks = _scope(await _status(), "memory", "chunks")
+    assert (chunks.serving, chunks.phase, chunks.progress, chunks.clusters) == (
+        "ivf",
+        "ready",
+        None,
+        96,
+    )
 
 
 async def test_a_failed_ivf_build_says_what_its_searches_read(world: World) -> None:

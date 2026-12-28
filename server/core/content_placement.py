@@ -54,6 +54,23 @@ ADMITS = (
     "(SELECT count() FROM placement FINAL WHERE org_id = {org_id:UInt64} "
     "AND ns_id = {ns_id:UInt64} AND state = 'active' AND generation = {generation:UInt64}) = 1"
 )
+# What a head insert's guard refuses with (`head_guard`).
+GUARD_MESSAGE = "content placement guard"
+
+
+def head_guard(entry: Entry, *, erasure: bool = False) -> str:
+    """`ADMITS` as the condition a writer's head insert carries beside its start guard
+    (`ch.insert_guard`), refusing it with `GUARD_MESSAGE` when the namespace's row is not
+    `active` at the writer's generation. An erasure step's `erased` heads are admitted on
+    a move's `draining` source copy too, so the step runs on both copies until the
+    source's drop. Literals: a guarded batch's statement takes no parameters."""
+    states = "('active', 'draining')" if erasure else "('active')"
+    found = (
+        f"(SELECT count() FROM placement FINAL WHERE org_id = {int(entry.org_id)} "
+        f"AND ns_id = {int(entry.ns_id)} AND state IN {states} "
+        f"AND generation = {int(entry.generation)})"
+    )
+    return f"throwIf({found} != 1, '{GUARD_MESSAGE}') = 0"
 
 
 @dataclass(frozen=True)

@@ -337,9 +337,10 @@ async def test_a_key_names_its_org_and_namespace_as_text(
 ) -> None:
     await _counted(_list(**_LIST_BASE))
     (count_key,) = query._list_counts_cache._items
-    # beside the digest: the org, the namespace, the namespace version and the UTC day
-    org, namespace, digest, version, day = count_key
-    assert (org, namespace, version) == ("acme", "team", "4200")
+    # beside the digest: the org, the namespace, the namespace version, its shadow's
+    # version (0 for a list that reads no row of the shadow) and the UTC day
+    org, namespace, digest, version, shadow_version, day = count_key
+    assert (org, namespace, version, shadow_version) == ("acme", "team", "4200", 0)
     assert len(digest) == 32 and date.fromisoformat(day)
     walk_key = facts._traverse_key(_walk(), follow=None, rmap=IDENTITY)
     assert walk_key[:2] == ("acme", "team")

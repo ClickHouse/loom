@@ -26,9 +26,9 @@ for a viewer of the namespace, and
 [`knowledge.vector_search_set`](../reference/operations/knowledge.md#knowledgevector_search_set),
 for an administrator of it. Both are experimental. They cover every vector class of a
 namespace ([vector index methods](../architecture/vector-index-methods.md)); this page is
-about documents. In the dashboard, the namespace's **Settings** dialog reads and sets the
-method in its [**Document vector search** block](dashboard.md#the-pages): a pick sends a
-dry run and shows what the change costs, Confirm applies it and Cancel changes nothing.
+about documents. In the dashboard, the **Vector search** tab of a namespace's
+**Settings** reads every class and scope and sets their methods after a dry run
+([in the dashboard](#in-the-dashboard)).
 
 ## When to choose `hnsw`
 
@@ -46,8 +46,7 @@ is `hnsw`, a namespace that follows it gets its graph past that size with no set
 `knowledge.vector_search_status` answers each vector class with its default and, for a
 class the namespace holds, each scope's method, state and figures.
 `loom knowledge vector-search status` prints the same, a block per class that holds a
-scope (`--class` prints one class whatever it holds), except that a scope that follows
-the class default, for which no build begins (`default_not_built`), names no phase:
+scope (`--class` prints one class whatever it holds):
 
 ```bash
 loom knowledge vector-search status --namespace docs
@@ -71,6 +70,18 @@ of the memory budget (`memory_share`), and once the namespace's index is placed,
 a move off its graph keeps that graph serving, the org's active parts in that index table
 (`chunk_vectors` for an index with no graph slot row) over its share of the part budget
 (`parts_share`). The index table's own parts are printed to a platform admin alone.
+
+A scope no build moves on prints no phase, as the dashboard shows none, and its sentence,
+on the next line, says why it is scanned. That is a scope on a class default that no build
+reads, as its reason says (`default_not_built`): its status says `queued`, yet nothing
+begins until the method is set for it. It is also, while every index is switched off
+(`disabled`), every scope of any class on a graph or clusters, set for it or its class
+default, which its scan then serves: its status keeps the phase its rows hold, such as
+`queued`, `building` or `ready`, and nothing begins until the budget is raised. A default
+whose build is coming, such as a graph the build's discovery queued or one that waits for
+its back-fill or for room in the memory budget, prints its phase. A cluster count follows
+`serving ivf` alone, as the dashboard shows it, and a copy filled again prints its start,
+then `(copy rows were missing)`.
 
 The documents whole-namespace scope answers:
 
@@ -282,6 +293,57 @@ graph at once, whatever the namespace's size. When a platform admin changes the 
 default from `hnsw`, the index build drops every graph that follows the default, and the
 namespaces are ranked by the new default.
 
+## In the dashboard
+
+The **Vector search** tab of a namespace's **Settings**, and of a shared collection's
+**Settings…** in the Library, shows a table for each vector class the namespace holds, a
+row for each scope: the method set, with **Class default** under it while the scope
+follows the class default (on a derived shadow **Default (the shadow's scan)**, since a
+shadow takes the scan that ranks its rows whatever the class default) and, under `hnsw`,
+what its searches fall back to; the method searches read now, with the clusters of a
+clustered read; and the state. The state is the phase with its progress, as in **Waiting
+for a build slot**, **Clustering 42%** or **Loading on replicas**, then the server's
+sentence, each warning, the clusters line the command prints, and for a ready graph its
+checked recall, its sizes and one line per replica. A scope no build moves on shows no
+phase, as the command prints none, and is not read again for it: its sentence says why it
+is scanned. That is a scope on a class default that no build reads (reason
+`default_not_built`, phase `queued`), and, while every index is switched off (reason
+`disabled`, in whatever phase its rows hold), any scope of any class on a graph or
+clusters, set for it or its class default, which its scan then serves. A default whose
+build is coming shows its phase, as **Waiting for a build slot**. Under each class's name
+the coded copy reads as the command prints it,
+`Vector copy: backfilling 42% (1,234,567 of 2,939,445 rows)`, then its start and, for a
+copy filled again, `(copy rows were missing)`.
+Above the tables are the org's share of the vector index budget and each class's default,
+read-only; a platform admin gets a link to the default on **Deployment settings**. The
+status is read again every ten seconds while a copy fills or a scope waits for a build
+slot, builds, verifies, backfills, clusters or loads, and a screen reader hears each scope
+whose phase changed.
+
+An admin of the namespace, or of the collection, gets **Change** on each row a set reaches
+(not on the `chunks` memory scope, the memory derived shadow or mirrored sources). The
+dialog lists the four methods with what each does and, while the scope has a method of its
+own, the default that clears it: **Class default** with the class default's method, or on
+a derived shadow **Default (the shadow's scan)**, which names no method. It opens on the
+first method the [threshold report](#threshold-reports) recommends that the server does
+not refuse now, else on the one the scope holds. Picking another method sends the dry run
+`loom knowledge vector-search set` sends without `--apply` and shows its figures and
+warnings; a newer pick drops the answer of the one before. Beside `hnsw` on a documents
+scope it offers **When the graph cannot serve** ([below](#warm-up-and-fallback)): a pick
+of it is weighed with the method, or alone, with its cost line, while the method stays.
+**Confirm** sends the change once the dry run has answered, and **Cancel** sends nothing.
+A method the class does not serve, as **Clusters (IVF)** for code, or one the server
+refuses now is unavailable with its sentence and sends no dry run; a failed build offers
+**Retry build**, and Confirm stays disabled when the server did not take the class or the
+scope sent. A scope that follows a default no build reads takes the default's own method
+like any other, and opens on it with no dry run while the server refuses it. Anyone else
+reads the same tables with no **Change**.
+
+Health links here: each row of the current org on the **Index methods** tab opens the
+Vector search tab of the namespace that sets it, and for an admin of the namespace, the
+namespace section of **Is it good** lists each scope of the namespace past its method's
+threshold, or whose graph is not helping, with **Review in Vector search**.
+
 ## Warm-up and fallback
 
 A ClickHouse replica keeps an index's graphs in its vector index cache and loads a graph
@@ -389,8 +451,9 @@ ranks a sixteenth of the bytes, and a read of the clusters only the rows its pro
 as many probes as the clusters' recall check settled on, and the rows of no cluster
 yet.
 `source` is `estimated` while the last day holds fewer than 100 searches, `measured`
-after. The dashboard's "When the graph cannot serve" choice (Coded copy or Exact scan)
-shows the cost line before Confirm, and `loom knowledge vector-search status` prints
+after. The dashboard's change dialog offers "When the graph cannot serve" (Coded copy or
+Exact scan) beside `hnsw` and shows the cost line before Confirm. Its row names the
+fallback under the method, and `loom knowledge vector-search status` prints
 `fallback copy` or `fallback exact` on the documents scope's line; both show it while the
 namespace's method is `hnsw`, its own or the documents default, the one method it
 applies to. The status field is `fallback`, which a namespace set to another method also
@@ -801,7 +864,7 @@ serves now:
   index memory budget, its active parts over the part budget, and its rebuild time over
   22 hours.
 
-The private memory scope, below the report share, reads its write-time conflict check's
+The `private` memory scope, below the report share, reads its write-time conflict check's
 p95 over 200 ms instead when that is larger: `binding` says which term binds. A scope is
 listed (`report`) at `LOOM_VECTOR_METHOD_REPORT_SHARE` of its threshold, reads `over` at
 `LOOM_VECTOR_METHOD_CHECK_SHARE`, and leaves the list only below
@@ -894,7 +957,9 @@ scan CPU share, then share.
 Where to read it:
 
 - the **Index methods** tab of the dashboard's **Health** page, for an org admin (a
-  platform admin can read every org at once);
+  platform admin can read every org at once), each row of the current org linked to the
+  Vector search settings that change it, and, for an admin of the namespace, the
+  namespace section of the same page;
 - `loom knowledge vector-search report` (`--every-org` for a platform admin, `--all` for
   every page, `--json`);
 - `loom doctor --capacity --check` (`--capacity-org <org>` for one org's scopes), which
@@ -949,7 +1014,8 @@ All are live settings ([configuration](../reference/configuration.md)).
 | `LOOM_VECTOR_COLD_READ_MS`                   | `150`         | Milliseconds of server time at which one statement of the vector or literal leg makes the leg's `tier` `cold`.                                                                                                                                            |
 
 With the budget at `0`, no server writes an index row or reads an index, a namespace
-set to `ivf` included: the scan serves it, and its status names `disabled`. A set of
+set to `ivf` included: the scan serves it, and the status names `disabled` on every
+scope of any class whose method is a graph or clusters. A set of
 `hnsw` or `ivf` is refused (`budget_exceeded`, the sentence says indexes are switched
 off), and the index builds drop every index's storage about 90 seconds after they
 read the setting. The chosen methods stay: with the budget unset or above `0` again

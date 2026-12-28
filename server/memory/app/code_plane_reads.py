@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, NamedTuple, cast
 
@@ -420,6 +420,17 @@ async def decisions_for_paths(
 class ScopeDecision:
     key: str
     record: dict[str, Any]  # the key's active record, parsed
+    # The copied class the record's text is read by (`decision.read_class`): `imported` or
+    # `external`, '' for a decision written in Loom.
+    source_class: str
+
+
+class _ScopeRow(NamedTuple):
+    """A decided row of a scope: what its privacy is judged on, and the class it stores,
+    which its decision is read by."""
+
+    facts: pr_block_select.KeyRowFacts
+    source_class: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -440,13 +451,16 @@ async def decisions_in_scope(org: str, trunk: str, *, scope: Scope, limit: int) 
     """The decisions of the trunk code namespace `trunk` that name a file of `scope` and
     that the team still pursues, as a public document may show them: the decided ones with
     their active record's text, and a count of the undecided ones. The two are separate
-    reads, so neither cuts the other. A drafted document reaches readers no item's list
-    was checked for, so no row whose label carries items is read."""
+    reads, so neither cuts the other. Each listed decision names the copied class its text
+    is read by, so a document that quotes it is stored as copied text. A drafted document
+    reaches readers no item's list was checked for, so no row whose label carries items is
+    read."""
     with label_scope.per_item_ceiling(Rows.NONE):
         return await _decisions_in_scope(org, trunk, scope=scope, limit=limit)
 
 
 async def _decisions_in_scope(org: str, trunk: str, *, scope: Scope, limit: int) -> ScopeDecisions:
+    from server.memory.app.decision import read_class
     from server.memory.app.decisions import parse_record_json
     from server.memory.app.for_file import current_file_rows
 
@@ -460,7 +474,7 @@ async def _decisions_in_scope(org: str, trunk: str, *, scope: Scope, limit: int)
     # Under the Postgres authority, current_file_rows merges each head it keeps at the row's
     # version; the statement's rules run again on the merged row so the two never disagree.
     rows, _gone = await current_file_rows(org, rows)
-    by_key: dict[str, list[pr_block_select.KeyRowFacts]] = {}
+    by_key: dict[str, list[_ScopeRow]] = {}
     for r in rows:
         facts = pr_block_select.KeyRowFacts(
             str(r["memory_key"]),
@@ -477,20 +491,33 @@ async def _decisions_in_scope(org: str, trunk: str, *, scope: Scope, limit: int)
             and memory_stage.row_stage(r) == "decided"
             and not record_kinds.state_value(str(r["memory_type"]), r["tags"])
         ):
-            by_key.setdefault(facts.memory_key, []).append(facts)
+            by_key.setdefault(facts.memory_key, []).append(_ScopeRow(facts, str(r["source_class"])))
     found = await records.active_decision_records(org, trunk, list(by_key)) if by_key else []
     # Two active records at a key: the newest, as decision.get serves it.
     active = {
         rec.memory_key: rec for rec in sorted(found, key=lambda x: (x.created_at, x.record_id))
     }
     listed = tuple(
-        ScopeDecision(key, parse_record_json(active[key].record_json))
-        for key, facts in by_key.items()
-        if key in active
-        and pr_block_select.served_privacy(pr_block_select.writer_row(active[key].identity, facts))
-        is None
+        ScopeDecision(key, parse_record_json(rec.record_json), read_class(rec.source_class, writer))
+        for key, rec, writer in _shown(by_key, active)
     )
     return ScopeDecisions(listed, cast(int, undecided), truncated=read >= limit)
+
+
+def _shown(
+    by_key: Mapping[str, Sequence[_ScopeRow]], active: Mapping[str, records.DecisionRecord]
+) -> Iterator[tuple[str, records.DecisionRecord, _ScopeRow]]:
+    """Each key a public document may show, in the order read, with its active record and
+    that record's writer's row: the writer holds a live, team-scoped, not sensitive row at
+    the key (`pr_block_select.served_privacy`). Another identity's row at the key says
+    nothing of the record's text, neither of its privacy nor of its class."""
+    for key, rows in by_key.items():
+        rec = active.get(key)
+        if rec is None:
+            continue
+        writer = pr_block_select.writer_row(rec.identity, [r.facts for r in rows])
+        if pr_block_select.served_privacy(writer) is None:
+            yield key, rec, next(r for r in rows if r.facts is writer)
 
 
 async def _definitions_at(

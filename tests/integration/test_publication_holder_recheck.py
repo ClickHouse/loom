@@ -45,6 +45,8 @@ pytestmark = pytest.mark.asyncio
 # The content hash of the requested version.
 SHA = "c" * 64
 NEXT = "The list price rises six percent next quarter."
+# The history of the requested row's key under the identity its versions are kept under.
+HISTORY = {"namespace": ENG, "agent": AGENT, "user_id": "x", "memory_key": "kept-plan"}
 
 
 async def test_a_holder_who_loses_a_place_stops_reading_while_the_request_stays_open(
@@ -58,14 +60,18 @@ async def test_a_holder_who_loses_a_place_stops_reading_while_the_request_stays_
     await d.grant("l", ENG, "viewer", version=3)
     assert not (await d.read("ld", memory_id))["found"]
     assert await d.requests_view() == []
-    assert (await d.state(memory_id))["state"] == "open"
+    # No one can publish the row to `eng` now, so a dry run that names `eng` is refused
+    # 409 `no_publisher`: the drawer's dry run that names no target answers the request.
+    assert (await d.state(memory_id, None))["state"] == "open"
 
     await d.grant("l", ENG, "admin", version=4)
     assert (await d.read("ld", memory_id))["found"]
     await w.supersede_p()
     assert not (await d.read("ld", memory_id))["found"]
-    assert (await d.state(memory_id))["request_id"] == request["request_id"]
-    assert (await d.state(memory_id))["state"] == "open"
+    # With `P` gone the row reads for nobody, x included, so x's dry run answers as for a
+    # missing row: the store still holds the request as it was opened.
+    stored = {(r["request_id"], r["state"]) for r in await d.stored()}
+    assert stored == {(request["request_id"], "open")}
 
 
 async def test_a_new_version_withdraws_the_request_and_a_pin_of_the_same_value_does_not(
@@ -80,12 +86,16 @@ async def test_a_new_version_withdraws_the_request_and_a_pin_of_the_same_value_d
     assert (await d.state(memory_id))["state"] == "open"
     assert (await d.read("ld", memory_id))["found"]
 
-    revised = await d.writes.ok("kept-plan", "The list price rises five percent next quarter.")
+    # x's pin guards the key from a write that does not pin: the new value is pinned.
+    revised = await d.writes.ok(
+        "kept-plan", "The list price rises five percent next quarter.", pinned=True
+    )
     assert revised["memory_id"] == memory_id, revised
     assert (await d.state(memory_id))["state"] == "withdrawn"
     assert not (await d.read("ld", memory_id))["found"]
     assert await d.requests_view() == []
-    history = await d.call("ld", "memory.history", {"namespace": ENG, "memory_key": "kept-plan"})
+    history = await d.call("ld", "memory.history", HISTORY)
+    assert history.status_code == 200, history.text
     assert TEXT not in history.text
 
 
@@ -102,7 +112,7 @@ async def test_a_holder_who_loses_the_declassify_role_stops_reading_the_requeste
     await d.grant("l", ENG, "writer", version=3)
     assert not (await d.read("ld", memory_id))["found"]
     assert await d.requests_view() == []
-    assert (await d.state(memory_id))["state"] == "open"
+    assert (await d.state(memory_id, None))["state"] == "open"
 
 
 async def test_a_revision_drawing_on_another_item_withdraws_the_request(
@@ -118,10 +128,10 @@ async def test_a_revision_drawing_on_another_item_withdraws_the_request(
     revised = await d.writes.ok("kept-plan", NEXT)
     assert revised["memory_id"] == memory_id, revised
     assert revised["withheld"]["kept_in"] == {"namespace": ENG, "user_id": "x"}, revised
-    assert (await d.state(memory_id))["state"] == "withdrawn"
+    assert (await d.state(memory_id, None))["state"] == "withdrawn"
     assert not (await d.read("ld", memory_id))["found"]
     assert await d.requests_view() == []
-    history = await d.call("ld", "memory.history", {"namespace": ENG, "memory_key": "kept-plan"})
+    history = await d.call("ld", "memory.history", HISTORY)
     assert history.status_code == 200, history.text
     assert TEXT not in history.text and NEXT not in history.text
 

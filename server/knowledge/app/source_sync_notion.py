@@ -630,6 +630,15 @@ class PageRead:
     skipped: dict[str, int]  # the blocks left out, by type
 
 
+async def read_blocks(
+    token: Credential, page_id: str, *, layout: frozenset[str] = frozenset()
+) -> PageRead:
+    """Read one page's blocks and convert them (`convert.page_markdown_spans` with
+    `layout`); the client's errors raise."""
+    blocks = await notion.page_blocks(token, page_id, max_requests=MAX_BLOCK_REQUESTS)
+    return PageRead(blocks, *convert.page_markdown_spans(blocks, layout=layout))
+
+
 async def read_page(
     token: Credential,
     result: sync.TurnResult,
@@ -637,13 +646,12 @@ async def read_page(
     *,
     layout: frozenset[str] = frozenset(),
 ) -> PageRead | str:
-    """Read one page's blocks and convert them (`convert.page_markdown_spans` with
-    `layout`); else the outcome `sync.sync_item` takes (`given_up`, `waiting`, or `stop`
-    once a rate limit or a refused token ended the turn). Mirror readiness that the
-    checkout finds not green raises `mirror_readiness.NotServing`, the turn's wait."""
+    """Read one page's blocks and convert them (`read_blocks`); else the outcome
+    `sync.sync_item` takes (`given_up`, `waiting`, or `stop` once a rate limit or a
+    refused token ended the turn). Mirror readiness that the checkout finds not green
+    raises `mirror_readiness.NotServing`, the turn's wait."""
     try:
-        blocks = await notion.page_blocks(token, f["id"], max_requests=MAX_BLOCK_REQUESTS)
-        content, spans, skipped = convert.page_markdown_spans(blocks, layout=layout)
+        return await read_blocks(token, f["id"], layout=layout)
     except mirror_readiness.NotServing:
         raise  # a wait for mirror readiness, which the checkout read (`sync._sync_turn`)
     except notion.TooLarge:
@@ -658,7 +666,16 @@ async def read_page(
     except Exception as e:  # noqa: BLE001 — one page's conversion must not stop the others
         log.warning("knowledge_source_sync: reading %s failed: %s", f["id"], e)
         return sync.wait(f, result, failures.failed_reason("fetch_failed", e), type(e).__name__)
-    return PageRead(blocks, content, spans, skipped)
+
+
+def unwritten(doc: NativeDocument) -> str:
+    """Why a composed page gets no copy: `no_text` when it holds no text, `too_large` past
+    the size bound; '' when it gets one."""
+    if not doc.text.strip():
+        return "no_text"
+    if len(doc.text.encode()) > int(settings.knowledge_source_sync_max_file_bytes):
+        return "too_large"
+    return ""
 
 
 async def write_page(
@@ -670,13 +687,11 @@ async def write_page(
     read_at: datetime,
 ) -> str:
     """Write a page read at `read_at` as its copy (`kinds.notion.page_document`): given up
-    when it holds no text or passes the size bound. A written page's blocks left out are
-    added to the turn's `skipped_blocks`."""
+    when it gets none (`unwritten`). A written page's blocks left out are added to the
+    turn's `skipped_blocks`."""
     doc = kind.page_document(f, read.blocks, read.markdown, read.spans, uri=uri)
-    if not doc.text.strip():
-        return sync.give_up(f, result, "no_text")
-    if len(doc.text.encode()) > int(settings.knowledge_source_sync_max_file_bytes):
-        return sync.give_up(f, result, "too_large")
+    if reason := unwritten(doc):
+        return sync.give_up(f, result, reason)
     outcome = await _write(src, result, f, doc, read.skipped, read_at)
     if outcome == "written":
         turn_skipped = result.kind_state.setdefault(SKIPPED_BLOCKS, {})
@@ -787,10 +802,12 @@ __all__ = [
     "block_page",
     "fail_turn",
     "page_item",
+    "read_blocks",
     "read_page",
     "refetch_unchanged",
     "settled",
     "stored_pages",
     "turn",
+    "unwritten",
     "write_page",
 ]

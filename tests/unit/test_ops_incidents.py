@@ -66,12 +66,14 @@ ORG_WIDE = _token(roles=(Role.ORG_ADMIN,))
 PING = "SELECT 1 AS one"
 UP = [{"one": 1}]
 
-# The two sources reads of the sync states: the failing sources, and the sources whose
-# oldest followed channel waits for its notice.
+# The three sources reads of the sync states: the failing sources, the sources whose
+# oldest followed channel waits for its notice, and the worker sources that hold a
+# partition's absent documents.
 FAILING_READ = "AS failing"
 NOTICE_READ = "follow_pending_oldest"
 # The read of the entity catalogue states that hold a partition, on the same table.
 HELD_READ = "JSONLength(detail, 'held')"
+PARTITIONS_READ = "'held_partitions') AS held"
 
 
 @pytest.fixture(autouse=True)
@@ -139,6 +141,7 @@ def _ch(
     waiting=(),
     contract=(),
     held=(),
+    partitions=(),
 ) -> RecordingCH:
     ch = (
         RecordingCH()
@@ -146,6 +149,7 @@ def _ch(
         .on("sli_minute", list(sli))
         .on(NOTICE_READ, list(waiting))
         .on(HELD_READ, list(held))
+        .on(PARTITIONS_READ, list(partitions))
         .on("loom.code_index_state", list(sources))
         .on("loom.knowledge_source_stats", contract if callable(contract) else list(contract))
         .on(PING, UP)
@@ -508,7 +512,7 @@ async def test_a_failed_read_is_named_in_degraded_and_the_others_answer(monkeypa
     readiness.register("migrations", lambda: readiness.result(False, "pending: 200_x.sql"))
     down = RecordingCH().on("loom.worker_status", _down).on("sli_minute", _down)
     down.on("loom.code_index_state", _down).on("loom.knowledge_source_stats", _down)
-    down.on(NOTICE_READ, _down).on(PING, _down).install(monkeypatch)
+    down.on(NOTICE_READ, _down).on(PARTITIONS_READ, _down).on(PING, _down).install(monkeypatch)
 
     out = await _incidents()
 
@@ -894,6 +898,50 @@ async def test_no_failing_source_reads_zero(monkeypatch) -> None:
     out = await _incidents()
 
     assert (out.sources.read, out.sources.failing, out.sources.sample) == ("read", 0, [])
+
+
+# Two worker sources' held partitions as the partitions read answers them: each state's
+# `held_partitions` map, and how many partitions every listed state holds.
+_PARTITIONS = [
+    {
+        "namespace": "team",
+        "source_name": "tickets",
+        "held": '{"eu-west": {"absent": 30, "copies": 40}, "": {"absent": 21, "copies": 60}}',
+        "partitions": 3,
+    },
+    {
+        "namespace": "ops",
+        "source_name": "rows",
+        "held": '{"us-east": {"absent": 25, "copies": 30}}',
+        "partitions": 3,
+    },
+]
+
+
+@pytest.mark.asyncio
+async def test_held_partitions_are_listed_and_never_degrade_status(monkeypatch) -> None:
+    """Fails when the partitions the absent-share guard holds are not counted and named
+    by source and partition, or when they make `status` anything but Loom's own health:
+    accepting a partition's loss is the org's to decide."""
+    ch = _ch(monkeypatch, partitions=_PARTITIONS)
+
+    out = await _incidents()
+
+    assert (out.status, out.incidents) == ("ok", [])
+    assert out.sources.read == "read" and out.sources.partitions_held == 3
+    assert [
+        (h.namespace, h.name, h.partition, h.absent, h.copies)
+        for h in out.sources.partitions_held_sample
+    ] == [
+        ("team", "tickets", "", 21, 60),
+        ("team", "tickets", "eu-west", 30, 40),
+        ("ops", "rows", "us-east", 25, 30),
+    ]
+    (read,) = ch.statements(PARTITIONS_READ)
+    assert read.params["org"] == "acme" and read.params["limit"] == incidents.MAX_SOURCE_SAMPLE
+    # Only a source a worker subject serves holds a partition.
+    assert "credential_mode = 'worker'" in read.sql
+    assert degradations.current() == []
 
 
 @pytest.mark.asyncio
@@ -1331,7 +1379,7 @@ async def test_each_read_carries_the_readiness_bound_to_clickhouse(monkeypatch) 
         .on("loom.worker_status", _at("workers", []))
         .on("sli_minute", _at("requests", []))
     )
-    ch.on(HELD_READ, _at("sources", []))
+    ch.on(HELD_READ, _at("sources", [])).on(PARTITIONS_READ, _at("sources", []))
     ch.on("loom.code_index_state", _at("sources", _FAILING)).on(PING, _at("ping", UP))
     ch.on("loom.knowledge_source_stats", _at("contract", []))
     ch.install(monkeypatch)
@@ -1366,7 +1414,7 @@ async def test_a_sources_read_serves_a_minute_whether_it_answered_or_failed(
         return _FAILING
 
     ch = RecordingCH().on("loom.worker_status", []).on("sli_minute", []).on(NOTICE_READ, [])
-    ch.on(HELD_READ, []).on("loom.code_index_state", _sources)
+    ch.on(HELD_READ, []).on(PARTITIONS_READ, []).on("loom.code_index_state", _sources)
     ch.on("loom.knowledge_source_stats", []).on(PING, UP).install(monkeypatch)
 
     for step in (0, 6, 50, 11, 6, 53, 1):

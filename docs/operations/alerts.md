@@ -1453,7 +1453,7 @@ an `ivf` copy's is the larger of the rows its probed clusters hold against the s
 threshold and its clusters against the router's 32,768; a graph's is the largest of its
 loaded bytes against the org's share of the index memory, its parts against
 `vector_index_part_budget` and its rebuild time against 22 hours. The
-private memory scope also counts its write-time conflict check's p95 against 200 ms. 0.8
+`private` memory scope also counts its write-time conflict check's p95 against 200 ms. 0.8
 is the default of `vector_method_report_share`; a deployment that changes the setting
 reads the scopes listed at its own share in the report. The watch changes no method.
 

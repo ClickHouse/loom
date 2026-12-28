@@ -119,6 +119,7 @@
  "code_tier_failing_warn_passes",
  "compliance_export_max_bytes",
  "compliance_export_max_window_days",
+ "content_writer_batch_seconds",
  "context_offload_max_bytes",
  "conversation_search_excerpt_chars",
  "conversation_search_max_candidates",
