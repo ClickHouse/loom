@@ -11,15 +11,28 @@ it asks, `members_in` whether a conversation's members all belong to a group, an
 `feedback` records a person's label of an answer acting for them. The client keeps when
 Loom last refused a request for want of room, and `no_room_within` tells the status
 command whether that was lately.
+
+Every agent comes from one factory, `_build_agent`, on the app's credential (the bot's
+login, or the token file's bearer as last read) or on a person's delegated token. The
+app's own agent declares nothing and serves readiness, the commands and feedback. Each
+answer, and each read under a person's token, runs on an agent of its own built for that
+request (`declared`) and closed when it ends. It declares session protection
+(`X-Loom-Session-Protection: v1`), holding the process's capsule, which Loom needs before
+an answer reads a per-item copy: one an audience's admission admits, or one the asker's
+own token reads. The app posts an answer only where it was asked and stores no answer
+text, as the declaration promises. A capsule that cannot be created leaves answers
+undeclared, which reads less (`capsule_ready`).
 """
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import re
 import time
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Literal
 
 import loom
@@ -37,6 +50,7 @@ from loom.assistant import (
 )
 from loom.errors import LoomError
 from loom.machine import MachineLogin
+from loom.session_protection import SessionProtection, SessionProtectionUnavailable
 
 from loom_chat_app import inventory, logs
 from loom_chat_app.admission import Refused
@@ -53,6 +67,12 @@ _NO_ROOM = frozenset({"OVERLOADED", "RATE_LIMITED"})
 # What a person Loom refuses to act for reads, revoked or deprovisioned: the app's own
 # sentence, as for a person the platform deactivated.
 SUBJECT_REFUSED = Refused("revoked", "refused", "subject_refused")
+# The failure of an answer whose capsule could not record that it read a mirrored item:
+# the answer is withheld, and a capsule that refused one mark refuses the next.
+SESSION_PROTECTION_UNAVAILABLE = "SESSION_PROTECTION_UNAVAILABLE"
+# The failure of a declared answer whose response the SDK could not read, such as a
+# proxy's page or a stream cut inside a frame: retried as a cut stream is.
+UNREADABLE_RESPONSE = "UNREADABLE_RESPONSE"
 
 
 @dataclass(frozen=True)
@@ -82,6 +102,9 @@ class AskRequest:
     request_id: str
     asker: Asker
     options: Mapping[str, Any]
+    # The asker's delegated token, which the answer reads under in place of acting for
+    # them; None acts for a person asker.
+    bearer: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -267,6 +290,9 @@ def classify(f: LoomFailure, *, help_pointer: str, lease_ttl_s: int, backoff_s: 
     """What a turn does after Loom refused or failed its question. The asker reads
     Loom's own next step, or a fixed sentence when Loom sent none; a failure that left
     no answer at all is asked again."""
+    if f.code == SESSION_PROTECTION_UNAVAILABLE:
+        # The answer was withheld, and asking again would be withheld the same way.
+        return PostNote("unavailable", {"request_id": f.request_id}, "error", bounded(f.code))
     if f.code == "ANSWER_ALREADY_STARTED" and f.reason == "completed":
         # The answer ended and no post of it was found: the replica that ran it stopped.
         return PostNote("lost_answer", {"request_id": f.request_id}, "duplicate", "completed")
@@ -316,10 +342,20 @@ class LoomClient:
             else None
         )
         self._token_seen: tuple[int, int, int] | None = None
-        # A token file's agent is built at the first question that finds a token.
-        self._agent = self._build_agent(None) if self._login is not None else None
-        # Streams open on each agent: an agent replaced by a new token closes after its last.
+        # The token file's bearer the app's own agent was last built on; None before one.
+        self._file_bearer: str | None = None
+        # The capsule every declaring agent holds, made before the first agent; None when
+        # it could not be made, and answers then go out undeclared.
+        self._capsule = _capsule(cfg.session_protection_dir)
+        # A token file's agent is built at the first call that finds a token.
+        self._agent = self._build_agent(declare=False) if self._login is not None else None
+        # Calls open on each agent: an agent replaced by a new token closes after its last.
         self._streams: dict[loom.Agent, int] = {}
+
+    @property
+    def capsule_ready(self) -> bool:
+        """Whether answers declare session protection: the capsule was made at start."""
+        return self._capsule is not None
 
     @property
     def bot_agent(self) -> loom.Agent:
@@ -331,18 +367,33 @@ class LoomClient:
             raise ConfigError("delegation_needs_key", "delegation.enabled", detail)
         return agent
 
-    def _build_agent(self, bearer: str | None) -> loom.Agent:
-        """An agent on the bot's login, else on `bearer`, which is never blank. Either is
-        the one credential: the SDK reads no other, as it would after a blank bearer."""
+    def _build_agent(self, *, declare: bool, bearer: str | None = None) -> loom.Agent:
+        """An agent on `bearer` (a person's delegated token, or a token file's new
+        bearer), else on the bot's login, else on the token file's bearer as last read;
+        none of them is ever blank, so the SDK reads no other credential, as it would
+        after a blank bearer. `declare`: it holds the capsule and declares session
+        protection, when the capsule was made."""
         cfg = self._cfg
+        credential: dict[str, Any] = (
+            {"api_key": bearer}
+            if bearer is not None
+            else {"auth": self._login}
+            if self._login is not None
+            else {"api_key": self._file_bearer}
+        )
+        protection: dict[str, Any] = (
+            {"session_protection": self._capsule, "declare_session_protection": True}
+            if declare and self._capsule is not None
+            else {}
+        )
         return loom.Agent(
             cfg.org,
             cfg.namespace,
             AGENT_NAME,
             base_url=str(cfg.url),
             consumer=cfg.consumer,
-            api_key=bearer,
-            auth=self._login,
+            **credential,
+            **protection,
         )
 
     def _token_changed(self) -> str | None:
@@ -366,22 +417,27 @@ class LoomClient:
         self._token_seen = seen
         return bearer
 
+    async def _reread(self) -> None:
+        """Rebuild the app's own agent when the token file changed. A token the SDK
+        refuses to build an agent on, such as one with a line break inside, counts as no
+        token: the agent in hand is kept, and the refusal is logged once, since the file is
+        read again only when it changes."""
+        bearer = self._token_changed()
+        if bearer is None:
+            return
+        try:
+            built = self._build_agent(declare=False, bearer=bearer)
+        except LoomError as e:
+            logs.warning("token_refused", error=type(e).__name__)
+            return
+        retired, self._agent, self._file_bearer = self._agent, built, bearer
+        if retired is not None and retired not in self._streams:
+            await retired.close()
+
     @contextlib.asynccontextmanager
     async def _agent_now(self, request_id: str) -> AsyncIterator[loom.Agent]:
-        """The agent on the current credential, rebuilt when the token file changed. A
-        token the SDK refuses to build an agent on, such as one with a line break inside,
-        counts as no token: the agent in hand is kept, and the refusal is logged once,
-        since the file is read again only when it changes."""
-        bearer = self._token_changed()
-        if bearer is not None:
-            try:
-                built = self._build_agent(bearer)
-            except LoomError as e:
-                logs.warning("token_refused", error=type(e).__name__)
-            else:
-                retired, self._agent = self._agent, built
-                if retired is not None and retired not in self._streams:
-                    await retired.close()
+        """The app's own agent on the current credential, which declares nothing."""
+        await self._reread()
         agent = self._agent
         if agent is None:
             raise LoomFailure.no_token(request_id)
@@ -395,25 +451,47 @@ class LoomClient:
             elif agent is not self._agent:
                 await agent.close()
 
-    async def answer(self, req: AskRequest) -> AsyncIterator[LoomEvent]:
+    @contextlib.asynccontextmanager
+    async def declared(
+        self, bearer: str | None = None, *, request_id: str = ""
+    ) -> AsyncIterator[loom.Agent]:
+        """A declaring agent for one answer request, or one read under a person's
+        delegated token: on `bearer`, else on the app's credential as it is now, the token
+        file read again first; closed on exit. `LoomFailure` `NO_TOKEN`, building none,
+        while the token file has held no usable token."""
+        if bearer is None and self._login is None:
+            await self._reread()
+            if self._file_bearer is None:
+                raise LoomFailure.no_token(request_id)
+        agent = self._build_agent(declare=True, bearer=bearer)
+        try:
+            yield agent
+        finally:
+            await agent.close()
+
+    async def answer(self, req: AskRequest) -> AsyncGenerator[LoomEvent, None]:
         """The events of the answer to `req`: a `Step` at each progress event, a
         `TextRetry` when the answer writes its text again, then `Final` once the stream
         ended. Text pieces never surface: nothing is posted before the answer is whole
         and its citations are checked, so the answer asks for the correction turn, whose
-        voided text is never shown. A cancelled caller closes the stream, and Loom then
-        releases the turn key. Every SDK error is raised as a `LoomFailure`; the bot
-        login's agent is built, and refused, when the client is."""
+        voided text is never shown. It runs on its own declaring agent (`declared`), under
+        the asker's delegated token when `req.bearer` names one, else acting for a person
+        asker. A cancelled caller closes the stream, and Loom then releases the turn key.
+        Every SDK error is raised as a `LoomFailure`, and so is a response the SDK withheld
+        for session protection (`_withheld`); the bot login's agent is built, and refused,
+        when the client is."""
         asker = req.asker
         unmapped = {UNMAPPED_HEADER: asker.unmapped_person} if asker.unmapped_person else {}
+        acting_for = asker.on_behalf_of if req.bearer is None else None
         try:
-            async with self._agent_now(req.request_id) as agent:
+            async with self.declared(req.bearer, request_id=req.request_id) as agent:
                 async for event in agent.assistant.stream(
                     req.question,
                     history=[dict(h) for h in req.history],
                     namespace=self._cfg.namespace,
                     turn_key=req.turn_key,
                     request_id=req.request_id,
-                    on_behalf_of=asker.on_behalf_of,
+                    on_behalf_of=acting_for,
                     extra_headers=unmapped,
                     progress=True,
                     citation_retry=True,
@@ -427,6 +505,24 @@ class LoomClient:
                         yield Final(_result(event))
         except LoomError as e:
             raise self._failure(e, req.request_id) from e
+        except SessionProtectionUnavailable:
+            raise await self._withheld(req.request_id) from None
+
+    async def _withheld(self, request_id: str) -> LoomFailure:
+        """Why the SDK withheld a declared answer: the capsule could not record a mirrored
+        item, or the SDK could not read the response, such as a proxy's page or a stream
+        cut inside a frame. The SDK marked the capsule in the second case already, so one
+        more mark, which changes nothing for a working capsule, tells them apart: a mark
+        that fails is `SESSION_PROTECTION_UNAVAILABLE`, logged by class alone, and one
+        that holds is `UNREADABLE_RESPONSE`, retried as a cut stream is."""
+        capsule = self._capsule
+        try:
+            if capsule is not None:
+                await asyncio.to_thread(capsule.mark)
+        except SessionProtectionUnavailable:
+            logs.error("session_protection_unavailable", error="SessionProtectionUnavailable")
+            return LoomFailure(SESSION_PROTECTION_UNAVAILABLE, status=0, request_id=request_id)
+        return LoomFailure(UNREADABLE_RESPONSE, status=0, request_id=request_id, retryable=True)
 
     def _failure(self, e: LoomError, request_id: str) -> LoomFailure:
         """`e` as a `LoomFailure`, its time kept when Loom had no room for the request."""
@@ -441,13 +537,19 @@ class LoomClient:
         return at is not None and self._monotonic() - at <= seconds
 
     async def whoami(
-        self, *, on_behalf_of: str | None, request_id: str, ceiling_access: bool = False
+        self,
+        *,
+        on_behalf_of: str | None,
+        request_id: str,
+        ceiling_access: bool = False,
+        delegation: bool = False,
     ) -> dict[str, Any]:
         """`/v1/whoami` for the app's token, acting for `on_behalf_of` when named, with
-        `ceiling_access` asked for only when set; `LoomFailure` when Loom refused or
-        could not be reached."""
+        `ceiling_access` and the bot's `delegation` registration each asked for only when
+        set; `LoomFailure` when Loom refused or could not be reached."""
         headers = {"X-Loom-On-Behalf-Of": on_behalf_of} if on_behalf_of else {}
-        params = {"ceiling_access": "true"} if ceiling_access else None
+        asked = {"ceiling_access": ceiling_access, "delegation": delegation}
+        params = {name: "true" for name, on in asked.items() if on} or None
         try:
             async with self._agent_now(request_id) as agent:
                 return await agent.transport.request_json(
@@ -518,6 +620,16 @@ class LoomClient:
     async def close(self) -> None:
         if self._agent is not None:
             await self._agent.close()
+
+
+def _capsule(base: Path) -> SessionProtection | None:
+    """The process's session protection capsule in `base`; None, logged once by class
+    alone, when it cannot be made there."""
+    try:
+        return SessionProtection.create(base=base)
+    except SessionProtectionUnavailable:
+        logs.error("session_protection_unavailable", error="SessionProtectionUnavailable")
+        return None
 
 
 def _wait(e: LoomError) -> float | None:

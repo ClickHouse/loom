@@ -71,9 +71,10 @@ in [chat app operations](../operations/chat-app.md).
   `renderer/markdown.py` (`parse`) reads its Markdown with every link vetted, and
   `renderer/split.py` (`Limits`, `parts`) splits the blocks into messages the platform
   takes.
-- `chat_app/loom_chat_app/loom_client.py` (`LoomClient.answer`, `classify`): the
-  question to the assistant's chat route, with the turn id as its turn key and the
-  turn's request id. It yields the answer's events, `LoomEvent` (`Step`, `TextRetry` or
+- `chat_app/loom_chat_app/loom_client.py` (`LoomClient.answer`, `LoomClient.declared`,
+  `classify`): the question to the assistant's chat route, with the turn id as its turn
+  key and the turn's request id, on an agent of its own that declares session
+  protection. It yields the answer's events, `LoomEvent` (`Step`, `TextRetry` or
   `Final`); `Final` holds the whole answer, its charts included, the only input a post
   is built from. `classify` decides what a turn does after Loom refused or failed it.
   `whoami` and `call` are the checks the app makes before it asks.
@@ -87,10 +88,14 @@ in [chat app operations](../operations/chat-app.md).
 - `chat_app/loom_chat_app/readiness.py` (`Readiness`, `State`, `CHECKS`): the named
   readiness checks, run every interval, and the status file the probes read.
 - `chat_app/loom_chat_app/delegation.py` (`person_grants`, `StoreGrants`, `sign_state`,
-  `open_state`): a person's delegation grant and PKCE verifier in the store, loaded
-  before and written back after one call of the SDK's `DelegationClient`, and the signed
-  state a consent link carries. `chat_app/loom_chat_app/callback.py` (`app`,
-  `CallbackServer`): the consent callback, the one route the app serves.
+  `open_state`, `Delegation.token_for_turn`, `delegation_state`): a person's delegation
+  grant and PKCE verifier in the store, loaded before and written back after one call of
+  the SDK's `DelegationClient`, the signed state a consent link carries, the token a
+  direct-message answer reads under, and whether readiness lets the app ask for one.
+  `chat_app/loom_chat_app/callback.py` (`app`, `CallbackServer`): the consent callback,
+  the one route the app serves. `chat_app/loom_chat_app/private_lines.py` (`offer`,
+  `safe_link`): the consent and renewal lines, each sent to its asker alone at most once
+  per interval.
 - `chat_app/loom_chat_app/adapters/` (`base.Adapter`, `load`, `register`, `names`,
   `renderer`): the platform protocol and the adapter registry. `testing.MemoryPlatform`
   is the in-memory platform the tests run on; `slack/` is the adapter for the first chat
@@ -632,6 +637,55 @@ ends (960 seconds at the defaults). Loom refuses an answer whose token ends soon
 an answer may run, so renewing later would leave the token's last minutes refusing every
 question. The SDK renews a token halfway through its life at the latest, so with a key the
 config refuses a `token_min_left_s` above 1740, the most a bot's hour-long token keeps.
+
+## Reading as the asker
+
+A person may let the app's bot read as them ([consented delegation](delegation.md)). In
+that person's direct conversation with the app, while the last readiness pass found
+delegation ready (`delegation_state`: on in the config and in the deployment, the bot
+registered for it, `delegation.return_url` among its redirect URIs), `Runner._answer`
+first asks `Delegation.token_for_turn` for a token that reads as the asker. With one the
+answer is asked under it, with no acting-for header, so it reads what the person reads,
+their per-item content included. Without one it is asked acting for them, as in every
+other case. A channel's answer is never asked under one person's token, whatever that
+person consented to: its readers are not that person, and the audience decides what it
+may read ([Audiences and delivery](#audiences-and-delivery)).
+
+`token_for_turn` keeps each member's token in the process, by platform, workspace,
+member and person, while it has 30 seconds left; the grant it came from is in the store,
+which every replica shares. Otherwise it runs the SDK's `token_for` within 5 seconds,
+its consent state signed for the member who asked. It never raises: `DelegationRequired`
+answers `Required` with its link, and anything else that fails, the store, the state key
+or the exchange, answers `Unavailable`, logged by its class alone, and the answer reads
+acting for the person, never under a guessed token. With no grant stored and the consent
+line claimed within the interval it makes no call: Loom records every consent link it
+signs, and the line that would carry it may not go out. A 401 on the answer request
+before its first event gets one more exchange, past the refused token, and one resend; a
+second refusal settles the turn through `classify`. The request is never sent again
+acting for the person, since the first may have started an answer under the turn key.
+
+After the answer posted, `private_lines.offer` sends the consent link of an asker with no
+grant, or the renewal link a token carries while its consent ends soon, as a normal
+message in the asker's direct conversation, which only they see and a reload keeps. The
+store's claim (`claim_prompt`) decides, so of two replicas only one sends a line of one
+kind to one member within `delegation.prompt_interval_days`. The claim comes before the
+post and the post after the answer's, so a crash between them loses one line for one
+interval, and a lost lease sends no line for an answer that was not posted. A link that
+is not https with a host and no user name is neither claimed nor sent.
+
+Every answer request declares session protection: `LoomClient.declared` builds an agent
+for the one request, on the asker's token or on the app's credential as it is then (a
+token file read again first), holding the process's capsule, and closes it when the
+stream ends, fails or is cancelled. Loom sends an item read under a person's own token,
+or one an audience admission admits, only to a client that declared it, and the SDK
+records each such answer in the capsule before it releases the answer. An answer the SDK
+withheld is told apart by one more mark: when the capsule refuses it, the turn posts the
+unavailable note and settles `session_protection_unavailable`, never retried, since the
+next mark would fail the same way; when it holds, the SDK could not read the response,
+such as a proxy's page or a stream cut inside a frame, and the turn is retried as a cut
+stream is. A capsule that could not be made at start leaves every answer undeclared,
+which reads less, never more. The readiness checks, the commands, the Home and feedback
+run on the app's own agent, which declares nothing.
 
 ## Limits
 
@@ -1457,7 +1511,8 @@ not cover it: `chat-app forget` and the retention sweep remove its rows.
 
 `Readiness` (`readiness.py`) runs one pass at start and then one every
 `readiness.check_interval_s`. A pass reads three answers once and shares them: the app's
-own `/v1/whoami` with `?ceiling_access=true`, a `/v1/whoami` acting for
+own `/v1/whoami` with `?ceiling_access=true`, and `?delegation=true` under
+`delegation.enabled`, a `/v1/whoami` acting for
 `identity.canary_subject`, and `ops.capabilities`. Then every check runs at once, each
 within 5 seconds, and a check that raises, runs out of time or reads an answer that could
 not be read fails under its own name with the detail `unread`, which the log shows as
@@ -1496,7 +1551,10 @@ readers outside the org, so answers in public channels leave out every internal 
 a public conversation `audience.map` lists (`audience_map_public`, with the
 conversation's id) and a group with full members of the workspace outside it
 (`audience_group_incomplete`, with the group and the count, or `unchecked` once its
-latest count failed or none succeeded for two periods and none runs). Each pass sets
+latest count failed or none succeeded for two periods and none runs), under
+`delegation.enabled` a registration Loom will not honour (`delegation_unregistered`,
+with `delegation_state`'s detail) and a session protection capsule that could not be
+made (`session_protection_unavailable`, with the directory). Each pass sets
 `loom.chat_app.readiness_warnings{warning}`, and the warnings are logged once a UTC day
 or when they change. Beside the passes, in the background, one replica per
 `audience.group_check_s` reads the conversations the map lists, and one counts each
@@ -1572,6 +1630,8 @@ The app records its metrics through the OpenTelemetry API, which records nothing
 | `loom.chat_app.chart_fallbacks{reason}`               | counter   | charts posted as rows: `off`, `spec`, `series`, `values`, `render`, `timeout` or `upload`         |
 | `loom.chat_app.answer_feedback{value}`                | counter   | votes recorded or kept as fallback rows: `correct`, `unsure`, `wrong` or `partly_correct`         |
 | `loom.chat_app.deletions{result}`                     | counter   | clicks on an answer's Delete: `deleted`, `refused` or `failed`                                    |
+| `loom.chat_app.delegation{outcome}`                   | counter   | direct messages by how they read: `delegated`, `consent_needed`, `unavailable` or `not_ready`     |
+| `loom.chat_app.private_lines{kind}`                   | counter   | consent and renewal lines sent to their askers: `consent` or `renewal`                            |
 
 Each settle also logs `turn_settled` with the turn's state, outcome, reason, run id,
 request id and `latency_ms`, the time from the question's post to the settle.
@@ -1604,6 +1664,11 @@ sent and cut, and whether the thread read stopped before the question (`truncate
 - Only the asker stops a turn, and only the asker or a workspace admin deletes an answer.
 - A chart's image plots its values as Loom sent them, one point per row.
 - No question reaches Loom while a readiness check fails or the last pass is stale.
+- Only a person's direct message is asked under that person's delegated token; an answer
+  read for anyone else never is. Once such a request is sent it is never sent again
+  acting for the person.
+- Every answer request declares session protection while the process holds its
+  capsule; the app's own calls declare nothing.
 - An answer in a conversation other than a direct one is read under an audience no
   wider than its readers, or goes to the asker alone; a fallback only narrows, and an
   answer Loom did not read for the audience sent is never posted. The one setting that

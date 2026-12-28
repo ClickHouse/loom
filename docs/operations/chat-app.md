@@ -35,6 +35,19 @@ Without step 1 Loom ignores the acting-for header, and the app fails its
 settles with the reason `not_trusted_caller`, and the app logs a `not_ready_refusal`
 error line naming the check.
 
+Every answer request declares session protection (`X-Loom-Session-Protection`), which
+Loom needs before an answer may cite an item read under a person's own token or one an
+[audience admission](../architecture/security.md#per-item-content-under-an-audience-bound-to-a-bot)
+admits. At start the app makes the capsule that records each such answer it receives,
+in `loom.session_protection_dir`: an absolute directory that only the app's user may
+read, `/run/chat-app/session-protection/v1` by default, which is on the chart's status
+volume. When the capsule cannot be made there, answers go out undeclared and never cite
+such an item, the app logs one `session_protection_unavailable` error, and readiness
+warns `session_protection_unavailable` with the directory. An answer whose item the
+capsule cannot record is withheld: the asker reads the unavailable sentence, the turn
+settles with the reason `session_protection_unavailable`, and the app logs the same
+error. The readiness checks, the commands, the Home and feedback declare nothing.
+
 ## The platform app
 
 1. Create the app from its manifest,
@@ -184,6 +197,9 @@ nothing on its own: each exchange also proves the bot's key.
        tls: [{ hosts: [chat.example.com], secretName: chat-app-tls }]
    ```
 
+4. Confirm that the readiness report no longer warns `delegation_unregistered`
+   ([readiness](#readiness)): each pass reads the bot's registration from Loom.
+
 The chart then sets `delegation.enabled` and `delegation.state_key_file` in the config,
 opens the container's `callback` port (`delegation.callback.port`, 8080 by default),
 puts a Service (`delegation.service`) in front of it and, with
@@ -217,6 +233,36 @@ Each answer logs `delegation_callback` with its outcome, `granted`, `expired`,
 `not_given`, `unreachable` or `unavailable`, and for the last two the error class. No log
 line holds the address's query, the code, the state or the grant. The daily sweep deletes
 a PKCE verifier no consent link has used for a day: each link lives an hour at most.
+
+### Direct messages that read as the asker
+
+In a person's direct conversation with the app, while the last readiness pass found
+delegation ready, the app first asks for a token that reads as the asker: the SDK
+exchanges their stored grant, with a proof of the bot's key. With one, the answer reads
+under it with no acting-for header, so it reads what the person reads. Each replica keeps a person's token while it has 30 seconds left, so
+most questions make no exchange. A token Loom refuses with 401 before the answer starts
+is exchanged once more and the question sent again; a second refusal ends the turn with
+the unavailable sentence. The answer is never sent again acting for the person once a
+request under their token went out.
+
+Without a grant the answer reads acting for the asker, and after it the asker gets
+Loom's consent link: "To include documents only you can open, let the app read as you
+here: _link_. The link works for a short time. The app reads as you only in this
+conversation, and you can revoke this in Loom under Settings → Connected accounts → Bots
+that read as you." A consent that ends soon gets "Your permission for the app to read as
+you ends soon. Renew it: _link_". Each line is a normal message in the asker's direct
+conversation with the app, never an ephemeral one, and goes to a person at most once
+per `delegation.prompt_interval_days` (7 by default), whichever replica answers; within
+the interval no consent link is asked for. A link that is not https with a host and no
+user name is not sent (`private_line_link_refused`). An exchange that fails, or takes
+over 5 seconds, reads acting for the asker and logs a `delegation_unavailable` warning
+with the error class alone. A question in a channel never reads as one person and gets
+no line, whatever that person consented to.
+
+`loom.chat_app.delegation{outcome}` counts each direct-message question of a person by
+how it read: `delegated`, `consent_needed`, `unavailable`, or `not_ready` while
+readiness finds delegation not ready. `loom.chat_app.private_lines{kind}` counts the
+`consent` and `renewal` lines sent.
 
 ## Whom it answers
 
@@ -691,6 +737,18 @@ count is used until it is two periods old.
 `loom_chat_app_readiness_warnings{warning}` reads 1 for each, and
 `loom_chat_app_audience_group_outside_members{group}` the count the answers use: 1 while
 the group is unchecked, as they then count it.
+
+Under `delegation.enabled`, `delegation_unregistered` says why direct messages cannot
+read as their askers, each of whom then reads acting for them: `server_too_old`, a Loom
+that does not report the bot's registration; `unread`, the registration could not be
+read; `disabled`, the deployment has `LOOM_AUTH_DELEGATION_ENABLED` off;
+`not_registered`, the bot is not registered with `--delegation consented`; or
+`return_url_not_registered`, no redirect URI of the bot is `delegation.return_url` as
+written ([consented delegation](#consented-delegation)).
+`session_protection_unavailable`, with the directory, says the capsule could not be made
+in `loom.session_protection_dir`, so answers never cite an item read under a person's own
+token or admitted for an audience ([Loom](#loom)): name a directory the app's user owns
+or may create, which no other user may read.
 
 ## Alerts
 

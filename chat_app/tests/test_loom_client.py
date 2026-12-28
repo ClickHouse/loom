@@ -45,11 +45,19 @@ async def answer(client: LoomClient, key: str) -> Final:
     return final
 
 
-def app_config(fake_loom: FakeLoom, **credential: Any) -> ChatAppConfig:
-    """A config on the fake Loom with `credential` as the app's own."""
+def app_config(fake_loom: FakeLoom, tmp_path: Path, **credential: Any) -> ChatAppConfig:
+    """A config on the fake Loom with `credential` as the app's own, its session
+    protection capsule under `tmp_path`."""
+    capsule = str(tmp_path / "session-protection")
     return ChatAppConfig.model_validate(
         {
-            "loom": {"url": fake_loom.url, "org": "acme", "namespace": "handbook", **credential},
+            "loom": {
+                "url": fake_loom.url,
+                "org": "acme",
+                "namespace": "handbook",
+                "session_protection_dir": capsule,
+                **credential,
+            },
             "platform": {"adapter": "testing"},
             "identity": {"email_domains": ["example.com"]},
         }
@@ -82,7 +90,9 @@ async def test_a_bot_key_signs_in_and_its_token_is_the_bearer(
             serialization.NoEncryption(),
         )
     )
-    client = LoomClient(app_config(fake_loom, client_id="chat-bot", key_file=str(key_file)))
+    client = LoomClient(
+        app_config(fake_loom, tmp_path, client_id="chat-bot", key_file=str(key_file))
+    )
     try:
         await answer(client, "turn-1")
     finally:
@@ -104,7 +114,7 @@ async def test_a_rewritten_token_file_is_the_next_question_s_bearer(
 ) -> None:
     token = tmp_path / "token"
     token.write_text("token-1\n")
-    client = LoomClient(app_config(fake_loom, token_file=str(token)))
+    client = LoomClient(app_config(fake_loom, tmp_path, token_file=str(token)))
     try:
         await answer(client, "turn-1")
         rotate(token, "token-2")
@@ -114,7 +124,7 @@ async def test_a_rewritten_token_file_is_the_next_question_s_bearer(
     assert fake_loom.bearers == ["Bearer token-1", "Bearer token-2"]
 
 
-async def test_an_agent_a_new_token_replaced_closes_after_its_last_stream(
+async def test_each_answer_runs_on_an_agent_of_its_own_closed_when_its_stream_ends(
     fake_loom: FakeLoom, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     closed: list[loom.Agent] = []
@@ -127,20 +137,57 @@ async def test_an_agent_a_new_token_replaced_closes_after_its_last_stream(
     monkeypatch.setattr(loom.Agent, "close", recorded)
     token = tmp_path / "token"
     token.write_text("token-1")
-    client = LoomClient(app_config(fake_loom, token_file=str(token)))
+    client = LoomClient(app_config(fake_loom, tmp_path, token_file=str(token)))
     fake_loom.gate.clear()
     fake_loom.key_gate("turn-2").set()
     first = asyncio.create_task(answer(client, "turn-1"))
     await eventually(lambda: "turn-1" in fake_loom.open_keys())
     rotate(token, "token-2")
     await answer(client, "turn-2")
-    assert closed == []  # the first stream still reads on the replaced agent
+    # The app's own agent on token-1, replaced, and turn-2's own agent, whose stream
+    # ended; turn-1's still reads on the token it started with.
+    declaring = [a for a in closed if a.transport.session_protection is not None]
+    assert (len(closed), len(declaring)) == (2, 1)
     fake_loom.key_gate("turn-1").set()
     await first
-    assert len(closed) == 1
+    assert len(closed) == 3 and closed[-1].transport.session_protection is not None
     await client.close()
-    assert len(closed) == 2 and closed[0] is not closed[1]
+    assert len(set(closed)) == 4
     assert fake_loom.bearers == ["Bearer token-1", "Bearer token-2"]
+
+
+async def test_each_answer_s_agent_is_closed_when_its_stream_ends_fails_or_is_cancelled(
+    fake_loom: FakeLoom, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    closed: list[loom.Agent] = []
+    close = loom.Agent.close
+
+    async def recorded(agent: loom.Agent, failed: bool = False) -> None:
+        closed.append(agent)
+        await close(agent, failed)
+
+    monkeypatch.setattr(loom.Agent, "close", recorded)
+    token = tmp_path / "token"
+    token.write_text("token-1")
+    client = LoomClient(app_config(fake_loom, tmp_path, token_file=str(token)))
+    try:
+        await answer(client, "turn-1")
+        fake_loom.errors[QUESTION] = (500, {"code": "INTERNAL", "message": "failed"})
+        with pytest.raises(LoomFailure):
+            await answer(client, "turn-2")
+        del fake_loom.errors[QUESTION]
+        fake_loom.gate.clear()
+        cancelled = asyncio.create_task(answer(client, "turn-3"))
+        await eventually(lambda: "turn-3" in fake_loom.open_keys())
+        cancelled.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+        # Loom sees the cancelled answer's connection closed, which releases its key.
+        await eventually(lambda: not fake_loom.open_keys())
+        declaring = [a for a in closed if a.transport.session_protection is not None]
+        assert len(declaring) == len(set(declaring)) == 3
+    finally:
+        await client.close()
 
 
 @pytest.mark.parametrize(
@@ -157,7 +204,7 @@ async def test_an_unusable_or_missing_token_file_sends_no_other_credential(
 ) -> None:
     token = tmp_path / "token"
     token.write_bytes(unusable)
-    client = LoomClient(app_config(fake_loom, token_file=str(token)))
+    client = LoomClient(app_config(fake_loom, tmp_path, token_file=str(token)))
     try:
         for key in ("turn-1", "turn-2"):  # every question until a usable token comes
             with pytest.raises(LoomFailure) as refused:
@@ -180,7 +227,7 @@ async def test_an_unusable_or_missing_token_file_sends_no_other_credential(
 async def test_a_stream_cut_before_its_end_is_retried(fake_loom: FakeLoom, tmp_path: Path) -> None:
     token = tmp_path / "token"
     token.write_text("token-1")
-    client = LoomClient(app_config(fake_loom, token_file=str(token)))
+    client = LoomClient(app_config(fake_loom, tmp_path, token_file=str(token)))
     fake_loom.cut.add(QUESTION)
     try:
         with pytest.raises(LoomFailure) as cut:
@@ -244,7 +291,7 @@ async def test_a_refusal_for_want_of_room_is_kept_with_its_time(
     token = tmp_path / "token"
     token.write_text("token-1")
     clock = Clock()
-    client = LoomClient(app_config(fake_loom, token_file=str(token)), monotonic=clock)
+    client = LoomClient(app_config(fake_loom, tmp_path, token_file=str(token)), monotonic=clock)
     fake_loom.errors[QUESTION] = (status, {"code": code, "message": "no room"})
     try:
         assert not client.no_room_within(math.inf)
@@ -263,7 +310,7 @@ async def test_a_whoami_refused_for_want_of_room_is_kept_too(
 ) -> None:
     token = tmp_path / "token"
     token.write_text("token-1")
-    client = LoomClient(app_config(fake_loom, token_file=str(token)), monotonic=Clock())
+    client = LoomClient(app_config(fake_loom, tmp_path, token_file=str(token)), monotonic=Clock())
     # A wait of 0: the SDK resends a rate-limited request after the wait Loom names.
     fake_loom.who_error = (429, {"code": "RATE_LIMITED", "message": "no room", "retry_after_s": 0})
     try:
@@ -279,7 +326,7 @@ async def test_a_call_names_the_unmapped_person_only_when_it_acts_for_no_one(
 ) -> None:
     token = tmp_path / "token"
     token.write_text("token-1")
-    client = LoomClient(app_config(fake_loom, token_file=str(token)))
+    client = LoomClient(app_config(fake_loom, tmp_path, token_file=str(token)))
     try:
         await client.call("knowledge.catalog", {}, request_id="r-1", unmapped_person="U1")
         await client.call("knowledge.catalog", {}, request_id="r-2", on_behalf_of="ada@example.com")

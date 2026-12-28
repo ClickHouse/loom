@@ -141,6 +141,16 @@ class LoomConfig(_Strict):
     client_id: str = ""
     key_file: FilePath | None = None
     token_file: FilePath | None = None
+    # The private directory the app keeps its session protection state in, which every
+    # answer request declares: the chart's emptyDir under /run/chat-app.
+    session_protection_dir: Path = Path("/run/chat-app/session-protection/v1")
+
+    @field_validator("session_protection_dir")
+    @classmethod
+    def _absolute(cls, path: Path) -> Path:
+        if not path.is_absolute():
+            raise PydanticCustomError("invalid_value", "name an absolute directory")
+        return path
 
     @field_validator("url")
     @classmethod
