@@ -427,11 +427,12 @@ async def _change_watermark(input: MemoryListInput) -> int:
     (`reads.readable_shadow_version`). A write stored in the shadow alone, a labelled or
     kept row of a key the namespace does not hold or a disclosure in place, moves it for
     the readers of that write; a revision that takes a row out of a reader's list moves it
-    for that reader; a write of a row a request reads no version of moves it for no such
-    request. A kept list's rows are the person's kept rows of the shadow, so its watermark
-    is the newest version among the rows that hold a kept version of the person
-    (`kept_count.kept_list_sets`, raising as it does). For a request that reads no row of
-    the shadow it is the namespace's own, one read. 0 with no row to read."""
+    for that reader while the table holds the version that reader read; a write of a row a
+    request reads no version of moves it for no such request. A kept list's rows are the
+    person's kept rows of the shadow, so its watermark is the newest version among the rows
+    that hold a kept version of the person (`kept_count.kept_list_sets`, raising as it
+    does). For a request that reads no row of the shadow it is the namespace's own, one
+    read. 0 with no row to read."""
     import server.memory.store as memory_repo
     from server.memory.app import kept_count
 

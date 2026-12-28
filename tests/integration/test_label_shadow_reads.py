@@ -13,7 +13,7 @@ carries no label (docs/architecture/labels.md); and `memory.instructions_plan` l
 for a reader of every namespace it came from and answers any other reader as it does when
 no such memory exists. A `memory.list` poll that sends `known_version` answers changed to
 a reader of the write and `unchanged` to a reader who may not read it, and changed to a
-reader whose list a revision takes the row out of.
+reader whose newest row a revision takes out of its list.
 
 Skips without LOOM_BASE_URL and LOOM_CH_HOST, and on a server that does not enforce auth
 (an auth-off server labels no write). The ClickHouse reads of where a row is stored skip
@@ -255,9 +255,10 @@ def test_a_poll_answers_changed_when_a_revision_takes_a_row_out_of_the_readers_l
 ) -> None:
     """A labelled row its reader lists is revised by a run that read `r2` too, so the new
     version carries both namespaces and a reader of `r1` alone lists the row at no version.
-    That reader's `known_version` poll answers the list without the row, not `unchanged`.
-    The revision is stored in the shadow alone: a reader of the target alone, who reads no
-    row of the shadow, is answered `unchanged`."""
+    That reader's `known_version` poll answers the list without the row, not `unchanged`:
+    the row was its newest, so its watermark is another version whether or not ClickHouse
+    has merged the row's versions. The revision is stored in the shadow alone: a reader of
+    the target alone, who reads no row of the shadow, is answered `unchanged`."""
     w = world
     w.set(w.token(w.c), w.c, "kitchen", value=PLAIN_VALUE, labels=[])
     _summary(w)
@@ -279,7 +280,9 @@ def test_a_poll_answers_changed_when_a_revision_takes_a_row_out_of_the_readers_l
     assert not polled.get("unchanged"), polled
     keys = {e["memory_key"] for e in polled["entries"]}
     assert "kitchen" in keys and "summary" not in keys, polled
-    assert int(polled["namespace_version"]) > int(known), (known, polled["namespace_version"])
+    # The revision's version while ClickHouse holds the version the reader read, the newest
+    # among the reader's other rows once a merge leaves the row none: never the one it holds.
+    assert polled["namespace_version"] not in ("", known), (known, polled["namespace_version"])
     same = w.ok(only_c, "memory.list", {**asked, "known_version": own})
     assert (same.get("unchanged"), same["namespace_version"]) == (True, own), same
 

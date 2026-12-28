@@ -1772,11 +1772,10 @@ class MemoryListOutput(AudienceEcho, HoldsPrivateNotes):
     today: int = 0
     # The newest version among the namespace's memories that hold a version the request
     # may read (any agent, any status): a write of one moves it, and a write of a memory
-    # the request reads no version of does not. A revision that takes a memory out of the
-    # request's reads moves it too. A `kept_only` list's is the newest among the person's
-    # kept memories. Send it back as `known_version` to learn cheaply whether anything
-    # changed. "" when the request reads no row there, the read did not compute it, or a
-    # write landed while the rows were read.
+    # the request reads no version of does not. A `kept_only` list's is the newest among
+    # the person's kept memories. Send it back as `known_version` to learn cheaply whether
+    # anything changed. "" when the request reads no row there, the read did not compute
+    # it, or a write landed while the rows were read.
     namespace_version: str = ""
     # True when `known_version` matched: entries, total and today were not
     # read and are their defaults, but a first page still carries the private
