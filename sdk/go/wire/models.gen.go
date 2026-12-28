@@ -6825,6 +6825,7 @@ type ConversationGetInput struct {
 	ThreadID        Optional[string] `json:"thread_id,omitempty"`
 	Ref             Optional[string] `json:"ref,omitempty"`
 	Window          *int64           `json:"window,omitempty"`
+	Mode            *string          `json:"mode,omitempty"`
 	MaxChars        *int64           `json:"max_chars,omitempty"`
 	IncludeMessages *bool            `json:"include_messages,omitempty"`
 	Limit           *int64           `json:"limit,omitempty"`

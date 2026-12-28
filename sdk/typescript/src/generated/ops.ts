@@ -5909,6 +5909,8 @@ export interface ConversationGetInput {
   thread_id?: string | null;
   ref?: string | null;
   window?: number;
+  /** Use sketch to sample the thread page or ref window without a model call or default for the usual read. */
+  mode?: "default" | "sketch";
   max_chars?: number;
   include_messages?: boolean;
   limit?: number;

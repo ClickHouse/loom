@@ -44284,6 +44284,15 @@ pub struct ConversationGetOutput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum ConversationGetInputMode {
+    #[serde(rename = "default")]
+    Default,
+    #[serde(rename = "sketch")]
+    Sketch,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum ConversationGetInputOrder {
     #[serde(rename = "asc")]
     Asc,
@@ -44366,6 +44375,12 @@ pub struct ConversationGetInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub mode: Option<ConversationGetInputMode>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub max_chars: Option<Integer>,
     #[serde(
         default,
@@ -44417,6 +44432,7 @@ impl ConversationGetInput {
             thread_id: None,
             r#ref: None,
             window: None,
+            mode: None,
             max_chars: None,
             include_messages: None,
             limit: None,
@@ -44495,6 +44511,10 @@ impl ConversationGetInput {
     }
     pub fn window(mut self, window: impl Into<Integer>) -> Self {
         self.window = Some(window.into());
+        self
+    }
+    pub fn mode(mut self, mode: ConversationGetInputMode) -> Self {
+        self.mode = Some(mode);
         self
     }
     pub fn max_chars(mut self, max_chars: impl Into<Integer>) -> Self {
