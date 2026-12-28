@@ -284,6 +284,7 @@ async def _erase_one(record: Deletion) -> bool:
         record.final_sums = await store.meter_totals(org)
     await drop_instance_transfers(org, org)
     await delete_check_cursors_by_org(org)
+    await org_scope.delete_batch_logs(org)
     await org_scope.delete_objects(org)
     names = await store.org_namespaces(org)
     if names:
@@ -462,6 +463,8 @@ async def _count(work: _Pass) -> None:
         return
     for record in batch:
         found = left[record.org]
+        if logs := await org_scope.count_batch_logs(record.org):
+            found["loom.content_batch_logs"] = logs
         if not org_admins.local():
             found.update(await org_scope.pg_counts(record.org))
         if copy is not None:

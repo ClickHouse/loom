@@ -367,10 +367,15 @@ _IMPORTS = re.compile(
 
 def test_no_server_module_but_their_own_imports_the_segment_reads() -> None:
     """ClickHouse-only and Loom Lite send no new statement: no server module imports the
-    segment reads but the one that defines them."""
+    segment reads but the one that defines them. The content writer and its batch, which
+    split and seal segments and read none, run under the Postgres authority alone."""
     importers = {
         str(p.relative_to(ROOT))
         for p in (ROOT / "server").rglob("*.py")
         if _IMPORTS.search(p.read_text(encoding="utf-8"))
     }
-    assert importers == {"server/knowledge/store/shard_segments.py"}
+    assert importers == {
+        "server/knowledge/app/content_writer.py",
+        "server/knowledge/domain/content_batch.py",
+        "server/knowledge/store/shard_segments.py",
+    }

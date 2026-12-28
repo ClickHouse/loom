@@ -3,7 +3,7 @@ commands under server/cli/ run on an operator's machine, not in a server process
 
 - An httpx client is built only by `server/clients/_http.py` and `server/core/hosts.py`,
   whose clients run `hosts.egress_hook` first, but for `own_address_client`, which sends
-  only to the deployment's own public address. Nothing calls httpx's module-level helpers
+  only to one address of the deployment's own. Nothing calls httpx's module-level helpers
   (`httpx.get`, `httpx.stream` and the rest), which send through a client of their own.
 - Outside a live engine, a pinned send (the `sni_hostname` extension), which the hook does
   not check again, is made only where the same function vetted its host (`pinned_target` or

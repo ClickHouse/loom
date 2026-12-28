@@ -37,6 +37,7 @@ from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store import key_tables, removal_markers
 from server.erasure.store.mutations import (
     LIGHTWEIGHT_PURGE_TABLES,
+    delete_counted,
     run_keeper_delete,
     run_lightweight_delete,
     run_mutation,
@@ -75,6 +76,8 @@ ORG_STEP: dict[str, str] = {
     "loom.instance_transfer_orgs": "instance_transfers.drop",
     "loom.instance_transfers": "instance_transfers.drop",
     "loom.instance_transfer_parts": "instance_transfers.drop",
+    # Keyed by the content directory's numeric org id (`delete_batch_logs`).
+    "loom.content_batch_logs": "org_delete.batch_logs",
 }
 
 # The targets of a refreshable view that rebuilds them whole from tables the delete takes,
@@ -634,6 +637,45 @@ async def delete_orgs(
             await run_mutation(
                 table, mutation="DELETE", where=where, params=params, ch=ch, wait_s=wait_s
             )
+
+
+_BATCH_LOGS_OF = "org_id = {org_id:UInt64}"
+
+
+async def _content_org_id(org: str) -> int | None:
+    """`org`'s id in the content directory, which an org's deletion keeps (`PG_ORG_KEPT`);
+    None for an org with no content namespace, and outside the Postgres authority, where
+    no content writer runs."""
+    if not pg.enabled():
+        return None
+    found = await pg.fetchval("SELECT org_id FROM loom.content_orgs WHERE org = $1", org)
+    return None if found is None else int(found)
+
+
+async def delete_batch_logs(org: str, *, ch: _CHClient | None = None) -> int:
+    """Delete every batch-log row of `org`'s content writers, whose payloads hold its
+    documents' rows (docs/architecture/content-writers.md#the-batch-log). Sequential, as the
+    count is: a row another replica acknowledged goes too. Returns the rows counted."""
+    org_id = await _content_org_id(org)
+    if org_id is None:
+        return 0
+    with sequential_reads():
+        return await delete_counted(
+            ch or _default_client(), "loom.content_batch_logs", _BATCH_LOGS_OF, {"org_id": org_id}
+        )
+
+
+async def count_batch_logs(org: str, *, ch: _CHClient | None = None) -> int:
+    """The batch-log rows `org`'s content writers still have."""
+    org_id = await _content_org_id(org)
+    if org_id is None:
+        return 0
+    with sequential_reads():
+        row = await (ch or _default_client()).query_one(
+            f"SELECT count() AS n FROM loom.content_batch_logs WHERE {_BATCH_LOGS_OF}",
+            {"org_id": org_id},
+        )
+    return int((row or {}).get("n") or 0)
 
 
 def bucket_prefix(org: str) -> str:

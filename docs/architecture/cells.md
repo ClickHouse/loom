@@ -2331,8 +2331,9 @@ the org active again, and its name is never given to another org.
   the record. A removed delivery's publisher is waited out, and the audit rows it still owed
   move to the outbox, which the worker publishes for the org, since every other pass refuses
   it; a row parked after its attempts is left for the count to find. Then the steps no `org`
-  column reaches (instance transfers, the link target check worker's cursors, the document
-  bucket, the external backends), the org's usage meter totals, kept in the record, and one
+  column reaches (instance transfers, the link target check worker's cursors, the content
+  writers' [batch logs](content-writers.md#the-batch-log), the document bucket, the external
+  backends), the org's usage meter totals, kept in the record, and one
   delete a ClickHouse table naming every org due, up to 1,000, never while the table's last
   one runs. While a `loom authority migrate` pre-copy exists, each org is then deleted from
   its Postgres too, refusals included

@@ -506,6 +506,9 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/knowledge/store/document_removals.py": {
         ("delete_finished", "DELETE FROM", "{TABLE}"): 1
     },
+    # A removed source's presenter rows (`TABLE`, loom.knowledge_source_presenters), by org
+    # and source.
+    "server/knowledge/store/presenters.py": {("delete_of_source", "DELETE FROM", "{TABLE}"): 1},
     # A retired extractor version's or a removed source's audit samples and labels
     # (`AUDIT_TABLE`, loom.link_audit_labels), each live row written again as removed.
     "server/knowledge/store/link_audits.py": {("_retire", "INSERT INTO", "{AUDIT_TABLE}"): 1},

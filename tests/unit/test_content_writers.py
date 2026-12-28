@@ -1280,6 +1280,30 @@ async def test_a_write_for_a_bucket_another_process_holds_is_forwarded_and_writt
     assert head["source_uri"] == URI and b.batch == 1 and sender.buckets == {}
 
 
+async def test_a_forward_reaches_a_pod_no_allowlist_lists_and_follows_it_nowhere(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The holder's pod address is on no outbound host allowlist. Fails when the allowlist
+    refuses a forward or a handover request, or a redirect takes the secret elsewhere."""
+    monkeypatch.setattr(settings, "content_writer_secret", "s3cret")
+    monkeypatch.setattr(settings, "outbound_hosts_mode", "enforce")
+    sent: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(str(request.url))
+        if request.url.path == writer_client.HAND_OVER_PATH:
+            return httpx.Response(307, headers={"location": "http://elsewhere.example/"})
+        return httpx.Response(200, json={"results": [None]})
+
+    _through(monkeypatch, handler=answer)
+    found = await writer_client.forward(HOLDER_ADDRESS, "acme", "team", 0, [_write()], sync=True)
+    assert found == [None]
+    lease = leases.RowLease("content-writer", ttl_s=30)
+    assert await writer_client.ask_hand_over(HOLDER_ADDRESS, lease, "10.0.0.9:1") is None
+    base = f"http://{HOLDER_ADDRESS}"
+    assert sent == [base + writer_client.WRITE_PATH, base + writer_client.HAND_OVER_PATH]
+
+
 async def test_a_forward_reads_a_holders_unexpected_failure_as_an_outcome_unknown(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
