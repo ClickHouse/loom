@@ -49,6 +49,12 @@ describe("navigationHref keeps only the query keys the target view owns", () => 
     expect(navigationHref("memories")).toBe("/memories");
   });
 
+  it.each(["bots", "credentials"])("Users keeps the %s tab when the page loads", (tab) => {
+    setLocation(`/admin/users?tab=${tab}&seed=alpha`);
+    expect(navigationHref("admin:users")).toBe(`/admin/users?tab=${tab}`);
+    expect(navigationHref("memories")).toBe("/memories");
+  });
+
   it("carries nothing when the owned key is absent", () => {
     setLocation("/memories");
     expect(navigationHref("graph")).toBe("/graph");
