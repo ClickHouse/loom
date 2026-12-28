@@ -152,6 +152,19 @@ describe("a branch's settings", () => {
     expect(changed).toHaveBeenCalledTimes(1);
   });
 
+  it("can clear a list even when none of its dependencies are visible", async () => {
+    answer({ ...SETTINGS, depends_on: [] });
+    render(<SettingsTab id={id} canEdit />);
+    const editor = await change("Depends on");
+    const save = editor.getByRole("button", { name: "Save" });
+    expect(editor.getByRole("textbox")).toHaveValue("");
+    expect(save).toBeDisabled();
+    fireEvent.click(editor.getByRole("checkbox", { name: /Replace the entire list/ }));
+    fireEvent.click(save);
+    expect(updateCodeRepo).toHaveBeenCalledWith(id, { depends_on: [] });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
   it("lets a platform admin with a maintainer grant turn off org-wide reading", async () => {
     answer({ ...SETTINGS, org_readable: true });
     render(<SettingsTab id={id} canEdit operator />);
@@ -187,13 +200,20 @@ describe("a branch's settings", () => {
     render(<SettingsTab id={id} canEdit operator />);
     const editor = await change("Readable by the whole org");
     vi.mocked(updateCodeRepo).mockResolvedValueOnce({ refresh_pending: true, effective_within_s: 0.05 });
-    vi.mocked(codeIndexStatus).mockResolvedValueOnce({ settings: SETTINGS } as Awaited<
-      ReturnType<typeof codeIndexStatus>
-    >);
-    answer({ ...SETTINGS, org_readable: true });
+    type Status = Awaited<ReturnType<typeof codeIndexStatus>>;
+    let finish!: (status: Status) => void;
+    const refreshed = new Promise<Status>((resolve) => {
+      finish = resolve;
+    });
+    vi.mocked(codeIndexStatus)
+      .mockResolvedValueOnce({ settings: SETTINGS } as Status)
+      .mockReturnValueOnce(refreshed);
     fireEvent.click(editor.getByRole("checkbox"));
     fireEvent.click(editor.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(codeIndexStatus).toHaveBeenCalledTimes(3));
+    expect(screen.queryByRole("button", { name: "Change Readable by the whole org" })).toBeNull();
+    finish({ settings: { ...SETTINGS, org_readable: true } } as Status);
+    await screen.findByRole("table", { name: "This branch settings" });
     expect(row("This branch settings", "Readable by the whole org")).toHaveTextContent("Yes");
   });
 

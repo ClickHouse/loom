@@ -254,6 +254,7 @@ export function SettingsTab({
     const timer = window.setTimeout(
       () => {
         setRefreshAt(null);
+        setSettings(undefined);
         retry((n) => n + 1);
       },
       Math.max(0, refreshAt - Date.now()),

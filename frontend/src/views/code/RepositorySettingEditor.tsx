@@ -51,15 +51,13 @@ export function RepositorySettingEditor({
       case "access_token_stored":
         return token.trim() ? { access_token: token.trim() } : null;
       case "depends_on": {
-        const names = [
-          ...new Set(
-            dependencies
-              .split(",")
-              .map((s) => s.trim())
-              .filter(Boolean),
-          ),
-        ];
-        return replace && JSON.stringify(names) !== JSON.stringify(settings.depends_on) ? { depends_on: names } : null;
+        // A confirmed replacement can clear hidden names even when the visible list is unchanged.
+        if (!replace) return null;
+        const names = dependencies
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean);
+        return { depends_on: [...new Set(names)] };
       }
       case "forge":
         return forge !== settings.forge ? { forge } : null;
