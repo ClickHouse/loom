@@ -240,8 +240,10 @@ __all__ = [
     "LAST_REASON_SEP",
     "NONCURRENT_UNEXPIRED_REASON",
     "REPLAY_PENDING_REASON",
+    "SPEAKER_HANDED_OFF",
     "UNSHOWN_REASON",
     "caller_audit_subject",
     "caller_reason",
+    "kept_as_stored",
     "shown_reason",
 ]
