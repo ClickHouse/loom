@@ -614,6 +614,18 @@ _PATHS: dict[str, PathRule] = {
             "a boot with another content model abandoned"
         ),
     ),
+    # The bitmaps of a content namespace's access groups after a compaction pass deleted
+    # some (`vector_codes.rebuild_bitmaps`).
+    "knowledge.bitmap_rebuild": PathRule(
+        "housekeeping",
+        frozenset({"content.access_principal_groups"}),
+        "worker",
+        reason=(
+            "deletes the bitmap rows that hold a deleted access group's index and inserts "
+            "them again from the groups the namespace keeps: a bitmap only narrows a "
+            "search's candidates, and the head check decides what is served"
+        ),
+    ),
     "reembed.delete_old": PathRule(
         "housekeeping",
         frozenset(
