@@ -139,6 +139,8 @@ async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, An
     the namespaces its caller read (`pending` or `enforced`). `declassifies`: the token's
     own subject has labelled outputs to review (it holds the declassify role of a label
     namespace in use, or answers for a target with a shadow or `declassify_review`).
+    `publication_requests`: the open publication requests naming the token's own subject
+    as one who could publish a kept row, at most 100.
     `flags`: for a bot's token (an `sa:`
     subject), the flags it carries, in the shape `bots.list` answers.
     `act` and `acting_for_mode`: who acts in the request and how, as the op endpoint
@@ -255,6 +257,9 @@ async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, An
         # Whether the caller has labelled outputs to review: the dashboard lists Review
         # queue → Labelled outputs and polls its count only then.
         "declassifies": await namespace_labels.declassifies(info),
+        # The open publication requests naming the caller: the dashboard lists Review queue
+        # → Labelled outputs → Requests while it is above 0.
+        "publication_requests": await namespace_labels.publication_requests(info),
         "audience": (
             reach.parse_audience(
                 acting.aud_principal or request.headers.get(reach.AUDIENCE_HEADER) or ""

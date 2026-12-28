@@ -573,7 +573,7 @@ describe("NamespaceSettingsDialog document vector search", () => {
     const rows = within(within(block()).getByTestId("vector-search-replicas")).getAllByRole("listitem");
     expect(rows.map((row) => row.textContent)).toEqual([
       "Replica 1: loaded 4m ago, 42 s after a restart",
-      "Replica 2: not loaded yet, searches scan",
+      "Replica 2: not loaded yet, searches read the fallback",
     ]);
   });
 

@@ -66,6 +66,7 @@ from server.erasure.store import hold_waits as wait_store
 from server.erasure.store import memory_names, outside_rows, speaker_suppressions
 from server.erasure.store import pg_ledger as erasure_pg_ledger
 from server.erasure.store import refusals as refusal_steps
+from server.erasure.store import steps_access_sets as access_set_steps
 from server.erasure.store import steps_archive_imports as archive_steps
 from server.erasure.store import steps_compliance_exports as compliance_export_steps
 from server.erasure.store import steps_discussion_turns as discussion_turn_steps
@@ -270,9 +271,10 @@ async def _tied_spellings(org: str, user_id: str) -> list[str]:
 
 async def folded_spellings(org: str, user_id: str) -> list[str]:
     """The user's spellings, lower-cased and sorted: what each user step that selects by a
-    spelling, the census, a replay and the export's receipts select a row by; the entity
-    step keys the verified emails among them (`_verified_person_hashes`). The user id, and
-    each spelling the directory ties to it (`_tied_spellings`) that names no other account
+    spelling, the census, a replay and the export's receipts select a row by, and what the
+    first boot's task copy leaves a task out by (`names_the_users`); the entity step keys
+    the verified emails among them (`_verified_person_hashes`). The user id, and each
+    spelling the directory ties to it (`_tied_spellings`) that names no other account
     (`_named_alone`). The id alone where the directory ties nothing to it, from at most
     one registry read, and nothing for an empty id, with no read. A spelling left out is
     selected by an erasure requested under that spelling. Read at each call: nothing is
@@ -347,11 +349,14 @@ async def naming_spellings(org: str, user_id: str, spellings: Sequence[str]) -> 
 
 
 async def names_the_users(org: str, user_ids: Sequence[str]) -> Callable[[Mapping[str, Any]], bool]:
-    """Whether a reminder or question task names one of the users under a spelling the
-    directory ties to them (`_tied_spellings`), read from the registry head alone: the
-    first boot's task copy runs before the heads that say who holds a spelling are
-    copied. With no user, no directory read and no task matches."""
-    spellings = sorted({s for user_id in user_ids for s in await _tied_spellings(org, user_id)})
+    """Whether a reminder or question task names one of the users under one of their
+    spellings (`folded_spellings`), the list their erasure's `pg_tasks.delete` selects by:
+    what the first boot's task copy leaves out for them. Read from the heads of the
+    registry, the links and the aliases, whose copies run before the task copy: a read of
+    the links' or the aliases' head not copied yet raises `mode_steps.StepOpen`, the tie
+    read of the registry head has no guard, so the caller requires that copy passed, and a
+    failed read raises. With no user, no directory read and no task matches."""
+    spellings = sorted({s for user_id in user_ids for s in await folded_spellings(org, user_id)})
     return pg_steps.names_the_user(spellings)
 
 
@@ -3104,6 +3109,8 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("chunk_ivf.recentre", _step_delete_chunk_ivf_by_ns),
     # The centroids of the namespace's clustered copies: means of the vectors above.
     ("vector_centroids.delete", memory_steps.delete_vector_centroids_by_namespace),
+    # The access sets of the namespace's mirrors, after the copy rows above.
+    ("vector_access_sets.delete", access_set_steps.delete_access_sets_by_namespace),
     ("chunk_vectors.drop", _step_drop_chunk_vectors_by_ns),
     # After the drop, as on ClickHouse: the index's state under the Postgres authority.
     ("pg_vector_state.delete", pg_steps.delete_pg_vector_state_by_namespace),

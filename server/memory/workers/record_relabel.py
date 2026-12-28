@@ -67,28 +67,28 @@ async def run_pass() -> dict[str, Any]:
         pass_context.mark_idle()
         return {}
     set_query_tag(f"worker.{WORKER}")
-    stored, passed_at = await mode_steps.recorded(records_boot.RELABEL_STEP)
+    recorded, passed_at = await mode_steps.recorded(records_boot.RELABEL_STEP)
     if passed_at is not None:
         _passed = True
         pass_context.mark_idle()
         return {}
     with record_pass(WORKER) as rec:
-        rec.outcome = await _walk(stored)
+        rec.outcome = await _walk(recorded)
     return rec.outcome
 
 
-async def _walk(stored: dict[str, Any] | None) -> dict[str, Any]:
-    """The walk from the cursor `stored`, None before the pass that starts it (`_started`),
+async def _walk(recorded: dict[str, Any] | None) -> dict[str, Any]:
+    """The walk from the cursor `recorded`, None before the pass that starts it (`_started`),
     while the cell gate is open (`_rounds`). It starts once no process below the record
     labels can still publish (`_older_build_margin_s` after its newest beat), and its
     record is deleted, so that it starts again, once such a process beat after it started."""
-    if stored is None:
+    if recorded is None:
         age_ms = await _below_age_ms()
         if age_ms / 1000 <= _older_build_margin_s():
             return {"waiting": "a process may publish record versions without their label"}
         cursor = await _started()
     else:
-        cursor = records_boot.RelabelCursor(**stored)
+        cursor = records_boot.RelabelCursor(**recorded)
         if await _restarted(cursor):
             return {"restarted": 1}
     refused = await org_registry.work_refused()

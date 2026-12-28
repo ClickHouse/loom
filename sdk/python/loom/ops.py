@@ -460,6 +460,8 @@ OpName = Literal[
     "memory.proposal_decide",
     "memory.proposals",
     "memory.provenance",
+    "memory.publish_decline",
+    "memory.publish_request",
     "memory.recall",
     "memory.record.conflicts",
     "memory.record.history",
@@ -1097,6 +1099,8 @@ OP_NAMES: tuple[str, ...] = (
     "memory.proposal_decide",
     "memory.proposals",
     "memory.provenance",
+    "memory.publish_decline",
+    "memory.publish_request",
     "memory.recall",
     "memory.record.conflicts",
     "memory.record.history",
@@ -6205,6 +6209,30 @@ OPS: dict[str, OpSpec] = {
         False,
         True,
     ),
+    "memory.publish_decline": OpSpec(
+        "memory.publish_decline",
+        "MemoryPublishDeclineInput",
+        "MemoryPublishDeclineBody",
+        "MemoryPublishDeclineOutput",
+        True,
+        "viewer",
+        "experimental",
+        300,
+        False,
+        False,
+    ),
+    "memory.publish_request": OpSpec(
+        "memory.publish_request",
+        "MemoryPublishRequestInput",
+        "MemoryPublishRequestBody",
+        "MemoryPublishRequestOutput",
+        True,
+        "viewer",
+        "experimental",
+        1000,
+        False,
+        False,
+    ),
     "memory.recall": OpSpec(
         "memory.recall",
         "MemoryRecallInput",
@@ -10703,10 +10731,12 @@ TOOLSET_MAX_CHARS = 64
 # Each refusal reason with an error class of its own, by the class's name: a body
 # whose code is the class's code and whose `reason` is listed raises that class.
 REASON_CLASSES: dict[str, str] = {
+    "audience_person_entry": "LabelRefused",
     "delegation_required": "DelegationRequired",
     "derivation_required": "LabelRefused",
     "derivation_unknown": "LabelRefused",
     "derived_from_mirror": "LabelRefused",
+    "disclosure_incomplete": "LabelRefused",
     "label_too_wide": "LabelRefused",
     "per_item_label_over_limit": "LabelRefused",
 }
@@ -22536,6 +22566,7 @@ class GovernanceLabelledListInput(TypedDict, total=False):
             "declared_complete",
             "external_content",
             "disclosures",
+            "requests",
         ]
     ]
     writer: NotRequired[Optional[str]]
@@ -22565,6 +22596,7 @@ class GovernanceLabelledListBody(TypedDict, total=False):
             "declared_complete",
             "external_content",
             "disclosures",
+            "requests",
         ]
     ]
     writer: NotRequired[Optional[str]]
@@ -22586,6 +22618,7 @@ class GovernanceLabelledListOutput(TypedDict, total=False):
             "declared_complete",
             "external_content",
             "disclosures",
+            "requests",
         ]
     ]
     namespaces: NotRequired[list["LabelledNamespace"]]
@@ -22594,6 +22627,7 @@ class GovernanceLabelledListOutput(TypedDict, total=False):
     declared: NotRequired[list["DeclaredRow"]]
     external: NotRequired[list["ExternalCount"]]
     disclosures: NotRequired[list["DisclosureRow"]]
+    requests: NotRequired[list["PublicationRequestRow"]]
     next_cursor: NotRequired[Optional[str]]
 
 
@@ -22683,6 +22717,17 @@ class DisclosedItem(TypedDict, total=False):
 class DisclosedSource(TypedDict, total=False):
     source: Required[str]
     count: Required[int]
+
+
+class PublicationRequestRow(TypedDict, total=False):
+    request_id: Required[str]
+    memory_id: Required[str]
+    title: Required[str]
+    target: Required[str]
+    requester: Required[str]
+    opened_at: Required[str]  # date-time as ISO-8601 text
+    items: NotRequired[list[str]]
+    keeps: NotRequired[list[str]]
 
 
 class GrantsAcceptInviteInput(TypedDict, total=False):
@@ -24133,7 +24178,14 @@ class KeptIn(TypedDict, total=False):
 class WayForward(TypedDict, total=False):
     "One thing the writer, or an admin, can do about a row not stored for every reader."
 
-    route: Required[Literal["isolates_contexts", "label_person_writes", "publish_in_dashboard"]]
+    route: Required[
+        Literal[
+            "isolates_contexts",
+            "label_person_writes",
+            "publish_in_dashboard",
+            "request_publication",
+        ]
+    ]
     change: NotRequired[Optional[str]]
     link: NotRequired[Optional[str]]
 
@@ -26270,6 +26322,7 @@ class LabelView(TypedDict, total=False):
     can_disclose: NotRequired[bool]
     disclosure_target: NotRequired[Optional[str]]
     can_share: NotRequired[bool]
+    can_request_publication: NotRequired[bool]
 
 
 class SyncedFrom(TypedDict, total=False):
@@ -30705,6 +30758,7 @@ class KnowledgeSourceMiningView(TypedDict, total=False):
     discovering: NotRequired[bool]
     quiet_period_s: NotRequired[int]
     quiet_period_default: NotRequired[bool]
+    pending_notice: NotRequired[Optional["KnowledgeSourceMiningNotice"]]
     not_mined: NotRequired[str]
 
 
@@ -30727,6 +30781,14 @@ class KnowledgeSourceMiningExcluded(TypedDict, total=False):
 
     facet: Required[str]
     values: Required[list[str]]
+
+
+class KnowledgeSourceMiningNotice(TypedDict, total=False):
+    "A chat source's read channels whose members were not told that a language model"
+
+    count: NotRequired[int]
+    channels: NotRequired[list[str]]
+    notice_sha256: NotRequired[str]
 
 
 class KnowledgeSourceGroupEvidenceShown(TypedDict, total=False):
@@ -40704,6 +40766,61 @@ class MemoryProvenanceLink(TypedDict, total=False):
     confidence: NotRequired[float]
     author: NotRequired[str]
     run_id: NotRequired[str]
+
+
+class MemoryPublishDeclineInput(TypedDict, total=False):
+    "Decline a publication request that names you; its person sees it declined."
+
+    org: Required[str]
+    request_id: Required[str]
+
+
+class MemoryPublishDeclineBody(TypedDict, total=False):
+    "Decline a publication request that names you; its person sees it declined."
+
+    org: NotRequired[str]
+    request_id: Required[str]
+
+
+class MemoryPublishDeclineOutput(TypedDict, total=False):
+    declined: Required[bool]
+
+
+class MemoryPublishRequestInput(TypedDict, total=False):
+    "Ask the people who could publish your kept memory to publish it to a namespace you name."
+
+    org: Required[str]
+    memory_id: Required[str]
+    target: NotRequired[Optional[str]]
+    dry_run: NotRequired[bool]
+
+
+class MemoryPublishRequestBody(TypedDict, total=False):
+    "Ask the people who could publish your kept memory to publish it to a namespace you name."
+
+    org: NotRequired[str]
+    memory_id: Required[str]
+    target: NotRequired[Optional[str]]
+    dry_run: NotRequired[bool]
+
+
+class MemoryPublishRequestOutput(TypedDict, total=False):
+    found: NotRequired[bool]
+    dry_run: NotRequired[bool]
+    requested: NotRequired[bool]
+    holders: NotRequired[list[str]]
+    request: NotRequired[Optional["PublicationRequestView"]]
+
+
+class PublicationRequestView(TypedDict, total=False):
+    "A publication request of a row as its person reads it."
+
+    request_id: Required[str]
+    state: Required[Literal["open", "declined", "published", "withdrawn", "gone"]]
+    target: Required[str]
+    opened_at: Required[str]  # date-time as ISO-8601 text
+    closed_at: NotRequired[Optional[str]]
+    holders: NotRequired[list[str]]
 
 
 class MemoryRecallInput(TypedDict, total=False):

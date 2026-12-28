@@ -788,7 +788,7 @@ Every failure is a `LoomError` with `status`, `code` (the server's `detail.code`
 `detail` carries `reason`, `next_step` and `outcome`
 ([failures and next steps](../architecture/assistant.md#failures-and-next-steps)). For an
 error whose body has no `category` or `retryable`, or one the SDK raised itself, the SDK's
-own class answers (`detail` stays what the server sent):
+own class answers (`detail` stays what the server sent, less a `consent_link`):
 
 - an op request whose connection the server never saw (code `NETWORK`) is `dependency`
   and retryable. The fetch must name a connect error: `ECONNREFUSED`, `ENOTFOUND`, `EAI_AGAIN`,
@@ -898,7 +898,7 @@ status (`errorFromResponse`); a 429 and a 5xx keep their own classes:
 | Class                  | When                                                                                                                                                                                                                                                                                                                          |
 | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ValidationError`      | 400, 422                                                                                                                                                                                                                                                                                                                      |
-| `LabelRefused`         | 422 `VALIDATION_FAILED` with reason `derivation_required`, `derivation_unknown`, `derived_from_mirror` or `label_too_wide`: nothing was stored; `namespaces` names what the write read; a subclass of `ValidationError`                                                                                                       |
+| `LabelRefused`         | 422 `VALIDATION_FAILED` with a reason the [refusal reasons](./errors.md#refusal-reasons) map to `LabelRefused`: nothing was stored; `namespaces` names what the write read, if any; a subclass of `ValidationError`                                                                                                           |
 | `AuthError`            | 401, 403                                                                                                                                                                                                                                                                                                                      |
 | `DelegationRequired`   | 401 `AUTH_INVALID` with reason `delegation_required`: `consentLink` is the page to show the person the call acts for, alone, and neither `detail`, `JSON.stringify` nor `util.inspect` of the error, short of `customInspect: false`, holds it; no fresh token is asked and the call is not resent; a subclass of `AuthError` |
 | `NotFound`             | 404                                                                                                                                                                                                                                                                                                                           |

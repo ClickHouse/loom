@@ -472,6 +472,25 @@ async def test_an_ordinary_name_the_token_cannot_read_keeps_its_way_in(
         assert "dashboard's Repositories page" in code["error"]
 
 
+async def test_an_ops_own_step_in_place_of_the_screens_leaves_one_period(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the screen's refusal of a namespace for `assistant.ask`, whose own step
+    stands in for the screen's, keeps the period that ended the screen's step: the text
+    would read `list.. Omit`."""
+    from server.transport import mcp
+
+    monkeypatch.setattr(mcp_auth, "_may_read", AsyncMock(return_value=(False, False)))
+    args = {"org": "clickhouse", "namespace": "team-x", "question": "q"}
+    params = {"name": "loom_assistant_ask", "arguments": args}
+    call = {"id": 1, "method": "tools/call", "params": params}
+    out = await mcp._screened(call, _person(), None)
+    assert out is not None, "the call was dispatched"
+    text = out["result"]["content"][0]["text"]
+    assert mcp_auth.NAMESPACE_NEXT not in text
+    assert "accessible list. Omit the namespace argument" in text and ".." not in text
+
+
 @pytest.fixture
 def callers(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """`code.search`, `memory.search` and `ops.capabilities` on both transports for three

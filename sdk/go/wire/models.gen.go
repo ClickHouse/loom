@@ -10977,19 +10977,20 @@ type GovernanceLabelledListInput struct {
 
 // GovernanceLabelledListOutput is the response from governance.labelled_list.
 type GovernanceLabelledListOutput struct {
-	IgnoredArgs *[]string            `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string   `json:"did_you_mean,omitempty"`
-	Mirrored    *bool                `json:"mirrored,omitempty"`
-	Degraded    *[]string            `json:"degraded,omitempty"`
-	Audience    Optional[string]     `json:"audience,omitempty"`
-	View        string               `json:"view"`
-	Namespaces  *[]LabelledNamespace `json:"namespaces,omitempty"`
-	Rows        *[]LabelledRow       `json:"rows,omitempty"`
-	Counts      *[]LabelledCount     `json:"counts,omitempty"`
-	Declared    *[]DeclaredRow       `json:"declared,omitempty"`
-	External    *[]ExternalCount     `json:"external,omitempty"`
-	Disclosures *[]DisclosureRow     `json:"disclosures,omitempty"`
-	NextCursor  Optional[string]     `json:"next_cursor,omitempty"`
+	IgnoredArgs *[]string                `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string       `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                    `json:"mirrored,omitempty"`
+	Degraded    *[]string                `json:"degraded,omitempty"`
+	Audience    Optional[string]         `json:"audience,omitempty"`
+	View        string                   `json:"view"`
+	Namespaces  *[]LabelledNamespace     `json:"namespaces,omitempty"`
+	Rows        *[]LabelledRow           `json:"rows,omitempty"`
+	Counts      *[]LabelledCount         `json:"counts,omitempty"`
+	Declared    *[]DeclaredRow           `json:"declared,omitempty"`
+	External    *[]ExternalCount         `json:"external,omitempty"`
+	Disclosures *[]DisclosureRow         `json:"disclosures,omitempty"`
+	Requests    *[]PublicationRequestRow `json:"requests,omitempty"`
+	NextCursor  Optional[string]         `json:"next_cursor,omitempty"`
 }
 
 // GrantEntry is a model used by Loom operations.
@@ -15271,6 +15272,13 @@ type KnowledgeSourceMiningExclusion struct {
 	Values []string `json:"values"`
 }
 
+// KnowledgeSourceMiningNotice is a model used by Loom operations.
+type KnowledgeSourceMiningNotice struct {
+	Count        *int64    `json:"count,omitempty"`
+	Channels     *[]string `json:"channels,omitempty"`
+	NoticeSHA256 *string   `json:"notice_sha256,omitempty"`
+}
+
 // KnowledgeSourceMiningOptions is a model used by Loom operations.
 type KnowledgeSourceMiningOptions struct {
 	DailyBudgetUsd Optional[float64]                          `json:"daily_budget_usd,omitempty"`
@@ -15301,20 +15309,21 @@ type KnowledgeSourceMiningValue struct {
 
 // KnowledgeSourceMiningView is a model used by Loom operations.
 type KnowledgeSourceMiningView struct {
-	MineDecisions      *bool                            `json:"mine_decisions,omitempty"`
-	Origin             *string                          `json:"origin,omitempty"`
-	DefaultReason      *string                          `json:"default_reason,omitempty"`
-	Select             *[]KnowledgeSourceMiningSelected `json:"select,omitempty"`
-	Exclude            *[]KnowledgeSourceMiningExcluded `json:"exclude,omitempty"`
-	DailyBudgetUsd     *float64                         `json:"daily_budget_usd,omitempty"`
-	DailyBudgetDefault *bool                            `json:"daily_budget_default,omitempty"`
-	SpentTodayUsd      *float64                         `json:"spent_today_usd,omitempty"`
-	Queued             *int64                           `json:"queued,omitempty"`
-	Pending            *int64                           `json:"pending,omitempty"`
-	Discovering        *bool                            `json:"discovering,omitempty"`
-	QuietPeriodS       *int64                           `json:"quiet_period_s,omitempty"`
-	QuietPeriodDefault *bool                            `json:"quiet_period_default,omitempty"`
-	NotMined           *string                          `json:"not_mined,omitempty"`
+	MineDecisions      *bool                                 `json:"mine_decisions,omitempty"`
+	Origin             *string                               `json:"origin,omitempty"`
+	DefaultReason      *string                               `json:"default_reason,omitempty"`
+	Select             *[]KnowledgeSourceMiningSelected      `json:"select,omitempty"`
+	Exclude            *[]KnowledgeSourceMiningExcluded      `json:"exclude,omitempty"`
+	DailyBudgetUsd     *float64                              `json:"daily_budget_usd,omitempty"`
+	DailyBudgetDefault *bool                                 `json:"daily_budget_default,omitempty"`
+	SpentTodayUsd      *float64                              `json:"spent_today_usd,omitempty"`
+	Queued             *int64                                `json:"queued,omitempty"`
+	Pending            *int64                                `json:"pending,omitempty"`
+	Discovering        *bool                                 `json:"discovering,omitempty"`
+	QuietPeriodS       *int64                                `json:"quiet_period_s,omitempty"`
+	QuietPeriodDefault *bool                                 `json:"quiet_period_default,omitempty"`
+	PendingNotice      Optional[KnowledgeSourceMiningNotice] `json:"pending_notice,omitempty"`
+	NotMined           *string                               `json:"not_mined,omitempty"`
 }
 
 // KnowledgeSourceMissingScope is a model used by Loom operations.
@@ -17046,12 +17055,13 @@ type LabelSettingsOut struct {
 
 // LabelView is a model used by Loom operations.
 type LabelView struct {
-	Namespaces       *[]string        `json:"namespaces,omitempty"`
-	PersonOnly       *bool            `json:"person_only,omitempty"`
-	Lapsed           *[]LapsedEntry   `json:"lapsed,omitempty"`
-	CanDisclose      *bool            `json:"can_disclose,omitempty"`
-	DisclosureTarget Optional[string] `json:"disclosure_target,omitempty"`
-	CanShare         *bool            `json:"can_share,omitempty"`
+	Namespaces            *[]string        `json:"namespaces,omitempty"`
+	PersonOnly            *bool            `json:"person_only,omitempty"`
+	Lapsed                *[]LapsedEntry   `json:"lapsed,omitempty"`
+	CanDisclose           *bool            `json:"can_disclose,omitempty"`
+	DisclosureTarget      Optional[string] `json:"disclosure_target,omitempty"`
+	CanShare              *bool            `json:"can_share,omitempty"`
+	CanRequestPublication *bool            `json:"can_request_publication,omitempty"`
 }
 
 // LabelledCount is a model used by Loom operations.
@@ -20904,6 +20914,42 @@ type MemoryProvenanceOutput struct {
 	CopiedFromNamespace *string                 `json:"copied_from_namespace,omitempty"`
 	CopiedFromMemoryID  *string                 `json:"copied_from_memory_id,omitempty"`
 	CopiedFromKey       *string                 `json:"copied_from_key,omitempty"`
+}
+
+// MemoryPublishDeclineInput is the request to memory.publish_decline.
+type MemoryPublishDeclineInput struct {
+	Org       string `json:"org"`
+	RequestID string `json:"request_id"`
+}
+
+// MemoryPublishDeclineOutput is the response from memory.publish_decline.
+type MemoryPublishDeclineOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Declined    bool               `json:"declined"`
+}
+
+// MemoryPublishRequestInput is the request to memory.publish_request.
+type MemoryPublishRequestInput struct {
+	Org      string           `json:"org"`
+	MemoryID string           `json:"memory_id"`
+	Target   Optional[string] `json:"target,omitempty"`
+	DryRun   *bool            `json:"dry_run,omitempty"`
+}
+
+// MemoryPublishRequestOutput is the response from memory.publish_request.
+type MemoryPublishRequestOutput struct {
+	IgnoredArgs *[]string                        `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string               `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                            `json:"mirrored,omitempty"`
+	Degraded    *[]string                        `json:"degraded,omitempty"`
+	Found       *bool                            `json:"found,omitempty"`
+	DryRun      *bool                            `json:"dry_run,omitempty"`
+	Requested   *bool                            `json:"requested,omitempty"`
+	Holders     *[]string                        `json:"holders,omitempty"`
+	Request     Optional[PublicationRequestView] `json:"request,omitempty"`
 }
 
 // MemoryRead is a model used by Loom operations.
@@ -26987,6 +27033,28 @@ type PublicGrantPreview struct {
 	LapsedWithheldTruncated *bool             `json:"lapsed_withheld_truncated,omitempty"`
 	ShadowRowsWithheld      int64             `json:"shadow_rows_withheld"`
 	PreviewSHA256           string            `json:"preview_sha256"`
+}
+
+// PublicationRequestRow is a model used by Loom operations.
+type PublicationRequestRow struct {
+	RequestID string    `json:"request_id"`
+	MemoryID  string    `json:"memory_id"`
+	Title     string    `json:"title"`
+	Target    string    `json:"target"`
+	Requester string    `json:"requester"`
+	OpenedAt  string    `json:"opened_at"`
+	Items     *[]string `json:"items,omitempty"`
+	Keeps     *[]string `json:"keeps,omitempty"`
+}
+
+// PublicationRequestView is a model used by Loom operations.
+type PublicationRequestView struct {
+	RequestID string           `json:"request_id"`
+	State     string           `json:"state"`
+	Target    string           `json:"target"`
+	OpenedAt  string           `json:"opened_at"`
+	ClosedAt  Optional[string] `json:"closed_at,omitempty"`
+	Holders   *[]string        `json:"holders,omitempty"`
 }
 
 // PushConfigureInput is a model used by Loom operations.

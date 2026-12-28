@@ -10,10 +10,11 @@ candidate read whose `WHERE` does not lead with the tenant prefix of the sort ke
 the probed clusters; a dead-row delete that is not keyed, or whose wait for its replicas
 is not the caller's, or a dead-row read with no bound or not paged by key; a memory
 scope served from clusters while its `build` row is a graph's, building, of an older
-reset or under an erasure's drop to come; a reset row's detail parsed on a request's
-path where it names no drop; a clustered read that skips the fresh tier or hides the
-clamp that cut its probes; and an `ivf` scope read while a process below the copies'
-migration is live.
+reset or under an erasure's drop to come, or while it follows a class default of `ivf`
+that no scope's row asks to build, whatever its `build` row says; a reset row's detail
+parsed on a request's path where it names no drop; a clustered read that skips the
+fresh tier or hides the clamp that cut its probes; and an `ivf` scope read while a
+process below the copies' migration is live.
 """
 
 from __future__ import annotations
@@ -314,6 +315,23 @@ def test_a_scanned_ivf_scope_names_building_unless_its_ivf_is_the_class_default(
     monkeypatch.setattr(settings, "vector_method_default_memory", "ivf")
     default = methods.method_from(_state(), NS, "memory", "shared")
     assert (default.configured, default.source, default.graph_skip()) == ("ivf", "default", None)
+
+
+def test_a_scope_that_follows_an_ivf_class_default_is_scanned_over_a_ready_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when a `ready` `ivf` build row and its generation serve the class default's
+    # `ivf`: with no scope's row asking for the copy, no write fills it and its sweep deletes it.
+    monkeypatch.setattr(settings, "vector_method_default_memory", "ivf")
+    generation = {"slot": "generation", "value": "3:a1", "detail": "{}"}
+    state = methods.method_from(_state(_built(), generation), NS, "memory", "shared")
+    assert (state.configured, state.source) == ("ivf", "default")
+    assert (state.serving, state.phase, state.reason) == (
+        methods.class_scan("memory"),
+        "queued",
+        "default_not_built",
+    )
+    assert state.generation == 0
 
 
 def test_the_chunk_copy_reads_its_own_build_row() -> None:

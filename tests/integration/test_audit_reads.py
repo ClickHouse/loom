@@ -41,6 +41,7 @@ from tests.integration._eventually import (  # noqa: E402
     wait_until,
 )
 from tests.integration._resources import (  # noqa: E402
+    SYNCHRONOUS_INSERTS,
     ch_client_from_env,
     grant_rows,
     register_rows,
@@ -102,9 +103,7 @@ def _seed(table: str, rows: list[dict[str, Any]]) -> None:
     """`rows` into `table` through a client of its own, closed once they are written, for
     a fixture made once for the module: `ch_client` lives for one test, so such a fixture
     cannot ask for it. It inserts as `ch_client` does."""
-    client = ch_client_from_env(
-        settings={"async_insert": 0, "wait_for_async_insert": 1, "insert_deduplicate": 0}
-    )
+    client = ch_client_from_env(settings=SYNCHRONOUS_INSERTS)
     try:
         _insert(client, table, rows)
     finally:
@@ -335,10 +334,10 @@ def test_a_person_filter_matches_the_person_by_subject_and_by_email(
         "updated_at": now,
     }
 
-    async def seed() -> None:
+    async def register() -> None:
         await register_rows(get_client(), [account])
 
-    _in_process.run(seed)
+    _in_process.run(register)
     rows = [
         _receipt(ns, 0, actor=subject),
         _receipt(ns, 1, person=email),
@@ -454,12 +453,12 @@ def restricted() -> Restricted:
         for subject, role in ((admin, "admin"), (org_admin, "viewer"))
     ]
 
-    async def seed() -> None:
+    async def register() -> None:
         # Before any request names the org, so no snapshot of it lacks the restriction.
         await register_rows(get_client(), namespaces)
         await grant_rows(get_client(), grants)
 
-    _in_process.run(seed)
+    _in_process.run(register)
     _seed("loom.read_receipts", [_receipt(ns, i, org=org) for ns in (r1, plain) for i in range(3)])
     mirror = f"acl-{uuid.uuid4().hex[:24]}"
     # A marked request's receipt under the restricted namespace, and a mirror leg's.

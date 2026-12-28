@@ -41,6 +41,8 @@ ROOT = Path(__file__).resolve().parents[2]
 SPECS = ROOT / "tests" / "fixtures" / "live"
 # The subject of the person token that registers and approves a live source.
 ADMIN = "admin"
+# The subject of the admin `fresh_item` mints, the owner of the namespace it registers.
+PAGES_ADMIN = "pages-admin"
 NAMESPACE, NAME, OPERATION = "team", "parity", "count_by_service"
 SINCE = "2026-01-01T00:00:00Z"
 # The parity operation's parameters, which answer one row: the seeded `api` errors.
@@ -262,14 +264,16 @@ async def fresh_item(
     monkeypatch.setattr(
         source_probes, "probe", AsyncMock(return_value=source_probes.Probe(documents=0, items=[]))
     )
-    token = mint(org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"])
+    token = mint(
+        org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"], subject=PAGES_ADMIN
+    )
     headers = {"Authorization": f"Bearer {token}"}
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test", timeout=30
         ) as client:
             for op, body in (
-                ("namespace.register", {"owner_email": "test-suite"}),
+                ("namespace.register", {"owner_email": PAGES_ADMIN}),
                 (
                     "knowledge.source.add",
                     {

@@ -22,6 +22,7 @@ from server.clients._vendor import CredentialRefused
 from server.core import environment_tier, gcra, instances
 from server.core.errors import ValidationError
 from server.knowledge.app import (
+    connected_accounts,
     ingest_jobs,
     media_sources,
     private_sync,
@@ -662,14 +663,16 @@ def test_a_source_that_cannot_take_the_copy_reads_neither_the_transcript_nor_the
     ("raised", "becomes"),
     [
         (TimeoutError("checkout"), media_sources.SourceBusy),
+        (connected_accounts.NotServing(), media_sources.SourceBusy),
         (ValidationError("the source credential mode is unavailable"), CredentialRefused),
     ],
 )
 def test_a_checkout_that_does_not_answer_waits_and_a_refused_one_fails(
     monkeypatch: pytest.MonkeyPatch, raised: Exception, becomes: type[Exception]
 ) -> None:
-    """A checkout timeout may pass, so the paid transcript is kept and the job waits; an
-    unavailable credential mode is the credential's refusal."""
+    """A checkout timeout may pass, and so does a replica waiting for mirror readiness, so
+    the paid transcript is kept and the job waits; an unavailable credential mode is the
+    credential's refusal."""
     from server.knowledge.app import sources as source_ops
 
     async def credential_for(src: KnowledgeSource, *, deadline: float) -> Any:
@@ -1366,6 +1369,30 @@ def test_each_refusal_of_the_write_ends_as_a_turn_ends_its_item(
     else:
         assert _governed_write() == "refused"
         assert governed["flushed"] == [governed["gate"]]
+
+
+def test_readiness_that_turns_not_green_in_the_commit_guard_makes_the_job_wait(
+    governed: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A connected source's commit guard reads its standing, and so mirror readiness, again
+    (`connected_accounts._require_serving`): readiness that turned not green after the
+    write began is the wait one read before it is, so the job keeps its paid transcript
+    and is never ended `write_refused`."""
+    from server.knowledge.app import discussion_writes, mirror_readiness
+
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
+    monkeypatch.setattr(mirror_readiness, "_kept", (float("inf"), True))
+
+    async def write_item(src: KnowledgeSource, f: Any, item: Any, **_: Any) -> bool:
+        monkeypatch.setattr(mirror_readiness, "_kept", (float("inf"), False))
+        await connected_accounts._require_serving()  # what the commit guard's standing reads
+        return True
+
+    monkeypatch.setattr(discussion_writes, "write_item", write_item)
+    with pytest.raises(media_sources.SourceBusy) as waited:
+        _governed_write()
+    assert isinstance(waited.value.__cause__, connected_accounts.NotServing)
+    assert governed["flushed"] == []
 
 
 def test_a_held_lease_or_an_undecided_gate_waits_before_the_write(

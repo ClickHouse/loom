@@ -18,10 +18,12 @@ from the outcome's key, and `ended_at` is `updated_at` for an ended task. A page
 out, and the chunk's cursor counts:
 
 - a task in the scope of an erasure the ledger has not completed: of its namespace or org,
-  or a reminder or question that names its user under a spelling the directory ties to them
-  (`saga_steps.names_the_users`), which covers every task the saga's `pg_tasks.delete`
-  matches. The directory reads the registry head, so a page raises `mode_steps.StepOpen`
-  until the head's copy has passed;
+  or a reminder or question that names its user under one of the user's spellings
+  (`saga_steps.names_the_users`: the list the saga's `pg_tasks.delete` selects by, so the
+  copy leaves out the tasks that step deletes and, for a user erasure, no other). The
+  spellings are read from the heads of the registry, the links and the aliases, so a page
+  raises `mode_steps.StepOpen` until the registry's copy has passed and, where a user's
+  list needs the holders, until the links' and the aliases' have;
 - with `retention_ended_tasks_days` above 0, an ended task past it;
 - a task whose namespace Postgres cannot store.
 
@@ -118,7 +120,8 @@ def mode_step(ch: Any, unfinished: Unfinished) -> mode_steps.Split:
         if (org, inbox) not in keepers:
             keepers[org, inbox] = await tasks_copy.duplicate_keys(ch, org, inbox)
         if org not in erased:
-            # The directory reads the registry head.
+            # The tie reads the registry head, which has no guard of its own; the readers of
+            # the links' and the aliases' heads refuse on their own.
             await mode_steps.require_passed(REGISTRY_COPIED)
             erased[org] = await names_the_users(org, [u for o, u in unfinished.users if o == org])
         rows = await tasks_copy.page(
