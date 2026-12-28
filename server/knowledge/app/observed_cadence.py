@@ -38,14 +38,17 @@ def cadence_floor_s() -> int:
 
 
 def listing_share() -> float:
-    """The share of each cadence an observed source's listings start in: a pass's
-    mirrored phase (`sync.mirrored_phase_s`), the only part of a pass its turn runs in,
-    out of each sync interval, all of it at most. The estimate takes the phase to be the
+    """The share of each cadence an observed source's listings start in: the first
+    observed.LISTING_PHASE_SHARE of a pass's mirrored phase (`sync.mirrored_phase_s`),
+    the only part of a pass its turn runs in, out of each sync interval, all of it at
+    most. The rest of the phase is left to storing what they list, so at every load this
+    admits a pass still fetches and retires. The estimate takes the phase to be the
     source's own: the deployment's other mirrored turns start in it too, and where they
     take it the source's listings fall behind and their presenters go stale, admitting
-    nobody, which the stale gauge reports. A listing begun in the phase may run on past
-    it; the estimate counts the phase alone."""
-    return min(1.0, sync.mirrored_phase_s() / cadence_floor_s())
+    nobody, which the stale gauge reports. A listing begun in its part may run on past
+    it; the estimate counts the part alone."""
+    phase = min(1.0, sync.mirrored_phase_s() / cadence_floor_s())
+    return observed.LISTING_PHASE_SHARE * phase
 
 
 def cadence_ceiling_s() -> int:
@@ -62,17 +65,13 @@ def bound_raises_ceiling() -> bool:
     return listing_bound_s() < min(2 * LISTING_CADENCE_MAX_S, observed.LISTING_BOUND_MAX_S)
 
 
-def stated_cadence_s(src: KnowledgeSource) -> int:
-    """The cadence the source's options state (`listing_cadence_s`), else the kind's
-    default."""
-    stated = src.kind_options.get(LISTING_CADENCE.key)
-    return int(stated) if isinstance(stated, int) else int(LISTING_CADENCE.default)
-
-
 def cadence_of(src: KnowledgeSource) -> int:
-    """The cadence the source lists each presenter at: its stated one, at most
-    `cadence_ceiling_s` and at least `cadence_floor_s`."""
-    return max(cadence_floor_s(), min(stated_cadence_s(src), cadence_ceiling_s()))
+    """The cadence the source lists each presenter at: the one its options state
+    (`listing_cadence_s`), else the kind's default, at most `cadence_ceiling_s` and at
+    least `cadence_floor_s`."""
+    stated = src.kind_options.get(LISTING_CADENCE.key)
+    stated_s = int(stated) if isinstance(stated, int) else int(LISTING_CADENCE.default)
+    return max(cadence_floor_s(), min(stated_s, cadence_ceiling_s()))
 
 
 type Adapter = observed.ListingAdapter[CheckedAccess]
@@ -125,7 +124,7 @@ def _rate_of(src: KnowledgeSource, recorded: int, stored: int) -> tuple[int, flo
     return requests_each(recorded, stored, adapter.page_size), presenter_rps(src, adapter)
 
 
-def summary_of(src: KnowledgeSource, found: store.Tally, stored: int) -> Summary:
+def _summary_of(src: KnowledgeSource, found: store.Tally, stored: int) -> Summary:
     """`src`'s `Summary` from its presenter rows' tally and its stored items."""
     requests, rate_rps = _rate_of(src, found.listing_requests, stored)
     cadence = cadence_of(src)
@@ -169,7 +168,7 @@ async def _stored_items(src: KnowledgeSource) -> int:
 
 async def summary(src: KnowledgeSource) -> Summary:
     """The observed `src`'s `Summary`, from its presenter rows and stored items now."""
-    return summary_of(src, await _tally(src), await _stored_items(src))
+    return _summary_of(src, await _tally(src), await _stored_items(src))
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,7 +187,7 @@ async def waiting(src: KnowledgeSource) -> Waiting | None:
     found = await _tally(src)
     if found.waiting_since is None:
         return None
-    summed = summary_of(src, found, await _stored_items(src))
+    summed = _summary_of(src, found, await _stored_items(src))
     return Waiting(found.waiting_since, summed.smallest_cadence_s)
 
 
@@ -247,8 +246,9 @@ def cadence_check(cadence_s: int, *, presenters: int, requests: int, rate_rps: f
     )
     why = (
         f"{presenters:,} presenters each sending {requests:,} requests a listing must fit "
-        "the rate budget of each presenter's own account, in the part of each sync "
-        "interval a pass's mirrored sources start in"
+        "the rate budget of each presenter's own account, in the share of the part of "
+        "each sync interval a pass's mirrored sources start in that listing takes, the "
+        "rest left to storing what they list"
     )
     _refuse(cadence_s, smallest, rate_why=why)
 
@@ -293,8 +293,6 @@ __all__ = [
     "presenter_rps",
     "require_cadence",
     "requests_each",
-    "stated_cadence_s",
     "summary",
-    "summary_of",
     "waiting",
 ]

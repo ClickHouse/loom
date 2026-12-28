@@ -21,7 +21,8 @@ other than as drawn; a listing no presenter row names left behind, or a current 
 deleted; a cadence the rate cannot meet, or one past half the listing bound, taken; a
 copy at its listed revision that is not searchable, or is marked to be fetched again,
 left unfetched, or a current one fetched or its presenter's account opened; a pass short
-of time that reads the same people's standings again; an item counted stored before its
+of time that reads the same people's standings again; listings that start past their part
+of the phase, leaving storing no time to fetch or retire; an item counted stored before its
 copy is; a copy written without what its fetch left out, or a turn that does not count
 it; the wait of an item no current listing holds kept; a pass that lists while not every
 process can erase what it writes.
@@ -827,6 +828,8 @@ def test_the_other_standings_are_read_once_the_pointers_are_written_and_while_ti
 
     monkeypatch.setattr(presenters, "still_presents", _still)
     monkeypatch.setattr(listing, "STANDINGS_AT_ONCE", 1)
+    # The listing part is the pass's whole budget here, which `_still` runs out.
+    monkeypatch.setattr(listing, "_listing_part", lambda run: run.budget)
     _pass(world, run=run)
     assert read == [(B, world.rows[A].complete_pass)] and read[0][1] != "old-a"
     assert (world.rows[B].state, world.rows[C].state) == ("stopped", "presenting")
@@ -848,6 +851,7 @@ def test_a_pass_short_of_time_reads_the_next_people_s_standings(
 
     monkeypatch.setattr(presenters, "still_presents", _still)
     monkeypatch.setattr(listing, "STANDINGS_AT_ONCE", 1)
+    monkeypatch.setattr(listing, "_listing_part", lambda run: run.budget)
     at, places = 0, []
     for _ in range(4):
         started = time.monotonic()
@@ -858,6 +862,42 @@ def test_a_pass_short_of_time_reads_the_next_people_s_standings(
     assert read == [A, B, C, A] and places == [1, 2, 0, 1]
     assert listing._standings_from({listing.KIND_STATE: {listing.STANDINGS_FROM: "b"}}) == 0
     assert listing._standings_from({}) == 0
+
+
+def test_listings_that_spend_their_part_leave_the_rest_of_the_phase_to_storing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the listings start until the phase's end: at the load the rate admits
+    they fill the part they start in, and storing what they listed, whose fetches stop at
+    the phase's end, must still fetch and retire in the rest. A's listing spends that
+    part: B, due too, is listed at a later pass and their last listing stands, A's new
+    revision is fetched, and the copy no current listing holds is retired."""
+    world.rows = {
+        p: _complete(p, f"old-{p[0]}", timedelta(hours=1), single_presenter_opt_in=True)
+        for p in (A, B)
+    }
+    world.listing = [store.ListingRow(ORG, "support", SID, B, "old-b", _page(2), EDITED, EDITED)]
+    later = EDITED + timedelta(days=1)
+    world.kind.opens = {A: [ListedItem(_page(1), later)], B: [ListedItem(_page(2), EDITED)]}
+    world.copies = [_copy(1), _copy(2, presenters=(B,)), _copy(3)]
+    run_list = listing._list
+
+    async def _list(p: Any, *args: Any) -> int:
+        items = await run_list(p, *args)
+        p.listing.stop_after = p.listing.started  # the listing part is spent
+        return items
+
+    monkeypatch.setattr(listing, "_list", _list)
+    monkeypatch.setattr(observed, "LISTINGS_AT_ONCE", 1)
+    result = _pass(world)
+    assert world.kind.requested(B) == [] and world.rows[B].complete_pass == "old-b"
+    assert [c for c in world.kind.calls if c[1] == "fetch"] == [(A, "fetch", _page(1))]
+    assert world.retired_with == [{f"{n:032x}": _uri(n) for n in (1, 2)}]
+    assert not result.cut
+    # The part is the first LISTING_PHASE_SHARE of what is left of the phase.
+    started = time.monotonic()
+    part = listing._listing_part(sync.Pass(budget=PassBudget(started, started + 600), left=1))
+    assert part.seconds == pytest.approx(600 * observed.LISTING_PHASE_SHARE, abs=1)
 
 
 def test_a_value_error_inside_a_fetch_waits_as_a_failed_fetch(world: World) -> None:
@@ -1303,16 +1343,24 @@ def test_the_listing_bound_is_the_setting_up_to_half_the_listing_rows_ttl(
     assert cadence.listing_bound_s() == observed.LISTING_BOUND_MAX_S
 
 
-def test_listings_start_in_a_pass_s_mirrored_phase_of_each_interval(
+def test_listings_start_in_their_share_of_a_pass_s_mirrored_phase_of_each_interval(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The first third of the three quarters of a pass in which it starts work, out of
-    each interval: 150 s of 900 s with the defaults, all of it at most."""
+    """The first half of the first third of the three quarters of a pass in which it
+    starts work, out of each interval: 75 s of 900 s with the defaults, half at most. At
+    the load the rate admits, the listings due in a pass take that half of its mirrored
+    phase and leave the other to storing what they list."""
     monkeypatch.setattr(settings, "knowledge_source_sync_max_pass_seconds", 600)
     monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 900)
-    assert cadence.listing_share() == pytest.approx(1 / 6)
+    assert cadence.listing_share() == pytest.approx(1 / 12)
+    # Listings of 100 requests, four at once at 3 a second: 18 presenters at a 1,800 s
+    # cadence, nine due each 900 s pass, whose listings take 75 s of its 150 s phase.
+    kw = {"requests": 100, "rate_rps": 3, "floor_s": 900, "share": cadence.listing_share()}
+    assert observed.admitted(presenting=0, waiting=40, cadence_s=1800, **kw) == 18
+    listing_s = 9 * 100 / (3 * observed.LISTINGS_AT_ONCE)
+    assert listing_s == pytest.approx(sync.mirrored_phase_s() * observed.LISTING_PHASE_SHARE)
     monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 60)
-    assert cadence.listing_share() == 1.0
+    assert cadence.listing_share() == observed.LISTING_PHASE_SHARE
 
 
 def test_the_cadence_is_the_stated_one_within_a_pass_s_interval_and_half_the_bound(
@@ -1356,16 +1404,16 @@ def test_a_cadence_the_source_cannot_meet_is_refused_naming_the_smallest(
     with pytest.raises(ValidationError) as above:
         cadence.cadence_check(2400, presenters=0, requests=0, rate_rps=3)
     assert above.value.to_detail()["reason"] == "kind_options"
-    # 36 listings of 100 requests, four at once at 3 a second, fill the sixth of 1,800 s
-    # they start in; a 37th does not fit.
-    cadence.cadence_check(1800, presenters=36, requests=100, rate_rps=3)
+    # 18 listings of 100 requests, four at once at 3 a second, fill the twelfth of
+    # 1,800 s they start in; a 19th does not fit.
+    cadence.cadence_check(1800, presenters=18, requests=100, rate_rps=3)
     with pytest.raises(ValidationError) as rate:
-        cadence.cadence_check(1800, presenters=37, requests=100, rate_rps=3)
+        cadence.cadence_check(1800, presenters=19, requests=100, rate_rps=3)
     detail = rate.value.to_detail()
     assert (detail["reason"], detail["binds"], detail["smallest_s"]) == (
         "cadence_unmeetable",
         "rate",
-        1860,
+        1920,
     )
     monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 1800)
     with pytest.raises(ValidationError) as turns:
@@ -1387,12 +1435,12 @@ def test_a_new_present_waits_behind_those_waiting_or_past_what_the_rate_lists(
     assert asyncio.run(cadence.join_state(WIKI, C)) == observed.PresenterState.PRESENTING
     world.rows[B] = _row(B, state="waiting")
     assert asyncio.run(cadence.join_state(WIKI, C)) == observed.PresenterState.WAITING
-    # Listings of 10,000 items, four at once at the store's one request per 0.35 s, take
-    # 52.5 s each of the sixth of a 1,800 s cadence a pass's mirrored phase takes: the 34th
-    # presenter fits, a 35th waits.
-    world.rows = {f"p{n}@example.com": _row(f"p{n}@example.com") for n in range(33)}
+    # Listings of 10,000 items take 35 s each at the store's one request per 0.35 s, four
+    # at once, in the twelfth of a 1,800 s cadence they start in, 150 s: the 17th
+    # presenter fits, an 18th waits.
+    world.rows = {f"p{n}@example.com": _row(f"p{n}@example.com") for n in range(16)}
     assert asyncio.run(cadence.join_state(WIKI, C)) == observed.PresenterState.PRESENTING
-    world.rows = {f"p{n}@example.com": _row(f"p{n}@example.com") for n in range(34)}
+    world.rows = {f"p{n}@example.com": _row(f"p{n}@example.com") for n in range(17)}
     assert asyncio.run(cadence.join_state(WIKI, C)) == observed.PresenterState.WAITING
 
 

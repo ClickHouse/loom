@@ -9,7 +9,11 @@ a process whose erasure knows neither table could run one. It first admits the w
 presenters the source's rate can list at its cadence, in the order they presented
 (`observed.admitted`), the rate checked against the requests each presenter's last
 complete listing sent. Then it lists each presenter that is due: at once until their
-first listing completes or fails, then a cadence after their last listing. Before a
+first listing completes or fails, then a cadence after their last listing. The listings
+and the standings reads after them start only in the turn's listing part, the first
+`observed.LISTING_PHASE_SHARE` of what is left of the pass's phase, the share the rate
+check counts on (`observed_cadence.listing_share`), so storing what they listed has the
+rest in every pass, one with more listings due than the rate counts on included. Before a
 presenter's listing it reads the person's own standing (`presenters.still_presents`): one
 who is deactivated or no longer reads the collection is set `stopped` and their account
 makes no request; a failed read skips them for the pass and leaves their row, so their
@@ -24,10 +28,10 @@ enumeration, an item the last listing held and this one lacks stays in the prese
 listing while a lookup through their account still opens it; a lookup that fails fails
 the listing. The listings' pointers are written as soon as the listings end. Every other
 presenter whose current listing counts toward an item's set is then checked the same
-way while the pass has time, from where the last pass's checks stopped, so a person who
-left while their listing was not due counts toward no set from the first pass that
-reaches them. Every listing no presenter row names that began before the pass is deleted
-(`store.delete_superseded`).
+way while the listing part has time, from where the last pass's checks stopped, so a
+person who left while their listing was not due counts toward no set from the first pass
+that reaches them. Every listing no presenter row names that began before the pass is
+deleted (`store.delete_superseded`).
 
 Then the source's current listings are read back whole, grouped by address, in one
 streamed statement (`store.current_addresses`), and the wait of each item they do not
@@ -68,6 +72,7 @@ from typing import Any, Final
 
 from server.clients import upstream_draw
 from server.clients._checked_access import CheckedAccess
+from server.code.app.index.pass_budget import PassBudget
 from server.core import instances
 from server.core.ch import sequential_reads
 from server.core.datetimes import parse_iso_aware, utc_now
@@ -150,21 +155,32 @@ class _Turn:
 @dataclass
 class _Pass:
     """One pass of one observed source: its presenter rows by person as last read or
-    written, each standing it read (`presenters.still_presents`), the accounts its
-    listings opened (None: one that did not open), what it counted, and where its
-    standings reads start among the presenters whose listing was not due, which it moves
-    to where they stopped (`STANDINGS_FROM`)."""
+    written, the part of it its listings and standings reads start in (`_listing_part`),
+    each standing it read (`presenters.still_presents`), the accounts its listings opened
+    (None: one that did not open), what it counted, and where its standings reads start
+    among the presenters whose listing was not due, which it moves to where they stopped
+    (`STANDINGS_FROM`)."""
 
     src: KnowledgeSource
     adapter: observed_cadence.Adapter
     run: sync.Pass
     result: sync.TurnResult
     rows: dict[str, store.PresenterRow]
+    listing: PassBudget
     standings_from: int = 0
     standing: dict[str, bool | None] = field(default_factory=dict)
     accesses: dict[str, CheckedAccess | None] = field(default_factory=dict)
     ended: Counter[str] = field(default_factory=Counter)
     requests: int = 0
+
+
+def _listing_part(run: sync.Pass) -> PassBudget:
+    """The part of a turn its listings and standings reads start in: from now, the first
+    observed.LISTING_PHASE_SHARE of what is left of the pass's phase, whose rest is
+    storing what they listed."""
+    return PassBudget(time.monotonic(), run.budget.stop_after).phase(
+        1 - observed.LISTING_PHASE_SHARE
+    )
 
 
 def _presenter_scope(
@@ -242,7 +258,7 @@ async def run_pass(
     # What the copies this pass writes left out, by type: replaced each pass.
     result.kind_state[SKIPPED_BLOCKS] = {}
     rows = {r.person: r for r in await store.source_rows(src.org, src.source_id)}
-    p = _Pass(src, adapter, run, result, rows, standings_from)
+    p = _Pass(src, adapter, run, result, rows, _listing_part(run), standings_from)
     copies = await sync.stored_copies_with_room(src, result)
     recorded = max(
         (r.listing_requests for r in rows.values() if observed.joined(r.state)), default=0
@@ -308,15 +324,16 @@ async def _bounded(
     at_once: int,
 ) -> int:
     """Run `one` for each of `rows`, in order, `at_once` at a time; how many started.
-    Only this coroutine checks the budget: none starts once the pass is out of time; a
-    stop starts none and is raised as it is, once those in flight end (`InFlight`)."""
+    Only this coroutine checks the budget: none starts once the pass's listing part is
+    out of time (`_Pass.listing`); a stop starts none and is raised as it is, once those
+    in flight end (`InFlight`)."""
     started = 0
 
     async def starts(flight: InFlight) -> None:
         nonlocal started
         for row in rows:
             await flight.room()
-            if flight.error is not None or p.run.budget.exhausted():  # which checks for a stop
+            if flight.error is not None or p.listing.exhausted():  # which checks for a stop
                 return
             flight.start(one(row))
             started += 1
@@ -327,7 +344,7 @@ async def _bounded(
 
 async def _listed(p: _Pass, due: Sequence[store.PresenterRow]) -> dict[str, _Turn]:
     """Each due presenter's turn, in order, observed.LISTINGS_AT_ONCE at a time
-    (`_bounded`); those the pass has no time for are listed in a later pass."""
+    (`_bounded`); those the listing part has no time for are listed in a later pass."""
     turns: dict[str, _Turn] = {}
 
     async def one(row: store.PresenterRow) -> None:
@@ -388,10 +405,10 @@ async def _stopped_while_listed(
 ) -> dict[str, store.PresenterRow]:
     """Every presenting person whose current listing counts toward an item's set and who
     took no turn this pass, their standing read as a due presenter's is
-    (`presenters.still_presents`), STANDINGS_AT_ONCE at a time while the pass has time
-    (`_bounded`). The reads go round the people in person order from where the last
-    pass's stopped (`_Pass.standings_from`), which moves to where these stop, so a pass
-    short of time reads the next people and every one is reached in turn. The rows of
+    (`presenters.still_presents`), STANDINGS_AT_ONCE at a time while the listing part
+    has time (`_bounded`). The reads go round the people in person order from where the
+    last pass's stopped (`_Pass.standings_from`), which moves to where these stop, so a
+    pass short of time reads the next people and every one is reached in turn. The rows of
     those who no longer present, as they are written `stopped`. A read that fails leaves
     the row, as it does for a due presenter."""
     rest = [

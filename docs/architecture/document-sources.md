@@ -4991,8 +4991,9 @@ row of them names a person while one could run.
    them for the pass and leaves their row, so their last listing ages past the bound.
    Once the listings of step 3 end and their pointers are written, every other presenter
    whose current listing counts toward an item's set is checked the same way,
-   `observed_listing.STANDINGS_AT_ONCE` at a time, until the pass is out of time. The
-   checks go round those people in person order from where the last pass's stopped, a
+   `observed_listing.STANDINGS_AT_ONCE` at a time, until the turn's listing part (step 3)
+   is out of time. The checks go round those people in person order from where the last
+   pass's stopped, a
    place the turn's state keeps as a count (`observed_listing.STANDINGS_FROM`), so a pass
    short of time checks the next people and every one is reached in turn. A person
    deactivated or removed from the collection while their listing was not due counts
@@ -5008,7 +5009,11 @@ row of them names a person while one could run.
    again and is refused unless the person still presents, or waits, through that
    connection, so a stop or a re-present through another account during the pass sends
    no further request. Up to `observed.LISTINGS_AT_ONCE` presenters are listed at once,
-   and none starts once the pass is out of time. The listing writes its rows into
+   and none starts once the turn's listing part is out of time: the first
+   `observed.LISTING_PHASE_SHARE`, half, of what is left of the pass's mirrored phase
+   when the turn starts. The rest of the phase is steps 4 and 5's, so a pass whose due
+   listings would take the whole phase still fetches and retires, and the presenters it
+   had no time for are listed at a later pass. The listing writes its rows into
    `loom.knowledge_presenter_listing` a page at a time, under a new pass id. Only once
    it completes does the presenter row's `complete_pass` move to that pass id, with
    `last_complete_listing_at` set to the listing's start; the pass writes the pointers as
@@ -5054,9 +5059,9 @@ row of them names a person while one could run.
    pass's document bound (`knowledge_source_mirror_documents_per_pass`, shared by the
    mirrored phase) or its time, and the rest wait for a later pass; no list waits on
    them. Nothing a page shows of another page is fetched into its text
-   (`source_sync_notion.read_blocks` without `other_pages`): a synced block whose content
-   lives under another page's block is left out unread, and a page or database mention,
-   in its blocks or its properties, reads `[a linked page]` instead of the title the
+   (`source_sync_notion.read_blocks` without `other_pages`): every synced block copy is
+   left out unread, since its original may live on another page, and a page or database
+   mention, in its blocks or its properties, reads `[a linked page]` instead of the title the
    store answers the fetching account (`kinds.notion.leave_out_mentions`), each counted
    with the page's left-out blocks, in the copy's `skipped_blocks` and the turn's
    (`observed.Fetched.left_out`). That page may be one only the fetching presenter
@@ -5110,8 +5115,11 @@ credential's rate (`observed.LISTING_RATE_SHARE`), and every listing, up to
 `observed.LISTINGS_AT_ONCE` at a time, must fit in the share of one cadence that listings
 start in (`observed_cadence.listing_share`): the source's turn runs in a pass's mirrored
 phase, the first third of the three quarters of `knowledge_source_sync_max_pass_seconds`
-in which a pass starts work, so the share is that phase over the sync interval (150 s of
-each 900 s with the defaults). A listing begun in the phase may run past it, and the
+in which a pass starts work, and its listings start in the first half of it, so the share
+is half that phase over the sync interval (75 s of each 900 s with the defaults). The
+other half is left to storing what they list, whose fetches and retirements stop at the
+phase's end, so at every load the check admits a pass still fetches each new revision and
+retires each copy no listing holds. A listing begun in its half may run past it, and the
 estimate does not count that time. The estimate takes the phase to be the source's own,
 which it is not: the deployment's other mirrored sources start their turns in it too, a
 native one alone at a time, so where they take the phase the source's listings fall

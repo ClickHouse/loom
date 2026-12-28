@@ -379,16 +379,16 @@ def test_an_observed_update_below_what_its_presenters_and_rate_need_is_refused(
     fake: _Store, world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when an update stores a cadence the source cannot list every presenter at,
-    waiting ones included: 37 listings of 100 requests, four at once at 3 a second, take
-    1,850 s of the sixth of each cadence they start in, so 1,860 s is the smallest. Or
+    waiting ones included: 19 listings of 100 requests, four at once at 3 a second, take
+    1,900 s of the twelfth of each cadence they start in, so 1,920 s is the smallest. Or
     when an observed source refuses the update of the options only it takes, which its
     listing pass reads, or takes another change sent with them."""
 
     async def _tally(org: str, source_id: str, **_: Any) -> presenter_store.Tally:
         return presenter_store.Tally(
-            presenting=30,
-            waiting=7,
-            fresh=30,
+            presenting=15,
+            waiting=4,
+            fresh=15,
             in_progress=0,
             listing_requests=100,
             waiting_since=None,
@@ -409,11 +409,11 @@ def test_an_observed_update_below_what_its_presenters_and_rate_need_is_refused(
         "VALIDATION_FAILED",
         "cadence_unmeetable",
         "rate",
-        1860,
+        1920,
     )
     assert "listing_cadence_s" not in fake.rows[key].kind_options
-    asyncio.run(_wiki_update(kind_options={"listing_cadence_s": 1860}))
-    assert fake.rows[key].kind_options["listing_cadence_s"] == 1860
+    asyncio.run(_wiki_update(kind_options={"listing_cadence_s": 1920}))
+    assert fake.rows[key].kind_options["listing_cadence_s"] == 1920
     other = {"listing_cadence_s": 2400, "unshare_bound_s": 7200}
     assert _refusal(_wiki_update(kind_options=other))["code"] == "SOURCE_NOT_SERVED"
-    assert fake.rows[key].kind_options["listing_cadence_s"] == 1860
+    assert fake.rows[key].kind_options["listing_cadence_s"] == 1920

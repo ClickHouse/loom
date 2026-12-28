@@ -227,6 +227,10 @@ def held_back(
 LISTING_RATE_SHARE: Final = 0.5  # not a setting: the split of a budget the admin declares
 # Presenters one pass lists at once.
 LISTINGS_AT_ONCE: Final = 4  # not a setting: bounds the requests one source has in flight
+# The share of what is left of a pass's mirrored phase at an observed source's turn that
+# its listings and standings reads start in: the rest is storing what they listed, whose
+# fetches and retirements stop at the phase's end.
+LISTING_PHASE_SHARE: Final = 0.5  # not a setting: the split of a turn the rate check counts on
 _DAY_S: Final = 86_400
 
 
@@ -291,6 +295,7 @@ __all__ = [
     "LISTINGS_AT_ONCE",
     "LISTING_BOUND_MAX_S",
     "LISTING_MIGRATION",
+    "LISTING_PHASE_SHARE",
     "LISTING_RATE_SHARE",
     "NOTICE",
     "NOTICE_VERSION",

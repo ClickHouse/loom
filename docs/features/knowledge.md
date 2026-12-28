@@ -4132,10 +4132,12 @@ cadence the source's rate can list every presenter at is refused 422
 takes `listing_cadence_s` and `single_presenter_offer` sent alone; one that sends any
 other change with them answers 422 `SOURCE_NOT_SERVED`. The rate is
 checked against the requests each presenter's last complete listing sent, lookups
-included, in the part of
-each sync interval a pass's mirrored sources start in, where the source's listings run.
-The check takes that part to be the source's own: the deployment's other mirrored sources
-start their turns in it too, and where they take it the source's listings fall behind,
+included, in the first half of the part of each sync interval a pass's mirrored sources
+start in, where the source's listings start. The other half is left to storing what they
+list, so at every load the check admits a pass still fetches new revisions and retires
+copies. The check takes the mirrored sources' part to be the source's own: the
+deployment's other mirrored sources start their turns in it too, and where they take it
+the source's listings fall behind,
 their presenters go stale and admit nobody, and the `LoomObservedListingStale` alert
 fires. Until every Loom process runs the build that lists, a pass lists nothing and the
 source's turn ends incomplete. Each item is
@@ -4144,11 +4146,11 @@ those whose current listing holds it. An item only one presenter lists, or one t
 one person, is held back unstored unless the source offers the single-presenter opt-in
 and that presenter took it: the `single_presenter_offer` kind option, which an observed
 source alone takes, is on by default, and set false it holds every such item back
-whatever a presenter chose. A synced block whose content lives on another page is left
-out of an observed copy, and a mention of a page or database reads `[a linked page]` in
-place of its title, since that page may be one only the fetching presenter opens; each is
-counted in the copy's `skipped_blocks`, as the page store's sync counts what it leaves
-out. An
+whatever a presenter chose. Every synced block copy is left out of an observed copy,
+since its original may live on another page, and a mention of a page or database reads
+`[a linked page]` in place of its title, since that page may be one only the fetching
+presenter opens; each is counted in the copy's `skipped_blocks`, as the page store's sync
+counts what it leaves out. An
 item given up, such as a page past the size bound, is tried again only at a full listing
 (`LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS`) or on a full sync request.
 Every pass brings each copy's list to its presenter set before it fetches anything: a
@@ -4156,7 +4158,8 @@ copy whose item no presenter's current listing holds, or holds only held back, a
 nobody from the next pass on, and is retired in the first pass whose fetches all fit its
 bound, every copy once nobody presents. A listing of nothing where the presenter's last
 listing held items counts as failed and keeps their last one, so it retires nothing.
-After its listings, while it has time, every pass checks that each presenter whose
+After its listings, while the listings' half of the turn lasts, every pass checks that
+each presenter whose
 listing counts toward an item is still active and still reads the collection, going on
 from where the last pass's checks stopped; one who is not is set `stopped`, their listing
 counts toward no item from that pass on, and their account sends no request. Each request through a
