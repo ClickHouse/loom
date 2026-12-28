@@ -31,9 +31,10 @@ class FenceUnavailableError(BackendUnavailableError):
     met a fence an uncertain send or a dead holder left to expire, which frees later than
     the deletion's wait allows). `fence` is the short id (`fence_id`) of the busy key, or
     of the last one an admission met: '<8 hex>/<stripe>' for a stripe, '<8 hex>/gate' for
-    a deletion's gate. A busy refusal, and a write's deadline refusal after one, carry the
-    LeaseBusy behind them on their chain, so the transport's op.refused line names the lease
-    and its holder; the reply never carries the holder."""
+    a deletion's gate. A busy refusal over a held key, and a write's deadline refusal after
+    one, keep the take's LeaseBusy on their chain, so the transport's op.refused line names
+    the lease, and its holder when the take read one. A striped insert that raced another
+    holder is refused busy with neither. The reply never carries the holder."""
 
     def __init__(self, message: str = "", *, kind: str = "", fence: str = "", **extra: Any) -> None:
         super().__init__(message, **extra)
@@ -215,9 +216,9 @@ async def _take_all(names: list[str], ttl: float, ch: Any) -> list[leases.Lease]
                 gathered = asyncio.gather(*tasks, return_exceptions=True)
                 results = await asyncio.shield(gathered)
                 for name, result in zip(wave, results, strict=True):
-                    if result is None:  # with raise_busy only a stub answers None
-                        result = leases.LeaseBusy(name)
-                    if isinstance(result, leases.LeaseBusy):
+                    # With raise_busy, take raises LeaseBusy instead of answering None:
+                    # the None check narrows the type.
+                    if result is None or isinstance(result, leases.LeaseBusy):
                         raise FenceUnavailableError(
                             _SETTLING, kind="busy", fence=fence_id(name)
                         ) from result
@@ -319,7 +320,7 @@ async def _admit(
     started = time.monotonic()
     last_busy = ""
     # The last busy refusal: a deadline refusal is raised from it, so its line names the
-    # lease the admission waited for.
+    # lease that refusal named.
     last_refusal: FenceUnavailableError | None = None
     loop = asyncio.get_running_loop()
     loop_until = loop.time() + wait_s

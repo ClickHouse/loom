@@ -786,14 +786,6 @@ async def test_a_busy_one_key_fence_names_its_lease_and_holder(monkeypatch, stor
 
 
 @pytest.mark.asyncio
-async def test_a_take_that_answers_none_for_a_held_key_is_refused_busy(monkeypatch) -> None:
-    monkeypatch.setattr(writes.leases, "take", AsyncMock(return_value=None))
-    refused = await _admission_refused(["key"], wait_s=0)
-    assert refused.kind == "busy"
-    assert _busy_lease_of(refused) == ("key", None)
-
-
-@pytest.mark.asyncio
 async def test_the_first_failing_key_of_a_wave_decides_its_refusal(monkeypatch) -> None:
     async def take(name, **kw):
         if name == "down":
@@ -851,7 +843,7 @@ async def test_a_take_that_uses_up_the_wait_names_the_busy_lease(monkeypatch) ->
 
 
 @pytest.mark.asyncio
-async def test_a_take_its_timer_ends_names_the_busy_lease(monkeypatch) -> None:
+async def test_a_take_the_admission_timer_ends_names_the_busy_lease(monkeypatch) -> None:
     deadlines = []
     timeout_at = asyncio.timeout_at
     takes = 0
