@@ -1,4 +1,4 @@
--- The Postgres half of schemas/migrations/492_publication_requests.sql under the Postgres
+-- The Postgres half of schemas/migrations/493_publication_requests.sql under the Postgres
 -- memory authority: one row per publication request, updated in place as its state moves.
 -- The GIN index serves the reads by holder, the memory_id index the reads by row, the
 -- requester index a person's declined requests and a user erasure's, and the partial index

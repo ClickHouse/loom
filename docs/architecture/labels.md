@@ -3604,7 +3604,7 @@ request to any target and, while it is open, who could publish the row to its ta
 as the drawer reads it for a row kept in a personal collection, which has no target of its
 own. A row any other caller sends is answered `found: false`, as
 a missing row is, and a row carrying an audience person entry is refused
-`audience_person_entry`. A request opens only once every live replica runs migration 492
+`audience_person_entry`. A request opens only once every live replica runs migration 493
 (`machines.require_fleet`); until then the call is refused 503 `rollout_incomplete`, after
 its dry run is answered. One request is open per row and target: its id derives from the
 row, the target, the version and the row's last request there, so two calls that read the

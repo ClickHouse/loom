@@ -92,9 +92,9 @@ DECLINED_READ_MAX: Final = 200
 
 REQUEST_OP: Final = "memory.publish_request"
 DECLINE_OP: Final = "memory.publish_decline"
-# schemas/migrations/492_publication_requests.sql: once every live replica runs it, every
+# schemas/migrations/493_publication_requests.sql: once every live replica runs it, every
 # revision of a kept row withdraws its requests, so a request is opened only then.
-PUBLICATION_REQUESTS_MIGRATION: Final = 492
+PUBLICATION_REQUESTS_MIGRATION: Final = 493
 TARGET_TEXT: Final = (
     "Publish to a namespace by its own name: {target} is a reserved name no row is published to."
 )
