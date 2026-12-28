@@ -876,9 +876,13 @@ async def _pr_history_legs(
     async def not_first(cfg: Any, repo: Any) -> bool:
         return False
 
+    async def no_other_history(cfg: Any, repo: Any) -> bool:
+        return False  # both ledgers hold only their remote's own PRs
+
     monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: entries)
     monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: object())
     monkeypatch.setattr(bootstrap, "awaits_first_index", not_first)
+    monkeypatch.setattr(pr_history.closing, "has_remote_history", no_other_history)
     monkeypatch.setattr(pr_history, "_sync_repo", leg("sync", True))
     monkeypatch.setattr(pr_history, "_sync_items", leg("items"))
     monkeypatch.setattr(pr_history, "_fill_pr_heads", leg("heads"))
