@@ -4471,6 +4471,38 @@ settings:
   # vectors and codes on its shards until its switch ends. [restart]
   # content_model_switches: 4
 
+  # Seconds a content writer's lease lives past its last renewal
+  # (docs/architecture/content-writers.md#leases): a holder renews every sixth of it,
+  # counts itself lost past half of it, and a take after a holder's loss waits it plus
+  # the send bound before its first insert. [restart]
+  # content_writer_lease_ttl_seconds: 30
+
+  # Seconds from a content writer's first queued change to the batch that writes it; a
+  # synchronous write is a batch of its own at once
+  # (docs/architecture/content-writers.md#where-writers-run). [live]
+  # content_writer_batch_seconds: 10.0
+
+  # Seconds a content writer keeps a lease it ran no batch under, then releases it, so
+  # only namespaces written within it hold a lease
+  # (docs/architecture/content-writers.md#leases). [restart]
+  # content_writer_idle_release_seconds: 3600
+
+  # Seconds a synchronous write waits for its bucket's writer to start after a take
+  # before it answers writer_starting with retry_after_s, writing nothing
+  # (docs/architecture/content-writers.md#leases). [restart]
+  # content_writer_start_wait_seconds: 5.0
+
+  # The first port of the writer listener on the pods' private network, where content
+  # writers take forwarded writes and handover requests: each process binds the first
+  # free port from it, among content_writer_ports, and names it in its leases. 0: no
+  # listener, and this process holds no writer lease
+  # (docs/architecture/content-writers.md#forwarding). [restart]
+  # content_writer_port: 0
+
+  # How many ports from content_writer_port the processes of one pod may bind: at least
+  # its web processes. [restart]
+  # content_writer_ports: 64
+
   # --- outbound screen (answers bound for an audience wider than the asker) ---
 
   # Screen assistant answers bound for an audience wider than the asker, with the email,

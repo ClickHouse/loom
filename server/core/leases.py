@@ -476,6 +476,11 @@ class Lease:
             self._renewed = max(self._renewed, sent)
         return ours
 
+    def renewal_landed(self, sent: float) -> None:
+        """A renewal of this lease sent at `sent` (monotonic) landed in a statement that
+        renews several leases at once (`renew_writer_rows`)."""
+        self._renewed = max(self._renewed, sent)
+
     def renewal_due(self) -> bool:
         """Whether the thread's renewal of this lease is due: not lost, a sixth of the
         TTL since the last one that landed."""
@@ -798,11 +803,14 @@ ROW_RENEWED_WITHIN = (
     "FROM loom.leases "
     "WHERE starts_with(name, $1) AND renewed_at >= now() - make_interval(secs => $2)"
 )
-# Leader-only (`LEADER_WRITES`): fenced by the workers election's term.
+# Leader-only (`LEADER_WRITES`): fenced by the workers election's term. A content writer's
+# row stays released until its namespace's deletion deletes it (`WRITER_PREFIX`), so a
+# namespace's next writer takes it with no wait.
+WRITER_PREFIX = "content-writer:"
 ROW_SWEEP = (
     "DELETE FROM loom.leases "
     "WHERE renewed_at + make_interval(secs => ttl_s) < now() - interval '1 hour' "
-    f"AND {election_fence.fence(1, 2)}"
+    f"AND NOT starts_with(name, '{WRITER_PREFIX}') AND {election_fence.fence(1, 2)}"
 )
 ROW_TOKENS_PAST_RESTORE = (
     "SELECT setval('loom.lease_tokens', GREATEST(last_value, "
@@ -830,6 +838,155 @@ async def delete_rows(conn: Any, prefix: str) -> None:
     """Delete every lease row whose name starts with `prefix`, live or not, in the caller's
     transaction `conn` (Postgres mode)."""
     await conn.execute(ROW_DELETE_PREFIX, prefix)
+
+
+# -- Content writer rows (Postgres mode; docs/architecture/content-writers.md) ---------------
+#
+# A content writer's row also names its holder's pod address, where the writer listener
+# takes forwarded writes and handover requests; every other lease leaves it null.
+WRITER_STATE = (
+    "SELECT holder, nonce, pod_address, "
+    "renewed_at + make_interval(secs => ttl_s) < now() AS stale "
+    "FROM loom.leases WHERE name = $1"
+)
+# The take of the expired or released row read (by its nonce), or the insert of a missing
+# one: `ROW_TAKEOVER` and `ROW_INSERT` with the pod address.
+WRITER_TAKEOVER = """
+UPDATE loom.leases
+SET holder = $2, nonce = $3, token = nextval('loom.lease_tokens'), acquired_at = now(),
+    renewed_at = now(), ttl_s = $4, pod_address = $6
+WHERE name = $1 AND nonce = $5 AND renewed_at + make_interval(secs => ttl_s) < now()
+RETURNING token
+"""
+WRITER_INSERT = """
+INSERT INTO loom.leases (name, holder, nonce, token, acquired_at, renewed_at, ttl_s, pod_address)
+VALUES ($1, $2, $3, nextval('loom.lease_tokens'), now(), now(), $4, $5)
+ON CONFLICT (name) DO NOTHING
+RETURNING token
+"""
+# Every writer lease a process holds, renewed in one statement: `ROW_RENEW` over arrays of
+# names and nonces. A name missing from the answer was taken over: that lease is lost.
+WRITER_RENEW = """
+UPDATE loom.leases AS l SET renewed_at = now()
+FROM unnest($1::text[], $2::uuid[]) AS m(name, nonce)
+WHERE l.name = m.name AND l.nonce = m.nonce
+RETURNING l.name
+"""
+# A handover, by the holder's own nonce: to a successor (its holder, nonce and pod address,
+# with a new token), or to no one, the released form `ROW_INSERT_RELEASED` writes, so the
+# next take finds no holder.
+WRITER_HAND_OVER = """
+UPDATE loom.leases
+SET holder = $3, nonce = $4, pod_address = $5, token = nextval('loom.lease_tokens'),
+    acquired_at = now(), renewed_at = now(), ttl_s = $6
+WHERE name = $1 AND nonce = $2
+RETURNING token
+"""
+WRITER_RELEASE = """
+UPDATE loom.leases
+SET holder = '', pod_address = NULL, renewed_at = now() - interval '1 second', ttl_s = 0
+WHERE name = $1 AND nonce = $2
+RETURNING 1
+"""
+
+
+@dataclass(frozen=True)
+class WriterRow:
+    """A content writer's row as a take reads it."""
+
+    holder: str
+    nonce: uuid.UUID
+    pod_address: str | None
+    stale: bool
+
+    @property
+    def released(self) -> bool:
+        """Released by a holder that stopped, or made released for a new namespace: no
+        process can still insert under it."""
+        return self.stale and not self.holder
+
+
+async def writer_row(name: str) -> WriterRow | None:
+    """The row of writer lease `name`, live or not; None for none. An empty pod address
+    reads as none: its holder runs no listener."""
+    row = await pg.fetchrow(WRITER_STATE, name)
+    if row is None:
+        return None
+    address = row["pod_address"] or None
+    return WriterRow(str(row["holder"]), row["nonce"], address, bool(row["stale"]))
+
+
+async def take_writer_row(lease: RowLease, found: WriterRow | None, pod_address: str) -> bool:
+    """Take writer lease `lease` over the row `found` read, expired or released, or insert
+    the row when none was read, naming `pod_address`: whether it was taken. The caller
+    decides how long to wait before its first insert."""
+    sent = time.monotonic()
+    lease.blocker = None if found is None else found.holder
+    if found is None:
+        token = await pg.fetchval(
+            WRITER_INSERT, lease.name, lease.holder, lease.nonce, lease.ttl_s, pod_address
+        )
+    else:
+        token = await pg.fetchval(
+            WRITER_TAKEOVER,
+            lease.name,
+            lease.holder,
+            lease.nonce,
+            lease.ttl_s,
+            found.nonce,
+            pod_address,
+        )
+    if token is None:
+        return False
+    lease.token = int(token)
+    lease.renewal_landed(sent)
+    return True
+
+
+async def renew_writer_rows(held: Sequence[RowLease]) -> set[str]:
+    """Renew every lease of `held` in one statement; the names it renewed. Each one renewed
+    counts as renewed from when the statement was sent."""
+    if not held:
+        return set()
+    sent = time.monotonic()
+    rows = await pg.fetch(WRITER_RENEW, [h.name for h in held], [h.nonce for h in held])
+    renewed = {str(r["name"]) for r in rows}
+    for h in held:
+        if h.name in renewed:
+            h.renewal_landed(sent)
+    return renewed
+
+
+async def renew_writer_row(lease: RowLease) -> bool:
+    """Renew writer lease `lease` alone, by its nonce: whether the row is still `lease`'s.
+    A row another take replaced marks the lease lost."""
+    sent = time.monotonic()
+    if await pg.fetchrow(ROW_RENEW, lease.name, lease.nonce) is None:
+        lease.lost = True
+        return False
+    lease.renewal_landed(sent)
+    return True
+
+
+async def hand_over_writer_row(
+    lease: RowLease, holder: str, nonce: uuid.UUID, pod_address: str
+) -> int | None:
+    """Move writer lease `lease`'s row to the successor `holder` with `nonce` at
+    `pod_address`: the successor's fencing token, or None when the row is no longer
+    `lease`'s. The holder stopped every insert first."""
+    token = await pg.fetchval(
+        WRITER_HAND_OVER, lease.name, lease.nonce, holder, nonce, pod_address, lease.ttl_s
+    )
+    lease.lost = True
+    return None if token is None else int(token)
+
+
+async def release_writer_row(lease: RowLease) -> bool:
+    """Mark writer lease `lease`'s row released, by its own nonce: whether it still was
+    `lease`'s. The holder stopped every insert first."""
+    released = await pg.fetchval(WRITER_RELEASE, lease.name, lease.nonce)
+    lease.lost = True
+    return released is not None
 
 
 class RowLease(Lease):

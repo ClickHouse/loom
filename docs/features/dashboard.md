@@ -3686,9 +3686,10 @@ with the same badges; a badge whose read fails is hidden.
 
 **Health** answers two questions, one tab each. **Is it working** holds what an admin acts
 on: **Background workers** (for a platform admin), **Writes not fully indexed** (the
-projection failures, for an org admin), **Decision mining spend** (for an org admin) and
-**Repairs**. **Decision mining spend** reads the ledger once for the org: what mining
-decisions from each source cost today and over the last 7 days, in UTC, and its
+projection failures, for an org admin), **Decision mining spend** and **Re-derivation
+after removals** (for an org admin) and **Repairs**. Each spend section reads the org's
+ledger once, when you first expand it or follow a link to it. **Decision mining spend** shows
+what mining decisions from each source cost today and over the last 7 days, in UTC, and its
 **Document runs** (the worker's ledger rows: one per run on a document that spent, a failed
 try's included, whatever model calls it made), with an **All sources** row first, a
 namespace's uploads as `Uploaded files in <namespace>`
@@ -3717,9 +3718,9 @@ journal](../architecture/governance-journal.md#verification)). A platform or org
 on **Is it working**, anyone else on **Is it good**, and only the open tab's sections read.
 The address carries a tab picked other than the one the page opens on (`?tab=good` or
 `?tab=working`), and a value that names no tab or section leaves the address as the page
-opens; `?tab=` naming a section (`workers`, `projections`, `mining_spend`, `repairs`,
-`extraction`, `opmix`, `namespace` or `consolidations`) opens its tab scrolled to it, and
-`?tab=repairs` also unfolds the repairs.
+opens; `?tab=` naming a section (`workers`, `projections`, `mining_spend`,
+`rederive_spend`, `repairs`, `extraction`, `opmix`, `namespace` or `consolidations`) opens
+its tab scrolled to it, unfolded where the section folds.
 
 **Sources** (`?tab=sources`) shows to an org or platform admin and to anyone who
 administers a namespace; for anyone else `?tab=sources` opens the page's home tab, **Is it

@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 367 tables + 8 views + 29 materialized views.
+-- Counts: 368 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (367)
+-- Tables (368)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -2249,6 +2249,24 @@ PARTITION BY toYYYYMM(ran_at)
 ORDER BY (org, namespace, ran_at, run_id)
 TTL ran_at + toIntervalDay(180)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+
+-- loom.content_batch_logs
+CREATE TABLE IF NOT EXISTS loom.content_batch_logs
+(
+    `org_id` UInt64,
+    `ns_id` UInt64,
+    `writer_bucket` UInt16,
+    `head_version` UInt64,
+    `kind` Enum8('batch' = 1, 'closing' = 2),
+    `prev_landed` UInt8,
+    `payload` String CODEC(ZSTD(3)),
+    `written_at` DateTime64(3)
+)
+ENGINE = MergeTree
+PARTITION BY toDate(written_at)
+ORDER BY (org_id, ns_id, writer_bucket, head_version, kind)
+TTL toDateTime(written_at) + toIntervalDay(8)
+SETTINGS non_replicated_deduplication_window = 1000, ttl_only_drop_parts = 1, index_granularity = 8192;
 
 -- loom.content_screen_terms
 CREATE TABLE IF NOT EXISTS loom.content_screen_terms

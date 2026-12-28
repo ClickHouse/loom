@@ -51,7 +51,6 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from server.core.input_bounds import ClosedModel
 from server.core.read_envelope import Applied
 from server.core.vectors.index.classes import Method, VectorClass
 from server.core.vectors.index.methods import MethodPhase
@@ -485,7 +484,7 @@ class VectorSearchSetOutput(VectorSearchStatusOutput):
     applied: list[Applied] = Field(default_factory=list, max_length=2)
 
 
-class VectorSearchReportInput(ClosedModel):
+class VectorSearchReportInput(BaseModel):
     """List the vector scopes past their method's report share, or whose graph is not
     helping their searches, ranked by their share of the deployment's scan CPU."""
 

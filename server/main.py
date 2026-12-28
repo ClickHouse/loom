@@ -155,16 +155,18 @@ async def _shutdown_drains(lease: Any, supervisor: Any, emitter: Any) -> None:
     retirement.get_gate().stopped()
 
 
-async def _stop_background(probe_listener: Any) -> None:
-    """Stop admission and signal every producer; retirement still waits for completion."""
+async def _stop_background(listeners: tuple[Any, ...]) -> None:
+    """Stop admission and signal every producer; retirement still waits for completion.
+    Stopping the writer listener hands back every content writer lease this process holds."""
     from server.code.app.index import mirrors
 
     retirement.get_gate().close()
     _readiness.begin_drain()
     for producer in tuple(retirement.get_gate().producers):
         producer.cancel()
-    if probe_listener is not None:
-        await probe_listener.stop()
+    for listener in listeners:
+        if listener is not None:
+            await listener.stop()
     mirrors.stop_warmup()
     embedder_calibration.stop_refresh_loop()
     boot.cancel_boot_tasks()
@@ -315,7 +317,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     # keyring now and keeps both fresh.
     for task in await boot.start_token_state():
         track(task)
-    probe_listener = boot.start_probe_listener()
+    listeners = (boot.start_probe_listener(), await boot.start_content_writers(ch))
     track(boot.start_runtime_overrides())
     track(boot.start_transfer_scratch_sweep())
     await probe_reader_user(ch)
@@ -368,7 +370,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
-        await _stop_background(probe_listener)
+        await _stop_background(listeners)
         await _shut_down(ch, lease, supervisor, emitter)
         await boot.close_storage_authority()
 

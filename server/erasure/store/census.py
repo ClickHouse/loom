@@ -1595,6 +1595,11 @@ CONTENT_NO_MEMORY_CONTENT: dict[str, str] = {
 #                                       memory content. Every other code table is a
 #                                       census row.
 STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
+    # The content writers' batch logs, on the cell's service and keyed by the directory's
+    # ids, not names: a content namespace's drop deletes its rows by (org_id, ns_id), an
+    # org's deletion every row of its org_id, and a document's or a user's rows leave with
+    # the table's 8-day TTL (docs/architecture/content-writers.md#the-batch-log).
+    CONTENT_DROP: ("loom.content_batch_logs",),
     # A `loom authority migrate` pre-copy's Postgres rows: counted, while the copy
     # exists, by `authority_copy.residue` with the Postgres substrates, not by this
     # registry of ClickHouse tables.
