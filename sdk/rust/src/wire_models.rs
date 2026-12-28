@@ -3808,7 +3808,13 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "memory.record.write",
-        &[("if_record_version", ""), ("audience", "audience")],
+        &[
+            ("derived_from_complete", "label_checked"),
+            ("derived_from_run", "label_checked"),
+            ("labels", "label_checked"),
+            ("if_record_version", ""),
+            ("audience", "audience"),
+        ],
     ),
     (
         "memory.set",
@@ -3864,6 +3870,10 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("preview_sha256", ""),
             ("dry_run", "dry_run"),
         ],
+    ),
+    (
+        "memory.append_batch",
+        &[("per_item_outcome", ""), ("audience", "audience")],
     ),
     (
         "memory.bulk_set",
@@ -4518,7 +4528,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         "memory.aggregate",
         &[("reply_offset", ""), ("audience", "audience")],
     ),
-    ("memory.append_batch", &[("audience", "audience")]),
     ("memory.ask", &[("audience", "audience")]),
     (
         "memory.auto_retirements",
@@ -101257,6 +101266,17 @@ pub struct MemoryBulkSetOutput {
     pub stage_ms: std::collections::HashMap<String, f64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryAppendBatchInputPerItemOutcome {
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "labelled")]
+    Labelled,
+    #[serde(rename = "kept")]
+    Kept,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct AppendBatchEntry {
@@ -101301,6 +101321,12 @@ impl AppendBatchEntry {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryAppendBatchInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub per_item_outcome: Option<MemoryAppendBatchInputPerItemOutcome>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -101354,6 +101380,7 @@ pub struct MemoryAppendBatchInput {
 impl MemoryAppendBatchInput {
     pub fn new(entries: Vec<AppendBatchEntry>) -> Self {
         Self {
+            per_item_outcome: None,
             audience: None,
             org: None,
             namespace: None,
@@ -101364,6 +101391,13 @@ impl MemoryAppendBatchInput {
             entries,
             include_per_item: None,
         }
+    }
+    pub fn per_item_outcome(
+        mut self,
+        per_item_outcome: MemoryAppendBatchInputPerItemOutcome,
+    ) -> Self {
+        self.per_item_outcome = Some(per_item_outcome);
+        self
     }
     pub fn audience(mut self, audience: impl Into<String>) -> Self {
         self.audience = Some(Some(audience.into()));
@@ -121361,6 +121395,10 @@ pub struct FindingLink {
 pub struct MemoryRecordWriteOutput {
     #[serde(default = "default_memory_record_write_output_audience")]
     pub audience: Option<String>,
+    #[serde(default = "default_memory_record_write_output_label_checked")]
+    pub label_checked: Option<bool>,
+    #[serde(default = "default_memory_record_write_output_input_namespaces")]
+    pub input_namespaces: Vec<String>,
     pub record_id: String,
     pub field_count: Integer,
     #[serde(default = "default_memory_record_write_output_memory_key")]
@@ -121504,6 +121542,24 @@ pub struct MemoryRecordWriteInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub derived_from_run: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub labels: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub derived_from_complete: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub org: Option<String>,
     #[serde(
         default,
@@ -121581,6 +121637,9 @@ impl MemoryRecordWriteInput {
     ) -> Self {
         Self {
             audience: None,
+            derived_from_run: None,
+            labels: None,
+            derived_from_complete: None,
             org: None,
             namespace: None,
             schema_name: schema_name.into(),
@@ -121603,6 +121662,22 @@ impl MemoryRecordWriteInput {
     }
     pub fn audience_null(mut self) -> Self {
         self.audience = Some(None);
+        self
+    }
+    pub fn derived_from_run(mut self, derived_from_run: impl Into<String>) -> Self {
+        self.derived_from_run = Some(derived_from_run.into());
+        self
+    }
+    pub fn labels(mut self, labels: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.labels = Some(Some(labels.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn labels_null(mut self) -> Self {
+        self.labels = Some(None);
+        self
+    }
+    pub fn derived_from_complete(mut self, derived_from_complete: bool) -> Self {
+        self.derived_from_complete = Some(derived_from_complete);
         self
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -191597,6 +191672,12 @@ fn default_memory_record_query_output_coverage() -> Option<Coverage> {
 }
 fn default_memory_record_write_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_record_write_output_label_checked() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_record_write_output_input_namespaces() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_record_write_output_memory_key() -> String {
     serde_json::from_str("\"\"").expect("schema default")

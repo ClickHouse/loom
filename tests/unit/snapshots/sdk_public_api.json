@@ -5070,7 +5070,10 @@
               "valid_at",
               "valid_to",
               "namespace",
-              "if_record_version"
+              "if_record_version",
+              "derived_from_run",
+              "labels",
+              "derived_from_complete"
             ]
           }
         },

@@ -1,6 +1,9 @@
 """OAuth client credentials a profile's upstream is read with, minted inside the worker
 (RFC 6749 section 4.4): with a client secret read from a file, or with a JWT assertion
-signed by a private key read from a file (`private_key_jwt`, RFC 7523).
+signed by a private key read from a file (`private_key_jwt`, RFC 7523). A GitHub App's
+installation token is minted the same way (`github_app`): its assertion, signed by the
+app's private key, is the bearer token of the request to the installation's token URL,
+and a grant that could write is refused.
 
 The profile's `credential` block names files and identifiers only, never a secret, so the
 profile's digest, which is printed and stored, holds none. Both files are read again at
@@ -22,9 +25,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 import uuid
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, Final, Literal
 
@@ -38,7 +43,7 @@ from ._mcp_transport import resolve_public_address
 from ._startup import read_file
 from ._syntax import basic_authorization, https_origin, visible_ascii
 from .sync_types import ReaderError
-from .upstream_http import PinnedOrigin, Resolver, is_path, loop_time
+from .upstream_http import Answer, PinnedOrigin, Resolver, is_path, loop_time
 
 # The bytes of a client secret file and of a private key file read at most.
 SECRET_FILE_MAX: Final = 8_192
@@ -60,6 +65,18 @@ _FOR_NOW: Final = frozenset({"rate_limited", "upstream_unavailable", "timeout"})
 # The digits of a life a token endpoint writes as a decimal string, at most.
 _LIFE_DIGITS: Final = 10
 _JSON: Final = frozenset({"application/json"})
+# not a setting: the life of a GitHub App's assertion, stamped a minute early for a clock
+# that runs ahead; GitHub takes one that lives at most ten minutes.
+APP_ASSERTION_LIFETIME_S: Final = 540
+# The answers of an installation's token URL that refuse the app or its installation: an
+# assertion it does not take (401), a suspended installation (403) and one that is gone
+# or another app's (404).
+_APP_REFUSED: Final = frozenset({401, 403, 404})
+# The path of an installation's token URL, after the API's own prefix.
+_APP_TOKEN_PATH: Final = re.compile(
+    r"(?:/[^/?]+)*/app/installations/[1-9][0-9]{0,18}/access_tokens"
+)
+_APP_JSON: Final = "application/vnd.github+json"
 
 
 def _absolute(path: str) -> str:
@@ -84,13 +101,16 @@ class ClientCredentials(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True, hide_input_in_errors=True)
 
-    kind: Literal["client_secret", "private_key_jwt"]
+    kind: Literal["client_secret", "private_key_jwt", "github_app"]
+    # The URL a mint is sent to: for `github_app`, the installation's token URL.
     token_url: Annotated[str, Field(max_length=2048), AfterValidator(_token_url)]
+    # The client's id; for `github_app`, the app's client id or app id, the assertion's
+    # issuer.
     client_id: str = Field(min_length=1, max_length=256)
     # The file that holds the client secret: `client_secret` only.
     secret_file: _File | None = None
     # The PEM file that holds the private key the assertion is signed with:
-    # `private_key_jwt` only.
+    # `private_key_jwt` and `github_app` only.
     key_file: _File | None = None
     key_id: str = Field("", max_length=128)
     alg: Literal["RS256", "ES256", "EdDSA"] = "RS256"
@@ -99,15 +119,26 @@ class ClientCredentials(BaseModel):
     audience: str = Field("", max_length=2048)
 
     @model_validator(mode="after")
-    def _one_file(self) -> ClientCredentials:
+    def _kind_keys(self) -> ClientCredentials:
         secret = self.kind == "client_secret"
         if (self.secret_file is not None) != secret or (self.key_file is not None) == secret:
             raise ValueError(
-                "a client_secret block names its secret_file, a private_key_jwt block its "
-                "key_file, and neither names the other"
+                "a client_secret block names its secret_file, a private_key_jwt or "
+                "github_app block its key_file, and neither names the other"
             )
-        if secret and (self.key_id or self.audience or "alg" in self.model_fields_set):
-            raise ValueError("key_id, alg and audience sign an assertion: private_key_jwt only")
+        signs = self.key_id or self.audience or "alg" in self.model_fields_set
+        if signs and self.kind != "private_key_jwt":
+            raise ValueError(
+                "key_id, alg and audience sign a client assertion: private_key_jwt only"
+            )
+        if self.kind == "github_app":
+            split = _split_url(self.token_url)
+            if split is None or not _APP_TOKEN_PATH.fullmatch(split[1]):
+                raise ValueError(
+                    "a github_app block's token_url ends /app/installations/<id>/access_tokens"
+                )
+            if self.scope:
+                raise ValueError("a github_app block asks for no scope")
         return self
 
 
@@ -196,10 +227,15 @@ class TokenSource:
                 raise
             self._refresh_at = now + (self._expires_at - now) / 2
 
-    def _form(self) -> tuple[dict[str, str], dict[str, str]]:
+    def _form(self) -> tuple[dict[str, str] | None, dict[str, str]]:
         """The token request's form fields and headers, with the secret or the signed
-        assertion read from its file now."""
+        assertion read from its file now. A GitHub App's request sends no form: its
+        assertion is the request's bearer token."""
         credentials = self._credentials
+        if credentials.kind == "github_app":
+            assert credentials.key_file is not None  # checked by the model
+            assertion = self._assertion(_secret(credentials.key_file, KEY_FILE_MAX))
+            return None, {"accept": _APP_JSON, "authorization": f"Bearer {assertion}"}
         form = {"grant_type": "client_credentials"}
         if credentials.scope:
             form["scope"] = credentials.scope
@@ -224,17 +260,26 @@ class TokenSource:
 
     def _assertion(self, pem: bytes) -> str:
         """The client's signed assertion (RFC 7523 section 3), valid for
-        ASSERTION_LIFETIME_S; `reconnect_required` for a key that cannot sign it."""
+        ASSERTION_LIFETIME_S, or a GitHub App's, valid for APP_ASSERTION_LIFETIME_S;
+        `reconnect_required` for a key that cannot sign it."""
         credentials = self._credentials
         issued = int(self._wall())
-        claims: dict[str, Any] = {
-            "iss": credentials.client_id,
-            "sub": credentials.client_id,
-            "aud": credentials.audience or credentials.token_url,
-            "jti": uuid.uuid4().hex,
-            "iat": issued,
-            "exp": issued + ASSERTION_LIFETIME_S,
-        }
+        claims: dict[str, Any]
+        if credentials.kind == "github_app":
+            claims = {
+                "iss": credentials.client_id,
+                "iat": issued - 60,
+                "exp": issued + APP_ASSERTION_LIFETIME_S,
+            }
+        else:
+            claims = {
+                "iss": credentials.client_id,
+                "sub": credentials.client_id,
+                "aud": credentials.audience or credentials.token_url,
+                "jti": uuid.uuid4().hex,
+                "iat": issued,
+                "exp": issued + ASSERTION_LIFETIME_S,
+            }
         headers = {"kid": credentials.key_id} if credentials.key_id else None
         try:
             key = load_pem_private_key(pem, None)
@@ -243,8 +288,10 @@ class TokenSource:
             raise ReaderError("reconnect_required") from None
 
     async def _mint(self, deadline: float) -> None:
-        """Mint a token and hold it until its refresh time."""
+        """Mint a token and hold it until its refresh time. A GitHub App's token URL
+        answers its grant with a 201."""
         form, headers = self._form()
+        app = self._credentials.kind == "github_app"
         started = self._now()
         origin = PinnedOrigin(self._origin, self._transport, self._resolve, asyncio.sleep)
         answer = await origin.request(
@@ -255,33 +302,55 @@ class TokenSource:
             headers=headers,
             form=form,
             media_types=_JSON,
+            every_status=app,
         )
         # The token endpoint's own limits are not the upstream's budget: a wait it asks
         # for ends the turn, and the source's back-off decides the next.
-        if answer.status == 429 or (answer.status == 503 and "retry-after" in answer.headers):
+        if _asks_wait(answer, app):
             raise ReaderError("rate_limited")
-        if answer.status in _REFUSED:
+        if answer.status in (_APP_REFUSED if app else _REFUSED):
             raise ReaderError("reconnect_required")
         if answer.status >= 500:
             raise ReaderError("upstream_unavailable")
-        if answer.status != 200 or answer.cut:
+        if answer.status != (201 if app else 200) or answer.cut:
             raise ReaderError("protocol")
-        token, life = _granted(answer.body)
+        token, life = (
+            _installation_grant(answer.body, self._wall()) if app else _granted(answer.body)
+        )
         self._token = token
         self._expires_at = started + life
         self._refresh_at = self._expires_at - min(REFRESH_MARGIN_S, life / 5)
 
 
-def _granted(body: bytes) -> tuple[str, int]:
-    """The bearer token and its life in seconds a token endpoint's answer grants, a life
-    written as a JSON integer or, as some endpoints write it, as a decimal string;
-    `protocol` for an answer that grants none."""
+def _asks_wait(answer: Answer, app: bool) -> bool:
+    """Whether a token endpoint's answer asks for a wait. GitHub answers a rate limit
+    with a 403 as well, one that names a wait or no request left."""
+    if answer.status == 429 or (answer.status == 503 and "retry-after" in answer.headers):
+        return True
+    headers = answer.headers
+    return (
+        app
+        and answer.status == 403
+        and ("retry-after" in headers or headers.get("x-ratelimit-remaining") == "0")
+    )
+
+
+def _answer_object(body: bytes) -> dict[str, Any]:
+    """A token endpoint's answer as a JSON object; `protocol` for one that is none."""
     try:
         answer = json.loads(body)
     except (ValueError, RecursionError):
         raise ReaderError("protocol") from None
     if not isinstance(answer, dict):
         raise ReaderError("protocol")
+    return answer
+
+
+def _granted(body: bytes) -> tuple[str, int]:
+    """The bearer token and its life in seconds a token endpoint's answer grants, a life
+    written as a JSON integer or, as some endpoints write it, as a decimal string;
+    `protocol` for an answer that grants none."""
+    answer = _answer_object(body)
     token, kind, life = (answer.get(k) for k in ("access_token", "token_type", "expires_in"))
     if not isinstance(token, str) or not visible_ascii(token, 8192):
         raise ReaderError("protocol")
@@ -292,5 +361,31 @@ def _granted(body: bytes) -> tuple[str, int]:
     if isinstance(life, str) and life.isascii() and life.isdigit() and len(life) <= _LIFE_DIGITS:
         life = int(life)
     if type(life) is not int or life <= 0:
+        raise ReaderError("protocol")
+    return token, life
+
+
+def _installation_grant(body: bytes, now: float) -> tuple[str, int]:
+    """The token a GitHub App installation's answer grants and its life in seconds from
+    `now`, a wall-clock time, to its `expires_at`. `protocol` for an answer that grants
+    none, and `reconnect_required` for a grant whose `permissions` hold any level but
+    `read`: a reader holds no token that could write, and the app's owner narrows its
+    permissions."""
+    answer = _answer_object(body)
+    token, expires, permissions = (answer.get(k) for k in ("token", "expires_at", "permissions"))
+    if not isinstance(token, str) or not visible_ascii(token, 8192):
+        raise ReaderError("protocol")
+    if not isinstance(permissions, dict):
+        raise ReaderError("protocol")
+    if any(level != "read" for level in permissions.values()):
+        raise ReaderError("reconnect_required")
+    if not isinstance(expires, str) or not visible_ascii(expires, 64):
+        raise ReaderError("protocol")
+    try:
+        at = datetime.fromisoformat(expires)
+    except ValueError:
+        raise ReaderError("protocol") from None
+    life = int(at.timestamp() - now) if at.tzinfo is not None else 0
+    if life <= 0:
         raise ReaderError("protocol")
     return token, life

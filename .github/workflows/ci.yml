@@ -2956,7 +2956,7 @@ jobs:
         run: >-
           uv pip install --python "$PWD/.venv/bin/python"
           --target "$RUNNER_TEMP/loom-openai-agents" './sdk/python[openai-agents]'
-      - name: pytest the OpenAI Agents session's per-item append (Postgres authority, auth on)
+      - name: pytest the OpenAI Agents session's kept reads (Postgres authority, auth on)
         if: >-
           matrix.profile == 'isolation' && !cancelled()
           && steps.openai_agents_extra.outcome == 'success'
@@ -2967,7 +2967,7 @@ jobs:
         run: |
           python -c 'import agents'
           pytest -q \
-            tests/integration/test_framework_stores_per_item.py::test_the_openai_agents_session_appends_nothing_drawn_from_per_item_content
+            tests/integration/test_framework_stores_per_item.py::test_the_openai_agents_session_reads_back_an_item_kept_for_its_person
       # Last in each storage part: `loom reconcile` acts on the whole database, the
       # part's storage tests' rows included, so it runs after them in its files' order.
       # Every part runs it, so it reconciles what each storage file leaves behind.

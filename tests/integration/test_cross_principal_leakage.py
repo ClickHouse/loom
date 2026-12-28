@@ -27294,6 +27294,7 @@ def test_knowledge_links_confirm_out_of_reach_answers_as_missing(
         ns_a,
         schema_name="finding",
         fields=values,
+        labels=[],  # a bot's record from outside Loom, from a token that read nothing
     )
     assert written.status_code == 200, written.text[:300]
     finding = written.json()["finding"]

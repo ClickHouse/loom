@@ -9626,7 +9626,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "stage": "",
         "audience": "audience",
     },
-    "memory.record.write": {"if_record_version": "", "audience": "audience"},
+    "memory.record.write": {
+        "derived_from_complete": "label_checked",
+        "derived_from_run": "label_checked",
+        "labels": "label_checked",
+        "if_record_version": "",
+        "audience": "audience",
+    },
     "memory.set": {
         "derived_from": "label_checked",
         "derived_from_complete": "label_checked",
@@ -9676,6 +9682,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "preview_sha256": "",
         "dry_run": "dry_run",
     },
+    "memory.append_batch": {"per_item_outcome": "", "audience": "audience"},
     "memory.bulk_set": {
         "entries[].derived_from": "labels_applied",
         "entries[].derived_from_complete": "labels_applied",
@@ -10017,7 +10024,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "live.source.rotate": {"audience": "audience"},
     "memory.agents_list": {"reply_offset": ""},
     "memory.aggregate": {"reply_offset": "", "audience": "audience"},
-    "memory.append_batch": {"audience": "audience"},
     "memory.ask": {"audience": "audience"},
     "memory.auto_retirements": {"reply_offset": "", "audience": "audience"},
     "memory.backlinks": {"reply_offset": "", "audience": "audience"},
@@ -35766,6 +35772,7 @@ class MemoryAmendOutput(TypedDict, total=False):
 class MemoryAppendBatchInput(TypedDict, total=False):
     "Append distinct episodic occurrences atomically on the Postgres authority."
 
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
@@ -35787,6 +35794,7 @@ class AppendBatchEntry(TypedDict, total=False):
 class MemoryAppendBatchBody(TypedDict, total=False):
     "Append distinct episodic occurrences atomically on the Postgres authority."
 
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     audience: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -41321,6 +41329,9 @@ class MemoryRecordQueryOutput(TypedDict, total=False):
 
 class MemoryRecordWriteInput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     org: Required[str]
     namespace: Required[str]
     schema_name: Required[str]
@@ -41345,6 +41356,9 @@ class RecordFieldInput(TypedDict, total=False):
 
 class MemoryRecordWriteBody(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     org: NotRequired[str]
     namespace: NotRequired[str]
     schema_name: Required[str]
@@ -41363,6 +41377,8 @@ class MemoryRecordWriteBody(TypedDict, total=False):
 
 class MemoryRecordWriteOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
+    label_checked: NotRequired[Optional[bool]]
+    input_namespaces: NotRequired[list[str]]
     record_id: Required[str]
     field_count: Required[int]
     memory_key: NotRequired[str]

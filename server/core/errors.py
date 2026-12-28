@@ -463,8 +463,8 @@ class ValidationError(LoomServerError):
     reasons on the entry it refuses, the others stored, and `labelled_entries_over_limit`
     on each entry past the first 200 of a `memory.bulk_set` or `knowledge.bulk_add` call to
     be written alone for their labels, which another call writes. `memory.append_batch`
-    answers `per_item_append` for a batch that per-item reads attribute, which its one
-    commit would store for every reader of the namespace; nothing was appended.
+    answers `per_item_label_over_limit` and `person_entry_user` for the whole batch, whose
+    entries take one outcome; nothing was appended.
     `procedure.evolve`, `procedure.revise` and `procedure.fork` answer it with `reason`
     `procedure_unreadable` and the `fields` at fault for a stored procedure that holds
     its `revision`, `steps`, `tags`, `metadata` or `graph`, or a bookkeeping record of
@@ -613,8 +613,9 @@ class LabelTooWideError(ValidationError):
     (`write_label_max_namespaces`); `reads`, a run's record holds more namespaces than a
     label is computed from; `persons`, the label names more than one person, from the
     reads, the declared labels or the cited items (`limit` 1); `source_copy`, a source
-    worker's copy, which is stored in its namespace, names one (`limit` 0). Not
-    retryable."""
+    worker's copy, which is stored in its namespace, names one (`limit` 0); `record`, a
+    typed record, which is stored in its namespace too, names a namespace or a person, or
+    removes a namespace its writer's memory row does not (`limit` 0). Not retryable."""
 
     def __init__(self, message: str, *, namespaces: Sequence[str], limit: int, cause: str) -> None:
         super().__init__(
