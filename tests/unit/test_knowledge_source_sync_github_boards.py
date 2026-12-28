@@ -557,6 +557,31 @@ async def test_a_request_turn_lists_only_the_boards_a_sync_interval_old(
     assert _listed(hub, asked) == [10, 7]
 
 
+async def test_a_request_turn_with_no_board_due_lists_and_writes_nothing(
+    world: World,
+    hub: FakeGitHub,
+    links: Store,
+    clock: ManualClock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A request turn when every board was listed less than a sync interval before sends
+    no board query, records no container and leaves the board state row unwritten, so a
+    hint at every request gap costs the board step one state read. Fails when a request
+    turn writes the state although it listed no board."""
+    monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 300)
+    hub.board("acme", 10, title="Backlog", fields=FIELDS)
+    hub.board_item("acme", 7, repo=REPO, n=1)
+    hub.board_item("acme", 10, repo=REPO, n=2)
+    world.stored = {_issue(1), _issue(2)}
+    src = _src(_repo(boards=[7, 10]))
+    await _step(world, src)
+    _tried(world, b7=299, b10=1)
+    asked, writes, before = len(hub.board_queries()), world.writes, world.states["widgets"]
+    result = await _step(world, src, due=False, prompt=True)
+    assert len(hub.board_queries()) == asked and result.containers == {}
+    assert (world.writes, world.states["widgets"]) == (writes, before)
+
+
 async def test_the_board_a_pass_did_not_reach_comes_first_and_a_cut_one_last(
     world: World,
     hub: FakeGitHub,

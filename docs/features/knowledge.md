@@ -7320,22 +7320,27 @@ more.
 
 A sync turn lists each selected board whole, the board whose last listing started longest
 ago first, so one a pass ran out of time before is listed first at the next turn. A pass's
-turn lists every board as it reads the source's repositories, and a pass reaches each
-source once a sync interval (`LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`), so a change
-of a board's status or fields reaches Loom at the next pass, and a board whose listings
+turn lists every board as it reads the source's repositories, so a change of a board's
+status or fields reaches Loom at the source's next pass turn, and a board whose listings
 end `ok` lags no more than the source's repositories. A turn a hint or a sync request
 starts between passes lists only the boards whose last listing started a sync interval
-before or longer, so a board is listed at most twice a sync interval. Board listings share
-the installation's GraphQL budget (5,000 queries an hour) with the source's comment, issue
-event and pull request reads: a listing costs one query per 100 of the board's items, so
-50 boards of 500 items take 3,000 queries an hour at a 300-second interval and 15,000 at a
-60-second one, and up to twice that while hints or sync requests start turns between
-passes. A query past the budget is not sent: the listing it stops ends the turn
-`rate_limited`, its board's container reads `rate_limited`, and the source's turns wait
-until the budget's pause ends ([upstream budgets](../architecture/upstream-budgets.md)).
-Under a short sync interval, select fewer boards or lengthen the interval to stay within
-the budget. The owners' boards for proposals are listed every hour at most and at the
-first turn after the rules change; an owner whose board list fails keeps the boards it
+(`LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`) before or longer. So a board is listed once
+at each pass turn of its source, as its repositories are read, plus at most once a sync
+interval by request turns. Where one process syncs, its passes reach a source a sync
+interval apart; with several workers pods, each pod's pass can turn a source, so its pass
+turns can come every half interval, and at every pod's pass while hints keep starting
+turns, as a pass never leaves a source to the pod that ran its last turn when that turn
+was a request turn ([where turns run](../architecture/document-sources.md#any-namespace)).
+Board listings share the installation's GraphQL budget (5,000 queries an hour) with the
+source's comment, issue event and pull request reads: a listing costs one query per 100 of
+the board's items, so a turn that lists 50 boards of 500 items sends 250 queries, 3,000 an
+hour at one such turn every 300 seconds and 15,000 at one every 60 seconds. A query past
+the budget is not sent: the listing it stops ends the turn `rate_limited`, its board's
+container reads `rate_limited`, and the source's turns wait until the budget's pause ends
+([upstream budgets](../architecture/upstream-budgets.md)). Under a short sync interval or
+with several workers pods, select fewer boards or lengthen the interval to stay within the
+budget. The owners' boards for proposals are listed every hour at most and at the first
+turn after the rules change; an owner whose board list fails keeps the boards it
 proposed. Each board item the source stores as a document gets one strong `member_of` link
 from the item to the board, `github://<owner>/projects/<n>`, whose attributes are the
 board's status (`status`, the value of its Status field) and each other set value of a

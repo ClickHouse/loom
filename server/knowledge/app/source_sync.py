@@ -678,7 +678,7 @@ class TurnResult:
     disabled: dict[str, str] | None = None
     # When the turn started, ISO UTC: a first full listing's start (`changes_from`).
     started_at: str = ""
-    # The request worker ran the turn (`_sync_one` with `prompt`), which mines nothing.
+    # The request worker ran the turn (`Pass.prompt`), which mines nothing.
     prompt: bool = False
     # The kind's open session with its upstream (github: the installation its listing
     # read through), which the turn's revalidation pass reads through too: in memory
@@ -1527,28 +1527,28 @@ async def _sync_one(
     run: Pass,
     result: PassResult,
     *,
-    prompt: bool = False,
     lease_wait_s: float = source_ops.SOURCES_LEASE_WAIT_S,
 ) -> TurnResult | None:
-    """One source's turn. With `prompt`, the request worker's: `src` carries the
+    """One source's turn. In the request worker's pass (`run.prompt`): `src` carries the
     marker's org, namespace and name alone, and NoPromptTurn says the turn did not
     start (`_prompt_start`). `lease_wait_s`: how long its start and its state write wait
     for the namespace's sources lease."""
     if not _mirrored(src):
-        return await _sync_turn(src, run, result, prompt=prompt, lease_wait_s=lease_wait_s)
+        return await _sync_turn(src, run, result, lease_wait_s=lease_wait_s)
     result.private_work = True
     with private_sync.scope():
         return await _sync_turn(src, run, result)
 
 
 async def _turn_start(
-    src: KnowledgeSource, *, prompt: bool = False, wait_s: float = source_ops.SOURCES_LEASE_WAIT_S
+    src: KnowledgeSource, run: Pass, *, wait_s: float = source_ops.SOURCES_LEASE_WAIT_S
 ) -> tuple[KnowledgeSource, dict[str, str]]:
-    """The registration and the sync state a turn runs on, read under the namespace's
-    sources lease once the turn's own lease is held. The pass read both earlier, to
-    order the turns: another copy's turn, a request or an update may have written
-    since, and a turn run on the older copy would write its waits and bookkeeping
-    back over them. SourceGone when the source was removed or replaced since the pass
+    """The registration and the sync state a turn of the pass `run` runs on, read under
+    the namespace's sources lease once the turn's own lease is held, or a prompt turn's
+    (`_prompt_start`) in the request worker's pass (`run.prompt`). The pass read both
+    earlier, to order the turns: another copy's turn, a request or an update may have
+    written since, and a turn run on the older copy would write its waits and
+    bookkeeping back over them. SourceGone when the source was removed or replaced since the pass
     read it; NotDue when its admin paused it since, or when a namespace source was
     turned within half the interval (`_turned_lately`) or its upstream is held
     (`_upstream_held`), each judged on this fresh read; StartBusy when the sources lease
@@ -1563,7 +1563,7 @@ async def _turn_start(
         except OverloadedError as e:
             raise StartBusy(_cursor_of(src)) from e
         with sequential_reads():
-            if prompt:
+            if run.prompt:
                 return await _prompt_start(src)
             fresh = await _registered(src)
             if fresh is None:
@@ -1676,16 +1676,15 @@ async def _sync_turn(
     run: Pass,
     result: PassResult,
     *,
-    prompt: bool = False,
     lease_wait_s: float = source_ops.SOURCES_LEASE_WAIT_S,
 ) -> TurnResult | None:
-    worker = REQUEST_WORKER if prompt else WORKER
+    worker = REQUEST_WORKER if run.prompt else WORKER
     recorded: list[passes.PassRecord] = []
     try:
         async with source_turn(src, worker):
             # A start that fails ends the turn here: no turn runs on the pass's older
             # copy, and nothing is written.
-            src, state = await _turn_start(src, prompt=prompt, wait_s=lease_wait_s)
+            src, state = await _turn_start(src, run, wait_s=lease_wait_s)
             started_at = _now_iso()
             with _turn_row(src, worker) as outcome:
                 # Every upstream call of the turn draws from the source's budget, waiting
@@ -1704,7 +1703,7 @@ async def _sync_turn(
                         )
                         return None
                     await resolve_uncharged(src, turn)
-                turn.started_at, turn.prompt = started_at, prompt
+                turn.started_at, turn.prompt = started_at, run.prompt
                 _budget_ending(src, turn, draws)
                 recorded = await _end_turn(
                     src, state, gate, turn, unread=unread, wait_s=lease_wait_s

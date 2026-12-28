@@ -2817,10 +2817,12 @@ Causes and remedies:
   share with comment and pull request reads, and the turn ends `rate_limited`
   ([LoomUpstreamThrottled](#loomupstreamthrottled)); if it recurs, select fewer boards
   across the installation's sources, or raise `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`
-  and `LOOM_KNOWLEDGE_SOURCE_SYNC_REQUEST_GAP_SECONDS`: a pass's turn lists every board, a
-  turn a hint or a sync request starts lists a board once its last listing is a sync
-  interval old, so a board is listed at most twice a sync interval, and the request gap
-  spaces those turns, which read the repositories' comments and pull requests too.
+  and `LOOM_KNOWLEDGE_SOURCE_SYNC_REQUEST_GAP_SECONDS`. A board is listed at each pass
+  turn of its source, as the repositories are read, plus at most once a sync interval by
+  turns a hint or a sync request starts, which the request gap spaces and which read the
+  repositories' comments and pull requests too. With several workers pods, each pod's
+  pass can turn a source, half an interval after its last turn or at once after a request
+  turn, so pass turns come more often than once a sync interval.
 - Behind through a GitHub board with no code (health `ok`): no turn recorded the board
   since its last `ok` listing, or since it was selected, and its entry in `boards` keeps
   its last status with an old `listed_at`. A pass bound stopped the board step before the
