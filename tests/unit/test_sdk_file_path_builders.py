@@ -384,5 +384,16 @@ def test_a_matching_owner_file_cannot_confirm_the_join() -> None:
         "lib/queue.py" if p == _CALLER else p: text.replace("self.label", "self.user")
         for p, text in _FILES.items()
     }
-    _check(files, _JOIN, (), links=_LINKS)
+    question = "Given a root, where does the code join it with the queue label to build the default cache path?"
+    assert _catalog(files, _LINKS).shortlist(question, expected_commit=_REV) == ("lib/queue.py",)
+    _check(files, question, (), links=_LINKS)
     _check(_FILES, _JOIN, (), links=())
+
+
+@pytest.mark.parametrize("actor", ["Code", "the Code", "code"])
+def test_a_class_called_code_is_still_an_explicit_owner(actor: str) -> None:
+    files = {
+        **_FILES,
+        "lib/other.py": "class Code:\n    def join(self, root, label):\n        return root, label\n",
+    }
+    _check(files, _JOIN.replace("the code", actor), (), links=_LINKS)

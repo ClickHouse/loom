@@ -102,11 +102,12 @@ def _key(subject: str, base: str, field: str) -> bytes:
     return _digest(f"{subject}:{base}:{field}")
 
 
-def _operands(step: str, path: str, supplied: str) -> tuple[str, str, str] | None:
+def _operands(action_text: str, path: str, supplied: str) -> tuple[str, str, str] | None:
     # Only a single, explicit root in the condition can bind "it".
+    step = action_text.lower()
     if step.endswith(path) and (join := _COMBINE.fullmatch(step.removesuffix(path))):
         actor, owner, attribute = join.groups()
-        if actor == "code":
+        if actor == "code" and action_text[: join.end(1)].endswith(" the code"):
             if owner == "its":
                 return None
         elif owner not in (actor, "its"):
@@ -165,7 +166,7 @@ def paths(
     ):
         return ()
     context, supplied = _root(loc.report.lower())
-    if not (inputs := _operands(loc.action.lower(), goal[0], supplied)):
+    if not (inputs := _operands(loc.action, goal[0], supplied)):
         return ()
     owner, root, attribute = inputs
     subject = goal[1]
