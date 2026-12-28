@@ -2209,7 +2209,7 @@ def test_check_needs_capacity_and_runs_with_it(
     args = argparse.Namespace(check=True, capacity=False)
     assert doctor._cmd_doctor(args) == 1
     assert "--check requires --capacity" in capsys.readouterr().out
-    monkeypatch.setattr(doctor_capacity, "_capacity", lambda org, ns: [])
+    monkeypatch.setattr(doctor_capacity, "_capacity", lambda org, ns, *, check: [])
     vector_report["entries"] = [_entry("over")]
     args = argparse.Namespace(check=True, capacity=True, capacity_org=None, capacity_namespace=None)
     assert doctor._cmd_doctor(args) == 1
@@ -2228,10 +2228,12 @@ def test_check_with_an_org_alone_checks_that_orgs_scopes(
     from server.cli import doctor, doctor_capacity
     from server.cli.doctor import FAIL
 
-    observed: list[tuple[str | None, str | None]] = []
+    observed: list[tuple[str | None, str | None, bool]] = []
 
-    def capacity(org: str | None, namespace: str | None) -> list[tuple[str, str, str]]:
-        observed.append((org, namespace))
+    def capacity(
+        org: str | None, namespace: str | None, *, check: bool
+    ) -> list[tuple[str, str, str]]:
+        observed.append((org, namespace, check))
         return []
 
     monkeypatch.setattr(doctor_capacity, "_capacity", capacity)
@@ -2242,14 +2244,15 @@ def test_check_with_an_org_alone_checks_that_orgs_scopes(
     )
     assert doctor._cmd_doctor(args) == 1
     assert "past the method threshold: support/memory/shared 105%" in capsys.readouterr().out
-    assert observed == [(None, None)] and vector_report["orgs"] == ["acme"]
+    # The deployment's capacity is checked too: its class line fails past its bound.
+    assert observed == [(None, None, True)] and vector_report["orgs"] == ["acme"]
     assert doctor_capacity.capacity_checks(" acme", None, check=True) == [
         ("capacity_scope", FAIL, "select one named org")
     ]
     assert doctor_capacity.capacity_checks("acme", None) == [
         ("capacity_scope", FAIL, "select exactly one named org and namespace")
     ]
-    assert observed == [(None, None)] and vector_report["orgs"] == ["acme"]
+    assert observed == [(None, None, True)] and vector_report["orgs"] == ["acme"]
 
 
 def test_check_is_an_option_of_doctor() -> None:

@@ -474,6 +474,7 @@ def test_code_refresh_runs_the_ingest_pass_as_its_caller(monkeypatch) -> None:
     from server.auth.context import current_auth_var
     from server.auth.jwt import AuthInfo
     from server.code.app.index import ingest_pass as ip
+    from server.code.app.index.pass_budget import RepoPass
 
     seen: list[tuple[str, str]] = []
 
@@ -483,7 +484,7 @@ def test_code_refresh_runs_the_ingest_pass_as_its_caller(monkeypatch) -> None:
 
     async def run_repo(cfg: Any, result: Any, budget: Any) -> Any:
         record()
-        return SimpleNamespace(cfg=cfg, bootstrap=True, walk=False, documents=False)
+        return RepoPass(cfg, None, "", "", False, bootstrap=True)
 
     async def leg(plan: Any, result: Any, budget: Any) -> None:
         record()

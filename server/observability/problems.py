@@ -16,7 +16,7 @@ import os
 import re
 import shutil
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Final, Literal
@@ -190,6 +190,9 @@ class HealthState:
     # reads a restricted namespace) or `all` (the doctor, run on the host with the
     # deployment's own credentials).
     code_tier_names: Literal["none", "unrestricted", "all"] = "none"
+    # Per tier, the known lag above 0 of each entry that runs the tier with no failing
+    # record on its watermark (`tier_health.passing_lags`). None = not read here.
+    code_tier_passing_lags: Mapping[str, Sequence[int]] | None = None
     # Repository entries this process knows the deployment indexes itself
     # (`repos.known_repo_count`); None = not counted here.
     code_repos: int | None = None
@@ -1707,6 +1710,41 @@ def _code_tier_problems(st: HealthState) -> list[Problem]:
     ]
 
 
+def _code_tier_far_behind_problems(settings: Any, st: HealthState) -> list[Problem]:
+    """One `code_tier_far_behind` warning for the entries whose tier passes but trails the
+    fetched tip by more than `code_tier_far_behind_commits`: a count per tier, since
+    `/v1/health` answers anyone. A failing tier is `code_tier_failing`'s."""
+    limit = settings.code_tier_far_behind_commits
+    counts = {
+        tier: n
+        for tier, lags in sorted((st.code_tier_passing_lags or {}).items())
+        if (n := sum(1 for lag in lags if lag > limit))
+    }
+    if not counts:
+        return []
+    total = sum(counts.values())
+    noun = "tier trails" if total == 1 else "tiers trail"
+    tiers = ", ".join(f"{tier} {n}" for tier, n in counts.items())
+    return [
+        Problem(
+            "code_tier_far_behind",
+            "warn",
+            f"{total} code-index {noun} the fetched branch tip by more than {limit} "
+            f"commits without failing ({tiers}), so code answers there are that far "
+            "behind the branch. code.repos gives each entry's lag per tier "
+            "(tier_health[].lag_commits).",
+            "/v1/admin/workers.status gives the tier worker's last passes and where each "
+            "stopped; a lag that falls pass after pass needs nothing. An ingest pass that "
+            "its budget cuts every time needs more time (LOOM_CODE_INGEST_MAX_PASS_SECONDS) "
+            "or more lanes (LOOM_CODE_INGEST_LANES). A compiler tier needs more workers "
+            "pods in Postgres mode (workers.replicaCount), each running the entries it "
+            "owns; with ClickHouse alone, less work per run from its LOOM_CODE_SCIP_* "
+            "settings.",
+            source="workers",
+        )
+    ]
+
+
 def _memory_link_problems(st: HealthState) -> list[Problem]:
     """One `memory_links_behind` warning for the repositories whose memory links trail
     their indexed head: a count, since `/v1/health` answers anyone."""
@@ -2275,6 +2313,7 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _auth_attempt_problems(st)
         + _participant_problems(st)
         + _code_tier_problems(st)
+        + _code_tier_far_behind_problems(settings, st)
         + _memory_link_problems(st)
         + _code_audience_problems(st)
         + _document_anchor_problems(st)

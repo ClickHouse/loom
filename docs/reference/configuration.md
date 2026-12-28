@@ -547,6 +547,7 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_TIER_FAILING_WARN_PASSES` | `int` | `3` | live | A code-index tier failing this many passes in a row is a `code_tier_failing` health problem (warn); fewer is a transient failure the next pass retries. |
 | `LOOM_CODE_TIER_FAILING_WARN_HOURS` | `float` | `3.0` | live | A code-index tier failing for this many hours is a `code_tier_failing` health problem (warn), however few passes ran in that time. |
 | `LOOM_CODE_TIER_FAILING_ERROR_LAG_COMMITS` | `int` | `100` | live | A `code_tier_failing` health problem is an error when the failing tier is also this many commits behind the fetched tip; the fetch tier, whose lag is unknown, stays a warn. |
+| `LOOM_CODE_TIER_FAR_BEHIND_COMMITS` | `int` | `100` | live | An entry whose code-index tier is not failing but trails the fetched tip by more than this many commits counts in the `code_tier_far_behind` health problem (warn). |
 
 ### code.callers
 
@@ -2392,6 +2393,7 @@ Telemetry, audit, tracing and the ops surface.
 | `LOOM_CAPACITY_READ_MAX_EXECUTION_S` | `float` | `2.0` |  | Native capacity statement deadline, seconds, in ClickHouse and Postgres; 1 ms..1 h, capped at LOOM_CAPACITY_OBSERVATION_TIMEOUT_S. |
 | `LOOM_CAPACITY_READ_MAX_BYTES` | `int` | `67108864` |  | Bytes one capacity read may scan or allocate in ClickHouse; at least 1 byte. |
 | `LOOM_CAPACITY_PG_WORK_MEM_MIB` | `int` | `4` |  | MiB of Postgres working memory for capacity statements; at least 1 MiB. |
+| `LOOM_CAPACITY_CLASS` | `'' \| '10m' \| '100m'` | `''` | live | The capacity class a class run admitted this deployment to ('' for none), judged on Loom's own database. SLOs outside it read not_admitted; past 80% of it an incident names the next run. |
 | `LOOM_AUDIT_VERIFY_MAX_ROWS_PER_PASS` | `int` | `500000` | live | Most audit rows one verifier pass checks; the rest waits for the next pass, which comes after `audit_verifier_behind_interval_seconds`. |
 
 ## Provider

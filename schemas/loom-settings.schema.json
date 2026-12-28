@@ -586,6 +586,16 @@
           "type": "number",
           "description": "Seconds between each replica's re-read of the shared calibration (loom.embedder_calibration), so every replica serves the same gates."
         },
+        "capacity_class": {
+          "default": "",
+          "enum": [
+            "",
+            "10m",
+            "100m"
+          ],
+          "type": "string",
+          "description": "The capacity class a class run admitted this deployment to ('' for none), judged on Loom's own database. SLOs outside it read not_admitted; past 80% of it an incident names the next run."
+        },
         "capacity_observation_timeout_s": {
           "default": 3.0,
           "exclusiveMinimum": 0,
@@ -3158,6 +3168,12 @@
           "minimum": 1,
           "type": "integer",
           "description": "A code-index tier failing this many passes in a row is a `code_tier_failing` health problem (warn); fewer is a transient failure the next pass retries."
+        },
+        "code_tier_far_behind_commits": {
+          "default": 100,
+          "minimum": 1,
+          "type": "integer",
+          "description": "An entry whose code-index tier is not failing but trails the fetched tip by more than this many commits counts in the `code_tier_far_behind` health problem (warn)."
         },
         "code_trace_log_enabled": {
           "default": true,

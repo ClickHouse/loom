@@ -267,7 +267,7 @@ const TAB_HELP: Partial<Record<QueueTab, string>> = {
     "Check whether two similar memories disagree. Choose which one to keep, or allow both if they apply in different situations. See Exceptions for pairs already allowed.",
   exceptions: "An exception keeps two memories or definitions that disagree. Remove it to check the pair again.",
   stewardship:
-    "Schedule checks for information that can go stale. For example, have Support review the refund policy every 90 days. Skip one-off meeting notes.",
+    "An admin sets the schedule, for example to check a refund policy every 90 days. The owner follows up when it’s due. Any signed-in writer or admin can review it. Review history shows who checked each version.",
   schema_checks:
     "Catch outdated database instructions. If a saved query uses orders.total and the column changes, a schema check flags the memory or document that mentions it.",
   curator:

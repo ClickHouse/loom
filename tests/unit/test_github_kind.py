@@ -319,7 +319,8 @@ def test_a_listed_bot_s_comments_leave_and_a_person_of_its_login_keeps_theirs() 
     assert "Build passed." not in composed.text
     assert "Fixed by the planner rewrite." in composed.text
     # A bare login names both accounts.
-    both = compose_issue(record, github.ignore_lists(record, {"ignore_comment_authors": ["ana"]}))
+    lists = github.ignore_lists(record, {"ignore_comment_authors": ["ana"]})
+    both = compose_issue(record, lists, store_kind="github")
     assert both is not None and both.dropped["ignored_author"] == 2
 
 

@@ -2143,6 +2143,11 @@ settings:
   # warn. [live]
   # code_tier_failing_error_lag_commits: 100
 
+  # An entry whose code-index tier is not failing but trails the fetched tip by more
+  # than this many commits counts in the `code_tier_far_behind` health problem (warn).
+  # [live]
+  # code_tier_far_behind_commits: 100
+
   # --- code.callers ---
 
   # code.callers/callees: a bare name with more distinct definitions than this returns
@@ -8030,6 +8035,11 @@ settings:
 
   # MiB of Postgres working memory for capacity statements; at least 1 MiB. [restart]
   # capacity_pg_work_mem_mib: 4
+
+  # The capacity class a class run admitted this deployment to ('' for none), judged on
+  # Loom's own database. SLOs outside it read not_admitted; past 80% of it an incident
+  # names the next run. [live]
+  # capacity_class: ""
 
   # Most audit rows one verifier pass checks; the rest waits for the next pass, which
   # comes after `audit_verifier_behind_interval_seconds`. [live]
