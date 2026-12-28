@@ -44,9 +44,12 @@ _TICKS = re.compile(r"`+")
 # backtick run, a comment's `<!--`.
 _MARK = re.compile(rf"\\.|`+|{OPEN}", re.DOTALL)
 _QUOTE_MARKS = re.compile(r"(?: {0,3}>)+ ?")
-_LIST_ITEM = re.compile(r"\s*(?:[-*+]|\d{1,9}[.)])(?:\s|$)")
+# A list marker, its number and the blanks after it.
+_LIST_ITEM = re.compile(r"(?:[-*+]|(\d{1,9})[.)])(\s+|$)")
 # A line that is a block of its own: an ATX heading, a setext underline or a rule.
-_OWN_BLOCK = re.compile(r" {0,3}(?:#{1,6}(?:\s|$)|=+\s*$|([-*_])(?:[ \t]*\1)*\s*$)")
+_OWN_BLOCK = re.compile(r"(?:#{1,6}(?:\s|$)|=+\s*$|([-*_])(?:[ \t]*\1)*\s*$)")
+# What opens a fence or an HTML block inside a list item or a quote.
+_NO_PARAGRAPH = re.compile(r"`{3}|~{3}|<[!/?A-Za-z]")
 
 Line = tuple[int, int, str]  # (1-based line number, offset, line), as `prose_lines` yields
 Target = tuple[str, str, str]  # (target_namespace, target_uri, alt_uri)
@@ -86,34 +89,72 @@ def _is_table_rule(line: str) -> bool:
     return "|" in line and "-" in line and not line.strip(" \t\r|:-")
 
 
+def _open_items(body: str, at: int, widths: list[int]) -> int:
+    """Where the text after the list markers at `at` starts. The column at which the
+    content of each item starts is added to `widths`."""
+    while m := _LIST_ITEM.match(body, at):
+        at = m.end()
+        # An empty item's content, or indented code in one, starts a blank past the marker.
+        if at == len(body) or at - m.start(2) > 4:
+            widths.append(m.start(2) + 1)
+            break
+        widths.append(at)
+    return at
+
+
 def _paragraphs(lines: Iterable[Line]) -> Iterator[list[Line]]:
     """`lines` in the runs a code span or a comment may cross. A blank line, a heading, a
     rule, a list item, a deeper quote, a table row and a line `prose_lines` leaves out (a
-    fence, an HTML block) each end the run above. In doubt a run ends: a span cut short
-    reports a link that is none, one that runs on hides a broken link."""
+    fence, an HTML block) each end the run above. As in CommonMark, a paragraph goes on
+    over a line that leaves out its quote marks or its item's indentation, and inside one
+    only a bullet or the number 1, with text after it, opens a list. In doubt a run ends:
+    a span cut short reports a link that is none, one that runs on hides a broken link."""
     run: list[Line] = []
-    last = depth = 0  # the line above: its number and quote depth
+    last = depth = 0  # the number of the line above, the quote depth of its block
+    widths: list[int] = []  # where the content of each open list item starts
     table = False
+    lazy = False  # the run is a paragraph, which may go on outside its quote or item
     for number, offset, line in lines:
         marks = _QUOTE_MARKS.match(line)
         quoted = marks[0].count(">") if marks else 0
-        body = line[marks.end() :] if marks else line
-        joined = number == last + 1 and bool(body.strip())
-        if joined and not table and _is_table_rule(body):
+        body = (line[marks.end() :] if marks else line).expandtabs(4).rstrip()
+        if not body or number != last + 1:
+            if run:
+                yield run
+            run, table = [], False
+        last = number
+        if not body:
+            continue
+        column = len(body) - len(body.lstrip())
+        held = bisect_right(widths, column) if quoted == depth else 0
+        inside = quoted == depth and held == len(widths)
+        # Four columns in, a line is code or a paragraph's text: it opens no block.
+        opens = column - (widths[held - 1] if held else 0) < 4
+        alone = opens and _OWN_BLOCK.match(body, column) is not None
+        item = _LIST_ITEM.match(body, column) if opens and not alone else None
+        if item and run and inside and (item[1] not in (None, "1") or item.end() == len(body)):
+            item = None
+        ends = alone or item is not None or quoted > depth
+        table = table and inside and opens and not ends
+        if run and not ends and inside and _is_table_rule(body):
             table = True
             if run[:-1]:  # the row above is the table's header
                 yield run[:-1]
                 run = run[-1:]
-        table = table and joined
-        alone = table or _OWN_BLOCK.match(body) is not None
-        if run and (not joined or alone or quoted != depth or _LIST_ITEM.match(body)):
+        if run and (ends or table or not (inside or lazy)):
             yield run
             run = []
+        if not run:
+            if quoted != depth:
+                depth, widths = quoted, []
+            del widths[held:]
+            text = _open_items(body, column, widths) if item else column
+            alone = alone or _OWN_BLOCK.match(body, text) is not None
+            lazy = _NO_PARAGRAPH.match(body, text) is None
         run.append((number, offset, line))
-        if alone:
+        if alone or table:
             yield run
             run = []
-        last, depth = number, quoted
     if run:
         yield run
 

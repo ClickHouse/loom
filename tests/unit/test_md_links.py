@@ -6,6 +6,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from markdown_it import MarkdownIt
 
 from server.code.domain.index.repo_documents import address
 from server.knowledge.domain.md_links import (
@@ -108,8 +109,10 @@ def test_a_code_span_closes_on_a_run_of_its_own_length_and_unclosed_markup_is_te
         "See ``foo\r\n[broken](missing.md)\r\nbar`` here [kept](kept.md).\r\n",
         "> See `foo\n> [broken](missing.md)\n> bar` here [kept](kept.md).\n",
         "- See `foo\n  [broken](missing.md)\n  bar` here [kept](kept.md).\n",
+        "See `foo\n2. [broken](missing.md)\nbar` here [kept](kept.md).\n",
+        "> See `foo\n[broken](missing.md)\nbar` here [kept](kept.md).\n",
     ],
-    ids=["code", "comment", "crlf", "quote", "list item"],
+    ids=["code", "comment", "crlf", "quote", "list item", "number 2", "no quote mark"],
 )
 def test_a_code_span_or_comment_over_several_lines_hides_the_links_in_it(text: str) -> None:
     """Fails when a span is read one line at a time, or when the text after its end stays
@@ -143,7 +146,7 @@ def test_whichever_of_a_code_span_and_a_comment_opens_first_hides_the_other() ->
         "---\n",
         "===\n",
         "- ",
-        "2. ",
+        "1. ",
         "> ",
         "> x\n> - ",
         "```\nx\n```\n",
@@ -163,6 +166,61 @@ def test_an_unclosed_opener_in_a_table_hides_no_link_of_another_row() -> None:
     assert _raws(text) == ["x.md", "y.md"]
 
 
+@pytest.mark.parametrize(
+    "above",
+    ["# next\n", "- item\n\n", "> quote\n\n", "---\n"],
+    ids=["heading", "list", "quote", "rule"],
+)
+def test_a_block_under_a_table_ends_it(above: str) -> None:
+    """Fails when the lines below the block are still read as rows, each on its own."""
+    text = f"|x|y|\n|-|-|\n|v|z|\n{above}See `foo\n[broken](missing.md)\nbar` [kept](kept.md).\n"
+    assert _raws(text) == ["kept.md"]
+
+
+_FIRST = [
+    "a ` b",
+    "- a ` b",
+    "1. a ` b",
+    "> a ` b",
+    "> - a ` b",
+    "- a\n\n  b ` c",
+    "|a|b|\n|-|-|\n|c|`|",
+]
+_NEXT = [
+    *(
+        "",
+        "  ",
+        "      ",
+        "- ",
+        "  - ",
+        "1. ",
+        "2. ",
+        "  2. ",
+        "   2. ",
+        "> ",
+        ">> ",
+        "> - ",
+        "> 2. ",
+    ),
+    *("# h\n", "  # h\n", "> # h\n", "***\n", "\n", ">\n", "-\n", "2.\n", "|x|y|\n|-|-|\n"),
+]
+
+
+# Six columns in, the line under a table is indented code, which the scan reads as text.
+@pytest.mark.parametrize(
+    ("first", "between"),
+    [(f, b) for f in _FIRST for b in _NEXT if not (f.startswith("|") and b == " " * 6)],
+)
+def test_a_span_ends_where_a_markdown_renderer_ends_it(first: str, between: str) -> None:
+    """Fails when a span opened in one block and a backtick two lines on pair where the
+    renderer keeps them apart, or the other way round."""
+    text = f"{first}\n{between}[x](x.md)\n` [y](y.md)\n"
+    tokens = MarkdownIt("commonmark").enable("table").parse(text)
+    inline = [child for token in tokens for child in token.children or []]
+    shown = [str(t.attrs["href"]) for t in inline if t.type == "link_open"]
+    assert _raws(text) == shown
+
+
 def test_an_escaped_opener_hides_nothing() -> None:
     text = "a \\` tick\n[a](a.md) ` and \\<!-- [b](b.md) -->\n\n\\``[c](span.md)` [d](d.md)\n"
     assert _raws(text) == ["a.md", "b.md", "d.md"]
@@ -175,7 +233,21 @@ def test_text_after_a_hidden_span_defines_no_reference() -> None:
 
 @pytest.mark.parametrize(
     "unit",
-    ["`", "x``", "<!--", "<!-- `", "`\n", "x``\n", "<!--\n", "<!-- `\n", "\\`\n", "> ", "|-"],
+    [
+        "`",
+        "x``",
+        "<!--",
+        "<!-- `",
+        "`\n",
+        "x``\n",
+        "<!--\n",
+        "<!-- `\n",
+        "\\`\n",
+        "> ",
+        "|-",
+        "\n- ",
+        "- ",
+    ],
 )
 def test_backtick_runs_and_comment_openers_cost_linear_time(unit: str) -> None:
     def run(n: int) -> None:
