@@ -147,7 +147,7 @@
  "source_kinds": [
   [
    "query_all",
-   "SELECT namespace, name, toString(source_id) AS source_id, kind FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND ((namespace, name) IN {names:Array(Tuple(String, String))} OR toString(source_id) IN {ids:Array(String)})",
+   "SELECT namespace, name, toString(source_id) AS source_id, (CASE WHEN source_kind = '' THEN kind ELSE source_kind END) AS merged_kind FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND ((namespace, name) IN {names:Array(Tuple(String, String))} OR toString(source_id) IN {ids:Array(String)})",
    "",
    {
     "ids": [
