@@ -24886,7 +24886,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       next walk writes them again. `tests/unit/test_label_item_upkeep.py` checks N's
       side; the mixed-version gate does not check this rule.
 
-998. **A derived shadow takes its own scan method as the scope `derived`** (no migration,
+1000. **A derived shadow takes its own scan method as the scope `derived`** (no migration,
      no setting, no wire field added or removed). N reads a shadow's method from the
      `method/<class>/derived` row under its target, which only a set of N writes, for
      documents and conversations alone, and ranks the shadow's rows by it, or with no row
