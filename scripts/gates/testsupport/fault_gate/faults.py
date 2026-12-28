@@ -630,6 +630,7 @@ class Runner:
         d = self._replicated()
         end = time.monotonic() + 3000
         while True:
+            late = time.monotonic() > end
             pending = [e for e in self.wl.ledger.erasures if e.open()]
             step = await self.blocking(d.org_deletion_step, org)
             owed = await self.blocking(d.retirements_owed)
@@ -641,9 +642,7 @@ class Runner:
                 f" AND pass_finished > toDateTime({int(self.reclaim_from)})",
             )
             # Past the wait, the oracle reports each failed erasure as an I2 violation.
-            erased = not pending or (
-                time.monotonic() > end and all(e.state == "failed" for e in pending)
-            )
+            erased = not pending or (late and all(e.state == "failed" for e in pending))
             if erased and step == org_deletions.DONE and owed == 0 and passes:
                 break
             if step in (org_deletions.STUCK, org_deletions.CANCELLED):
@@ -651,7 +650,7 @@ class Runner:
                 # quiesce and oracle. Nothing re-activates org D, so `cancelled` is one too.
                 self.violations.append(oracle.Violation("I2", "org D deletion", f"ended {step}"))
                 break
-            if time.monotonic() > end:
+            if late:
                 raise GateError(
                     f"F4 not done: {len(pending)} erasures open, org D at {step}, "
                     f"{owed} retirements owed, {passes} compaction passes"

@@ -806,8 +806,9 @@ def _plain(value: Any) -> Any:
 
 
 async def _residue(scan: Scan) -> None:
-    """The census of each quiet scope, as a saga's verify counts it: the readers go on
-    asking for an erased name, so what they record after the request is not residue."""
+    """The census of each quiet scope, as a saga's verify counts it, up to the second the
+    request was sent, the saga's own or just before it: the readers go on asking for an erased
+    name, so what they record after the request is not residue."""
     from server.erasure.app.saga_steps import census_contact_keys, census_spellings
     from server.erasure.store import census
     from server.erasure.store.mutations import recorded_scope
