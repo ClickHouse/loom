@@ -682,7 +682,8 @@ NARROW_REFUSED_OPS = frozenset(
         # other's.
         "knowledge.links.confirm",
         # A present or a stop is a person's own act, taken only from their primary sign-in
-        # session (`sessions.is_primary_session`), which no narrowed token is.
+        # session (`sessions.is_primary_session`); no sign-in session is minted with a read
+        # scope or a user pin.
         "knowledge.source.presenter_set",
     }
 )

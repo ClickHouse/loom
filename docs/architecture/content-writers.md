@@ -128,6 +128,14 @@ that batch's entries was sent. A `withdrawn` head never names an acknowledged st
 and the hold check skip it, so a document's head stays its acknowledged one, and only an
 erasure step acts on a withdrawn version.
 
+A take-back writes a state of its own, `taken_back`, a change its writer made, unlike
+`withdrawn`: its document then has no head, and the version the taken-back one superseded
+stays superseded. The next write reads no head, so a write built on the superseded version
+is refused `HeadMoved`. A take-back acts only on the head it read, as every head change but
+an erasure step does ([the batch](#the-batch), step 1). As for a withdrawn version, only an
+erasure step acts on a taken-back one, whose rows stay on the shard; `taken_back` is no
+erasure evidence.
+
 ## The batch
 
 1. **Heads.** One statement reads the newest head of every version of the batch's
@@ -136,7 +144,11 @@ erasure step acts on a withdrawn version.
    version it read or a `built_from` version has an `erased` head; `HeadMoved` when the
    document's head is past the one it read (`over`), or another entry of the batch writes
    the same document first; and `conflict` when its `expected_revision` is not the live
-   revision. An erasure step is refused only for a version with no head.
+   revision. An erasure step is refused only for a version with no head. Every other entry
+   that acts on a stored version is refused for one whose newest head is `withdrawn` or
+   `taken_back`, as for a version with no head, and refused `HeadMoved` unless the head it
+   read is of that version: a row of another version would sort above the head and replace
+   it.
 2. **Keys and holds.** One Postgres statement reads the key that seals each write's new
    version, the keys of the stored versions the batch opens and the namespace's active
    holds (`source_keys.batch_keys`; a mirror's are its namespace's, projected to their
@@ -197,12 +209,11 @@ next batch, `content_writer_batch_seconds` after the first change queued, reads 
 the vectors' documents in step 1's heads statement and inserts each vector as a `vectors`
 row with the rows of step 4, logged with them, only while its version's newest head is
 `live`, no entry of the same batch ends it and its model is one of the namespace's. A vector
-whose version was superseded, deleted, withdrawn or erased after it was queued, or whose
-model a switch retired (as the batch's cached directory row names the models), is dropped,
-and its caller is told which. A batch of vectors alone writes no head: its rows are of
-versions already committed, and it answers `outcome_unknown` when its lease re-check fails.
-The writer is the only process that inserts vectors, so its lease fences embedding as it
-fences every other write.
+whose version stopped being `live` after it was queued, or whose model a switch retired (as
+the batch's cached directory row names the models), is dropped, and its caller is told
+which. A batch of vectors alone writes no head: its rows are of versions already committed,
+and it answers `outcome_unknown` when its lease re-check fails. The writer is the only
+process that inserts vectors, so its lease fences embedding as it fences every other write.
 
 ## A change of bucket count
 

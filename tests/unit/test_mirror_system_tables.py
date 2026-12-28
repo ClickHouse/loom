@@ -28,7 +28,6 @@ SITES = {
     "server/insights/store/usage.py::held_ch_bytes": "source",
     "server/insights/store/usage_measures.py::storage_by_namespace": "source",
     # Never a mirror's rows through the guard.
-    "server/knowledge/store/batch_logs.py::_newest_below": "the content batch logs, no mirror",
     "server/cli/authority_mover.py::_check_lockable": "a message",
     "server/cli/authority_mover.py::_holds_copied": "a Postgres statement",
     "server/cli/authority_mover.py::_pages": "the tables the authority move copies",

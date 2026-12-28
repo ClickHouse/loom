@@ -33,6 +33,7 @@ from server.live.api.models import (
     LiveCallIn,
     LiveCallResult,
     LiveQueryInput,
+    LiveQueryOutput,
 )
 from server.live.app import broker, engines, query, registrations
 from server.live.domain import digests, jsonrows, outcomes
@@ -927,6 +928,22 @@ def _part(pid: str, kind: Any, status: CallStatus, reason: str | None = None) ->
     return CompositePart(id=pid, kind=kind, status=status, reason=reason, coverage=coverage)
 
 
+async def _composite_reply(
+    monkeypatch: pytest.MonkeyPatch, status: CallStatus, parts: list[CompositePart]
+) -> LiveQueryOutput:
+    """The reply, under a narrowing audience, to a call of a composite in a namespace both
+    read that answers `status` with `parts`."""
+
+    async def router(
+        org: str, namespace: str, name: str, call: LiveCallIn, reach: Any, deadline: float
+    ) -> LiveCallResult:
+        return LiveCallResult(id="", op=call.op or "", status=status, parts=parts)
+
+    monkeypatch.setattr(query, "_ROUTERS", {"composite": router})
+    with auth_reach.bound(GROUP):
+        return await query.handle_live_query(_input({"op": "team/composite/weekly"}))
+
+
 @pytest.mark.usefixtures("own_reach")
 @pytest.mark.parametrize(
     ("other", "status", "state"),
@@ -941,25 +958,52 @@ async def test_under_an_audience_a_composite_call_with_a_part_cut_for_it_tells_t
     """A composite in a namespace both read whose live part the audience alone cut answers
     `partial`, or `unavailable` when no other part answered. Fails when the call's leg in
     the reply's coverage gives no `audience` reason, so `asker_note` on the reply says
-    nothing of the live evidence the audience withheld, or when the call's own status
-    changes."""
+    nothing of the live evidence the audience withheld, when the summary names the leg, or
+    when the call's own status changes."""
     parts = [_part("status", "live", "skipped", "audience"), other]
-
-    async def router(
-        org: str, namespace: str, name: str, call: LiveCallIn, reach: Any, deadline: float
-    ) -> LiveCallResult:
-        return LiveCallResult(id="", op=call.op or "", status=status, parts=parts)
-
-    monkeypatch.setattr(query, "_ROUTERS", {"composite": router})
-    with auth_reach.bound(GROUP):
-        out = await query.handle_live_query(_input({"op": "team/composite/weekly"}))
+    out = await _composite_reply(monkeypatch, status, parts)
     [call] = out.calls
     assert (call.status, call.reason) == (status, None)
     assert out.coverage is not None
     legs = [(leg.leg, leg.state, leg.reason) for leg in out.coverage.legs]
     assert legs == [("live:team/composite/weekly", state, "audience")]
     assert not out.coverage.complete and "audience" not in out.coverage.withheld
+    assert out.coverage.summary == read_envelope.ABSENCE_SENTENCE
     assert asker_note(out.model_dump(mode="json")) == WITHHELD_FOR_AUDIENCE
+
+
+@pytest.mark.usefixtures("own_reach")
+@pytest.mark.parametrize(
+    ("others", "status", "summary"),
+    [
+        (
+            [
+                _part("branches", "search", "unavailable", "timeout"),
+                _part("lines", "fetch", "skipped", "input_unavailable"),
+            ],
+            "unavailable",
+            "Searched nothing. Not searched: live source team/composite/weekly (unavailable).",
+        ),
+        (
+            [_part("branches", "search", "ok"), _part("errors", "live", "cut_off", "deadline")],
+            "partial",
+            "Partly searched: live source team/composite/weekly.",
+        ),
+    ],
+)
+async def test_under_an_audience_a_composite_call_with_a_part_that_failed_keeps_its_leg(
+    monkeypatch: pytest.MonkeyPatch, others: list[CompositePart], status: CallStatus, summary: str
+) -> None:
+    """A composite whose live part the audience cut and whose other part failed on its own
+    answers `unavailable`, or `partial` when a part answered. Fails when the call's leg in
+    the reply's coverage reads the `audience` reason, which says the call was skipped on
+    purpose and keeps the summary under that audience from naming the failure."""
+    parts = [_part("status", "live", "skipped", "audience"), *others]
+    out = await _composite_reply(monkeypatch, status, parts)
+    assert out.coverage is not None
+    legs = [(leg.leg, leg.state, leg.reason) for leg in out.coverage.legs]
+    assert legs == [("live:team/composite/weekly", status, None)]
+    assert out.coverage.summary == f"{summary} {read_envelope.ABSENCE_SENTENCE}"
 
 
 @pytest.mark.usefixtures("own_reach")

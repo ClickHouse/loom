@@ -1735,11 +1735,14 @@ def _coverage(calls: Sequence[LiveCallResult]) -> read_envelope.Coverage:
 
 def _leg_state(c: LiveCallResult) -> tuple[LegState, str | None]:
     """The state and reason of call `c`'s leg: its own, but a composite call with a part
-    the request's audience cut reads `partial: audience` when another part answered, else
-    `skipped: audience`, as that part's call sent alone does, so the reply's coverage tells
-    the asker. The call keeps its own status and reason."""
-    cut = any(p.status == "skipped" and p.reason == "audience" for p in c.parts or ())
-    if cut and c.reason is None:
+    the request's audience cut, whose every other part answered or was skipped, reads
+    `partial: audience` when another part answered, else `skipped: audience`, as that
+    part's call sent alone does, so the reply's coverage tells the asker. With a part that
+    failed, the leg is the call's own, which the summary names under any audience. The
+    call keeps its own status and reason."""
+    parts = c.parts or ()
+    cut = any(p.status == "skipped" and p.reason == "audience" for p in parts)
+    if cut and all(p.status in ("ok", "partial", "skipped") for p in parts):
         return ("partial" if c.status == "partial" else "skipped"), "audience"
     return ("searched" if c.status == "ok" else c.status), c.reason
 

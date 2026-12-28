@@ -297,8 +297,8 @@ async def label_server(
 
 @pytest_asyncio.fixture
 async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, httpx.AsyncClient]]:
-    """`label_server`: a module that reuses the fixture imports no second one for the label
-    scope loader."""
+    """`label_server`, which installs the label scope loader itself, so a module that reuses
+    the fixture needs no other fixture in its namespace."""
     async with label_server(monkeypatch) as pair:
         yield pair
 

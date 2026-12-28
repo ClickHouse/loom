@@ -6,10 +6,11 @@ materialized view.
     python scripts/codegen/content_schema.py --check  # exit 1 when it is stale
 
 It reads the files' text, with no server: a `CREATE TABLE` as written, then an
-`ALTER TABLE … ADD COLUMN IF NOT EXISTS` of one column or an `ALTER TABLE … MODIFY SETTING`
-folded into it, and a `DROP TABLE IF EXISTS` removing it; a `CREATE MATERIALIZED VIEW … TO`
-as written; a `SELECT throwIf(…)`, which refuses a shard and changes no table, it skips.
-It refuses any other statement, so a file that needs one extends this first. The runner's
+`ALTER TABLE … ADD COLUMN IF NOT EXISTS` of one column, an `ALTER TABLE … MODIFY COLUMN` of
+one column it holds, or an `ALTER TABLE … MODIFY SETTING` folded into it, and a
+`DROP TABLE IF EXISTS` removing it; a `CREATE MATERIALIZED VIEW … TO` as written; a
+`SELECT throwIf(…)`, which refuses a shard and changes no table, it skips. It refuses any
+other statement, so a file that needs one extends this first. The runner's
 `{free_entries_to_lower_merges}` stays as written.
 """
 
@@ -34,6 +35,7 @@ TARGET = GeneratedFile(ROOT / "schemas" / "content_schema.sql", COMMAND)
 _CREATE = re.compile(r"CREATE TABLE IF NOT EXISTS (\w+)\n\(\n(.*?)\n\)\n(.*)", re.DOTALL)
 _ADD = re.compile(r"ALTER TABLE (\w+) ADD COLUMN IF NOT EXISTS (`\w+` .+)", re.DOTALL)
 _MODIFY = re.compile(r"ALTER TABLE (\w+) MODIFY SETTING (.+)", re.DOTALL)
+_RETYPE = re.compile(r"ALTER TABLE (\w+) MODIFY COLUMN (`\w+` .+)", re.DOTALL)
 _DROP = re.compile(r"DROP TABLE IF EXISTS (\w+)")
 _REFUSAL = re.compile(r"SELECT throwIf\(.+", re.DOTALL)
 _VIEW = re.compile(r"CREATE MATERIALIZED VIEW IF NOT EXISTS (\w+) TO (\w+)\nAS (.+)", re.DOTALL)
@@ -108,6 +110,13 @@ def tables(files: list[Path] | None = None) -> dict[str, Table]:
                 column = _COLUMN.fullmatch(found[2].strip())
                 assert column is not None
                 out[found[1]].columns.setdefault(column[1], column[2])
+            elif found := _RETYPE.fullmatch(statement):
+                column = _COLUMN.fullmatch(found[2].strip())
+                assert column is not None
+                columns = out[found[1]].columns
+                if column[1] not in columns:
+                    raise ValueError(f"{f.name}: {found[1]} has no column {column[1]}")
+                columns[column[1]] = column[2]
             elif found := _MODIFY.fullmatch(statement):
                 out[found[1]].settings.update(_settings(found[2]))
             elif found := _DROP.fullmatch(statement):

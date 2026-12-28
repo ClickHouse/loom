@@ -35,7 +35,6 @@ from tests.integration.disclosure_world import (  # noqa: F401 — fixture reuse
     disclosing,
     writes,
 )
-from tests.integration.label_world import labelled_reads as labelled_reads
 from tests.integration.per_item_world import (  # noqa: F401 — fixture reuse
     AGENT,
     ENG,

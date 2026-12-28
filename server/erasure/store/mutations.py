@@ -600,6 +600,10 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         # Answer records and labels: one user's rows sit in every monthly part, and the
         # table has no projection.
         "loom.answer_feedback",
+        # A presenter's listings and the presenter sets that name a person: one person's
+        # rows sit among every presenter's of each source, and neither has a projection.
+        "loom.knowledge_presenter_listing",
+        "loom.knowledge_presenter_sets",
         # Decision stratum tasks and their labels: one user's rows sit in every task's
         # part, and the table has no projection.
         "loom.decision_strata",

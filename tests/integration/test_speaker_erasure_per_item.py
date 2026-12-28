@@ -62,7 +62,6 @@ from tests.integration.per_item_world import (  # noqa: F401 — fixture reuse
     PerItemWorld,
     email,
     grant_people,
-    labelled_reads,
     per_item,
     served,
 )
