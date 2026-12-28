@@ -113,7 +113,6 @@ from server.memory.domain.conflicts import (
 )
 from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.expire_reasons import is_sweep_tombstone
-from server.memory.domain.labels import LabelSet
 from server.memory.domain.memory_types import is_embedded, judged_alone
 from server.memory.domain.proposal_review import other_name
 from server.memory.domain.provenance import is_okf_trace
@@ -1833,42 +1832,37 @@ def _fresh_append_head(_key: Any, head: dict[str, Any] | None) -> None:
 async def handle_memory_append_batch(input: MemoryAppendBatchInput) -> MemoryBulkSetOutput:
     """Append the entries whole, or refuse the batch when an entry's check refuses one.
     Its keys are new and the request's per-item reads are read once, so every entry takes
-    the one outcome they settle (`_append_label`), answered on each written row and once
-    in `applied`: a batch they attribute is stored whole in the target's derived shadow,
-    labelled with their items or kept for its person or its writer (`_append_apart`), and
-    its keys are fresh under both names."""
+    the one outcome they settle (`_append_attribution`), answered on each written row and
+    once in `applied`: a batch they attribute is stored whole in the target's derived
+    shadow, labelled with their items or kept for its person or its writer
+    (`_append_apart`), and its keys are fresh under both names."""
     _require_append_authority()
     keys = [entry.memory_key for entry in input.entries]
     if len(set(keys)) != len(keys):
         raise ValidationError("memory.append_batch requires distinct keys")
-    label, user_id = await _append_label(input)
+    attribution = await _append_attribution(input)
+    label = attribution.label
     entries = [_BulkSetEntry(**e.model_dump(), memory_type="episodic") for e in input.entries]
     for entry in entries:
         entry._label = label  # every row's, which the batch's audit row records
     batch = MemoryBulkSetInput(
         **input.model_dump(exclude={"entries", "user_id"}),
-        user_id=user_id,
+        user_id=attribution.user_id,
         entries=entries,
         detect_updates=False,
     )
     out = await handle_memory_bulk_set(batch, reinforce=False, strict_append=True)
-    answered = labels.per_item_fields(label)
+    # Every written row is stored: an append that would store fewer is refused whole.
+    answered = labels.row_fields(label, stored=True)
     out.written = [result.model_copy(update=answered) for result in out.written]
     out.applied = labels.per_item_applied([label])
     return out
 
 
-async def _append_label(input: MemoryAppendBatchInput) -> tuple[LabelSet, str]:
-    """The label every row of an append stores, settled once by the request's per-item
-    reads (`labels.label_for_write` of a `per_item_only` op), and the user the rows are
-    stored under: for a batch kept for its person, that person's login handle
-    (`labels.person_user`, which `kept_in` then names), else the request's. Refuses the
-    whole batch before any check: 422 `label_too_wide` (cause `reads`) for more reads than
-    one read holds, 422 `per_item_label_over_limit` past `kept_label_max_items` and 422
-    `person_entry_user` for a batch kept for a person the request's `user_id` does not
-    name; 503 `derivation_pending` while those reads are not all recorded or cannot be
-    read, and 503 `rollout_incomplete` before every live build stores rows that carry
-    items."""
+async def _append_attribution(input: MemoryAppendBatchInput) -> labels.Attribution:
+    """The label every row of an append stores and the user the rows are stored under,
+    settled once by the request's per-item reads (`labels.attribution_of`), which refuse
+    the whole batch there, before any check."""
     with labels.one_call():
         ctx = labels.WriteContext.current(
             input.org,
@@ -1877,9 +1871,7 @@ async def _append_label(input: MemoryAppendBatchInput) -> tuple[LabelSet, str]:
             user_id=input.user_id,
             requested=input.per_item_outcome,
         )
-        label = await labels.label_for_write(ctx, labels.Declared())
-        person = await labels.person_user(ctx, label, input.user_id)
-    return (labels.stored_under(label, person), person) if person else (label, input.user_id)
+        return await labels.attribution_of(ctx)
 
 
 async def _append_apart(input: MemoryBulkSetInput, state: _BulkWriteState) -> None:
@@ -1887,10 +1879,12 @@ async def _append_apart(input: MemoryBulkSetInput, state: _BulkWriteState) -> No
     readers right before the commit: into the target's derived shadow with the label they
     settled (`labels.store_namespace`, `labels.label_columns`), each noted for the
     request's audit rows, after that label's item set and label set are stored
-    (`labels.record_write`), so a batch refused before then stores neither. Nothing for an
-    append they do not attribute."""
-    label = input.entries[0]._label
-    if label is None or not labels.carries_label(label):
+    (`labels.record_write`), so a batch refused before then stores neither; a pass its
+    commit sends back stores them, and counts the outcome, again. Nothing for an append
+    they do not attribute."""
+    label = input.entries[0]._label  # the batch's, on every entry (`handle_memory_append_batch`)
+    assert label is not None
+    if not labels.carries_label(label):
         return
     await labels.record_write(input.org, input.namespace, label, actor=writer_actor() or "")
     stored = {
