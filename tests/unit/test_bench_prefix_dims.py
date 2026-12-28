@@ -145,10 +145,18 @@ def test_vectors_are_embedded_once_and_read_back_by_model_width_and_texts(
     assert not list(tmp_path.glob("*.tmp"))
 
 
+def test_with_no_store_the_vectors_are_kept_under_the_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pd, "VECTORS", tmp_path / "vectors")
+    pd.embed(Embedder(), ["refund days"], ["how many days"])
+    assert len(list((tmp_path / "vectors").glob("*.npy"))) == 2
+
+
 def test_a_run_stopped_part_way_embeds_again_only_what_it_had_not_kept(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(pd, "BATCH", 1)
+    monkeypatch.setattr(pd, "BATCH", 2)
     monkeypatch.setattr(pd, "CONCURRENT", 1)
     docs, questions = ["refund days", "regions eu us", "harbor"], ["how many days"]
 
@@ -162,8 +170,28 @@ def test_a_run_stopped_part_way_embeds_again_only_what_it_had_not_kept(
         pd.embed(Stops(), docs, questions, tmp_path)
     embedder = Embedder()
     vecs, _ = pd.embed(embedder, docs, questions, tmp_path)
-    assert embedder.documents == ["harbor"]  # the two kept batches are read back
-    assert np.array_equal(vecs, pd.embed(Embedder(), docs, questions, tmp_path)[0])
+    assert embedder.documents == ["harbor"]  # the kept batch is read back
+    # each batch's vectors in its own rows, as one uninterrupted run gives them
+    assert np.array_equal(vecs, np.asarray([embedder._vector(d) for d in docs], np.float32))
+
+
+def test_two_runs_keeping_one_batch_at_once_each_move_a_whole_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "documents-0.npy"
+    save = np.save
+
+    def other_run_saves_first(file: Any, vecs: np.ndarray) -> None:
+        # a second run keeps the same batch after this run opened its file
+        monkeypatch.setattr(pd.np, "save", save)
+        pd._save(path, vecs + 1)
+        save(file, vecs)
+
+    monkeypatch.setattr(pd.np, "save", other_run_saves_first)
+    vecs = np.zeros((2, 8), np.float32)
+    pd._save(path, vecs)
+    assert np.array_equal(np.load(path), vecs)
+    assert not list(tmp_path.glob("*.tmp"))
 
 
 def test_a_write_cut_short_leaves_no_file_to_read_back(
@@ -176,7 +204,7 @@ def test_a_write_cut_short_leaves_no_file_to_read_back(
     monkeypatch.setattr(pd.np, "save", cut)
     with pytest.raises(KeyboardInterrupt):
         pd.embed(Embedder(), ["refund days"], ["how many days"], tmp_path)
-    assert not list(tmp_path.glob("*.npy"))
+    assert not list(tmp_path.iterdir())  # no truncated file, and no temporary one
     monkeypatch.undo()
     embedder = Embedder()
     vecs, asked = pd.embed(embedder, ["refund days"], ["how many days"], tmp_path)
@@ -266,6 +294,20 @@ def test_a_prefix_run_refuses_the_flags_of_a_server_run(
                 harness.main()
             assert stopped.value.code == 2
             assert f"{flags[0]} would be ignored" in capsys.readouterr().err
+
+
+def test_a_prefix_run_keeps_its_vectors_under_the_vectors_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    toy = _beir(tmp_path / "toy")
+    for harness, extra in ((kr, []), (bk, ["--data", str(toy)])):
+        name = harness.__name__.rsplit(".", 1)[1]
+        monkeypatch.setattr(harness, "get_embedder", Embedder)
+        argv = ["prog", "--prefix-dims", "4", *extra, "--out", str(tmp_path / f"{name}.json")]
+        monkeypatch.setattr("sys.argv", [*argv, "--vectors", str(tmp_path / name)])
+        assert harness.main() == 1  # too few queries to resolve
+        assert len(list((tmp_path / name).glob("*.npy"))) == 2
+        assert (tmp_path / f"{name}.8.json").exists() and (tmp_path / f"{name}.4.json").exists()
 
 
 def test_a_run_writes_each_arm_beside_out_and_exits_on_the_verdict(

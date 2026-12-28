@@ -27,6 +27,7 @@ import hashlib
 import json
 import os
 import sys
+import tempfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -38,7 +39,6 @@ from server.clients._http import aclose
 from server.core.token_counter import TokenCounter
 from server.embedding.embedder import Embedder
 from server.knowledge.api.models_knowledge import _KnowledgeBulkEntry
-from server.knowledge.app.writes import chunk_text, embedding_texts, shape_of
 from server.llm import customer
 from server.observability import cost_accumulator
 
@@ -65,6 +65,10 @@ def windows(docs: Sequence[Mapping[str, Any]], counter: TokenCounter) -> list[di
     in document order: its `source_uri`, the window's text (`content`) and its embedding
     input (`input`). A first write has no stored turns to snap to, so a discussion is cut
     by its kind alone, here as there."""
+    # here, not at the top: the write path takes seconds to import, which a harness's
+    # server run, importing this module, never needs
+    from server.knowledge.app.writes import chunk_text, embedding_texts, shape_of
+
     out = []
     for doc in docs:
         entry = _KnowledgeBulkEntry.model_validate(doc)
@@ -80,12 +84,16 @@ def _stored(store: Path, embedder: Embedder, kind: str, texts: Sequence[str]) ->
 
 
 def _save(path: Path, vecs: np.ndarray) -> None:
-    """Write `vecs` beside `path` and then move them onto it, so a run killed mid-write
-    leaves no truncated file for the next run to read."""
-    tmp = path.with_suffix(".tmp")
-    with tmp.open("wb") as f:
-        np.save(f, vecs)
-    os.replace(tmp, path)
+    """Write `vecs` to a temporary file of this writer's own beside `path`, then move it
+    onto `path`: a run killed mid-write leaves no truncated file for the next run to read,
+    and two runs that keep the same batch never write into one file."""
+    with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as f:
+        try:
+            np.save(f, vecs)
+        except BaseException:
+            os.unlink(f.name)  # a write cut short leaves nothing behind
+            raise
+    os.replace(f.name, path)
 
 
 async def _documents(embedder: Embedder, texts: list[str], store: Path) -> np.ndarray:
@@ -123,12 +131,16 @@ async def _questions(embedder: Embedder, texts: list[str], store: Path) -> np.nd
 
 
 def embed(
-    embedder: Embedder, documents: Sequence[str], questions: Sequence[str], store: Path
+    embedder: Embedder,
+    documents: Sequence[str],
+    questions: Sequence[str],
+    store: Path | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """(the vectors of `documents`, those of `questions`) as float32 rows, read from
-    `store` where a run already embedded those texts with this model and width, else
-    embedded, as the deployment's own calls, and kept there. Prints the tokens the
-    provider billed and their price in Loom's table."""
+    `store` (`VECTORS` when None) where a run already embedded those texts with this model
+    and width, else embedded, as the deployment's own calls, and kept there. Prints the
+    tokens the provider billed and their price in Loom's table."""
+    store = store or VECTORS
     store.mkdir(parents=True, exist_ok=True)
 
     async def run() -> tuple[np.ndarray, np.ndarray]:
@@ -170,7 +182,7 @@ class Ranked(NamedTuple):
 
     chunks: int
     model: str
-    full: int
+    full_dims: int
     full_hits: list[list[dict[str, str]]]
     prefix_hits: list[list[dict[str, str]]]
 
@@ -181,11 +193,12 @@ def rank_both(
     questions: Sequence[str],
     dims: int,
     depth: int,
-    store: Path,
+    store: Path | None,
 ) -> Ranked:
     """Each question's `depth` nearest windows of `docs` at the embedder's full width and
-    at its `dims`-prefix. Refuses a fake embedder, whose vectors measure word overlap, and
-    a prefix not below the model's width, before anything is embedded."""
+    at its `dims`-prefix, the vectors kept in `store` as `embed` keeps them. Refuses a
+    fake embedder, whose vectors measure word overlap, and a prefix not below the model's
+    width, before anything is embedded."""
     model = embedder.model_name
     if not model or model.startswith("fake"):
         raise SystemExit(f"embedding model {model!r} is unknown or fake: no numbers")
@@ -193,12 +206,12 @@ def rank_both(
         raise SystemExit(f"--prefix-dims {dims} is not below {model}'s {embedder.dim} dims")
     found = windows(docs, embedder)
     vecs, asked = embed(embedder, [w["input"] for w in found], questions, store)
-    full = vecs.shape[1]
+    full_dims = vecs.shape[1]
 
     def hits(width: int) -> list[list[dict[str, str]]]:
         return [[found[i] for i in order] for order in rank(asked, vecs, width, depth)]
 
-    return Ranked(len(found), model, full, hits(full), hits(dims))
+    return Ranked(len(found), model, full_dims, hits(full_dims), hits(dims))
 
 
 def _arm_path(out: Path, width: int) -> Path:

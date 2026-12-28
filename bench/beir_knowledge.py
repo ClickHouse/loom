@@ -82,10 +82,11 @@ import zipfile
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import httpx
 
+from bench import prefix_dims
 from bench._http import post_json
 from bench.bench_namespaces import (
     SyncPost,
@@ -111,11 +112,9 @@ from bench.knowledge_retrieval import (
 )
 from bench.quality import run_metadata
 from bench.retrieval_gate import QUERY_RERANK_SETTING
+from server.embedding.embedder import Embedder, get_embedder
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.domain.discussion import discussion_kind
-
-if TYPE_CHECKING:
-    from server.embedding.embedder import Embedder
 
 RELEASE = "https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/{name}.zip"
 # The small datasets and the MD5 the BEIR release publishes for each archive.
@@ -344,17 +343,15 @@ def prefix_reports(
     qrels: dict[str, dict[str, int]],
     dataset: str,
     dims: int,
-    store: Path,
+    store: Path | None,
 ) -> tuple[dict, dict]:
     """The reports of an exact scan at `embedder`'s full width and at its `dims`-prefix
     (`prefix_dims.rank_both`), scored as `search` scores a search's hits."""
-    from bench import prefix_dims  # the write path's import: seconds a server run never needs
-
     ids = list(queries)
     ranked = prefix_dims.rank_both(embedder, docs, [queries[q] for q in ids], dims, DEPTH, store)
     instrument = {
         "embedding_model": ranked.model,
-        "embedding_dim": ranked.full,
+        "embedding_dim": ranked.full_dims,
         "dataset": dataset,
         "corpus": digest(docs),
         "queries": digest(queries),
@@ -377,7 +374,7 @@ def prefix_reports(
             "queries": rows,
         }
 
-    return report(ranked.full, ranked.full_hits), report(dims, ranked.prefix_hits)
+    return report(ranked.full_dims, ranked.full_hits), report(dims, ranked.prefix_hits)
 
 
 def arm_params(pairs: list[str], op: Op = "knowledge.search") -> dict:
@@ -429,7 +426,7 @@ def main() -> int:
     ap.add_argument(
         "--vectors",
         type=Path,
-        help="where --prefix-dims keeps the vectors it embedded (default bench/datasets/vectors/)",
+        help=f"where --prefix-dims keeps the vectors it embedded (default {prefix_dims.VECTORS})",
     )
     args = ap.parse_args()
     if args.fetch:
@@ -438,14 +435,10 @@ def main() -> int:
     if not args.data:
         ap.error("--data (a dataset directory) or --fetch is required")
     if args.prefix_dims is not None:
-        from bench import prefix_dims
-        from server.embedding.embedder import get_embedder
-
         prefix_dims.refuse_server_flags(ap, args)
-        store = args.vectors or prefix_dims.VECTORS
         docs, queries, qrels = load(args.data)
         full, prefix = prefix_reports(
-            get_embedder(), docs, queries, qrels, args.data.name, args.prefix_dims, store
+            get_embedder(), docs, queries, qrels, args.data.name, args.prefix_dims, args.vectors
         )
         return prefix_dims.finish(full, prefix, args.out)
     if args.phase != "both" and not args.namespace:
