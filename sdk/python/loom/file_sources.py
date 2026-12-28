@@ -23,6 +23,7 @@ from loom import (
     file_cached_filters,
     file_checked_arguments,
     file_class_choices,
+    file_class_handlers,
     file_class_operands,
     file_encoders,
     file_field_writes,
@@ -891,6 +892,7 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
                 file_scoped_pairs.request(catalog, query, _terms) is not None
                 or file_scoped_pairs.reported_classes(catalog, query, _terms) is not None
                 or file_action_details.request(catalog, query, _terms) is not None
+                or file_class_handlers.request(catalog, query) is not None
                 or file_paired_inputs.request(catalog, query) is not None
                 or reported_owner(catalog, query) is not None
             )
@@ -2182,6 +2184,8 @@ class SourceCatalog:
             ordered := file_sequence_order.paths(self.catalog, query, _terms, self._sequence_orders)
         ) is not None:
             return ordered
+        if handlers := file_class_handlers.request(self.catalog, query):
+            return handlers.paths if handlers.supported(self._branches.direct) else ()
         if request := file_class_operands.request(self.catalog, query):
             return request.paths if request.actions <= self._class_operands else ()
         if (

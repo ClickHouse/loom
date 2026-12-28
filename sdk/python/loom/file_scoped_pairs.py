@@ -240,6 +240,7 @@ class Method(NamedTuple):
     key_domains: tuple[tuple[bytes, _Words, bytes], ...] = ()
     condition_operands: tuple[_Words, ...] = ()
     observations: tuple[ObservationSite, ...] = ()
+    handlers: tuple[bytes, ...] = ()
 
     @property
     def identifiers(self) -> _Words:
