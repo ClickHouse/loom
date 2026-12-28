@@ -2751,7 +2751,7 @@ evidence ids it hands the facts' links name rows beside them, under the call's u
 request's), which a fact whose own label settles otherwise, such as one that revises its
 person's kept row, is not stored under; a call that stores no fact apart stores none of
 its turns, since no link would reach them, and names `memory_evidence: projection_skipped`
-in `degraded` with the reason `no fact stored apart` (`extract.handler._evidence_write`).
+in `degraded` with the reason `no fact stored apart` (`extract.handler._EvidenceWrite`).
 `loom.memory_evidence` has no label column: `memory.evidence` reads the turns of a row's
 links under the namespace the row is stored in and its target, and search's source
 passages under each hit's, so a turn stored apart is served only through a fact its reader
@@ -2786,18 +2786,21 @@ names `user_corrections: projection_skipped` and `learning_candidates: projectio
 in `degraded` (`user_corrections.should_ask`, `assistant_learnings.file_assistant_rules`).
 A user erasure reaches the evidence rows and chunks by their user, a namespace erasure
 through the shadow its scope names, and a session erasure counts and deletes the session's
-evidence rows in the target's shadow beside the target's (`scopes.SESSION_SHADOW_TABLES`).
-A person erasure that erases a fact stored apart deletes the turns its links name and the
-chunks that copy them under the user of each turn's evidence row, whichever fact a chunk
-names as its parent and whichever user the fact is stored under, so another person's
-capture of the same text in the session keeps its chunk; the chunks of a turn whose
-evidence row is gone are bound to the fact's user. Its residue census counts what is left
-of them (`derived_erasure.purge_turns`, [speaker
-erasure](speaker-erasure.md#derived-rows)). A turn goes whether or not it quotes the
-person, since the fact was judged on what it took from the turns, and with every fact of
-the capture that links it: the extractor often links each fact to the whole window, so a
-fact of the capture the erasure keeps loses those turns and keeps its links, and
-`memory.evidence` serves it with no turn text.
+evidence rows in the target's shadow beside the target's (`scopes.SESSION_SHADOW_TABLES`)
+and, before them, the raw-turn chunks a capture stored in the shadow
+(`scopes.SESSION_SHADOW_ONLY_TABLES`, by their `memory.set_from_messages` source, so a
+long value's chunks stay): a person erasure finds a chunk's user only through its turn's
+evidence row, so no chunk outlives the rows it copies. A person erasure that erases a fact
+stored apart deletes the turns its links name and the chunks that copy them under the user
+of each turn's evidence row, whichever fact a chunk names as its parent and whichever user
+the fact is stored under, so another person's capture of the same text in the session
+keeps its chunk; the chunks of a turn whose evidence row is gone, as once the purge
+deleted it, are bound to the fact's user. Its residue census counts what is left of them
+(`derived_erasure.purge_turns`, [speaker erasure](speaker-erasure.md#derived-rows)). A
+turn goes whether or not it quotes the person, since the fact was judged on what it took
+from the turns, and with every fact of the capture that links it: the extractor often
+links each fact to the whole window, so a fact of the capture the erasure keeps loses
+those turns and keeps its links, and `memory.evidence` serves it with no turn text.
 
 With auth on, a capture no item read attributes reads its keys' live versions
 (`labels.key_pairs`, one read). When one of them holds a version in the derived shadow, or
@@ -4483,13 +4486,13 @@ whose per-item reads attribute it is refused 503 `OVERLOADED`, reason
 (`rollback_conversation_turns`).
 
 A build before `label_scope.CAPTURE_TURNS_MIGRATION` (migration 506) erases a session's
-evidence rows in its target alone, and its person erasure leaves the turns stored beside a
-fact it erases, so either would leave the turns a capture stores apart behind and pass its
-census: a capture that per-item reads attribute stores its turns in the derived shadow
-only once every live process runs it, and stores none of them before
-([outcomes](#outcomes)).
-`loom doctor --rollback-to` refuses a rollback below it while `loom.memory_evidence` holds
-a row in a derived shadow (`rollback_capture_turns`).
+evidence rows in its target alone and none of its chunks, and its person erasure leaves the
+turns stored beside a fact it erases, so either would leave the turns a capture stores
+apart behind and pass its census: a capture that per-item reads attribute stores its turns
+in the derived shadow only once every live process runs it, and stores none of them before
+([outcomes](#outcomes)). `loom doctor --rollback-to` refuses a rollback below it while
+`loom.memory_evidence` holds a row in a derived shadow, or `loom.memory_chunks` a
+capture's raw-turn chunk there (`rollback_capture_turns`).
 
 `ops.capabilities` and `GET /v1/whoami` answer `write_labels: "enforced"` once every
 live build labels each write that computes a label, that is once each runs the

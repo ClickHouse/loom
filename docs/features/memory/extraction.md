@@ -1060,10 +1060,10 @@ version, the turns are kept apart with the facts:
   `degraded` when it skips them.
 
 A user erasure of the `user_id` they are stored under and an erasure of the namespace
-delete the evidence rows and chunks, and an erasure of the call's session deletes its
-evidence rows, as each does for a capture's turns in the namespace itself. A person
-erasure that erases one of the facts deletes the turns its links name and the chunks that
-copy them under the turns' `user_id`, whichever `user_id` the fact is stored under.
+delete the evidence rows and chunks, as each does for a capture's turns in the namespace
+itself, and an erasure of the call's session deletes both too. A person erasure that
+erases one of the facts deletes the turns its links name and the chunks that copy them
+under the turns' `user_id`, whichever `user_id` the fact is stored under.
 
 A later capture of the same key that no restricted read draws on is stored over the fact
 in the derived namespace, not beside it, so the key keeps one current version: with auth

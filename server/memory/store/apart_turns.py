@@ -11,10 +11,11 @@ settles otherwise than the call's, as one that revises a person's kept row can. 
 keyed by its session, its place in the write and its text's hash, so captures that chunk the
 same text in one session write rows of one key, of which a merge keeps the last written: a
 chunk delete is bound to the user of the evidence row of the turn it copies, which deletes
-only the capture's own row. The chunks go before the evidence rows; a turn whose row is gone
-binds its chunks to the user of each fact that links it, the call's unless that fact's label
-settled otherwise, so a census still counts a chunk stored after the purge. The reads decide
-what goes or whether it is gone, so each is sequential.
+only the capture's own row. The chunks go before the evidence rows, here and in a session
+erasure (`scopes.SESSION_SHADOW_ONLY_TABLES`); a turn whose row is gone binds its chunks to
+the user of each fact that links it, the call's unless that fact's label settled otherwise,
+so a census still counts a chunk stored after the purge. The reads decide what goes or
+whether it is gone, so each is sequential.
 """
 
 from __future__ import annotations

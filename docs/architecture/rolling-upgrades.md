@@ -25517,14 +25517,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       no statement; `label_scope.CAPTURE_TURNS_MIGRATION`; projection kind
       `memory_chunks_apart` added; nothing removed). N stores the evidence rows and
       raw-turn chunks of a `memory.set_from_messages` call that per-item reads attribute
-      in the target's derived shadow, beside a fact it stores apart and under the user its
-      facts are stored under, the chunks with the facts' label and one of them as their
-      parent, and records no user correction or learning candidate for it. N-1's session
-      erasure deletes and counts a session's evidence rows in the target alone, and its
-      person erasure erases a fact N stored apart and leaves the turns stored beside it:
-      either would leave such turns behind and pass its census. N stores them there only
-      once `instances.fleet_at_cached` says every live process runs migration 506; before
-      that it stores none of such a call's turns and names
+      in the target's derived shadow, beside a fact it stores apart and under the call's
+      user (`labels.attribution_of`), which a fact whose own label settles otherwise does
+      not share, the chunks with the facts' label and one of them as their parent, and
+      records no user correction or learning candidate for it. N's session erasure deletes
+      and counts those evidence rows and, before them, those chunks
+      (`scopes.SESSION_SHADOW_ONLY_TABLES`), through whose rows alone a person erasure
+      finds a chunk's user. N-1's session erasure deletes and counts a session's evidence
+      rows in the target alone and none of its chunks, and its person erasure erases a
+      fact N stored apart and leaves the turns stored beside it: either would leave such
+      turns behind and pass its census. N stores them there only once
+      `instances.fleet_at_cached` says every live process runs migration 506; before that
+      it stores none of such a call's turns and names
       `memory_evidence: projection_skipped` in `degraded`, and its facts are stored apart
       with no evidence link, so no such turn exists while N-1 serves. N-1 stores such a
       call's turns in the target for every reader of it, as it stores any capture's, and
@@ -25537,13 +25541,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       link one capture's chunks to another's turns, so a person erasure would delete
       chunks it keeps and leave chunks it erases. A rollback below migration 506 is
       refused by `loom doctor --rollback-to` while `loom.memory_evidence` holds a row in a
-      derived shadow (`rollback_capture_turns`): N-1's session erasure would leave those
-      turns and pass its census, and its person erasure would leave the turns beside a
-      fact it erases. Its `memory.evidence` would read a row's turns under its target
-      alone, and its session reads would read their evidence rows with no label condition,
-      counting such a turn toward who may delete the session for every caller. Erasing
-      those sessions on N first, or a user erasure of the user they are stored under, or a
-      namespace erasure, deletes them. `tests/unit/test_extraction_stored_apart.py`,
+      derived shadow, or `loom.memory_chunks` a capture's raw-turn chunk there
+      (`rollback_capture_turns`): N-1's session erasure would leave those turns and pass
+      its census, and its person erasure would leave the turns beside a fact it erases.
+      Its `memory.evidence` would read a row's turns under its target alone, and its
+      session reads would read their evidence rows with no label condition, counting such
+      a turn toward who may delete the session for every caller. Erasing those sessions on
+      N first, or a user erasure of the user they are stored under, or a namespace
+      erasure, deletes them. `tests/unit/test_extraction_stored_apart.py`,
       `tests/unit/test_erasure_session_scope.py`, `tests/unit/test_session_lexical.py`,
       `tests/unit/test_speaker_derived_step.py`, `tests/unit/test_apart_turns_sql.py` and
       `tests/unit/test_doctor_rollback.py` check N's side; the mixed-version gate does not

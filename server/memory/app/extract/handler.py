@@ -288,7 +288,7 @@ async def _set_record_from_messages(
     input: MemorySetFromMessagesInput,
     msgs: list[dict[str, Any]],
     observation_date: str | None,
-    evidence: _Evidence,
+    evidence: _EvidenceWrite,
     record_schema: dict[str, str | list[str]],
     *,
     operator_policy: str,
@@ -371,7 +371,7 @@ async def _set_record_from_messages(
     # not produce the stored row. A restatement of the stored value keeps its evidence.
     written = [r for r in results if not is_refused(r)]
     apart_links = _apart_links(written, apart, input.user_id)
-    evidence_ids = await evidence(bool(apart_links))
+    evidence_ids = await evidence.ids(fact_stored_apart=bool(apart_links))
     own_keys = [r.memory_key for r in written if r.memory_key not in apart]
     try:
         belief_source_links = await _link_written_memories_to_evidence(
@@ -440,7 +440,7 @@ async def _set_record_from_messages(
 
 
 async def _record_unextracted(
-    evidence: _Evidence,
+    evidence: _EvidenceWrite,
     *,
     operator_policy: str,
 ) -> MemorySetFromMessagesOutput:
@@ -452,7 +452,7 @@ async def _record_unextracted(
 
     note_extraction_skipped()
     return MemorySetFromMessagesOutput(
-        evidence_ids=await evidence(False),
+        evidence_ids=await evidence.ids(fact_stored_apart=False),
         degraded=_degradations.current(),
         under_operator_policy=bool(operator_policy),
     )
@@ -535,7 +535,7 @@ async def _project_extraction(
     # for review, nor, from a chunk of the namespace, for one stored apart. Turns stored
     # apart take the label of the rows stored apart, so their chunks name those rows, whose
     # erasure purges them, and are chunked only beside their evidence rows, which those
-    # rows link (`_evidence_write`). The chunk itself is written: raw turns are searchable
+    # rows link (`_EvidenceWrite`). The chunk itself is written: raw turns are searchable
     # whatever was kept. Under `proposed` every row written waits, and a result that wrote
     # no row (an exact repeat folded into a waiting capture) may name a waiting one, so none
     # is a parent.
@@ -850,7 +850,7 @@ async def _set_from_messages(
             },
         )
     turns = await _turns(input, attribution)
-    evidence = _evidence_write(turns, msgs, observation_date)
+    evidence = _EvidenceWrite.start(turns, msgs, observation_date)
 
     # Schema mode: ONE typed record matching the caller's schema, which only a model
     # writes, so under LOOM_LLM_PROVIDER=none the request keeps its evidence alone.
@@ -919,7 +919,7 @@ async def _set_from_messages(
         )
     written = [_BulkSetResult.model_validate(w) for w in state.written]
     apart_links = _apart_links(written, state.apart, input.user_id)
-    evidence_ids = await evidence(bool(apart_links))
+    evidence_ids = await evidence.ids(fact_stored_apart=bool(apart_links))
     _ing_clock.mark("evidence_write")  # only what the pipeline did not cover
     belief_source_links = await _project_extraction(
         input, msgs, state, evidence_ids, turns, written=written, apart_links=apart_links
@@ -979,45 +979,44 @@ class _Turns:
     @property
     def apart(self) -> bool:
         """Whether the turns are kept from the target's readers: stored in its derived
-        shadow, or held."""
+        shadow, or held, which stores no evidence row of them and so no chunk
+        (`_EvidenceWrite.ids`)."""
         return self.label is not None or self.held
 
 
-# The call's evidence ids, awaited once its facts are written, with whether one of them is
-# stored apart (`_evidence_write`).
-_Evidence = Callable[[bool], Awaitable[list[str]]]
+@dataclass(frozen=True, slots=True)
+class _EvidenceWrite:
+    """The call's evidence write, as its `turns` say where (`start`), read where the ids are
+    first used, once the facts are written (`ids`). The write of turns stored in the target
+    runs beside the pipeline, which never reads the ids (`begun`); turns kept apart wait for
+    the facts."""
 
+    turns: _Turns
+    write: Callable[[], Awaitable[list[str]]]
+    begun: asyncio.Task[list[str]] | None
 
-def _evidence_write(
-    turns: _Turns, msgs: list[dict[str, Any]], observation_date: str | None
-) -> _Evidence:
-    """The call's evidence write, as `turns` says where. It runs beside the pipeline, which
-    never reads the ids, and is awaited where they are first used. Turns stored apart are
-    written only once a fact is stored apart beside them, which links them; with none, the
-    call notes `memory_evidence: projection_skipped`. Held turns are written nowhere, as
-    `_turns` noted. A person erasure of a fact takes the turns it links
-    (`derived_erasure.purge_turns`), those another fact of the call links too: that fact
-    keeps its links, with no turn text."""
-    write = partial(_source_evidence_ids, turns.input, msgs, observation_date)
-    if turns.apart:
+    @classmethod
+    def start(
+        cls, turns: _Turns, msgs: list[dict[str, Any]], observation_date: str | None
+    ) -> _EvidenceWrite:
+        write = partial(_source_evidence_ids, turns.input, msgs, observation_date)
+        return cls(turns, write, None if turns.apart else create_deferred_task(write()))
 
-        async def beside(stored: bool) -> list[str]:
-            if turns.held:
-                return []
-            if not stored:
-                _degradations.partial(
-                    "memory_evidence", "projection_skipped", "no fact stored apart"
-                )
-                return []
-            return await write()
-
-        return beside
-    task = create_deferred_task(write())
-
-    async def started(_stored: bool) -> list[str]:
-        return await task
-
-    return started
+    async def ids(self, *, fact_stored_apart: bool) -> list[str]:
+        """The call's evidence ids. Turns stored apart are written only once a fact is stored
+        apart beside them, which links them; with none, the call notes
+        `memory_evidence: projection_skipped`. Held turns are written nowhere, as `_turns`
+        noted. A person erasure of a fact takes the turns it links
+        (`derived_erasure.purge_turns`), those another fact of the call links too: that fact
+        keeps its links, with no turn text."""
+        if self.begun is not None:
+            return await self.begun
+        if self.turns.held:
+            return []
+        if not fact_stored_apart:
+            _degradations.partial("memory_evidence", "projection_skipped", "no fact stored apart")
+            return []
+        return await self.write()
 
 
 async def _turns(input: MemorySetFromMessagesInput, attribution: labels.Attribution) -> _Turns:

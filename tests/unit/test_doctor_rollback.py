@@ -52,7 +52,7 @@ from server.knowledge.domain.source_controls import DISCLOSURE_MIGRATION
 from server.settings import settings
 from server.tasks.store import pg_task_outbox
 from tests.unit import clickhouse_local
-from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
+from tests.unit.clickhouse_local import CLICKHOUSE, ddl, ddl_less_vector_codec, run
 
 BETWEEN = LABEL_READER_MIGRATION + 1  # a target that reads labels and does not write them
 BELOW = LABEL_READER_MIGRATION - 1
@@ -94,8 +94,8 @@ class FakeCH:
         self.per_item, self.item_sets = per_item, item_sets or bool(per_item)
         # The one table of `doctor_rollback._LINE_TABLES` that holds a line with items.
         self.item_reads, self.line_table = item_reads, line_table
-        # Whether a conversation turn carries a label set, and an evidence row is stored
-        # in a shadow.
+        # Whether a conversation turn carries a label set, and a capture's evidence row or
+        # chunk is stored in a shadow.
         self.turns, self.capture_turns = turns, capture_turns
         self.line_reads: list[str] = []
         self.question_lines = question_lines
@@ -118,7 +118,7 @@ class FakeCH:
             raise ConnectionError("connection refused")
         if sql.startswith(doctor_rollback._LABELLED_TURN):
             return [{"1": 1}] if self.turns else []
-        if sql == doctor_rollback._SHADOW_EVIDENCE:
+        if sql == doctor_rollback._SHADOW_TURNS:
             return [{"1": 1}] if self.capture_turns else []
         if "FROM loom.run_reads" in sql:
             return [{"1": 1}] if self.item_reads else []
@@ -224,16 +224,16 @@ def test_a_target_that_erases_a_captures_turns_apart_checks_nothing_more() -> No
 
 
 @pytest.mark.parametrize("target", [TURN_PER_ITEM_MIGRATION, CAPTURE_TURNS_MIGRATION - 1])
-def test_below_the_capture_turns_release_an_evidence_row_in_a_shadow_fails(target: int) -> None:
-    """A build whose session erasure reads a session's evidence rows in its target alone,
-    and whose person erasure leaves the turns stored beside a fact it erases, would leave a
-    capture's turns stored apart behind and pass its census."""
+def test_below_the_capture_turns_release_a_captures_turn_in_a_shadow_fails(target: int) -> None:
+    """A build whose session erasure reads a session's evidence rows in its target alone and
+    deletes none of its chunks, and whose person erasure leaves the turns stored beside a
+    fact it erases, would leave a capture's turns stored apart behind and pass its census."""
     ch = FakeCH(bots=[_bot("x")], per_item=1, turns=True, capture_turns=True)
     lines = _lines(target, ch)
     assert list(lines) == ["rollback_target", "rollback_capture_turns"]
     grade, detail = lines["rollback_capture_turns"]
     assert grade == FAIL and f"below migration {CAPTURE_TURNS_MIGRATION}" in detail
-    assert ch.sent == [doctor_rollback._SHADOW_EVIDENCE]
+    assert ch.sent == [doctor_rollback._SHADOW_TURNS]
     assert _lines(target, FakeCH())["rollback_capture_turns"] == (
         PASS,
         "no capture's turns are stored in a shadow",
@@ -244,21 +244,36 @@ def test_below_the_capture_turns_release_an_evidence_row_in_a_shadow_fails(targe
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
-def test_the_capture_turns_read_finds_an_evidence_row_in_a_shadow_alone() -> None:
-    """Fails when the read counts a target's evidence rows, which every build erases, or
-    misses one stored in a derived shadow."""
-    columns = "(org, namespace, agent, session_id, content, content_sha256)"
+@pytest.mark.parametrize(
+    ("table", "namespace", "source", "found"),
+    [
+        ("memory_evidence", "eng", "", False),
+        ("memory_evidence", "eng~derived", "", True),
+        ("memory_chunks", "eng", "memory.set_from_messages:s1", False),
+        ("memory_chunks", "eng~derived", "memory.set_from_messages:s1", True),
+        ("memory_chunks", "eng~derived", "memory.set:k1", False),
+    ],
+    ids=["target-turn", "shadow-turn", "target-chunk", "shadow-chunk", "shadow-long-value"],
+)
+def test_the_capture_turns_read_finds_a_captures_turn_in_a_shadow_alone(
+    table: str, namespace: str, source: str, found: bool
+) -> None:
+    """Fails when the read counts a target's evidence row or chunk, which every build
+    erases, or a long value's chunk in a shadow, which no capture stored; or misses a
+    capture's evidence row or raw-turn chunk stored in a derived shadow, which an older
+    build's session erasure would leave once the session's evidence rows are gone."""
     sha = "0" * 64
-
-    def seed(namespace: str) -> str:
-        return (
-            f"INSERT INTO loom.memory_evidence {columns} "
-            f"VALUES ('acme', '{namespace}', 'a', 's1', 'turn', '{sha}')"
-        )
-
-    sql = doctor_rollback._SHADOW_EVIDENCE
-    assert clickhouse_local.run([ddl("memory_evidence"), seed("eng")], sql, {}) == []
-    assert len(clickhouse_local.run([ddl("memory_evidence"), seed("eng~derived")], sql, {})) == 1
+    seeds = {
+        "memory_evidence": "INSERT INTO loom.memory_evidence"
+        " (org, namespace, agent, session_id, content, content_sha256)"
+        f" VALUES ('acme', '{namespace}', 'a', 's1', 'turn', '{sha}')",
+        "memory_chunks": "INSERT INTO loom.memory_chunks"
+        " (org, namespace, agent, session_id, content, content_sha256, source_url)"
+        f" VALUES ('acme', '{namespace}', 'a', 's1', 'turn', '{sha}', '{source}')",
+    }
+    tables = [ddl("memory_evidence"), ddl_less_vector_codec("memory_chunks")]
+    rows = clickhouse_local.run([*tables, seeds[table]], doctor_rollback._SHADOW_TURNS, {})
+    assert len(rows) == found
 
 
 def test_a_target_whose_checks_carry_removals_checks_the_kept_versions_and_option() -> None:

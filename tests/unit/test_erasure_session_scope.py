@@ -430,10 +430,13 @@ def test_a_session_s_census_reaches_the_turns_stored_in_the_derived_shadow(
     """Fails when the session census counts the session's evidence rows or thread in its
     namespace alone: a capture that per-item reads attribute stores its turns in the
     namespace's derived shadow, as a thread stores a turn drawn from per-item reads, which
-    the census would pass with them live. The queued windows and the user corrections,
-    which no capture stores there, are counted in the namespace. Each predicate is the
-    table's own (`table_session_pred`), which the step and the rebuild-copy count read.
-    Under the Postgres authority, so the projection of its message heads is counted too."""
+    the census would pass with them live. Fails too when it counts no raw-turn chunk such a
+    capture stored there, which a person erasure finds only through the evidence rows the
+    session's erasure deletes, or counts a long value's chunk there or a chunk of the
+    namespace. The queued windows and the user corrections, which no capture stores there,
+    are counted in the namespace. Each predicate is the table's own (`table_session_pred`),
+    which the step and the rebuild-copy count read. Under the Postgres authority, so the
+    projection of its message heads is counted too."""
     from server.core import pg
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
@@ -443,6 +446,10 @@ def test_a_session_s_census_reaches_the_turns_stored_in_the_derived_shadow(
         assert by_table[table] == table_session_pred(table), table
     for table in ("loom.memory_extraction_queue", "loom.memory_user_corrections"):
         assert _WITH_SHADOW not in by_table[table], table
+    assert by_table["loom.memory_chunks"] == (
+        "namespace = concat({ns:String}, '~derived')"
+        " AND startsWith(source_url, 'memory.set_from_messages') AND session_id = {sid:String}"
+    )
 
 
 async def test_the_session_step_deletes_the_turns_stored_in_the_derived_shadow(
@@ -495,6 +502,10 @@ async def test_the_session_census_counts_the_session_s_rows_only(
             ", session_namespace, expires_at",
             ", {ns:String}, now() + INTERVAL 1 DAY",
         ),
+        "loom.memory_chunks": (
+            ", embedding, source_url",
+            ", arrayWithConstant(3072, 0.), 'memory.set_from_messages:s1'",
+        ),
     }
     for table, column in SESSION_TABLES.items():
         named, value = extra.get(table, ("", ""))
@@ -527,13 +538,23 @@ async def test_the_session_census_counts_the_session_s_rows_only(
                 {"ns": namespace, "base": base, "key": key},
             )
     # A capture that per-item reads attribute stores its turns in the derived shadow: s1's
-    # there is the session's, s1's of another namespace's shadow is not.
+    # there is the session's, s1's of another namespace's shadow is not. Its raw-turn chunks
+    # are counted there alone, the namespace's own chunks above none, and a long value's
+    # chunk there under the same session id (a chunk of its own key) is not counted.
     for namespace in (f"{NS}~derived", "other~derived"):
         await ch.execute(
             "INSERT INTO loom.memory_evidence (org, namespace, session_id)"
             " VALUES ('o', {ns:String}, 's1')",
             {"ns": namespace},
         )
+        for index, source in enumerate(("memory.set_from_messages:s1", "memory.set:k1")):
+            await ch.execute(
+                "INSERT INTO loom.memory_chunks"
+                " (org, namespace, session_id, chunk_index, source_url, embedding)"
+                " SELECT 'o', {ns:String}, 's1', {i:UInt32}, {source:String},"
+                " arrayWithConstant(3072, 0.)",
+                {"ns": namespace, "i": index, "source": source},
+            )
     counts = await erasure_census.table_residue(ORG, "session", _scope(), ch=ch)  # type: ignore[arg-type]
     expected = {**dict.fromkeys(counted, 1), "loom.memory_evidence": 2}
     assert {t: counts[t] for t in counted} == expected
@@ -608,7 +629,11 @@ async def test_failed_step_resumes(monkeypatch: pytest.MonkeyPatch) -> None:
         input=input, row=row, erasure_id=erasure_id, requested_at=now, previously_completed=set()
     )
     assert out.status == "failed"
-    assert out.steps_completed == ["class_vectors.drop_conversations", "conversations.tombstone"]
+    assert out.steps_completed == [
+        "class_vectors.drop_conversations",
+        "conversations.tombstone",
+        "memory_chunks.tombstone",
+    ]
     ran.clear()
     result = recovery.RecoveryResult()
     await recovery._resume_one(

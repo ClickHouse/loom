@@ -18,6 +18,7 @@ from server.llm import customer
 from server.memory.app.projection_errors import record_input_projection_failure
 from server.memory.app.sensitive_passages import embed_chunks_of
 from server.memory.domain import chunk_shape
+from server.memory.domain.set_chunk_session import CAPTURE_SOURCE
 
 log = logging.getLogger(__name__)
 
@@ -326,9 +327,7 @@ async def write_memory_chunks(
     session_id = getattr(input, "session_id", "") or uuid.uuid4().hex
     parent_keys = list(dict.fromkeys(k for k in (parent_memory_keys or []) if k))
     parent_memory_key = next((k for k in parent_keys if k), "")
-    source_resource_id = (
-        f"memory.set_from_messages:{session_id}" if session_id else "memory.set_from_messages"
-    )
+    source_resource_id = f"{CAPTURE_SOURCE}:{session_id}" if session_id else CAPTURE_SOURCE
 
     now = naive_utc_now()
     evidence_line_refs = message_line_evidence_refs(msgs, evidence_ids or [])

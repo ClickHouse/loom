@@ -161,6 +161,7 @@ SESSION_TABLES: dict[str, str] = {
     "loom.conversation_embeddings": "thread_id",
     "loom.conversation_states": "thread_id",
     "loom.memory_evidence": "session_id",
+    "loom.memory_chunks": "session_id",  # a capture's, in the derived shadow alone
     "loom.memory_extraction_queue": "session_id",
     "loom.memory_user_corrections": "session_id",
     "loom.memory_suggestion_jobs": "session_id",
@@ -190,6 +191,11 @@ SESSION_SHADOW_TABLES = frozenset(
         "loom.memory_evidence",
     }
 )
+# The tables whose session rows the session predicate reads in the namespace's derived
+# shadow alone: the raw-turn chunks such a capture stores there beside its evidence rows,
+# through which alone a person erasure finds a chunk's user (`apart_turns`), so they go
+# with those rows.
+SESSION_SHADOW_ONLY_TABLES = frozenset({"loom.memory_chunks"})
 # The second session a row of a table above names, by the same rule: a request's asker,
 # where `session_id` is the memory's.
 _SECOND_SESSION: dict[str, str] = {"loom.memory_change_requests": "asked_session"}

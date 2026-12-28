@@ -4673,11 +4673,12 @@ Follow its lines:
   roll forward instead.
 - `rollback_capture_turns`, below the release that erases the turns a capture drawn from
   per-item reads stores with its facts in a derived shadow (migration 506), fails while
-  `loom.memory_evidence` holds a row in a derived shadow: the older build's session
-  erasure reads a session's evidence rows in its target alone, and its person erasure
+  `loom.memory_evidence` holds a row in a derived shadow, or `loom.memory_chunks` a
+  capture's raw-turn chunk there: the older build's session erasure reads a session's
+  evidence rows in its target alone and deletes none of its chunks, and its person erasure
   leaves the turns stored beside a fact it erases, so either leaves those turns behind and
   passes its census. Its read waits up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too. Erase
-  those sessions first, or roll forward instead.
+  those sessions first, which deletes both, or roll forward instead.
 
 Ledger rows for private namespaces may be absent; the audit rows of `memory.set`,
 `knowledge.upsert`, `memory.copy_to` and `memory.cross_promote` cover those writes, and

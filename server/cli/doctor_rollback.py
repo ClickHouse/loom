@@ -54,12 +54,12 @@ deleted, so the check refuses while a turn carries a label set. Below the releas
 erases the turns a capture drawn from per-item reads stores with its facts in a derived
 shadow (`label_scope.CAPTURE_TURNS_MIGRATION`) a build's session and person erasures
 leave those turns behind and pass their census, so the check refuses while an evidence
-row is stored in a shadow. Every line reads with the deployment's credentials:
-ClickHouse, and the registered bots, the memory and document rows not yet delivered to
-ClickHouse, the working-memory blocks, the thread heads, the label sets, the item reads,
-the tasks, the unsent task events and the source registry from Postgres under the
-Postgres authority, which holds them there. It needs no running server
-(docs/operations/upgrades.md).
+row or a capture's raw-turn chunk is stored in a shadow. Every line reads with the
+deployment's credentials: ClickHouse, and the registered bots, the memory and document
+rows not yet delivered to ClickHouse, the working-memory blocks, the thread heads, the
+label sets, the item reads, the tasks, the unsent task events and the source registry
+from Postgres under the Postgres authority, which holds them there. It needs no running
+server (docs/operations/upgrades.md).
 """
 
 from __future__ import annotations
@@ -102,6 +102,7 @@ from server.core.label_scope import (
 from server.knowledge.domain.item_links import ENDS_TABLE
 from server.knowledge.domain.link_checks import LINK_CHECK_LABELS_MIGRATION, LINK_CHECKS_MIGRATION
 from server.knowledge.domain.source_controls import DISCLOSURE_MIGRATION
+from server.memory.domain.set_chunk_session import CAPTURE_SOURCE
 from server.memory.domain.trust import subject_of
 from server.memory.store.pg_memory import MEMORY_ROW
 from server.settings import settings
@@ -331,9 +332,14 @@ _LINE_TABLES = tuple(sorted(LINE_TABLES))
 _TASK_LINE = "SELECT 1 FROM {table} WHERE item_set_id != 0 LIMIT 1"
 # A conversation turn stored with a label set: only one drawn from per-item reads is.
 _LABELLED_TURN = "SELECT 1 FROM loom.conversations WHERE label_set_id != 0 LIMIT 1"
-# An evidence row stored in a derived shadow: only a capture drawn from per-item reads
-# stores its turns there, beside the facts it stores apart.
-_SHADOW_EVIDENCE = f"SELECT 1 FROM loom.memory_evidence WHERE {naming.shadow_name_sql()} LIMIT 1"
+# A capture's turn stored in a derived shadow, an evidence row or a raw-turn chunk: only a
+# capture drawn from per-item reads stores them there, beside the facts it stores apart. A
+# long value's chunks there carry its key's source.
+_SHADOW_TURNS = (
+    f"SELECT 1 FROM loom.memory_evidence WHERE {naming.shadow_name_sql()} LIMIT 1 UNION ALL "
+    f"SELECT 1 FROM loom.memory_chunks WHERE {naming.shadow_name_sql()}"
+    f" AND startsWith(source_url, '{CAPTURE_SOURCE}') LIMIT 1"
+)
 # The same for the tasks the Postgres twin holds, and for the events its outbox has not
 # sent yet, whose line is a key of the event's JSON text (`pg_task_outbox.encode`) until
 # it reaches loom.task_events. The text is matched, not cast to jsonb, which refuses the
@@ -875,14 +881,15 @@ def _turns_line(query: Query) -> Line:
 
 
 def _capture_turns_line(query: Query) -> Line:
-    """FAIL while an evidence row is stored in a derived shadow: a build below
-    `CAPTURE_TURNS_MIGRATION` erases a session's evidence rows in its target alone and
-    leaves the turns stored beside a fact its person erasure erases, and passes its census
-    either way. The evidence rows are in ClickHouse under either memory authority."""
+    """FAIL while a capture's evidence row or raw-turn chunk is stored in a derived shadow:
+    a build below `CAPTURE_TURNS_MIGRATION` erases a session's evidence rows in its target
+    alone and none of its chunks, and leaves the turns stored beside a fact its person
+    erasure erases, and passes its census either way. Both tables are in ClickHouse under
+    either memory authority."""
     try:
-        held = bool(query(_SHADOW_EVIDENCE, {}))
+        held = bool(query(_SHADOW_TURNS, {}))
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
-        return ("rollback_capture_turns", FAIL, f"could not read the evidence rows: {e}")
+        return ("rollback_capture_turns", FAIL, f"could not read the capture turns: {e}")
     if not held:
         return ("rollback_capture_turns", PASS, "no capture's turns are stored in a shadow")
     return (
@@ -1015,8 +1022,8 @@ def rollback_checks(
     writers', the labelled state's (in Postgres too), the derived rows' and the link target
     checks' reads wait up to `doctor_rollback_scan_timeout_s` seconds, as does the
     working-memory blocks' read on ClickHouse, the per-item rows', the kept versions' and
-    the per-item reads', the task lines', the question lines', the turns' and the evidence
-    rows'; the registry's reads and the source disclosure options' wait 10 seconds.
+    the per-item reads', the task lines', the question lines', the turns' and the capture
+    turns'; the registry's reads and the source disclosure options' wait 10 seconds.
     `query`, `bots`, `pg_heads` (the Postgres thread heads that carry removals) and
     `pg_query` (the rows not yet delivered, the label sets, the item reads, the bots that
     keep contexts apart, the tasks, the unsent task events and the source registry under

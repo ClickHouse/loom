@@ -45,14 +45,17 @@ from server.core.ch_params import (
 )
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
+from server.core.naming import shadow_of
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema.preflight import ACCESS_DENIED, lacks
 from server.core.state_keys import org_parts, scope_of
 from server.core.vectors.index import methods, pg_state
+from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import COPY_FILL_LIMIT_SECONDS
 from server.core.vectors.index.state import fill_wait_sql
 from server.erasure.domain.scopes import (
     ERASED,
+    ERASURE_ACTOR,
     MEMORY_ACTS,
     MEMORY_PRINCIPALS,
     RESOLVER,
@@ -142,6 +145,7 @@ from server.memory.domain.link_suggestions import JOBS_TABLE, REJECTIONS_TABLE
 from server.memory.domain.link_suggestions import TABLE as SUGGESTIONS_TABLE
 from server.memory.domain.refusals import CAPTURE_SKEW_S
 from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX
+from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX
 from server.observability.event_args import (
     _MAX_IDENT_CHARS,
     IDENTIFIER_KEYS,
@@ -1975,6 +1979,28 @@ async def delete_memory_chunks_by_user(
             ch=ch,
         )
     return total
+
+
+async def delete_memory_chunks_by_session(
+    org: str, namespace: str, session_id: str, *, ch: _CHClient | None = None
+) -> int:
+    """Delete the raw-turn chunks a capture stored in the namespace's derived shadow beside
+    its evidence rows (`table_session_pred`), which a person erasure binds them to: before
+    those rows, so none outlives them. Then the shadow's memory chunk index, which holds
+    copies of their vectors, is asked to be built again without them. Returns rows
+    deleted."""
+    deleted = await delete_scoped(
+        "loom.memory_chunks",
+        org=org,
+        scope_where=table_session_pred("loom.memory_chunks"),
+        params={"ns": namespace, "sid": session_id},
+        ch=ch,
+    )
+    if deleted:
+        await index_state.request_purge(
+            MEMORY_CHUNK_INDEX, org, shadow_of(namespace), actor=ERASURE_ACTOR, ch=ch
+        )
+    return deleted
 
 
 async def delete_memory_chunks_by_namespace(

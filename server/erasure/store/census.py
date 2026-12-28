@@ -216,7 +216,8 @@ class Substrate:
     # The step that owns the table in the session scope; "" → not counted there. The
     # session's rows are found by the table's session predicate (`table_session_pred`, by
     # `scopes.SESSION_TABLES`, in the derived shadow too for a table of
-    # `scopes.SESSION_SHADOW_TABLES`), or org-wide when `ns_pred` is "1", or by
+    # `scopes.SESSION_SHADOW_TABLES`, there alone for one of
+    # `scopes.SESSION_SHADOW_ONLY_TABLES`), or org-wide when `ns_pred` is "1", or by
     # `session_where` for a table that has no session column.
     session_step: str = ""
     session_where: str | None = None
@@ -464,11 +465,14 @@ _CENSUS: tuple[Substrate, ...] = (
         "change_requests.delete",
         session_step="change_requests.delete",
     ),
+    # A session scope counts a capture's chunks in the derived shadow alone
+    # (`scopes.SESSION_SHADOW_ONLY_TABLES`).
     Substrate(
         "loom.memory_chunks",
         f"({USER_CHUNKS} OR {USER_SUMMARY_CHUNKS})",
         "memory_chunks.tombstone",
         "memory_chunks.tombstone",
+        session_step="memory_chunks.tombstone",
     ),
     Substrate(
         "loom.memory_belief_sources",

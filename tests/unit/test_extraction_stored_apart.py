@@ -452,8 +452,8 @@ async def test_the_turns_of_an_attributed_call_are_held_while_a_replica_cannot_e
     )
     turns = await handler._turns(request, Attribution(_kept("p1"), "p1"))
     assert turns.held and turns.apart and turns.label is None
-    evidence = handler._evidence_write(turns, [{"role": "user", "content": TEXT}], None)
-    assert await evidence(True) == []
+    evidence = handler._EvidenceWrite.start(turns, [{"role": "user", "content": TEXT}], None)
+    assert await evidence.ids(fact_stored_apart=True) == []
     evidence_write.assert_not_called()
     record_write.assert_not_called()
     assert degradations.current() == [
@@ -686,7 +686,8 @@ async def test_a_person_erasure_takes_the_turns_a_labelled_call_stored_beside_a_
         apart=frozenset({"k1"}),
         attributed=True,
     )
-    evidence_ids = await handler._evidence_write(turns, msgs, None)(True)
+    evidence = handler._EvidenceWrite.start(turns, msgs, None)
+    evidence_ids = await evidence.ids(fact_stored_apart=True)
     await project(request, msgs, state, evidence_ids, turns)
     key = (shadow, "a", "p1", "s1", "k1")
     left = {"loom.memory_chunks": 1, "loom.memory_evidence": 1}

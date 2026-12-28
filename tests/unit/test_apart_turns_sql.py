@@ -15,7 +15,7 @@ that links one capture's chunks to another capture's turns of the shared session
 person's capture of the same text in the session, whose chunk shares the erased one's key,
 deleted with it, before a merge or once the merge kept theirs; a chunk stored under the
 call's user left, and counted as gone, when the erased fact is kept for a person under
-another user.
+another user, or when the session's erasure deleted the evidence row of its turn first.
 """
 
 from __future__ import annotations
@@ -29,8 +29,11 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.core.naming import shadow_of
+from server.erasure.domain.scopes import ERASURE_ACTOR
+from server.erasure.store import steps_memory
 from server.memory.app import chunk_projection, derived_erasure
 from server.memory.app import projection_failures as pf
+from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX
 from server.memory.store import apart_turns, redaction
 from tests.unit.clickhouse_local import (
     CLICKHOUSE,
@@ -88,7 +91,8 @@ def _setup(
         f"('o', '{SHADOW}', 's1', {i}, repeat('{sha}', 64), '{_id(e)}')" for i, sha, e, _u in copies
     )
     chunks = ", ".join(
-        f"('o', '{ns}', 'a', '{user}', 's1', {i}, repeat('{sha}', 64), 'said', {VECTOR}, 'm')"
+        f"('o', '{ns}', 'a', '{user}', 's1', {i}, repeat('{sha}', 64), 'said', {VECTOR}, 'm',"
+        " 'memory.set_from_messages:s1')"
         for ns, i, sha, user in [
             *((SHADOW, i, sha, user) for i, sha, _e, user in copies),
             ("eng", 0, "a", "p1"),
@@ -112,7 +116,7 @@ def _setup(
         "INSERT INTO loom.memory_chunk_sources (org, namespace, session_id, chunk_index,"
         f" content_sha256, evidence_id) VALUES {sources}",
         "INSERT INTO loom.memory_chunks (org, namespace, agent, user_id, session_id, chunk_index,"
-        f" content_sha256, content, embedding, embedding_model) VALUES {chunks}",
+        f" content_sha256, content, embedding, embedding_model, source_url) VALUES {chunks}",
     ]
 
 
@@ -225,6 +229,30 @@ async def test_a_fact_kept_for_a_person_takes_the_chunks_stored_under_the_calls_
     assert await derived_erasure.purge_turns("o", [(KEY, 1)]) == 2
     assert await derived_erasure.turns_left("o", [(KEY, 1)]) == {}
     assert await _left(ch) == ([], [("eng", 0, "a")])
+
+
+async def test_a_session_erasure_takes_the_chunks_with_the_evidence_rows_they_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """p1's fact `k1`, kept for p1, of a call that stored its turn and the chunk copying it
+    under the request's user '-'. The session's erasure deletes that chunk before the
+    turn's evidence row: once the row is gone, p1's erasure would bind the chunk to p1, and
+    neither delete nor count it. The chunk of the namespace itself stays."""
+    ch = KeptCH(
+        tmp_path,
+        *_setup(_FACTS[:1], _LINKS[:1], [(0, "a", 1, "-")], [(SHADOW, 1)]),
+        ddl("memory_extraction_queue"),
+        ddl("memory_user_corrections"),
+    )
+    _census_on(monkeypatch, ch)
+    purged = AsyncMock()
+    monkeypatch.setattr(steps_memory.index_state, "request_purge", purged)
+    assert await steps_memory.delete_memory_chunks_by_session("o", "eng", "s1", ch=ch) == 1
+    # The shadow's chunk index holds copies of the deleted chunk's vector.
+    purged.assert_awaited_once_with(MEMORY_CHUNK_INDEX, "o", SHADOW, actor=ERASURE_ACTOR, ch=ch)
+    assert await steps_memory.delete_raw_evidence_by_session("o", "eng", "s1", ch=ch) == 1
+    assert await _left(ch) == ([], [("eng", 0, "a")])
+    assert await derived_erasure.turns_left("o", [(KEY, 1)]) == {}
 
 
 async def test_the_chunks_of_a_turn_whose_evidence_row_is_gone_go_under_the_facts_user(
