@@ -43,7 +43,8 @@ READS_PER_S = 1.0
 IN_FLIGHT = 24
 TIMEOUT_S = 60.0
 # How long a call the servers refuse for now is sent again: a preload call, a person's
-# preview, a read or a search after a quiesce, and the list asked for an erasure's row.
+# preview, a read or a search after a quiesce. And the least time the list is asked for the
+# row of an erasure's last request.
 RESEND_S = 120.0
 # How long an erasure request is sent again: under the Postgres authority a web process runs
 # one saga at a time and refuses the others, and F4, which waits longer, sends one server six.
@@ -730,11 +731,12 @@ class Workload:
                 {"op": "erasure.request", "org": e.org, "id": e.id, "answer": str(a)}
             )
             final = 400 <= a.status < 500 and a.status != 429 and not a.retryable
-            lost = lost or a.unknown
+            answered = not a.unknown and (400 <= a.status < 500 or a.status == 503)
+            unsure = not (a.unsent or answered)
+            lost = lost or unsure
             if final and not lost:
                 break
-            answered = not a.unknown and (400 <= a.status < 500 or a.status == 503)
-            again = time.monotonic() + (0.0 if a.unsent or answered else LOST_S)
+            again = time.monotonic() + (LOST_S if unsure else 0.0)
             # The list answers for the last request too, and for an earlier one whose answer
             # was lost.
             until = max(end, time.monotonic() + RESEND_S)
@@ -1239,17 +1241,12 @@ class Workload:
         return memory, documents
 
     async def _retry(self, call: Callable[[], Awaitable[Answer]]) -> Answer:
-        """A read after the quiesce, retried through a transient refusal; the last answer. One
-        whose caller is refused says nothing of the row, so it fails the run. A
-        rate limit refuses for as long as the gate reads faster than it refills, so only its
-        429 is waited out for RESEND_S."""
+        """A read after the quiesce, sent again for RESEND_S while the servers refuse it for
+        now, such as for its rate; the last answer. One whose caller is refused says nothing
+        of the row, so it fails the run."""
         end = time.monotonic() + RESEND_S
         a = await call()
-        tries = 0
-        while a.status in (0, 429, 502, 503, 504) or a.retryable:
-            tries += a.status != 429
-            if tries > 5 or (a.status == 429 and time.monotonic() > end):
-                break
+        while (a.status in (0, 429, 502, 503, 504) or a.retryable) and time.monotonic() <= end:
             await asyncio.sleep(2.0)
             a = await call()
         if a.status in (0, 401, 403, 429) or a.status >= 500 or a.retryable:

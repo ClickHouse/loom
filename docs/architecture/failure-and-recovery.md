@@ -1802,7 +1802,8 @@ The gate passes on zero violations of these checks:
   present or wholly absent. During a fault a read of a key returns the version acknowledged
   before it began or a later one, or reports the shortfall in its `coverage` or `degraded`.
   After the writers stop a keyed `memory.search` finds each of a sample of the keys, and of
-  the writes answered within 60 s of a fault, within 60 s. A write answered `pending` has
+  the writes answered within 60 s of a fault, within 60 s of the first search answered;
+  searches refused for 120 s on end fail the check too. A write answered `pending` has
   120 s more: a fault can lose the step that stores its search document
   ([a verdict reached after the answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)),
   and the embedding worker takes its row (by its orphan scan, or by filling a revision's
@@ -1811,7 +1812,8 @@ The gate passes on zero violations of these checks:
 - **No resurrected erased row.** Each erasure has a cut: when its request was sent and when
   its completion was observed. No row of its scope holds a write acknowledged before the
   cut, no read that began after completion returns one, and the census of a scope whose
-  writers stopped at the request counts zero once the deliveries drain.
+  writers stopped at the request counts zero once the deliveries drain. An erasure that no
+  server took fails the gate.
 - **No cross-org read.** Every result carries only its reader's org's sentinels. The leakage
   file `tests/integration/test_cross_principal_leakage.py` also runs whole against the
   replicated deployments, where a skip fails the gate.
@@ -1845,7 +1847,7 @@ the gate releases the held statements and judges the other checks, not the stale
 A run also fails on a phase past its budget or when the host's memory use, sampled every
 five seconds, peaks above 12 GB. It reports, not gates, what the preload stored, each
 fault's stop time and 5xx answers by code, the writes it met by outcome, the erasures sent
-for it that a server took only after its heal or never, each contended erasure's saga
+for it that a server took only after its heal, each contended erasure's saga
 status at the kill and the writes that saga met, the failover rebuild and reconcile times,
 and the copies of an erased write found outside the erasure's scope.
 

@@ -280,28 +280,31 @@ async def test_the_last_request_may_have_its_saga_though_it_was_refused(
     assert (e.state, e.ref) == ("completed", "e-1")
 
 
+@pytest.mark.parametrize("registered", [True, False])
+@pytest.mark.parametrize(
+    "lost", [Answer(0, None, "CONNECTION", unknown=True), Answer(504, None, "BACKEND_TIMEOUT")]
+)
 async def test_a_request_refused_for_good_after_a_lost_answer_may_have_a_saga(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    lost: Answer, registered: bool, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """The first send's row can come after the second send, which the server then refuses
-    for what the first saga did."""
+    for what the first saga did. With no row the refusal stands, and nothing is sent again."""
     load = Workload(7, {"A": "http://a"}, tmp_path)
-    sends = [
-        Answer(0, None, "CONNECTION", unknown=True),
-        Answer(409, None, "PREVIEW_STALE"),
-    ]
+    sends = [lost, Answer(409, None, "PREVIEW_STALE")]
     done = {"erasure_id": "e-1", "status": "completed"}
 
     async def call(_url: str, op: str, _body: Any, **_: Any) -> Answer:
         if op == "erasure.request":
             return sends.pop(0)
-        return Answer(200, {"results": [] if sends else [{**done, "reference": "fg-1"}], **done})
+        rows = [{**done, "reference": "fg-1"}] if registered and not sends else []
+        return Answer(200, {"results": rows, **done})
 
     monkeypatch.setattr(load.client, "call", call)
     with idle_time(asyncio.get_running_loop(), ManualClock()):
         e = await load.erase("user_id", "fg-a", "u-1")
     await load.client.close()
-    assert (e.state, e.ref) == ("completed", "e-1")
+    assert not sends
+    assert (e.state, e.ref) == (("completed", "e-1") if registered else ("refused", ""))
 
 
 @_REFUSALS
@@ -713,10 +716,12 @@ async def test_a_refused_read_after_the_quiesce_is_no_absent_row(
     async def call() -> Answer:
         return answers.pop(0)
 
-    with idle_time(asyncio.get_running_loop(), ManualClock()):
+    clock = ManualClock()
+    monkeypatch.setattr(workload, "time", SimpleNamespace(monotonic=clock.monotonic))
+    with idle_time(asyncio.get_running_loop(), clock):
         if retryable:
             assert (await load._retry(call)).status == 200
-            answers = [refusal] * 7
+            answers = [refusal] * 100
         with pytest.raises(RuntimeError, match="403"):
             await load._retry(call)
     await load.client.close()
@@ -731,13 +736,15 @@ async def test_a_read_after_the_quiesce_waits_out_a_rate_limit(
     async def call() -> Answer:
         return answers.pop(0)
 
-    with idle_time(asyncio.get_running_loop(), ManualClock()):
+    clock = ManualClock()
+    monkeypatch.setattr(workload, "time", SimpleNamespace(monotonic=clock.monotonic))
+    with idle_time(asyncio.get_running_loop(), clock):
         assert (await load._retry(call)).status == 200
-        answers = [Answer(503, None)] * 7
+        answers = [Answer(503, None)] * 100
         with pytest.raises(RuntimeError, match="503"):
             await load._retry(call)
     await load.client.close()
-    assert len(answers) == 1
+    assert len(answers) == 38  # one every 2 s, for 120 s and once past it
 
 
 async def test_the_readback_asks_for_a_document_of_each_namespace_in_turn(

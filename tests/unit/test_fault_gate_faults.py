@@ -43,6 +43,7 @@ def test_stop_times_count_what_a_fault_met() -> None:
     marks = [("F2.outage", "open", 1.0), ("F2.outage", "heal", 5.0)]
     marks += [("F2.late", "open", 10.0), ("F2.late", "heal", 20.0)]
     writes = [_write(1, 9.8, 0), _write(2, 12.0, 200), _write(3, 9.0, 200), _write(4, 21.0, 200)]
+    writes += [_write(5, 13.0, 429), _write(6, 14.0, 403)]
     erasures = [
         Erasure(5, "user_id", "fg-a", "u", 12.0, asked=12.0, accepted=12.5),
         Erasure(6, "session", "fg-a", "s", 25.0, asked=8.0, accepted=25.0),
@@ -51,7 +52,7 @@ def test_stop_times_count_what_a_fault_met() -> None:
     ]
     out = stop_times(marks, writes, erasures)
     met = out["F2.late"]
-    assert (met["acknowledged"], met["unknown_outcome"]) == (1, 1)
+    assert (met["acknowledged"], met["unknown_outcome"], met["refused"]) == (1, 1, 2)
     assert met["erasures_taken_after_heal"] == ["session"]
     assert met["erasures_never_taken"] == ["namespace"]
     assert out["F2.outage"]["erasures_taken_after_heal"] == []
