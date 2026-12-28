@@ -55,9 +55,11 @@ from typing import Any, Final
 
 from server.auth import authz, machines, namespace_labels, sharing
 from server.auth.context import current_auth
+from server.auth.fail_closed import note_answered_unverified
 from server.auth.sign_in_client import is_dashboard_session
 from server.core import audit_label, governance_journal, label_scope, naming
 from server.core.datetimes import iso_utc_ms
+from server.core.error_summary import error_summary
 from server.core.errors import (
     DISCLOSURE_NO_TARGET_TEXT,
     DISCLOSURE_NOTHING_TEXT,
@@ -72,6 +74,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.label_scope import ItemRef
+from server.core.logging_config import log_value
 from server.identity.app import readers
 from server.identity.domain import widening
 from server.knowledge.app import item_check
@@ -194,13 +197,19 @@ def person_session() -> bool:
     return label_rules.writer_of(run_reads.claims_of(auth)) == ("person", "person")
 
 
-async def may_disclose(org: str, items: Sequence[ItemRef], *, decision: bool = False) -> bool:
+async def may_disclose(
+    org: str, items: Sequence[ItemRef], *, decision: bool = False
+) -> bool | None:
     """The one rights check of a disclosure of `items`: for every item, the caller holds
     the declassify role on the collection its mirror mirrors (on that collection, not on
     the target), every item's list admits the caller, and the item's source allows
     disclosure. Each fact is read once per request; with `decision` (a preview or a
     confirm, `decide`), as decision statements with sequential consistency, else (a row's
-    facts) as plain reads. False for no item, and when a fact cannot be read."""
+    facts) as plain reads. False for no item; None when a read fails (the mirrors'
+    collections, the declassify role's settings and groups, the items' sources and their
+    controls), which holds no right either. The declassify reach and the item check mark
+    the request themselves and answer False for a grant they cannot verify or a list they
+    cannot read."""
     wanted = list(dict.fromkeys(items))
     if not wanted:
         return False
@@ -213,10 +222,10 @@ async def may_disclose(org: str, items: Sequence[ItemRef], *, decision: bool = F
                 return False
         if len(await namespace_labels.items_admitted(org, wanted)) != len(wanted):
             return False
+        return len(await item_check.disclosable(org, wanted, decision=decision)) == len(wanted)
     except Exception as e:  # noqa: BLE001 — a right that cannot be read is not held
-        log.warning("disclosure rights unread: %s", type(e).__name__)
-        return False
-    return len(await item_check.disclosable(org, wanted, decision=decision)) == len(wanted)
+        log.warning("disclosure rights of %s unread: %s", log_value(org), error_summary(e))
+        return None
 
 
 async def _declassifies(org: str, collection: str) -> bool:
@@ -230,9 +239,12 @@ async def _declassifies(org: str, collection: str) -> bool:
     return memo[(org, collection)]
 
 
-async def writes_target(org: str, target: str) -> bool:
-    """Whether the caller holds writer on `target`."""
-    return await authz.row_reach(org, target, Role.WRITER) is True
+async def writes_target(org: str, target: str, *, hides_answer: bool = True) -> bool:
+    """Whether the caller holds writer on `target`. A check that cannot be verified answers
+    False and marks the request the server's (`authz.row_in_scope`), so a disclosure it
+    refuses is the server's refusal; `hides_answer=False` for a row's facts, which are
+    served whole either way."""
+    return await authz.row_in_scope(org, target, Role.WRITER, hides_answer=hides_answer)
 
 
 async def _allowed(subject: Subject) -> None:
@@ -245,7 +257,11 @@ async def _allowed(subject: Subject) -> None:
         raise AuthInsufficientError(
             DISCLOSURE_SESSION_TEXT.format(target=target), reason="disclosure_not_allowed"
         )
-    if not await may_disclose(subject.org, subject.items, decision=True):
+    rights = await may_disclose(subject.org, subject.items, decision=True)
+    if rights is not True:
+        if rights is None:
+            # A right that could not be read refuses as one not held: the server's refusal.
+            note_answered_unverified()
         raise AuthInsufficientError(
             DISCLOSURE_RIGHTS_TEXT.format(target=target), reason="disclosure_not_allowed"
         )
@@ -455,7 +471,7 @@ async def row_facts(
         return NO_FACTS
     try:
         item_set, items = await labels.items_of_set(org, namespace, label_set_id)
-        if not item_set or not await writes_target(org, target):
+        if not item_set or not await writes_target(org, target, hides_answer=False):
             return NO_FACTS
     except Exception as e:  # noqa: BLE001 — a row whose facts cannot be read offers no action
         log.info("disclosure facts unread: %s", type(e).__name__)
@@ -463,7 +479,7 @@ async def row_facts(
     can_share = (
         bool(label_rules.kept_person(entries)) and len(items) <= settings.write_label_max_items
     )
-    can_disclose = person_session() and await may_disclose(org, items)
+    can_disclose = person_session() and await may_disclose(org, items) is True
     return RowFacts(
         can_disclose=can_disclose,
         disclosure_target=target if can_disclose else None,

@@ -258,11 +258,11 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     names no row, id or value, so the narrowed token learns only that its write was
     refused.
 
-    An ordinary new key whose call does not wait (a call over MCP does) runs this phase
-    after its answer, once its search document is stored, against the rows stored before it
-    and pinned rows, and lands the verdict on its stored row
-    (`memory/app/set_after_answer.py`; which writes, in [a verdict reached after the
-    answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
+    An ordinary write whose call does not wait (a call over MCP does), a new key or under
+    ClickHouse alone a key's next value, runs this phase after its answer, once its search
+    document is stored, against the rows stored before it and pinned rows, and lands the
+    verdict on its stored row (`memory/app/set_after_answer.py`; which writes, in
+    [a verdict reached after the answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
 
     No verdict on the write calls an LLM. With the conflict resolver on, the peer read
     reaches down to `LOOM_MEMORY_CONFLICT_RESOLVER_MIN_SIMILARITY` (0.60), and a write
@@ -376,18 +376,21 @@ substitute a query vector when a document batch is malformed or unavailable.
 an embed failure fails the call and writes nothing; `memory.copy_to` and
 `memory.cross_promote` embed the copy the same way, from the texts `memory.set` embeds, and
 store it with its search document, so a search finds a copy once the call answers. A `high`
-copy and an `episodic` or `profile` one get no search document, as from `memory.set`. Writers
-that store a memory without its vector (`memory.promote` on an embed failure,
+copy and an `episodic` or `profile` one get no search document, as from `memory.set`.
+Writers that store a memory without its vector (`memory.promote` on an embed failure,
 `namespace.rollback`, a copy rule's run, `namespace.restore`) write a stub in the same call:
-`embedding_dim = 0` and a zero vector. A new key answered `pending` whose step after the
-answer fails or is cancelled before its search document is stored queues the row the same way
-(`memory/app/set_after_answer.py`). Under the Postgres authority a restore batch its request
-did not publish is queued by the delivery worker when it publishes the batch. The orphan scan
-of `embedding_worker` queues a memory whose key holds no live embedding row, such as a write
-that stopped before its stub, once the memory is older than
-`orphan_vector_reconcile_grace_seconds`: a younger one may be a write between its memory
-insert and its embedding insert, and a stub over that writer's vector would be filled
-without the write's conflict mark. Among the memories created in the last
+`embedding_dim = 0` and a zero vector. A write answered `pending` over a key's live value
+writes its stub in the same call, held from `embedding_worker` for
+`orphan_vector_reconcile_grace_seconds` (`embed_retry_at`) so the worker leaves it to the
+step after the answer. A step that fails or is cancelled before its search document is
+stored queues the row, as for a new key; the queue writes nothing over the held stub, which
+the worker fills once its hold ends (`memory/app/set_after_answer.py`). Under the Postgres
+authority a restore batch its request did not publish is queued by the delivery worker when
+it publishes the batch. The orphan scan of `embedding_worker` queues a memory whose key
+holds no live embedding row, such as a write that stopped before its stub, once the memory
+is older than `orphan_vector_reconcile_grace_seconds`: a younger one may be a write between
+its memory insert and its embedding insert, and a stub over that writer's vector would be
+filled without the write's conflict mark. Among the memories created in the last
 `embedding_worker_orphan_recent_seconds` the scan also queues one whose key holds live
 embedding rows, none of them the memory's text under the served model (a copy over a key
 that held a vector, whose stub write failed): the statement compares the head's content hash
@@ -1771,6 +1774,70 @@ and ends it in one transaction, which clears the request of a done one and keeps
 status, a retry makes it ready in one statement, and the status reads, the pending count
 and a session's erasure read its columns and summary, never the transcript.
 
+### The capture inbox
+
+Under the ClickHouse authority `observe.record` answers once its observation is an entry of
+`loom.capture_inbox`, a KeeperMap table: one Keeper write, where a `loom.memory` insert
+writes parts for the table and its views. The request does what the answer needs first: the
+token, the row with its identity tuple and provenance, and the protection rule's judgment of
+the caller. The answer says `queued: true`. After the answer the same request lands the row
+through the checked insert every `loom.memory` write takes (the key fences, the head read,
+the admission and the refusal check), then deletes the entry. Each row's narrative and call
+ids are checked against the blacklist again as it lands, as its request checked them: a row
+a pattern added while the capture waited matches is dropped, as a row refused for good is,
+and the pattern's hit counted. `observe.crystallize` lands the session's entries before it
+reads them and answers 503 while one is left by an error that may pass, such as an
+unfinished erasure or a store that does not answer now. A fix record's read of a session's
+steps lands them the same way and writes no record while one is left so. An entry left by an
+error that may be its own (below) holds neither, since a later landing meets the same error:
+they read the session without it, and its row, should it land later, waits for the session's
+next crystallize. Both then read with sequential consistency, since the session's last rows
+may have just landed through another replica, in this process or another. The
+`capture_sweep` worker lands every entry older than `capture_sweep_grace_seconds`, those a
+stopped process or a failed landing left, and stops landing 10 s before its pass's deadline.
+Two landings of one entry write the same row, which `loom.memory` keeps once.
+
+Entries land 16 rows a write, each write of one org, namespace and judgment: every group's
+first write, in the order of its first entry, before any group's second, so one org's
+backlog does not hold back another org's oldest rows. A write refused for good (a 4xx answer
+other than a timeout or a rate limit), or failed by an error with no status that a retry
+would not pass (a bug, a row ClickHouse cannot take; not a state of ClickHouse's own that
+clears by itself, such as too many parts), is tried again row by row, since the cause may be
+one row's: a row refused for good deletes its entry and is counted in `loom.memory.drops`
+(stage `capture_landing`). Rows that fail otherwise are left for a later landing. When their
+error may pass and no row of their write landed or was refused, as when ClickHouse is
+unavailable or an erasure in their scope still runs, the org's later entries in that landing
+wait too, in every namespace and session: while an erasure holds one of an org's entries,
+the sweep may land none of the org's newer ones until it finishes. An error that may be a
+row's own stops nothing, since a later landing meets it again. A landing runs inside
+`refusals.landing_captures`: an erasure requested since the capture was accepted, or up to
+5 s before (the clock skew allowed), refuses it if its scope reaches the capture; one
+requested earlier and still running holds it until it is done, and it lands then. An
+erasure's own step, `capture_inbox.delete`, deletes the entries in its scope accepted before
+the erasure was requested or up to those 5 s after, the ones whose landing it refuses
+([erasure saga](#erasure-saga)). An entry carries whether the protection rule judged its
+call: one it judged is judged as an agent's call when it lands, in a person's own call too,
+and one it did not judge lands exempt (`protection.exempt("capture")`).
+
+A capture is written before its answer in four cases (`capture_landing.may_queue`). Under
+the Postgres authority, the inbox is not used. In the namespace's shared scope (no `user_id`
+and no `session_id`), the review rule judges a row by its writer, and a later landing cannot
+be that writer. While a live replica runs a build without the inbox, that build's erasure
+would leave the entries. For 30 s after a capture's own landing after its answer was left,
+whatever the error, in the process that accepted it: what held it most likely holds the
+org's next, and the org's captures would wait in the inbox and could fill it for every org.
+A full inbox (20,000 entries), a row whose entry would be over 8 KB
+(`capture_inbox.ENTRY_BYTES_MAX`, which bounds the inbox's Keeper memory; mostly text
+outside ASCII, 7 bytes a character: `\uXXXX` in `value`'s JSON, its backslash escaped again
+in the entry) and an inbox write that fails fall back the same way. `loom.capture.inbox_age`
+and `LoomCaptureLandingBehind` measure and alert on the lag ([captures landing
+behind](../operations/monitoring.md#captures-landing-behind)), leaving out the captures of
+an org whose work is refused or whose landing waits only for an erasure: they land once the
+org takes work or the erasure finishes, and `LoomErasureBehind` alerts on an erasure that
+does not. Under the Postgres authority nothing lands or erases an entry, so the first boot
+under it refuses while the inbox holds one (the one-time step `captures_landed`), before any
+other step has copied a table.
+
 ## `memory.search`
 
 Search hits expose the stored writer as `agent` when the retrieval leg read the
@@ -1883,13 +1950,13 @@ and shared duplicate selection by phrase completion.
    they did not take (every key when they failed), the rows are read after the legs. The
    `memory_embeddings` read also takes each row's class and attestation at its newest
    version. A chunk none of those rows' values cuts is dropped, and so is every chunk whose
-   key the read after the legs failed to take. Under shared scope (`fold_shared_set_chunks`)
-   a chunk folds onto a pooled fact of its key, or becomes the hit of the key's promoted row
-   `(_shared, -, -)`. A chunk that out-scores the fact it folds onto lends it its passage.
-   Under shared scope, where the chunk may be another writer's, a copied passage also lends
-   the stricter class of the two, and the fact is held by probation when the chunk's key or
-   the fact's own row holds an `external` row nobody attested; a chunk made the promoted
-   row's hit keeps its own class and flag. Under private scope the passage is the row's own
+   key the read after the legs failed to take. Under shared scope the read checks the
+   promoted row `(_shared, -, -)` against the same search conditions as the fact leg.
+   The live copy must have the same type and content hash as its vector and its value
+   must contain the passage. A promotion under a new key cannot add a hit under the
+   writer's original key. A passage that scores higher than its fact supplies the excerpt.
+   A copied passage keeps the stricter source class. An unattested external source on
+   either side holds the result for review. Under private scope the passage is the row's own
    current value, so the row keeps its class and attestation, and a chunk made its row's hit
    takes that row's. The match recomputes a row's chunks with the running build's chunker
    (`set_chunks.py`): a change to its geometry leaves stored chunks unmatched until their
@@ -1964,9 +2031,10 @@ term plus a tag boost can exceed the gap between a good and a mediocre match.
 
 ### Vector methods of memory scopes
 
-The fact statement ranks a scope by the namespace's memory vector method
-(`methods.method_for`; `server/memory/app/retrieval/memory_vector_leg.py`): its memory
-`method` row, else `LOOM_VECTOR_METHOD_DEFAULT_MEMORY`. `exact` and `codes_first` scopes
+The fact statement ranks a scope by the namespace's memory vector method of that scope
+(`methods.method_for`; `server/memory/app/retrieval/memory_vector_leg.py`): the scope's
+own row (`method/memory/private` or `method/memory/shared`), else the namespace-wide
+memory `method` row, else `LOOM_VECTOR_METHOD_DEFAULT_MEMORY`. `exact` and `codes_first` scopes
 are ranked by the scan of `memory_embeddings`, which reads the codes first by the class
 default and the table's patch parts (`patch_parts.fact_codes_first`); coverage names the
 scan as the statement reads it. A scope whose method row says `hnsw` and whose graph is
@@ -2028,21 +2096,32 @@ fact statement: the supplemental legs of a search (its sub-queries and set-expan
 phrases) and a pass merged into its answer (the quality recipe's retry) search the same
 namespaces and record nothing. Nor do the reads that count the namespaces a request's
 audience cut, which serve none of their rows: under an audience, coverage names the
-vector method only of the namespaces the audience reads. A scope whose `hnsw` or `ivf`
-is the class default, with no method row, has no graph or copy and is ranked by the scan
-with no reason. A namespace admin sets the memory `method` row with
-`knowledge.vector_search_set` and `vector_class` `memory`, which queues the graph's build
-for `hnsw` and the copy's for `ivf`
-([vector index methods](vector-index-methods.md#setting-a-method)). A search at a past
-record time runs its own statement over the versions held then and reads no graph.
+vector method only of the namespaces the audience reads. A scope whose `hnsw` is the
+class default, with no method row, has no graph and is ranked by the scan with no
+reason; so is one whose `ivf` is, unless the other scope's row says `ivf`, when it reads
+the namespace's copy, which holds both scopes' rows, once that is ready. A namespace
+admin sets each scope's row with `knowledge.vector_search_set`,
+`vector_class` `memory` and `scope` `private` or `shared`. `hnsw` on a scope queues
+that scope's build, of its own partitions of the graph table under its own `build` row,
+and a scope whose method is another holds no graph; `ivf` on a scope queues the
+namespace's one copy build, which fills the coded copy for both scopes ([memory
+scopes](vector-index-methods.md#memory-scopes)). A search at a past record time runs its
+own statement over the versions held then and reads no graph: coverage names that leg as
+the scan, with `version_resolved` for a scope whose graph would serve a search with no
+time field (`memory_vector_leg.past_leg`).
 
-The chunk leg follows the same method. Its stage 1 reads the namespace's chunk graph in
-[`memory_chunk_vectors`](clickhouse.md#the-memory-chunk-index) when the namespace's
-memory method is `hnsw` and that graph is ready and vouched for
-(`memory_vector_leg.chunk_candidates`): the graph's nearest rows, `vector_hnsw_rescore_multiplier`
-per row of stage 1 and 60 at least, at most `vector_index_candidate_ceiling`, folded into
-one candidate per chunk row key `(session_id, chunk_index, content_sha256)` at its
-nearest distance. Stage 1 then reads the rows of `memory_chunks` with those keys under
+The chunk leg follows the two scopes. Its stage 1 reads the namespace's chunk graph in
+[`memory_chunk_vectors`](clickhouse.md#the-memory-chunk-index) when either memory
+scope's method is `hnsw`, its own row or with none the namespace-wide one, and that
+graph is ready and vouched for (`memory_vector_leg.chunk_candidates`): the graph is built
+of the namespace's chunks under a `build` row of its own, and a set of `hnsw` on a
+scope builds it again when the set turns it on or its build failed, never while it
+serves `hnsw` before the set and after
+([memory scopes](vector-index-methods.md#memory-scopes)). Its candidates are the graph's
+nearest rows, `vector_hnsw_rescore_multiplier` per row of stage 1 and 60 at least, at
+most `vector_index_candidate_ceiling`, folded into one candidate per chunk row key
+`(session_id, chunk_index, content_sha256)` at its nearest distance.
+Stage 1 then reads the rows of `memory_chunks` with those keys under
 every term of its scan (no tombstone, the model, the read's identity and the parent
 tests), each ranked by the distance the graph measured on its own text, and stage 2 is
 unchanged. A chunk revised since its index row was written has a new key, so the dead
@@ -2063,9 +2142,11 @@ own leg alone, as the fact leg's skips are. Coverage names no entry for the chun
 statement's plan fills, and a second entry of the same namespace for the chunk leg would
 need a new field on that wire model, and in both SDKs, to tell the two apart.
 
-A scope whose method row says `ivf` is ranked from the namespace's coded copy in
-[`memory_ivf`](clickhouse.md#the-memory-coded-copies) once the namespace's `ivf` build
-filled and clustered it (`ready`, under the namespace's current reset), and by the scan,
+A scope whose method is `ivf`, its own row or with none the namespace-wide one, is
+ranked from the namespace's coded copy in
+[`memory_ivf`](clickhouse.md#the-memory-coded-copies) once the namespace's `ivf` build,
+one for both scopes under the namespace-wide `build` and `generation` rows, filled and
+clustered it (`ready`, under the namespace's current reset), and by the scan,
 named `building`, until then. The read takes the scope's rows of the clusters nearest the
 query (the fresh tier, the emptied clusters and the probes of the serving generation, as
 many as its check settled on and the scan threshold allows; every row of the scope for a
@@ -2076,8 +2157,10 @@ the copy. A revised memory's old version keeps its copy row in its old cluster u
 build deletes it, and is never served: the fact statement ranks the key's live head. A
 read that fails names the scan `failed` for 30 seconds, and while a process below the
 copies' migration is live the scan serves, named `unverified`. The chunk leg reads the
-namespace's chunk copy in `memory_chunk_ivf` the same way when its chunk build is
-`ready`.
+namespace's chunk copy in `memory_chunk_ivf` the same way when neither scope's method
+row, its own or with none the namespace-wide one, says `hnsw`, one says `ivf`, and its
+chunk build is `ready`: the chunk build follows those rows, and a scope whose `hnsw` is
+the class default, with no row, builds nothing and leaves the chunk copy serving.
 
 A write's conflict check takes its candidates from the same graph or copy
 (`memory_vector_leg.peer_keys`), over the namespace's own rows (scope `private`), when

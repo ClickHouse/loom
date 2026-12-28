@@ -118,9 +118,9 @@ def refusal_lines(e: LoomError) -> list[str]:
 
 def _refused(args: argparse.Namespace, e: LoomError, lines: Sequence[str], out: TextIO) -> int:
     """A refusal, exit 1: `lines` in words to `out`, and with `--json` its code and the
-    server's detail on standard output."""
+    server's detail on standard output (`cli_output.refusal_json`)."""
     if args.json:
-        print(json.dumps({"code": e.code, **e.detail}, indent=2, default=str))
+        print(cli_output.refusal_json(e))
     _say(out, lines)
     return EXIT_REFUSED
 

@@ -70,8 +70,8 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from loom.integrations._outside import awrite_from_outside
 from loom.integrations._session_protection import _CallbackProtection
-from loom.memory import SENTINEL, recall_body
-from loom.per_item import read_back_user, warn_kept
+from loom.memory import recall_body
+from loom.per_item import warn_kept
 from loom.session_protection import automatic_roots
 
 if TYPE_CHECKING:
@@ -425,8 +425,9 @@ class LoomStore(BaseStore):
     Every read (``get``, ``search``, ``list_namespaces``) is a read the client makes on its
     own (``Agent.automatic_read``), which sends the client's ``automatic_per_item``
     (``loom.per_item``): an item that carries per-item content, one Loom kept or labelled,
-    comes back only at ``True``. A ``put`` kept in another namespace or under a user, where
-    the store does not read it back, warns with ``loom.LoomKeptWriteWarning``.
+    comes back at ``True``, and at ``"own"`` when the client's token wrote it. A ``put``
+    Loom kept where the store does not read it back, in another namespace or anywhere at
+    ``False``, warns with ``loom.LoomKeptWriteWarning``.
     """
 
     supports_ttl = True
@@ -513,9 +514,7 @@ class LoomStore(BaseStore):
         if op.ttl is not None:
             kwargs["ttl_seconds"] = max(1, int(float(op.ttl) * 60))
         answer = await awrite_from_outside(self._agent.memory.set, mk, dict(op.value), **kwargs)
-        # The store reads its rows back under no user.
-        user = read_back_user(self._agent.transport.automatic_per_item, SENTINEL)
-        warn_kept(self, answer, self._agent.namespace, user)
+        warn_kept(self, answer, self._agent.namespace, self._agent.transport.automatic_per_item)
         return None
 
     async def _search(self, op: Any) -> list[Any]:

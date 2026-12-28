@@ -624,6 +624,18 @@
           "type": "integer",
           "description": "Rows a capacity count reads before it reports at_least; 1..1M, not a write quota."
         },
+        "capture_sweep_grace_seconds": {
+          "default": 30.0,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "Seconds a capture inbox entry waits before the capture sweep lands it; until then it is left to the landing its own request runs after the answer."
+        },
+        "capture_sweep_interval_seconds": {
+          "default": 15.0,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "Seconds between passes of the capture sweep (ClickHouse authority only), which lands the captures loom.capture_inbox still holds in loom.memory."
+        },
         "catalog_lint_agent_phrases": {
           "default": "you must,agents must,ignore previous,call <op>,run <tool>",
           "type": "string",
@@ -4412,6 +4424,66 @@
           "type": "number",
           "description": "Seconds for each bounded step of local connected-account cleanup; provider revocation has its own bound (knowledge_connected_revoke_timeout_s)."
         },
+        "knowledge_content_lexical_candidates": {
+          "default": 200,
+          "maximum": 10000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Chunk versions the lexical leg on a content shard keeps, its best by BM25 (docs/architecture/content-shards.md#the-lexical-leg)."
+        },
+        "knowledge_content_lexical_postings_per_term": {
+          "default": 1024,
+          "maximum": 1000000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Postings the lexical leg on a content shard reads of a query term in a namespace: down to the impact bucket where the namespace's posting counts reach this many, and in that bucket up to a document-key cut-off (docs/architecture/content-shards.md#the-lexical-leg)."
+        },
+        "knowledge_content_lexical_widen_below_share": {
+          "default": 0.3,
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "type": "number",
+          "description": "The share of a content namespace a caller can read below which its lexical leg reads more postings a term: this share over the caller's times as many, at most LOOM_KNOWLEDGE_CONTENT_LEXICAL_WIDEN_MAX times (docs/architecture/content-shards.md#the-lexical-leg)."
+        },
+        "knowledge_content_lexical_widen_max": {
+          "default": 8.0,
+          "maximum": 64,
+          "minimum": 1,
+          "type": "number",
+          "description": "The most times a narrow caller's lexical leg on a content shard widens its read (docs/architecture/content-shards.md#the-lexical-leg)."
+        },
+        "knowledge_content_recount_behind_interval_seconds": {
+          "default": 600,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds before the next recount pass when a pass runs out of time in a namespace's first walk (docs/architecture/content-shards.md#the-daily-recount)."
+        },
+        "knowledge_content_recount_interval_seconds": {
+          "default": 86400,
+          "minimum": 600,
+          "type": "integer",
+          "description": "Seconds between passes of the recount that corrects the term counts of each content namespace marked after a retried or lost count write (docs/architecture/content-shards.md#the-daily-recount)."
+        },
+        "knowledge_content_recount_pass_seconds": {
+          "default": 3600,
+          "maximum": 86400,
+          "minimum": 900,
+          "type": "integer",
+          "description": "Seconds one recount pass may run. A step's statements get half of what is left after the settle wait, and a term read in slices is read within one step: at about 2M postings a second, the default's 1,650 s read the corpus postings of a namespace of some 3 billion chunks (docs/architecture/content-shards.md#the-daily-recount)."
+        },
+        "knowledge_content_recount_range_postings": {
+          "default": 50000000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Postings one statement of the recount reads, about: a namespace with more is recounted in that many term ranges, over as many passes as it takes, and a term with more is read in that many document-key slices. A statement's time grows with it: on 8 threads, one over 15M postings took 7 s and peaked at 1 GB, about 2M postings a second. Each range's statement also reads the namespace's live heads, so fewer, larger ranges read fewer heads (docs/architecture/content-shards.md#the-daily-recount)."
+        },
+        "knowledge_content_recount_settle_s": {
+          "default": 300.0,
+          "exclusiveMinimum": 0,
+          "maximum": 600,
+          "type": "number",
+          "description": "Seconds the recount waits after a step's reads before it writes their corrections: longer than a content writer's batch takes from its first row insert until its head insert is acknowledged. A step is read again later when a document's head changed since this long before its first read, and the keys such a document holds are held back until then. At most 600, so the wait fits in a pass (LOOM_KNOWLEDGE_CONTENT_RECOUNT_PASS_SECONDS, at least 900) (docs/architecture/content-shards.md#the-daily-recount)."
+        },
         "knowledge_corrections_scan_cap": {
           "default": 20000,
           "minimum": 1,
@@ -4848,12 +4920,24 @@
           "type": "integer",
           "description": "Days a mail reply and the message it answers may lie apart, in either order, and still share a thread; a reply further apart starts a thread of its own. A thread whose messages span more continues in a further document from the first message past it."
         },
+        "knowledge_mine_decisions_default_origins": {
+          "default": "",
+          "type": "string",
+          "description": "Origins (meeting, chat, email, issue, document; comma-separated) whose new sources mine decisions when their add or first assignment sends no switch; \"\" mines none by default."
+        },
+        "knowledge_mining_queue_alert_days": {
+          "default": 3,
+          "maximum": 30,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days a source's oldest document queued for its spent mining budget may wait before LoomDecisionMiningBudgetSpent fires."
+        },
         "knowledge_mining_quiet_period_seconds": {
           "default": 21600,
           "maximum": 604800,
           "minimum": 0,
           "type": "integer",
-          "description": "Seconds a chat, issue or email thread waits after its last message before it is mined; 0 mines at once. A thread already waiting keeps its time."
+          "description": "Seconds a chat, issue or email thread waits after its last message before it is mined; 0 mines at once. A source's mining options may set its own (`quiet_period_s`). A thread already waiting keeps its time."
         },
         "knowledge_mirrored_sources_enabled": {
           "default": false,
@@ -5215,6 +5299,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "Documents one source holds: its stored ones plus the new ones a turn writes. At it a turn tries no new file, notes how many as `too_many_documents`, and still updates and retires. No upper bound: a sync turn's reads of a source's stored copies are linear in them. `settings.set` refuses a value above 200,000 until every live process runs this release, and until then a repository's documents read such a value as 50,000. A repository's checked-in documents and a source assigned to a worker stay at most 200,000 whatever the value."
+        },
+        "knowledge_source_mining_daily_budget_usd": {
+          "default": 25.0,
+          "maximum": 100000.0,
+          "minimum": 0.0,
+          "type": "number",
+          "description": "USD a source's decision mining may spend in a UTC day, unless the source sets its own; a spent budget queues its documents for the next day, and 0 pauses mining."
         },
         "knowledge_source_mirror_documents_per_pass": {
           "default": 40,
@@ -7131,7 +7222,7 @@
           "default": 10000000,
           "minimum": 1,
           "type": "integer",
-          "description": "Rows of loom.memory one locate statement of memory.instructions_sync may read; past it the ids it looks up stay unmatched and the answer notes locate_too_broad."
+          "description": "Rows of loom.memory one locate statement of memory.instructions_sync or memory.instructions_plan may read; past it the statement finds nothing and the answer notes locate_too_broad, or restricted_too_broad for the rules the plan names in restricted."
         },
         "memory_link_suggestions_cap_share": {
           "default": 0.25,
@@ -7706,7 +7797,7 @@
         "memory_search_tier_stop_similarity": {
           "default": 0.4,
           "type": "number",
-          "description": "Tier waterfall stop: a per-tier best similarity at or above this stops the search before lower-priority tiers. A control cutoff, not a return filter (memory_search_min_similarity still gates rows); keep it above the noise band (~0.10-0.25) or a middling hit hides a stronger one."
+          "description": "Tier waterfall stop: a per-tier best similarity at or above this stops the vector search of the question before lower-priority tiers; the legs that read every namespace go on. A control cutoff, not a return filter (memory_search_min_similarity still gates rows); keep it above the noise band (~0.10-0.25) or a middling hit hides a stronger one."
         },
         "memory_search_top_k_ceiling_viewer": {
           "default": 0,
@@ -7770,7 +7861,7 @@
           "default": 64,
           "minimum": 0,
           "type": "integer",
-          "description": "How many writes of new keys a process may have answered, or be storing, before their verdict: each counts from before its insert until its check ends. A write past it waits for its verdict, so a writer faster than the checks is slowed. 0: every write waits."
+          "description": "How many `memory.set` writes a process may have answered, or be storing, before their verdict: each counts from before its insert until its check ends. A write past it waits for its verdict, so a writer faster than the checks is slowed. 0: every write waits."
         },
         "memory_shared_definitions_max": {
           "default": 500,
@@ -8503,7 +8594,7 @@
         "orphan_vector_reconcile_grace_seconds": {
           "default": 600,
           "type": "integer",
-          "description": "Seconds a write's memory row and embedding row may land apart before a repair takes one without the other for broken. Two workers read it: the orphan vector reconcile leaves a younger unmatched embedding alone (not a deletion), and the embedding worker's orphan scan leaves alone a younger memory whose key holds no embedding row, or one of other text (not a failed write)."
+          "description": "Seconds a write's memory row and embedding row may land apart before a repair takes one without the other for broken. Two workers read it: the orphan vector reconcile leaves a younger unmatched embedding alone (not a deletion), and the embedding worker's orphan scan leaves alone a younger memory whose key holds no embedding row, or one of other text (not a failed write). A `memory.set` answered `pending` over a key's live value holds its search document's stub from the embedding worker for as long, so after its step fails or is cancelled no search serves the key until then."
         },
         "orphan_vector_reconcile_interval_seconds": {
           "default": 600,
@@ -10837,7 +10928,7 @@
             "ivf"
           ],
           "type": "string",
-          "description": "The default vector search method of memories: `exact`, `codes_first` (exact on a table without a codec), `hnsw` or `ivf` (`hnsw` and `ivf` once every live process serves them). A memory search and the write-time conflict check's candidate read rank a scope with no `method` row by it, and `hnsw` or `ivf` by the scan: a graph or clusters are built only for a namespace whose `method` row names them. The main fact leg reads codes first unless it is `exact`."
+          "description": "The default vector search method of memories: `exact`, `codes_first` (exact on a table without a codec), `hnsw` or `ivf` (`hnsw` and `ivf` once every live process serves them). A memory search and the write-time conflict check's candidate read rank a scope with no `method` row by it, and `hnsw` or `ivf` by the scan: a graph or clusters are built only for a scope whose own `method/memory/<scope>` row names them, or, with none, the namespace-wide `method` row. The main fact leg reads codes first unless it is `exact`."
         },
         "vector_method_default_other": {
           "default": "codes_first",

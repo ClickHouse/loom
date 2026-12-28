@@ -280,6 +280,20 @@ async def test_a_follow_drops_the_copys_relation_fields_and_keeps_its_own(
     )
 
 
+async def test_a_hidden_term_that_keeps_no_copy_has_none_to_follow(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when the follow of a hidden seed relation that keeps no copy says to show it
+    first, after which the follow is refused again."""
+    await _inherited("hide", name="fixes")
+    with pytest.raises(ValidationError) as refused:
+        await _inherited("follow", name="fixes")
+    assert refused.value.message == (
+        "Not changed: eng does not keep a copy of fixes; it already follows the seed."
+    )
+    assert refused.value.extra["reason"] == "not_copied"
+
+
 async def test_a_hidden_copy_is_shown_before_it_follows(
     table: Ontology, fleet: list[int], clock: list[datetime]
 ) -> None:

@@ -318,9 +318,13 @@ class IdentityDirectory:
 
     async def org_in_use(self, org: str) -> bool:
         """Whether `org` holds any row of a table with an `org` column but the log tables,
-        read sequentially (`namespace_census.org_in_use`), or Postgres holds one not yet
-        delivered (`ledger_reads.pg_holds_org`)."""
+        read sequentially (`namespace_census.org_in_use`), or Postgres holds one
+        (`ledger_reads.pg_holds_org`): one not yet delivered, or one of a table a boot step
+        copied there, whose ClickHouse table the probe leaves out
+        (`ledger_reads.pg_answered_org_tables`)."""
         if await ledger_reads.pg_holds_org(org):
             return True
         with sequential_reads():
-            return await namespace_census.org_in_use(org)
+            return await namespace_census.org_in_use(
+                org, pg_answered=ledger_reads.pg_answered_org_tables()
+            )

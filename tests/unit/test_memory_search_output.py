@@ -3051,7 +3051,531 @@ async def test_a_changed_shared_fact_cannot_replace_a_rejected_name(
 
 
 @pytest.mark.usefixtures("pages")
-@pytest.mark.parametrize("head", ["same", "changed", "timeout", "older_tags", "reindexed"])
+@pytest.mark.parametrize("leg", ["recency", "lexical", "unmatched"])
+@pytest.mark.parametrize("current", ["active", "conflicted", "duplicate"])
+async def test_an_ordinary_fact_survives_reindexing_on_the_next_page(
+    world: SimpleNamespace, current: str, leg: str
+) -> None:
+    from server.memory.app.retrieval.pool import _recency_backfill
+    from server.memory.app.retrieval.side_legs import (
+        _fetch_unmatched_candidates,
+        _lexical_recall_fallback,
+    )
+    from server.memory.store.rows import reemit_version
+    from tests.unit.test_memory_search_service import StubCH, _q
+
+    _hold(world, guide=(HERE,))
+    [guide] = world.hits_by_ns["ns"]
+    row = {
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "namespace": "ns",
+        "memory_key": "second",
+        "memory_type": "semantic",
+        "content_excerpt": "rule about the second policy",
+        "source_class": "asserted",
+        "distance": 0.2,
+        "tags": [HERE],
+        "status": "active",
+        "version": reemit_version({"version": 42}),
+        "content_sha256": "a" * 64,
+        "lex_score": 1,
+        "confidence": 0.8,
+    }
+    query = "procurement approval rule"
+    q = _q(
+        org="o",
+        agent="a",
+        tags=[HERE],
+        query_text=query,
+        search_mode="bm25_hybrid",
+        recency_intent=True,
+        recency_pool_weight=0.3,
+        include_top_n_unmatched=2,
+    )
+    ch = StubCH()
+    ch.query_all_returns.append([row])
+    if leg == "lexical":
+        ch.query_all_returns.append([row])
+        [second] = await _lexical_recall_fallback(ch, q)
+    elif leg == "unmatched":
+        [second] = await _fetch_unmatched_candidates(ch, q, [guide], limit=2)
+    else:
+        guide, second = await _recency_backfill(ch, q, [guide])
+    world.hits_by_ns["ns"] = [
+        replace(guide, source_class="asserted", status="active", content_sha256="b" * 64),
+        replace(second, rank_score=0.7),
+    ]
+    world.heads["guide"] = {"content_sha256": "b" * 64, "source_class": "asserted"}
+    world.heads["second"] = {"version": 42, "source_class": "asserted", "content_sha256": "a" * 64}
+    first = await handler.handle_memory_search_op(
+        _asked(
+            paging=True, top_k=1, query=query, search_mode="bm25_hybrid", include_top_n_unmatched=2
+        )
+    )
+    assert _keys(first) == ["guide"] and first.next_page
+    world.heads["second"]["status"] = current
+    after = await handler.handle_memory_search_op(_asked(page=first.next_page, top_k=1))
+    assert _keys(after) == (["second"] if current == "active" else [])
+    assert not after.next_page
+
+
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("changed", [False, True])
+async def test_a_ranked_page_checks_the_whole_value_that_supplied_a_chunk(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, changed: bool
+) -> None:
+    """The same passage can occur in two versions with different endings."""
+    from server.core.hashing import canonical_json, sha256_value
+    from server.memory.app.retrieval.pool import SetRows, _set_chunk_rows, fold_set_chunks
+    from server.memory.app.search import payload
+    from server.memory.app.set_chunks import set_chunk_identities
+    from server.memory.domain.search_types import SearchQuery, row_key_of
+    from tests.unit.test_memory_search_service import StubCH
+
+    _hold(world, guide=(HERE,), second=(HERE,))
+    guide, fact = world.hits_by_ns["ns"]
+    body = "The rule in full. " * 180
+    index, sha = min(set_chunk_identities(body, "semantic", "second"))
+    part = replace(
+        fact,
+        memory_key=f"chunk:memory.set:second:{index}",
+        parent_memory_key="second",
+        memory_type="episodic",
+        source="chunk",
+        status="",
+        content_sha256="",
+        chunk_sha256=sha,
+    )
+    q = SearchQuery(
+        org="o",
+        namespace="ns",
+        scope="private",
+        agent="a",
+        embedding_model="m",
+        query_vec=[0.1],
+        top_k=5,
+    )
+
+    async def searched() -> SetRows:
+        row = {
+            "agent": "a",
+            "user_id": "-",
+            "session_id": "-",
+            "memory_key": "second",
+            "version": 8,
+            "tags": [HERE],
+            "source_class": "asserted",
+        }
+        return SetRows(
+            frozenset({("a", "-", "second")}),
+            [row],
+            {row_key_of("ns", row): (canonical_json(body), "semantic")},
+        )
+
+    parents = await _set_chunk_rows(StubCH(), q, [part], searched())
+    [hit] = fold_set_chunks([part], parents)
+    world.hits_by_ns["ns"] = [guide, hit]
+    world.heads["second"] = {
+        "version": 7,
+        "content_sha256": sha256_value(body),
+        "source_class": "asserted",
+        "memory_type": "semantic",
+    }
+    first = await handler.handle_memory_search_op(_asked(paging=True, top_k=1))
+    assert _keys(first) == ["guide"] and first.next_page
+    if changed:
+        world.heads["second"].update(version=9, content_sha256=sha256_value(body + "Updated."))
+
+    async def read(*args: Any, **kwargs: Any) -> list[Any]:
+        assert not changed
+        return [
+            SimpleNamespace(
+                memory_key="second", value=body, version=7, content_sha256=sha256_value(body)
+            )
+        ]
+
+    monkeypatch.setattr(store, "get_many_by_keys", read)
+    monkeypatch.setattr(payload, "note_row", lambda row: None)
+    after = await handler.handle_memory_search_op(_asked(page=first.next_page, bodies="unit"))
+    assert after.stale_dropped == int(changed)
+    assert [h.content_excerpt for h in after.results] == ([] if changed else [body])
+
+
+async def test_a_passage_read_keeps_the_search_within_its_sessions(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.app.search import payload
+
+    _hold(world, guide=(HERE,))
+    search = _asked(session_ids=["first", "second"])
+    rows = (await handler.handle_memory_search_op(search)).results
+    assert rows
+
+    async def read(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if "memory_belief_sources" in sql:
+            return [
+                {"evidence_id": "source", "name": payload.memory_name(rows[0], search.namespace)}
+            ]
+        assert "memory_evidence" in sql and "session_id IN {sessions:Array(String)}" in sql
+        assert params["sessions"] == ["first", "second"]
+        return [{"eid": "source", "body": "within the session", "source_class": "external"}]
+
+    monkeypatch.setattr(payload, "get_client", lambda: SimpleNamespace(query_all=read))
+    found = await payload._source_passages(rows, search)
+    assert len(found) == 1
+
+
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("sentinel", ["-", "", "capture"])
+async def test_a_ranked_page_pins_the_same_source_filters_as_the_first_page(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, sentinel: str
+) -> None:
+    from server.memory.app.search import payload
+
+    _hold(world, guide=(HERE,), second=(HERE,))
+
+    async def values(writer: Any, names: list[str], **kwargs: Any) -> list[Any]:
+        return [
+            SimpleNamespace(memory_key=name, value=f"whole {name}", version=1) for name in names
+        ]
+
+    monkeypatch.setattr(store, "get_many_by_keys", values)
+    monkeypatch.setattr(payload, "note_row", lambda row: None)
+    requests = []
+
+    async def passages(hits: list[Any], input: Any) -> dict[Any, Any]:
+        requests.append((input.user_id, input.session_id, input.run_id, set(input.session_ids)))
+        return {
+            payload.memory_name(h, input.namespace): payload._Passage(
+                h.memory_key, f"passage {h.memory_key}", (0, 0), "external"
+            )
+            for h in hits
+        }
+
+    monkeypatch.setattr(payload, "_source_passages", passages)
+    fields: dict[str, Any] = {"run_id": sentinel, "user_id": sentinel, "session_id": sentinel}
+    sessions = {"s-writer", "s-other"}
+    if sentinel == "capture":
+        sessions.add(sentinel)
+    fields["session_ids"] = sorted(sessions)
+    first = await handler.handle_memory_search_op(
+        _asked(top_k=1, paging=True, bodies="source", **fields)
+    )
+    assert _keys(first) == ["guide"] and first.next_page
+    page = await handler.handle_memory_search_op(
+        _asked(page=first.next_page, bodies="source", **fields)
+    )
+    assert _keys(page) == ["second"]
+    assert page.results[0].content_excerpt == "passage second"
+    value = "capture" if sentinel == "capture" else None
+    continued = await handler.handle_memory_search_op(_asked(page=first.next_page, bodies="source"))
+    assert continued.results[0].content_excerpt == "passage second"
+    assert requests == [(value, value, value, sessions)] * 3
+
+
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("field", ["run_id", "user_id", "session_id", "session_ids"])
+async def test_a_ranked_page_cannot_substitute_another_source_filter(
+    world: SimpleNamespace, field: str
+) -> None:
+    from server.core.errors import ValidationError
+
+    _hold(world, guide=(HERE,), second=(HERE,))
+    first = await handler.handle_memory_search_op(
+        _asked(
+            top_k=1,
+            paging=True,
+            bodies="full",
+            run_id="capture",
+            user_id="reader",
+            session_id="s-writer",
+            session_ids=["s-writer", "second"],
+        )
+    )
+    assert _keys(first) == ["guide"] and first.next_page
+    other = ["different"] if field == "session_ids" else "different"
+    with pytest.raises(ValidationError, match=field):
+        await handler.handle_memory_search_op(
+            _asked(page=first.next_page, bodies="source", **{field: other})
+        )
+
+
+@pytest.mark.usefixtures("pages")
+async def test_a_ranked_page_without_the_source_filter_keeps_the_fact(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.app.search import payload
+
+    _hold(world, guide=(HERE,), second=(HERE,))
+    first = await handler.handle_memory_search_op(
+        _asked(top_k=1, paging=True, bodies="full", run_id="capture")
+    )
+    held = await search_pages.read_parked(search_pages.get_client(), "o", "ns", first.next_page)
+    assert held is not None
+    held[2].pop("source_filter", None)
+    asked = _asked(page=first.next_page, bodies="source")
+    asked._parked = held
+
+    async def no_sources(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("the page cannot identify which sources to read")
+
+    monkeypatch.setattr(payload, "_source_passages", no_sources)
+    page = await handler.handle_memory_search_op(asked)
+    assert _keys(page) == ["second"]
+    assert page.results[0].content_excerpt == "fact about second"
+
+
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("bodies", ["unit", "source"])
+@pytest.mark.parametrize("change", ["none", "reindex", "newer", "different", "over_budget"])
+async def test_a_ranked_page_reads_the_body_of_the_checked_fact(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, bodies: str, change: str
+) -> None:
+    """The page's body read can race a replacement, even one with the same version."""
+    from server.memory.app.search import payload
+
+    _hold(world, guide=(HERE,), second=(HERE, SESSION))
+    guide, second = world.hits_by_ns["ns"]
+    world.hits_by_ns["ns"] = [
+        guide,
+        replace(
+            second,
+            source_class="asserted",
+            status="active",
+            content_sha256="a" * 64,
+            version=8 if change == "reindex" else 7,
+        ),
+    ]
+    world.heads["second"] = {
+        "version": 7,
+        "content_sha256": "a" * 64,
+        "source_class": "asserted",
+    }
+    body = "The rule in full. " * 100
+    passage = "A receipt for this rule. " * 70
+    reads = []
+
+    async def read(who: Any, keys: Any, **kw: Any) -> list[Any]:
+        reads.append((who.session_id, list(keys), kw["exclude_high_sensitivity"]))
+        return [
+            SimpleNamespace(
+                memory_key="second",
+                value=body,
+                version=8 if change == "newer" else 7,
+                content_sha256=("b" if change == "different" else "a") * 64,
+            )
+        ]
+
+    async def passages(hits: list[Any], input: Any) -> dict[Any, Any]:
+        return {
+            payload.memory_name(h, input.namespace): payload._Passage(
+                "receipt", passage, (0, 0), "external"
+            )
+            for h in hits
+        }
+
+    monkeypatch.setattr(store, "get_many_by_keys", read)
+    monkeypatch.setattr(payload, "note_row", lambda row: None)
+    monkeypatch.setattr(payload, "_source_passages", passages)
+    first = await handler.handle_memory_search_op(_asked(paging=True, top_k=1))
+    assert _keys(first) == ["guide"] and first.next_page
+    after = await handler.handle_memory_search_op(
+        _asked(
+            page=first.next_page,
+            bodies=bodies,
+            body_budget_tokens=200 if change == "over_budget" else 4000,
+        )
+    )
+    [hit] = after.results
+    assert reads == [("s-writer", ["second"], True)]
+    if change in {"newer", "different", "over_budget"}:
+        assert hit.content_excerpt == second.content_excerpt
+        assert after.bodies_returned == 0
+        if change == "over_budget":
+            assert after.bodies_elided == 1 and hit.body_truncated and "memory.get" in hit.next
+    else:
+        assert after.bodies_returned == 1
+        assert hit.content_excerpt == (body if bodies == "unit" else passage)
+        assert hit.source_class == ("asserted" if bodies == "unit" else "external")
+        assert not hit.body_truncated
+
+
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("version", [7, 8])
+@pytest.mark.parametrize("edit", ["none", "type", "source", "status", "body"])
+@pytest.mark.parametrize(
+    "view", ["external", "verified", "verified_external", "chunk", "chunk_source"]
+)
+async def test_a_cut_checks_the_fact_behind_the_served_passage(
+    world: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    view: str,
+    edit: str,
+    version: int,
+) -> None:
+    from server.memory.app.retrieval.pool import ChunkId, SetChunkRow, fold_set_chunks
+    from server.memory.app.search import payload
+    from server.memory.app.set_chunks import set_chunk_identities
+
+    _hold(world, guide=(HERE,), second=(HERE,))
+    guide, fact = world.hits_by_ns["ns"]
+    guide = replace(guide, status="active", source_class="asserted", rank_score=1.0)
+    body = "Purchasing policy for the report, with supplementary lines. " * 50
+    verified = view in ("verified", "verified_external")
+    fact = replace(
+        fact,
+        status="active",
+        source_class="asserted",
+        verified=verified,
+        rank_score=0.7,
+        version=version,
+        content_sha256="a" * 64,
+    )
+    if view.startswith("chunk"):
+        index, sha = min(set_chunk_identities(body, "semantic", "second"))
+        part = replace(
+            fact,
+            memory_key=f"chunk:memory.set:second:{index}",
+            parent_memory_key="second",
+            memory_type="episodic",
+            source="chunk",
+            status="",
+            content_sha256="",
+            chunk_sha256=sha,
+        )
+        [fact] = fold_set_chunks(
+            [part],
+            {
+                ChunkId("a", "-", "second", index, sha): SetChunkRow(
+                    ("a", "-", "-"), version, (HERE,), "asserted", False
+                )
+            },
+        )
+    world.hits_by_ns["ns"] = [guide, fact]
+    world.heads["second"] = {
+        "version": 7,
+        "memory_type": "semantic",
+        "content_sha256": "a" * 64,
+        "source_class": "asserted",
+        "status": "active",
+        "verified_by": "human:reviewer" if verified else "",
+        "verified_sha256": "a" * 64 if verified else "",
+    }
+
+    async def read(*args: Any, **kw: Any) -> list[Any]:
+        return [
+            SimpleNamespace(
+                memory_key="second",
+                value=body,
+                version=7,
+                content_sha256="a" * 64,
+                memory_type="semantic",
+                status="active",
+                source_class="asserted",
+            )
+        ]
+
+    passage = "Check the original receipt."
+    source = "asserted" if view == "verified" else "external"
+
+    async def passages(hits: list[Any], input: Any) -> dict[Any, Any]:
+        return {
+            payload.memory_name(h, input.namespace): payload._Passage(
+                "receipt", passage, (0, 0), source
+            )
+            for h in hits
+            if h.memory_key == "second"
+        }
+
+    monkeypatch.setattr(store, "get_many_by_keys", read)
+    monkeypatch.setattr(payload, "note_row", lambda row: None)
+    monkeypatch.setattr(payload, "_source_passages", passages)
+    whole = view == "chunk"
+    asked = _asked(top_k=2, bodies="unit" if whole else "source")
+    out = await handler.handle_memory_search_op(asked)
+    assert _keys(out) == ["guide", "second"]
+    shown = out.results[1]
+    assert shown.content_excerpt == (body if whole else passage)
+    assert shown.source_class == ("asserted" if whole else source)
+    assert "row_fact" not in shown.model_dump()
+    assert not shown.verified
+    cut = await search_pages.memory_search_parker(out, None, asked)([shown.model_dump()], 1)
+    assert cut
+
+    from server.memory.app.search import guidance
+
+    async def changed(org: str, rows: list[dict[str, Any]]) -> list[str]:
+        return ["changed" if row.get("content_sha256") == "a" * 64 else "fresh" for row in rows]
+
+    monkeypatch.setattr(guidance, "guidance_code_states", changed)
+    if edit != "none":
+        changes = {
+            "type": {"memory_type": "reflection"},
+            "source": {"source_class": "external"},
+            "status": {"status": "proposed"},
+            "body": {"content_sha256": "b" * 64},
+        }
+        world.heads["second"].update(version=9, **changes[edit])
+    page = await handler.handle_memory_search_op(MemorySearchInput.model_validate(cut.arguments))
+    assert _keys(page) == (["second"] if edit == "none" else [])
+    if edit == "none":
+        [kept] = page.results
+        assert kept.use_guidance is not None
+        assert kept.code_state == kept.use_guidance.freshness.code == "changed"
+        if verified:
+            assert kept.use_guidance.review == "unknown"
+        assert (kept.content_excerpt, kept.source_class, kept.verified) == (
+            shown.content_excerpt,
+            shown.source_class,
+            False,
+        )
+
+
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("shared", [False, True])
+@pytest.mark.parametrize("memory_type", ["semantic", "reflection"])
+async def test_a_continuation_rechecks_the_memory_type_even_without_an_exact_match(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, shared: bool, memory_type: str
+) -> None:
+    from server.memory.app.search import guidance
+    from server.memory.domain.search_types import SHARED_AGENT
+
+    _hold(world, guide=(), second=())
+    world.hits_by_ns["ns"] = [
+        replace(
+            hit,
+            status="active",
+            identity=(SHARED_AGENT, "-", "-") if shared else hit.identity,
+            content_sha256=digest * 64,
+        )
+        for hit, digest in zip(world.hits_by_ns["ns"], "ab", strict=True)
+    ]
+    world.heads = {
+        hit.memory_key: {
+            "version": 1,
+            "memory_type": "semantic",
+            "content_sha256": hit.content_sha256,
+        }
+        for hit in world.hits_by_ns["ns"]
+    }
+
+    async def heads(org: str, keys: Any) -> dict[Any, Any]:
+        return {k: world.heads[k[-1]] for k in keys}
+
+    monkeypatch.setattr(guidance, "shared_guidance_heads", heads)
+    asked = _asked(scope="shared", paging=True, top_k=1) if shared else _asked(paging=True, top_k=1)
+    first = await handler.handle_memory_search_op(asked)
+    assert _keys(first) == ["guide"] and first.next_page
+    world.heads["second"].update(memory_type=memory_type, version=2)
+    after = await handler.handle_memory_search_op(_asked(page=first.next_page, top_k=1))
+    assert _keys(after) == (["second"] if memory_type == "semantic" else [])
+    assert not after.next_page
+
+
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("head", ["same", "type", "changed", "timeout", "older_tags", "reindexed"])
 async def test_a_named_shared_fact_must_match_its_current_body(
     world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, head: str
 ) -> None:
@@ -3080,7 +3604,14 @@ async def test_a_named_shared_fact_must_match_its_current_body(
         if head == "timeout":
             raise TimeoutError
         digests = {"guide": "d", key: "b" if head == "changed" else "a"}
-        return {k: {"version": 2, "content_sha256": digests[k[-1]] * 64} for k in keys}
+        return {
+            k: {
+                "version": 2,
+                "content_sha256": digests[k[-1]] * 64,
+                "memory_type": "reflection" if head == "type" and k[-1] == key else "semantic",
+            }
+            for k in keys
+        }
 
     monkeypatch.setattr(guidance, "shared_guidance_heads", heads)
     out = await handler.handle_memory_search_op(
@@ -3122,6 +3653,9 @@ async def test_a_match_by_path_keeps_the_floor_on_every_page(
         assert row.score_components.get("below_floor")
 
 
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("paged", [False, True])
+@pytest.mark.parametrize("explain", [False, True])
 @pytest.mark.parametrize("choice", ["ids_only", "readmit"])
 @pytest.mark.parametrize("bodies", ["unit", "source"])
 async def test_a_weak_path_match_cannot_recover_its_text_through_a_later_read(
@@ -3129,6 +3663,8 @@ async def test_a_weak_path_match_cannot_recover_its_text_through_a_later_read(
     monkeypatch: pytest.MonkeyPatch,
     choice: str,
     bodies: str,
+    paged: bool,
+    explain: bool,
 ) -> None:
     from server.memory.app.search import payload
 
@@ -3156,15 +3692,28 @@ async def test_a_weak_path_match_cannot_recover_its_text_through_a_later_read(
     monkeypatch.setattr(payload, "_source_passages", passages)
     monkeypatch.setattr(payload, "note_row", lambda row: None)
     out = await handler.handle_memory_search_op(
-        _asked(query=key, top_k=2, min_similarity=0.60, floor_mode=choice, bodies=bodies)
+        _asked(
+            query=key,
+            top_k=1 if paged else 2,
+            min_similarity=0.60,
+            floor_mode=choice,
+            bodies="full" if paged else bodies,
+            paging=paged,
+            explain=explain,
+        )
     )
-    assert _keys(out) == ["guide", key]
+    if paged:
+        assert _keys(out) == ["guide"] and out.next_page
+        out = await handler.handle_memory_search_op(_asked(page=out.next_page, bodies=bodies))
+        assert _keys(out) == [key]
+    else:
+        assert _keys(out) == ["guide", key]
     whole = choice == "readmit"
     expected = f"whole {key}" if bodies == "unit" else f"passage {key}"
-    assert out.results[1].content_excerpt == (expected if whole else "")
+    assert out.results[-1].content_excerpt == (expected if whole else "")
     assert (key in units) == whole
     assert (key in sources) == (whole and bodies == "source")
-    assert out.bodies_returned == 1 + int(whole)
+    assert out.bodies_returned == int(not paged) + int(whole)
 
 
 @pytest.mark.usefixtures("pages")
@@ -3381,6 +3930,58 @@ async def test_a_matching_body_cannot_keep_an_old_type_or_provenance(
     assert results == ([key] if changed == "tags" else ["guide"])
 
 
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("explain", [True, False])
+@pytest.mark.parametrize("revoke", [False, True])
+@pytest.mark.parametrize("version", [2, 4])
+async def test_a_cut_checks_the_fact_that_gave_a_passage_its_name_match(
+    world: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    explain: bool,
+    revoke: bool,
+    version: int,
+) -> None:
+    from server.memory.app.search import payload
+
+    key = "accounts/review"
+    body = _verified_path(world, key)
+    (fact,) = world.hits_by_ns["ns"]
+    world.hits_by_ns["ns"] = [replace(fact, version=version, source_class="asserted")]
+    world.heads[key].update(version=2, source_class="asserted", verified_by="human:reviewer")
+
+    async def read(*args: Any, **kw: Any) -> list[Any]:
+        return [SimpleNamespace(memory_key=key, value=body, version=2, content_sha256="a" * 64)]
+
+    async def passages(hits: list[Any], input: Any) -> dict[Any, Any]:
+        return {
+            payload.memory_name(h, input.namespace): payload._Passage(
+                "receipt", "Check the original receipt.", (0, 0), "external"
+            )
+            for h in hits
+        }
+
+    monkeypatch.setattr(store, "get_many_by_keys", read)
+    monkeypatch.setattr(payload, "note_row", lambda row: None)
+    monkeypatch.setattr(payload, "_source_passages", passages)
+    asked = _asked(query="AccountSweep", top_k=1, bodies="source", explain=explain)
+    out = await handler.handle_memory_search_op(asked)
+    [hit] = out.results
+    assert hit._named_basis == "symbol"
+    assert not hit.verified and hit.source_class == "external"
+    cut = await search_pages.memory_search_parker(out, None, asked)([hit.model_dump()], 0)
+    assert cut
+    if revoke:
+        world.heads[key].update(version=6, verified_by="", verified_sha256="")
+        assert _keys(await handler.handle_memory_search_op(asked)) == []
+    page = await handler.handle_memory_search_op(MemorySearchInput.model_validate(cut.arguments))
+    assert _keys(page) == ([] if revoke else [key])
+    if not revoke:
+        [passage] = page.results
+        assert not passage.verified
+        assert passage.content_excerpt == "Check the original receipt."
+        assert passage.use_guidance.review == "unknown"
+
+
 def _verified_path(world: SimpleNamespace, key: str) -> str:
     _hold(world, **{key: (HERE,)})
     (hit,) = world.hits_by_ns["ns"]
@@ -3402,6 +4003,178 @@ def _verified_path(world: SimpleNamespace, key: str) -> str:
         "verified_by": "reviewer",
     }
     return text
+
+
+@pytest.mark.parametrize(
+    ("source", "stored", "match"),
+    [("", "", True), ("imported", "", True), ("asserted", "", False), ("", "asserted", False)],
+)
+async def test_a_vector_rewrite_compares_the_effective_source_of_a_named_fact(
+    world: SimpleNamespace, source: str, stored: str, match: bool
+) -> None:
+    key = "accounts/review"
+    _verified_path(world, key)
+    (hit,) = world.hits_by_ns["ns"]
+    world.hits_by_ns["ns"] = [replace(hit, version=4, source_class=source)]
+    world.heads[key].update(version=2, source_class=stored)
+    out = await handler.handle_memory_search_op(_asked(query=key, top_k=1))
+    assert _keys(out) == ([key] if match else [])
+
+
+def _change_after_first_page(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, key: str, change: str
+) -> None:
+    from server.memory.app import code_link_reads
+    from server.memory.app.search import guidance
+    from server.memory.store import reads
+
+    monkeypatch.setattr(settings, "memory_code_links_enabled", change != "disabled_code")
+    full = dict(
+        world.heads[key],
+        namespace="ns",
+        lock_mode="read_only" if change in ("locked_code", "expired_code") else "",
+        lock_until=datetime(2001, 1, 1) if change == "expired_code" else None,
+    )
+    # The fresh search and a continued one read different projections.
+    world.heads[key] = {k: v for k, v in full.items() if k in reads._GUIDANCE_COLUMNS}
+    links = [
+        {
+            "code_namespace": "code",
+            "state": "changed",
+            "complete": 1,
+            "path": "foo",
+            "qualified_name": "bar",
+        }
+    ]
+
+    async def read(input: Any, hits: list[Any], scope: Any) -> Any:
+        return (
+            [
+                dict(full, links=links, sha=full["content_sha256"])
+                if hit.memory_key == key
+                else None
+                for hit in hits
+            ],
+            {"code"},
+            {},
+        )
+
+    async def code_states(org: str, rows: list[Any]) -> list[str]:
+        return [
+            code_link_reads.guidance_link_state(links, {"code"})
+            if row.get("content_sha256") == full["content_sha256"]
+            else "unlinked"
+            for row in rows
+        ]
+
+    monkeypatch.setattr(code_link_reads, "_annotation_reads", read)
+    monkeypatch.setattr(guidance, "guidance_code_states", code_states)
+
+
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize(
+    "change",
+    [
+        "held",
+        "already_held",
+        "upstream",
+        "code",
+        "held_code",
+        "locked_code",
+        "expired_code",
+        "disabled_code",
+        "verified_code",
+    ],
+)
+@pytest.mark.parametrize("mixed", [False, True])
+@pytest.mark.parametrize("explain", [False, True])
+@pytest.mark.parametrize("passage", [False, True])
+async def test_a_saved_answer_rechecks_the_named_fact_beside_its_peers(
+    world: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+    mixed: bool,
+    explain: bool,
+    passage: bool,
+) -> None:
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.app.loom_search import parked
+    from server.memory.app.loom_search.handler import handle_search
+    from server.memory.app.search import output
+    from server.memory.app.upstream import RowNotes
+
+    monkeypatch.setattr(parked, "get_client", search_pages.get_client)
+    monkeypatch.setattr(settings, "mcp_loom_search_precision_floor", -1.0)
+    monkeypatch.setattr(settings, "memory_search_abstain_threshold", 0.5)
+    key = "accounts/review"
+    _verified_path(world, key)
+    (hit,) = world.hits_by_ns["ns"]
+    hit = replace(hit, version=2, source_class="asserted")
+    world.heads[key].update(version=2, source_class="asserted", pinned=change == "held_code")
+    if passage:
+        hit = replace(hit, chunk=("a", "-", 1, "b" * 64), score_components={"folded_lift": 1.0})
+    if change == "verified_code":
+        world.heads[key].update(verified_by="human:reviewer", verified_sha256=b"a" * 64)
+    elif change.endswith("code"):
+        hit = replace(hit, verified=False)
+        world.heads[key].update(verified_by="", verified_sha256="")
+    world.hits_by_ns["ns"] = [hit]
+    if mixed:
+        _hold(world, guide=(HERE,))
+        (guide,) = world.hits_by_ns["ns"]
+        world.hits_by_ns["ns"] = [
+            replace(guide, status="active", content_sha256="b" * 64, source_class="asserted"),
+            replace(hit, rank_score=0.41, distance=0.59),
+        ]
+        world.heads["guide"] = {"content_sha256": "b" * 64, "source_class": "asserted"}
+    asked = SearchInput(
+        org="o",
+        namespace="ns",
+        query=key,
+        top_k=2 if mixed else 1,
+        sections=["memory"],
+        namespace_scope="this",
+        explain=explain,
+    )
+    held = change in ("held", "already_held")
+    changed = change == "already_held"
+
+    async def notes(org: str, refs: Any, **kw: Any) -> dict[Any, RowNotes]:
+        update = SimpleNamespace(
+            edge=SimpleNamespace(to_key="observations"),
+            changed_at=datetime(2025, 1, 1),
+            kind="revised",
+        )
+        note = SimpleNamespace(changes=(update,))
+        return {
+            ref: RowNotes("changed", (note,), held=held)
+            for ref in refs
+            if ref.memory_key == key and changed and not change.endswith("code")
+        }
+
+    monkeypatch.setattr(output, "notes_for_rows", notes)
+    first = await handle_search(asked)
+    assert {hit.memory_key for hit in first._memory_hits} == ({key, "guide"} if mixed else {key})
+    cut = await parked.park(
+        op="search.query", auth=None, input=asked, result=first, kept=0, dropped=asked.top_k
+    )
+    assert cut
+    changed = True
+    if change.endswith("code"):
+        _change_after_first_page(world, monkeypatch, key, change)
+    fresh = await handle_search(asked)
+    again = await handle_search(SearchInput.model_validate(cut.arguments))
+    assert [hit.memory_key for hit in again._memory_hits] == [
+        hit.memory_key for hit in fresh._memory_hits
+    ]
+    if held:
+        assert any(hit.memory_key == key and hit.upstream_changed for hit in again._memory_hits)
+    if change in ("held_code", "locked_code", "disabled_code", "verified_code"):
+        assert any(
+            hit.memory_key == key and hit.code_state == "changed" for hit in again._memory_hits
+        )
+    if mixed and change in ("code", "expired_code", "upstream"):
+        assert [hit.memory_key for hit in again._memory_hits] == ["guide"]
 
 
 @pytest.mark.usefixtures("pages")

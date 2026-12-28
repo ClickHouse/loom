@@ -689,6 +689,12 @@ in none and costs no try.
   ends, except those of an org whose model calls are off, which stay without a vector, found
   by their words.
 
+## LoomCaptureLandingBehind
+
+A capture `observe.record` answered for has waited more than five minutes in
+`loom.capture_inbox` to land in `loom.memory`, for 10 minutes. The runbook is in
+[monitoring](monitoring.md#captures-landing-behind).
+
 ## LoomIntegrityInvariantBroken
 
 One of the `loom.integrity.*` gauges that read 0 on sound data is above 0: the integrity
@@ -959,6 +965,56 @@ First steps:
   owner through `decision.record`, as the same agent, user and session, or once it is
   superseded, rejected, deleted, expired or past its stated validity, or its outcome is
   recorded. The entry then names the next oldest at the next read.
+
+## LoomDecisionMiningBudgetSpent
+
+A source's decisions have waited for its mining budget longer than
+`knowledge_mining_queue_alert_days` (3 by default), for 15 minutes (gauge
+`loom.decision.mining.sources_queued_past_alert`). Each source mines within a daily
+budget in USD, `knowledge_source_mining_daily_budget_usd` unless the source sets its own.
+Once the day's spend reaches it, the `decision_mining` worker queues the source's ripe
+documents instead of mining them, and mines them on a later UTC day, newest said first.
+The pass of the process that runs the sharded workers' deployment-wide part counts the
+sources whose budget is spent and that have had a document queued that long. The server
+compares the time with the live setting, so the rule reads no setting. A source with
+budget left is not counted, since its queued documents are being mined, so the alert ends
+at the start of a UTC day and fires again once that day's budget is spent with documents
+still queued that long. A source paused at a budget of 0 is not counted. Nothing is
+dropped while the alert fires: the queued documents are mined once the budget allows.
+
+First steps:
+
+- The `decision_mining` worker's log line "sources with documents queued for a spent
+  budget past the alert days, by org/source", written by that process at each pass that
+  counts any, names each org and source, at most 20.
+- `knowledge.source.list` gives each source's queued documents in
+  `sync.mining_queued`, and a read's coverage gives them in `mining_queued` of the
+  source's entry.
+- Health's **Decision mining spend** section (Is it working) shows what each source spent
+  today and over the last 7 days, in UTC.
+- `loom knowledge source inspect` and the source card print the source's budget, what it
+  spent today and the documents queued.
+
+Remedies: raise the source's daily budget, or narrow what it mines, with
+`loom knowledge source update` (or the source card's budget, for a namespace
+administrator). Only the flags given change:
+
+```bash
+loom knowledge source update --namespace team --name support --mining-budget 50
+loom knowledge source update --namespace team --name support --mining-select channels=C0DESIGN1
+```
+
+`--mining-budget default` returns the budget to the deployment's value, and
+`--mining-select all` and `--mining-exclude none` clear the selection and the exclusions.
+Documents a narrower selection leaves out are skipped at their next choice, and the
+queued ones the budget then allows are mined.
+
+A source id the log line names that `knowledge.source.list` does not hold is a namespace's
+uploads, which Health and `cost.summary` name `Uploaded files in <namespace>`
+([mining uploads](../features/knowledge.md#mining-uploads)). No source row holds them, so
+the update above does not apply: they always spend the deployment's budget. Raise
+`knowledge_source_mining_daily_budget_usd`, which every source that sets no budget of its
+own takes too, or turn the namespace's `mine_uploads` off.
 
 ## LoomCatalogCardProbeFailing
 

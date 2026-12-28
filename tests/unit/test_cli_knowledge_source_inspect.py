@@ -19,6 +19,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceDocument,
     KnowledgeSourceExclusion,
     KnowledgeSourceInspectOutput,
+    KnowledgeSourceMiningView,
     KnowledgeSourceRevocation,
     KnowledgeSourceSync,
     KnowledgeSourceUnshare,
@@ -145,6 +146,7 @@ def test_inspect_prints_each_section_of_an_assigned_source(
         f"uri_prefix: {PREFIX}",
         "mine_decisions: no",
         "discover_org_wide: no",
+        "disclosure: declassify_role",
         "access_rule:",
         "  reader_policy: collection_wide",
         "  stores_copy: yes",
@@ -315,6 +317,33 @@ def test_an_admin_s_profile_prints_its_counts_and_never_its_text(
     assert "  container: none" in bare and "  extractors: 0 rules" not in bare
 
 
+def test_a_source_s_decision_mining_prints_the_card_s_lines(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the view prints as its raw fields rather than the lines the source card
+    prints (`sdk/testdata/mining_view_lines.json`), or an answer without it prints a block."""
+    view = KnowledgeSourceMiningView(
+        origin="issue",
+        default_reason="origin_not_listed",
+        daily_budget_usd=25.0,
+        quiet_period_s=21_600,
+    )
+    lines = _shown(monkeypatch, capsys, _plain(kind="linear", mining=view))
+    assert lines[-5:] == [
+        "Decision mining: off. Off by default: issue sources are not mined until their decision "
+        "quality check passes.",
+        "Mines everything",
+        "Daily budget: $25 (deployment default)",
+        "Spent today (UTC): $0",
+        "Quiet period: 6 h (deployment default)",
+    ]
+    assert not any(line.startswith("mining:") for line in lines)
+    never = KnowledgeSourceMiningView(not_mined="Decisions are mined only from a source shown.")
+    lines = _shown(monkeypatch, capsys, _plain(mining=never))
+    assert lines[-1] == "Decision mining: not mined. Decisions are mined only from a source shown."
+    assert not any("Decision mining" in line for line in _shown(monkeypatch, capsys, _plain()))
+
+
 def test_an_admin_s_unread_record_prints_under_not_read(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -427,14 +456,22 @@ def test_a_value_that_is_empty_absent_or_zero_prints_no_line(
         "mine_decisions: no",
         "discover_org_wide: no",
     ]
+    # The server answers every source's disclosure option, whose default is a word: it
+    # prints after the identity fields and before the blocks.
+    disclosure = "disclosure: declassify_role"
     # The empty `sync` a caller without the source's details is answered holds
     # `silent: false`: it prints no header.
-    assert _shown(monkeypatch, capsys, _plain()) == defaults
+    assert _shown(monkeypatch, capsys, _plain()) == [*defaults, disclosure]
     silent = _plain(sync=KnowledgeSourceSync(silent=True))
-    assert _shown(monkeypatch, capsys, silent) == [*defaults, "sync:", "  silent: yes"]
+    assert _shown(monkeypatch, capsys, silent) == [*defaults, disclosure, "sync:", "  silent: yes"]
     # 0 withheld copies is a withheld source that holds none; null is one not withheld.
     withheld = _plain(sync=KnowledgeSourceSync(copies_withheld=0))
-    assert _shown(monkeypatch, capsys, withheld) == [*defaults, "sync:", "  copies_withheld: 0"]
+    assert _shown(monkeypatch, capsys, withheld) == [
+        *defaults,
+        disclosure,
+        "sync:",
+        "  copies_withheld: 0",
+    ]
 
     # `identity_stream: false` is every source whose worker reads no users and groups.
     streamed = _plain(identity_stream=True, identity_kind="employee")
@@ -442,10 +479,12 @@ def test_a_value_that_is_empty_absent_or_zero_prints_no_line(
         *defaults,
         "identity_stream: yes",
         "identity_kind: employee",
+        disclosure,
     ]
     rule = KnowledgeSourceAccessRule(reader_policy="unavailable", stores_copy=False)
     assert _shown(monkeypatch, capsys, _plain(access_rule=rule)) == [
         *defaults,
+        disclosure,
         "access_rule:",
         "  reader_policy: unavailable",
         "  stores_copy: no",

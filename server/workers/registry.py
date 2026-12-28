@@ -544,6 +544,20 @@ _WORKERS: tuple[_Worker, ...] = (
     # Always on: recounts the label removal summary, an estimate no read is decided by.
     # A pass with no entry due a count is one statement an org.
     _Worker("label_upkeep", "server.memory.workers.label_upkeep", None, 300),
+    # Always on under the ClickHouse authority: lands the captures the inbox still holds.
+    _Worker(
+        "capture_sweep",
+        "server.memory.workers.capture_sweep",
+        None,
+        "capture_sweep_interval_seconds",
+        runs_under="clickhouse",
+    ),
+    # Always on under the Postgres authority: the one walk over the record heads that sends
+    # again each one its projection shows with other label columns than its writer's row.
+    # Once the walk has passed, a pass reads nothing.
+    _Worker(
+        "record_relabel", "server.memory.workers.record_relabel", None, 60, runs_under="postgres"
+    ),
     # Always on: deletes the KeeperMap keys a dead process left behind.
     _Worker(
         "keeper_sweep",
@@ -1093,6 +1107,21 @@ _WORKERS: tuple[_Worker, ...] = (
         600,
         behind_interval="knowledge_document_purge_behind_interval_seconds",
     ),
+    # Recounts the term counts of each content namespace marked after a retried or lost
+    # count write, from the postings of its live versions (Postgres authority: content
+    # shards). Its first pass runs at start; a pass runs up to its own setting, which leaves
+    # room for the settle wait after the reads (at most 600 s). A pass that runs out of
+    # time in a namespace's first walk is followed by the next after the behind interval.
+    _Worker(
+        "content_recount",
+        "server.knowledge.workers.content_recount",
+        None,
+        "knowledge_content_recount_interval_seconds",
+        runs_under="postgres",
+        first_pass_due="first_pass_due",
+        behind_interval="knowledge_content_recount_behind_interval_seconds",
+        max_pass_setting="knowledge_content_recount_pass_seconds",
+    ),
     # Applies due source changes and removes documents past their source's retention,
     # taking only the sources the deployment-wide reads give work, then runs what a
     # released legal hold let go: per namespace a page of the deferred deletions no hold
@@ -1170,9 +1199,10 @@ _WORKERS: tuple[_Worker, ...] = (
         # the read of every namespace, the budget, and the last batch's count and fill
         max_pass_attr="MAX_PASS_SECONDS",
     ),
-    # Builds, verifies and drops the memory vector index and the memory chunk index of
-    # each namespace whose method is `hnsw`; two reads of the state table, one for each
-    # index, when there is none.
+    # Builds, verifies and drops the memory vector index of each memory scope whose own
+    # method, or with none the namespace's, is `hnsw`, and the memory chunk index of each
+    # namespace with such a scope; two reads of the state table, one for each index, when
+    # there is none.
     _Worker(
         "memory_vector_index",
         "server.memory.workers.vector_index",
@@ -1659,6 +1689,10 @@ ORG_PICKS: dict[str, OrgPicks] = {
         ("server.knowledge.store.pg_jobs.due", "server.knowledge.store.ingestions.due"),
         "server.knowledge.app.ingest_jobs.offered",
     ),
+    "content_recount": _picks(
+        "server.knowledge.app.content_recount.recount",
+        "server.knowledge.app.content_recount._marked",
+    ),
     "projection_repair": _picks(
         (
             "server.memory.app.projection_failures.scan_active_projection_failures",
@@ -1712,6 +1746,13 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "copy_rule_runs": _picks(
         "server.memory.store.copy_rules.due", "server.memory.workers.copy_rule_runs._pass"
     ),
+    "record_relabel": _picks(
+        "server.memory.app.records_boot.relabel_page",
+        (
+            "server.memory.app.records_boot.relabel_page",
+            "server.memory.app.records_boot.next_round",
+        ),
+    ),
     "label_upkeep": _picks(
         ("server.memory.store.label_removals.orgs", "server.memory.store.declassify.review_orgs"),
         (
@@ -1753,6 +1794,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.knowledge.workers.conversation_embed_repair.run_pass",
         "server.knowledge.workers.conversation_embed_repair._takes",
     ),
+    "capture_sweep": _picks("server.memory.workers.capture_sweep.run_pass"),
     "conversation_titler": _picks(
         "server.knowledge.store.conversations.titler_candidates",
         "server.knowledge.workers.conversation_titler.run_pass",
@@ -1975,6 +2017,10 @@ NOT_PICKS: dict[str, str] = {
     "owed, would keep a stale row that admits what its head took away",
     "server.core.scan_slots.CLAIM_SQL": "takes a scan slot for a search, no queued work",
     "server.erasure.store.pg_ledger.sweep": "deletes ledger rows by age",
+    "server.erasure.store.key_retirement._SKIP_HELD": (
+        "re-wraps the rows of `content_keys.RETIRED_KEY_TABLES` of an org its retirement "
+        "claimed, skipping a row a delete holds"
+    ),
     "server.erasure.store.key_retirement._heap_page": (
         "re-wraps the rows of an org its retirement claimed, skipping a row a delete holds"
     ),
@@ -2089,6 +2135,8 @@ LEADER_WRITES: dict[str, tuple[str, ...]] = {
     "server.erasure.store.key_retirement.heap_page": _KEY_RETIRE,
     "server.erasure.store.key_retirement.key_page": _KEY_RETIRE,
     "server.erasure.store.key_retirement.rewrap_held": _KEY_RETIRE,
+    "server.erasure.store.key_retirement.table_page": _KEY_RETIRE,
+    "server.erasure.store.key_retirement.rewrap_held_rows": _KEY_RETIRE,
     "server.erasure.store.key_retirement.finish": _KEY_RETIRE,
     # Called by `key_tables.rewrite`, its own module, after the rewrite's dedicated session.
     "server.erasure.store.key_tables._record": (),
@@ -2207,5 +2255,24 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
     "server.core.pg_mirrors._CLAIM": (
         "no leader write: the mirror sender of whichever serving process holds its table's "
         "lease claims, under a SKIP LOCKED claim and its token"
+    ),
+    "server.memory.store.records_copy.republish": (
+        "(a) `loom reconcile` sends it too; (b) the keys' record locks, under which it sends "
+        "only a head no write replaced since its read"
+    ),
+    "server.core.mode_steps.advance": (
+        "a deposed pass's cursor sets the record relabel back at most: the pages read again "
+        "send only a head whose projection row still differs from its writer's row or its "
+        "stored label"
+    ),
+    "server.core.mode_steps.mark_passed": (
+        "only a pass that read every head and then finds no beat below the record labels "
+        "after the walk started writes it; the beat stays, so a pass after a restart deletes "
+        "the row instead"
+    ),
+    "server.core.mode_steps.forget": (
+        "(a) `loom reconcile` sends it too; a deposed pass's delete starts the record relabel "
+        "again at most, and a deposed cursor written after it is deleted again, since the "
+        "beat that called for the delete stays"
     ),
 }

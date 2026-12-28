@@ -182,8 +182,8 @@ Where am I in this procedure, and what comes next?
 | `matched` | `bool` | True when `at` (or the last of `recent_path`) names a node of the graph. |
 | `active` | `dict[str, Any] \| None` | The node the agent is at; `None` when not matched. |
 | `hops` | `list[list[dict[str, Any]]]` | hops[0] = one step ahead, hops[1] = two ahead, ... (dead ends omitted); at most 1024 transitions in all, the first of a stored graph that holds more. |
-| `entry_nodes` | `list[str]` | When not matched: node ids with no incoming edge, where the procedure starts; at most 256, the first of a stored graph that holds more. |
-| `dominant_next` | `list[str]` | Next node ids along the proven path from the active node; at most 256, the first of a stored graph that holds more. |
+| `entry_nodes` | `list[str]` | When not matched: node ids with no incoming edge, where the procedure starts; at most 256. |
+| `dominant_next` | `list[str]` | Next node ids along the proven path from the active node; at most 256. |
 | `revisits` | `dict[str, int]` | Trajectory window: visits per node in this run, whether the active node is being revisited, and the untaken exits from it. |
 | `looping` | `bool` | True when the active node already appears earlier in `recent_path`. |
 | `exits` | `list[str]` | When looping: node ids reachable from the active node not yet visited in this run; empty otherwise. |

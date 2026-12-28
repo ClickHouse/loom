@@ -399,7 +399,11 @@ _Bodied = list[tuple[Any, str | None, int, Any]]
 
 
 async def _expand_unit_bodies(
-    hits: list[Any], input: Any, prefer_entities: list[str] | None = None
+    hits: list[Any],
+    input: Any,
+    prefer_entities: list[str] | None = None,
+    *,
+    checked_page: bool = False,
 ) -> tuple[int, int, int]:
     """bodies="unit", and "source" before its passages: replace each hit's clip with the
     STORED VALUE, in the order the hits are served (`kinds_first` included), until
@@ -538,7 +542,7 @@ async def _expand_unit_bodies(
         if id(h) in row_ids:
             text, read = _whole(h)
             if (
-                (getattr(h, "score_components", None) or {}).get("named_match")
+                (checked_page or (getattr(h, "score_components", None) or {}).get("named_match"))
                 and not getattr(h, "governed", None)
                 and not _matched_body(h, read)
             ):
@@ -782,6 +786,9 @@ async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...],
     if getattr(input, "session_id", None) is not None:
         scope_sql += " AND session_id = {sid:String}"
         params["sid"] = str(input.session_id)
+    if sessions := getattr(input, "session_ids", None):
+        scope_sql += " AND session_id IN {sessions:Array(String)}"
+        params["sessions"] = list(sessions)
     rows = await ch.query_all(
         f"""
         SELECT toString(evidence_id) AS eid,
@@ -895,6 +902,13 @@ async def _expand_source_bodies(
         h._repeats_unattested_external = is_probationary(h) or turn_is_probationary(
             passage.source_class, behind_external=own == "external" or passage.memory_held
         )
+        if getattr(h, "_row_fact", None) is None:
+            h._row_fact = (
+                getattr(h, "memory_type", ""),
+                getattr(h, "status", ""),
+                own,
+                bool(getattr(h, "verified", False)),
+            )
         h.verified = False
         h.source_class = strictest_of(own, passage.source_class)
         # served its passage: the `next` the unit step left names nothing to read

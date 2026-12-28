@@ -4,10 +4,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.clickhouse.loom.AutomaticCaptureSuppressedException;
 import com.clickhouse.loom.ConversationWindow;
 import com.clickhouse.loom.FakeLoom;
 import com.clickhouse.loom.LoomException;
 import com.clickhouse.loom.NotStored;
+import com.clickhouse.loom.RecordingStore;
+import com.clickhouse.loom.SessionProtectionStore;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.util.List;
 import java.util.Map;
@@ -192,6 +195,26 @@ class LoomChatMemoryRepositoryTest {
     LoomException e = assertThrows(LoomException.class, () -> memory.clear("c"));
     assertEquals(404, e.status());
     assertEquals(List.of(new UserMessage("theirs")), repo.findByConversationId("c"));
+  }
+
+  @Test
+  void aMirroredReadProtectsTheConversation() {
+    RecordingStore protection = new RecordingStore();
+    ChatMemory memory =
+        MessageWindowChatMemory.builder()
+            .chatMemoryRepository(
+                LoomChatMemoryRepository.builder().client(loom.client(protection)).build())
+            .build();
+    memory.add("c", new UserMessage("one"));
+    loom.mirrored = true;
+
+    // The read returns what it read once the store holds the protection; no later turn is sent.
+    assertEquals(List.of(new UserMessage("one")), memory.get("c"));
+    assertEquals(SessionProtectionStore.State.PROTECTED, protection.read());
+    assertThrows(
+        AutomaticCaptureSuppressedException.class,
+        () -> memory.add("c", new AssistantMessage("two")));
+    assertEquals(1, loom.calls("conversation.append").size());
   }
 
   @Test

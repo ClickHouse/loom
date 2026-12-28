@@ -326,12 +326,12 @@ the index.
 ## The conflict check's vector method
 
 A write's conflict check reads its candidate vectors on the namespace's memory vector
-method: the namespace's memory `method` row, or `LOOM_VECTOR_METHOD_DEFAULT_MEMORY` where
-it has none. Memory search takes the same method ([next section](#memory-search-reads-its-graphs)).
-On `exact`, every write reads its candidates at full precision, which on a large
-namespace costs several times the CPU of a codes-first read. An install that set the
-setting to `exact` sets it to `codes_first` before the upgrade unless it wants that cost
-on every write.
+method: the `private` scope's row, else the namespace's memory `method` row, or
+`LOOM_VECTOR_METHOD_DEFAULT_MEMORY` where it has neither. Memory search takes the same
+method ([next section](#memory-search-reads-its-graphs)). On `exact`, every write reads
+its candidates at full precision, which on a large namespace costs several times the CPU
+of a codes-first read. An install that set the setting to `exact` sets it to
+`codes_first` before the upgrade unless it wants that cost on every write.
 
 ## Memory search reads its graphs
 
@@ -371,7 +371,8 @@ vector beside its value vector; searches scan the namespace until the new graph 
 ready.
 
 After the upgrade a namespace admin turns a namespace's memory graph on with
-`knowledge.vector_search_set`, here for `support`; the server before this one refuses
+`knowledge.vector_search_set` for each memory scope that should read it, here both
+scopes of `support`; the server before this one refuses
 the memory class's `hnsw` (`method_unavailable`). `memory_vector_index` then builds the
 graph, and searches read it once the build is ready. A
 `LOOM_VECTOR_METHOD_DEFAULT_MEMORY` of `hnsw` builds no graph, and a save of it with
@@ -379,7 +380,8 @@ graph, and searches read it once the build is ready. A
 migration.
 
 ```bash
-loom knowledge vector-search set hnsw --namespace support --class memory --apply
+loom knowledge vector-search set hnsw --namespace support --class memory --scope private --apply
+loom knowledge vector-search set hnsw --namespace support --class memory --scope shared --apply
 ```
 
 The migration adds the column `leg` to `loom.memory_vectors` and
@@ -393,14 +395,51 @@ Migration 469 adds the coded copies a memory scope set to `ivf` reads, `loom.mem
 and `loom.memory_chunk_ivf`, which no build before it knows. Until every live process runs
 it, `knowledge.vector_search_set` refuses a memory `ivf` with `rollout_incomplete`, and a
 save of `LOOM_VECTOR_METHOD_DEFAULT_MEMORY` as `ivf` or `hnsw` is refused
-(`fleet_not_ready`). After it, a namespace admin sets a namespace's memory method to `ivf`;
-the `memory_vector_index` worker fills and clusters the namespace's copies, and searches
-scan the namespace until that build is ready
+(`fleet_not_ready`). After it, a namespace admin sets a memory scope's method to `ivf`;
+the `memory_vector_index` worker fills and clusters the namespace's copies, which hold
+the rows of both scopes, and searches scan the namespace until that build is ready
 ([the memory coded copies](../architecture/clickhouse.md#the-memory-coded-copies)).
 
 ```bash
-loom knowledge vector-search set ivf --namespace support --class memory --apply
+loom knowledge vector-search set ivf --namespace support --class memory --scope private --apply
+loom knowledge vector-search set ivf --namespace support --class memory --scope shared --apply
 ```
+
+## Memory graphs build per scope
+
+From migration 492, which has no statement, each memory scope of a namespace, `private`
+and `shared`, has a graph of its own, built under its own state rows
+(`build/memory/<scope>`, `reset/memory/<scope>`) and set with
+`knowledge.vector_search_set`, `--class memory` and `--scope private` or `--scope
+shared`. While a process below the migration is live, this build builds, moves in,
+turns off and drops no memory graph, its searches scan every memory scope, and every
+memory set answers `rollout_incomplete`. Its writes still copy each memory's index row
+into the graph the previous build serves for the namespace, and its memory budget counts
+that graph and that build. Once none is live, every memory graph is built again per
+scope, and a scope's searches scan until its graph is ready. Each memory namespace whose
+method reads a scan or `ivf` has both scopes turned off once then, since neither scope
+has a `build` row of its own yet: the build drops each scope's partitions and writes its
+`off` row, two turn-offs for each such namespace. A namespace-wide memory `method` row
+written before stays the method of each scope with no row of its own; no set writes that
+row any more. The graph of the namespace's memory chunks is built while either scope's
+method is `hnsw`. A set that turns it on, `hnsw` on a scope while the other holds a
+scan, builds it again, and so does a set that queues a scope's build while the chunk
+build failed; `hnsw` on the second scope leaves it serving. A scope set to `ivf` holds
+no graph: one build fills the namespace's coded copies for both scopes under the
+namespace-wide `build` row, which the build's hourly sweep keeps while a scope's method
+is `ivf`.
+
+While the previous build serves beside this one:
+
+- it refuses a memory set that names `private` or `shared` (422 `invalid_scope`), and
+  this build refuses one that names no scope, so a set lands or fails by the replica
+  that serves it;
+- a memory set it serves writes the namespace-wide `method` row, which each scope with
+  no row of its own follows on this build, so it can turn such a scope's graph on or off
+  here.
+
+So set memory scopes only after the previous build has stopped serving
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 988).
 
 ## Document namespaces kept on their scan
 
@@ -955,6 +994,41 @@ rollback leaves the purged rows deleted; a decision a pass left waiting for its 
 rows is then purged alone by the previous build. A derived row a pass took out of reads
 but had not purged yet stays out of reads, and its history stays until an erasure or the
 retention window removes it.
+
+## A new source's decision mining default
+
+From this release, a source added without `mine_decisions`, and a source made by a
+`knowledge.source.worker_assign` call without it, mines decisions only when the
+deployment lists the source's origin (`meeting`, `chat`, `email`, `issue` or `document`)
+in `LOOM_KNOWLEDGE_MINE_DECISIONS_DEFAULT_ORIGINS`
+([a new source's mining default](../features/knowledge.md#a-new-sources-mining-default)).
+The released list is empty, so a native or worker-assigned source added after the upgrade
+is registered with mining off, where the previous release mined a native source added
+without the field. The add or assignment answer names the default in `applied`, and the
+source card and `loom knowledge source inspect` say why the switch holds.
+
+Each existing source keeps its stored switch: no migration runs and nothing is rewritten.
+To have new sources of an origin mine on add again, a platform admin lists the origins:
+
+```bash
+loom settings set knowledge_mine_decisions_default_origins meeting,chat
+```
+
+The setting is live, so the next add on every replica reads it; setting the environment
+variable works too, from each replica's restart. A single source can be turned on as it
+is added instead: send `mine_decisions: true` on `knowledge.source.add` or
+`knowledge.source.worker_assign` (`loom knowledge source add --mining`, `loom knowledge
+source assign --mining`).
+
+During the rollout a replica of the previous build mines a source it adds without the
+field, and names `mine_decisions` in `ignored_args` on `knowledge.source.worker_assign`,
+so a source it makes reads off. Until every live process runs migration 488, an
+assignment that makes a source stores no default and names `mining_default_unset` in
+`degraded`, and one that sends `mine_decisions` answers 503 `rollout_incomplete`. After
+the rollout, read `mine_decisions` in `knowledge.source.list` for the sources added while
+it ran, and turn each one that differs from what you want on or off (`loom knowledge
+source update --namespace <ns> --name <source> --mining`, or `--no-mining`)
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 984).
 
 ## Outbound host enforcement
 
@@ -3663,6 +3737,32 @@ newer build and run `TRUNCATE TABLE loom.vector_centroids`: an erasure the older
 runs does not reach the centroids
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 698).
 
+Before rolling back to a build below migration 492, which builds each namespace's memory
+graph whole under the namespace-wide `method` and `build` rows, its chunk graph by that
+`method` row alone, and none for a scope's own row, write a `reset` over every memory
+namespace once only the previous build serves.
+That build then builds each graph again from an empty partition, and its searches scan
+until it is ready: this build built and dropped the partitions per scope, which the
+namespace-wide `build` row vouches for none of
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 988). The statement skips
+a namespace whose newest `reset` is an erasure's with its partition drop to come: a reset
+written over it would let a build begin before the drop and hide the drop from the
+erasure. That erasure's own reset gives the namespace the same rebuild.
+
+```sql
+INSERT INTO loom.memory_vector_state (org, namespace, slot, value, detail, actor, written_at)
+SELECT org, namespace, 'reset', '', '{}', 'operator',
+       greatest(now64(3), max(written_at) + toIntervalMillisecond(1))
+FROM loom.memory_vector_state FINAL
+GROUP BY org, namespace
+HAVING NOT anyIf(JSONExtractString(detail, 'reason') = 'erasure'
+                 AND JSONExtractString(detail, 'drop') = 'pending', slot = 'reset')
+```
+
+The previous build builds a graph by the namespace-wide `method` row alone, so it scans
+a scope whose own row alone names `hnsw`. The scope rows stay, and this build reads them
+again after a roll forward.
+
 Before rolling back to a build whose index builds drop a graph only for a `method` row
 that says `brute_force`, wait until the first query below answers no row. Each namespace
 it lists was set to a scan or cleared to its class default, and only the newer build
@@ -3676,8 +3776,19 @@ statement is its step too (rule 912). That turns a
 cleared override (`method` `default`) into a `brute_force` override, which stays after
 the roll forward: note those namespaces from the first query, and once the newer build
 serves again clear each with
-`loom knowledge vector-search set default --namespace <ns> --apply` (`--class memory`
-for a row of `loom.memory_vector_state`).
+`loom knowledge vector-search set default --namespace <ns> --apply`. No set writes the
+namespace-wide row of `loom.memory_vector_state`, which each memory scope with no row of
+its own follows: clear each such row with the statement below, here for `support` of the
+org `acme`, which leaves every scope's own row as its admin set it.
+
+```sql
+INSERT INTO loom.memory_vector_state (org, namespace, slot, value, detail, actor, written_at)
+SELECT org, namespace, 'method', 'default', '{}', 'operator',
+       greatest(now64(3), written_at + toIntervalMillisecond(1))
+FROM loom.memory_vector_state FINAL
+WHERE slot = 'method' AND value = 'brute_force' AND actor = 'operator'
+  AND (org, namespace) IN (('acme', 'support'))
+```
 
 Run the ClickHouse statements on `loom.chunk_vector_state`, then again with
 `loom.memory_vector_state` in its place, which is in ClickHouse under either authority:
@@ -3945,6 +4056,18 @@ completes leaves the erased namespace's, user's or person's credits
 ([read receipts](../architecture/read-receipts.md#citation-credits), rule 950). No
 setting is turned off first: the newer build writes no credit once it reads a live
 replica of that build.
+Before rolling back to a build without the capture inbox (one before
+`489_capture_inbox.sql`), roll the workers back last, and before the last process of the
+newer build exits, wait until `capture_sweep`'s last pass in `/v1/admin/workers.status`
+reads `left` 0 and `entries` equal to `held`: only the newer build lands an entry, and one
+left when its last process exits stays unread, and out of reach of the older build's
+erasures, until the newer build serves again ([memory
+architecture](../architecture/memory-architecture.md#the-capture-inbox), rule 976). A held
+entry is of an org whose work is refused; it waits for the org under either build. A `left`
+that does not fall to 0 is worked through as [captures landing
+behind](monitoring.md#captures-landing-behind) says: step 4 for an entry no landing passes,
+`LoomErasureBehind` for an erasure that does not finish. The newer build stops queueing
+captures within 30 s of the first replica of the older build starting.
 Before rolling back to a build without knowledge reports, delete the rows of
 `loom.knowledge_reports`
 (`TRUNCATE TABLE <LOOM_CH_DATABASE>.knowledge_reports SETTINGS max_table_size_to_drop = 0`),

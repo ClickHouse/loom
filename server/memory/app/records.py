@@ -52,7 +52,7 @@ from server.memory.app.decisions import parse_record_json
 from server.memory.app.past_time_records import query_at
 from server.memory.app.read_coverage import present_read_coverage
 from server.memory.domain import decision_schema, record_constraints
-from server.memory.domain.decision_people import served_record
+from server.memory.domain.decision_people import served_conflicts, served_record
 from server.memory.domain.labels import Pair, column, labelled, row_label
 from server.memory.domain.provenance import fenced_class, source_class_for, strictest_of
 from server.memory.domain.record_kinds import (
@@ -751,13 +751,13 @@ async def write_record(
     them from that row (`_writer_removals`).
 
     Under Postgres the write is one transaction on the key's head (`_write_in_postgres`),
-    and both flags apply there alone. A Postgres head holds no label column: its reads
-    judge a record by its writer's row (`pg_records`), so the write judges the head it
-    folds onto by that row too, keeps no value of another writer's head that row labels,
-    and publishes the head's closed version with that row's label. The record and its
-    field rows it publishes carry the label of the writer's own row at the key, with
-    `removals` added, whichever op writes them; a record that carries a label writes no
-    conflict row in either mode.
+    and both flags apply there alone. A Postgres head's reads judge a record by its
+    writer's row (`pg_records`), so the write judges the head it folds onto by that row
+    too, keeps no value of another writer's head that row labels, and publishes the head's
+    closed version with the label the head was published with. The record and its field
+    rows it publishes carry the label of the writer's own row at the key, with `removals`
+    added, whichever op writes them, and the new head stores it; a record that carries a
+    label writes no conflict row in either mode.
     `retire_unless_live` retires the record in that transaction when its writer has no
     live row of the kind at the key, which the output's `_retired` says; the decision and
     kind record ops set it, since they write the record after their row. A send that fails
@@ -1041,8 +1041,9 @@ async def _write_in_postgres(
     and keeping none of its values when it is another writer's whose row carries a label
     (`_foreign_label`), then the head replaced; a record with no key commits its rows
     alone. The rows the commit owes ClickHouse carry their labels: the head's closed
-    version its writer's row's, the record and its field rows the label of the writer's
-    own row at the key, read in that transaction, with `removals` added.
+    version the one the head was published with, the record and its field rows the label
+    of the writer's own row at the key, read in that transaction, with `removals` added,
+    which the new head stores.
     Then the writer sends what the commit owes ClickHouse (`record_publish.send_held`). Once
     that send is in, the next memory.record.query sees the record; a write with
     `raise_pending` False also answers when the send failed, and the query finds the record
@@ -1149,7 +1150,7 @@ def _served_head(
 ) -> ActiveRecord | None:
     """The head a Postgres record write read under the key's lock, as its fold reads it:
     with the label of its writer's memory row (`pg_records.Prior.label`), which reads judge
-    the head by, since a head holds no label column. None for none, and for one the
+    the head by, whatever label it was published with. None for none, and for one the
     request's label `scope` leaves out, which the write supersedes unfolded."""
     if prior is None or scope is None:
         return None
@@ -1527,12 +1528,11 @@ async def _records_by_ids(
         return []
     if pg.enabled() and not history:
         return await _heads_by_ids(org, namespace, record_ids, schema_name)
-    if pg.enabled():
-        # No version of a record whose head's writer's row the request may not read.
-        hidden = await pg_records.hidden_heads(org, namespace, record_ids)
-        record_ids = [r for r in record_ids if r not in hidden]
-        if not record_ids:
-            return []
+    # No version of a record whose writer's row the request may not read.
+    hidden = await record_query.hidden_records(org, namespace, record_ids)
+    record_ids = [r for r in record_ids if r not in hidden]
+    if not record_ids:
+        return []
     final = "" if history else "FINAL"
     # History reads the mirror of every version: loom.memory_records is a
     # ReplacingMergeTree(version), so once a merge runs it keeps only a
@@ -1627,9 +1627,9 @@ async def _heads_by_ids(
 ) -> list[MemoryRecordRow]:
     """Under Postgres, the active records of `record_ids`: their heads, and the records of
     the schema with no key, which have none and are read from ClickHouse under the
-    request's label scope (a Postgres head holds no label column). An id the scan found
-    active that Postgres has since superseded has no head and is left out, as the next
-    scan leaves it out."""
+    request's label scope (a Postgres head is judged by its writer's memory row, not by the
+    label it stores). An id the scan found active that Postgres has since superseded has no
+    head and is left out, as the next scan leaves it out."""
     heads, states = await pg_records.heads_by_ids(org, namespace, record_ids)
     held = {str(h["rid"]) for h in heads}
     missing = sorted({r for r in record_ids if r not in held})
@@ -1660,14 +1660,14 @@ def _record_out(row: Mapping[str, Any], states: Mapping[str, dict[str, str]]) ->
     except json.JSONDecodeError:
         record = {}
     rid, schema = str(row["rid"]), str(row.get("schema_name") or "")
-    record, held = served_record(schema, record, states.get(rid, {}))
+    record, field_states = served_record(schema, record, states.get(rid, {}))
     return MemoryRecordRow(
         record_id=rid,
         schema_name=schema,
         memory_key=str(row.get("memory_key") or ""),
         memory_id=str(row.get("mid") or ""),
         record=record,
-        field_states=held,
+        field_states=field_states,
         status=row["status"],
         valid_at=row.get("valid_at"),
         valid_to=row.get("valid_to"),
@@ -1750,7 +1750,9 @@ async def handle_memory_record_conflicts(
         )
         for r in rows[: input.limit]
     ]
-    return MemoryRecordConflictsOutput(rows=out, truncated=len(rows) > input.limit)
+    return MemoryRecordConflictsOutput(
+        rows=served_conflicts(out), truncated=len(rows) > input.limit
+    )
 
 
 async def record_tally(org: str, namespace: str) -> tuple[int, datetime | None]:

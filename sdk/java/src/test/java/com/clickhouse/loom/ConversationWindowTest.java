@@ -382,16 +382,7 @@ class ConversationWindowTest {
   }
 
   private ConversationWindow windowWithStore(RecordingStore store, NotStored onNotStored) {
-    LoomClient client =
-        LoomClient.builder()
-            .baseUrl(loom.url())
-            .token("")
-            .org("dev")
-            .namespace("local")
-            .agent("java-test")
-            .sessionProtection(store)
-            .build();
-    return new ConversationWindow(client, onNotStored);
+    return new ConversationWindow(loom.client(store), onNotStored);
   }
 
   @Test
@@ -409,6 +400,21 @@ class ConversationWindowTest {
     assertEquals(List.of("t"), guarded.threadIds());
     guarded.delete("t");
     assertEquals(1, loom.calls("conversation.delete").size());
+  }
+
+  @Test
+  void aMirroredReadProtectsTheConversation() {
+    RecordingStore store = new RecordingStore();
+    ConversationWindow guarded = windowWithStore(store, NotStored.FAIL);
+    guarded.replace("t", List.of(U1));
+    loom.mirrored = true;
+
+    // The read returns what it read once the store holds the protection.
+    assertEquals(List.of(U1), guarded.read("t"));
+    assertEquals(SessionProtectionStore.State.PROTECTED, store.state);
+    assertThrows(
+        AutomaticCaptureSuppressedException.class, () -> guarded.replace("t", List.of(U1, A1)));
+    assertEquals(1, loom.calls("conversation.append").size());
   }
 
   @Test

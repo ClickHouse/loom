@@ -43,6 +43,7 @@ from pydantic import (
 )
 
 from server.core import claim_conditions, star_patterns
+from server.core.decision_origins import RELEASED_DEFAULT_ORIGINS, STRATUM_ORIGINS
 from server.core.document_formats import route_key
 from server.core.embedding_space import configured_provider
 from server.core.mcp_revisions import check_revisions
@@ -3334,6 +3335,12 @@ class ExtractionSettings(BaseModel):
     # Longest wait, in seconds, of a ready session whose distillation keeps failing.
     # Above 0.
     observe_extract_backoff_cap_seconds: Annotated[int, LIVE] = Field(default=6 * 3600, gt=0)
+    # Seconds between passes of the capture sweep (ClickHouse authority only), which lands
+    # the captures loom.capture_inbox still holds in loom.memory.
+    capture_sweep_interval_seconds: float = Field(default=15.0, gt=0)
+    # Seconds a capture inbox entry waits before the capture sweep lands it; until then it
+    # is left to the landing its own request runs after the answer.
+    capture_sweep_grace_seconds: Annotated[float, LIVE] = Field(default=30.0, gt=0)
     # Tool names (case-insensitive globs, comma-separated) whose
     # observations are stored content-less and already distilled: loom's own MCP tools
     # (observing one copies a memory outside the key the user can delete) and the
@@ -3403,6 +3410,13 @@ def _retired_purge_window(seconds: int) -> int:
 
 _CATALOG_PHRASES_MAX = 100  # not a setting: the phrases one lint matches
 _CATALOG_PHRASE_CHARS_MAX = 80  # not a setting: one phrase's length
+
+
+def _default_origins(raw: str) -> str:
+    """Comma-separated decision origins, each one of `STRATUM_ORIGINS`."""
+    if unknown := [o for o in _comma_list(raw) if o not in STRATUM_ORIGINS]:
+        raise ValueError(f"names {', '.join(unknown)}: it takes {', '.join(STRATUM_ORIGINS)}")
+    return raw
 
 
 def _phrase_list(raw: str) -> str:
@@ -3618,8 +3632,9 @@ class KnowledgeSettings(BaseModel):
     # table without a codec), `hnsw` or `ivf` (`hnsw` and `ivf` once every live process
     # serves them). A memory search and the write-time conflict check's candidate read
     # rank a scope with no `method` row by it, and `hnsw` or `ivf` by the scan: a graph or
-    # clusters are built only for a namespace whose `method` row names them. The main fact
-    # leg reads codes first unless it is `exact`.
+    # clusters are built only for a scope whose own `method/memory/<scope>` row names
+    # them, or, with none, the namespace-wide `method` row. The main fact leg reads codes
+    # first unless it is `exact`.
     vector_method_default_memory: Annotated[
         Literal["exact", "codes_first", "hnsw", "ivf"], LIVE
     ] = "codes_first"
@@ -3974,6 +3989,53 @@ class KnowledgeSettings(BaseModel):
     knowledge_bm25_capped_blocks_max: Annotated[int, LIVE] = Field(
         default=10_000, ge=1, le=1_000_000
     )
+    # Postings the lexical leg on a content shard reads of a query term in a namespace: down
+    # to the impact bucket where the namespace's posting counts reach this many, and in that
+    # bucket up to a document-key cut-off
+    # (docs/architecture/content-shards.md#the-lexical-leg).
+    knowledge_content_lexical_postings_per_term: Annotated[int, LIVE] = Field(
+        default=1024, ge=1, le=1_000_000
+    )
+    # Chunk versions the lexical leg on a content shard keeps, its best by BM25
+    # (docs/architecture/content-shards.md#the-lexical-leg).
+    knowledge_content_lexical_candidates: Annotated[int, LIVE] = Field(default=200, ge=1, le=10_000)
+    # The share of a content namespace a caller can read below which its lexical leg reads
+    # more postings a term: this share over the caller's times as many, at most
+    # LOOM_KNOWLEDGE_CONTENT_LEXICAL_WIDEN_MAX times
+    # (docs/architecture/content-shards.md#the-lexical-leg).
+    knowledge_content_lexical_widen_below_share: Annotated[float, LIVE] = Field(
+        default=0.3, gt=0, le=1
+    )
+    # The most times a narrow caller's lexical leg on a content shard widens its read
+    # (docs/architecture/content-shards.md#the-lexical-leg).
+    knowledge_content_lexical_widen_max: Annotated[float, LIVE] = Field(default=8.0, ge=1, le=64)
+    # Seconds between passes of the recount that corrects the term counts of each content
+    # namespace marked after a retried or lost count write
+    # (docs/architecture/content-shards.md#the-daily-recount).
+    knowledge_content_recount_interval_seconds: int = Field(default=86_400, ge=600)
+    # Seconds before the next recount pass when a pass runs out of time in a namespace's
+    # first walk (docs/architecture/content-shards.md#the-daily-recount).
+    knowledge_content_recount_behind_interval_seconds: int = Field(default=600, ge=60)
+    # Seconds the recount waits after a step's reads before it writes their corrections:
+    # longer than a content writer's batch takes from its first row insert until its head
+    # insert is acknowledged. A step is read again later when a document's head changed
+    # since this long before its first read, and the keys such a document holds are held
+    # back until then. At most 600, so the wait fits in a pass
+    # (LOOM_KNOWLEDGE_CONTENT_RECOUNT_PASS_SECONDS, at least 900)
+    # (docs/architecture/content-shards.md#the-daily-recount).
+    knowledge_content_recount_settle_s: Annotated[float, LIVE] = Field(default=300.0, gt=0, le=600)
+    # Postings one statement of the recount reads, about: a namespace with more is recounted
+    # in that many term ranges, over as many passes as it takes, and a term with more is
+    # read in that many document-key slices. A statement's time grows with it: on 8 threads,
+    # one over 15M postings took 7 s and peaked at 1 GB, about 2M postings a second. Each
+    # range's statement also reads the namespace's live heads, so fewer, larger ranges read
+    # fewer heads (docs/architecture/content-shards.md#the-daily-recount).
+    knowledge_content_recount_range_postings: Annotated[int, LIVE] = Field(default=50_000_000, ge=1)
+    # Seconds one recount pass may run. A step's statements get half of what is left after
+    # the settle wait, and a term read in slices is read within one step: at about 2M
+    # postings a second, the default's 1,650 s read the corpus postings of a namespace of
+    # some 3 billion chunks (docs/architecture/content-shards.md#the-daily-recount).
+    knowledge_content_recount_pass_seconds: int = Field(default=3600, ge=900, le=86_400)
     # Seconds a repository's document list is cached for the docs section of a brief.
     knowledge_repo_docs_list_ttl_s: Annotated[float, LIVE] = Field(default=60.0, gt=0)
 
@@ -4351,10 +4413,24 @@ class KnowledgeSettings(BaseModel):
     # mining sources' documents, counted over its own calls; the rest stays for requests.
     knowledge_source_sync_cap_share: Annotated[float, LIVE] = Field(default=0.25, gt=0.0, le=1.0)
     # Seconds a chat, issue or email thread waits after its last message before it is
-    # mined; 0 mines at once. A thread already waiting keeps its time.
+    # mined; 0 mines at once. A source's mining options may set its own (`quiet_period_s`).
+    # A thread already waiting keeps its time.
     knowledge_mining_quiet_period_seconds: Annotated[int, LIVE] = Field(
         default=21_600, ge=0, le=604_800
     )
+    # USD a source's decision mining may spend in a UTC day, unless the source sets its own;
+    # a spent budget queues its documents for the next day, and 0 pauses mining.
+    knowledge_source_mining_daily_budget_usd: Annotated[float, LIVE] = Field(
+        default=25.0, ge=0.0, le=100_000.0
+    )
+    # Days a source's oldest document queued for its spent mining budget may wait before
+    # LoomDecisionMiningBudgetSpent fires.
+    knowledge_mining_queue_alert_days: Annotated[int, LIVE] = Field(default=3, ge=1, le=30)
+    # Origins (meeting, chat, email, issue, document; comma-separated) whose new sources mine
+    # decisions when their add or first assignment sends no switch; "" mines none by default.
+    knowledge_mine_decisions_default_origins: Annotated[
+        str, LIVE, AfterValidator(_default_origins)
+    ] = ",".join(RELEASED_DEFAULT_ORIGINS)
     # Days a Slack source's token may stay revoked before its copies are deleted for good;
     # a rotation before then deletes nothing.
     knowledge_source_revoked_purge_days: Annotated[int, LIVE] = Field(default=10, ge=1, le=14)
@@ -4955,8 +5031,10 @@ class MemorySettings(BaseModel):
     memory_session_scope_idle_seconds: int = Field(default=86400, ge=3600)
 
     # ---- instruction files ----
-    # Rows of loom.memory one locate statement of memory.instructions_sync may read; past it
-    # the ids it looks up stay unmatched and the answer notes locate_too_broad.
+    # Rows of loom.memory one locate statement of memory.instructions_sync or
+    # memory.instructions_plan may read; past it the statement finds nothing and the answer
+    # notes locate_too_broad, or restricted_too_broad for the rules the plan names in
+    # restricted.
     memory_instructions_locate_max_rows_to_read: Annotated[int, LIVE] = Field(
         default=10_000_000, ge=1
     )
@@ -5032,7 +5110,7 @@ class MemorySettings(BaseModel):
     # MCP) lists in `older`, for an agent to update those the new note makes untrue. 0: none,
     # and their read is not sent.
     memory_set_older_max: Annotated[int, LIVE] = Field(default=5, ge=0, le=5)
-    # How many writes of new keys a process may have answered, or be storing, before their
+    # How many `memory.set` writes a process may have answered, or be storing, before their
     # verdict: each counts from before its insert until its check ends. A write past it
     # waits for its verdict, so a writer faster than the checks is slowed. 0: every write
     # waits.
@@ -5217,11 +5295,13 @@ class MemorySettings(BaseModel):
     orphan_vector_reconcile_interval_seconds: int = 600
     # Orphaned keys one pass re-emits tombstones for (at least 1).
     orphan_vector_reconcile_max_keys_per_pass: int = Field(default=500, ge=1)
-    # Seconds a write's memory row and embedding row may land apart before a repair
-    # takes one without the other for broken. Two workers read it: the orphan vector
-    # reconcile leaves a younger unmatched embedding alone (not a deletion), and the
-    # embedding worker's orphan scan leaves alone a younger memory whose key holds no
-    # embedding row, or one of other text (not a failed write).
+    # Seconds a write's memory row and embedding row may land apart before a repair takes
+    # one without the other for broken. Two workers read it: the orphan vector reconcile
+    # leaves a younger unmatched embedding alone (not a deletion), and the embedding
+    # worker's orphan scan leaves alone a younger memory whose key holds no embedding row,
+    # or one of other text (not a failed write). A `memory.set` answered `pending` over a
+    # key's live value holds its search document's stub from the embedding worker for as
+    # long, so after its step fails or is cancelled no search serves the key until then.
     orphan_vector_reconcile_grace_seconds: int = 600
 
     # ---- procedures ----
@@ -6333,9 +6413,10 @@ class MemorySearchSettings(BaseModel):
     memory_search_slot_statements: Annotated[int, LIVE] = Field(default=0, ge=0)
 
     # Tier waterfall stop: a per-tier best similarity at or above this stops
-    # the search before lower-priority tiers. A control cutoff, not a return
-    # filter (memory_search_min_similarity still gates rows); keep it above
-    # the noise band (~0.10-0.25) or a middling hit hides a stronger one.
+    # the vector search of the question before lower-priority tiers; the legs
+    # that read every namespace go on. A control cutoff, not a return filter
+    # (memory_search_min_similarity still gates rows); keep it above the
+    # noise band (~0.10-0.25) or a middling hit hides a stronger one.
     memory_search_tier_stop_similarity: Annotated[float, LIVE] = 0.40
 
     # A key matches when it covers at least this share of the query's

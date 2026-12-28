@@ -331,6 +331,7 @@ export interface SourceCoverage {
   state: "current" | "behind" | "not_syncing" | "paused" | "unknown";
   last_synced_at?: string | null;
   lag_bound_s?: number | null;
+  mining_queued?: number | null;
 }
 
 export interface Gap {
@@ -4913,8 +4914,9 @@ export interface CollectionEntry {
   preferred_namespaces?: string[];
   archived_down_rank_factor?: number | null;
   decision_categories?: string[] | null;
+  mine_uploads?: boolean | null;
   assistant_default_namespaces?: string[];
-  /** The attribution opt-out list, oldest first; null unless the caller administers the namespace. */
+  /** The attribution opt-out list, oldest first; null unless the caller administers the namespace, and under an audience that narrows the request. */
   attribution_opt_out?: OptOutEntryOut[] | null;
   facet_person_grouping?: "allow" | "deny" | null;
   label_person_writes?: boolean | null;
@@ -4978,6 +4980,8 @@ export interface CollectionSettingsSetInput {
   archived_down_rank_factor?: number | null;
   /** The categories decisions mined from this namespace's conversations take, at most 24 of 1-40 characters `[a-z0-9 _-]`; [] restores the defaults and null keeps th */
   decision_categories?: string[] | null;
+  /** Whether decisions are mined from this namespace's uploads (the documents no source wrote), within the deployment's daily mining budget; null keeps the stored sw */
+  mine_uploads?: boolean | null;
   /** Namespaces an answer here also reads when its request names none, at most assistant_max_namespaces with this one; [] reads this one only and null keeps the set. */
   assistant_default_namespaces?: string[] | null;
   /** People to add to the attribution opt-out list: an email, or `Name <email>` so a transcript that shows only the name is covered too. Each stored meeting map of t */
@@ -5062,6 +5066,8 @@ export interface CollectionSettingsSetOutput {
   archived_down_rank_factor?: number | null;
   /** The stored decision categories; [] mines into the defaults. */
   decision_categories?: string[];
+  /** Whether decisions are mined from its uploads, as stored. */
+  mine_uploads?: boolean;
   /** The count of a change to the attribution opt-out list: the dry run's, with the `preview_sha256` that confirms it, or the confirmed change's. Null when the call  */
   attribution_preview?: AttributionPreview | null;
   /** Whether people's writes here are labelled from their runs' reads, as this call stores it (a dry run: would store it); null when the call did not name label_pers */
@@ -8954,7 +8960,7 @@ export interface DisclosedItem {
 }
 
 export interface DisclosedSource {
-  /** The source the items came from; '' for items whose source cannot be named: erased, no longer served, or from a source no longer registered. */
+  /** The source the items came from; '' for items whose source cannot be named: erased, no longer served, from a source no longer registered, or unread (`degraded`). */
   source: string;
   /** How many of the disclosure's items came from it. */
   count: number;
@@ -14087,6 +14093,35 @@ export interface KnowledgeSourceCrawlSubject {
   email: string;
 }
 
+export interface KnowledgeSourceMiningOptions {
+  /** USD the source's mining may spend in a UTC day, its model calls and their lineage checks counted together; a document started under it finishes. Once spent, the */
+  daily_budget_usd?: number | null;
+  /** Seconds a chat, issue or email thread waits after its last message before it is mined; reset takes knowledge_mining_quiet_period_seconds. */
+  quiet_period_s?: number | null;
+  /** Only these containers' documents are mined; unset mines every one. */
+  select?: KnowledgeSourceMiningSelect | null;
+  /** Facet rules: a document any rule matches is not mined. The rules apply from each document's next mining; decisions already mined stay. */
+  exclude?: KnowledgeSourceMiningExclusion[] | null;
+  /** Fields set back to the deployment's default, or to none. */
+  reset?: Array<"daily_budget_usd" | "quiet_period_s" | "select" | "exclude">;
+}
+
+export interface KnowledgeSourceMiningSelect {
+  /** Slack only: channel ids, as the source's items name them (C024BE91L). */
+  channels?: string[] | null;
+  /** Linear: project names; GitHub: repositories, as owner/name. */
+  projects?: string[] | null;
+  /** Linear and GitHub: label names; a document with any of them matches. */
+  labels?: string[] | null;
+}
+
+export interface KnowledgeSourceMiningExclusion {
+  /** A facet field of the source. */
+  facet: string;
+  /** Facet values, each matched exactly as stored. */
+  values: string[];
+}
+
 export interface KnowledgeSourceKindOptions {
   /** Whether the source's documents of every item type are tagged `author:<name>` from their stamped author; the copies already stored are retagged; null keeps the s */
   author_tags?: boolean | null;
@@ -14435,8 +14470,10 @@ export interface KnowledgeSourceAddInput {
   crawl_options?: KnowledgeSourceCrawlOptions | null;
   /** The source's read-only credential (gdrive: a service account's JSON key, with the folders shared to the account read-only; github: a GitHub App's {app_id, insta */
   credential?: string;
-  /** Shared credential only: whether decisions are mined from the source's documents; false writes the documents and mines none. Default true, and false for a gdrive */
-  mine_decisions?: boolean;
+  /** Shared credential only: whether decisions are mined from the source's documents; null takes the default for the source's origin, reported in `applied`. */
+  mine_decisions?: boolean | null;
+  /** Shared credential only: the source's decision mining options, its daily budget, quiet period, the containers mined and the facet rules that exclude documents, s */
+  mining?: KnowledgeSourceMiningOptions | null;
   /** Shared credential only: the repository the source's documents describe (a repository id, `owner/name` or a remote URL you read); each document is tagged with it */
   repo?: string;
   /** Shared credential and a native kind only: the kind's options (BAD_CONFIG with reason `kind_options` for another source, a key the kind does not take, or a value */
@@ -14640,6 +14677,10 @@ export interface KnowledgeSourceAddOutput {
   transcription_unread?: boolean;
   /** The source's tier against this deployment's: unchecked, inherited, match or override. */
   tier_check?: TierCheckView | null;
+  /** The defaults the add took: a `mine_decisions` entry with the switch stored (`served`) and the setting that chose it. */
+  applied?: Applied[];
+  /** What the source's documents are mined as (meeting, chat, email, issue or document); '' for a source whose documents are never mined. */
+  mining_origin?: string;
 }
 
 export interface KnowledgeSourceCheckInput {
@@ -15104,6 +15145,7 @@ export interface KnowledgeSourceSync {
   /** Which bound cut the last sync pass short: documents (the worker pass's document limit), time (the worker pass's time limit), rate_limited (the source limited th */
   cut_reason?: string;
   pending_extract?: number;
+  mining_queued?: number;
   last_extracted_at?: string;
   extracted?: number;
   flagged_pinned?: number;
@@ -15277,6 +15319,39 @@ export interface KnowledgeSourceDocument {
   item_time?: string;
   /** Its turn map's precision: turn, marker or section (a page store's page, whose map holds its blocks' authors, is section); '' with no map (as for a document that */
   time_precision?: string;
+}
+
+export interface KnowledgeSourceMiningView {
+  mine_decisions?: boolean;
+  origin?: string;
+  default_reason?: string;
+  select?: KnowledgeSourceMiningSelected[];
+  exclude?: KnowledgeSourceMiningExcluded[];
+  daily_budget_usd?: number;
+  daily_budget_default?: boolean;
+  spent_today_usd?: number;
+  queued?: number;
+  pending?: number;
+  discovering?: boolean;
+  quiet_period_s?: number;
+  quiet_period_default?: boolean;
+  /** Why the source's documents are never mined; left out when they may be. */
+  not_mined?: string;
+}
+
+export interface KnowledgeSourceMiningSelected {
+  field: string;
+  values: KnowledgeSourceMiningValue[];
+}
+
+export interface KnowledgeSourceMiningValue {
+  id: string;
+  name?: string;
+}
+
+export interface KnowledgeSourceMiningExcluded {
+  facet: string;
+  values: string[];
 }
 
 export interface KnowledgeSourceGroupEvidenceShown {
@@ -15657,6 +15732,8 @@ export interface KnowledgeSourceInspectOutput {
   max_documents?: number;
   uri_prefix?: string;
   mine_decisions?: boolean;
+  /** The source's decision mining state, as its card shows it, to a caller shown its sync block; null otherwise. */
+  mining?: KnowledgeSourceMiningView | null;
   discover_org_wide?: boolean;
   reads_as?: Record<string, string[]> | null;
   reads_as_person?: string[] | null;
@@ -15822,6 +15899,8 @@ export interface KnowledgeSourceEntry {
   max_documents?: number;
   uri_prefix?: string;
   mine_decisions?: boolean;
+  /** The source's decision mining state, as its card shows it, to a caller shown its sync block; null otherwise. */
+  mining?: KnowledgeSourceMiningView | null;
   discover_org_wide?: boolean;
   repo?: string;
   /** A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker */
@@ -16627,6 +16706,8 @@ export interface KnowledgeSourceUpdateInput {
   config?: Record<string, unknown> | null;
   /** Turn decision mining of the source's documents on or off; default unchanged. A source shown to every reader of its namespace mines, native or assigned to a work */
   mine_decisions?: boolean | null;
+  /** The source's decision mining options: its daily budget, quiet period, the containers mined and the facet rules that exclude documents. Only the fields sent chan */
+  mining?: KnowledgeSourceMiningOptions | null;
   /** true pauses the source's sync and false resumes it; default unchanged. Sent with no other change, beside `rate_budget` only for a source assigned to a worker su */
   paused?: boolean | null;
   /** Shared source only: the repository its documents describe, as add takes it; '' clears it and None keeps it. Its live documents are tagged again over the next sy */
@@ -17667,6 +17748,8 @@ export interface KnowledgeSourceWorkerAssignInput {
   mailbox_attestations?: KnowledgeSourceMailboxAttestation[] | null;
   /** A person admin's acknowledgement that the credential's reach cannot be checked (the provider cannot scope it, or the mapping reports no scope): the mailboxes ar */
   mailbox_credential_ack?: boolean | null;
+  /** Whether decisions are mined from the copies; null on the first assignment takes the default for the source's origin, reported in `applied`, and on a later chang */
+  mine_decisions?: boolean | null;
   /** Required when the call widens who reads the copies (mirrored to namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the switch, which h */
   preview_sha256?: string;
   /** Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice, a */
@@ -17692,6 +17775,10 @@ export interface KnowledgeSourceWorkerAssignOutput {
   switch?: "" | "narrow" | "widen";
   /** The source's contract after the call; null when the call set no contract field and approved no revision of the source's spec. */
   contract?: ContractView | null;
+  /** The defaults the call that made the source took: a `mine_decisions` entry with the switch stored (`served`) and the setting that chose it. */
+  applied?: Applied[];
+  /** What the documents of the source this call made are mined as (email or document); '' on a later call and for a source whose documents are never mined. */
+  mining_origin?: string;
 }
 
 export interface KnowledgeSourceWorkerAssignPreviewInput {
@@ -17743,6 +17830,8 @@ export interface KnowledgeSourceWorkerAssignPreviewInput {
   mailbox_attestations?: KnowledgeSourceMailboxAttestation[] | null;
   /** A person admin's acknowledgement that the credential's reach cannot be checked (the provider cannot scope it, or the mapping reports no scope): the mailboxes ar */
   mailbox_credential_ack?: boolean | null;
+  /** Whether decisions are mined from the copies; null on the first assignment takes the default for the source's origin, reported in `applied`, and on a later chang */
+  mine_decisions?: boolean | null;
   /** Required when the call widens who reads the copies (mirrored to namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the switch, which h */
   preview_sha256?: string;
   /** Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice, a */
@@ -22376,6 +22465,12 @@ export interface InstructionCopied {
   reason?: string;
 }
 
+export interface InstructionRestricted {
+  memory_id: string;
+  key: string;
+  namespace: string;
+}
+
 export interface InstructionsScanned {
   namespaces?: string[];
   repo_tagged?: number;
@@ -22408,6 +22503,7 @@ export interface MemoryInstructionsPlanOutput {
   close?: InstructionLine[];
   refused?: InstructionRefusal[];
   copied?: InstructionCopied[];
+  restricted?: InstructionRestricted[];
   reason?: "" | "no_namespace" | "not_readable" | "no_repo_tagged_memories" | "none_eligible" | "no_room" | "only_close" | "all_stated";
   refused_namespace?: string;
   scanned?: InstructionsScanned;
@@ -23009,7 +23105,7 @@ export interface MemorySetInput {
   char_limit?: number | null;
   sensitivity?: "" | "low" | "medium" | "high";
   dry_run?: boolean;
-  /** Wait for the conflict verdict, `peers` and `older`; default false: an unpinned new key may answer `pending`. A call over MCP waits unless it sends false. */
+  /** Wait for the conflict verdict, `peers` and `older`; default false: an unpinned write may answer `pending`. A call over MCP waits unless it sends false. */
   wait_for_verdict?: boolean;
   /** Store as a proposal, searchable once an admin of the namespace accepts it; default false. */
   proposed?: boolean;
@@ -25265,9 +25361,10 @@ export interface NamespaceGetOutput {
   preferred_namespaces?: string[] | null;
   archived_down_rank_factor?: number | null;
   decision_categories?: string[] | null;
+  mine_uploads?: boolean | null;
   assistant_default_namespaces?: string[] | null;
   assistant_max_namespaces?: number | null;
-  /** The attribution opt-out list, oldest first; null unless the caller administers the namespace. */
+  /** The attribution opt-out list, oldest first; null unless the caller administers the namespace, and under an audience that narrows the request. */
   attribution_opt_out?: OptOutEntryOut[] | null;
   facet_person_grouping?: "allow" | "deny" | null;
   label_person_writes?: boolean | null;
@@ -25943,6 +26040,8 @@ export interface NamespaceRegisterInput {
   archived_down_rank_factor?: number | null;
   /** The categories decisions mined from this namespace's conversations take, at most 24 of 1-40 characters `[a-z0-9 _-]`; [] restores the defaults and null keeps th */
   decision_categories?: string[] | null;
+  /** Whether decisions are mined from this namespace's uploads (the documents no source wrote), within the deployment's daily mining budget; null keeps the stored sw */
+  mine_uploads?: boolean | null;
   /** Namespaces an answer here also reads when its request names none, at most assistant_max_namespaces with this one; [] reads this one only and null keeps the set. */
   assistant_default_namespaces?: string[] | null;
   /** People to add to the attribution opt-out list: an email, or `Name <email>` so a transcript that shows only the name is covered too. Each stored meeting map of t */
@@ -26920,6 +27019,7 @@ export interface ObserveRecordOutput {
   has_error?: boolean;
   narrative_chars?: number;
   skipped_reason?: string;
+  queued?: boolean;
 }
 
 export interface OpsCapabilitiesInput {
@@ -31719,7 +31819,7 @@ export interface TrackerSourceSetMappingInput {
   org: string;
   /** The tracker's name. */
   name: string;
-  /** As tracker.source.add's `mapping`; on a switch to store external, omitted keeps the stored one. */
+  /** As tracker.source.add's `mapping`; on a switch to store external, omitted keeps the stored one; refused, `null` included, with store loom or a `store_spec`. */
   mapping?: Record<string, unknown> | null;
   /** Check and write nothing. */
   dry_run?: boolean;
@@ -33505,7 +33605,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "collection.document_rules_set", group: "collection", method: "documentRulesSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "collection.list", group: "collection", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "collection.move", group: "collection", method: "move", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
-  { name: "collection.settings_set", group: "collection", method: "settingsSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false, appliedFields: {"assistant_default_namespaces": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "bulk_per_item": "bulk_per_item", "decision_categories": "", "declassify_review": "", "declassify_role": "", "default_label": "", "dry_run": "", "facet_person_grouping": "", "label_person_writes": "label_person_writes", "recall_per_item": "recall_per_item", "working_for": ""} },
+  { name: "collection.settings_set", group: "collection", method: "settingsSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false, appliedFields: {"assistant_default_namespaces": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "bulk_per_item": "bulk_per_item", "decision_categories": "", "declassify_review": "", "declassify_role": "", "default_label": "", "dry_run": "", "facet_person_grouping": "", "label_person_writes": "label_person_writes", "mine_uploads": "", "recall_per_item": "recall_per_item", "working_for": ""} },
   { name: "compliance.export", group: "compliance", method: "export", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: false, clientTimeoutMs: 120000, replays: false },
   { name: "conflicts.allowlist_list", group: "conflicts", method: "allowlistList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "conflicts.allowlist_remove", group: "conflicts", method: "allowlistRemove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
@@ -33674,7 +33774,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.schema_checks.run", group: "knowledge", method: "schemaChecksRun", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 32000, audit: false, readOnly: false, clientTimeoutMs: 135000 },
   { name: "knowledge.schema_checks.set", group: "knowledge", method: "schemaChecksSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage", appliedFields: {"citation_prior": "", "collapse_documents": "", "contains_whole": "", "date": "", "exclude": "", "exclude_tags": "", "expand": "", "facet_counts": "", "facet_values": "", "facets": "", "include_hidden": "", "include_turns": "", "kinds": "", "lifecycle": "", "linked_to": "", "machine_authored": "", "not_linked": "", "page": "", "recheck_permissions": "", "reply_chars": "", "sources": "", "audience": "audience"} },
-  { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "backfill_days": "", "recording_links": "", "archived_on": "", "authority": "card", "description": "card", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": "", "profile": "", "tier": "tier_check", "tier_override_reason": "tier_check", "audience": "audience"} },
+  { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "backfill_days": "", "recording_links": "", "archived_on": "", "authority": "card", "description": "card", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": "", "profile": "", "mining": "", "tier": "tier_check", "tier_override_reason": "tier_check", "audience": "audience"} },
   { name: "knowledge.source.check", group: "knowledge", method: "sourceCheck", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "knowledge.source.exclude", group: "knowledge", method: "sourceExclude", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.held", group: "knowledge", method: "sourceHeld", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
@@ -33693,7 +33793,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.set_retention", group: "knowledge", method: "sourceSetRetention", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.set_rules", group: "knowledge", method: "sourceSetRules", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "knowledge.source.sync_now", group: "knowledge", method: "sourceSyncNow", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false, appliedFields: {"qualify": "", "profile_digest": ""} },
-  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"disclosure": "", "repo": "", "config": "", "members_notified": "", "read_again": "", "backfill_days": "", "recording_links": "", "confirm": "", "optout_reaction": "", "archived_on": "", "authority": "card", "description": "card", "examples": "", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": "", "modes": "contract", "lag_bounds": "contract", "terms": "contract", "deletion_lag_action": "contract", "reads_as": "reads_as", "profile": "", "dry_run": "", "tier": "tier_check", "tier_override_reason": "tier_check", "audience": "audience"} },
+  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"disclosure": "", "repo": "", "config": "", "members_notified": "", "read_again": "", "backfill_days": "", "recording_links": "", "confirm": "", "optout_reaction": "", "archived_on": "", "authority": "card", "description": "card", "examples": "", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": "", "modes": "contract", "lag_bounds": "contract", "terms": "contract", "deletion_lag_action": "contract", "reads_as": "reads_as", "profile": "", "dry_run": "", "mining": "", "tier": "tier_check", "tier_override_reason": "tier_check", "audience": "audience"} },
   { name: "knowledge.source.worker.claim", group: "knowledge", method: "sourceWorkerClaim", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false, replays: false },
   { name: "knowledge.source.worker.commit", group: "knowledge", method: "sourceWorkerCommit", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.source.worker.put", group: "knowledge", method: "sourceWorkerPut", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false, replays: false },
@@ -33876,7 +33976,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.mark_seen", group: "namespace", method: "markSeen", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "namespace.ontology_verbs", group: "namespace", method: "ontologyVerbs", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "namespace.plan_ontology", group: "namespace", method: "planOntology", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
-  { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"archived_down_rank_factor": "", "archived_on": "", "assistant_default_namespaces": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "classification": "classification", "clean_up_auto": "", "decision_categories": "", "declassify_review": "", "declassify_role": "", "default_label": "", "document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "dry_run": "", "facet_person_grouping": "", "label_person_writes": "label_person_writes", "link_suggestions": "", "memory_protection": "memory_protection", "writer_proposals": "writer_proposals", "preferred_namespaces": "", "protected_prefixes": "document_rules", "working_for": ""} },
+  { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"archived_down_rank_factor": "", "archived_on": "", "assistant_default_namespaces": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "classification": "classification", "clean_up_auto": "", "decision_categories": "", "declassify_review": "", "declassify_role": "", "default_label": "", "document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "dry_run": "", "facet_person_grouping": "", "label_person_writes": "label_person_writes", "link_suggestions": "", "memory_protection": "memory_protection", "mine_uploads": "", "writer_proposals": "writer_proposals", "preferred_namespaces": "", "protected_prefixes": "document_rules", "working_for": ""} },
   { name: "namespace.register_category", group: "namespace", method: "registerCategory", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "namespace.register_ontology", group: "namespace", method: "registerOntology", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 250, audit: true, readOnly: false, appliedFields: {"code_refs": "", "if_match_inherited_sha256": "", "if_match_sha256": "", "parent_type": "", "transitive": "", "usage_notes": "", "audience": "audience"} },
   { name: "namespace.remove_category", group: "namespace", method: "removeCategory", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },

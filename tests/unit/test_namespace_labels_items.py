@@ -6,12 +6,17 @@ build scopes at once, a read with no request memo keeps none past itself, and th
 never runs for a set the entries refuse, a set a purge retired or under a `none` ceiling;
 a set whose lists admit the request and an item of which a collection limit refuses it is
 read on the reader's own rows alone, bound to the request's writer, and a read that takes
-such a scope counts the items the limit refuses and names it; an unverified answer
-(marked the server's), a failed check, no check and a set past the request's item bound
-admit nothing, and a set past the bound is not loaded. The bound counts the item rows a
-request loaded, once a load succeeds, and a set that does not fit refuses itself alone; a
-shadow lets in at most `SHADOW_IDS_BOUND_MAX` sets that carry items, and the item sets
-load in parts that each fit a form field, or as bigints from Postgres."""
+such a scope counts the items the limit refuses and names it; a read that serves its own
+rows alone checks only the sets that hold one, or every set when it cannot tell which do,
+under a scope that marks no mirror read, as an earlier client's read that serves items
+and its own rows alone checks them, and a copy such a read then serves still marks it; an
+unverified answer (marked the server's), a failed check, no check and a set past the
+request's item bound admit nothing, and a set past the bound is not loaded. The bound
+counts the item rows a request loaded, once a load succeeds, and a set that does not fit
+refuses itself alone; a shadow lets in at most `SHADOW_IDS_BOUND_MAX` sets that carry
+items, the item sets load in parts that each fit a form field, or as bigints from
+Postgres, and the statement that finds the caller's own sets sends its ids in such parts
+too, and asks once per request and writer of a set, also from scopes built at once."""
 
 from __future__ import annotations
 
@@ -26,7 +31,14 @@ from server.auth import authz, context, fail_closed, namespace_labels
 from server.auth.jwt import AuthInfo
 from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet, ShadowSets, _OrgState
 from server.core import ch, ch_params, label_scope, per_item_scope, pg, request_work, set_ids
-from server.core.label_scope import RETIRED_ITEM, ItemRef, ItemsChecked, LabelScope
+from server.core.label_scope import (
+    RETIRED_ITEM,
+    ItemRef,
+    ItemsChecked,
+    LabelScope,
+    Primitives,
+    Removal,
+)
 from server.core.per_item_scope import BULK_LIMIT, RECALL_LIMIT, Items, PerItemScope, Rows
 from server.operations.base import Role
 
@@ -51,11 +63,14 @@ class _Check:
         self.clamps: set[ItemRef] = set()
         self.asked: list[list[ItemRef]] = []
         self.lets_in: list[bool] = []
+        # Whether each check ran for a count that serves no item (`label_scope.counts_items`).
+        self.counting: list[bool] = []
         self.fail = False
 
     async def __call__(self, org: str, items: Sequence[ItemRef]) -> ItemsChecked | None:
         self.asked.append(list(items))
         self.lets_in.append(label_scope.lets_in_per_item())
+        self.counting.append(label_scope.counts_items())
         await asyncio.sleep(0)  # a read: another task of the request runs meanwhile
         if self.fail:
             raise RuntimeError("source unreachable")
@@ -95,6 +110,26 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
         return {n: NamespaceLabelFacts() for n in names}
 
+    class _Client:
+        """The one statement a read that serves its own rows alone sends: which sets hold
+        a row its writer wrote (`w.own_sets`)."""
+
+        async def query_all(
+            self, sql: str, params: dict[str, Any], settings: Any = None
+        ) -> list[dict[str, Any]]:
+            w.own_asked.append(params)
+            await asyncio.sleep(0)  # a read: another task of the request runs meanwhile
+            if w.own_fail:
+                raise ConnectionError("replica down")
+            return [
+                {"namespace": shadow, "label_set_id": i}
+                for shadow, i in sorted(w.own_sets)
+                if shadow in params["shadows"] and i in params["ids"]
+            ]
+
+    w.own_sets, w.own_asked, w.own_fail = set(), [], False
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(ch, "get_client", _Client)
     monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
     monkeypatch.setattr(namespace_labels, "_read_item_sets", read_item_sets)
     monkeypatch.setattr(namespace_labels, "_state", state)
@@ -251,6 +286,228 @@ async def test_a_set_a_limit_refuses_is_read_on_the_readers_own_rows_alone(world
     assert scope.clamped == {RECALL_LIMIT}
     assert scope.left_out == {per_item_scope.left_out_key(C.mirror, C.source_uri)}
     assert world.counted == [("admitted", 2), ("refused", 1)]
+
+
+async def test_a_read_that_serves_its_own_rows_reads_every_admitted_set_on_them_alone(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a request that serves its own per-item rows and no per-item document
+    (`include_per_item: "own"`) serves none of the rows it wrote, or another writer's: it
+    checks its items as a read that serves them, and reads every set its check admits on
+    the rows of its writer alone."""
+    items: list[tuple[Items, bool]] = []
+    check = label_scope._item_check
+
+    async def checked(org: str, refs: Sequence[ItemRef]) -> ItemsChecked | None:
+        held = per_item_scope.current()
+        items.append((held.items, held.checks_rows))
+        return await check(org, refs)
+
+    monkeypatch.setattr(label_scope, "_item_check", checked)
+    world.own_sets = {(SHADOW, 21), (SHADOW, 22)}
+    with per_item_scope.bound(_own("human:x")):
+        scope = await _read()
+        assert per_item_scope.current().items is Items.NONE
+    # The check serves items and checks rows' items alone, so it marks no mirror read.
+    assert items == [(Items.ADMITTED, True)] and world.check.asked == [[A, B, C]]
+    assert scope.shadows == {SHADOW: (24,)} and scope.per_item == {}
+    assert scope.own_only == {SHADOW: frozenset({21, 22})} and scope.own_actor == "human:x"
+    # It leaves out no other writer's row of a set it serves items of: it counts none.
+    assert scope.clamped == frozenset() and scope.left_out == frozenset()
+    # One statement asks which of the shadow's sets that carry items hold a row it wrote.
+    assert [(a["actor"], a["shadows"], a["ids"]) for a in world.own_asked] == [
+        ("human:x", [SHADOW], [21, 22])
+    ]
+
+
+def _own(own_actor: str) -> PerItemScope:
+    """A read's scope that serves its own per-item rows alone, for the writer `own_actor`."""
+    facts = per_item_scope.RequestFacts(op="memory.search", transport="http", own_actor=own_actor)
+    return per_item_scope.resolve(per_item_scope.CensusClass.READ, "own", facts)
+
+
+@pytest.mark.parametrize(("held", "asked", "loads"), [({21}, [[A, B]], [[101]]), (set(), [], [])])
+async def test_a_read_that_serves_its_own_rows_checks_only_the_sets_that_hold_one(
+    world: Any, held: set[int], asked: list[list[ItemRef]], loads: list[list[int]]
+) -> None:
+    """Fails when a request that serves its own per-item rows alone loads and checks the
+    items of a set that holds no row its writer wrote, which it serves no row of: the
+    check reads the items' mirrors and lists, and may confirm a permission upstream, on
+    every automatic recall at the client's default."""
+    world.own_sets = {(SHADOW, i) for i in held}
+    with per_item_scope.bound(_own("human:x")):
+        scope = await _read()
+    assert world.check.asked == asked and world.loads == loads
+    assert scope.shadows == {SHADOW: (24,)} and scope.per_item == {}
+    assert scope.own_only == ({SHADOW: frozenset(held)} if held else {})
+
+
+@pytest.mark.parametrize("how", ["postgres", "failed"])
+async def test_a_read_that_cannot_tell_its_own_sets_checks_every_set(
+    world: Any, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """Fails when a request that serves its own rows alone serves none of them because it
+    could not tell which sets hold one: under the Postgres authority, whose newest rows
+    ClickHouse may not hold yet, and when the statement fails, the check decides every
+    set."""
+    if how == "postgres":
+        monkeypatch.setattr(pg, "enabled", lambda: True)
+    world.own_fail = how == "failed"
+    with per_item_scope.bound(_own("human:x")):
+        scope = await _read()
+    assert world.check.asked == [[A, B, C]]
+    assert scope.own_only == {SHADOW: frozenset({21, 22})}
+    assert len(world.own_asked) == (how == "failed")
+
+
+async def test_the_own_set_lookup_sends_its_ids_in_parts_that_each_fit_a_form_field(
+    world: Any,
+) -> None:
+    """Fails when the statement that finds the caller's sets binds every id of a scope over
+    many shadows in one parameter: past the form field limit every such request fails the
+    lookup, and checks and notes every set."""
+    kept = {
+        f"s{n}~derived": [
+            ShadowSet(2**64 - 1 - n * 1_000 - i, ("r1#0",), 101, 2) for i in range(1_000)
+        ]
+        for n in range(7)
+    }
+    world.own_sets = {("s0~derived", 2**64 - 1), ("s6~derived", 2**64 - 7_000)}
+    with per_item_scope.bound(_own("human:x")):
+        held = await namespace_labels._holding_own_rows(ORG, kept)
+    asked = world.own_asked
+    assert len(asked) > 1 and all(ch_params.fits(a["ids"]) for a in asked)
+    assert sorted(i for a in asked for i in a["ids"]) == sorted(
+        s.label_set_id for sets in kept.values() for s in sets
+    )
+    assert {(shadow, s.label_set_id) for shadow, sets in held.items() for s in sets} == (
+        world.own_sets
+    )
+
+
+@pytest.mark.parametrize("sent", ["own", False])
+async def test_a_count_of_what_a_request_leaves_out_reads_every_admitted_set_unmarked(
+    world: Any, monkeypatch: pytest.MonkeyPatch, sent: per_item_scope.Sent
+) -> None:
+    """Fails when the scope a read that counts binds (a listing's total) reads an admitted
+    set on the caller's rows alone, so it counts no other writer's row, or runs a check
+    that marks a request serving no document as one that read a mirror, which stops the
+    session's automatic writes. It asks no statement for the caller's own sets."""
+    marks: list[bool] = []
+    check = label_scope._item_check
+
+    async def checked(org: str, refs: Sequence[ItemRef]) -> ItemsChecked | None:
+        marks.append(not per_item_scope.current().checks_rows)
+        return await check(org, refs)
+
+    monkeypatch.setattr(label_scope, "_item_check", checked)
+    facts = per_item_scope.RequestFacts(op="memory.list", transport="http", own_actor="human:x")
+    request = per_item_scope.resolve(per_item_scope.CensusClass.BULK, sent, facts)
+    with per_item_scope.bound(request), per_item_scope.checking_rows():
+        scope = await _read()
+    assert marks == [False] and world.check.asked == [[A, B, C]]
+    assert scope.shadows == {SHADOW: (21, 22, 24)}
+    assert scope.per_item == {SHADOW: frozenset({21, 22})} and scope.own_only == {}
+    assert world.own_asked == []
+
+
+async def test_an_earlier_client_s_read_checks_the_items_of_its_own_rows_unmarked(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an earlier release's read, which serves items as the check admits and only
+    its caller's own rows, checks the items of the sets those rows carry as a read of a
+    mirror: the mark stops its session's automatic reads and saves though it served rows
+    its own writer stored. Each set the check admits is read as before, and the other
+    writers' rows of it are left out and counted."""
+    marks: list[bool] = []
+    check = label_scope._item_check
+
+    async def checked(org: str, refs: Sequence[ItemRef]) -> ItemsChecked | None:
+        marks.append(not per_item_scope.current().checks_rows)
+        return await check(org, refs)
+
+    monkeypatch.setattr(label_scope, "_item_check", checked)
+    facts = per_item_scope.RequestFacts(op="memory.get", transport="http", own_actor="human:x")
+    request = per_item_scope.resolve(per_item_scope.CensusClass.READ, None, facts)
+    assert (request.items, request.rows) == (Items.ADMITTED, Rows.OWN)
+    with per_item_scope.bound(request):
+        scope = await _read()
+        assert per_item_scope.current() == request
+    assert marks == [False] and world.check.asked == [[A, B, C]]
+    assert scope.shadows == {SHADOW: (21, 22, 24)}
+    assert scope.per_item == {SHADOW: frozenset({21, 22})} and scope.own_only == {}
+    assert scope.left_out == {
+        per_item_scope.left_out_key(i.mirror, i.source_uri) for i in (A, B, C)
+    }
+
+
+async def test_a_copy_an_earlier_client_s_search_serves_after_its_label_sets_marks_it(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the unmarked check of the items of an earlier search's label sets answers
+    the later check of a copy the search serves: the copy goes out unmarked, and the
+    session's automatic reads and saves go on after it read a mirror. The check marks the
+    request as a read plan that serves copies does (`source_access.prepare`)."""
+    check = label_scope._item_check
+
+    async def checked(org: str, refs: Sequence[ItemRef]) -> ItemsChecked | None:
+        if not per_item_scope.current().checks_rows:
+            request_work.mark_mirrored()
+        return await check(org, refs)
+
+    monkeypatch.setattr(label_scope, "_item_check", checked)
+    facts = per_item_scope.RequestFacts(op="memory.search", transport="http", own_actor="human:x")
+    request = per_item_scope.resolve(per_item_scope.CensusClass.READ, None, facts)
+    assert (request.items, request.rows) == (Items.ADMITTED, Rows.OWN)
+    with request_work.bind(request_work.RequestWork()), per_item_scope.bound(request):
+        await _read()
+        assert not request_work.mirror_marked()
+        assert await namespace_labels.items_admitted(ORG, [A]) == {A}
+        assert request_work.mirror_marked()
+    assert world.check.asked == [[A, B, C], [A]]
+
+
+@pytest.mark.parametrize(("own_read_by", "asked"), [("human:x", 1), ("human:y", 2)])
+async def test_a_later_scope_asks_again_of_no_set_its_writer_asked_of(
+    world: Any, own_read_by: str, asked: int
+) -> None:
+    """Fails when a request whose reads build two scopes over one shadow sends the
+    statement that finds the caller's sets twice for the same writer, or answers another
+    writer from the first answer. The own read notes the sets it reads on the caller's
+    rows alone on the run's read record."""
+    world.own_sets = {(SHADOW, 21)}
+    with per_item_scope.bound(_own(own_read_by)):
+        await _read()
+    with request_work.collect_served() as served:
+        with per_item_scope.bound(_own("human:x")):
+            namespace_labels._note_taken(await _read())
+    assert len(world.own_asked) == asked
+    assert served.admitted == {SHADOW: {21, 24}}
+
+
+async def test_the_own_set_lookup_asks_only_of_the_sets_the_request_has_not(
+    world: Any,
+) -> None:
+    """Fails when a lookup asks again of a set an earlier lookup of the request answered for
+    the same writer, or answers a set no lookup asked of from the memo."""
+    world.own_sets = {(SHADOW, 22)}
+    with per_item_scope.bound(_own("human:x")):
+        first = await namespace_labels._holding_own_rows(ORG, {SHADOW: SETS[:1]})
+        second = await namespace_labels._holding_own_rows(ORG, {SHADOW: SETS[:2]})
+    assert [a["ids"] for a in world.own_asked] == [[21], [22]]
+    assert first == {SHADOW: []} and second == {SHADOW: [SETS[1]]}
+
+
+async def test_lookups_of_one_request_at_once_ask_of_a_writers_set_once(world: Any) -> None:
+    """Fails when two scopes of one request built at once, each lookup yielding to the
+    other, both send the statement that finds the caller's sets for the same writer."""
+    world.own_sets = {(SHADOW, 22)}
+    with per_item_scope.bound(_own("human:x")):
+        held = await asyncio.gather(
+            *(namespace_labels._holding_own_rows(ORG, {SHADOW: SETS[:2]}) for _ in "ab")
+        )
+    assert [a["ids"] for a in world.own_asked] == [[21, 22]]
+    assert held == [{SHADOW: [SETS[1]]}] * 2
 
 
 def test_a_read_of_a_set_read_on_the_readers_own_rows_counts_its_refused_items() -> None:
@@ -460,6 +717,141 @@ async def test_under_a_none_ceiling_no_item_is_loaded_or_checked(
     scope = await namespace_labels.request_scope(ORG, ("c",))
     assert scope.per_item == {SHADOW: frozenset({21, 22})}
     assert world.check.asked == [[A, B, C]]
+
+
+_FACTS = per_item_scope.RequestFacts(op="memory.instructions_plan", transport="http")
+
+
+def _removals(monkeypatch: pytest.MonkeyPatch, removals: tuple[Removal, ...] | None) -> None:
+    """The org's removal entries as the request reads them; None: they could not be read."""
+
+    async def read(org: str) -> tuple[Removal, ...] | None:
+        return removals
+
+    monkeypatch.setattr(namespace_labels, "_removals", read)
+
+
+async def test_scope_with_items_answers_under_a_none_ceiling_and_notes_no_read(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A surface that reads under a `none` ceiling counts, for its caller alone, the rows
+    it left out: the sets every item's list admits the caller to, none noted on the read.
+    The items' lists are read for the caller although the op serves no per-item content (an
+    instructions plan), as a count that serves none reads them; a read that serves rows
+    checks the items again, by no count's answer."""
+    _removals(monkeypatch, ())
+    noted: list[Any] = []
+    monkeypatch.setattr(namespace_labels.request_work, "note_admitted", lambda *a: noted.append(a))
+    rendered = per_item_scope.resolve(per_item_scope.CensusClass.RENDERED, None, _FACTS)
+    with label_scope.per_item_ceiling(Rows.NONE), per_item_scope.bound(rendered):
+        found = await namespace_labels.scope_with_items(ORG, ["d", "c", "c~derived"])
+        assert per_item_scope.current() is rendered and not label_scope.counts_items()
+    assert (found.targets, found.per_item) == (("c", "d"), {SHADOW: frozenset({21, 22})})
+    assert (found.unheld, found.summary_unread) == ({}, False)
+    assert world.check.asked == [[A, B, C]] and noted == []
+    assert world.check.counting == [True]
+    assert (await _read()).per_item == {SHADOW: frozenset({21, 22})}
+    assert world.check.asked == [[A, B, C]] * 2 and world.check.counting == [True, False]
+    # One item a list refuses refuses each set that carries it.
+    namespace_labels.items_memo.set((world.principal, namespace_labels.ItemMemo()))
+    world.check.admits = {A, C, D}
+    with label_scope.per_item_ceiling(Rows.NONE):
+        assert (await namespace_labels.scope_with_items(ORG, ["c"])).per_item == {}
+
+
+async def test_scope_with_items_checks_only_the_sets_a_counts_rows_carry(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A count that read its rows first names the sets they carry: only those sets' items
+    are loaded and checked. Fails when the count loads and checks every set the shadow
+    holds, whatever its rows carry."""
+    _removals(monkeypatch, ())
+    with label_scope.per_item_ceiling(Rows.NONE):
+        found = await namespace_labels.scope_with_items(ORG, ["c"], sets=frozenset({(SHADOW, 22)}))
+    assert found.per_item == {SHADOW: frozenset({22})}
+    assert world.loads == [[102]] and world.check.asked == [[B, C]]
+    assert per_item_scope.current().checked_sets is None
+
+
+async def test_sets_with_items_names_each_shadows_sets_that_carry_items(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The loaded sets that carry items, whatever the request holds and with no item read;
+    none for a request with no caller, and no read for no target."""
+    read: list[list[str]] = []
+
+    async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        read.append(list(shadows))
+        return {s: ShadowSets(SETS if s == SHADOW else SETS[3:]) for s in shadows}
+
+    monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
+    found = await namespace_labels.sets_with_items(ORG, ["c", "d", "c~derived"])
+    assert found == {SHADOW: frozenset({21, 22, 23})}
+    assert read == [[SHADOW, "d~derived"]] and world.check.asked == []
+    monkeypatch.setattr("server.auth.context.current_auth", lambda: None)
+    assert await namespace_labels.sets_with_items(ORG, ["c"]) == {}
+    assert len(read) == 1
+
+
+async def test_scope_with_items_carries_the_removal_part_of_the_request(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rows its sets pick are left out as a read leaves them out: one that carries a
+    lapsed removal the caller does not hold, and, while the removals are unread, one that
+    carries an entry the caller does not hold. Fails when the scope holds the sets without
+    the request's removal part, so a count names rows the caller may not read."""
+    lapsed = Removal("c", "s", 0, "default_label")  # `c`'s default label left `s`
+    _removals(monkeypatch, (lapsed,))
+
+    async def primitives(org: str, names: Any) -> Primitives:
+        return Primitives(default_label={"c": ()})
+
+    async def gate_reads(auth: Any, org: str, namespace: str) -> bool:
+        return False
+
+    monkeypatch.setattr(namespace_labels, "primitives", primitives)
+    monkeypatch.setattr(namespace_labels, "_gate_reads", gate_reads)
+    with label_scope.per_item_ceiling(Rows.NONE):
+        found = await namespace_labels.scope_with_items(ORG, ["c"])
+    assert found.unheld == {"c": (lapsed.entry,)}
+    assert found.per_item == {SHADOW: frozenset({21, 22})}
+    _removals(monkeypatch, None)
+    with label_scope.per_item_ceiling(Rows.NONE):
+        found = await namespace_labels.scope_with_items(ORG, ["c"])
+    assert (found.summary_unread, found.allowed) == (True, frozenset({"r1#0"}))
+    assert found.per_item == {SHADOW: frozenset({21, 22})}
+
+
+async def test_scope_with_items_lets_in_no_set_with_no_caller_no_set_that_carries_items_or_unread_state(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _removals(monkeypatch, ())
+    monkeypatch.setattr("server.auth.context.current_auth", lambda: None)
+    assert (await namespace_labels.scope_with_items(ORG, ["c"])).per_item == {}
+    monkeypatch.setattr("server.auth.context.current_auth", lambda: world.principal)
+    asked: list[str] = []
+
+    async def row_reach(org: str, name: str, role: Any = None) -> bool:
+        asked.append(name)
+        return True
+
+    async def plain(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        return {s: ShadowSets(SETS[3:]) for s in shadows}
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(namespace_labels, "shadow_sets", plain)
+    # Sets with no item: none is judged, so no gate is asked.
+    assert (await namespace_labels.scope_with_items(ORG, ["c"])).per_item == {}
+    assert asked == []
+
+    async def down(*_: Any) -> Any:
+        raise ConnectionError("replica down")
+
+    monkeypatch.setattr(namespace_labels, "shadow_sets", down)
+    assert (await namespace_labels.scope_with_items(ORG, ["c"])).per_item == {}
+    monkeypatch.setattr(namespace_labels, "_removals", down)
+    assert (await namespace_labels.scope_with_items(ORG, ["c"])).per_item == {}
+    assert world.check.asked == [] and world.loads == []
 
 
 async def test_an_unread_item_set_serves_no_row_that_carries_items(

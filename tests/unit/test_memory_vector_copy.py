@@ -35,7 +35,7 @@ from server.memory.app.retrieval import memory_vector_leg as leg
 from server.memory.domain import vector_copy as copies
 from server.memory.domain.search_sql import _build_where
 from server.memory.domain.search_types import SearchQuery
-from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
 from server.memory.store import copy_writes
 from server.memory.store import vector_copy as store
 from server.settings import settings
@@ -167,9 +167,11 @@ async def test_a_write_files_each_copys_rows_under_the_band_its_band_row_names(
 
     monkeypatch.setattr(index_state, "slot_values", slot_values)
     rows = [{"org": ORG, "namespace": ns} for ns in ("team", "held", "other")]
-    facts = await copy_writes.ivf_bands(rows, band_slot=copy_writes.BAND_SLOT)
+    facts = await copy_writes.ivf_bands(rows, MEMORY_INDEX, band_slot=copy_writes.BAND_SLOT)
     assert facts == {(ORG, "team"): 72, (ORG, "held"): 0}
-    chunks = await copy_writes.ivf_bands(rows, band_slot=copy_writes.CHUNK_BAND_SLOT)
+    chunks = await copy_writes.ivf_bands(
+        rows, MEMORY_CHUNK_INDEX, band_slot=copy_writes.CHUNK_BAND_SLOT
+    )
     assert chunks == {(ORG, "team"): 0, (ORG, "held"): 0}
     assert [copies.band_of(v) for v in ("72", "0", "", "-8", "x")] == [72, 0, 0, 0, 0]
     # The build writes the rows a write reads.

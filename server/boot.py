@@ -587,6 +587,13 @@ async def carry_clickhouse_only_rows(ch: Any) -> None:
     await content_keys.seal_at_boot(sealed_tables())
 
 
+def _captures_landed(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import capture_boot
+
+    # Any entry refuses the boot, one an unfinished erasure reaches too.
+    return capture_boot.mode_step(ch)
+
+
 def _carry_delete_version_checks(ch: Any, unfinished: Unfinished) -> Step:
     from server.memory.app import delete_checks_boot
 
@@ -1050,11 +1057,13 @@ def _record_fields(ch: Any, unfinished: Unfinished) -> Step:
 # client and the scopes it leaves out, or its `mode_steps.Split` for a step every booting
 # process runs in chunks, importing its plane's module itself. A CLI command that must not run
 # before the copies refuses until each has passed (`server.cli._ch.check_mode_steps`). A step
-# named `table_copied:<table>` copies the ClickHouse table <table>, which no server statement
-# but org deletion's, and the erasure reclaim pass's `APPLY DELETED MASK`, which drops rows a
-# delete already masked (such as the step's own), reads or writes once the step passed (the
-# Postgres-mode integration runs check it, tests/integration/_moved_tables.py).
+# named `table_copied:<table>` copies the ClickHouse table <table>. Once the step passed, no
+# server statement reads or writes that table but those tests/integration/_moved_tables.py
+# exempts, org deletion's among them; the Postgres-mode integration runs check it.
 MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
+    # First: refuses the boot while the capture inbox holds an entry, before any step has
+    # copied or emptied a table.
+    "captures_landed": _captures_landed,
     "queue_carried:delete_version_checks": _carry_delete_version_checks,
     # The run-id claims Keeper holds, then the KeeperMap emptied.
     "run_claims_copied": _run_claims_copied,
@@ -1692,6 +1701,29 @@ async def ensure_default_namespace() -> None:
 
     await ensure_default_namespace_cached()
     await _warn_of_resting_protection()
+
+
+async def configure_org_directory() -> list[str]:
+    """With no router under the ClickHouse authority and auth on, give each org this
+    deployment's configuration names, and `self_signup_org`, a row in the deployment's own
+    org directory (`local_orgs.configure`), so its owner claim can be issued and its org
+    admins made, and return the orgs it gave one. Nothing elsewhere: a cell's orgs are the
+    router's, a Postgres deployment with no router keeps no directory, and with auth off no
+    org op runs. An absorb's run calls this too (`instance_absorb.give_rows_back`)."""
+    from server.core import cell, org_registry
+
+    if not org_registry.gates_locally():
+        return []
+    from server.auth import local_orgs
+
+    # The orgs of the operator's code and tracker entries count as configured.
+    cell.set_operator_orgs(operator_orgs)
+    written = await local_orgs.configure(local_orgs.configured())
+    if written:
+        logging.getLogger(__name__).info(
+            "gave configured orgs a row in the org directory: %s", log_value(", ".join(written))
+        )
+    return written
 
 
 async def _warn_of_resting_protection() -> None:

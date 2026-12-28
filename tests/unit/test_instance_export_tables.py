@@ -131,6 +131,7 @@ _OUTSIDE: dict[str, frozenset[str]] = {
         {
             "loom.agent_cost_rollup_daily",
             "loom.agent_spend_hourly",
+            "loom.decision_mining_spend",
             "loom.memory_exposure_breadth_hourly",
             "loom.memory_reinforcement",
             "loom.memory_usage_totals",
@@ -250,6 +251,7 @@ _OUTSIDE: dict[str, frozenset[str]] = {
     "which the export's procedure stops and lets drain first": frozenset(
         {
             "loom.acl_versions",
+            "loom.capture_inbox",
             "loom.delete_version_checks",
             "loom.embedding_cache",
             "loom.graph_projections",

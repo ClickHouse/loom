@@ -55,6 +55,12 @@ EARLIER_AUTOMATIC_READS: Final = frozenset({
     "memory.user_corrections.list", "session.brief_list",
 })  # fmt: skip
 
+# The reads an earlier release's framework stores make of their own rows. Over HTTP, from
+# no build at or above its client's entry, with no `include_per_item` and unless a
+# dashboard session sends them, they read back the caller's kept saves under any user
+# (`per_item_scope._reads_back_own_saves`).
+EARLIER_STORE_READS: Final = frozenset({"memory.bulk_get", "memory.get", "memory.list"})
+
 
 @dataclass(frozen=True, slots=True)
 class ClientBuild:

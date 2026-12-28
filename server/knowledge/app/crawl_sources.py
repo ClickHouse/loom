@@ -283,6 +283,8 @@ async def add(
             source_id=str(uuid.uuid4()),
             config=config,
             items=items,
+            # Mirrored, so never mined: no default applies.
+            mine_decisions=False,
             access=domain.MIRRORED_ACCESS,
             credential_mode="crawl",
             crawl_options=_options(input.crawl_options.model_dump()),

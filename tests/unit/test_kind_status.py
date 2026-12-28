@@ -195,6 +195,7 @@ def test_active_kind_records_reads_the_newest_record_of_each_named_writer(
 
     def record(n: int, agent: str, status: str, key: str = HYP) -> dict[str, Any]:
         return {
+            "source_class": "external" if status == "refuted" else "",
             "record_id": f"00000000-0000-0000-0000-{n:012d}",
             "org": "o",
             "namespace": "n",
@@ -226,6 +227,9 @@ def test_active_kind_records_reads_the_newest_record_of_each_named_writer(
     assert sorted((r.memory_key, *r.identity) for r in got) == writers
     stated = {r.identity[0]: json.loads(r.record_json)["stated_status"] for r in got}
     assert stated[agents[-1]] == "refuted" and stated[agents[0]] == "open"
+    # Each with the class its record stores, '' for one that stores none.
+    classes = {r.identity[0]: r.source_class for r in got}
+    assert (classes[agents[-1]], classes[agents[0]]) == ("external", "")
     assert asyncio.run(active_kind_records("o", "n", "hypothesis", [], ch=ch)) == []
 
 

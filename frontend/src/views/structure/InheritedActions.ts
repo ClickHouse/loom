@@ -8,13 +8,17 @@ import type { InheritedAction, OntologyEntry, RelationFields } from "../../api/s
  * by its row's register). While the org layer is in play (`orgLayer`), a namespace that
  * chose that use itself can also inherit it again; the org scope cannot, as it inherits from
  * the seed alone. An org term a namespace inherits offers the same, but memory-facts use,
- * which it has not. An own term offers none of them. The first action of a hidden term is
- * its row's inline action; the others go to the row's menu, in this order.
+ * which it has not. An own term offers none of them, nor does a seed relation the org hides
+ * that the namespace keeps no copy of. The first action of a hidden term is its row's inline
+ * action; the others go to the row's menu, in this order.
  */
 export function inheritedActions(e: OntologyEntry, orgScope = false, orgLayer = false): InheritedAction[] {
   // At the org scope the org's own terms are its own: retired, not hidden.
   const org = e.origin === "org" && !orgScope;
   if (e.origin !== "seed" && !org) return [];
+  // A seed relation the org hides applies nowhere here, and the server refuses every action
+  // on it (`not_inherited`) until an org admin shows it.
+  if (e.off_at_org === "hidden") return [];
   if (e.hidden) return ["show"];
   // A term the org retired applies nowhere here: only hiding it is left.
   if (e.off_at_org) return ["hide"];

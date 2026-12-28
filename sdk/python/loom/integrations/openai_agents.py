@@ -50,8 +50,7 @@ except ImportError as e:  # the framework is an optional extra
 
 from loom.errors import LoomError
 from loom.integrations._session_protection import _CallbackProtection
-from loom.memory import SENTINEL
-from loom.per_item import read_back_user, warn_kept
+from loom.per_item import warn_kept
 from loom.session_protection import require_automatic_allowed
 from loom.tools import ToolSource, framework_tools
 
@@ -142,10 +141,11 @@ class LoomSession:
     Every read of the items is a read the client makes on its own
     (``Agent.automatic_read``), which sends the client's ``automatic_per_item``
     (``loom.per_item``): an item that carries per-item content, one Loom kept or
-    labelled, comes back only at ``True``. So do the reads behind ``pop_item`` and
-    ``clear_session``, which at ``"own"`` and ``False`` neither pop nor clear such an item.
-    An addition kept in another namespace or under another user, where the session does
-    not read it back, warns with ``loom.LoomKeptWriteWarning``.
+    labelled, comes back at ``True``, and at ``"own"`` when the client's token wrote it.
+    So do the reads behind ``pop_item`` and ``clear_session``, which at ``"own"`` pop or
+    clear only the token's own such items and at ``False`` none.
+    An addition Loom kept where the session does not read it back, in another namespace
+    or anywhere at ``False``, warns with ``loom.LoomKeptWriteWarning``.
     """
 
     def __init__(
@@ -255,10 +255,7 @@ class LoomSession:
                 "memory.append_batch", {"entries": entries}, **self._scope()
             )
             require_automatic_allowed(self._agent.transport.session_protection)
-            user = read_back_user(
-                self._agent.transport.automatic_per_item, self._user_id or SENTINEL
-            )
-            warn_kept(self, answer, self._agent.namespace, user)
+            warn_kept(self, answer, self._agent.namespace, self._agent.transport.automatic_per_item)
 
     async def pop_item(self) -> TResponseInputItem | None:
         with self._protection.observing(self._agent.transport.session_protection):

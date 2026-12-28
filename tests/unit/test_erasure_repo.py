@@ -126,6 +126,15 @@ async def test_scrub_events_by_user_no_final_clause(monkeypatch: pytest.MonkeyPa
     audience = (
         "has(arrayMap(s -> concat('user:', s), {spellings:Array(String)}), lowerUTF8(audience))"
     )
+    # The end of the column terms: the audience, then the `subject` and the
+    # `impersonated_by` that name the user under the entry list.
+    by_column = (
+        f"OR subject = {{p:String}} OR {audience} "
+        "OR (NOT startsWith(subject, 'user:') "
+        "AND has({naming:Array(String)}, lowerUTF8(subject))) "
+        "OR ((subject = {p:String} OR NOT startsWith(subject, 'user:')) "
+        "AND has({naming:Array(String)}, lowerUTF8(impersonated_by))))"
+    )
     for table, (sel_sql, sel_params), (mut_sql, mut_params) in zip(
         ("loom.agent_events", "loom.agent_events_private"),
         ch.query_one_calls[:2],
@@ -138,10 +147,11 @@ async def test_scrub_events_by_user_no_final_clause(monkeypatch: pytest.MonkeyPa
             f"ALTER TABLE {table} UPDATE user_id = if(user_id = {{uid:String}} "
             "OR subject = {p:String}, '<erased>', user_id)"
         )
-        # The audience is matched under every spelling, in the count and the mutation.
-        assert f"OR subject = {{p:String}} OR {audience})" in sel_sql
+        # The audience is matched under every spelling and the two columns under the
+        # entry list, in the count and the mutation.
+        assert by_column in sel_sql
         assert f"audience = if({audience}, '<erased>', audience)" in mut_sql
-        assert f"OR subject = {{p:String}} OR {audience})" in mut_sql
+        assert by_column in mut_sql
         for params in (sel_params, mut_params):
             assert (params["p"], params["spellings"]) == ("user:alice", spellings)
             assert params["naming"] == ["alice"]
@@ -752,6 +762,9 @@ async def test_a_user_erasure_scrubs_a_person_audience_under_each_of_their_spell
     async def spellings(org: str, user_id: str) -> list[str]:
         return [user_id, user_id.lower(), "ana"]
 
+    async def holders(org: str, names: list[str], ch: Any) -> dict[str, set[str]]:
+        return {name: {"ana"} for name in names}  # one account holds each spelling
+
     async def naming(org: str, user_id: str, spellings: list[str]) -> list[str]:
         return [user_id.lower()]
 
@@ -759,6 +772,7 @@ async def test_a_user_erasure_scrubs_a_person_audience_under_each_of_their_spell
         return 0
 
     monkeypatch.setattr(aliases, "spellings", spellings)
+    monkeypatch.setattr(saga_steps.alias_rows, "holders_of", holders)
     # The audience is matched by the user's spellings, whatever the entry list holds.
     monkeypatch.setattr(saga_steps, "naming_spellings", naming)
     monkeypatch.setattr(memory_steps, "_default_client", lambda: kept)

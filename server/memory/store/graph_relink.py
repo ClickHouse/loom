@@ -4,11 +4,18 @@ covers, the rows that link a fact at a value they no longer hold, and the rows r
 behind another. Every statement is scoped to one org and namespace, but the list of the
 namespaces that hold links, and none of them deletes or updates.
 
-A page is the next keys of one table in its own order, read with `LIMIT 1 BY` the key
-and cut at the page's size, so ClickHouse reads that key range in order and stops at the
-end of the block that fills the page. A later statement takes the page's keys bound as
-parameters, each cut to what one form field carries (`ch_params`), and does not read them
-again."""
+A page is the next rows of one table in its own order, cut with `LIMIT` alone, so
+ClickHouse reads that key range in order and each part stops once it has read the page's
+size. A `LIMIT BY` between the order and the limit keeps every part reading to the end
+of the namespace, which makes a sweep's reads grow with the square of its size. The rows
+a page repeats are a key's stored copies, which a merge collapses only inside one
+partition (a key link written again in a later month keeps a copy in each month), or a
+row's several links. They are read next to each other and dropped as read (`_distinct`),
+so a page can hold fewer keys than the rows it read, and whether more follow is decided
+by the rows read. A page of row ids (`link_page`) reads as many row links as a key leg's
+slice and keeps at most a page of ids. A later statement takes the page's keys bound as
+parameters, each cut to what one form field carries (`ch_params`), and does not read
+them again."""
 
 from __future__ import annotations
 
@@ -67,8 +74,10 @@ async def namespaces_from(
 ) -> list[tuple[str, str]]:
     """The first `limit` (org, namespace) pairs holding a key link or a row link, in
     order, from (`org`, `namespace`) on. An erasure removes key links by key name and
-    can leave a namespace with row links alone. Each table is read as a page: the
-    primary key takes the bound only spelled as `org > x OR (...)`, not as a tuple."""
+    can leave a namespace with row links alone. Each table is read from the bound, which
+    the primary key takes only spelled as `org > x OR (...)`, not as a tuple. The read
+    keeps `LIMIT 1 BY`, since a namespace holds many links and a plain `LIMIT` would
+    name one, so every listing reads each table from the bound to its end."""
     tables = "\n            UNION DISTINCT\n            ".join(
         f"""(SELECT org, namespace FROM {table}
             WHERE org > {{org:String}} OR (org = {{org:String}} AND namespace >= {{ns:String}})
@@ -88,6 +97,12 @@ async def namespaces_from(
         params={"org": org, "ns": namespace, "limit": limit},
     )
     return [(str(r["org"]), str(r["namespace"])) for r in rows]
+
+
+def _distinct[T](rows: list[T]) -> list[T]:
+    """`rows`, read in their table's order, without the second and later copies of one
+    key, which that order reads next to each other."""
+    return [row for i, row in enumerate(rows) if not i or row != rows[i - 1]]
 
 
 def past_sql(columns: Sequence[str]) -> str:
@@ -202,7 +217,6 @@ async def unlinked_page(
         FROM {tables.keyed}
         WHERE org = {{org:String}} AND namespace = {{ns:String}} {where}
         ORDER BY {key}
-        LIMIT 1 BY {key}
         LIMIT {{limit:UInt32}}
         SETTINGS select_sequential_consistency = 1
         """,
@@ -211,7 +225,7 @@ async def unlinked_page(
     if not links:
         # A key link read part of and no longer stored: on to the next.
         return Page(inside, (*after[:-1], "") if inside else (), [])
-    page = [tuple(str(link[col]) for col in columns) for link in links]
+    page = _distinct([tuple(str(link[col]) for col in columns) for link in links])
     judged: dict[str, Any] = {"org": org, "ns": namespace, "more": limit + 1}
     if inside:
         judged["after_row"] = after[-1]
@@ -223,7 +237,7 @@ async def unlinked_page(
         return Page(True, cut, candidates)
     if inside:
         return Page(True, (*after[:-1], ""), candidates)
-    return Page(len(page) == limit, (*page[-1], ""), candidates)
+    return Page(len(links) == limit, (*page[-1], ""), candidates)
 
 
 async def unlinked_of_rows(
@@ -263,11 +277,20 @@ async def unlinked_of_rows(
 
 
 async def link_page(
-    ch: Any, tables: LinkTables, *, org: str, namespace: str, after: str, limit: int
-) -> list[str]:
-    """The ids of the next `limit` rows the namespace's row links name, after the row
-    `after` (an id; the first ones when it is empty), in the row-link table's order."""
-    params: dict[str, Any] = {"org": org, "ns": namespace, "limit": limit}
+    ch: Any,
+    tables: LinkTables,
+    *,
+    org: str,
+    namespace: str,
+    after: str,
+    limit: int,
+    links: int,
+) -> tuple[list[str], bool]:
+    """The ids of at most `limit` rows the next `links` row links of the namespace name,
+    after the row `after` (an id; the first ones when it is empty), in the row-link
+    table's order, and whether more follow. A row's links are read next to each other,
+    so the page names each row once; the next page starts after its last row."""
+    params: dict[str, Any] = {"org": org, "ns": namespace, "links": links}
     past = ""
     if after:
         past = "AND memory_id > {after:UUID}"
@@ -278,13 +301,13 @@ async def link_page(
         FROM {tables.rowed}
         WHERE org = {{org:String}} AND namespace = {{ns:String}} {past}
         ORDER BY memory_id
-        LIMIT 1 BY memory_id
-        LIMIT {{limit:UInt32}}
+        LIMIT {{links:UInt32}}
         SETTINGS select_sequential_consistency = 1
         """,
         params=params,
     )
-    return [str(r["id"]) for r in rows]
+    ids = _distinct([str(r["id"]) for r in rows])
+    return ids[:limit], len(rows) == links or len(ids) > limit
 
 
 # The columns of `loom.memory`'s sort key after (org, namespace), and their type as a bound
@@ -295,11 +318,11 @@ _KEY_TYPE = "Tuple(String, String, String, String)"
 
 async def written_keys(
     ch: Any, *, org: str, namespace: str, after: Sequence[str], limit: int, since: datetime
-) -> list[tuple[str, ...]]:
-    """The next `limit` sort keys of the namespace with a version written from `since`
+) -> tuple[list[tuple[str, ...]], bool]:
+    """The sort keys of the next `limit` versions of the namespace written from `since`
     on, after the key `after` names (its agent, user, session and memory key; the first
-    ones when it is empty), in the memory table's order. The minmax index on
-    `updated_at` passes over the granules that hold no such version."""
+    ones when it is empty), in the memory table's order, and whether more follow. The
+    minmax index on `updated_at` passes over the granules that hold no such version."""
     params: dict[str, Any] = {"org": org, "ns": namespace, "limit": limit, "since": since}
     where = ""
     if len(after) == len(_KEY_COLUMNS):
@@ -312,13 +335,13 @@ async def written_keys(
         WHERE org = {{org:String}} AND namespace = {{ns:String}} {where}
           AND updated_at >= {{since:DateTime}}
         ORDER BY {ROW_KEY}
-        LIMIT 1 BY {ROW_KEY}
         LIMIT {{limit:UInt32}}
         SETTINGS select_sequential_consistency = 1
         """,
         params=params,
     )
-    return [tuple(str(r[col]) for col in _KEY_COLUMNS) for r in rows]
+    keys = _distinct([tuple(str(r[col]) for col in _KEY_COLUMNS) for r in rows])
+    return keys, len(rows) == limit
 
 
 async def rows_linking_another_value(
@@ -403,12 +426,13 @@ async def retired_page(
     limit: int,
     since: datetime | None,
 ) -> Retired:
-    """The next `limit` rows of the namespace retired behind another row and not
-    deleted, after the row `after` names (its agent, user, session and memory key; the
-    first ones when it is empty), in the memory table's order. With `since`, only the
-    rows retired from then on, and a row retired as of a later date until that date.
-    Two reads: the next `limit` sort keys with a stored version that reads so, without
-    FINAL, then the heads of those keys under FINAL, which keeps those that still do."""
+    """The rows of the next `limit` versions of the namespace retired behind another row
+    and not deleted, after the row `after` names (its agent, user, session and memory
+    key; the first ones when it is empty), in the memory table's order. With `since`,
+    only the rows retired from then on, and a row retired as of a later date until that
+    date. Two reads: the sort keys of the next `limit` stored versions that read so,
+    without FINAL, then the heads of those keys under FINAL, which keeps those that
+    still do."""
     params: dict[str, Any] = {"org": org, "ns": namespace, "limit": limit}
     where = written = ""
     if len(after) == len(_KEY_COLUMNS):
@@ -425,22 +449,21 @@ async def retired_page(
         params["since"] = since
     retired = f"""status = 'superseded' AND tombstoned_at IS NULL AND superseded_by != ''
           {written}"""
-    keys = await ch.query_all(
+    read = await ch.query_all(
         f"""
         SELECT {ROW_KEY}
         FROM loom.memory
         WHERE org = {{org:String}} AND namespace = {{ns:String}} {where}
           AND {retired}
         ORDER BY {ROW_KEY}
-        LIMIT 1 BY {ROW_KEY}
         LIMIT {{limit:UInt32}}
         SETTINGS select_sequential_consistency = 1
         """,
         params=params,
     )
-    if not keys:
+    if not read:
         return Retired(False, (), [])
-    page = [tuple(str(k[col]) for col in _KEY_COLUMNS) for k in keys]
+    page = _distinct([tuple(str(k[col]) for col in _KEY_COLUMNS) for k in read])
     keyed, bound = ch_params.one_of(f"({ROW_KEY})", page, "keys", of=_KEY_TYPE)
     rows = await ch.query_all(
         f"""
@@ -455,7 +478,7 @@ async def retired_page(
         params={**params, **bound},
     )
     pairs = [(str(r["id"]), str(r["superseded_by"])) for r in rows]
-    return Retired(len(keys) == limit, page[-1], pairs)
+    return Retired(len(read) == limit, page[-1], pairs)
 
 
 async def triple_links_of(

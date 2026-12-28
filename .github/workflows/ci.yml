@@ -1161,8 +1161,9 @@ jobs:
     # seconds in tests/shard_weights.json that end inside this limit (`_FIT`, with its
     # arithmetic). The unlatched part's steps take about 40 minutes with its setup. The
     # isolation part runs its named files against its servers in turn, about 75 minutes
-    # with its setup (its auth-on step about 60 of them), and then the analyzer corpus and
-    # the steps after it, about 10.
+    # with its setup (its auth-on step about 60 of them), then the analyzer corpus and the
+    # steps after it, about 10. Its TypeScript, AutoGen and CrewAI recall steps add about 5
+    # to those, each under a limit of its own (16 minutes together).
     timeout-minutes: ${{ matrix.part == 'isolation' && 120 || 60 }}
     strategy:
       fail-fast: false
@@ -1285,10 +1286,11 @@ jobs:
         name: Apply migrations
         id: migrate
         run: python -m server.cli migrate
-      # every part but isolation: the TypeScript rename fixture's tests run under Node's
-      # type stripping (22.18 or later) in whichever part holds them
+      # the TypeScript rename fixture's tests run under Node's type stripping (22.18 or
+      # later) in whichever part holds them, and the isolation part runs the TypeScript
+      # memory recalls of the per-item recall cases and drives the TypeScript stores' kept
+      # save from the framework stores' cases
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: matrix.part != 'isolation'
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
@@ -1715,8 +1717,9 @@ jobs:
           tests/integration/test_audience_leakage.py::test_a_mirrored_card_is_absent_for_the_public
           tests/integration/test_audience_leakage.py::test_a_mirrored_copy_is_not_counted_for_another_persons_audience
       # LangChain's knowledge retriever over the mirrored copy of the per-item recall cases,
+      # and its memory retriever over the rows drawn from a copy, served in this process,
       # with the SDK's langchain extra in a private target, outside the server's environment.
-      # The import check comes first: without the extra the case would skip, not fail.
+      # The import check comes first: without the extra the cases would skip, not fail.
       - name: Install the LangChain client in a private target
         id: langchain_client
         if: matrix.part == 'isolation' && !cancelled() && steps.auth_on.outcome == 'success'
@@ -1734,18 +1737,49 @@ jobs:
         run: |
           python -c 'import langchain_core.tools.retriever'
           pytest -q tests/integration/test_sdk_per_item_recall.py::test_a_knowledge_retriever_serves_the_copy_only_when_the_client_asks
+          pytest -q tests/integration/test_sdk_per_item_recall.py::test_a_memory_retriever_reads_as_the_client_asks
+      # The TypeScript memory recalls and AutoGen's over the same rows, served in this process
+      # on a loopback port to a client in another process: vitest in node, and this
+      # interpreter run with -S -P, whose path then holds the SDK's autogen extra in a private
+      # target and the standard library alone, since the server's environment needs a later
+      # protobuf than autogen-core allows. Without its packages a case would skip, not fail:
+      # the recall step runs only after the install step succeeded, and starts with
+      # AutoGen's import check, which also fails on a target that does not import under -S.
+      - name: Install the TypeScript SDK and the AutoGen client in a private target
+        id: recall_clients
+        if: matrix.part == 'isolation' && !cancelled() && steps.auth_on.outcome == 'success'
+        run: |
+          npm --prefix sdk/typescript ci --no-audit --no-fund
+          uv pip install --python "$PWD/.venv/bin/python" \
+            --target "$RUNNER_TEMP/loom-autogen-client" './sdk/python[autogen]'
+      - name: TypeScript and AutoGen memory recall per-item reads (auth on)
+        if: >-
+          matrix.part == 'isolation' && !cancelled()
+          && steps.recall_clients.outcome == 'success'
+        timeout-minutes: 6
+        env:
+          LOOM_AUTH_REQUIRED: "true"
+          LOOM_BASE_URL: http://localhost:7778
+          LOOM_AUTOGEN_CLIENT: ${{ runner.temp }}/loom-autogen-client
+        run: |
+          PYTHONPATH="$LOOM_AUTOGEN_CLIENT" python -S -P -c 'import autogen_core, loom.integrations.autogen'
+          pytest -q \
+            tests/integration/test_sdk_per_item_recall.py::test_the_typescript_memory_recalls_read_as_the_client_asks \
+            tests/integration/test_sdk_per_item_recall.py::test_autogen_s_memory_recall_reads_as_the_client_asks
       # The framework stores' reads of their own rows, a save kept for its person's and a
       # labelled one's among them, with the SDK's OpenAI Agents, Agno and Haystack extras in a
-      # private target, outside the server's environment. The import check comes first:
-      # without an extra its cases would skip, not fail. The OpenAI Agents session's case
-      # skips here, on a server that does not serve memory.append_batch, and runs in the
-      # integration-postgres job's auth-on step.
+      # private target, outside the server's environment, and the TypeScript SDK's
+      # dependencies, which its stores' kept save runs on. The import and dependency checks
+      # come first: without an extra or the dependencies their cases would skip, not fail.
+      # The OpenAI Agents session's case skips here, on a server that does not serve
+      # memory.append_batch, and runs in the integration-postgres job's auth-on step.
       - name: Install the framework store extras in a private target
         id: store_extras
         if: matrix.part == 'isolation' && !cancelled() && steps.auth_on.outcome == 'success'
-        run: >-
-          uv pip install --python "$PWD/.venv/bin/python"
-          --target "$RUNNER_TEMP/loom-store-extras" './sdk/python[openai-agents,agno,haystack]'
+        run: |
+          uv pip install --python "$PWD/.venv/bin/python" \
+            --target "$RUNNER_TEMP/loom-store-extras" './sdk/python[openai-agents,agno,haystack]'
+          npm --prefix sdk/typescript ci --ignore-scripts --no-audit --no-fund
       - name: Framework stores' own scope reads (auth on)
         if: >-
           matrix.part == 'isolation' && !cancelled() && steps.store_extras.outcome == 'success'
@@ -1755,6 +1789,7 @@ jobs:
           PYTHONPATH: ${{ runner.temp }}/loom-store-extras
         run: |
           python -c 'import agents, agno, haystack'
+          test -d sdk/typescript/node_modules
           pytest -q tests/integration/test_framework_stores_per_item.py
       # The usage meter's billing cases include a POLICY_FORBIDDEN refusal, so they run
       # against a server that enforces the history policy (`policy_mode` is read at boot),
@@ -1793,6 +1828,27 @@ jobs:
       - name: analyzer statement corpus
         if: matrix.part == 'isolation' && steps.migrate.outcome == 'success' && !cancelled()
         run: pytest tests/analyzer -q
+      # CrewAI's memory recall over the rows drawn from a copy, served in this process on a
+      # loopback port to a SyncAgent that runs its own loop. The crewai extra installs beside
+      # the server with uv.lock's versions as constraints, so a resolution that would change
+      # a package of the server's environment fails the step. It adds packages no other step
+      # should see, so this step comes last. The import check comes first: without the extra
+      # the case would skip, not fail.
+      - name: CrewAI memory recall per-item reads (auth on)
+        if: matrix.part == 'isolation' && !cancelled() && steps.auth_on.outcome == 'success'
+        timeout-minutes: 10
+        env:
+          LOOM_AUTH_REQUIRED: "true"
+          LOOM_BASE_URL: http://localhost:7778
+          CREWAI_DISABLE_TELEMETRY: "true"
+        run: |
+          uv export --frozen --no-hashes --no-emit-project --extra dev --extra code \
+            -o "$RUNNER_TEMP/server-locked.txt"
+          uv pip install --python "$PWD/.venv/bin/python" \
+            --constraints "$RUNNER_TEMP/server-locked.txt" \
+            -r <(python scripts/gates/sdk_extra_requirements.py crewai)
+          python -c 'import crewai.memory.unified_memory'
+          pytest -q tests/integration/test_sdk_per_item_recall.py::test_a_crew_s_memory_recall_reads_as_the_client_asks
       - name: Upload server log on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -2447,6 +2503,7 @@ jobs:
           tests/integration/test_content_directory_pg.py
           tests/integration/test_content_source_keys_pg.py
           tests/integration/test_access_groups_pg.py
+          tests/integration/test_content_postings_pg.py
           tests/integration/test_namespace_registry_columns.py
           tests/integration/test_namespace_grants_head_pg.py
           tests/integration/test_grant_expiry.py
@@ -2563,21 +2620,7 @@ jobs:
           tests/integration/test_structured_profile.py
           tests/integration/test_dispute_mark_rows.py::test_under_the_postgres_authority_a_listed_definition_serves_a_trailing_claim_at_its_head
           tests/integration/test_schema_check_runs.py::test_a_report_cites_a_drift_result_and_a_second_tenant_cannot_resolve_it
-          tests/integration/test_namespace_worklist.py::test_an_empty_namespace_answers_every_kind_with_zero
-          tests/integration/test_namespace_worklist.py::test_a_suite_with_pending_drafts_is_listed_to_an_admin_until_they_are_taken_or_dismissed
-          tests/integration/test_namespace_worklist.py::test_two_hundred_suites_at_the_draft_ceiling_answer_inside_the_budget
-          tests/integration/test_namespace_worklist.py::test_open_reports_are_listed_to_an_admin_oldest_first
-          tests/integration/test_namespace_worklist.py::test_a_writer_and_a_viewer_get_the_report_kind_in_not_listed
-          tests/integration/test_namespace_worklist.py::test_a_resolved_or_dismissed_report_leaves_the_list
-          tests/integration/test_namespace_worklist.py::test_a_report_on_a_mirrored_document_names_no_address
-          tests/integration/test_namespace_worklist.py::test_reports_filed_and_resolved_during_the_read_never_fail_it
-          tests/integration/test_namespace_worklist.py::test_an_interrupted_correction_is_listed_and_opens_its_record
-          tests/integration/test_namespace_worklist.py::test_a_plan_awaiting_review_is_listed_until_applied_or_rejected
-          tests/integration/test_namespace_worklist.py::test_a_writer_sees_only_the_corrections_they_opened
-          tests/integration/test_namespace_worklist.py::test_a_viewer_gets_the_correction_kind_in_not_listed
-          tests/integration/test_namespace_worklist.py::test_the_oldest_waiting_correction_is_listed_when_more_wait_than_the_limit
-          tests/integration/test_namespace_worklist.py::test_the_worklist_and_the_correction_list_agree_on_what_waits
-          tests/integration/test_namespace_worklist.py::test_a_correction_cancelled_during_the_read_never_fails_it
+          tests/integration/test_namespace_worklist.py
           tests/integration/test_knowledge_job_leases_pg.py
           tests/integration/test_pg_learnings_erasure.py
           tests/integration/test_learnings_postgres.py

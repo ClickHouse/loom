@@ -258,15 +258,55 @@ async def census_spellings(org: str, scope_type: str, scope_value: object) -> li
     return await folded_spellings(org, str(scope_value))
 
 
-async def folded_spellings(org: str, user_id: str) -> list[str]:
-    """Every spelling the directory ties to the user (`aliases.spellings`, unverified
-    ties included, as a revocation reaches), so a miss stored under any of them, folded
-    when the tie stood differently, is found. A failed directory read raises: the step
-    fails closed and the saga retries it."""
+async def _tied_spellings(org: str, user_id: str) -> list[str]:
+    """The user id and every spelling the directory ties to it (`aliases.spellings`, an
+    email no provider vouched for too), lower-cased: one read of the registry. A failed
+    read raises."""
     from server.auth.aliases import spellings
 
     # Lower-cased, as MISS_ASKER compares them; spellings includes the user id.
     return sorted({s.lower() for s in await spellings(org, user_id)})
+
+
+async def folded_spellings(org: str, user_id: str) -> list[str]:
+    """The user's spellings, lower-cased and sorted: what each user step that selects by a
+    spelling, the census, a replay and the export's receipts select a row by; the entity
+    step keys the verified emails among them (`_verified_person_hashes`). The user id, and
+    each spelling the directory ties to it (`_tied_spellings`) that names no other account
+    (`_named_alone`). The id alone where the directory ties nothing to it, from at most
+    one registry read, and nothing for an empty id, with no read. A spelling left out is
+    selected by an erasure requested under that spelling. Read at each call: nothing is
+    kept between steps. A failed directory read raises: the step fails closed and the
+    saga retries it."""
+    tied = await _tied_spellings(org, user_id)
+    if len(tied) < 2:  # the id alone, or nothing for an empty id
+        return tied
+    return await _named_alone(org, user_id.lower(), tied)
+
+
+async def _named_alone(org: str, uid: str, tied: Sequence[str]) -> list[str]:
+    """Those of `tied`, the spellings the directory ties to the user id `uid` (both
+    lower-cased), that name no other account. The user's account is the one account that
+    holds the id as its login handle, in any state, or as its verified email
+    (`alias_rows.holders_of`); where no account holds the id, the one active account that
+    stores it as its email. Of that account: its login handle, where no other account
+    holds it as a verified email, and each tied address that it alone holds or that no
+    account holds, less an address no account holds that another person holds as a
+    verified alias (`alias_rows.verified_pairs`). The id alone where two accounts hold the
+    id, where none holds it and two store it, or where the id is itself such an alias
+    address. One decision read of the holders on the head of the memory authority, and one
+    of the alias rows only where a kept address has no holder, both past another replica's
+    write; a failed read raises."""
+    ch = _default_client()
+    holders = await alias_rows.holders_of(org, tied, ch)
+    # With no holder of the id, each tied row stores it as its email and adds its handle.
+    mine = holders.get(uid) or {s for s in tied if s != uid}
+    if len(mine) != 1:
+        return [uid]
+    names = {s for s in tied if holders.get(s, set()) <= mine}
+    proved = await alias_rows.verified_pairs(org, (), names - holders.keys(), ch)
+    others = {address for person, address in proved if person not in mine}
+    return [uid] if uid in others else sorted(names - others)
 
 
 async def naming_spellings(org: str, user_id: str, spellings: Sequence[str]) -> list[str]:
@@ -308,9 +348,10 @@ async def naming_spellings(org: str, user_id: str, spellings: Sequence[str]) -> 
 
 async def names_the_users(org: str, user_ids: Sequence[str]) -> Callable[[Mapping[str, Any]], bool]:
     """Whether a reminder or question task names one of the users under a spelling the
-    directory ties to them: a task their erasures' `pg_tasks.delete` deletes. With no user,
-    no directory read and no task matches."""
-    spellings = sorted({s for user_id in user_ids for s in await folded_spellings(org, user_id)})
+    directory ties to them (`_tied_spellings`), read from the registry head alone: the
+    first boot's task copy runs before the heads that say who holds a spelling are
+    copied. With no user, no directory read and no task matches."""
+    spellings = sorted({s for user_id in user_ids for s in await _tied_spellings(org, user_id)})
     return pg_steps.names_the_user(spellings)
 
 
@@ -365,8 +406,8 @@ async def _step_delete_run_ledger_by_user(org: str, user_id: str) -> int:
 
 async def _step_delete_task_events_by_user(org: str, user_id: str) -> int:
     """The task events filed under the user id and the events of the questions kept for
-    the user, and the lines kept for the user on other events, blanked, under any spelling
-    the directory ties to them."""
+    the user, and the lines kept for the user on other events, blanked, under any of
+    their spellings."""
     return await ledger_steps.delete_task_events_by_user(
         org, user_id, await folded_spellings(org, user_id)
     )
@@ -374,7 +415,7 @@ async def _step_delete_task_events_by_user(org: str, user_id: str) -> int:
 
 async def _step_delete_agent_runs_by_user(org: str, user_id: str) -> int:
     """The runs filed under the user id, and the lines kept for the user under any
-    spelling the directory ties to them on other runs, blanked."""
+    of their spellings on other runs, blanked."""
     return await ledger_steps.delete_agent_runs_by_user(
         org, user_id, await folded_spellings(org, user_id)
     )
@@ -408,7 +449,7 @@ async def _step_delete_read_receipts_by_user(org: str, user_id: str) -> int:
     """The receipts that name the user, in `loom.read_receipts` and
     `loom.read_receipts_private`: as the end user (`user_id`), the token's subject
     (`actor`), the person read for (`person`) or a `user:` entry of the audience, under any
-    spelling the directory ties to the user."""
+    of the user's spellings."""
     return await ledger_steps.delete_read_receipts_by_user(
         org, await folded_spellings(org, user_id)
     )
@@ -416,7 +457,7 @@ async def _step_delete_read_receipts_by_user(org: str, user_id: str) -> int:
 
 async def _step_delete_citation_credits_by_user(org: str, user_id: str) -> int:
     """The credits of the citations the user made, as the end user (`user_id`) or as the
-    writer (`actor`), under any spelling the directory ties to the user."""
+    writer (`actor`), under any of the user's spellings."""
     return await ledger_steps.delete_citation_credits_by_user(
         org, await folded_spellings(org, user_id)
     )
@@ -424,7 +465,7 @@ async def _step_delete_citation_credits_by_user(org: str, user_id: str) -> int:
 
 async def _step_delete_answer_feedback_by_user(org: str, user_id: str) -> int:
     """The user's labels and notes, the answers they asked, and answers for them alone,
-    under any spelling the directory ties to the user."""
+    under any of the user's spellings."""
     return await ledger_steps.delete_answer_feedback_by_user(
         org, await folded_spellings(org, user_id)
     )
@@ -432,7 +473,7 @@ async def _step_delete_answer_feedback_by_user(org: str, user_id: str) -> int:
 
 async def _step_delete_decision_strata_by_user(org: str, user_id: str) -> int:
     """The user's claims, labels and adjudications, and the decision samples they drew,
-    under any spelling the directory ties to the user."""
+    under any of the user's spellings."""
     return await ledger_steps.delete_decision_strata_by_user(
         org, await folded_spellings(org, user_id)
     )
@@ -440,8 +481,8 @@ async def _step_delete_decision_strata_by_user(org: str, user_id: str) -> int:
 
 async def _step_delete_run_reads_by_user(org: str, user_id: str) -> int:
     """The runs' reads that name the user in `subjects`: as end user, token subject, run
-    family or one of the request's principals, under any spelling the directory ties to
-    the user (`_forget_recorded_reads`)."""
+    family or one of the request's principals, under any of the user's spellings
+    (`_forget_recorded_reads`)."""
     n = await ledger_steps.delete_run_reads_by_user(org, await folded_spellings(org, user_id))
     await _forget_recorded_reads(org)
     return n
@@ -523,7 +564,7 @@ async def _forget_recorded_reads(org: str) -> None:
 
 async def _step_delete_label_sets_by_user(org: str, user_id: str) -> int:
     """The label sets that hold a person entry of the user, plain or in a bot's form, under
-    any spelling the directory ties to the user."""
+    any of the user's spellings."""
     return await label_steps.delete_label_sets_by_user(org, await folded_spellings(org, user_id))
 
 
@@ -556,7 +597,7 @@ async def _step_delete_code_links_by_ns(org: str, namespace: _NS) -> int:
 
 async def _step_delete_living_documents_by_user(org: str, user_id: str) -> int:
     """The parse records, anchors, marks and links of the documents the user wrote, by
-    whole key, under any spelling the directory ties to the user, and the links naming
+    whole key, under any of the user's spellings, and the links naming
     the user's documents, with the user's name blanked where a namespace's anchor rules
     or a repository's documents options record them as a setter; the anchor reconcile
     then parses the documents still live again, so another writer's anchors and marks
@@ -601,7 +642,7 @@ async def _step_delete_living_documents_by_ns(org: str, namespace: _NS) -> int:
 
 async def _step_delete_document_drafts_by_user(org: str, user_id: str) -> int:
     """Every version of each document draft the user wrote, decided or authorized, under
-    any spelling the directory ties to the user."""
+    any of the user's spellings."""
     return await living_steps.delete_drafts_by_user(org, await folded_spellings(org, user_id))
 
 
@@ -627,8 +668,8 @@ async def _step_release_erased(org: str, namespace: _NS) -> int:
 
 
 async def _step_delete_discussion_turns_by_user(org: str, user_id: str) -> int:
-    """The turn maps of the documents the user wrote, by whole key, under any spelling the
-    directory ties to the user."""
+    """The turn maps of the documents the user wrote, by whole key, under any of the
+    user's spellings."""
     return await discussion_turn_steps.delete_by_user(org, await folded_spellings(org, user_id))
 
 
@@ -640,31 +681,31 @@ async def _step_delete_discussion_turns_by_ns(org: str, namespace: _NS) -> int:
 async def _step_delete_item_links_by_user(org: str, user_id: str) -> int:
     """The links, end rows and aliases the user wrote, those with an end at the user's
     person entity and the person: assertions the user made, whoever owns them, by whole
-    key under every spelling the directory ties to the user."""
+    key under each of the user's spellings."""
     return await item_link_steps.delete_links_by_user(org, await folded_spellings(org, user_id))
 
 
 async def _step_delete_document_facets_by_user(org: str, user_id: str) -> int:
     """The facet values and derivation records the user wrote and the person facet values
-    naming the user, by whole key under every spelling the directory ties to the user."""
+    naming the user, by whole key under each of the user's spellings."""
     return await item_link_steps.delete_facets_by_user(org, await folded_spellings(org, user_id))
 
 
 async def _step_delete_link_audits_by_user(org: str, user_id: str) -> int:
     """The extractor audit samples the user labelled or that end at the user's person
-    entity, by whole key under every spelling the directory ties to the user."""
+    entity, by whole key under each of the user's spellings."""
     return await item_link_steps.delete_audits_by_user(org, await folded_spellings(org, user_id))
 
 
 async def _step_delete_archive_imports_by_user(org: str, user_id: str) -> int:
     """The user's name on the archive import decisions they made, blanked under any
-    spelling the directory ties to the user."""
+    of the user's spellings."""
     return await archive_steps.blank_by_user(org, await folded_spellings(org, user_id))
 
 
 async def _step_scrub_compliance_exports_by_user(org: str, user_id: str) -> int:
-    """The user's name on the evidence pack exports they made, blanked under any spelling
-    the directory ties to the user; the exports stay."""
+    """The user's name on the evidence pack exports they made, blanked under any of the
+    user's spellings; the exports stay."""
     return await compliance_export_steps.blank_by_user(org, await folded_spellings(org, user_id))
 
 
@@ -695,10 +736,11 @@ async def _step_delete_usage_events_by_ns(org: str, namespace: _NS) -> int:
 
 async def _step_scrub_events_by_user(org: str, user_id: str) -> int:
     """The user's ledger rows, those answered to them under any of their spellings
-    included, the entries that name the user on the rows of other callers of the org,
-    under a spelling that names the user and nobody else (`naming_spellings`), and spend
-    rollup rows, then this process's cached spend of the org, which may hold the user's
-    figure (`budget.forget_org`)."""
+    included, the rows whose `subject` or `impersonated_by` is a spelling that names the
+    user and nobody else (`naming_spellings`), the entries that name the user under such
+    a spelling on the rows of other callers of the org, and spend rollup rows, then this
+    process's cached spend of the org, which may hold the user's figure
+    (`budget.forget_org`)."""
     spellings = await folded_spellings(org, user_id)
     scrubbed = await memory_steps.scrub_events_by_user(
         org, user_id, spellings, await naming_spellings(org, user_id, spellings)
@@ -723,14 +765,14 @@ async def _step_scrub_usage_labels_by_user(org: str, user_id: str) -> int:
 
 
 async def _step_scrub_stewardship_by_user(org: str, user_id: str) -> int:
-    """The user as a steward and as the principal that assigned or reviewed, under every
-    spelling the directory ties to them. The items stay, unassigned."""
+    """The user as a steward and as the principal that assigned or reviewed, under each
+    of their spellings. The items stay, unassigned."""
     return await ledger_steps.scrub_stewardship_by_user(org, await folded_spellings(org, user_id))
 
 
 async def _step_scrub_decision_reviews_by_user(org: str, user_id: str) -> int:
-    """The user as the reviewer of a decision, under every spelling the directory ties to
-    them, with their reason and note. The records stay, by `<erased>`."""
+    """The user as the reviewer of a decision, under each of their spellings, with their
+    reason and note. The records stay, by `<erased>`."""
     return await ledger_steps.scrub_decision_reviews_by_user(
         org, await folded_spellings(org, user_id)
     )
@@ -742,7 +784,7 @@ _PROVEN_IDENTITY: Final = ("-", "-", "-")
 
 async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
     """The shared proven-query records the user alone wrote, found by the principal their
-    actor names under every spelling the directory ties to them, in ClickHouse's rows and
+    actor names under each of their spellings, in ClickHouse's rows and
     history and in the Postgres authority, as the census counts them
     (`steps_proven.proven_records`), purged with every version, copy and search row
     (`decision_purge.purge_keys`, with no lineage). A key another writer also wrote a
@@ -816,22 +858,22 @@ async def _mutations_waited(tag: str, deadline: float) -> bool:
 async def _step_scrub_pg_principals_by_user(org: str, user_id: str) -> int:
     """Under the Postgres authority, the user as the verifier, the lock holder, the resolver
     or the writer of a memory head or journal row of any writer (`MEMORY_PRINCIPALS`),
-    under every spelling the directory ties to them, then the wait for the publishers that
+    under each of their spellings, then the wait for the publishers that
     may still send one as it was."""
     return await pg_steps.scrub_pg_principals(org, await folded_spellings(org, user_id))
 
 
 async def _step_scrub_principals_by_user(org: str, user_id: str) -> int:
     """The user as the verifier, the lock holder, the resolver or the writer of a memory of
-    any writer, on every version of its rows and its history, under every spelling the
-    directory ties to them (`MEMORY_PRINCIPALS`). The checks, the locks, the markers and
+    any writer, on every version of its rows and its history, under each of their
+    spellings (`MEMORY_PRINCIPALS`). The checks, the locks, the markers and
     the versions stay, by `<erased>`, as the review records do."""
     return await memory_steps.scrub_principals_by_user(org, await folded_spellings(org, user_id))
 
 
 async def _step_blank_requester_by_user(org: str, user_id: str) -> int:
     """The user as a source removal's requester and as the admin who wrote, confirmed or
-    removed a source's rules and changes, under every spelling the directory ties to them.
+    removed a source's rules and changes, under each of their spellings.
     The rows stay, the requester blank and the admin `<erased>`."""
     return await ledger_steps.blank_source_requester_by_user(
         org, await folded_spellings(org, user_id)
@@ -840,34 +882,33 @@ async def _step_blank_requester_by_user(org: str, user_id: str) -> int:
 
 async def _step_delete_pg_tasks_by_user(org: str, user_id: str) -> int:
     """Under the Postgres authority, the reminder tasks whose brief names the user and the
-    questions addressed to them or posted by their token, under every spelling the
-    directory ties to them."""
+    questions addressed to them or posted by their token, under each of their
+    spellings."""
     return await pg_steps.delete_pg_tasks_by_user(org, await folded_spellings(org, user_id))
 
 
 async def _step_delete_person_tasks_by_user(org: str, user_id: str) -> int:
     """The reminder tasks whose brief names the user and the questions addressed to them,
-    posted by their token or kept for them, under every spelling the directory ties to
-    them, and the answers and lines kept for the user on other tasks, blanked."""
+    posted by their token or kept for them, under each of their spellings, and the
+    answers and lines kept for the user on other tasks, blanked."""
     return await ledger_steps.delete_person_tasks_by_user(org, await folded_spellings(org, user_id))
 
 
 async def _step_scrub_schema_checks_by_user(org: str, user_id: str) -> int:
-    """The user as the principal that wrote a schema-check row, under every spelling the
-    directory ties to them. The rows stay."""
+    """The user as the principal that wrote a schema-check row, under each of their
+    spellings. The rows stay."""
     return await ledger_steps.scrub_schema_checks_by_user(org, await folded_spellings(org, user_id))
 
 
 async def _step_scrub_pg_schema_checks_by_user(org: str, user_id: str) -> int:
-    """The schema-check definitions the user wrote, in Postgres, under every spelling the
-    directory ties to them. The rows stay."""
+    """The schema-check definitions the user wrote, in Postgres, under each of their
+    spellings. The rows stay."""
     return await pg_steps.scrub_pg_schema_checks_by_user(org, await folded_spellings(org, user_id))
 
 
 async def _step_scrub_entity_decisions_by_user(org: str, user_id: str) -> int:
-    """The user as the principal that made or revoked an identity decision, under every
-    spelling the directory ties to them. The decisions stay, in force or revoked as they
-    were."""
+    """The user as the principal that made or revoked an identity decision, under each
+    of their spellings. The decisions stay, in force or revoked as they were."""
     return await ledger_steps.scrub_entity_decisions_by_user(
         org, await folded_spellings(org, user_id)
     )
@@ -947,11 +988,13 @@ _PIN_ROW: contextvars.ContextVar[Mapping[str, Any] | None] = contextvars.Context
 
 
 async def pin_person_hashes(org: str, user_id: str, row: RequestRow) -> None:
-    """Pin in user saga `row`, once, the person hashes of the emails the directory ties to
-    the user as verified, which `personal.retire` unties later in the saga: in the row's
-    `detail`, which each checkpoint writes, and under Postgres in the saga's Postgres ledger
-    row too, which keeps the first pin and which a replay after a ClickHouse restore reads.
-    Each run writes the pin there again. Raises when the directory cannot be read."""
+    """Pin in user saga `row`, once, the person hashes of the user's verified emails that
+    name no other account (`_verified_person_hashes`), which `personal.retire` unties
+    later in the saga: in the row's `detail`, which each checkpoint writes, and under
+    Postgres in the saga's Postgres ledger row too, which keeps the first pin and which a
+    replay after a ClickHouse restore reads. A row that pins hashes keeps them: no later
+    run reads the directory for them. Each run writes the pin to the Postgres ledger row
+    again. Raises when the directory cannot be read."""
     hashes = receipts.pinned_person_hashes(row)
     if hashes is None:
         hashes = await _verified_person_hashes(org, user_id)
@@ -972,14 +1015,14 @@ def pinning_in(row: Mapping[str, Any]) -> Iterator[None]:
 
 
 async def verified_contact_keys(org: str, user_id: str) -> list[str]:
-    """The entity person keys of the user's verified emails (`aliases.verified_spellings`):
-    an address the account only claims reaches no one's entity rows, since a tie to
-    another person's address would erase theirs. Inside `pinning_in`, the emails' person
-    hashes are those the saga's row pins, so its steps, its census, a resume, a replay
-    and `loom erasure-re-verify` key the same ones; the directory is read only when the
-    row pins none. Raises when the directory cannot be read, or when the user has an
-    email and the entity hash key cannot be loaded: the step fails closed and the saga
-    runs it again."""
+    """The entity person keys of the user's verified emails that name no other account
+    (`_verified_person_hashes`): an address the account only claims reaches no one's
+    entity rows, since a tie to another person's address would erase theirs. Inside
+    `pinning_in`, the emails' person hashes are those the saga's row pins, so its steps,
+    its census, a resume, a replay and `loom erasure-re-verify` key the same ones; the
+    directory is read only when the row pins none. Raises when the directory cannot be
+    read, or when an email is keyed and the entity hash key cannot be loaded: the step
+    fails closed and the saga runs it again."""
     row = _PIN_ROW.get()
     hashes = None if row is None else receipts.pinned_person_hashes(row)
     if hashes is None:
@@ -990,13 +1033,20 @@ async def verified_contact_keys(org: str, user_id: str) -> list[str]:
 
 
 async def _verified_person_hashes(org: str, user_id: str) -> list[str]:
-    """The person hashes of the emails the directory ties to the user as verified."""
+    """The person hashes of the user's verified emails that name no other account: of the
+    emails the directory ties to the user as verified (`aliases.verified_spellings`),
+    those the user's spellings keep (`folded_spellings`). One read of the verified ties,
+    then the reads of the spellings, sent only where the verified ties answer an email: a
+    verified email, or the id itself where it is an address. A failed read raises."""
     from server.auth.aliases import verified_spellings
 
     spellings = await verified_spellings(org, user_id)
-    return sorted(
-        {person_hash(org, "email", s) for s in spellings if keyed_hash.contains_contact(s)}
-    )
+    emails = [s for s in spellings if keyed_hash.contains_contact(s)]
+    if not emails:
+        return []
+    kept = set(await folded_spellings(org, user_id))
+    # The spellings are lower-cased; the directory answers an email as it stores it.
+    return sorted({person_hash(org, "email", s) for s in emails if s.lower() in kept})
 
 
 async def scope_entity_keys(email_hashes: Iterable[str]) -> list[str]:
@@ -1010,8 +1060,9 @@ async def scope_entity_keys(email_hashes: Iterable[str]) -> list[str]:
 
 async def census_contact_keys(org: str, scope_type: str, scope_value: object) -> list[str]:
     """The entity person keys a census of the scope counts a person's entity rows under:
-    the user's verified emails' (`verified_contact_keys`, those the saga's row pins
-    inside `pinning_in`) for a user scope, none for any other."""
+    those of the user's verified emails that name no other account
+    (`verified_contact_keys`, those the saga's row pins inside `pinning_in`) for a user
+    scope, none for any other."""
     if scope_type != "user_id":
         return []
     return await verified_contact_keys(org, str(scope_value))
@@ -1019,9 +1070,10 @@ async def census_contact_keys(org: str, scope_type: str, scope_value: object) ->
 
 async def _step_erase_entity_person_by_user(org: str, user_id: str) -> int:
     """The user's entity rows in every namespace of the org (`erase_entity_person`), found
-    by their verified emails and their user id, and the user as the principal that wrote
-    or revoked a pair row left, under every spelling the directory ties to them: those
-    decisions stay, in force or revoked as they were."""
+    by their verified emails that name no other account (`verified_contact_keys`) and by
+    their user id, and the user as the principal that wrote or revoked a pair row left,
+    under each of their spellings: those decisions stay, in force or revoked as they
+    were."""
     return await erase_entity_person(
         org,
         await verified_contact_keys(org, user_id),
@@ -1309,7 +1361,7 @@ async def _step_forget_pg_knowledge_mirrors_by_ns(org: str, namespace: _NS) -> i
 
 async def _step_forget_optout_adder_by_user(org: str, user_id: str) -> int:
     """The user as the admin who added people to a namespace's attribution opt-out list,
-    under every spelling the directory ties to them: each such entry's `added_by` is
+    under each of their spellings: each such entry's `added_by` is
     blanked under the namespace's directory claim, the whole row carried. The entries
     stay: a person's opt-out outlives the admin who recorded it. The entries blanked. A
     list this build does not read (a newer build's) stops no other: the step blanks every
@@ -1807,7 +1859,9 @@ async def _drop_and_rebuild(
     that makes an overlapping build one no search uses (`_drop_index_by_user`). A class
     index's `build` row leaves with the partitions, before that request: its cursor and
     recall sample may be keys of the erased rows, and the build the request starts
-    begins with no row."""
+    begins with no row. So does the namespace-wide `build` row of an index whose scopes
+    build apart (`IndexSpec.scopes_migration`), which a build below that migration or the
+    namespace's `ivf` build wrote and no build of its scopes rewrites."""
     if not namespaces:
         return 0
     await index_state.request_reset(
@@ -1817,7 +1871,7 @@ async def _drop_and_rebuild(
     dropped = await index_vector_steps.drop_index_by_namespace(
         org, namespaces, table=spec.index_table
     )
-    if spec.state_table in _CLASS_STATE_TABLES:
+    if spec.state_table in _CLASS_STATE_TABLES or spec.scopes_migration:
         await ledger_steps.delete_index_build_row(org, namespaces, table=spec.state_table)
     await index_state.request_reset(
         spec, org, namespaces, RESET_ERASURE, actor=ERASURE_ACTOR, drop=DROP_DONE
@@ -2422,9 +2476,14 @@ async def drop_class_vectors_of_build(cls: VectorClass, org: str, namespace: str
     )
 
 
-async def delete_class_vector_build_row(cls: VectorClass, org: str, namespace: str) -> None:
-    """The class index's `build` row of a namespace that holds no `method` row."""
-    await ledger_steps.delete_index_build_row(org, namespace, table=CLASS_INDEXES[cls].state_table)
+async def delete_class_vector_build_row(
+    cls: VectorClass, org: str, namespace: str | Sequence[str], slot: str = BUILD
+) -> None:
+    """The class index's `build` row in `slot` of a namespace that holds no `method`
+    row, or of several of the org."""
+    await ledger_steps.delete_index_build_row(
+        org, namespace, table=CLASS_INDEXES[cls].state_table, slot=slot
+    )
 
 
 async def _step_prune_entity_names_by_user(org: str, user_id: str) -> int:
@@ -2467,27 +2526,32 @@ async def drop_chunk_vectors_of_build(org: str, namespace: str) -> int:
 
 
 async def drop_vector_partitions_of_build(
-    org: str, namespace: str, table: str, keep: Collection[str]
+    org: str, namespace: str, table: str, keep: Collection[str], scope: str = ""
 ) -> int:
-    """The namespace's partitions of `table`, a graph table or a staging table, but
-    those whose id `keep` names, for the index build: a staging table's rows it no
-    longer needs, the graph table's partitions that the staging table's parts do not
-    replace, and the rows a graph table holds of a namespace whose index is in another."""
+    """The namespace's partitions of `table`, a graph table or a staging table, or those
+    of its `scope` alone for an index built per scope, but those whose id `keep` names,
+    for the index build: a staging table's rows it no longer needs, the graph table's
+    partitions that the staging table's parts do not replace, and the rows a graph table
+    holds of a namespace whose index is in another."""
     return await index_vector_steps.drop_partitions_by_namespace(
-        org, namespace, table=table, keep=keep
+        org, namespace, table=table, keep=keep, scope=scope
     )
 
 
-async def delete_chunk_vector_build_row(org: str, namespace: str) -> None:
-    """The `off` build row of a namespace that holds no `method` row, which the index
-    build's sweep deletes: what the build left of a row a build wrote after an erasure
-    deleted the namespace's state, or of a graph of the class default it turned off."""
+async def delete_chunk_vector_build_row(
+    org: str, namespace: str | Sequence[str], slot: str = BUILD
+) -> None:
+    """The `build` row in `slot` of a namespace, or of several of the org, that the index
+    build's sweep deletes: an `off` row with no `method` row beside it, what the build
+    left of a row a build wrote after an erasure deleted the namespace's state, or of a
+    graph of the class default it turned off."""
     from server.core import pg
 
     if pg.enabled():
-        await pg_state.delete_build_row(org, namespace)
+        for each in [namespace] if isinstance(namespace, str) else namespace:
+            await pg_state.delete_build_row(org, each, slot)
     else:
-        await ledger_steps.delete_index_build_row(org, namespace)
+        await ledger_steps.delete_index_build_row(org, namespace, slot=slot)
 
 
 async def drop_memory_vectors_of_build(org: str, namespace: str) -> int:
@@ -2499,9 +2563,15 @@ async def drop_memory_vectors_of_build(org: str, namespace: str) -> int:
     )
 
 
-async def delete_memory_vector_build_row(org: str, namespace: str) -> None:
-    """The memory index's `build` row of a namespace that holds no `method` row."""
-    await ledger_steps.delete_index_build_row(org, namespace, table=MEMORY_INDEX.state_table)
+async def delete_memory_vector_build_row(
+    org: str, namespace: str | Sequence[str], slot: str = BUILD
+) -> None:
+    """The memory index's `build` row in `slot`, a scope's (`unit_slot`) or the
+    namespace's, of a build unit that has no `method` row it reads, or of several
+    namespaces of the org."""
+    await ledger_steps.delete_index_build_row(
+        org, namespace, table=MEMORY_INDEX.state_table, slot=slot
+    )
 
 
 async def drop_memory_chunk_vectors_of_build(org: str, namespace: str) -> int:
@@ -2513,13 +2583,13 @@ async def drop_memory_chunk_vectors_of_build(org: str, namespace: str) -> int:
     )
 
 
-async def delete_memory_chunk_vector_build_row(org: str, namespace: str) -> None:
-    """The memory chunk index's `build` row of a namespace that holds no `method` row."""
+async def delete_memory_chunk_vector_build_row(
+    org: str, namespace: str | Sequence[str], slot: str = MEMORY_CHUNK_INDEX.slot(BUILD)
+) -> None:
+    """The memory chunk index's `build` row, in `slot`, of a namespace that holds no
+    `method` row it reads."""
     await ledger_steps.delete_index_build_row(
-        org,
-        namespace,
-        table=MEMORY_CHUNK_INDEX.state_table,
-        slot=MEMORY_CHUNK_INDEX.slot(BUILD),
+        org, namespace, table=MEMORY_CHUNK_INDEX.state_table, slot=slot
     )
 
 
@@ -2779,6 +2849,7 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("derived_facts.delete", memory_steps.delete_derived_facts_by_user),
     ("memory_reinforcement.delete", memory_steps.delete_memory_reinforcement_by_user),
     ("raw_evidence.delete", memory_steps.delete_raw_evidence_by_user),
+    ("capture_inbox.delete", memory_steps.delete_capture_inbox_by_user),
     ("link_suggestions.delete", _step_delete_link_suggestions_by_user),
     ("change_requests.delete", _step_delete_change_requests_by_user),
     ("memory_chunks.tombstone", memory_steps.delete_memory_chunks_by_user),
@@ -2862,8 +2933,8 @@ USER_STEPS: tuple[UserStep, ...] = (
     # The user in the org identity source's memberships, found by their spellings while
     # those still hold their verified aliases: before the alias steps.
     ("org_identity_members.rewrite", _step_rewrite_org_identity_members_by_user),
-    # The user's email aliases, found by the spellings the directory ties to them while it
-    # still does, and their name on the aliases they entered for others: the head's rows
+    # The user's email aliases, found by the user's spellings while the directory still
+    # ties them, and their name on the aliases they entered for others: the head's rows
     # under Postgres, then the ClickHouse rows.
     ("pg_person_aliases.delete", _step_delete_pg_person_aliases_by_user),
     ("person_aliases.delete", _step_delete_person_aliases_by_user),
@@ -3002,6 +3073,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("derived_facts.delete", memory_steps.delete_derived_facts_by_namespace),
     ("memory_reinforcement.delete", memory_steps.delete_memory_reinforcement_by_namespace),
     ("raw_evidence.delete", memory_steps.delete_raw_evidence_by_namespace),
+    ("capture_inbox.delete", memory_steps.delete_capture_inbox_by_namespace),
     ("link_suggestions.delete", memory_steps.delete_link_suggestions_by_namespace),
     ("change_requests.delete", memory_steps.delete_change_requests_by_namespace),
     ("memory_chunks.tombstone", memory_steps.delete_memory_chunks_by_namespace),

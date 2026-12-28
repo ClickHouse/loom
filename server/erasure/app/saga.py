@@ -35,15 +35,12 @@ from server.core.background import create_deferred_task
 from server.core.datetimes import iso_utc_ms
 from server.core.error_summary import error_summary
 from server.core.errors import (
-    BackendUnavailableError,
     GovernanceOutboxUnavailable,
     HoldsUnreadableError,
-    OverloadedError,
     caller_text,
 )
 from server.core.governance_fields import FiledOn
 from server.core.naming import is_mirror_name
-from server.core.pg import PostgresUnavailableError
 from server.erasure.api.erasure import (
     CopyReachedOut,
     ErasureRequestInput,
@@ -108,15 +105,10 @@ log = logging.getLogger(__name__)
 # and a person's steps delete none, so their receipts name no bucket copy.
 _ORIGINALS_SCOPES = frozenset({"namespace", "user_id"})
 
-# Failures of the moment (a store that refused or timed out, a busy lease): one
-# warning line, no traceback.
-_TRANSIENT_FAILURES = (
-    ErasureBackendError,
-    BackendUnavailableError,
-    PostgresUnavailableError,
-    OverloadedError,
-    HoldsUnreadableError,
-)
+# Failures of the moment (an erasure backend that failed or timed out, a store that cannot
+# answer now or a busy lease, as `pg.STORE_NOT_NOW` lists them, legal holds that could not
+# be read): one warning line, no traceback.
+_TRANSIENT_FAILURES = (ErasureBackendError, *pg.STORE_NOT_NOW, HoldsUnreadableError)
 
 
 def _gives_back_attempt(e: BaseException) -> bool:

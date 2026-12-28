@@ -500,3 +500,41 @@ def test_source_names_keep_the_sources_the_summary_reads(monkeypatch: pytest.Mon
     scope = OrgScopeFilter(accessible=True, where="", params={})
     org_wide = asyncio.run(source_names.names_of("acme", [DOCS_ID], namespace=None, scope=scope))
     assert org_wide == {OTHER_ID: "elsewhere"}
+
+
+def test_a_namespace_s_uploads_are_named_as_uploaded_files(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the id the mining worker books a namespace's uploads to has no name, is
+    named in a summary that does not read its namespace, or a mining row's namespace names
+    an id that namespace's uploads do not take."""
+    from server.knowledge.domain import mining
+
+    team_a, team_b = (
+        mining.uploads_source_id("acme", "team-a"),
+        mining.uploads_source_id("acme", "team-b"),
+    )
+    read: list[list[str]] = []
+
+    async def names_by_id(org: str, ids: list[str]) -> list[tuple[str, str, str]]:
+        return [(DOCS_ID, "team-a", "design-docs")]
+
+    async def namespaces_of(org: str, ids: list[str]) -> dict[str, str]:
+        read.append(ids)
+        # team-b's row names team-a: no uploads id of team-a, so it is not named.
+        return {team_a: "team-a", team_b: "team-a"}
+
+    async def admitted(scope: OrgScopeFilter, namespaces: list[str]) -> list[str]:
+        return [ns for ns in namespaces if ns == "team-a"]
+
+    monkeypatch.setattr(source_names.store, "names_by_id", names_by_id)
+    monkeypatch.setattr(source_names.mining_store, "namespaces_of", namespaces_of)
+    monkeypatch.setattr(source_names, "admitted", admitted)
+    ids = [DOCS_ID, team_a, team_b, OTHER_ID]
+    one = asyncio.run(source_names.names_of("acme", ids, namespace="team-a", scope=None))
+    assert one == {DOCS_ID: "design-docs", team_a: "Uploaded files in team-a"}
+    # A summary of one namespace computes its uploads id and reads no mining row.
+    assert read == []
+    scope = OrgScopeFilter(accessible=True, where="", params={})
+    org_wide = asyncio.run(source_names.names_of("acme", ids, namespace=None, scope=scope))
+    assert org_wide == {DOCS_ID: "design-docs", team_a: "Uploaded files in team-a"}
+    # Only the ids that may be an uploads id are read: the registered ones are random.
+    assert read == [sorted([team_a, team_b])]

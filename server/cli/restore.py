@@ -902,16 +902,26 @@ async def _carried_removals(steps: list[StepTime]) -> None:
     print(f"  removal entries ClickHouse rows carry, held by the summary: {step.rows}")
 
 
-async def _records(after: datetime, *, apply: bool, ch: Any, steps: list[StepTime]) -> None:
+async def _records(
+    after: datetime, store: Restored, *, apply: bool, ch: Any, steps: list[StepTime]
+) -> None:
     """After the erasures, the record projection's active keyed records made the heads
-    over the keys written since `after`; the dry run counts them."""
+    over the keys written since `after`, and after a ClickHouse restore the record
+    relabel's record deleted unless its walk passed before `after`; the dry run counts
+    them."""
     from server.memory.app import records_boot
 
     with timed(steps, "records") as step:
         sent, closed = await records_boot.reconcile_after_restore(after, apply=apply, ch=ch)
         step.rows = sent + closed
+        again = store == "clickhouse" and await records_boot.relabel_after_restore(
+            after, apply=apply
+        )
     verbs = ("sent again", "closed") if apply else ("to send again", "to close")
     print(f"  record heads {verbs[0]}: {sent}; projection records {verbs[1]}: {closed}")
+    if again:
+        verb = "deleted" if apply else "to delete"
+        print(f"  record relabel: its record {verb}, so its worker walks every head again")
 
 
 async def _reassert_latch(ch: Any, steps: list[StepTime]) -> None:
@@ -1073,7 +1083,7 @@ async def _reconcile(
         )
     else:
         await _carried_removals(steps)
-    await _records(after, apply=True, ch=ch, steps=steps)
+    await _records(after, store, apply=True, ch=ch, steps=steps)
     with timed(steps, "redactions") as step:
         step.rows = len(redactions)
         for entry in redactions:
@@ -1334,7 +1344,7 @@ async def _dry_run(
     holds = await _legal_holds(ch, store, apply=False, steps=steps)
     if holds is None:
         return 1
-    await _records(after, apply=False, ch=ch, steps=steps)
+    await _records(after, store, apply=False, ch=ch, steps=steps)
     if journal is not None:
         failed += await _journal_replay(
             journal,

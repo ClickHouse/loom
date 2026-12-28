@@ -320,6 +320,15 @@ characters. It compares whole files, 48-term passages and declarations.
 Keep the live lookup for an empty tuple. Verify the source before relying
 on a suggestion, especially for questions that span files.
 
+For a Python checkout with `include_links=True`, two location questions
+can name their classes directly. For example, “Where does Courier dispatch
+the transfer payload and where does Ledger store the invoice balance?”
+can point to the two class definitions. The index must show a call from
+a method on Courier to the Ledger class. The client checks the import
+and call in the checkout. Each action must match a method name, a call or
+a check. The same method must use identifiers from that part of the
+question. Verify the behavior in the suggested files before relying on it.
+
 With `include_links=True`, the source index can also locate a simple
 error check in a nested script function. For example, “Where does
 `readFrame` throw the stream buffer error?” can point to the function
@@ -410,6 +419,13 @@ the catalog scope and commit. Both files need matching declarations and
 support for the two operations. If the same words appear in both files,
 a relevant link can distinguish the pair. A suggestion follows the live
 ranking. Check the code before inferring a call or its direction.
+
+A filename example such as “a filename ending in daily-sales.csv” can
+look like a symbol. When a hyphenated example describes the input to
+the first operation, the SDK can use the rest of the question if the
+caller and target names identify the same pair through a cataloged
+call. It still checks other identifiers in the question.
+Use `include_links=True` to include calls in the catalog.
 
 `source_paths` lists the required implementation files. It returns `()`
 for unsupported file types or missing size information. `with_sources`

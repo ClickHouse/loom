@@ -15,6 +15,7 @@ from loom.run import current_run, current_run_id
 
 class _FakeTransport:
     session_protection = None
+    automatic_per_item = "own"
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []

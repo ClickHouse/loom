@@ -12,12 +12,15 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 
 from server.knowledge.domain.assigned_source import PUSH_PROFILE_DIGEST
 from tests.integration._resources import grant_row, grant_rows, past_rate_limit, seed_namespaces
+
+if TYPE_CHECKING:
+    from server.knowledge.app.decision_mining import MiningPassResult
 
 WORKER = "sa:fleet:scout"
 HOST = "host-control"
@@ -202,10 +205,12 @@ async def send(
     return answers
 
 
-async def mine(org: str, *, only: str = "", deadline_s: float = 600.0) -> Any:
+async def mine(
+    org: str, *, only: str = "", uploads: Sequence[str] = (), deadline_s: float = 600.0
+) -> MiningPassResult:
     """One mining pass over the org's active sources, or over its source named `only` in
-    an org other tests share: its discovery, its ripe rows, then the counts the list
-    reads."""
+    an org other tests share, and over the uploads of its namespaces `uploads`: its
+    discovery, its ripe rows, then the counts the list reads."""
     from server.knowledge.app import decision_mining
     from server.knowledge.domain import mining
     from server.knowledge.store import sources as source_store
@@ -216,7 +221,7 @@ async def mine(org: str, *, only: str = "", deadline_s: float = 600.0) -> Any:
         if mining.eligible(s) and (not only or s.name == only)
     ]
     result = decision_mining.MiningPassResult()
-    sources = await decision_mining.mining_sources(org, found)
+    sources = await decision_mining.mining_sources(org, found, uploads)
     clock = decision_mining.PassClock.starting(deadline_s)
     ready = await decision_mining.discover(org, sources, clock, result)
     await decision_mining.mine_batch(org, ready, clock, result)

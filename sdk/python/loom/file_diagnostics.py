@@ -17,78 +17,139 @@ if TYPE_CHECKING:
 
     from loom.file_catalog import FileCatalog
 
-_COUNT = r"([1-9][0-9]{0,8})(?: ([a-z]+))?"
-_OUTCOME = r"(parse[sd]?|works?|succeeds?|accepts?|rejects?|fails?(?: to parse)?)"
-_SUBJECT = r"(?:(?:(?:an?|my|our|the) )?(?:generated )?([a-z]+) )?"
+_SEPARATORS = {
+    "comma": "','",
+    "semicolon": "';'",
+    "colon": "':'",
+    "pipe": "'|'",
+    "space": "' '",
+    "tab": r"'\t'",
+}
+_COUNT = (
+    r"(?P<article>an? |the )?(?P<number>[1-9][0-9]{0,8})(?P<suffix>st|nd|rd|th)?"
+    r"(?: (?:(?P<separator>[a-z]+)[- ](?:separated|delimited) )?(?P<unit>[a-z]+))?"
+)
+_OUTCOME = r"(?P<outcome>parse[sd]?|works?|succeeds?|accepts?|rejects?|fails?(?: to parse)?)"
+_SUBJECT = r"(?:(?:(?:an?|my|our|the) )?(?:generated )?(?P<subject>[a-z]+) )?"
+_ENTRY = re.compile(r"(`?)(?:crate::)?([A-Z]\w*::[a-z]\w*)\1 ")
+_LIMIT = r"(?:(?:size|count|length) )?(?:limit|bound|cap|guard)"
 _CHECK = re.compile(
-    r"(?:(?:size|count|length) )?(?:limit|bound|cap|guard)(?: check| checked| enforced)?"
+    rf"(?:{_LIMIT}(?: check| checked| enforced)?|(?:checks?|enforces?) (?:the |this )?{_LIMIT})"
 )
 _MESSAGE = r"(?:diagnostic|error(?: message)?)"
 _FORMAT = re.compile(
     rf"(?:{_MESSAGE} (?:formatter|formatting|formatted)|"
-    rf"(?:(?:code|function) that )?formats? (?:the |this )?{_MESSAGE})"
+    rf"formats? (?:the |this )?{_MESSAGE})"
 )
+_COMMAND = re.compile(r"^(?:trace|follow|show(?: me)?|locate|find|identify|point (?:me|us) to) ")
 _JOIN = re.compile(r",? (back to|through to|through|into|to|and) ")
+_ROLE = re.compile(r"^(?:where (?:is )?)?(?:the |this |that )?(?:(?:code|function|method) that )?")
 
 
 class _Request(NamedTuple):
     owner: str
     unit: str
     maximum: int
+    separator: str
     reverse: bool
 
 
-def _observation(clause: str) -> tuple[str, str, int, bool] | None:
-    if match := re.fullmatch(rf"{_SUBJECT}{_OUTCOME} (?:with )?{_COUNT}", clause):
-        subject, outcome, number, unit = match.groups()
-    elif match := re.fullmatch(rf"{_COUNT} {_OUTCOME}", clause):
-        number, unit, outcome = match.groups()
+def _observation(clause: str) -> tuple[str, str, int, str, bool] | None:
+    entry = _ENTRY.match(clause)
+    if entry:
+        clause = clause[entry.end() :]
+    if _ordered_anchors(clause):
+        return None
+    if match := re.fullmatch(
+        rf"{_SUBJECT}{_OUTCOME} "
+        rf"(?:(?:with|on) |(?P<add>when (?:i|we) (?:add|append|include) ))?{_COUNT}",
+        clause.lower(),
+    ):
+        subject = match["subject"]
+        # Adding N items says nothing about the total. Adding the Nth item does.
+        if (entry and subject) or (match["add"] and not match["suffix"]):
+            return None
+    elif not entry and (match := re.fullmatch(rf"{_COUNT} {_OUTCOME}", clause.lower())):
         subject = ""
     else:
         return None
+    count = int(match["number"])
+    suffix = match["suffix"]
+    if suffix or match["article"]:
+        ending = {1: "st", 2: "nd", 3: "rd"}.get(count % 10, "th")
+        if suffix != ("th" if 11 <= count % 100 <= 13 else ending):
+            return None
+    separator = match["separator"]
+    if separator and separator not in _SEPARATORS:
+        return None
     owner = "" if subject in (None, "parser", "it") else _root(subject)
-    return owner, _root(unit or ""), int(number), outcome.startswith(("fail", "reject"))
+    failed = match["outcome"].startswith(("fail", "reject"))
+    return (
+        entry[2] if entry else owner,
+        _root(match["unit"] or ""),
+        count,
+        _SEPARATORS.get(separator, ""),
+        failed,
+    )
 
 
 def _request(query: str) -> _Request | None:
     parts = sentences(query)
-    if len(parts) < 2 or _ordered_anchors(query):
+    if len(parts) < 2:
         return None
-    requests = [p for p in parts if re.match(r"(?:trace|follow|show|where) ", p.action.lower())]
+    requests = [
+        p
+        for p in parts
+        if _COMMAND.match(p.action.lower()) or p.action.lower().startswith("where ")
+    ]
     if len(requests) != 1 or any(p.asked and p is not requests[0] for p in parts):
         return None
-    report = " and ".join(p.lower for p in parts if p is not requests[0])
-    if not re.search(r"\bpars(?:e[rsd]?|ing)\b", report):
+    report = " and ".join(p.text for p in parts if p is not requests[0])
+    if not re.search(r"\bpars(?:e[rsd]?|ing)\b|::", report, re.I):
         return None
-    observations = re.split(r",? (?:but|yet|and|whereas|while) ", report)
+    observations = re.split(r",? (?:but|yet|and|whereas|while) ", report, flags=re.I)
     if len(observations) != 2:
         return None
-    owners, units = set(), set()
+    owners, units, separators = set(), set(), set()
     counts = {}
     for clause in observations:
         if not (observed := _observation(clause)):
             return None
-        owner, unit, count, failed = observed
+        owner, unit, count, separator, failed = observed
         if owner:
             owners.add(owner)
         if unit:
             units.add(unit)
+        if separator:
+            separators.add(separator)
         counts[failed] = count
-    if len(owners) > 1 or len(units) != 1 or len(counts) != 2 or counts[True] != counts[False] + 1:
+    if (
+        len(owners) > 1
+        or len(units) != 1
+        or len(separators) > 1
+        or len(counts) != 2
+        or counts[True] != counts[False] + 1
+    ):
         return None
 
-    action = requests[0].action.lower()
-    stages = _JOIN.split(re.sub(r"^(?:trace|follow|show) (?:from )?", "", action))
+    if _ordered_anchors(requests[0].action):
+        return None
+    action = _COMMAND.sub("", requests[0].action.lower()).removeprefix("from ")
+    stages = _JOIN.split(action.removeprefix("both "))
     if len(stages) != 3:
         return None
     a, link, b = stages
-    left, right = (re.sub(r"^(?:where (?:is )?)?(?:the |this |that )?", "", s) for s in (a, b))
+    if action.startswith("both ") and link != "and":
+        return None
+    left, right = (_ROLE.sub("", s) for s in (a, b))
     reverse = bool(_FORMAT.fullmatch(left) and _CHECK.fullmatch(right))
     if not reverse and (
         link == "back to" or not _CHECK.fullmatch(left) or not _FORMAT.fullmatch(right)
     ):
         return None
-    return _Request(next(iter(owners), ""), units.pop(), counts[False], reverse)
+    return _Request(
+        next(iter(owners), ""), units.pop(), counts[False], next(iter(separators), ""), reverse
+    )
 
 
 def _parsers(catalog: FileCatalog) -> list[tuple[str, str]]:
@@ -104,9 +165,31 @@ def _parsers(catalog: FileCatalog) -> list[tuple[str, str]]:
     ]
 
 
+def _declared_entry(catalog: FileCatalog, key: str) -> bool:
+    """Resolve both parts of an associated method before reading any source."""
+    owner = key.partition("::")[0]
+    types = catalog._owners.get(owner, ())
+    methods = catalog._matches(key.replace("::", "."))
+    return (
+        len(types) == len(methods) == 1
+        and types[0].tier == methods[0].tier == "treesitter"
+        and types[0].kind == "struct"
+        and types[0].qualified == "crate::" + owner
+        and methods[0].kind == "function"
+        and methods[0].qualified == "crate::" + key
+    )
+
+
 def can_diagnose(catalog: FileCatalog, query: str) -> bool:
     if not rust_package(catalog) or not (request := _request(query)):
         return False
+    if "::" in request.owner:
+        receiver = request.owner.partition("::")[0]
+        return (
+            any(owner == receiver for _, owner in _parsers(catalog))
+            and _declared_entry(catalog, request.owner)
+            and _parser() is not None
+        )
     for _, owner in _parsers(catalog):
         names = _spelling(owner)
         # A partial name only admits the read. Its expansion needs evidence on the type.
@@ -127,8 +210,8 @@ def diagnostic_paths(
 ) -> tuple[str, ...]:
     if not sites or not (request := _request(query)):
         return ()
-    owner, unit, maximum, reverse = request
-    pair = sites.get(digest(f"{owner} {unit} {maximum}"))
+    owner, unit, maximum, separator, reverse = request
+    pair = sites.get(digest(f"{owner} {unit} {maximum} {separator}"))
     if not pair:
         return ()
     return _locations(query, pair[::-1] if reverse else pair)
@@ -138,6 +221,12 @@ class _Failure(NamedTuple):
     field: str
     enum: str
     variant: str
+
+
+class _Boundary(NamedTuple):
+    maximum: int
+    failure: _Failure
+    separator: str
 
 
 def _trait(method: Node) -> str:
@@ -206,9 +295,8 @@ def _writes(value: Node | None, sink: str) -> bool:
     )
 
 
-def _formats(mod: _Module, error: str, failure: _Failure) -> bool:
-    method = mod.functions.get(error + "::fmt")
-    field, enum, variant = failure
+def display_method(mod: _Module, owner: str) -> tuple[str, list[Node]] | None:
+    method = mod.functions.get(owner + "::fmt")
     if (
         not method
         or _trait(method) != "Display"
@@ -217,7 +305,6 @@ def _formats(mod: _Module, error: str, failure: _Failure) -> bool:
             mod.imports.get("self") == mod.imports["Display"]
             or mod.imports.get("fmt") == mod.imports["Display"].removesuffix("fmt::")
         )
-        or variant not in mod.types.get(enum, set())
         or _code(method.child_by_field_name("return_type")) != "fmt::Result"
         or not (
             params := re.fullmatch(
@@ -226,8 +313,15 @@ def _formats(mod: _Module, error: str, failure: _Failure) -> bool:
             )
         )
     ):
+        return None
+    return params[1], _steps(method.child_by_field_name("body"))
+
+
+def _formats(mod: _Module, error: str, failure: _Failure) -> bool:
+    field, enum, variant = failure
+    if variant not in mod.types.get(enum, set()) or not (display := display_method(mod, error)):
         return False
-    steps = _steps(method.child_by_field_name("body"))
+    sink, steps = display
     if (
         len(steps) != 1
         or steps[0].type != "match_expression"
@@ -246,7 +340,7 @@ def _formats(mod: _Module, error: str, failure: _Failure) -> bool:
         if not re.fullmatch(rf"{enum}::\w+(?:\([\w,]+\))?", pattern):
             return False
         if pattern == f"{enum}::{variant}":
-            if found or not _writes(arm.child_by_field_name("value"), params[1]):
+            if found or not _writes(arm.child_by_field_name("value"), sink):
                 return False
             found = True
     return found
@@ -292,8 +386,9 @@ def _tried(step: Node) -> str:
 class _Split(NamedTuple):
     item: str
     tail: str
-    # A split consumes its separator. A prefix parser leaves it to the caller.
-    separator: str | None = ""
+    separator: str = ""
+    consumed: bool = False
+    reader: Node | None = None
 
 
 def _character(call: Node | None, method: str) -> str:
@@ -335,18 +430,16 @@ def _reader_split(reader: Node, element: str, split: _Split) -> _Split | None:
     source = arg[1]
     steps = _steps(reader.child_by_field_name("body"))
     if len(steps) != 2:
-        return split._replace(separator=None) if parsed_prefix(reader, source, element) else None
+        return split if parsed_prefix(reader, source, element) else None
     binding, result = steps
     if binding.type != "let_declaration" or not (value := ok_value(result)):
         return None
     pattern = _code(binding.child_by_field_name("pattern"))
     read = binding.child_by_field_name("value")
     if pair := re.fullmatch(r"\((\w+),(\w+)\)", pattern):
-        if (
-            _separator(source, read, "split_once")
-            and _code(value) == f"({pair[1]}.to_owned(),{pair[2]})"
-        ):
-            return split
+        separator = _separator(source, read, "split_once")
+        if separator and _code(value) == f"({pair[1]}.to_owned(),{pair[2]})":
+            return split._replace(separator=separator, consumed=True)
     elif (
         pattern.isidentifier()
         and (separator := _separator(source, read, "find"))
@@ -365,7 +458,9 @@ def _split(step: Node, source: str, element: str, mod: _Module) -> _Split | None
         return None
     split = _Split(pair[1], pair[2])
     if value.type == "call_expression":
-        return split if _separator(source, value, "split_once") else None
+        if separator := _separator(source, value, "split_once"):
+            return split._replace(separator=separator, consumed=True)
+        return None
     if value.type == "match_expression":
         arms = _steps(value.child_by_field_name("body"))
         if len(arms) != 2 or not re.fullmatch(r"Ok\((\w+)\)=>\1,?", _code(arms[0])):
@@ -384,7 +479,7 @@ def _split(step: Node, source: str, element: str, mod: _Module) -> _Split | None
             _code(helper.child_by_field_name("return_type")),
         )
     ):
-        return _reader_split(helper, element, split)
+        return split._replace(reader=helper)
     return None
 
 
@@ -398,10 +493,10 @@ def _stored(steps: list[Node], target: str, item: str, count: str, *, indexed: b
     return bool(re.fullmatch(rf"{target}\.push\({item}(?:\.to_owned\(\))?\)", write))
 
 
-def _advance(steps: list[Node], split: _Split) -> bool:
+def _advance(steps: list[Node], split: _Split) -> str:
     """Remove one retained separator, or leave a tail from split_once unchanged."""
-    if split.separator == "":
-        return not steps
+    if split.consumed:
+        return "" if steps else split.separator
     tail = split.tail
     if (
         len(steps) != 1
@@ -414,24 +509,30 @@ def _advance(steps: list[Node], split: _Split) -> bool:
         or not (
             separator := _character(condition.child_by_field_name("value"), f"{tail}.strip_prefix")
         )
-        or split.separator not in (None, separator)
+        or split.separator not in ("", separator)
     ):
-        return False
+        return ""
     success = _steps(branch.child_by_field_name("consequence"))
     other = _steps(branch.child_by_field_name("alternative"))
     failure = _steps(other[0]) if len(other) == 1 else []
     if len(success) != 1 or not failure or not _code(failure[-1]).startswith("returnErr("):
-        return False
+        return ""
     if _text(success[0]) == tail:
-        return True
+        return separator
     trim = _character(success[0], f"{tail}.trim_start_matches")
-    return trim == "' '" and separator != trim
+    return separator if trim == "' '" and separator != trim else ""
 
 
-def _recursive(
-    fn: Node, ty: str, error: str, mod: _Module, *, indexed: bool
-) -> tuple[int, _Failure] | None:
-    """Require a zero-based counter, a terminal success and the next call with one more."""
+class _FirstItem(NamedTuple):
+    split: _Split
+    target: str
+    counter: str
+    steps: list[Node]
+    base: int
+
+
+def first_item(fn: Node, ty: str, error: str, mod: _Module, *, indexed: bool) -> _FirstItem | None:
+    """Verify the stored value when one item consumes the input."""
     params = re.fullmatch(
         rf"\((\w+):&str,(\w+):&mut{ty},(\w+):usize\)",
         _code(fn.child_by_field_name("parameters")),
@@ -442,13 +543,13 @@ def _recursive(
     name = _text(fn.child_by_field_name("name"))
     steps = _steps(fn.child_by_field_name("body"))
     branches = [i for i, step in enumerate(steps) if step.type == "if_expression"]
-    if len(branches) != 2 or not (split := _split(steps[0], source, ty[4:-1], mod)):
+    if not branches or not (split := _split(steps[0], source, ty[4:-1], mod)):
         return None
     item, tail = split.item, split.tail
-    base, guard = branches
+    base = branches[0]
     # An extra result between the item and tail can shadow the counter too.
     bindings = _code(steps[0].child_by_field_name("pattern"))[1:-1].split(",")
-    if len({name, target, count, *bindings}) != 3 + len(bindings) or guard + 2 >= len(steps):
+    if len({name, target, count, *bindings}) != 3 + len(bindings):
         return None
     base_case = steps[base]
     success = _steps(base_case.child_by_field_name("consequence"))
@@ -471,8 +572,26 @@ def _recursive(
         or not _stored(prefix + success[:-1], target, item, count, indexed=indexed)
     ):
         return None
+    return _FirstItem(split, target, count, steps, base)
+
+
+def _recursive(fn: Node, ty: str, error: str, mod: _Module, *, indexed: bool) -> _Boundary | None:
+    """Require a zero-based counter, a terminal success and the next call with one more."""
+    if not (first := first_item(fn, ty, error, mod, indexed=indexed)):
+        return None
+    split, target, count, steps, base = first
+    if split.reader:
+        if not (parsed := _reader_split(split.reader, ty[4:-1], split)):
+            return None
+        split = parsed
+    guards = [i for i, step in enumerate(steps) if i > base and step.type == "if_expression"]
+    if len(guards) != 1 or (guard := guards[0]) + 2 >= len(steps):
+        return None
+    name = _text(fn.child_by_field_name("name"))
+    item, tail = split.item, split.tail
+    prefix = steps[1:base]
     between = [s for s in steps[base + 1 : guard] if s.type != "const_item"]
-    if not _advance(between, split):
+    if not (separator := _advance(between, split)):
         return None
     next_call = steps[guard + 1]
     length = _text(next_call.child_by_field_name("pattern"))
@@ -487,7 +606,7 @@ def _recursive(
         or not (failure := _failure(mod, error, steps[guard]))
     ):
         return None
-    return maximum, failure
+    return _Boundary(maximum, failure, separator)
 
 
 def _collection(owner: str, decl: Node, result: Node) -> tuple[str, str] | None:
@@ -509,9 +628,7 @@ def _collection(owner: str, decl: Node, result: Node) -> tuple[str, str] | None:
     return name, ty
 
 
-def _checked(
-    fn: Node, mod: _Module, owner: str, decl: Node
-) -> tuple[str, int, str, _Failure] | None:
+def from_str_input(fn: Node, mod: _Module) -> tuple[str, str] | None:
     if (
         _trait(fn) != "FromStr"
         or mod.imports.get("FromStr") not in ("core::str::", "std::str::")
@@ -522,12 +639,17 @@ def _checked(
     items = _steps(fn.parent)
     if len(items) != 2 or not (associated := re.fullmatch(r"typeErr=(\w+);", _code(items[0]))):
         return None
-    error = associated[1]
+    return arg[1], associated[1]
+
+
+def _checked(fn: Node, mod: _Module, owner: str, decl: Node) -> tuple[str, str, _Boundary] | None:
+    if not (signature := from_str_input(fn, mod)):
+        return None
+    source, error = signature
     steps = _steps(fn.child_by_field_name("body"))
     if not steps or not (collection := _collection(owner, decl, steps.pop())):
         return None
     field, ty = collection
-    source = arg[1]
     if not steps or source == field:
         return None
     if steps[-1].type == "if_expression":
@@ -537,24 +659,29 @@ def _checked(
             len(bindings) != 1
             or bindings[0].type != "let_declaration"
             or _text(bindings[0].child_by_field_name("pattern")) != field
-            or not re.fullmatch(
-                rf"{source}\s*\.\s*(?:(?:lines|split_whitespace)\(\s*\)|split\(\s*'[^']'\s*\))"
-                rf"(?:\s*\.\s*map\(\s*\w+::\w+\s*\))?\s*\.\s*collect(?:::(?:<{ty}>|<Vec<_>>))?\(\s*\)",
-                _text(bindings[0].child_by_field_name("value")),
+            or not (
+                read := re.fullmatch(
+                    rf"{source}\s*\.\s*(?:(?:lines|split_whitespace)\(\s*\)|"
+                    r"split\(\s*('(?:[^']|\\t)')\s*\))"
+                    rf"(?:\s*\.\s*map\(\s*\w+::\w+\s*\))?\s*\.\s*collect(?:::(?:<{ty}>|<Vec<_>>))?\(\s*\)",
+                    _text(bindings[0].child_by_field_name("value")),
+                )
             )
             or (maximum := _maximum(guard, steps, field + ".len()", recursive=False)) <= 0
             or not (failure := _failure(mod, error, guard))
         ):
             return None
-        return field, maximum, error, failure
-    if checked := _fill(steps, source, field, ty, error, mod):
-        return field, checked[0], error, checked[1]
+        return field, error, _Boundary(maximum, failure, read[1] or "")
+    if call := collection_call(steps, source, field, mod):
+        helper, indexed = call
+        if checked := _recursive(helper, ty, error, mod, indexed=indexed):
+            return field, error, checked
     return None
 
 
-def _fill(
-    steps: list[Node], source: str, field: str, ty: str, error: str, mod: _Module
-) -> tuple[int, _Failure] | None:
+def collection_call(
+    steps: list[Node], source: str, field: str, mod: _Module
+) -> tuple[Node, bool] | None:
     """The callee receives the original input, the returned vector and an initial zero."""
     indexed = steps[-1].type == "unsafe_block"
     if indexed:
@@ -593,7 +720,7 @@ def _fill(
         needed.append(f"let{call[2]}=0;")
     if sorted(map(_code, steps)) != sorted(needed):
         return None
-    return _recursive(helper, ty, error, mod, indexed=indexed)
+    return helper, indexed
 
 
 def _subjects(owner: str, decl: Node) -> set[str]:
@@ -611,8 +738,45 @@ def _subjects(owner: str, decl: Node) -> set[str]:
         if node.type == "line_comment":
             first = _text(node.child_by_field_name("doc"))
         node = node.prev_named_sibling
-    if expanded := re.search(rf"\b{words[-2]} +({words[-1]}[a-z]+)\b", first.lower()):
-        names.add(_root(expanded[1]))
+    for previous, expanded in re.findall(rf"\b([a-z]+) +({words[-1]}[a-z]+)\b", first.lower()):
+        if _root(previous) == words[-2]:
+            names.add(_root(expanded))
+    return names
+
+
+def _entrypoints(
+    catalog: FileCatalog, root: _Module, mod: _Module, module: str, owner: str, error: str
+) -> set[str]:
+    """A public method must pass its argument unchanged to the checked FromStr."""
+    decl = root.structs.get(owner)
+    if (
+        not decl
+        or _text(decl.named_children[0]) != "pub"
+        or mod.imports.get(owner) != "crate::"
+        or root.imports.get(error) != f"crate::{module}::"
+        or root.imports.get("FromStr") != mod.imports.get("FromStr")
+    ):
+        return set()
+    # An inherent method, including one on an alias, can shadow the trait method.
+    allowed = {
+        f"crate::{module}::{ty}::from_str" for ty in root.types if mod.imports.get(ty) == "crate::"
+    }
+    if any(row.qualified not in allowed for row in catalog._owners["from_str"]):
+        return set()
+    names = set()
+    for key, fn in root.functions.items():
+        if (
+            key.startswith(owner + "::")
+            and fn.end_byte - fn.start_byte <= 1024
+            and not _trait(fn)
+            and re.fullmatch(
+                rf"pubfn\w+\((\w+):&str\)->Result<(?:Self|{owner}),{error}>"
+                rf"\{{(?:Self|{owner})::from_str\(\1\)\}}",
+                _code(fn),
+            )
+            and _declared_entry(catalog, key)
+        ):
+            names.add(key)
     return names
 
 
@@ -638,7 +802,8 @@ def diagnostic_sites(
         )
         if not decl or not (checked := _checked(fn, mod, owner, decl)):
             continue
-        field, maximum, error, failure = checked
+        field, error, boundary = checked
+        maximum, failure, separator = boundary
         target = re.fullmatch(r"crate::(\w+)::", mod.imports.get(failure.enum, ""))
         pair = None
         if (
@@ -650,7 +815,9 @@ def diagnostic_sites(
             and _formats(other, error, failure)
         ):
             pair = mod.path, other.path
-        for name in _subjects(owner, decl):
-            key = digest(f"{name} {_root(field)} {maximum}")
-            sites[key] = pair if key not in sites else None
+        names = _subjects(owner, decl) | _entrypoints(catalog, root, mod, module, owner, error)
+        for name in names:
+            for delimiter in ("", separator) if separator in _SEPARATORS.values() else ("",):
+                key = digest(f"{name} {_root(field)} {maximum} {delimiter}")
+                sites[key] = pair if key not in sites else None
     return sites

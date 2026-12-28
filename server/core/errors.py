@@ -468,7 +468,9 @@ class ValidationError(LoomServerError):
     plan's `procedure` item, and `procedure.record_run` for `ledger_folded_through`
     alone, before it records its run; nothing was written. The row's writer writes it
     again in Loom's shape: with `procedure.add` when a name makes its key, with
-    `memory.set` of the value otherwise, and a copied row by the import that copied it."""
+    `memory.set` of the value otherwise, and a copied row by the import that copied it. A
+    procedure of more than 256 steps or nodes is written again as several, each within
+    the bound, and a `graph` of more than 66,560 edges without its repeated transitions."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -2043,13 +2045,17 @@ class OrgNotFoundError(LoomServerError):
 
 
 class OrgExistsError(LoomServerError):
-    """409 — `org.create` names an org the org directory holds from another create request,
-    an org placed before the directory registered it, or another spelling of a placed org's
-    name; with no router, a sign-up names an org already in use. Any create or sign-up
-    also refuses an org that an absorb begun here and not landed brings
-    (docs/architecture/cells.md, "The org directory"; docs/architecture/deployment-moves.md).
-    Nothing was written: `org.get` reads an org the directory holds, though not one an
-    absorb brings until it lands; or create the org under another name."""
+    """409 — `org.create` or a sign-up names an org that already exists here
+    (docs/architecture/cells.md, "The org directory"). The org directory holds it from
+    another create request, or, with no router, from no request: a `config` row a start
+    wrote or a `backfill` row the host's `loom org admin add` wrote, whose owner claim
+    `org.update reissue_owner_claim` issues. Or the org was placed before the directory
+    registered it, a placed org has the name under another spelling, or with no router a
+    sign-up names an org in use. Any create or sign-up, and the host's command, also refuse
+    an org that an absorb begun here and not landed brings
+    (docs/architecture/deployment-moves.md). Nothing was written: `org.get` reads an org the
+    directory holds, though not one an absorb brings until it lands; or create the org under
+    another name."""
 
     code = "ORG_EXISTS"
     status_code = 409
@@ -2471,9 +2477,9 @@ class OverloadedError(LoomServerError):
     documents, a repository documents option with a collection, link rules, path facets
     or `{doc_path}` (`code.repo.set_documents`), a `namespace.register` or
     `collection.settings_set` that sets an archive field (`archived_on`,
-    `preferred_namespaces`, `archived_down_rank_factor`) or `decision_categories`, turns
-    `memory_protection` on, changes the attribution opt-out list (its dry run too), changes
-    `facet_person_grouping` or changes the default answer set, a
+    `preferred_namespaces`, `archived_down_rank_factor`), `decision_categories` or
+    `mine_uploads`, turns `memory_protection` on, changes the attribution opt-out list
+    (its dry run too), changes `facet_person_grouping` or changes the default answer set, a
     `namespace.register_ontology` that sends a relation field, a derived rule or an entity
     kind's spec, a `memory_schema.register` or `.propose` that declares a `link`,
     an archive import (`knowledge.source.import_archive`), a source's assignment to a
@@ -3063,12 +3069,12 @@ class ProviderUnavailableError(LoomServerError):
     last try, once the call's retry budget (`LOOM_LLM_RETRY_TOTAL_S`,
     `LOOM_EMBEDDING_RETRY_TOTAL_S`) leaves no time for another. The op that
     needed the answer stops there: `memory.set` and `memory.bulk_set` embed before they
-    write, so they have stored nothing (a new memory that answers before its embed raises
-    none: the embedding worker embeds it), and `memory.ask` has no answer without its
-    synthesis. `provider` and `model` name the call; the message names the last failure's
-    status and any error code the body adds to it, never the provider's answer body. A
-    request the provider refused (another 4xx) keeps its own error, and a leg that can do
-    without the call drops and is named in `degraded` instead."""
+    write, so they have stored nothing (a write that answers before its embed raises none:
+    the embedding worker embeds it), and `memory.ask` has no answer without its synthesis.
+    `provider` and `model` name the call; the message names the last failure's status and
+    any error code the body adds to it, never the provider's answer body. A request the
+    provider refused (another 4xx) keeps its own error, and a leg that can do without the
+    call drops and is named in `degraded` instead."""
 
     code = "PROVIDER_UNAVAILABLE"
     status_code = 503

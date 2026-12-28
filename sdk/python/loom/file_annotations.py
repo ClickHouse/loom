@@ -32,11 +32,13 @@ _EFFECT = re.compile(
 )
 _SETTING = re.compile(
     rf"(?i:at|when|with|if) (?:the )?(?:configured )?([a-z][a-zA-Z]*) "
-    rf"(?:(?:is|set to|is set to) )?(?:exactly )?({_NUMBER})"
+    rf"(?:(?:is|(?:is )?(?:set|configured) to) )?(?:exactly )?({_NUMBER})"
 )
 _ASK = re.compile(
     r"(?i:where is|where(?= (?:[a-z]+ ){1,9}is (?:made|checked|enforced))|"
     r"where does (?:the code|it) (?:make|check|enforce)|"
+    r"where does the (?-i:(?P<property>[a-z][a-zA-Z]*)) check (?:make|enforce)|"
+    r"(?:which|what) (?-i:(?P<subject>[a-z][a-zA-Z]*)) check (?:makes|enforces)|"
     r"(?:which|what) (?:check|rule|function|method|code|line) (?:makes|checks|enforces)) "
     r"(?:(?:the|an?|(?P<reference>this|that)) )?"
 )
@@ -145,10 +147,11 @@ def _constraint(report: str, action: str, name: str, value: str) -> bytes | None
     if not (match := _BOUND.fullmatch(check)):
         return None
     first, side, inline, target_prop, last = match.groups("")
-    if bool(first) == bool(last) or (inline and target_prop):
+    properties = [p for p in (inline, target_prop, ask["property"], ask["subject"]) if p]
+    if bool(first) == bool(last) or len(properties) > 1:
         return None
     mode = first or last
-    prop = inline or target_prop
+    prop = properties[0] if properties else ""
     if _TARGET.fullmatch(report):
         if not prop or ask["reference"]:
             return None

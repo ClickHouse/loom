@@ -14,9 +14,13 @@ audience-narrowed request gets a plain plan, which admits no item. The plan take
 collection limit: of the items it admits, those whose collection sets a limit the
 request's clamp refuses are answered apart with the limit's name
 (`label_scope.ItemsChecked.clamped`), so the reader's own rows that carry them are still
-read and the answer counts them and names the limit. The check is installed by
-`server.wiring` and run by `namespace_labels.items_admitted`, once per distinct item per
-request.
+read and the answer counts them and names the limit. For a count that serves no item
+(`label_scope.counts_items`), the plan binds the sources it would serve without marking
+the request as one that read a mirror, and checks the items as a read that counts what it
+leaves out checks them (`ReadPlan.check_left_out`); it asks no source live, so a copy
+past its source's recheck age, which only a live recheck serves, is not admitted
+(`ReadPlan.past_age`). The check is installed by `server.wiring` and run by
+`namespace_labels.items_admitted`, once per distinct item per request.
 
 A write drawn from per-item reads asks which of its target's readers every item's list
 admits (`check_for_readers`): the evidence that does not depend on the reader is read once
@@ -45,7 +49,7 @@ from typing import Any, Final
 
 from server.auth import authz, reader_identity
 from server.auth.reader_identity import ReaderIdentity
-from server.core import ch, per_item_scope, pg, request_work
+from server.core import ch, label_scope, per_item_scope, pg, request_work
 from server.core.background import bounded_gather
 from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
@@ -71,6 +75,11 @@ CHECK_BATCH: Final = 500
 # The namespaces whose reach one check asks the gate about at once.
 # not a setting: one request's fan-out; the client pools bound the total
 REACH_CHECKS_AT_ONCE: Final = 16
+# The per-item scope a check for a count prepares its plan under: one that serves no item
+# and counts, so the plan binds the sources it would serve and marks nothing.
+_COUNTS: Final = per_item_scope.PerItemScope(
+    per_item_scope.Items.NONE, per_item_scope.Rows.NONE, counts=True
+)
 
 
 async def check(org: str, items: Sequence[ItemRef]) -> ItemsChecked | None:
@@ -94,22 +103,41 @@ async def check(org: str, items: Sequence[ItemRef]) -> ItemsChecked | None:
     wanted = [i for m, held in sorted(by_mirror.items()) if owners.get(m) in readable for i in held]
     if not wanted:
         return ItemsChecked(frozenset())
-    plan = await source_access.prepare(org, sorted(readable), clamps=False)
+    counted = label_scope.counts_items()
+    plan = await _plan(org, sorted(readable), counted=counted)
+    if plan is None:
+        return None
+    check_batch = plan.check_left_out if counted else plan.check
     admitted: set[ItemRef] = set()
     for start in range(0, len(wanted), CHECK_BATCH):
         batch = wanted[start : start + CHECK_BATCH]
-        found = await plan.check(
+        found = await check_batch(
             [{"namespace": i.mirror, "source_uri": i.source_uri, "revision": 0} for i in batch],
             chunks=False,
         )
         if plan.failed or plan.unread:
             return None
-        admitted.update(ItemRef(a.document["namespace"], a.document["source_uri"]) for a in found)
+        admitted.update(
+            ItemRef(a.document["namespace"], a.document["source_uri"])
+            for a in found
+            if not (counted and plan.past_age(a))
+        )
     refused = await source_access.refused_collections(
         org, sorted({owners[i.mirror] for i in admitted})
     )
     clamped = {i: limit for i in admitted if (limit := refused.get(owners[i.mirror]))}
     return ItemsChecked(frozenset(admitted.difference(clamped)), clamped)
+
+
+async def _plan(org: str, namespaces: list[str], *, counted: bool) -> source_access.ReadPlan | None:
+    """The plan the items are checked by: the request's own, or for a count one that serves
+    no copy (`_COUNTS`), whose sources are `left_out_sources`; None when that one could not
+    be read."""
+    if not counted:
+        return await source_access.prepare(org, namespaces, clamps=False)
+    with per_item_scope.bound(_COUNTS):
+        plan = await source_access.prepare(org, namespaces, counts_left_out=True, clamps=False)
+        return None if per_item_scope.uncounted() else plan
 
 
 async def collections_of(
@@ -434,13 +462,9 @@ async def disclosable(
     org: str, items: Sequence[ItemRef], *, decision: bool = False
 ) -> frozenset[ItemRef]:
     """The items of `items` whose source allows disclosure (`sources_of`): a registered
-    source whose `disclosure` control is not `off`. An item, a document or a source that
-    cannot be read allows none."""
-    try:
-        found = await sources_of(org, items, decision=decision)
-    except Exception as e:  # noqa: BLE001 — an unread source allows no disclosure
-        log.warning("disclosure controls of %s unread: %s", log_value(org), error_summary(e))
-        return frozenset()
+    source whose `disclosure` control is not `off`. Raises what a read raises, so the
+    rights check tells a source that cannot be read from one that allows no disclosure."""
+    found = await sources_of(org, items, decision=decision)
     return frozenset(i for i, held in found.items() if held.discloses)
 
 
