@@ -25283,14 +25283,13 @@ publication lane between them, so either build's lane publishes what both commit
   wrote and revised, completes, and the residue census of each build finds no row left in
   scope, so neither build's `memory.set` writes a table the other's eraser misses; a memory
   outside the scope stays, in Postgres and in ClickHouse;
-- a redaction through each build of a version each build wrote, below a head the other
-  build wrote, records its `loom.memory_redactions` row and leaves no ClickHouse row
-  holding the text. Then the namespace's rows of `loom.memory` and `loom.memory_versions`
-  go back to a copy taken before the redactions, as a restore of ClickHouse to that point
-  leaves them, and the redaction step of `loom reconcile --restored clickhouse` runs in
-  each build's tree: each build's replay reads what both builds redacted and scrubs the
-  text again, so neither build's redaction leaves unwritten a table the other's replay
-  reads.
+- a redaction through each build of a version each build wrote, below a head the other build
+  wrote, records its `loom.memory_redactions` row and leaves no row of `loom.memory` or
+  `loom.memory_versions` holding the text. Then the namespace's rows of those two tables go
+  back to a copy taken before the redactions, as a restore of ClickHouse to that point
+  leaves them, and the redaction step of `loom reconcile --restored clickhouse` runs in each
+  build's tree: each build's replay reads what both builds redacted and scrubs those rows
+  again, so neither build's redaction leaves unwritten a table the other's replay reads.
 
 It does not run the rest of `loom reconcile`, or check the rules whose text says the
 mixed-version gate does not check them.

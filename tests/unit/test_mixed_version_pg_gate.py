@@ -229,3 +229,36 @@ def test_the_backup_restores_in_place_and_goes_however_the_check_ends(
         "INSERT INTO loom.memory_versions",
         "DROP DATABASE mixed_gate",
     ]
+
+
+def test_a_step_in_a_builds_tree_that_fails_or_hangs_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def hang(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        raise subprocess.TimeoutExpired(cmd, 300)
+
+    def fail(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="no registry")
+
+    server = gate.PgServer("base", tmp_path, 18123, tmp_path, "postgres://loom@127.0.0.1/loom")
+    monkeypatch.setattr(gate.subprocess, "run", hang)
+    with pytest.raises(AssertionError, match="base replay did not end in 300 s"):
+        server.replay(datetime(2030, 1, 2, tzinfo=UTC))
+    monkeypatch.setattr(gate.subprocess, "run", fail)
+    with pytest.raises(AssertionError, match="base census: no registry"):
+        server.census("org", "namespace", "ns")
+
+
+def test_a_leaked_text_is_named_by_its_table_and_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    found = {"memory": "", "memory_versions": "id-1\t2\nid-2\t1\n"}
+
+    def sql(_port: int, query: str, _params: object = None) -> str:
+        return found[query.split("FROM loom.")[1].split()[0]]
+
+    monkeypatch.setattr(gate, "sql", sql)
+    monkeypatch.setattr(gate, "mint", lambda *_args, **_kwargs: "token")
+    server = gate.PgServer("base", tmp_path, 18123, tmp_path, "postgres://loom@127.0.0.1/loom")
+    scenario = gate.Scenario(server, server, 18123, server.pg_dsn)
+    assert scenario.leaked("ns") == {("memory_versions", "id-1", 2), ("memory_versions", "id-2", 1)}
