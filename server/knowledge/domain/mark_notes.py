@@ -903,9 +903,11 @@ REFUSALS: dict[str, str] = {
     # declaring a worker source's upstream rights.
     "acknowledgement_person_only": (
         "Only a person admin acknowledges what a source read by its whole collection "
-        "exposes, over HTTP: Renew on the source card in the dashboard (Library, Sources, "
-        "the source's Access section), or `loom call knowledge.source.update` with "
-        "dry_run=true, then the same call with collection_wide_ack=<ack_hash>. Tell the user."
+        "exposes, or declares a worker source's upstream rights, over HTTP: Renew on the "
+        "source card in the dashboard (Library, Sources, the source's Access section), or "
+        "`loom call knowledge.source.update` with dry_run=true, then the same call with "
+        "collection_wide_ack=<ack_hash>; a declaration in the source's Edit assignment. "
+        "Tell the user."
     ),
     # The same, consolidating duplicate registrations of one upstream.
     "consolidation_person_only": (

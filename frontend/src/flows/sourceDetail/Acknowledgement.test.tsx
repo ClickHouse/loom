@@ -21,14 +21,24 @@ const WIDE: AccessRule = {
   acknowledgement: "ok",
 };
 
-function card(rule: AccessRule, admin: boolean, onRenewed = vi.fn()) {
+function card(rule: AccessRule, admin: boolean, onRenewed = vi.fn(), worker = false) {
   render(
     <MetaList>
-      <Acknowledgement org="acme" namespace="docs" name="handbook" rule={rule} admin={admin} onRenewed={onRenewed} />
+      <Acknowledgement
+        org="acme"
+        namespace="docs"
+        name="handbook"
+        rule={rule}
+        admin={admin}
+        worker={worker}
+        onRenewed={onRenewed}
+      />
     </MetaList>,
   );
   return onRenewed;
 }
+
+const DUE = "2026-12-20T08:00:00Z";
 
 afterEach(() => {
   cleanup();
@@ -68,6 +78,35 @@ describe("Acknowledgement", () => {
     card({ ...WIDE, acknowledged_at: null, acknowledgement: "declaration_due" }, true);
     expect(screen.getByText(DECLARATION_DUE)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Renew" })).toBeNull();
+  });
+
+  // Fails when a due source hides its deadline, or a withheld one serves no banner to a
+  // reader or offers a Renew that cannot lift a missing declaration.
+  it("names the deadline, and past it a banner every reader sees", () => {
+    card({ ...WIDE, acknowledged_at: null, acknowledgement: "ack_due", acknowledgement_due_at: DUE }, true);
+    expect(screen.getByText(`Not acknowledged · due by ${listTimeTitle(DUE)}`)).toBeInTheDocument();
+    cleanup();
+    card({ ...WIDE, acknowledged_at: null, acknowledgement: "withheld", acknowledgement_due_at: DUE }, false);
+    expect(
+      screen.getByText(
+        `Withheld since ${listTimeTitle(DUE)}: it serves nothing and syncs nothing new until an admin renews its acknowledgement.`,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Renew" })).toBeNull();
+    cleanup();
+    const withheld: AccessRule = { ...WIDE, acknowledgement: "withheld", acknowledgement_due_at: DUE };
+    card(withheld, true);
+    expect(screen.getByRole("button", { name: "Renew" })).toBeInTheDocument();
+    cleanup();
+    card({ ...withheld, upstream_rights: null }, true, vi.fn(), true);
+    expect(screen.getByText(/until its upstream rights are declared in Edit assignment/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Renew" })).toBeNull();
+  });
+
+  // Fails when a worker source's declaration is not shown with when it was made.
+  it("shows a worker source's declaration and when", () => {
+    card({ ...WIDE, upstream_rights: "per_item", upstream_rights_at: AT }, false, vi.fn(), true);
+    expect(screen.getByText(`Upstream rights: restricted per item, declared ${listTimeTitle(AT)}`)).toBeInTheDocument();
   });
 
   // Fails when a source a public grant opens reads as if its count bounded who reads it.

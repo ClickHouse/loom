@@ -530,3 +530,39 @@ async def test_a_search_names_a_source_to_connect_to_only_where_its_filter_keeps
     out = await searched._search(monkeypatch, rows, chunks, selected=selection)
     reasons = [reason for reason, _note in out._coverage_notes.sources]
     assert reasons == (["connect_to_read"] if told else [])
+
+
+async def test_one_answer_keeps_the_connect_recheck_and_withheld_notes_together(monkeypatch):
+    """Fails when a render's notes replace one another rather than add up: a search that
+    names an observed source to connect to, rechecks its page and reads a collection
+    holding a source withheld past its acknowledgement deadline answers all three, the
+    withheld source by its name and collection alone; a source filter that keeps only
+    another source names no withheld one."""
+    from server.knowledge.app import copy_freshness
+
+    wiki = app.ObservedSource("team", "team-wiki", "notion")
+    monkeypatch.setattr(app.ReadPlan, "unpresented", lambda _plan: [wiki])
+
+    async def withheld(org: str, namespaces: Any, **_k: Any) -> copy_freshness.Withheld:
+        return copy_freshness.Withheld(ack_sources=frozenset({("team", "drive")}))
+
+    monkeypatch.setattr(copy_freshness, "withheld", withheld)
+    rows, chunks = [searched._row("docs/a.md", {})], [searched._chunk("docs/a.md")]
+    out = await searched._search(monkeypatch, rows, chunks, recheck_permissions=1)
+    notes = out._coverage_notes
+    assert [(reason, note.name) for reason, note in notes.sources] == [
+        ("connect_to_read", "team-wiki"),
+        ("source_withheld", "drive"),
+    ]
+    assert notes.sources[1][1].model_dump(exclude_none=True) == {
+        "name": "drive",
+        "namespace": "team",
+    }
+    assert notes.rechecked == 1
+    other = SourceSelection(
+        (KnowledgeSource("acme", "team", "notes", "gdrive", MIRRORED_SID),),
+        (("team", "source:notes"),),
+        frozenset({"team"}),
+    )
+    out = await searched._search(monkeypatch, rows, chunks, selected=other)
+    assert [reason for reason, _ in out._coverage_notes.sources] == []

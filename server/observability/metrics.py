@@ -137,6 +137,7 @@ _access_stale_sources: Any = None
 _access_group_cap: Any = None
 _identity_turns: Any = None
 _org_identity_stale: Any = None
+_collection_wide_ack_due: Any = None
 _catalog_lint_findings: Any = None
 _catalog_requests: Any = None
 _source_pass_records: Any = None
@@ -849,7 +850,7 @@ def _init_access_instruments(meter: Any) -> None:
     """The instruments of the uploads an access list kept from their readers, and of the
     mirrored sources the copy age scan finds with stale lists."""
     global _access_withheld, _access_stale_sources, _access_group_cap, _identity_turns
-    global _org_identity_stale
+    global _org_identity_stale, _collection_wide_ack_due
     _access_withheld = meter.create_counter(
         name="loom.knowledge.access.withheld",
         description="Uploads to a mirrored source not stored because their access list was "
@@ -887,6 +888,14 @@ def _init_access_instruments(meter: Any) -> None:
         "ago than their permission_lag_bound_s, or that ran none in that long since their "
         "designation, so the org's memberships pass their bound; each pass of the "
         "retirement worker adds those it found",
+        unit="{source}",
+    )
+    _collection_wide_ack_due = meter.create_counter(
+        name="loom.knowledge.collection_wide_ack.due",
+        description="Sources read by every reader of their namespace that are due an "
+        "acknowledgement or an upstream_rights declaration, by state: due_soon within "
+        "knowledge_collection_wide_ack_alert_days of their deadline, withheld past it, so "
+        "they serve nothing; each pass of the retirement worker adds those it found",
         unit="{source}",
     )
 
@@ -4079,6 +4088,21 @@ def record_org_identity_stale(n: int) -> None:
     try:
         if _org_identity_stale is not None and n > 0:
             _org_identity_stale.add(n)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_collection_wide_ack_due(*, due_soon: int, withheld: int) -> None:
+    """Add the sources a pass found due an acknowledgement or a declaration: `due_soon`
+    within the alert window of their deadline, `withheld` past it. No org, namespace or
+    source. Never raises."""
+    try:
+        if _collection_wide_ack_due is None:
+            return
+        for state, n in (("due_soon", due_soon), ("withheld", withheld)):
+            if n > 0:
+                _collection_wide_ack_due.add(n, attributes={"state": state})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

@@ -223,6 +223,7 @@ from server.knowledge.domain import audience_admission as admission_domain
 from server.knowledge.domain import (
     catalog_card,
     contract_choice,
+    exposure,
     failures,
     kinds,
     mining,
@@ -1443,8 +1444,9 @@ def _access_rule(
     A mirrored assignment also answers the bound every read applies to a copy's list, and
     whether its own is above the deployment's cap, which applies instead. A source that
     takes a recheck age (`domain.takes_recheck`) answers it, and any other None. A
-    collection-wide source answers its acknowledgement state (`collection_wide_ack.
-    card_state`), a source assigned to a worker's counting the `mail` its card names."""
+    collection-wide source answers its acknowledgement state (`collection_wide_ack.state`),
+    a source assigned to a worker's counting the `mail` its card names, the deadline it is
+    withheld from while due, and a source assigned to a worker's declaration."""
     rule = domain.access_rule(
         src,
         auth_on=settings.auth_actually_required(),
@@ -1468,6 +1470,12 @@ def _access_rule(
         bound = assigned_bound_s(assignment)
         # The bound read is the cap exactly when the source's own is above it.
         capped = (assignment.permission_lag_bound_s or 0) > bound
+    state = None
+    declared: dict[str, Any] = {}
+    if rule.reader_policy == domain.POLICY_COLLECTION_WIDE:
+        state = collection_wide_ack.state(src, mail=mail)
+        if domain.is_assigned(src) and src.upstream_rights.get("value") in ("per_item", "none"):
+            declared = src.upstream_rights
     return KnowledgeSourceAccessRule(
         reader_policy=rule.reader_policy,
         reason=rule.reason,
@@ -1479,11 +1487,12 @@ def _access_rule(
         recheck_after_s=src.recheck_after_s if domain.takes_recheck(src) else None,
         acknowledged_at=parse_iso_aware(rule.acknowledged_at),
         reader_count=rule.reader_count,
-        acknowledgement=(
-            collection_wide_ack.card_state(src, mail=mail)
-            if rule.reader_policy == domain.POLICY_COLLECTION_WIDE
-            else None
+        acknowledgement=state,
+        acknowledgement_due_at=(
+            exposure.due_at(src.ack_due_at) if state and state != "ok" else None
         ),
+        upstream_rights=declared.get("value"),
+        upstream_rights_at=parse_iso_aware(declared.get("at")),
     )
 
 

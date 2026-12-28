@@ -919,6 +919,13 @@ _PERSON_FIELD_INSTEAD = {
         "(the source's details → Unfurl links) or with `loom knowledge source update "
         f"--namespace <ns> --name <source> --unfurl-host <host>`. {_NO_WORKAROUND}"
     ),
+    "upstream_rights": (
+        "A person declares that a worker source's upstream restricts no items per reader, "
+        "which lets every reader of its namespace read it with no acknowledgement: in the "
+        "dashboard (the source's Edit assignment), or over HTTP with `loom call "
+        "knowledge.source.worker_assign` and upstream_rights=none. Declaring per_item stays "
+        f"callable here. {_NO_WORKAROUND}"
+    ),
     "attribution_opt_out_add": _ATTRIBUTION_OPT_OUT,
     "attribution_opt_out_remove": _ATTRIBUTION_OPT_OUT,
     **dict.fromkeys(LABEL_FIELDS, _LABEL_SETTINGS),

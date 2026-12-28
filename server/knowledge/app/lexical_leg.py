@@ -872,20 +872,22 @@ async def _held_ranked(
     reads: _Postings, held: copy_freshness.Withheld, scope: list[str], common: dict[str, Any]
 ) -> list[dict[str, Any]]:
     """The rows `held` names under `scope` bound in `common`, ranked from their text
-    over the ranking's first window (`lexical.ranked`), each selecting why it is held;
-    the statement stops when its task is cancelled (`stops_when_cut`)."""
+    over the ranking's first window (`lexical.ranked`), each selecting why it is held,
+    less those no statement counts (`Withheld.counted`); the statement stops when its
+    task is cancelled (`stops_when_cut`)."""
     # not served: only the held rows' addresses are counted; no text leaves here
     q = reads.q
     scored = _scored(q, common)
     term, stale, audience = held.held_sql(scored)
     with stops_when_cut():
-        return await lexical.ranked(
+        rows = await lexical.ranked(
             reads.ch,
             [*scope, term],
             scored,
             window=_PAGES_RANKED * int(q.top_k),
             counted=stale_column(stale, audience),
         )
+    return held.counted(rows)
 
 
 async def _page(

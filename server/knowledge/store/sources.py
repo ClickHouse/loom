@@ -747,6 +747,60 @@ async def acknowledged_in(
     return [_source(r) for r in rows]
 
 
+# A row whose stored options hold a due stamp: a native row's own options, or a worker
+# row's history options, the same column.
+_HOLDS_DUE = f"JSONHas(options_json, '{ACK_DUE_AT}')"
+
+
+async def collection_wide_page(
+    *, stamped: bool, after: tuple[str, str, str], limit: int, ch: _CHClient | None = None
+) -> list[KnowledgeSource]:
+    """Every org's active sources read collection-wide whose options hold a due stamp
+    (`stamped`) or hold none, by (org, namespace, name) after `after`, at most `limit`,
+    with only `_ACKNOWLEDGED_COLUMNS`: their secrets, config and items are left empty. The
+    acknowledgement's stamp pass reads them; its write reads each source again under its
+    lease."""
+    if pg.enabled():
+        found = await pg_sources.collection_wide_page(stamped=stamped, after=after, limit=limit)
+        return [_source(r) for r in found]
+    org, namespace, name = after
+    held = _HOLDS_DUE if stamped else f"NOT {_HOLDS_DUE}"
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT {_ACKNOWLEDGED_COLUMNS} FROM {TABLE} FINAL "
+        f"WHERE active AND access = '{NAMESPACE_ACCESS}' AND {held} "
+        "AND (org, namespace, name) > ({org:String}, {ns:String}, {name:String}) "
+        "ORDER BY org, namespace, name LIMIT {limit:UInt32}",
+        params={"org": org, "ns": namespace, "name": name, "limit": limit},
+    )
+    return [_source(r) for r in rows]
+
+
+async def ack_due_in(
+    org: str, namespaces: list[str], *, limit: int, ch: _CHClient | None = None
+) -> list[KnowledgeSource]:
+    """The active sources of `namespaces` read collection-wide whose options hold a due
+    stamp, by namespace and name, `limit` at most, with only `_ACKNOWLEDGED_COLUMNS`. One
+    statement for the names one parameter carries (`ch_params`), and one more for each
+    further such list."""
+    if not namespaces:
+        return []
+    if pg.enabled():
+        return [_source(r) for r in await pg_sources.ack_due_in(org, namespaces, limit=limit)]
+    client = ch or _default_client()
+    rows: list[dict[str, Any]] = []
+    for names in ch_params.chunks(namespaces):
+        rows += await client.query_all(
+            f"SELECT {_ACKNOWLEDGED_COLUMNS} FROM {TABLE} FINAL "
+            "WHERE org = {org:String} AND namespace IN {names:Array(String)} AND active "
+            f"AND access = '{NAMESPACE_ACCESS}' AND {_HOLDS_DUE} "
+            "ORDER BY namespace, name LIMIT {limit:UInt32}",
+            params={"org": org, "names": names, "limit": limit - len(rows)},
+        )
+        if len(rows) >= limit:
+            break
+    return [_source(r) for r in rows]
+
+
 async def active_with_access(
     org: str, access: str, *, ch: _CHClient | None = None
 ) -> list[KnowledgeSource]:
@@ -1537,12 +1591,13 @@ async def holds_assigned(org: str, namespace: str, *, ch: _CHClient | None = Non
 
 class AssignedStamp(NamedTuple):
     """An active assigned source as the check of its copies' freshness reads it: its
-    key, its id and when it was created."""
+    key, its id, when it was created and its acknowledgement's deadline ('' for none)."""
 
     namespace: str
     name: str
     source_id: str
     created_at: datetime
+    ack_due_at: str = ""
 
 
 async def assigned_in(
@@ -1559,7 +1614,11 @@ async def assigned_in(
         rows = await _assigned_in(org, namespaces, limit, ch)
     return [
         AssignedStamp(
-            str(r["namespace"]), str(r["name"]), str(r["source_id"]), as_aware_utc(r["created_at"])
+            str(r["namespace"]),
+            str(r["name"]),
+            str(r["source_id"]),
+            as_aware_utc(r["created_at"]),
+            text_option(json_object(str(r.get("options_json") or "")), ACK_DUE_AT),
         )
         for r in rows
     ]
@@ -1572,8 +1631,8 @@ async def _assigned_in(
     rows: list[dict[str, Any]] = []
     for names in ch_params.chunks(namespaces):
         rows += await client.query_all(
-            "SELECT namespace, name, toString(source_id) AS source_id, created_at "
-            f"FROM {TABLE} FINAL "
+            "SELECT namespace, name, toString(source_id) AS source_id, created_at, "
+            f"if({_HOLDS_DUE}, options_json, '') AS options_json FROM {TABLE} FINAL "
             "WHERE org = {org:String} AND namespace IN {names:Array(String)} AND active "
             f"AND credential_mode = 'worker' AND access = '{NAMESPACE_ACCESS}' "
             "AND worker_subject != '' ORDER BY namespace, name LIMIT {limit:UInt32}",

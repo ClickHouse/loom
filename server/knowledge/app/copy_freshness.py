@@ -45,6 +45,14 @@ of either (`kept` with `strict`). A failed stamps read never adds a native part.
 native withhold leaves out decides what a reader sees, so a statement that carries it, and
 its task's later ones, runs with the decision settings.
 
+A source read by its whole collection that is past the deadline of an acknowledgement or a
+declaration it lacks (`exposure.ack_state`) is withheld the same way, its stored deadline
+compared on every request: a native source by its `source:<name>` tag (`Withheld.tagged`,
+from the withhold read, `_read_withholding`, whose failure rule it shares), a source
+assigned to a worker by its copy addresses (`Withheld.held_copies`, from its stamp row,
+whose failure rule it shares). Neither is counted: a reader learns which sources are
+withheld (`Withheld.ack_sources`) and nothing of what they hold.
+
 An answer that reports coverage counts the copies its ranked statements withheld
 (`counted_rows`): the statement selects the withheld term's positive form as a column in
 place of filtering on it, reads twice its rows, serves the first rows that are not held
@@ -89,6 +97,7 @@ from server.core.read_envelope import WithheldReason
 from server.core.ttl_cache import TtlCache
 from server.knowledge.app import coverage_tally
 from server.knowledge.app.namespace_reads import NamespaceReads
+from server.knowledge.domain import exposure
 from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain.access_groups import HeadTerms
 from server.knowledge.domain.assigned_source import (
@@ -100,7 +109,9 @@ from server.knowledge.domain.assigned_source import (
 from server.knowledge.domain.modes import native_withheld
 from server.knowledge.domain.sources import (
     SOURCE_TAG_PREFIX,
+    KnowledgeSource,
     always_withholds,
+    is_assigned,
     json_object,
     source_tag,
 )
@@ -121,11 +132,14 @@ STAMP_READ_ROWS = 10_000  # not a setting: a bound on one statement
 
 
 class SourceStamp(NamedTuple):
-    """An active assigned source and when its connection was last verified, or a source
-    whose copies a switch left in the namespace, with `SWITCHED_STAMP`."""
+    """An active assigned source and when its connection was last verified, with its name
+    and the deadline of an acknowledgement or a declaration it lacks ('' for none), or a
+    source whose copies a switch left in the namespace, with `SWITCHED_STAMP`."""
 
     source_id: str
     stamp: datetime
+    name: str = ""
+    due: str = ""
 
 
 class StampsUnread(RuntimeError):
@@ -198,14 +212,24 @@ class WithholdRow(NamedTuple):
     computed_at: datetime | None
 
 
+class AckDue(NamedTuple):
+    """A native source of a namespace read by its whole collection that takes an
+    acknowledgement or a declaration it lacks, and its stored deadline."""
+
+    name: str
+    due: str
+
+
 class _Withholding(NamedTuple):
     """A namespace's withhold cards of live native sources, each with its newest clocks
-    row, as one read answered them. `whole` is False when their registrations or clocks
-    rows were not read: each card is then answered with no clocks row, which withholds its
-    source, and the answer is not kept."""
+    row, and its native sources due an acknowledgement with a deadline (`due`), as one
+    read answered them. `whole` is False when the cards' registrations or clocks rows were
+    not read: each card is then answered with no clocks row, which withholds its source,
+    and the answer is not kept."""
 
     rows: tuple[WithholdRow, ...] = ()
     whole: bool = True
+    due: tuple[AckDue, ...] = ()
 
 
 # How long a process answers a namespace's withhold cards from the read it kept.
@@ -223,7 +247,7 @@ _withholding_reads = NamespaceReads(
 )
 # Each namespace's last whole answer, kept WITHHOLD_CARDS_STALE_S from the start of its
 # read: what a card read that fails answers.
-_last_good: TtlCache[tuple[str, str], tuple[WithholdRow, ...]] = TtlCache(
+_last_good: TtlCache[tuple[str, str], _Withholding] = TtlCache(
     WITHHOLD_CARDS_STALE_S, name="knowledge.withholding_sources_last_good", maxsize=10_000
 )
 
@@ -280,7 +304,7 @@ async def _read_stamps(org: str, namespaces: list[str], ch: Any) -> _Stamps:
     for row in rows:
         detail = json_object(states.get((row.namespace, row.name), {}).get("detail", ""))
         stamp = schedule.verified_stamp(schedule.turn_state(detail), created_at=row.created_at)
-        found[row.namespace].append(SourceStamp(row.source_id, stamp))
+        found[row.namespace].append(SourceStamp(row.source_id, stamp, row.name, row.ack_due_at))
     for namespace, source_id in sorted(moved):
         found[namespace].append(SourceStamp(source_id, SWITCHED_STAMP))
     return {namespace: tuple(stamps) for namespace, stamps in found.items()}
@@ -333,6 +357,13 @@ class Withheld:
     # search reads them beside its own to count their rows, and every row of them, and of
     # their derived shadows, is left out (`search._held_where`).
     audience: frozenset[str] = frozenset()
+    # (namespace, source id) of each source assigned to a worker past the deadline of an
+    # acknowledgement or a declaration it lacks: its copies are left out, and no statement
+    # counts them (`counted`).
+    held_copies: frozenset[tuple[str, str]] = frozenset()
+    # (namespace, name) of each source withheld past that deadline, native or assigned:
+    # what a read names to its caller, never what they hold.
+    ack_sources: frozenset[tuple[str, str]] = frozenset()
 
     def __bool__(self) -> bool:
         """Whether anything is left out."""
@@ -343,12 +374,18 @@ class Withheld:
         """Every namespace this leaves something out of: a caller that asks whether a
         namespace is filtered reads this."""
         return (
-            frozenset(namespace for namespace, _ in self.pairs)
+            frozenset(namespace for namespace, _ in self.pairs | self.held_copies)
             | self.unread
             | frozenset(namespace for namespace, _ in self.tagged)
             | self.unread_native
             | self.audience
         )
+
+    @property
+    def _copy_pairs(self) -> frozenset[tuple[str, str]]:
+        """The sources whose copy addresses are left out: past the bound or withheld for
+        an acknowledgement."""
+        return self.pairs | self.held_copies
 
     @property
     def holds_copies(self) -> bool:
@@ -370,7 +407,10 @@ class Withheld:
         if target_of(namespace) in self.audience:
             return True
         if is_copy_address(source_uri):
-            return namespace in self.unread or (namespace, copy_source_id(source_uri)) in self.pairs
+            return (
+                namespace in self.unread
+                or (namespace, copy_source_id(source_uri)) in self._copy_pairs
+            )
         if namespace in self.unread_native:
             return any(tag.startswith(SOURCE_TAG_PREFIX) for tag in tags)
         return any((namespace, tag) in self.tagged for tag in tags)
@@ -400,7 +440,7 @@ class Withheld:
         tag where the withhold cards were not read. No term states an audience's cut: a
         shard's scope holds no namespace the audience cut (`access_scope.shard_scope`)."""
         return HeadTerms(
-            copy_sources=frozenset(source for ns, source in self.pairs if ns == namespace),
+            copy_sources=frozenset(source for ns, source in self._copy_pairs if ns == namespace),
             copies=namespace in self.unread,
             tags=frozenset(tag for ns, tag in self.tagged if ns == namespace),
             any_source_tag=namespace in self.unread_native,
@@ -419,11 +459,23 @@ class Withheld:
         )
 
     def past_bound_only(self) -> Withheld:
-        """The copies of sources past the bound alone: what a read of candidates ahead of
-        the search legs leaves out. Unread stamps, a native withhold and the audience cut
-        stay candidates, since each leg applies the whole withhold and may read what this
-        read could not."""
-        return Withheld(pairs=self.pairs)
+        """The copies of sources past the bound or withheld for an acknowledgement alone:
+        what a read of candidates ahead of the search legs leaves out. Unread stamps, a
+        native withhold and the audience cut stay candidates, since each leg applies the
+        whole withhold and may read what this read could not."""
+        return Withheld(pairs=self.pairs, held_copies=self.held_copies)
+
+    def counted(self, rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+        """The held `rows` a statement may count: all but the copies of a source withheld
+        for an acknowledgement, which a reader is told of by the source's name alone."""
+        if not self.held_copies:
+            return list(rows)
+        return [
+            row
+            for row in rows
+            if not is_copy_address(uri := row["source_uri"])
+            or (row["namespace"], copy_source_id(uri)) not in self.held_copies
+        ]
 
     def sql(self, params: dict[str, Any]) -> str:
         """`hides_address` as a WHERE term over `namespace` and `source_uri` alone, its
@@ -433,7 +485,7 @@ class Withheld:
         bound in parameters that each fit one form field of a ClickHouse request. Build it
         in the task that sends its statement: a native part marks that task's statements
         as decision statements."""
-        terms = [withheld_sql(self.pairs, self.unread, params, fields=ch_params.chunks)]
+        terms = [withheld_sql(self._copy_pairs, self.unread, params, fields=ch_params.chunks)]
         for held in (self._native_sql(params), self._audience_sql(params)):
             if held:
                 terms.append(f"NOT {held}")
@@ -445,7 +497,9 @@ class Withheld:
         of a namespace the audience cut, '' when it cut none. Bound in `params` under the
         names `sql` binds, so one statement may carry all of them. A held row of a native
         withhold is served by no counted statement and counted by none (`count_held`)."""
-        held, stale = held_sql(self.pairs, self.stale, self.unread, params, fields=ch_params.chunks)
+        held, stale = held_sql(
+            self._copy_pairs, self.stale, self.unread, params, fields=ch_params.chunks
+        )
         audience = self._audience_sql(params)
         for term in (self._native_sql(params), audience):
             if term:
@@ -518,7 +572,7 @@ async def counted_read(
     if not (held.holds_copies or held.audience) or not coverage_tally.counting():
         return await read(None), []
     served = served_and_held(await read(held.held_sql(params)), window)
-    return (await read(None) if served.short else served.rows), served.held
+    return (await read(None) if served.short else served.rows), held.counted(served.held)
 
 
 async def counted_rows(
@@ -597,28 +651,47 @@ async def _with_clocks(
     return _answers(live, clocks, whole=True)
 
 
+def _ack_due(rows: Iterable[KnowledgeSource]) -> dict[str, tuple[AckDue, ...]]:
+    """The native sources of `rows`, each holding a deadline, that take an acknowledgement
+    or a declaration they lack, by namespace: a source assigned to a worker is judged from
+    its stamp row (`_read_stamps`)."""
+    now = utc_now()
+    found: dict[str, list[AckDue]] = {}
+    for src in rows:
+        if is_assigned(src) or exposure.ack_state(src, exposure.caps_of(src.kind), now=now) is None:
+            continue
+        found.setdefault(src.namespace, []).append(AckDue(src.name, src.ack_due_at))
+    return {namespace: tuple(due) for namespace, due in found.items()}
+
+
 async def _read_withholding(org: str, namespaces: list[str], ch: Any) -> dict[str, _Withholding]:
-    """Each of `namespaces` and its withhold answer: the cards first, then their
-    registrations and clocks rows only for a namespace with one (`_with_clocks`). A card
-    read that fails, or finds more than STAMP_READ_ROWS cards, raises. A whole answer is
+    """Each of `namespaces` and its withhold answer: the cards and the native sources due
+    an acknowledgement with a deadline at once, then the cards' registrations and clocks
+    rows only for a namespace with one (`_with_clocks`). A read of the cards or of the due
+    sources that fails, or finds more than STAMP_READ_ROWS rows, raises. A whole answer is
     kept as the namespace's last good one. Decision statements under their own query tag;
     a failure is logged here, once for every request that waits for the read."""
     began = time.monotonic()
     with query_tag("copy_withheld_sources"), decision_reads():
         try:
-            cards = await catalog_store.withholding_cards(
-                org, namespaces, limit=STAMP_READ_ROWS + 1, ch=ch
+            cards, due = await asyncio.gather(
+                catalog_store.withholding_cards(org, namespaces, limit=STAMP_READ_ROWS + 1, ch=ch),
+                store.ack_due_in(org, namespaces, limit=STAMP_READ_ROWS + 1, ch=ch),
             )
-            if len(cards) > STAMP_READ_ROWS:
+            if len(cards) > STAMP_READ_ROWS or len(due) > STAMP_READ_ROWS:
                 raise StampsUnread("withhold cards over the read's bound")
         except Exception as e:
             _log_unread(org, e, what="cards")
             raise
         found = await _with_clocks(org, cards, ch) if cards else {}
-    answers = {namespace: found.get(namespace, _Withholding()) for namespace in namespaces}
+    held = _ack_due(due)
+    answers = {
+        namespace: found.get(namespace, _Withholding())._replace(due=held.get(namespace, ()))
+        for namespace in namespaces
+    }
     for namespace, answer in answers.items():
         if answer.whole:
-            _last_good.put((org, namespace), answer.rows, started=began)
+            _last_good.put((org, namespace), answer, started=began)
     return answers
 
 
@@ -639,27 +712,35 @@ async def _native(org: str, namespaces: Sequence[str], ch: Any) -> Withheld:
             org, asked, lambda org, missed: _read_withholding(org, sorted(missed), ch)
         )
     except Exception:  # noqa: BLE001 — logged by the read; the last good answer serves, else withholds
-        found = {
-            ns: _Withholding(rows)
-            for ns in asked
-            if (rows := _last_good.get((org, ns))) is not None
-        }
+        found = {ns: good for ns in asked if (good := _last_good.get((org, ns))) is not None}
         unread = frozenset(ns for ns in asked if ns not in found)
         degradations.partial("knowledge", "source_withhold_unread")
     unread_clocks = frozenset(ns for ns, answer in found.items() if not answer.whole)
     if unread_clocks:
         degradations.partial("knowledge", "source_withhold_unread")
     now = utc_now()
+    acked = frozenset(
+        (ns, due.name)
+        for ns, answer in found.items()
+        for due in answer.due
+        if exposure.past_due(due.due, now)
+    )
     tagged = frozenset(
         (ns, source_tag(row.name))
         for ns, answer in found.items()
         for row in answer.rows
         if native_withheld(row.body, row.computed_at, now)
-    )
+    ) | frozenset((ns, source_tag(name)) for ns, name in acked)
     if not (tagged or unread):
         # The org is kept only for a native part to bind: two answers with none compare equal.
         return Withheld()
-    return Withheld(org=org, tagged=tagged, unread_native=unread, unread_clocks=unread_clocks)
+    return Withheld(
+        org=org,
+        tagged=tagged,
+        unread_native=unread,
+        unread_clocks=unread_clocks,
+        ack_sources=acked,
+    )
 
 
 async def _stamps_or_none(org: str, namespaces: list[str], ch: Any) -> _Stamps | None:
@@ -686,8 +767,10 @@ async def withheld(
 ) -> Withheld:
     """What a read of `namespaces` leaves out now: the sources whose stamp is more than
     `bound_seconds()` old, and of those the ones past the copy age bound
-    (`Withheld.stale`), a stamp exactly at the bound served; and the native sources set
-    to withhold whose deletion clock is past its bound (`_native`). Each comparison is
+    (`Withheld.stale`), a stamp exactly at the bound served; the native sources set to
+    withhold whose deletion clock is past its bound (`_native`); and the sources past the
+    deadline of an acknowledgement or a declaration they lack (`Withheld.held_copies`,
+    `Withheld.ack_sources`). Each comparison is
     made on every call against the kept rows. The stamps are read for those of
     `namespaces` in `copy_namespaces`, every one when None: a reader that holds addresses
     alone names those that hold a copy address (`withheld_for`). The stamps and the
@@ -717,10 +800,20 @@ async def withheld(
         for source in sources
         if (age := (now - source.stamp).total_seconds()) > bound
     }
+    # An assigned source with a deadline takes its acknowledgement or declaration whatever
+    # its card names, so its deadline alone decides.
+    acked = [
+        (namespace, source)
+        for namespace, sources in found.items()
+        for source in sources
+        if source.due and exposure.past_due(source.due, now)
+    ]
     return replace(
         native,
         pairs=frozenset(past),
         stale=frozenset(pair for pair, age in past.items() if age > max_age),
+        held_copies=frozenset((namespace, source.source_id) for namespace, source in acked),
+        ack_sources=native.ack_sources | {(namespace, source.name) for namespace, source in acked},
     )
 
 

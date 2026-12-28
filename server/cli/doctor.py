@@ -1204,6 +1204,74 @@ def _doctor_sources_capped_check() -> tuple[str, str, str]:
     )
 
 
+_ACK_DUE_READ_S = 10.0  # not a setting: a bound on one diagnostic read, not on serving
+_ACK_DUE_PAGES = 20  # not a setting: the pages of deadlines one doctor line reads at most
+
+
+def _doctor_collection_wide_ack_check() -> tuple[str, str, str]:
+    """The `collection_wide_ack` doctor line: of the sources read by every reader of
+    their namespace that hold the deadline of an acknowledgement or a declaration they
+    lack, how many are past it, so withheld, and how many are due within
+    `knowledge_collection_wide_ack_alert_days` of it, the days the server applies, its
+    stored override first, read on this line's own connection. Up to `_ACK_DUE_PAGES`
+    pages of them, the count marked as at least that past them. A WARN while any is
+    withheld or due soon, never a FAIL: a withheld source serves nothing, the narrower
+    answer."""
+    from datetime import timedelta
+
+    from server.core.datetimes import utc_now
+    from server.knowledge.app.collection_wide_ack import STAMP_PAGE
+    from server.knowledge.domain import exposure
+    from server.knowledge.store import sources as source_store
+    from server.settings import ACK_ALERT_DAYS_SETTING as ALERT_DAYS
+
+    async def read(client: Any, snapshot: Any) -> tuple[int, int, bool]:
+        now = utc_now()
+        soon = now + timedelta(days=int(setting_in_force(snapshot, ALERT_DAYS)))
+        withheld = due_soon = 0
+        after = ("", "", "")
+        for _ in range(_ACK_DUE_PAGES):
+            rows = await source_store.collection_wide_page(
+                stamped=True, after=after, limit=STAMP_PAGE, ch=client
+            )
+            for src in rows:
+                state = exposure.ack_state(src, exposure.caps_of(src.kind), now=now)
+                if state == "withheld":
+                    withheld += 1
+                elif (
+                    state in exposure.DUE_STATES
+                    and (exposure.due_at(src.ack_due_at) or soon) < soon
+                ):
+                    due_soon += 1
+            if len(rows) < STAMP_PAGE:
+                return withheld, due_soon, False
+            after = (rows[-1].org, rows[-1].namespace, rows[-1].name)
+        return withheld, due_soon, True
+
+    try:
+        withheld, due_soon, more = _doctor_overrides_read(
+            "loom doctor counts sources due an acknowledgement", _ACK_DUE_READ_S, read
+        )
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return _not_checked("collection_wide_ack", e, _ACK_DUE_READ_S)
+    if not (withheld or due_soon):
+        return (
+            "collection_wide_ack",
+            PASS,
+            "no source is withheld or due soon for an acknowledgement",
+        )
+    plus = "+" if more else ""
+    return (
+        "collection_wide_ack",
+        WARN,
+        f"{withheld}{plus} source(s) read by every reader of their namespace are withheld past "
+        f"the deadline of an acknowledgement or an upstream_rights declaration, and "
+        f"{due_soon}{plus} are due within {ALERT_DAYS}. Fix: a person admin of each "
+        "namespace acknowledges or declares each source over HTTP; `loom worklist --namespace "
+        "<ns> --kind acknowledgement_due` and `--kind declaration_due` list them.",
+    )
+
+
 _SETTINGS_NOTICES_READ_S = 10.0  # not a setting: a bound on one diagnostic read, not on serving
 
 
@@ -1386,6 +1454,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
                     "repo_audience_config",
                     "session_search",
                     "sources_capped",
+                    "collection_wide_ack",
                     "settings_notices",
                     "mirror_readiness",
                     "governance_journal",
@@ -1413,6 +1482,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
         _doctor_repo_audience_check(settings),
         *_doctor_session_search_checks(),
         _doctor_sources_capped_check(),
+        _doctor_collection_wide_ack_check(),
         _doctor_settings_notices_check(),
         _doctor_mirror_readiness_check(),
         _doctor_governance_journal_check(),

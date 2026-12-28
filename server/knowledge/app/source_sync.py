@@ -174,6 +174,7 @@ from server.knowledge.app import (
     catalog_leg,
     catalog_probe,
     catalog_tags,
+    collection_wide_ack,
     dependency_checks,
     dependency_holds,
     discussion_writes,
@@ -1387,12 +1388,22 @@ async def _active(found: list[KnowledgeSource]) -> list[KnowledgeSource]:
 
 async def _usable(active: list[KnowledgeSource]) -> list[KnowledgeSource]:
     """The sources a pass syncs of those of active namespaces (`_active`): those it syncs
-    (`_syncable`) that their admin has not paused, judged on the registry row the pass
-    read, a slack source of private channels only while it may be read (`_readable`). A
-    paused source's freshness is judged `paused`, which the freshness gauges leave out
-    (`source_freshness.publish`), and nothing of its sync state changes, so its first turn
-    after the resume starts from its stored cursor and serves a request that waited."""
-    return [s for s in active if _syncable(s) and not s.paused and await _readable(s)]
+    (`_syncable`) that their admin has not paused and that are not withheld for an
+    acknowledgement past its deadline (`_stopped`), judged on the registry row the pass read,
+    a slack source of private channels only while it may be read (`_readable`). A paused
+    source's freshness is judged `paused`, which the freshness gauges leave out
+    (`source_freshness.publish`), as they leave out a withheld one, and nothing of its
+    sync state changes, so its first turn after the resume, or the acknowledgement,
+    starts from its stored cursor and serves a request that waited."""
+    return [s for s in active if _syncable(s) and not _stopped(s) and await _readable(s)]
+
+
+def _stopped(src: KnowledgeSource) -> bool:
+    """Whether no turn of `src` runs: its admin paused it, or it is withheld for an
+    acknowledgement or a declaration past its deadline (`collection_wide_ack.withheld`),
+    when it syncs nothing new; its copies serve nothing meanwhile, and its first turn
+    after a person acknowledges applies the upstream's changes and deletions since."""
+    return src.paused or collection_wide_ack.withheld(src)
 
 
 async def _readable(src: KnowledgeSource) -> bool:
@@ -1552,12 +1563,12 @@ async def _turn_start(
     earlier, to order the turns: another copy's turn, a request or an update may have
     written since, and a turn run on the older copy would write its waits and bookkeeping
     back over them. SourceGone when the source was removed or replaced since the pass read
-    it; NotDue when its admin paused it since, or when a namespace source was turned
-    within half the interval (`_turned_lately`) or its upstream is held
-    (`_upstream_held`), each judged on this fresh read; StartBusy when the sources lease
-    stays busy past its wait. A pass's turn of a source the request worker serves clears
-    the source's pending marker: the turn serves the request, which then starts no second
-    one."""
+    it; NotDue when its admin paused it since or it is withheld (`_stopped`), or when a
+    namespace source was turned within half the interval (`_turned_lately`) or its upstream
+    is held (`_upstream_held`), each judged on this fresh read; StartBusy when the sources
+    lease stays busy past its wait. A pass's turn of a source the request worker serves
+    clears the source's pending marker: the turn serves the request, which then starts no
+    second one."""
     async with contextlib.AsyncExitStack() as held:
         try:
             await held.enter_async_context(
@@ -1571,7 +1582,7 @@ async def _turn_start(
             fresh = await _registered(src)
             if fresh is None:
                 raise SourceGone(_cursor_of(src))
-            if fresh.paused:
+            if _stopped(fresh):
                 raise NotDue(_cursor_of(src))
             state = await _due_state(src, fresh)
             marked = served(fresh) and await request_markers.read(src.org, src.namespace, src.name)
@@ -1638,10 +1649,10 @@ async def _prompt_start(src: KnowledgeSource) -> tuple[KnowledgeSource, dict[str
     copy's turn took it), and the marker stays (`wait_s`) while an erasure of the
     namespace will still run or the gap since the source's last turn has not passed.
     The marker is cleared, with no turn, when no prompt turn serves it: a source that
-    is gone, paused, not shown to every reader of its namespace or one of private
-    channels that may not be read (`_readable`), an inactive namespace, a state with no
-    request, a last turn that did not end ok. A request, if there is one, then stays for
-    the pass, which serves a paused source's once it is resumed."""
+    is gone, paused or withheld (`_stopped`), not shown to every reader of its namespace or
+    one of private channels that may not be read (`_readable`), an inactive namespace, a
+    state with no request, a last turn that did not end ok. A request, if there is one,
+    then stays for the pass, which serves a paused source's once it is resumed."""
     org, ns, name = src.org, src.namespace, src.name
     if not await request_markers.read(org, ns, name):
         raise NoPromptTurn
@@ -1653,7 +1664,7 @@ async def _prompt_start(src: KnowledgeSource) -> tuple[KnowledgeSource, dict[str
     if (
         fresh is not None
         and served(fresh)
-        and not fresh.paused
+        and not _stopped(fresh)
         and await _readable(fresh)
         and not await store.inactive_namespaces([(org, ns)])
     ):

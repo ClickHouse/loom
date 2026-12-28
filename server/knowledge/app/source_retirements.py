@@ -17,6 +17,11 @@ Each pass first retires the evidence of an org identity source that was removed
 (`org_identity.retire_orphaned`): a removal only writes the inactive row, and the org's
 memberships, people and directory aliases serve until a pass retires them, within
 `ORPHAN_SECONDS` of each pass.
+
+Then, once every live process keeps acknowledgements, it stamps the grace deadline on
+each source read collection-wide that is due an acknowledgement or a declaration with
+none yet (`collection_wide_ack.stamp_due`), within `STAMP_SECONDS`, and counts the
+sources due soon and those withheld.
 """
 
 from __future__ import annotations
@@ -31,14 +36,16 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
+from server.auth import machines
 from server.code.app.index.pass_budget import PassBudget
 from server.core import ch_params, governance_journal, leases, pg
-from server.core.ch import query_tag, sequential_reads
+from server.core.ch import get_client, query_tag, sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import HoldsUnreadableError, LegalHoldError
 from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import KnowledgeBulkDeleteInput
 from server.knowledge.app import (
+    collection_wide_ack,
     document_removals,
     document_state,
     legal_holds,
@@ -60,6 +67,7 @@ from server.knowledge.domain.assigned_source import (
     decode_assigned_source,
     stated_bound_s,
 )
+from server.knowledge.domain.exposure import COLLECTION_WIDE_ACK_MIGRATION
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.removals import (
     RETIREMENT_QUEUE,
@@ -106,6 +114,8 @@ CLEAR_MARGIN_SECONDS = 60.0  # not a setting: one statement's bound past a sync 
 SCAN_SECONDS = 15.0  # not a setting: the copy age scan's share of the pass, a quarter
 # not a setting: the share of the pass that retires a removed org identity source's evidence
 ORPHAN_SECONDS = 10.0
+# not a setting: the share of the pass that stamps grace deadlines; one stamp is one write
+STAMP_SECONDS = 5.0
 _SCAN_START = ("", "", "")
 
 
@@ -128,6 +138,10 @@ class Expired:
     stale_lists: int = 0
     # Org identity sources with no complete identity turn within their bound.
     org_identity_stale: int = 0
+    # Sources read collection-wide due an acknowledgement or a declaration within the
+    # alert window of their deadline, and those past it, which serve nothing.
+    ack_due_soon: int = 0
+    ack_withheld: int = 0
 
 
 def _after() -> tuple[tuple[str, str], tuple[str, str, str]]:
@@ -186,6 +200,9 @@ async def run_once() -> None:
         )
         metrics.record_access_stale_sources(found.stale_lists)
         metrics.record_org_identity_stale(found.org_identity_stale)
+        metrics.record_collection_wide_ack_due(
+            due_soon=found.ack_due_soon, withheld=found.ack_withheld
+        )
         if found.silent or found.waiting or found.silent_over_day:
             log.info(
                 "%s: expired_silent=%d expired_waiting=%d silent_over_day=%d",
@@ -223,6 +240,31 @@ async def _retire_orphaned(started: float, found: Expired) -> bool:
     return finished
 
 
+async def _stamp_due(found: Expired) -> bool:
+    """Stamp the grace deadline on the sources due with none, within `STAMP_SECONDS`, once
+    every live process keeps acknowledgements, and count the sources due soon and those
+    withheld into `found`; False when the budget cut the stamps, so the pass is not idle.
+    Before the mark, and while the fleet cannot be read, it stamps and counts nothing:
+    every due source then serves. A failed read is noted and the rest of the pass runs."""
+    try:
+        with query_tag("knowledge.collection_wide_ack.stamp"):
+            if not await machines.fleet_at(get_client(), COLLECTION_WIDE_ACK_MIGRATION):
+                return True
+            start = time.monotonic()
+            done = await collection_wide_ack.stamp_due(
+                PassBudget(start, start + STAMP_SECONDS),
+                worker=WORKER,
+                actor=SYNC_WORKER_ACTOR,
+            )
+    except Exception:  # noqa: BLE001 — a failed read stamps nothing; the scan and queue run
+        _failure()
+        return True
+    for _ in range(done.failed):
+        _failure()
+    found.ack_due_soon, found.ack_withheld = done.due_soon, done.withheld
+    return not done.cut
+
+
 async def _run_once(found: Expired) -> None:
     started = time.monotonic()
     run = source_sync.Pass(
@@ -230,6 +272,7 @@ async def _run_once(found: Expired) -> None:
         int(settings.knowledge_source_retire_documents_per_pass),
     )
     finished = await _retire_orphaned(started, found)
+    finished = await _stamp_due(found) and finished
     queue_at, scan_at = _after()
     scan_at = await _expire_unverified(scan_at, PassBudget(started, started + SCAN_SECONDS), found)
     # Left before the queue is read, so a queue that cannot be read keeps the scan's place.

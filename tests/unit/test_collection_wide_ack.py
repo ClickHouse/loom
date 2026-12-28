@@ -13,6 +13,7 @@ import pytest
 from server.clients import _vendor, notion
 from server.core import governance_fields
 from server.core.errors import (
+    AuthInsufficientError,
     BackendUnavailableError,
     LoomServerError,
     PreconditionFailedError,
@@ -292,10 +293,14 @@ async def test_a_person_without_a_declaration_is_refused(
 async def test_a_bot_or_an_older_fleet_stores_the_source_due(
     monkeypatch: pytest.MonkeyPatch, readers: list[int]
 ) -> None:
-    for person, keeping in ((False, True), (True, False)):
+    """Fails when a bot's add once every live process keeps acknowledgements serves the
+    source, or an add before then stores a deadline, which would withhold a source the
+    grace period is to keep serving: the first stamp pass after the mark stores it."""
+    for person, keeping, withheld in ((False, True, True), (True, False, False)):
         _gate(monkeypatch, person=person, keeping=keeping)
         out = await cwa.register(_native(), sent=None, needs=True)
-        assert out.src.ack_due_at and not out.src.collection_wide_ack
+        assert bool(out.src.ack_due_at) is withheld and not out.src.collection_wide_ack
+        assert cwa.withheld(out.src) is withheld
         assert [(a.field, a.reason) for a in out.applied] == [
             ("collection_wide_ack", "acknowledgement_due")
         ]
@@ -329,7 +334,8 @@ async def test_a_stale_hash_before_the_fleet_keeps_acknowledgements_stores_the_s
     sent = (await cwa.preview(src, adding=True)).ack_hash
     readers[0] = 3
     out = await cwa.register(src, sent=sent, needs=True)
-    assert out.src.ack_due_at and not out.src.collection_wide_ack and not out.acknowledged
+    assert cwa.state(out.src) == "ack_due" and not out.src.ack_due_at
+    assert not out.src.collection_wide_ack and not out.acknowledged
     assert [(a.field, a.requested, a.reason) for a in out.applied] == [
         ("collection_wide_ack", sent, "acknowledgement_due")
     ]
@@ -464,7 +470,7 @@ async def test_a_per_item_declaration_sent_alone_is_refused_or_stored_due(
     await cwa.acknowledge(src, sent=None, rights="per_item")
     [row] = written
     assert row.upstream_rights["value"] == "per_item"
-    assert row.ack_due_at and not row.collection_wide_ack
+    assert cwa.state(row) == "ack_due" and not row.ack_due_at and not row.collection_wide_ack
 
 
 async def test_an_acknowledgement_reads_what_the_source_exposes_before_the_lease(
@@ -725,15 +731,38 @@ def test_the_card_states_the_acknowledgement_only_of_a_source_that_takes_one() -
     acknowledgement, which the server refuses as having nothing to preview, or reads a
     source a grant stamped as acknowledged."""
     acked = {"at": "2026-01-01T00:00:00+00:00", "reader_count": 3}
-    assert cwa.card_state(_native("slack")) is None
-    assert cwa.card_state(_native("gdrive")) == "ack_due"
-    assert cwa.card_state(_native("gdrive", collection_wide_ack=acked)) == "ok"
-    stamped = _native("gdrive", collection_wide_ack=acked, ack_due_at="2026-02-01T00:00:00")
-    assert cwa.card_state(stamped) == "ack_due"
-    assert cwa.card_state(_assigned()) == "declaration_due"
-    assert cwa.card_state(_assigned(upstream_rights={"value": "none"})) is None
-    assert cwa.card_state(_assigned(upstream_rights={"value": "per_item"})) == "ack_due"
-    assert cwa.card_state(_native("gdrive", access=domain.MIRRORED_ACCESS)) is None
+    assert cwa.state(_native("slack")) is None
+    assert cwa.state(_native("gdrive")) == "ack_due"
+    assert cwa.state(_native("gdrive", collection_wide_ack=acked)) == "ok"
+    stamped = _native("gdrive", collection_wide_ack=acked, ack_due_at=_LATER)
+    assert cwa.state(stamped) == "ack_due"
+    assert cwa.state(_assigned()) == "declaration_due"
+    assert cwa.state(_assigned(upstream_rights={"value": "none"})) is None
+    assert cwa.state(_assigned(upstream_rights={"value": "per_item"})) == "ack_due"
+    assert cwa.state(_native("gdrive", access=domain.MIRRORED_ACCESS)) is None
+
+
+_LATER = "2999-01-01T00:00:00+00:00"
+
+
+def test_a_due_source_is_withheld_from_its_deadline() -> None:
+    """Fails when a source due an acknowledgement or a declaration still serves past its
+    stored deadline, is withheld before it, or serves on a deadline that cannot be read,
+    which `state` takes for one already past."""
+    past = "2026-02-01T00:00:00"
+    due = _native("gdrive", ack_due_at=_LATER)
+    assert cwa.state(due) == "ack_due" and not cwa.withheld(due)
+    for held in (
+        _native("gdrive", ack_due_at=past),
+        _native("gdrive", ack_due_at="not a time"),
+        _assigned(ack_due_at=past),
+        _native("gdrive", collection_wide_ack={"at": past, "reader_count": 2}, ack_due_at=past),
+    ):
+        assert cwa.state(held) == "withheld" and cwa.withheld(held), held
+    assert cwa.state(_assigned(ack_due_at=_LATER)) == "declaration_due"
+    # Due with no deadline yet: it serves until a stamp pass stores one.
+    assert not cwa.withheld(_native("gdrive"))
+    assert not cwa.withheld(_native("slack", ack_due_at=past))
 
 
 def test_a_worker_source_carrying_mail_takes_one_on_its_card() -> None:
@@ -741,8 +770,8 @@ def test_a_worker_source_carrying_mail_takes_one_on_its_card() -> None:
     due, shows no acknowledgement row and no Renew, though its update's dry run answers
     one: its card's mail counts, and a list that reads no card goes by the due stamp."""
     declined = _assigned(upstream_rights={"value": "none"})
-    assert cwa.card_state(declined, mail=True) == "ack_due"
-    assert cwa.card_state(replace(declined, ack_due_at="2026-02-01T00:00:00")) == "ack_due"
+    assert cwa.state(declined, mail=True) == "ack_due"
+    assert cwa.state(replace(declined, ack_due_at=_LATER)) == "ack_due"
 
 
 async def test_a_grant_without_the_hash_or_from_a_bot_is_stale(
@@ -1009,7 +1038,8 @@ async def test_an_assignment_resending_its_declaration_keeps_the_sources_state(
 ) -> None:
     """Fails when a re-send of the declaration a source holds is taken as a new one: a bot
     would stamp an acknowledged source due, and a person be refused an acknowledgement
-    the source already holds. A declaration of `none` drops the acknowledgement."""
+    the source already holds. A declaration of `none`, a person's act since every reader
+    of the namespace then reads the source with no acknowledgement, drops it."""
     from types import SimpleNamespace
 
     from server.knowledge.app import assigned_sources
@@ -1026,6 +1056,10 @@ async def test_an_assignment_resending_its_declaration_keeps_the_sources_state(
     )
     assert (registered.applied, after.changed, after.row.ack_due_at) == ([], False, "")
     declined: Any = SimpleNamespace(upstream_rights="none", collection_wide_ack=None)
+    with pytest.raises(AuthInsufficientError) as refused:
+        await assigned_sources._acknowledged(plan, declined, mail=False, held_mail=False)
+    assert refused.value.extra["refused_action"] == "collection_wide_ack"
+    monkeypatch.setattr(cwa.document_rules, "require_person", lambda *_a, **_k: None)
     after, registered = await assigned_sources._acknowledged(
         plan, declined, mail=False, held_mail=False
     )
@@ -1120,8 +1154,9 @@ async def test_an_assignment_adding_a_root_asks_for_the_acknowledgement_again(
 def test_an_assignments_preview_states_the_acknowledgement_its_write_stores() -> None:
     """Fails when a preview's `access_rule` states the acknowledgement the held source
     holds where the assignment stores another: `ok` for one that adds a root, which a
-    person's call without the new hash is refused and a bot's stores due, or for one whose
-    declaration of `none` drops it. An assignment that changes neither keeps `ok`."""
+    person's call without the new hash is refused and a bot's stores withheld until a
+    person renews it, or for one whose declaration of `none` drops it. An assignment that
+    changes neither keeps `ok`."""
     from server.knowledge.app import assigned_sources
 
     ack = {"at": "2026-01-01T00:00:00+00:00", "reader_count": 3}
@@ -1133,13 +1168,13 @@ def test_an_assignments_preview_states_the_acknowledgement_its_write_stores() ->
         "wiki", replace(held, worker_history=history), created=False, changed=True, held=held
     )
     row = assigned_sources._carried(wider)
-    assert cwa.card_state(row) == "ok"
-    assert cwa.card_state(assigned_sources._as_stored(wider, row, mail=False)) == "ack_due"
+    assert cwa.state(row) == "ok"
+    assert cwa.state(assigned_sources._as_stored(wider, row, mail=False)) == "withheld"
     same = assigned_sources._Plan("wiki", held, created=False, changed=False, held=held)
-    assert cwa.card_state(assigned_sources._as_stored(same, held, mail=False)) == "ok"
+    assert cwa.state(assigned_sources._as_stored(same, held, mail=False)) == "ok"
     declined = cwa.declared(held, "none")
-    assert cwa.card_state(declined) == "ok"
-    assert cwa.card_state(assigned_sources._as_stored(same, declined, mail=False)) is None
+    assert cwa.state(declined) == "ok"
+    assert cwa.state(assigned_sources._as_stored(same, declined, mail=False)) is None
 
 
 def test_only_a_shared_page_store_source_reads_what_it_exposes_through_its_credential() -> None:

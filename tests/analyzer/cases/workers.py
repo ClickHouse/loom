@@ -1189,6 +1189,12 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     # The stamp read of the withhold bound: the active assigned sources of a request's
     # namespaces.
     await sources.assigned_in(ORG, [NS, "team-ops"], limit=10_001, ch=ch)
+    # The read gate's native sources holding an acknowledgement deadline, and the grace
+    # stamp pass over every org's collection-wide sources, without a deadline and with
+    # one, from the start and from a cursor.
+    await sources.ack_due_in(ORG, [NS, "team-ops"], limit=10_001, ch=ch)
+    await sources.collection_wide_page(stamped=False, after=("", "", ""), limit=500, ch=ch)
+    await sources.collection_wide_page(stamped=True, after=(ORG, NS, "decks"), limit=500, ch=ch)
     # Whether a namespace was made as an agent's home, by its directory tag.
     await sources.trust_made(
         ORG, NS, prefix="machine:", claim_tag="machine:agent-signup:claimed", ch=ch

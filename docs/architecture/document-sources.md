@@ -1049,6 +1049,26 @@ address that is no copy address in a namespace whose card read failed with no la
 or whose registry, clocks or tags read failed. Copy stamps that cannot be read leave out
 copy addresses alone, as they always do.
 
+### A source past its acknowledgement deadline
+
+A source read by every reader of its collection that lacks the acknowledgement or the
+declaration it needs ([acknowledging a collection-wide
+source](../features/knowledge.md#acknowledging-a-collection-wide-source)) holds its
+deadline in its options (`ack_due_at`), and from it is withheld the same way. The deadline
+is stored, never computed by a process, so every replica and every restart judge one
+value: a source stored due before every live process kept acknowledgements holds none
+until the first pass of the always-on retirement worker after that stamps it at now plus
+`knowledge_collection_wide_ack_grace_days`, under one cluster lease and the source's
+sources lease, rereading the row first, so two replicas' passes store one deadline and a
+second pass changes nothing. The withhold read above also reads a namespace's native
+sources holding a deadline, kept and shared with the cards and failing the same way, and
+each request compares the deadline with its clock: a native source past it is left out by
+its `source:` tag, and a source assigned to a worker by its copy addresses, read from the
+copy stamps, whose failure rule it shares. Neither is counted in a coverage total; a read
+names each withheld source by its name and collection in `coverage.source_withheld`, and
+nothing it holds. A withheld source's sync and decision mining start nothing new, and a
+worker's uploads of it are kept out, while its deletions apply.
+
 ### A paused source
 
 A namespace admin pauses a native source with `knowledge.source.update` (`paused: true`)

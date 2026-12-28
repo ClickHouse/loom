@@ -119,7 +119,7 @@ async def test_a_namespace_reads_its_stamps_once_per_cache_life(clock: ManualClo
     clock.advance(copy_freshness.STAMP_CACHE_SECONDS - 0.5)
     assert await copy_freshness.stamps(ORG, ["docs"], ch=ch) == first
     assert _reads(ch) == (1, 1)
-    assert first == {"docs": (copy_freshness.SourceStamp(ONE, NOW - timedelta(hours=1)),)}
+    assert first == {"docs": (copy_freshness.SourceStamp(ONE, NOW - timedelta(hours=1), "notes"),)}
 
     clock.advance(0.5)  # the cache's life has run out: a stamp is kept strictly less
     await copy_freshness.stamps(ORG, ["docs"], ch=ch)
@@ -185,7 +185,9 @@ async def test_concurrent_misses_of_one_namespace_share_one_read() -> None:
 
     assert isinstance(done[0], asyncio.CancelledError)
     assert (
-        done[1] == done[2] == {"docs": (copy_freshness.SourceStamp(ONE, NOW - timedelta(hours=1)),)}
+        done[1]
+        == done[2]
+        == {"docs": (copy_freshness.SourceStamp(ONE, NOW - timedelta(hours=1), "notes"),)}
     )
     assert _reads(ch) == (1, 1)
 
@@ -603,10 +605,46 @@ def test_past_bound_only_keeps_the_sources_past_the_bound_alone() -> None:
         unread_native=frozenset({"cards"}),
         unread_clocks=frozenset({"clocks"}),
         audience=frozenset({"cut"}),
+        held_copies=frozenset({("docs", TWO)}),
+        ack_sources=frozenset({("docs", "notes")}),
     )
     # Every field is set, so a field a later change adds fails here until it is.
     assert all(getattr(held, f.name) for f in dataclasses.fields(held))
-    assert held.past_bound_only() == copy_freshness.Withheld(pairs=pairs)
+    # The copies of a source withheld for an acknowledgement are left out of the
+    # candidates too: no leg serves them, whatever it reads.
+    assert held.past_bound_only() == copy_freshness.Withheld(
+        pairs=pairs, held_copies=frozenset({("docs", TWO)})
+    )
+
+
+async def test_an_assigned_source_past_its_acknowledgement_deadline_is_withheld_uncounted() -> None:
+    """Fails when the copies of a source assigned to a worker past the deadline of an
+    acknowledgement or a declaration it lacks are served, when a count of what a read
+    left out counts them, when the source is not named to the reader, or when a deadline
+    still ahead withholds anything."""
+    due = {
+        "past": (NOW - timedelta(hours=1)).isoformat(),
+        "ahead": (NOW + timedelta(days=1)).isoformat(),
+    }
+    ch = _store(
+        [
+            _source("docs", "past", ONE, timedelta(days=1))
+            | {"options_json": json.dumps({"ack_due_at": due["past"]})},
+            _source("docs", "ahead", TWO, timedelta(days=1))
+            | {"options_json": json.dumps({"ack_due_at": due["ahead"]})},
+        ],
+        [_state("docs", "past", timedelta(hours=1)), _state("docs", "ahead", timedelta(hours=1))],
+    )
+    held = await copy_freshness.withheld(ORG, ["docs"], ch=ch)
+    assert held.held_copies == {("docs", ONE)} and not held.pairs
+    assert held.ack_sources == {("docs", "past")} and held.namespaces == {"docs"}
+    assert held.hides_address("docs", assigned_source.assigned_uri(ONE, "doc-1"), tags=())
+    assert not held.hides_address("docs", assigned_source.assigned_uri(TWO, "doc-1"), tags=())
+    rows = [
+        {"namespace": "docs", "source_uri": assigned_source.assigned_uri(ONE, "doc-1")},
+        {"namespace": "docs", "source_uri": "wiki:page"},
+    ]
+    assert held.counted(rows) == [rows[1]]
 
 
 def _called(tree: ast.AST) -> set[str]:

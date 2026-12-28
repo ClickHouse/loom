@@ -1660,6 +1660,67 @@ def test_a_notice_for_the_stored_value_is_a_warning_with_its_sentence(
     assert all(kw["check_authority"] is True for kw in capped_count["connected"])
 
 
+def test_sources_past_or_near_their_acknowledgement_deadline_are_a_warning(
+    capped_count: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a source withheld past its acknowledgement deadline, or one due within
+    the stored alert window, passes unnoticed, when a deadline beyond the window warns,
+    when a source that takes no acknowledgement counts, or when a failed read crashes the
+    doctor."""
+    from datetime import timedelta
+
+    from server.cli import doctor
+    from server.core.datetimes import utc_now
+    from server.knowledge.domain.sources import KnowledgeSource
+    from server.knowledge.store import sources as source_store
+    from server.settings import ACK_ALERT_DAYS_SETTING
+
+    def due(name: str, days: float, kind: str = "gdrive") -> KnowledgeSource:
+        at = (utc_now() + timedelta(days=days)).isoformat()
+        return KnowledgeSource(
+            org="acme",
+            namespace="docs",
+            name=name,
+            kind=kind,
+            source_id=name,
+            config={},
+            items=[{"type": "folder", "id": "f1"}],
+            credential_mode="shared",
+            ack_due_at=at,
+        )
+
+    rows: list[Any] = []
+
+    async def page(*, stamped: bool, after: Any, limit: int, **_k: Any) -> list[Any]:
+        assert stamped
+        if isinstance(rows, BaseException):
+            raise rows
+        return list(rows) if after == ("", "", "") else []
+
+    monkeypatch.setattr(source_store, "collection_wide_page", page)
+    assert doctor._doctor_collection_wide_ack_check()[1] == doctor.PASS
+    rows[:] = [due("far", 10), due("slack", -1, kind="slack")]
+    capped_count["stored"] = {(ACK_ALERT_DAYS_SETTING,): 3}
+    assert doctor._doctor_collection_wide_ack_check()[1] == doctor.PASS
+    rows[:] = [due("past", -1), due("near", 2), due("far", 10)]
+    name, grade, detail = doctor._doctor_collection_wide_ack_check()
+    assert (name, grade) == ("collection_wide_ack", doctor.WARN)
+    assert detail.startswith("1 source(s) read by every reader")
+    assert "and 1 are due within" in detail and "--kind acknowledgement_due" in detail
+    capped_count["stored"] = {(ACK_ALERT_DAYS_SETTING,): 30}
+    assert "and 2 are due within" in doctor._doctor_collection_wide_ack_check()[2]
+
+    async def broken(**_k: Any) -> list[Any]:
+        raise ConnectionRefusedError("refused")
+
+    monkeypatch.setattr(source_store, "collection_wide_page", broken)
+    assert doctor._doctor_collection_wide_ack_check() == (
+        "collection_wide_ack",
+        doctor.WARN,
+        "not checked: ConnectionRefusedError: refused",
+    )
+
+
 def test_unread_notices_are_a_warning_naming_why(
     capped_count: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:

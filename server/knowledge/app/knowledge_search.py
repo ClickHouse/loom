@@ -65,6 +65,7 @@ from server.knowledge.api.models_live_search import (
 from server.knowledge.app import (
     citation_prior,
     connections,
+    copy_freshness,
     coverage_tally,
     discussion_hits,
     document_rules,
@@ -229,6 +230,8 @@ class _SearchRenderer:
     fusion: Fusion = dataclasses.field(kw_only=True)
     # The sources every render names for the caller to connect to (`connect_notes`).
     connect: CoverageNotes = dataclasses.field(default_factory=CoverageNotes, kw_only=True)
+    # The sources every render names as withheld for an acknowledgement (`withheld_notes`).
+    withheld: CoverageNotes = dataclasses.field(default_factory=CoverageNotes, kw_only=True)
 
     async def render(
         self,
@@ -361,6 +364,7 @@ class _SearchRenderer:
         output._query_vec, output._missed = self.query_vec, missed
         output._seen_copies = seen
         output._coverage_notes.add(self.connect)
+        output._coverage_notes.add(self.withheld)
         if self.input.recheck_permissions:
             output._coverage_notes.add(
                 permission_recheck.page_notes(self.input.recheck_permissions, top, current_auth())
@@ -1470,6 +1474,23 @@ def connect_notes(plan: ReadPlan, selection: SourceSelection | None = None) -> C
     )
 
 
+def withheld_notes(
+    held: copy_freshness.Withheld, selection: SourceSelection | None = None
+) -> CoverageNotes:
+    """A `source_withheld` note for each source in the search's scope withheld past the
+    deadline of an acknowledgement or a declaration it lacks (`Withheld.ack_sources`), and
+    that the request's source filter `selection` keeps (every one with None): its name and
+    its collection, never an item of it or a count of its items."""
+    kept = None if selection is None else selection.named()
+    return CoverageNotes(
+        sources=[
+            ("source_withheld", SourceNote(name=name, namespace=namespace))
+            for namespace, name in sorted(held.ack_sources)
+            if kept is None or (namespace, name) in kept
+        ]
+    )
+
+
 async def checked_knowledge_search(
     input: KnowledgeSearchInput, *, gaps: bool = True
 ) -> CheckedSearch:
@@ -1703,6 +1724,13 @@ async def _ranked_search(
         preferred=preferred,
         fusion=fusion,
         connect=CoverageNotes() if nothing else connect_notes(plan, request.sources),
+        withheld=(
+            CoverageNotes()
+            if nothing
+            else withheld_notes(
+                await copy_freshness.withheld(input.org, namespaces), request.sources
+            )
+        ),
     )
     lost = False
     try:

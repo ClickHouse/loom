@@ -769,6 +769,11 @@ GOVERNED_SETTINGS: Final[Mapping[str, FieldRule]] = {
     "knowledge_source_permission_lag_max_seconds": FieldRule(
         "limit", "deployment", _SETTINGS_REDO, default=21_600
     ),
+    # The days a source due an acknowledgement or a declaration serves before it is
+    # withheld: a longer grace serves it for longer.
+    "knowledge_collection_wide_ack_grace_days": FieldRule(
+        "limit", "deployment", _SETTINGS_REDO, default=14
+    ),
     # The window a token's writes are attributed to the per-item reads of its run: a longer
     # one attributes more writes, so raising it restricts.
     "labels_token_run_window_s": FieldRule(

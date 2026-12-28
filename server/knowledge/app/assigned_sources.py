@@ -674,13 +674,18 @@ def _bound_on(held: KnowledgeSource | None, digest: str) -> TypeGuard[KnowledgeS
 
 async def assign_person_fields(input: KnowledgeSourceWorkerAssignInput) -> tuple[str, ...]:
     """The fields of an assignment only a person gives (`Operation.person_fields`):
-    `profile_digest`, unless the source is already assigned exactly that digest. Binding
-    a worker profile is a person's act and changing another field of an assignment is
-    not; a name with no assigned source is a new binding. The registration is read as
-    the handler reads it, sequentially, so a replica that has not seen a person's
-    rebinding does not admit the digest it replaced. One that cannot be read answers as
-    another digest, so the call is refused, never admitted. The read takes no lease, so
-    the handler compares again under it (`_require_bound_over_mcp`)."""
+    `profile_digest`, unless the source is already assigned exactly that digest, and
+    `upstream_rights` `none`, unless the source already declares it. Binding a worker
+    profile is a person's act and changing another field of an assignment is not; a name
+    with no assigned source is a new binding. Declaring that the upstream restricts no
+    items per reader lets every reader of the namespace read the source with no
+    acknowledgement, so it is a person's act too; `per_item` only restricts. The
+    registration is read as the handler reads it, sequentially, so a replica that has not
+    seen a person's rebinding does not admit the digest it replaced. One that cannot be
+    read answers as another digest and declaration, so the call is refused, never
+    admitted. The read takes no lease, so the handler compares again under it
+    (`_require_bound_over_mcp`, `_require_declarer`)."""
+    declares = input.upstream_rights == "none"
     try:
         name = domain.normalize_name(input.name)
         with sequential_reads(), ch.decision_reads():
@@ -688,8 +693,11 @@ async def assign_person_fields(input: KnowledgeSourceWorkerAssignInput) -> tuple
         bound = _bound_on(held, input.profile_digest)
     except Exception as e:  # noqa: BLE001 — an unread registration refuses the call, never admits it
         log.warning("worker_assign person check unread: %s", type(e).__name__)
-        return ("profile_digest",)
-    return () if bound else ("profile_digest",)
+        return ("profile_digest", "upstream_rights") if declares else ("profile_digest",)
+    fields: tuple[str, ...] = () if bound else ("profile_digest",)
+    if declares and (held is None or held.upstream_rights.get("value") != "none"):
+        fields += ("upstream_rights",)
+    return fields
 
 
 class _Mail(NamedTuple):
@@ -951,6 +959,7 @@ async def _acknowledged(
     row."""
     carried = _carried(plan)
     row = collection_wide_ack.declared(carried, input.upstream_rights)
+    _require_declarer(carried, row)
     needs = exposure.needs_ack(row, {}, mail=mail)
     asked = row is not carried or input.collection_wide_ack is not None
     row = _unneeded_cleared(row, mail=mail)
@@ -975,6 +984,15 @@ async def _acknowledged(
         dataclasses.replace(plan, row=registered.src, changed=plan.changed or moved),
         registered,
     )
+
+
+def _require_declarer(carried: KnowledgeSource, row: KnowledgeSource) -> None:
+    """403 `person_only` unless a person over HTTP makes the declaration `row` holds and
+    `carried`, the source as it stands, does not, when it declares `none`: every reader of
+    the namespace then reads the source with no acknowledgement. Checked under the lease,
+    after MCP's person check (`assign_person_fields`) read the source without it."""
+    if row is not carried and row.upstream_rights.get("value") == "none":
+        document_rules.require_person("collection_wide_ack")
 
 
 def _unneeded_cleared(row: KnowledgeSource, *, mail: bool) -> KnowledgeSource:

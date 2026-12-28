@@ -1023,9 +1023,14 @@ def test_every_source_answer_states_its_access_rule(
             # only a source a person acknowledged states when, and the readers counted
             "acknowledged_at": None,
             "reader_count": None,
-            # a shared drive read collection-wide takes one it lacks: stored due
+            # a shared drive read collection-wide takes one it lacks: stored due, with no
+            # deadline before every process keeps acknowledgements
             "acknowledgement": "ack_due",
+            "acknowledgement_due_at": None,
             "public_grant": False,  # read only for an acknowledged source
+            # only a source assigned to a worker declares its upstream's rights
+            "upstream_rights": None,
+            "upstream_rights_at": None,
         }
     # A worker row states no rule, and nothing that follows from its items.
     key = (ORG, NS, "design-decks")

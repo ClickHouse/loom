@@ -1,0 +1,302 @@
+"""The grace deadline's stamp pass (`collection_wide_ack.stamp_due`): it stamps each
+collection-wide source due an acknowledgement or a declaration with no deadline, once, in
+the orgs the registry admits, through the source-options write; a cut pass goes on where
+it stopped; and the retirement pass runs it only once every live process keeps
+acknowledgements."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import time
+from collections.abc import AsyncIterator, Iterator
+from dataclasses import replace
+from datetime import datetime, timedelta
+from typing import Any
+
+import pytest
+
+from server.code.app.index.pass_budget import PassBudget
+from server.core.datetimes import utc_now
+from server.knowledge.app import collection_wide_ack as cwa
+from server.knowledge.app import source_retirements
+from server.knowledge.app import sources as source_ops
+from server.knowledge.domain import exposure
+from server.knowledge.domain.sources import KnowledgeSource, WorkerSourceHistory
+from server.settings import settings
+
+ACKED = {"at": "2026-01-01T00:00:00+00:00", "reader_count": 3}
+
+
+def _native(name: str, org: str = "acme", kind: str = "gdrive", **fields: Any) -> KnowledgeSource:
+    return KnowledgeSource(
+        org=org,
+        namespace="docs",
+        name=name,
+        kind=kind,
+        source_id=f"id-{org}-{name}",
+        config={},
+        **{"items": [{"type": "folder", "id": "f1"}], "credential_mode": "shared", **fields},
+    )
+
+
+def _assigned(name: str, **fields: Any) -> KnowledgeSource:
+    history = WorkerSourceHistory("", "mcp", "{}", "[]", "{}")
+    return _native(
+        name,
+        kind="mcp",
+        credential_mode="worker",
+        worker_subject="sa:acme:reader",
+        worker_history=history,
+        **fields,
+    )
+
+
+class _Registry:
+    """The source registry the pass reads and writes: rows by (org, namespace, name), the
+    pages it read, and each row it wrote."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, rows: list[KnowledgeSource]) -> None:
+        self.rows = {(r.org, r.namespace, r.name): r for r in rows}
+        self.pages: list[tuple[bool, tuple[str, str, str]]] = []
+        self.written: list[KnowledgeSource] = []
+        self.mail: set[str] = set()
+        self.refused: list[str] | None = []
+        monkeypatch.setattr(cwa.store, "collection_wide_page", self._page)
+        monkeypatch.setattr(cwa.catalog_store, "read_mail", self._read_mail)
+        monkeypatch.setattr(cwa, "_held_now", self._held_now)
+        monkeypatch.setattr(cwa, "_write", self._write)
+        monkeypatch.setattr(cwa, "stored_mail", self._stored_mail)
+        monkeypatch.setattr(cwa.org_registry, "work_refused", self._work_refused)
+        monkeypatch.setattr(cwa.org_registry, "takes_work", lambda org, refused: org not in refused)
+        monkeypatch.setattr(cwa.leases, "cluster_lease", _held)
+        monkeypatch.setattr(source_ops, "sources_lease", _held)
+        monkeypatch.setattr(cwa, "set_worker_identity", lambda *_a, **_k: None)
+        monkeypatch.setattr(cwa, "STAMP_PAGE", 2)
+        monkeypatch.setattr(cwa, "_unstamped_after", [cwa._START])
+        monkeypatch.setattr(settings, "knowledge_collection_wide_ack_grace_days", 14)
+        monkeypatch.setattr(settings, "knowledge_collection_wide_ack_alert_days", 3)
+
+    async def _page(
+        self, *, stamped: bool, after: tuple[str, str, str], limit: int
+    ) -> list[KnowledgeSource]:
+        self.pages.append((stamped, after))
+        found = sorted(
+            (key, row)
+            for key, row in self.rows.items()
+            if bool(row.ack_due_at) is stamped and key > after
+        )
+        return [row for _, row in found[:limit]]
+
+    async def _read_mail(
+        self, org: str, namespace: str, keys: list[tuple[str, str]]
+    ) -> dict[tuple[str, str], str]:
+        return {(n, s): '{"mailboxes": ["m"]}' for n, s in keys if n in self.mail}
+
+    async def _held_now(self, src: KnowledgeSource) -> KnowledgeSource | None:
+        return self.rows.get((src.org, src.namespace, src.name))
+
+    async def _write(self, row: KnowledgeSource) -> None:
+        self.written.append(row)
+        self.rows[(row.org, row.namespace, row.name)] = row
+
+    async def _stored_mail(self, src: KnowledgeSource) -> bool:
+        return src.name in self.mail
+
+    async def _work_refused(self) -> list[str] | None:
+        return self.refused
+
+
+@contextlib.asynccontextmanager
+async def _held(*_a: Any, **_k: Any) -> AsyncIterator[None]:
+    yield
+
+
+def _pass(budget_s: float = 60.0) -> cwa.StampPass:
+    now = time.monotonic()
+    return asyncio.run(cwa.stamp_due(PassBudget(now, now + budget_s), worker="w", actor="system"))
+
+
+@pytest.fixture
+def names_mail(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setattr(exposure, "names_mail", lambda raw: bool(raw))
+    yield
+
+
+def test_a_due_source_gets_the_grace_deadline_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a source due an acknowledgement with no deadline is not stamped now plus
+    the grace days, when a source that takes none, or one acknowledged, is stamped, or
+    when a second pass changes anything."""
+    registry = _Registry(
+        monkeypatch,
+        [
+            _native("wiki"),
+            _native("chat", kind="slack"),
+            _native("done", collection_wide_ack=ACKED),
+        ],
+    )
+    before = utc_now()
+    result = _pass()
+    assert (result.stamped, result.failed, result.cut) == (1, 0, False)
+    [row] = registry.written
+    assert row.name == "wiki"
+    at = exposure.due_at(row.ack_due_at)
+    assert at is not None and before + timedelta(days=14) <= at <= utc_now() + timedelta(days=14)
+    assert cwa.state(row) == "ack_due" and not cwa.withheld(row)
+    again = _pass()
+    assert again.stamped == 0 and len(registry.written) == 1
+
+
+def test_a_suspended_orgs_source_gets_no_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a source of an org the registry refuses is stamped, its grace running
+    while it serves nothing, or when an active org's source is left unstamped."""
+    registry = _Registry(monkeypatch, [_native("wiki", org="acme"), _native("wiki", org="held")])
+    registry.refused = ["held"]
+    assert _pass().stamped == 1
+    assert [(r.org, r.name) for r in registry.written] == [("acme", "wiki")]
+    registry.refused = []
+    assert _pass().stamped == 1
+    assert [r.org for r in registry.written] == ["acme", "held"]
+
+
+def test_an_unread_registry_stamps_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a pass stamps while `work_refused` answers None, the cell gate shut, or
+    reads the registry at all."""
+    registry = _Registry(monkeypatch, [_native("wiki")])
+    registry.refused = None
+    assert _pass() == cwa.StampPass()
+    assert registry.written == [] and registry.pages == []
+
+
+def test_an_acknowledgement_that_no_longer_covers_the_path_is_stamped(
+    monkeypatch: pytest.MonkeyPatch, names_mail: None
+) -> None:
+    """Fails when a worker source that holds an acknowledgement but no declaration, or one
+    due only for the mail its card names, is left with no deadline, or when one declaring
+    `none` with no mail is stamped."""
+    registry = _Registry(
+        monkeypatch,
+        [
+            _assigned("acked", collection_wide_ack=ACKED),
+            _assigned("mailed", upstream_rights={"value": "none"}),
+            _assigned("open", upstream_rights={"value": "none"}),
+        ],
+    )
+    registry.mail = {"mailed"}
+    assert _pass().stamped == 2
+    stamped = {r.name: cwa.state(r, mail=r.name in registry.mail) for r in registry.written}
+    assert stamped == {"acked": "declaration_due", "mailed": "ack_due"}
+
+
+def test_a_source_acknowledged_since_the_page_is_left(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the stamp writes over a source a person acknowledged between the page
+    read and the lease: the row read again under the lease decides."""
+    registry = _Registry(monkeypatch, [_native("wiki")])
+    page = registry._page
+
+    async def acknowledged_after(**kw: Any) -> list[KnowledgeSource]:
+        rows = await page(**kw)
+        for row in rows:
+            key = (row.org, row.namespace, row.name)
+            registry.rows[key] = replace(row, collection_wide_ack=ACKED)
+        return rows
+
+    monkeypatch.setattr(cwa.store, "collection_wide_page", acknowledged_after)
+    assert _pass().stamped == 0 and registry.written == []
+
+
+class _Spent(PassBudget):
+    """A budget spent after two sources."""
+
+    checks = 0
+
+    def exhausted(self) -> bool:
+        _Spent.checks += 1
+        return _Spent.checks > 2
+
+
+def test_a_cut_pass_goes_on_where_it_stopped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a pass the budget cuts starts over at the registry's start, so sources
+    past what one pass reads are never stamped, or when it is not reported cut."""
+    registry = _Registry(monkeypatch, [_native(f"s{n}", kind="slack") for n in range(5)])
+    registry.rows[("acme", "docs", "s9")] = _native("s9")
+    first = asyncio.run(cwa.stamp_due(_Spent(0.0, 1.0), worker="w", actor="system"))
+    assert first.cut and first.stamped == 0
+    assert cwa._unstamped_after[0] == ("acme", "docs", "s1")
+    assert _pass().stamped == 1
+    assert registry.written[0].name == "s9" and cwa._unstamped_after[0] == cwa._START
+
+
+def test_a_failed_stamp_is_counted_and_the_others_go_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    registry = _Registry(monkeypatch, [_native("a"), _native("b")])
+    write = registry._write
+
+    async def failing(row: KnowledgeSource) -> None:
+        if row.name == "a":
+            raise RuntimeError("store down")
+        await write(row)
+
+    monkeypatch.setattr(cwa, "_write", failing)
+    result = _pass()
+    assert (result.stamped, result.failed) == (1, 1)
+    assert [r.name for r in registry.written] == ["b"]
+
+
+def test_the_pass_counts_the_sources_due_soon_and_withheld(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a source past its deadline is not counted withheld, one within the alert
+    days not counted due soon, or one further off, or of a refused org, counted."""
+
+    def at(days: float) -> str:
+        return (utc_now() + timedelta(days=days)).isoformat()
+
+    registry = _Registry(
+        monkeypatch,
+        [
+            _native("past", ack_due_at=at(-1)),
+            _native("near", ack_due_at=at(2)),
+            _native("far", ack_due_at=at(10)),
+            _native("held", org="paused", ack_due_at=at(-1)),
+        ],
+    )
+    registry.refused = ["paused"]
+    result = _pass()
+    assert (result.withheld, result.due_soon) == (1, 1)
+
+
+def test_the_retirement_pass_stamps_only_once_the_fleet_keeps_acknowledgements(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the retirement pass stamps before every live process keeps
+    acknowledgements, when it does not record the counts, or when a cut stamp pass lets
+    the pass be put off as idle."""
+    ran: list[float] = []
+    fleet = [False]
+
+    async def fleet_at(_ch: Any, migration: int) -> bool:
+        assert migration == exposure.COLLECTION_WIDE_ACK_MIGRATION
+        return fleet[0]
+
+    async def stamp_due(budget: PassBudget, *, worker: str, actor: str) -> cwa.StampPass:
+        ran.append(budget.seconds)
+        return cwa.StampPass(stamped=1, cut=True, due_soon=2, withheld=3)
+
+    monkeypatch.setattr(source_retirements.machines, "fleet_at", fleet_at)
+    monkeypatch.setattr(source_retirements, "get_client", lambda: object())
+    monkeypatch.setattr(source_retirements.collection_wide_ack, "stamp_due", stamp_due)
+    found = source_retirements.Expired()
+    assert asyncio.run(source_retirements._stamp_due(found)) is True and ran == []
+    assert (found.ack_due_soon, found.ack_withheld) == (0, 0)
+    fleet[0] = True
+    assert asyncio.run(source_retirements._stamp_due(found)) is False
+    assert ran == [source_retirements.STAMP_SECONDS]
+    assert (found.ack_due_soon, found.ack_withheld) == (2, 3)
+
+
+def test_a_due_at_that_cannot_be_read_withholds() -> None:
+    """Fails when a deadline that does not parse serves the source: it reads as past."""
+    now = datetime.fromisoformat("2026-06-01T00:00:00+00:00")
+    assert exposure.past_due("not a time", now)
+    assert exposure.past_due("2026-05-31T23:59:59", now)
+    assert not exposure.past_due("2026-06-02T00:00:00+00:00", now)
