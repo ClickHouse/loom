@@ -3662,7 +3662,7 @@ async def test_the_resolver_keeps_the_service_after_a_leading_time(
 
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize(
-    "clock", ["8 a.m.", "8 p.m.", "08:00.", "8 a. m.", "8 a.m. UTC.", "08:00Z."]
+    "clock", ["", "8 a.m.", "8 p.m.", "08:00.", "8 a. m.", "8 a.m. UTC.", "08:00Z."]
 )
 @pytest.mark.parametrize("verdict", ["contradiction", "unrelated"])
 @pytest.mark.parametrize(
@@ -3683,6 +3683,40 @@ async def test_the_resolver_keeps_the_service_after_a_leading_time(
         ("At the office access is required.", "At the office access is forbidden."),
         ("UTC timestamps are mandatory.", "UTC timestamps are forbidden."),
         ("UTC timestamps must be kept.", "UTC timestamps must be removed."),
+        ("On Monday the maintenance window starts.", "On Tuesday the maintenance window starts."),
+        ("On Tuesday deployment was approved.", "On Friday deployment was approved."),
+        ("On May 6, we stop retries.", "On May 10, we stop retries."),
+        ("On Mar. 12, 2026, the policy changes.", "On Mar. 15, 2026, the policy changes."),
+        ("On Saturday access is mandatory.", "On Sunday access is mandatory."),
+        ("At 08:00 the maintenance window starts.", "At 10:00 the maintenance window starts."),
+        ("At 8 a.m. the servers restart.", "At 9 a.m. the servers restart."),
+        ("At 8 a. m. UTC we start maintenance.", "At 9 a. m. UTC we start maintenance."),
+        ("On Tuesday, the service is down.", "On Thursday, the service is down."),
+        ("At 8:30, the service is down.", "At 9:30, the service is down."),
+        ("UTC timestamps must be kept, per policy.", "UTC timestamps must be removed, per policy."),
+        ("The maintenance window starts at 08:00.", "The maintenance window starts at 10:00."),
+        (
+            "The maintenance window for operations starts on Monday.",
+            "The maintenance window for operations starts on Friday.",
+        ),
+        ("The backup is at 8 a.m. UTC.", "The backup is at 9 a.m. UTC."),
+        (
+            "Registration for contractors closes at 8 AM.",
+            "Registration for contractors closes at 10 AM.",
+        ),
+        ("The meeting is for Finance on Monday.", "The meeting is for Finance on Thursday."),
+        (
+            "The deadline for filing is on March 1, 2026.",
+            "The deadline for filing is on May 1, 2026.",
+        ),
+        (
+            "UTC timestamps must be kept, per policy 7.",
+            "UTC timestamps must be removed, per policy 7.",
+        ),
+        (
+            "The maintenance window for operations is at 08:00.",
+            "The maintenance window for operations is at 10:00.",
+        ),
         ("In production limit is 2.", "In production limit is 4."),
         ("UTC records require approval.", "UTC records require deletion."),
         ("UTC timestamps expire.", "UTC timestamps persist."),
@@ -3695,14 +3729,80 @@ async def test_the_resolver_keeps_the_service_after_a_leading_time(
 async def test_a_clock_can_end_the_sentence_before_a_separate_dispute(
     row_env: NS, clock: str, verdict: str, reverse: bool, first: str, second: str
 ) -> None:
-    a = f"The retry delay is 2ms for billing at {clock} {first}"
-    b = f"The retry delay is 2ms for shipping at {clock} {second}"
+    end = f" at {clock}" if clock else "."
+    a = f"The retry delay is 2ms for billing{end} {first}"
+    b = f"The retry delay is 2ms for shipping{end} {second}"
     _pair_values(row_env, *((a, b) if reverse else (b, a)))
     if verdict == "unrelated":
         row_env.mem.conflict_with = ["m2"]
     row_env.answer = _answer(_entry("p1", verdict, 1.0))
     await _resolve("manual_review")
     assert row_env.acted == ([] if verdict == "unrelated" else [(cr.FLAG, "m1", "m2")])
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("verdict", ["unrelated", "update"])
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("On Tuesday all transactions stop.", "On Thursday all transactions stop."),
+        ("On Mar. 12, the policy changes.", "On Mar. 15, the policy changes."),
+        ("At 8 AM we start maintenance.", "At 10 AM we start maintenance."),
+    ],
+)
+async def test_a_shared_reading_cannot_decide_when_the_next_event_starts(
+    row_env: NS, reverse: bool, verdict: str, before: str, after: str
+) -> None:
+    a = f"The retry delay is 2ms for billing. {before}"
+    b = f"The retry delay is 2ms for billing. {after}"
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    if verdict == "unrelated":
+        row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    await _resolve("newest_wins")
+    assert row_env.acted == ([] if verdict == "unrelated" else [(cr.FLAG, "m1", "m2")])
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("8 AM", "08:00"),
+        ("8 a.m.", "08:00"),
+        ("8 AM UTC", "08:00Z"),
+        ("8 AM +0530", "8:00+05:30"),
+    ],
+)
+def test_an_equivalent_clock_on_the_next_event_preserves_the_shared_reading(
+    before: str, after: str
+) -> None:
+    from server.memory.domain.conflicts import several_changes
+
+    a = f"The retry delay is 2ms for billing. At {before}, the batch starts."
+    b = f"The retry delay is 2ms for billing. At {after}, the batch starts."
+    assert not several_changes(a, b)
+
+
+@pytest.mark.parametrize("day", ["Friday", "Saturday"])
+def test_a_shared_limit_cannot_retire_the_date_of_the_next_event(day: str) -> None:
+    from server.memory.domain.conflicts import updates_value
+
+    a = "The retry delay is 2ms for billing. On Tuesday all transactions stop."
+    b = f"The retry delay is 2ms for billing. On {day} all transactions stop."
+    assert not updates_value(a, b, old_key="reports/a", new_key="reports/b")
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("clock", ["8 a.m.", "8 a. m. UTC", "8 a.m. UTC", "8 am UTC", "08:00Z"])
+async def test_a_clock_before_the_value_is_part_of_the_same_service(
+    row_env: NS, reverse: bool, clock: str
+) -> None:
+    a = f"The retry delay for billing at {clock} is 2ms."
+    b = f"The retry delay for billing at {clock} is 1ms."
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "unrelated", 1.0))
+    await _resolve("manual_review")
+    assert not row_env.acted
 
 
 @pytest.mark.parametrize("reverse", [False, True])

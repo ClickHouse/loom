@@ -357,8 +357,7 @@ _SERVICE_ZONE = (
 _BEFORE_ZONE = (
     rf"(?<=m)\.(?=\s*(?:[+\-−]|{_ZONE_NAME}(?:$|\s*[+\-−]|[!,;?)]|\.(?:\s|$)|"
     r"\s+(?:at|in|on|for)(?:\s+[\w/-]+){1,2}(?:[,;.!?]|$)|"
-    r"\s+(?:[\w/-]+\s+)?[\w/-]*\d[\w/-]*(?:[,;.!?]|$)|"
-    r"(?:\s+[\w/-]+){1,4},)))"
+    r"\s+(?:[\w/-]+\s+)?[\w/-]*\d[\w/-]*(?:[,;.!?]|$))))"
 )
 
 
@@ -1632,6 +1631,27 @@ def _service_differences(left: str, right: str) -> Iterator[tuple[str, str]]:
             yield first, other
 
 
+_LATER_TIME = re.compile(rf"(?<=[.!?])(?:{_SERVICE_TIME.pattern}|{_SERVICE_DAY.pattern})", re.I)
+
+
+def _schedule_changed(left: str, right: str) -> bool:
+    """An earlier reading can agree while the same event starts at a different time."""
+    for a, b in zip(_LATER_TIME.finditer(left), _LATER_TIME.finditer(right), strict=False):
+        if a[0].casefold() == b[0].casefold():
+            continue
+        if a["hour"] and b["hour"] and _review_clock(a) == _review_clock(b):
+            continue
+        tail = left[a.end() :]
+        return (
+            bool(_MEASURE_START.search(left, 0, a.start()))
+            and left[: a.start()] == right[: b.start()]
+            and tail == right[b.end() :]
+            and bool(_UNIT_WORD.search(tail))
+            and not _TRAILING_SITE.fullmatch(tail.rstrip(".!?"))
+        )
+    return False
+
+
 def _separate_readings(left: str, right: str) -> bool:
     """A shared reading does not account for a second, independent claim."""
     if _names_service(left) and _names_service(right):
@@ -1645,6 +1665,8 @@ def _separate_readings(left: str, right: str) -> bool:
         # Separate services explain only their own differences.
         if distinct:
             return bool(disputed)
+        if _schedule_changed(left, right):
+            return True
         # A schedule can name the service without giving a measurement.
         if disputed > 1 and _SERVICE_TIME.search(left) and _SERVICE_TIME.search(right):
             return True
@@ -1870,8 +1892,7 @@ def _shared_intro(a: str, b: str, *, for_review: bool = False) -> tuple[int, int
         # A clock can precede the site in a service qualifier.
         # In "for billing at 8 a.m. west 1", keep the whole qualifier.
         if (
-            not for_review
-            and _IN_CLOCK.search(a, i, x.start())
+            _IN_CLOCK.search(a, i, x.start())
             and _FOR_WORD.search(a, i, x.start())
             and not _MEASURE_START.search(a, i, x.start())
         ):
@@ -1929,30 +1950,42 @@ def _review_times(text: str) -> str:
     return _REVIEW_TIME.sub(_review_clock, text) if _names_service(text) else text
 
 
-# A day such as “Mar. 12” must stay together across its full stop.
-_DAY_OR_GAP = re.compile(rf"{_SERVICE_DAY.pattern}|(?P<gap>{_SENTENCE_GAP.pattern})", re.I)
+# A sentence boundary wins over “On Tuesday” or “At 08:00” at the
+# same position. Keep the stops inside a day or clock together.
+_TIME_OR_GAP = re.compile(
+    rf"(?P<gap>{_SENTENCE_GAP.pattern})|{_SERVICE_TIME.pattern}|{_SERVICE_DAY.pattern}", re.I
+)
 
 
 def _service_text(text: str) -> str:
-    """Dates and times qualify the reading. A different spelling of the
-    same moment cannot establish that the services differ."""
-    text = _SERVICE_TIME.sub("", text)
-    if not _SERVICE_DAY.search(text):
+    """A date can qualify a measurement. A later sentence can disagree
+    about the time itself, even when it also names a service."""
+    if not (_SERVICE_TIME.search(text) or _SERVICE_DAY.search(text)):
         return text
-    # After a service qualifier a second sentence can dispute the
-    # date itself. Keep “This applies to …” with its measurement.
     parts = []
     start = 0
-    for gap in _DAY_OR_GAP.finditer(text):
-        if not gap["gap"] or _APPLIES.match(text, gap.start()):
+    # The space after a matched “a.m.” still follows a stop.
+    stop = -1
+    for gap in _TIME_OR_GAP.finditer(text):
+        if not gap["gap"]:
+            stop = gap.end()
             continue
+        if _APPLIES.match(text, gap.start()):
+            continue
+        if gap.start() == stop:
+            # “at 8 a.m. on Monday” ends a qualifier. In “at 8 a.m. On Tuesday, we start”
+            # the last stop serves as a sentence boundary too.
+            when = _SERVICE_DAY.match(text, stop) or _SERVICE_TIME.match(text, stop)
+            if not when or not _UNIT_WORD.search(text, when.end()):
+                continue
         parts.append(text[start : gap.end()])
         start = gap.end()
     parts.append(text[start:])
-    return "".join(
-        _SERVICE_DAY.sub("", part) if i == 0 or _names_service(part) else part
-        for i, part in enumerate(parts)
-    )
+    for i, part in enumerate(parts):
+        reading = _SERVICE_DAY.sub("", _SERVICE_TIME.sub("", part))
+        if i == 0 or (_names_service(part) and _QUALIFIED_MEASURE.search(reading.rstrip(".!? "))):
+            parts[i] = reading
+    return "".join(parts)
 
 
 def different_targets(a: str, b: str) -> bool:
