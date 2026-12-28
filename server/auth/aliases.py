@@ -21,6 +21,9 @@ the grant folds (`server.identity.store.grants`: `grants.list`, its member count
 person but let only the rows the gate reads set the person's role. Where reaching
 further fails closed, an unverified pair still ties: the grant map reads it
 to cap a claim, never to admit one, and a revocation (`spellings`) reaches it.
+`spellings` reads every pair that names its subject, where each other read of one
+subject's tie takes `TIE_ROWS` accounts: a change keyed by exact spelling is written
+under each spelling or, past `WHOLE_TIE_ROWS` pairs, under none (`TooManySpellings`).
 A reader that matches a grant row's subject against a subject's spellings takes
 them through `grant_spellings`, which leaves the reserved subject `public` to
 the public principal, or through `account_grant_spellings` where its key is
@@ -230,6 +233,8 @@ async def _read_and_keep(org: str, subject: str, ch: object | None, generation: 
 
 # The accounts one subject's tie reads: its handle's, and those whose verified email it is.
 TIE_ROWS = 8  # not a setting: a bound on what one subject matches, not a policy
+# The pairs of handle and address the whole read of one subject's tie takes (`spellings`).
+WHOLE_TIE_ROWS = 1000  # not a setting: far above the accounts one subject names, not a policy
 # Whether a tie read that returns `TIE_ROWS` accounts raises (`whole_ties`).
 _WHOLE_TIES: ContextVar[bool] = ContextVar("aliases_whole_ties", default=False)
 
@@ -242,6 +247,18 @@ class TieCut(Exception):
         super().__init__(f"a subject's tie read returned its bound of {TIE_ROWS} accounts")
 
 
+class TooManySpellings(Exception):
+    """The whole read of a subject's tie (`spellings`) found more than `WHOLE_TIE_ROWS`
+    pairs: the subject is tied to more accounts than a change keyed by exact spelling
+    reaches. The read answers no part of them, so its caller changes nothing."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            f"a subject is tied to more than {WHOLE_TIE_ROWS} accounts, more than a change"
+            " keyed by exact spelling reaches"
+        )
+
+
 @contextmanager
 def whole_ties() -> Iterator[None]:
     """Every read of one subject's tie this block sends to the store (`_rows`) raises
@@ -250,10 +267,11 @@ def whole_ties() -> Iterator[None]:
     name the subject, so past the bound a spelling is left out and its key goes unchecked.
     A read that returns exactly the bound raises too, since it cannot tell a subject of
     that many accounts from one of more. The read of a list of keys (`verified_ties`)
-    checks no bound. A caller reads with `fresh=True` (`account_spellings`): a cached
-    answer (`aliases_of`) raises nothing, and `subject_aliases` takes a raise for a
-    failed read. Sign-up and sign-in tie a subject to an account or two, and nothing in
-    the store holds the count under the bound."""
+    checks no bound, and the whole read (`spellings`) checks its own. A caller reads
+    with `fresh=True` (`account_spellings`): a cached answer (`aliases_of`) raises
+    nothing, and `subject_aliases` takes a raise for a failed read. Sign-up and sign-in
+    tie a subject to an account or two, and nothing in the store holds the count under
+    the bound."""
     token = _WHOLE_TIES.set(True)
     try:
         yield
@@ -270,6 +288,7 @@ async def _rows(
     conn: Any = None,
     with_aliases: bool = False,
     active_only: bool = True,
+    whole: bool = False,
 ) -> list[dict[str, Any]]:
     """The accounts tying `subject` to another spelling, matched in any case:
     by a verified email only, unless `verified` is False, and active ones only, unless
@@ -278,7 +297,9 @@ async def _rows(
     answers the verified aliases at `subject`'s address, of `subject`, or of a person
     those accounts are, from the store the accounts come from, each with `alias` set
     (`owner_email` its person, `contact_email` its address): an alias ties only once
-    `alias_rows.admitted` keeps it."""
+    `alias_rows.admitted` keeps it. With `whole`, for `spellings` alone, the statement
+    answers each pair of handle and address of those accounts once, with no alias: more
+    than `WHOLE_TIE_ROWS` pairs raise `TooManySpellings`, and `whole_ties` checks nothing."""
     from server.core import pg
 
     if pg.enabled():
@@ -289,6 +310,7 @@ async def _rows(
             conn=conn,
             with_aliases=with_aliases,
             active_only=active_only,
+            whole=whole,
         )
     else:
         rows = await _rows_in_clickhouse(
@@ -298,9 +320,13 @@ async def _rows(
             verified=verified,
             with_aliases=with_aliases,
             active_only=active_only,
+            whole=whole,
         )
-    # Counted before the filter below: a row it drops took a place of the bound too.
-    if _WHOLE_TIES.get() and sum(1 for r in rows if not r.get("alias")) >= TIE_ROWS:
+    # Each bound counts before the filter below: a row it drops took a place of it too.
+    if whole:
+        if len(rows) > WHOLE_TIE_ROWS:
+            raise TooManySpellings
+    elif _WHOLE_TIES.get() and sum(1 for r in rows if not r.get("alias")) >= TIE_ROWS:
         raise TieCut
     # A stored address that spells another subject ties nothing: it is that principal's name.
     return [
@@ -316,6 +342,7 @@ async def _rows_in_clickhouse(
     verified: bool,
     with_aliases: bool = False,
     active_only: bool = True,
+    whole: bool = False,
 ) -> list[dict[str, Any]]:
     from server.core.ch import get_client
 
@@ -329,7 +356,10 @@ async def _rows_in_clickhouse(
           AND (lower({{sub:String}}) = lower(owner_email)
                OR lower({{sub:String}}) = lower(contact_email))"""
     params: dict[str, Any] = {"org": org, "sub": subject}
-    if not with_aliases:
+    if whole:
+        # One pair past the bound, so a read that reaches it says the store holds more.
+        sql = f"SELECT DISTINCT owner_email, contact_email {tie} LIMIT {WHOLE_TIE_ROWS + 1}"
+    elif not with_aliases:
         sql = f"SELECT owner_email, contact_email {tie} LIMIT {TIE_ROWS}"
     else:
         # The alias rows keep person and address lower-cased. After a bare UNION ALL the
@@ -356,6 +386,7 @@ async def _rows_in_postgres(
     conn: Any = None,
     with_aliases: bool = False,
     active_only: bool = True,
+    whole: bool = False,
 ) -> list[dict[str, Any]]:
     from server.auth import pg_alias_rows
     from server.core import mode_steps, pg, pg_grants
@@ -363,16 +394,18 @@ async def _rows_in_postgres(
 
     only_verified = f"AND {pg_grants.VERIFIED_EMAIL}" if verified else ""
     only_active = "AND n.active" if active_only else ""
+    # The whole read: each pair once, one past the bound, as `_rows_in_clickhouse` asks.
+    select, limit = ("SELECT DISTINCT", WHOLE_TIE_ROWS + 1) if whole else ("SELECT", TIE_ROWS)
     tie = (
-        "SELECT n.owner_email, n.contact_email FROM loom.namespaces AS n"
+        f"{select} n.owner_email, n.contact_email FROM loom.namespaces AS n"
         f" WHERE n.org = $1 {only_active} AND n.contact_email <> '' {only_verified}"
         f" AND ({equals(folded('n.owner_email'), folded('$2::text'))}"
-        f" OR {equals(folded('n.contact_email'), folded('$2::text'))}) LIMIT {TIE_ROWS}"
+        f" OR {equals(folded('n.contact_email'), folded('$2::text'))}) LIMIT {limit}"
     )
     if pg.unstorable((org, subject)):
         return []
     fetch = conn.fetch if conn is not None else pg.fetch
-    if not with_aliases:
+    if whole or not with_aliases:
         return [dict(r) for r in await fetch(tie, org, subject)]
     await mode_steps.ready(pg_alias_rows.STEP)
     sql = (
@@ -455,10 +488,14 @@ async def spellings(
     """Every spelling of `subject` a change keyed by exact spelling must reach
     (a revocation): itself, an email's lower case, and each spelling the
     directory ties to it, as stored, an unverified email too: a revocation
-    reaching further fails closed. Read uncached, as a decision statement (a short
-    read leaves a spelling unreached), and raising when the directory cannot be
-    read: never guess. Under Postgres a caller inside a transaction passes its
-    connection (`conn`), so the read waits for no second pooled connection."""
+    reaching further fails closed. The subject first, then its lower case, then the
+    tied spellings sorted, so two reads of one subject agree. Read whole and uncached,
+    in one decision statement: every pair of handle and address of the accounts that
+    name the subject, each once (`_rows` with `whole`). A subject that more than
+    `WHOLE_TIE_ROWS` pairs name raises `TooManySpellings`, and a directory that cannot be
+    read raises too: never a part of the spellings, never a guess. Under Postgres a
+    caller inside a transaction passes its connection (`conn`), so the read waits for
+    no second pooled connection."""
     from server.core.ch import decision_reads, own_write_reads
 
     if not subject:
@@ -469,12 +506,14 @@ async def spellings(
     if not has_aliases(subject):
         return out
     with own_write_reads(), decision_reads():
-        rows = await _rows(org, subject, ch, verified=False, conn=conn)
-    for r in rows:
-        for spelling in (str(r.get("owner_email") or ""), str(r.get("contact_email") or "")):
-            if spelling and spelling not in out:
-                out.append(spelling)
-    return out
+        rows = await _rows(org, subject, ch, verified=False, conn=conn, whole=True)
+    tied = {
+        spelling
+        for r in rows
+        for spelling in (str(r.get("owner_email") or ""), str(r.get("contact_email") or ""))
+        if spelling and spelling not in out
+    }
+    return out + sorted(tied)
 
 
 async def canonical_subject(org: str, subject: str, *, ch: object | None = None) -> str:
@@ -1005,6 +1044,7 @@ async def _account_held(org: str, lowered: str) -> bool:
 
 __all__ = [
     "TieCut",
+    "TooManySpellings",
     "account_grant_spellings",
     "account_grant_subjects",
     "account_handle",

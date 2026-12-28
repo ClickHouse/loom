@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -187,11 +188,17 @@ class _Store:
             if not p:  # the directory's orgs, which bind nothing: those of the accounts
                 return [{"org": org} for org in sorted({a["org"] for a in self.accounts})]
             sub = p["sub"].lower()  # the spellings tied to a subject
-            return [
+            named = [
                 a
                 for a in self.accounts
                 if a["org"] == p["org"] and sub in (a["owner_email"], a["contact_email"])
             ]
+            if "SELECT DISTINCT" in sql:
+                named = [dict(pair) for pair in dict.fromkeys(tuple(a.items()) for a in named)]
+            # No more rows than the statement's LIMIT, as the store answers it.
+            limit = re.search(r"LIMIT (\d+)", sql)
+            assert limit is not None, sql
+            return named[: int(limit.group(1))]
         raise AssertionError(f"unexpected read: {sql}")
 
     async def insert(self, table: str, rows: list[dict[str, Any]], *_: Any, **__: Any) -> None:
@@ -943,6 +950,43 @@ def test_revoking_an_owner_writes_no_key_its_stored_address_spells(store: _Store
     assert revocation.is_revoked("person", org="team")
     assert not revocation.is_revoked(key, org="team")
     assert [a["subject"]["token_id"] for a in store.audits] == ["person"]
+
+
+def test_a_revocation_reaches_every_account_that_names_its_subject(store: _Store) -> None:
+    """Fails when a revocation is recorded under the spellings of `TIE_ROWS` of the
+    accounts that name its subject: one account more than that bound names one address,
+    each under its own handle, and the address and every handle hold a revocation row,
+    which the token check reads by exact key."""
+    from server.auth import aliases, subject_revocation
+
+    handles = [f"u-lee-{i}" for i in range(aliases.TIE_ROWS + 1)]
+    store.accounts += [
+        {"org": "acme", "owner_email": h, "contact_email": "lee@acme.io"} for h in handles
+    ]
+    done = asyncio.run(subject_revocation.revoke_in_org("acme", "lee@acme.io", by="admin:ops"))
+    assert [subject for subject, _ in done] == ["lee@acme.io", *handles]
+    assert sorted(store.revoked()) == sorted(_in_acme(s) for s in ("lee@acme.io", *handles))
+    assert all(revocation.revoked_in(h, "acme", issued_at=None) for h in handles)
+    assert revocation.revoked_in(handles[-1], "acme", issued_at=None)
+    assert [a["subject"]["token_id"] for a in store.audits] == ["lee@acme.io", *handles]
+
+
+def test_a_subject_more_accounts_name_than_a_change_reaches_is_revoked_under_no_spelling(
+    store: _Store,
+) -> None:
+    """Fails when a revocation whose subject more accounts name than one read takes is
+    recorded under some of its spellings: the read raises, and no row and no audit is
+    written, as for a directory that cannot be read."""
+    from server.auth import aliases, subject_revocation
+
+    store.accounts += [
+        {"org": "acme", "owner_email": f"u-lee-{i:04}", "contact_email": "lee@acme.io"}
+        for i in range(aliases.WHOLE_TIE_ROWS + 1)
+    ]
+    with pytest.raises(aliases.TooManySpellings):
+        asyncio.run(subject_revocation.revoke_in_org("acme", "lee@acme.io", by="admin:ops"))
+    assert store.revocations == [] and store.audits == []
+    assert not revocation.revoked_in("lee@acme.io", "acme", issued_at=None)
 
 
 def test_a_directory_that_cannot_be_read_revokes_nothing(store: _Store) -> None:
