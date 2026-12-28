@@ -10,7 +10,10 @@ import asyncio
 import calendar
 import json
 import re
+import subprocess
+import threading
 import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -18,12 +21,15 @@ from typing import Any
 
 import httpx
 import pytest
+from clickhouse_connect.driver.exceptions import DatabaseError
 
 from bench import documents_scale as ds
 from bench import documents_scale_class as dsc
 from bench import documents_scale_corpus as cf
 from bench import documents_scale_load as dsl
 from bench._gate import Verdict
+from bench.scale_load import LoopResult, bounded_samples
+from server.core.bm25 import MIN_TERM_LEN, words_sql
 from server.core.vectors.index.classes import (
     VECTOR_CLASSES,
     VECTOR_COLUMNS,
@@ -31,6 +37,7 @@ from server.core.vectors.index.classes import (
     scanned_columns,
 )
 from server.core.vectors.search_settings import shortlist_multiplier_at
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.settings import Settings, settings
 from server.settings._live import is_live
 from tests.unit import clickhouse_local
@@ -245,6 +252,35 @@ def test_a_run_that_does_not_admit_marks_every_row_not_evidence(
     )
     dsc.run_legs(run, ["graph"], admitted=False)
     assert run.result["legs"]["graph"]["documents"]["reason"] == f"measured; {dsc.NOT_EVIDENCE}"
+
+
+def test_a_row_that_does_not_count_leaves_the_exit_status_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def backfill(_r: dsc.ClassRun, put: dsc.Put) -> None:
+        put("copy", dsc.copy_backfill_row())
+        for name in dsc.BACKFILL_ROWS:
+            put(name, dsc.row("pass", "measured"))
+
+    monkeypatch.setitem(dsc.RUNNERS, "backfill", backfill)
+    run = _run()
+    verdict = dsc.run_legs(run, ["backfill"], admitted=True)
+    assert run.result["legs"]["backfill"]["copy"]["verdict"] == "withheld"
+    assert verdict == "pass"
+    assert dsc.exit_status(verdict) == 0
+
+    def short(_r: dsc.ClassRun, put: dsc.Put) -> None:
+        put("copy", dsc.copy_backfill_row())
+        put("writes", dsc.row("withheld", "short of its rate"))
+
+    monkeypatch.setitem(dsc.RUNNERS, "backfill", short)
+    assert dsc.exit_status(dsc.run_legs(_run(), ["backfill"], admitted=True)) == 3
+
+
+def test_a_run_in_which_no_row_counts_is_withheld() -> None:
+    verdict = dsc.run_legs(_run(cls="10m"), ["ivf-vs-scan"], admitted=True)
+    assert verdict == "withheld"
+    assert dsc.exit_status(verdict) == 3
 
 
 def test_every_leg_has_a_runner() -> None:
@@ -690,7 +726,7 @@ def test_the_comparison_with_the_scan_is_withheld_at_class_10m() -> None:
     run = _run(cls="10m")
     rows: dict[str, Any] = {}
     dsc.ivf_vs_scan(run, rows.__setitem__)
-    assert rows == {"comparison": dsc.row("withheld", "runs at class 100m only")}
+    assert rows == {"comparison": dsc.row("withheld", "runs at class 100m only", applies=False)}
 
 
 @pytest.mark.parametrize(
@@ -1977,7 +2013,9 @@ def test_the_clusters_on_the_served_copy_are_held_to_the_bars() -> None:
     out = dsc.ivf_arm_row("prefix", over)
     assert out["verdict"] == "fail"
     assert out["reason"] == "under the probe rule; p95 ms 300.0 is over 250"
-    assert dsc.ivf_arm_row("cid_first", over) == dsc.row("pass", "reported: no bar", **over)
+    assert dsc.ivf_arm_row("cid_first", over) == dsc.row(
+        "pass", "reported: no bar", applies=False, **over
+    )
 
 
 def test_the_comparison_at_100m_sends_the_copy_read_of_a_search_to_each_copy(
@@ -2018,6 +2056,8 @@ def test_the_comparison_at_100m_sends_the_copy_read_of_a_search_to_each_copy(
     assert {k: r["verdict"] for k, r in rows.items()} == dict.fromkeys(
         ("ivf.prefix", "scan.prefix", "ivf.cid_first", "scan.cid_first"), "pass"
     )
+    # Only the clusters on the served copy have a bar: the other arms do not count.
+    assert [k for k, r in rows.items() if r.get("applies", True)] == ["ivf.prefix"]
     assert rows["ivf.prefix"]["probes"] == 64 and rows["ivf.prefix"]["codes_multiplier"] == 20
     for variant, table in (("prefix", "loom.chunk_ivf"), ("cid_first", "loom_bench.ivf_cid_first")):
         sql, params = arms[f"ivf.{variant}"]
@@ -2083,3 +2123,856 @@ def test_the_scoped_leg_sets_the_recommended_method_on_the_class_scope(
     with pytest.raises(dsc.Withheld, match="serves ivf"):
         dsc.scoped_class(_run(), "memory")
     assert set_to == [("ivf", "memory")]
+
+
+# --- the keyword legs ---------------------------------------------------------------------
+
+
+def _hits(*scored: tuple[str, float]) -> tuple[tuple[dsc.Key, float], ...]:
+    return tuple(((uri, 0), score) for uri, score in scored)
+
+
+def _page(lexical: str = "pruned", state: str = "searched", *hits: tuple[str, float]) -> dsc.Page:
+    return dsc.Page(_hits(*hits) or _hits(("a", 3.0), ("b", 2.0)), lexical, state)
+
+
+def test_equal_pages_hold_the_same_top() -> None:
+    page = _hits(("a", 3.0), ("b", 2.0), ("c", 1.0))
+    assert dsc.same_top(page, page)
+
+
+def test_a_tie_group_at_the_cut_is_compared_as_a_set() -> None:
+    pruned = _hits(("a", 3.0), ("b", 2.0), ("c", 2.0))
+    exhaustive = _hits(("a", 3.0), ("c", 2.0), ("b", 2.0))
+    assert dsc.same_top(pruned, exhaustive, k=3)
+
+
+def test_a_near_tie_straddling_the_cut_keeps_either_member() -> None:
+    # Summed in another order, x and y swap across the cut at 3: the exhaustive page runs
+    # past it and shows both.
+    pruned = _hits(("a", 3.0), ("b", 2.0), ("x", 1.0000000001))
+    exhaustive = _hits(("a", 3.0), ("b", 2.0), ("y", 1.0000000002), ("x", 1.0000000001))
+    assert dsc.same_top(pruned, exhaustive, k=3)
+    lower = _hits(("a", 3.0), ("b", 2.0), ("z", 0.5))
+    assert not dsc.same_top(lower, exhaustive, k=3)
+    short = _hits(("a", 3.0), ("b", 2.0))
+    assert not dsc.same_top(short, exhaustive, k=3)
+
+
+def test_a_swapped_key_outside_a_tie_differs() -> None:
+    pruned = _hits(("a", 3.0), ("b", 2.0), ("c", 1.0))
+    exhaustive = _hits(("b", 3.0), ("a", 2.0), ("c", 1.0))
+    assert not dsc.same_top(pruned, exhaustive)
+
+
+def test_scores_that_differ_in_their_last_bits_tie_across_a_rounding_boundary() -> None:
+    # The two scores round to different six-figure values, 1.23456 and 1.23457.
+    pruned = _hits(("a", 3.0), ("b", 1.23456499999), ("c", 1.23456500001))
+    exhaustive = _hits(("a", 3.0), ("c", 1.23456500001), ("b", 1.23456499999))
+    assert dsc.same_top(pruned, exhaustive)
+    assert not dsc.same_top(pruned, _hits(("a", 3.0), ("b", 1.2), ("c", 1.1)))
+
+
+def test_a_tie_at_the_cut_that_runs_to_the_end_of_a_full_page_is_not_judged() -> None:
+    tied = _hits(("a", 3.0), *((f"t{i}", 1.0) for i in range(4)))
+    assert dsc.cut_past_page(tied, k=3, page=5)
+    assert not dsc.cut_past_page(tied, k=3, page=6)  # a short page shows the group whole
+    ends = _hits(("a", 3.0), ("t0", 1.0), ("t1", 1.0), ("t2", 1.0), ("z", 0.5))
+    assert not dsc.cut_past_page(ends, k=3, page=5)
+    page = 2 * dsc.LEXICAL_TOP_K
+    full = dsc.Page(_hits(*((f"t{i}", 1.0) for i in range(page))), "exhaustive", "searched")
+    # Hits of the tie the exhaustive page did not reach: they would differ if judged.
+    pruned = dsc.Page(
+        _hits(*((f"u{i}", 1.0) for i in range(dsc.LEXICAL_TOP_K))), "pruned", "searched"
+    )
+    exhaustive = {0: full, 1: _page("exhaustive")}
+    got = dsc.lexical_equality(["q", "r"], [pruned, _page()], exhaustive, [], page=page)
+    assert got["verdict"] == "pass"
+    assert got["tie_past_page"] == ["q"]
+    assert got["judged"] == 1
+    # A deployment whose search may ask for more shows the same group whole.
+    longer = dsc.lexical_equality(["q", "r"], [pruned, _page()], exhaustive, [], page=page + 1)
+    assert longer["tie_past_page"] == []
+    assert longer["differ"] == ["q"]
+
+
+def test_a_requests_cpu_sums_its_statements_whatever_follows_its_id() -> None:
+    rows = [
+        ("knowledge.search class-ab-0", 2.0),
+        ("knowledge.search class-ab-0 scan_slot", 30.0),
+        ("knowledge.search class-ab-0 9f8e7d6c scan_slot", 8.0),
+        ("knowledge.search class-ab-1 9f8e7d6c", 5.0),
+        ("knowledge.search class-ab-2", 7.0),  # a call that failed
+    ]
+    got = dsc.cpu_by_request(rows, {"class-ab-0", "class-ab-1", None})
+    assert got == {"class-ab-0": 40.0, "class-ab-1": 5.0}
+    sent = _sent([None])
+    sent.tag = "class-ab"
+    assert sent.comment("knowledge.search") == "knowledge.search class-ab-"
+
+
+STOPS = ("der", "und", "die")
+PAGE = 100  # the exhaustive pass's page: `search_top_k_max` as the run reads it
+
+
+def test_the_stop_word_queries_are_the_scopes_most_posted_terms() -> None:
+    class Ch(_Ch):
+        def query(self, sql: str, **kw: Any) -> _Result:
+            self.queries.append(sql)
+            return _Result([("der", 9_000), ("und", 8_000), ("die", 7_000)])
+
+    ch = Ch()
+    assert dsc.stop_postings(ch, "ns") == {"der": 9_000, "und": 8_000, "die": 7_000}
+    (sql,) = ch.queries
+    # The candidates come from a sample of the scope's chunks, split as the postings
+    # view splits one, and only their postings are counted, by key.
+    assert "FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String} " in sql
+    assert f"LIMIT {dsc.STOP_SAMPLE_CHUNKS})" in sql
+    assert f"arrayDistinct({words_sql('lowerUTF8(content)')}) AS w" in sql
+    assert f"length(w) >= {MIN_TERM_LEN}" in sql
+    assert f"LIMIT {dsc.STOP_CANDIDATES}) GROUP BY term" in sql
+    assert "AND term IN (SELECT w FROM" in sql
+    assert sql.endswith(f"ORDER BY n DESC, term LIMIT {dsc.STOP_WORD_COUNT}")
+    assert dsc.stop_queries(STOPS, 4) == [
+        "der und die",
+        "und die der",
+        "die der und",
+        "der und die",
+    ]
+
+
+def test_a_capped_query_is_excluded_and_listed() -> None:
+    texts = ["common words", "rare words", *dsc.stop_queries(STOPS, 1)]
+    stop = dsc.Page(_hits(("s", 1.0)), "capped", "partial")
+    pruned = [_page("capped"), _page(), stop]
+    got = dsc.lexical_equality(texts, pruned, {1: _page("exhaustive")}, [2], page=PAGE)
+    assert got["verdict"] == "pass"
+    assert got["capped_excluded"] == ["common words"]
+    assert got["judged"] == 1
+
+
+def test_an_uncapped_stop_word_query_fails() -> None:
+    texts = ["rare words", *dsc.stop_queries(STOPS, 1)]
+    pruned = [_page(), _page("pruned")]
+    got = dsc.lexical_equality(texts, pruned, {0: _page("exhaustive")}, [1], page=PAGE)
+    assert got["verdict"] == "fail"
+    assert "1 stop-word queries not capped and partial" in got["reason"]
+    assert got["stop_words_uncapped"] == [dsc.stop_queries(STOPS, 1)[0]]
+
+
+def test_a_judged_query_whose_top_differs_fails() -> None:
+    pruned = [_page("pruned", "searched", ("a", 3.0), ("b", 2.0))]
+    exhaustive = {0: _page("exhaustive", "searched", ("b", 3.0), ("a", 2.0))}
+    got = dsc.lexical_equality(["q"], pruned, exhaustive, [], page=PAGE)
+    assert got["verdict"] == "fail"
+    assert got["differ"] == ["q"]
+
+
+def test_the_keyword_leg_withholds_below_the_threshold_or_short_of_a_cap() -> None:
+    capped = {f"w{i}": 2_000 for i in range(dsc.STOP_WORD_COUNT)}
+    assert dsc.lexical_withheld(10, 100, capped, 1_000).startswith(
+        "namespace below the pruning threshold"
+    )
+    assert dsc.lexical_withheld(100, 100, {**capped, "w0": 1_000}, 1_000).startswith(
+        "stop-word query not capped at this size: w0"
+    )
+    assert dsc.lexical_withheld(100, 100, {"w0": 2_000}, 1_000) == (
+        f"{dsc.STOP_WORD_COUNT} stop words needed, 1 found in the scope's postings"
+    )
+    assert dsc.lexical_withheld(100, 100, capped, 1_000) == ""
+
+
+def test_the_exhaustive_run_restores_the_threshold_when_a_search_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = _run()
+    run.settings = {
+        dsc.PRUNE_SETTING: {"value": 1_000_000, "source": "default"},
+        "runtime_overrides_refresh_seconds": {"value": 0, "source": "default"},
+    }
+    sent: list[dict[str, Any]] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={})
+
+    transport = httpx.MockTransport(handle)
+    monkeypatch.setattr(run, "http", lambda: httpx.Client(base_url="http://b", transport=transport))
+
+    async def broken(*_a: Any, **_kw: Any) -> None:
+        raise RuntimeError("the search raised")
+
+    monkeypatch.setattr(dsc, "_send", broken)
+    with pytest.raises(RuntimeError):
+        dsc.exhaustive_pages(run, [dsc.lexical_body("ns", "q")])
+    assert sent == [
+        {"name": dsc.PRUNE_SETTING, "value": dsc.NEVER_PRUNED, "expected": 1_000_000},
+        {"name": dsc.PRUNE_SETTING, "expected": dsc.NEVER_PRUNED, "clear": True},
+    ]
+
+
+# The text of `EXPLAIN indexes = 1` for one part, as the pinned ClickHouse prints it.
+def _explain(kept: int, given: int, index: str = "content_text") -> str:
+    return "\n".join(
+        [
+            "Expression ((Project names + Projection))",
+            "  Expression",
+            "    ReadFromMergeTree (loom.chunks)",
+            "    Indexes:",
+            "      PrimaryKey",
+            "        Keys:",
+            "          org",
+            "          namespace",
+            "        Condition: and((namespace in ['ns', 'ns']), (org in ['acme', 'acme']))",
+            "        Parts: 1/1",
+            f"        Granules: {given}/40",
+            "      Skip",
+            f"        Name: {index}",
+            "        Description: text GRANULARITY 100000000",
+            f"        Parts: {int(kept > 0)}/1",
+            f"        Granules: {kept}/{given}",
+        ]
+    )
+
+
+def test_a_literal_plan_that_skips_granules_on_every_part_passes() -> None:
+    assert dsc.skip_granules(_explain(2, 12), "content_text") == (2, 12)
+    plans = {"202612_1_1_0": _explain(2, 12), "202612_2_2_0": _explain(0, 9)}
+    got = dsc.literal_parts_row("content_text", plans)
+    assert got["verdict"] == "pass"
+
+
+def test_a_part_whose_plan_skips_nothing_fails_naming_the_part() -> None:
+    plans = {
+        "202612_1_1_0": _explain(2, 12),
+        "202612_2_2_0": _explain(9, 9),
+        "202612_3_3_0": _explain(1, 4, index="other_index"),
+    }
+    got = dsc.literal_parts_row("content_text", plans)
+    assert got["verdict"] == "fail"
+    assert "202612_2_2_0: content_text kept 9/9 granules" in got["reason"]
+    assert "202612_3_3_0: the plan does not use content_text" in got["reason"]
+    assert "202612_1_1_0" not in got["reason"]
+
+
+def test_the_literal_plans_ask_for_the_tokens_the_index_holds_of_a_planted_literal() -> None:
+    planted = ds.literals(0)[0]
+    tokens = dsc.literal_tokens()
+    assert tokens
+    # The content text index splits on anything but ASCII letters and digits.
+    held = set(re.findall(r"[a-z0-9]+", f"see {planted} here".lower()))
+    assert set(tokens) <= held
+    assert all(len(t) > 1 for t in tokens)
+
+
+def test_the_literal_leg_with_the_package_off_is_withheld() -> None:
+    run = _run()
+    run.settings = {dsc.TEXT_MERGES_SETTING: {"value": False, "source": "default"}}
+    rows: dict[str, Any] = {}
+    dsc.literal(run, rows.__setitem__)
+    assert rows == {
+        "parts": dsc.row("withheld", dsc.LITERAL_OFF),
+        "requests": dsc.row("withheld", dsc.LITERAL_OFF),
+    }
+
+
+def _sent(kept: list[Any], ms: float = 50.0, sent_at: float = 0.0) -> dsc.Sent[Any]:
+    n = len(kept)
+    return dsc.Sent(
+        kept=kept, sent_at=[sent_at] * n, latency_ms=[ms] * n, request_ids=["r"] * n, ended=1.0
+    )
+
+
+_MIX = dsc.row("pass", "")
+
+
+def _read(method: str, skipped: str = "", tier: str = "") -> dsc.VectorRead:
+    """A search's vector read: ranked by `method`, its index skipped for `skipped`."""
+    return dsc.VectorRead(dsc.Ranked((method,), (skipped,) if skipped else ()), tier)
+
+
+def test_literal_replies_that_name_no_literal_path_are_not_built() -> None:
+    got = dsc.literal_requests_row(_MIX, _sent(["first"] * 200))
+    assert got["verdict"] == "withheld"
+    assert got["reason"].startswith("not built: no reply names a literal path")
+
+
+def test_a_literal_reply_that_scanned_fails() -> None:
+    got = dsc.literal_requests_row(_MIX, _sent(["index"] * 199 + ["scan"]))
+    assert got["verdict"] == "fail"
+    assert got["reason"] == "1 of 200 replies did not read the text index"
+
+
+def test_literal_searches_that_all_failed_fail_rather_than_withhold() -> None:
+    got: dsc.Sent[str] = dsc.Sent.unsent(3, "class-ab")
+    got.sent_at, got.failed = [0.0] * 3, {"422": 3}
+    assert dsc.literal_requests_row(_MIX, got) == dsc.row(
+        "fail", "searches failed: {'422': 3}", searches=3, p95_ms=0.0, paths={}, failed={"422": 3}
+    )
+
+
+# --- the cold leg -------------------------------------------------------------------------
+
+
+def test_the_cold_leg_without_a_hook_is_withheld() -> None:
+    rows: dict[str, Any] = {}
+    dsc.cold(_run(), rows.__setitem__)
+    assert rows == {
+        name: dsc.row("withheld", dsc.NO_HOOK) for name in ("warm", "one-replica", "every-replica")
+    }
+
+
+def test_the_hook_restarts_one_replica_then_every_replica_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    replicas = ("r1", "r2", "r3")
+    phases = dsc.cold_phases(replicas)
+    assert phases == [("one-replica", ("r1",)), ("every-replica", replicas)]
+    calls: list[str] = []
+    together: threading.Barrier
+
+    class Hook:
+        returncode = 0
+
+        def __init__(self, command: str, **kw: Any) -> None:
+            assert kw["shell"] is True and kw["start_new_session"] is True
+            calls.append(command)
+
+        def communicate(self, timeout: float) -> tuple[str, str]:
+            together.wait(timeout=5)  # every call of a phase is running at once
+            return "", ""
+
+    monkeypatch.setattr(subprocess, "Popen", Hook)
+    command = "ops/restart --replica {replica} --drop-cache"
+    for _name, targets in phases:
+        together = threading.Barrier(len(targets))
+        assert dsc.restart(command, targets, 60) == []
+    assert calls[0] == "ops/restart --replica r1 --drop-cache"
+    assert sorted(c.split()[2] for c in calls[1:]) == ["r1", "r2", "r3"]
+
+
+def test_the_hook_runs_through_a_shell_as_the_load_mixs_does(tmp_path: Path) -> None:
+    ran = tmp_path / "ran"
+    command = f"printf '%s;' {{replica}} >> {ran} && test -s {ran}"
+    assert dsc.restart(command, ["ch 2"], 10) == []
+    assert ran.read_text() == "ch 2;"
+    assert dsl.hook_shell(command, "ch 2") == command.replace("{replica}", "'ch 2'")
+
+
+def test_a_hook_that_exits_non_zero_is_a_failure() -> None:
+    command = "echo no such replica >&2; exit 3"
+    assert dsc.restart(command, ["r9"], 60) == ["r9: exit 3: no such replica"]
+
+
+def test_a_hook_past_its_time_is_stopped_with_every_process_it_started(tmp_path: Path) -> None:
+    done = tmp_path / "done"
+    # The hook's own child would go on into the next phase if only the shell were stopped.
+    command = f"(sleep 0.5; touch {done}) & wait"
+    assert dsc.restart(command, ["r1"], 0.1) == ["r1: still running after 0.1 s, stopped"]
+    time.sleep(1.0)
+    assert not done.exists()
+
+
+def test_a_hook_without_its_replica_or_without_the_other_flag_refuses_the_setup(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    together = "--restart-command and --replicas go together"
+    assert dsc.hook_refusal("", ()) == ""
+    assert dsc.hook_refusal("restart {replica}", ("r1", "r2")) == ""
+    assert dsc.hook_refusal("restart {replica}", ()) == together
+    assert dsc.hook_refusal("", ("r1",)) == together
+    assert "{replica}" in dsc.hook_refusal("restart-all", ("r1", "r2"))
+    argv = ["--capacity-class", "10m", "--corpus", "random", "--dim", "8"]
+    argv += ["--spend-cap-usd", "1", "--tokens", "tokens.json", "--replicas", "r1,r2"]
+    assert dsc.main([*argv, "--restart-command", "restart-all"]) == 2
+    assert "must hold {replica}" in capsys.readouterr().err
+
+
+def test_the_graph_legs_withhold_while_no_process_runs_the_index_worker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport = _workers(None)
+    monkeypatch.setattr(
+        dsc.ClassRun,
+        "http",
+        lambda self: httpx.Client(base_url="http://bench", transport=transport),
+    )
+    missing = dsc.worker_idle(_run(), dsc.GRAPH_BUILDER)
+    assert missing.startswith(f"the {dsc.GRAPH_BUILDER} worker is not registered")
+    rows: dict[str, Any] = {}
+    dsc.backfill(_run(), rows.__setitem__)
+    assert rows == {
+        "copy": dsc.copy_backfill_row(),
+        **{name: dsc.row("withheld", missing) for name in dsc.BACKFILL_ROWS},
+    }
+    cold: dict[str, Any] = {}
+    run = _run()
+    run.restart_command, run.replicas = "restart {replica}", ("r1",)
+    dsc.cold(run, cold.__setitem__)
+    assert set(cold) == {"warm", "one-replica", "every-replica"}
+    assert {r["reason"] for r in cold.values()} == {missing}
+
+
+def _warmth(*replicas: tuple[bool, str | None, float | None]) -> dict[str, Any]:
+    return {
+        "replicas": [
+            {"replica": f"r{i}", "warm": warm, "warmed_at": at, "warmup_seconds": took}
+            for i, (warm, at, took) in enumerate(replicas, start=1)
+        ]
+    }
+
+
+def test_the_warm_up_time_runs_to_the_first_sample_warm_again_after_the_restart() -> None:
+    since = calendar.timegm((2026, 12, 1, 12, 0, 0))
+    # Each replica's own clock: r1's runs minutes behind the bench's, so its fresh
+    # warm-up reads earlier than the restart did on the bench.
+    old, new = "2026-12-01T11:00:00Z", "2026-12-01T11:59:30Z"
+    before = _warmth((True, old, None), (True, old, None))
+    samples = [
+        (since + 5, before),  # the server has not seen the restart yet
+        (since + 10, _warmth((False, old, None), (True, old, None))),
+        (since + 15, _warmth((False, old, None), (True, old, None))),
+        (since + 95, _warmth((True, new, 88.0), (True, old, None))),
+    ]
+    assert dsc.warmed_up(samples, before, since, restarted=1) == (95, {"r1": 88.0})
+    assert dsc.warmed_up(samples, before, since, restarted=2) == (None, {})
+    assert dsc.cold_window(samples) == (since + 10, since + 15)
+    assert dsc.cold_window(samples[:1]) is None
+
+
+def test_only_searches_sent_while_the_server_read_the_graph_cold_must_skip_it() -> None:
+    methods = {"g": "hnsw", "s": dsc.SCAN}
+    got = _sent(
+        [
+            _read("hnsw"),  # sent before the server saw the restart
+            _read(dsc.SCAN, dsc.COLD, dsc.COLD),
+            _read("hnsw"),
+            _read("hnsw"),  # sent after the last cold sample
+            _read(dsc.SCAN),
+        ]
+    )
+    got.sent_at = [5.0, 10.0, 15.0, 22.0, 15.0]
+    got.request_ids = ["c-0", "c-1", "c-2", "c-3", "c-4"]
+    cpu = {"c-1": 400.0, "c-2": 200.0, "c-4": 50.0}
+    scopes = ["g", "g", "g", "g", "s"]
+    judged = dsc.cold_phase_row(_MIX, got, scopes, methods, {"g": (10.0, 20.0)}, {"g": 30.0}, cpu)
+    assert judged["verdict"] == "fail"
+    assert judged["reason"] == "a search of g while cold read hnsw (skipped: none)"
+    assert judged["cold_reads"] == 2
+    assert judged["cold_tier_share"] == 0.5
+    assert judged["cold_path_cpu_ms_p95"] == 400.0
+    assert judged["cpu_ms_p95"] == {"hnsw": 400.0, dsc.SCAN: 50.0}
+
+
+def test_a_phase_that_read_no_graph_cold_is_withheld() -> None:
+    methods = {"g": "hnsw"}
+    n = bounded_samples(0.95)  # enough searches to bound the p95
+    got = _sent([_read("hnsw")] * n, sent_at=30.0)
+    scopes = ["g"] * n
+    for window in (None, (10.0, 20.0)):  # no status read cold, or none while searched
+        judged = dsc.cold_phase_row(_MIX, got, scopes, methods, {"g": window}, {"g": 25.0}, {})
+        assert judged["verdict"] == "withheld"
+        assert judged["reason"] == (
+            "no search read g while the server read it cold: the graphs warmed before the "
+            "first search"
+        )
+    warm = dsc.cold_phase_row(_MIX, got, scopes, methods, {}, {}, {})
+    assert warm["verdict"] == "pass"
+
+
+def test_a_graph_scope_whose_status_never_answered_fails_the_phase() -> None:
+    got = dsc.cold_phase_row(
+        _MIX, _sent([]), [], {"g": "hnsw"}, {"g": None}, {"g": None}, {}, unread={"g": "503"}
+    )
+    assert got["verdict"] == "fail"
+    assert got["reason"] == "no status read of g answered: 503"
+
+
+def test_a_status_read_that_fails_is_a_missed_sample_read_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    answers: list[Exception | dict[str, Any]] = [
+        dsc.NotBuilt("the status of g answered 503"),
+        httpx.ConnectError("refused"),
+        _warmth((True, None, None)),
+    ]
+
+    def method_status(_run: dsc.ClassRun, _ns: str) -> dict[str, Any]:
+        answer = answers.pop(0) if len(answers) > 1 else answers[0]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(dsc, "method_status", method_status)
+    monkeypatch.setattr(dsc, "COLD_SAMPLE_S", 0.01)
+    with dsc.StatusSampler(_run(), ["g"]) as sampler:
+        deadline = time.monotonic() + 5
+        while not sampler.samples["g"] and time.monotonic() < deadline:
+            time.sleep(0.01)
+    assert sampler.missed["g"] == 2
+    assert sampler.samples["g"] and sampler.unread() == {}
+    assert sampler.failure["g"] == "refused"
+
+
+def test_graphs_that_never_warm_fail_the_phase() -> None:
+    got = dsc.cold_phase_row(_MIX, _sent([]), [], {"g": "hnsw"}, {"g": (1.0, 2.0)}, {"g": None}, {})
+    assert got["verdict"] == "fail"
+    assert got["reason"] == "graphs still cold: g"
+
+
+def test_a_ready_graph_no_search_reads_must_warm_and_needs_no_cold_read() -> None:
+    """Every ready graph scope is sampled: one the phase does not search counts toward
+    the warm-up times and must warm, and is not withheld for want of a cold read."""
+    methods = {"g": "hnsw"}
+    n = bounded_samples(0.95)
+    got = _sent([_read(dsc.SCAN, dsc.COLD, dsc.COLD)] * n, sent_at=15.0)
+    scopes = ["g"] * n
+    cold = {"g": (10.0, 20.0)}
+    warmed = dsc.cold_phase_row(_MIX, got, scopes, methods, cold, {"g": 30.0, "other": 90.0}, {})
+    assert warmed["verdict"] == "pass"
+    assert warmed["warmup_s"] == {"g": 30.0, "other": 90.0}
+    still = dsc.cold_phase_row(_MIX, got, scopes, methods, cold, {"g": 30.0, "other": None}, {})
+    assert (still["verdict"], still["reason"]) == ("fail", "graphs still cold: other")
+
+
+def test_the_scan_scope_is_the_largest_rung_the_class_reads_codes_first() -> None:
+    name = dsc.THRESHOLD_SETTINGS["codes"].format("documents")
+    run = _run()
+    run.settings[name] = {"name": name, "value": 2_200_000}
+    assert dsc.admitted_scan_rows(run) == 2_000_000
+    run.measured.append(dsc.Measured(name, 600_000, "thresholds"))
+    assert dsc.admitted_scan_rows(run) == 500_000  # the run's own measure first
+    run.measured.append(dsc.Measured(name, 10_000, "ivf"))
+    assert dsc.admitted_scan_rows(run) == dsc.LADDER[0]
+    large = _run(cls="100m")
+    large.settings[name] = {"name": name, "value": 50_000_000}
+    assert dsc.admitted_scan_rows(large) == max(dsc.LADDER)  # below the graph scope's rows
+
+
+def test_the_cold_read_setting_is_stored_above_every_methods_warm_p99() -> None:
+    methods = {"g": "hnsw", "s": dsc.SCAN}
+    scopes = ["g", "g", "s", "s", "s"]
+    ids = ["c-0", "c-1", "c-2", "c-3", None]  # the last call failed
+    slowest = {"c-0": 4.0, "c-1": 6.0, "c-2": 30.0, "c-3": 41.0}
+    p99 = dsc.warm_read_p99(scopes, methods, ids, slowest)
+    assert p99 == {"hnsw": 6.0, dsc.SCAN: 41.0}
+    assert dsc.cold_read_ms(p99.values()) == 70  # 41 x 1.5, rounded up to 10 ms
+    assert dsc.cold_read_ms([0.2]) == 10
+    assert dsc.cold_read_ms([50_000.0]) == 60_000  # the setting's bound
+    assert dsc.cold_read_ms([]) is None
+
+
+def test_a_searchs_slowest_vector_statement_is_read_by_its_leg() -> None:
+    class Ch(_Ch):
+        def query(self, sql: str, **kw: Any) -> _Result:
+            self.queries.append(sql)
+            self.params = kw["parameters"]
+            return _Result([("class-ab-0", 41), ("class-ab-9", 12)])
+
+    ch = Ch()
+    got = _sent([None])
+    got.tag, got.request_ids = "class-ab", ["class-ab-0"]
+    assert dsc.vector_statement_ms(_run(ch), "knowledge.search", got) == {"class-ab-0": 41.0}
+    sql = ch.queries[-1]
+    assert "max(query_duration_ms)" in sql
+    assert "position(log_comment, {leg:String}) > 0" in sql
+    assert ch.params["leg"] == "leg:knowledge_vector:"
+    assert ch.params["c"] == "knowledge.search class-ab-"
+
+
+def test_the_page_cache_share_scales_the_vectors_by_the_hot_rows() -> None:
+    assert dsc.hot_namespaces({"a": 70, "b": 20, "c": 10}) == ["a", "b"]
+    share = dsc.page_cache_share(64 * 2**30, 1_000, 4_000, host_memory_gb=64)
+    assert share == pytest.approx(0.25)
+    assert dsc.page_cache_share(64 * 2**30, 1_000, 0, host_memory_gb=64) == 0.0
+
+
+def test_the_page_cache_share_reads_the_vectors_of_the_copy() -> None:
+    """A chunk of most namespaces holds no vector: the copy holds it."""
+
+    class Ch(_Ch):
+        def query(self, sql: str, **kw: Any) -> _Result:
+            self.queries.append(sql)
+            if "GROUP BY namespace" in sql:
+                return _Result([("a", 80), ("b", 20)])
+            if "system.parts_columns" in sql:
+                return _Result([(64 * 2**30, 4_000)])
+            return _Result([(1_000,)])
+
+    ch = Ch()
+    run = _run(ch)
+    run.host_memory_gb = 64
+    got = dsc.page_cache_figures(run, _sent([]))
+    assert got == {"page_cache_share": 0.25, "hot_namespaces": ["a"], "hot_rows": 1_000}
+    _searched, stored, hot = ch.queries
+    assert "table = 'chunk_ivf' AND column = 'embedding'" in stored
+    assert "FROM loom.chunk_ivf WHERE" in hot
+
+
+# --- the back-fill leg --------------------------------------------------------------------
+
+
+def test_a_back_fill_below_95_percent_of_its_rate_is_withheld() -> None:
+    loop = LoopResult(100, 90, 10, 100.0, 100.0, 0.0)
+    got = dsc.writes_row(dsc.Wrote(loop, Counter(ok=90), parts_peak=12), 50)
+    assert got["verdict"] == "withheld"
+    assert got["reason"].startswith("achieved 0.90/s")
+    assert (got["parts_peak"], got["parts_samples_missed"]) == (12, 0)
+    full = LoopResult(100, 100, 0, 100.0, 100.0, 0.0)
+    got = dsc.writes_row(dsc.Wrote(full, Counter(ok=100), parts_peak=12), 50)
+    assert got["docs_per_hour"] == 180_000
+
+
+def test_writes_whose_parts_were_not_sampled_report_no_parts_figures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def writer(*_a: Any, answered: Any, **_kw: Any) -> LoopResult:
+        answered("ok", 5.0)
+        return LoopResult(1, 1, 0, 1.0, 1.0, 0.0)
+
+    monkeypatch.setattr(ds, "backfill_writer", writer)
+    wrote = asyncio.run(dsc.write_backfill(_run(), "ns", 3600.0, 1.0, seed="s", sample=False))
+    assert wrote.parts_peak is None
+    got = dsc.writes_row(wrote, 1)
+    assert got["verdict"] == "pass"
+    assert "parts_peak" not in got and "parts_samples_missed" not in got
+
+
+def test_a_failed_parts_sample_is_missed_and_the_writes_go_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = _run()
+    reads = iter([DatabaseError("Code: 241. memory limit exceeded")])
+    read_again = threading.Event()
+
+    def most_parts(_ch: Any) -> int:
+        if (failed := next(reads, None)) is not None:
+            raise failed
+        read_again.set()
+        return 7
+
+    async def writer(*_a: Any, answered: Any, **_kw: Any) -> LoopResult:
+        assert await asyncio.to_thread(read_again.wait, 5.0)
+        answered("ok", 5.0)
+        return LoopResult(1, 1, 0, 1.0, 1.0, 0.0)
+
+    monkeypatch.setattr(run, "pool", lambda: _Ch())
+    monkeypatch.setattr(ds, "most_parts", most_parts)
+    monkeypatch.setattr(ds, "backfill_writer", writer)
+    monkeypatch.setattr(dsc, "BACKFILL_SAMPLE_S", 0.01)
+    wrote = asyncio.run(dsc.write_backfill(run, "ns", 3600.0, 1.0, seed="s", sample=True))
+    assert (wrote.parts_peak, wrote.samples_missed, wrote.outcomes) == (7, 1, Counter(ok=1))
+    assert dsc.writes_row(wrote, 1)["parts_samples_missed"] == 1
+
+
+def test_the_steady_writes_replace_the_back_fills_documents_with_text_of_their_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The server leaves a document written again unchanged: the steady write's call `i`
+    has the back-fill's call `i` addresses and other text."""
+    bodies: list[dict[str, Any]] = []
+
+    async def first_call(_times: Any, _in_flight: int, write: Any, **_kw: Any) -> LoopResult:
+        await write(0)
+        return LoopResult(1, 1, 0, 1.0, 1.0, 0.0)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json={})
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(ds, "open_loop_at", first_call)
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kw: client(transport=httpx.MockTransport(handle), **kw),
+    )
+    for seed in (dsc.BACKFILL_SEED, dsc.STEADY_SEED):
+        asyncio.run(dsc.write_backfill(_run(), "ns", 3600.0, 1.0, seed=seed, sample=False))
+    hour, steady = ([(e["source_uri"], e["content"]) for e in b["entries"]] for b in bodies)
+    assert [uri for uri, _ in hour] == [uri for uri, _ in steady]
+    assert all(a != b for (_, a), (_, b) in zip(hour, steady, strict=True))
+
+
+def test_every_other_ready_graph_is_compared_for_intact(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Ch(_Ch):
+        def query(self, sql: str, **kw: Any) -> _Result:
+            self.queries.append(sql)
+            return _Result([("a",), ("b",), ("c",)] if "chunk_vectors_2" in sql else [("a",)])
+
+    statuses = {
+        ns: dsc.scope_status(_status(serving, phase))
+        for ns, serving, phase in (
+            ("a", "hnsw", "ready"),
+            ("b", "hnsw", "building"),
+            ("c", "codes_first", "ready"),
+        )
+    }
+    monkeypatch.setattr(dsc, "method_status", lambda _run, ns: statuses[ns])
+    ch = Ch()
+    assert dsc.ready_graphs(_run(ch)) == {"a": statuses["a"]}
+    assert len(ch.queries) == len(DOCUMENT_INDEX.tables)
+
+
+def test_the_back_fill_namespace_is_set_to_hnsw_without_waiting_for_its_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = _serve(monkeypatch, lambda _p, _b: httpx.Response(200, json=_set_answer("hnsw", "hnsw")))
+    assert dsc.configure(_run(), "ns", "hnsw") == "hnsw"
+    scope = {**SCOPE, "method": "hnsw"}
+    assert sent == [
+        ("/v1/knowledge.vector_search_set", {**scope, "dry_run": True}),
+        ("/v1/knowledge.vector_search_set", scope),
+    ]
+
+
+def test_a_method_the_dry_run_refuses_is_not_built_and_never_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = _serve(monkeypatch, lambda _p, _b: httpx.Response(409, json={"detail": "over budget"}))
+    with pytest.raises(dsc.NotBuilt, match="hnsw on ns: over budget$"):
+        dsc.set_method(_run(), "ns", "hnsw")
+    assert [body.get("dry_run") for _path, body in sent] == [True]
+
+
+def test_a_graph_index_rebuilt_in_place_fails_other_graphs_intact() -> None:
+    ready = {"ns": {"phase": "ready", "built_at": "2026-12-01T00:00:00Z"}}
+    misses = dsc.intact_misses(
+        ready, ready, ["chunk_vectors: MATERIALIZE INDEX vec"], [], {"ns": {0: 4, 1: 6}}
+    )
+    got = dsc.intact_row(misses, ready)
+    assert got["verdict"] == "fail"
+    assert got["reason"] == (
+        "other graphs not intact: a graph table mutation: chunk_vectors: MATERIALIZE INDEX vec"
+    )
+    held = dsc.intact_row(dsc.intact_misses(ready, ready, [], [], {"ns": {0: 1}}), ready)
+    assert (held["verdict"], held["reason"], held["graphs"]) == (
+        "pass",
+        "each of 1 other graphs intact",
+        ["ns"],
+    )
+
+
+def test_a_part_gone_outside_a_merge_and_a_window_with_no_graph_read_are_misses() -> None:
+    replaced = dsc.parts_replaced(
+        {"chunk_vectors": {"p1", "p2", "p3"}}, {"chunk_vectors": {"p4"}}, {"chunk_vectors": {"p1"}}
+    )
+    assert replaced == ["chunk_vectors/p2", "chunk_vectors/p3"]
+    misses = dsc.intact_misses({}, {}, [], replaced, {"ns": {0: 3, 1: 0}})
+    assert misses == [
+        "parts replaced outside a merge: chunk_vectors/p2, chunk_vectors/p3",
+        "ns: no graph read in windows [1]",
+    ]
+
+
+def test_two_staging_replaces_fail_built_once() -> None:
+    got = dsc.build_row(2, 600.0, staged=True)
+    assert got["verdict"] == "fail"
+    assert got["reason"] == "built once: 2 staging replaces, one expected"
+    assert dsc.build_row(1, 600.0, staged=True)["verdict"] == "pass"
+
+
+def test_a_build_that_staged_no_row_is_withheld_not_failed() -> None:
+    got = dsc.build_row(0, None, staged=False)
+    assert (got["verdict"], got["reason"]) == ("withheld", dsc.UNSTAGED)
+    assert dsc.build_row(0, None, staged=True)["reason"] == (
+        "built once: 0 staging replaces, one expected"
+    )
+    assert dsc.build_row(2, None, staged=False)["verdict"] == "fail"
+
+
+def test_only_whole_windows_of_the_search_stream_are_judged() -> None:
+    span = 3 * dsc.GRAPH_WINDOW_S + 10
+    assert dsc.whole_windows([(0, 3), (2, 5), (3, 1)], span) == {0: 3, 1: 0, 2: 5}
+    assert dsc.whole_windows([], dsc.GRAPH_WINDOW_S - 1) == {}
+
+
+def test_a_build_without_the_copy_back_fill_is_withheld_with_the_reason() -> None:
+    got = dsc.copy_backfill_row()
+    assert got == dsc.row("withheld", dsc.NO_COPY_BACKFILL, applies=False)
+
+
+def test_the_back_fill_leg_sets_its_namespace_back_to_the_scan_and_erases_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = _run()
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        sent.append((request.url.path, json.loads(request.content)))
+        return httpx.Response(200, json={"status": "completed"})
+
+    transport = httpx.MockTransport(handle)
+    monkeypatch.setattr(run, "http", lambda: httpx.Client(base_url="http://b", transport=transport))
+    dsc.erase_namespace(run, "class-backfill-1")
+    scope = {"org": ds.ORG, "namespace": "class-backfill-1"}
+    assert sent[0] == ("/v1/knowledge.vector_search_set", {**scope, "method": dsc.SCAN})
+    path, body = sent[1]
+    assert path == "/v1/erasure.request"
+    assert (body["org"], body["scope_type"], body["external"]) == (
+        ds.ORG,
+        "namespace_list",
+        False,
+    )
+    assert json.loads(body["scope_value"]) == ["class-backfill-1"]
+
+
+def test_a_refused_scan_set_at_the_back_fills_end_is_printed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def handle(path: str, _body: dict[str, Any]) -> httpx.Response:
+        if path == "/v1/knowledge.vector_search_set":
+            return httpx.Response(409, json={"detail": "busy"})
+        return httpx.Response(200, json={"status": "completed"})
+
+    _serve(monkeypatch, handle)
+    dsc.erase_namespace(_run(), "class-backfill-1")
+    assert capsys.readouterr().out == "the scan set on class-backfill-1 answered 409: busy\n"
+
+
+# --- the admission roll-up ----------------------------------------------------------------
+
+
+def _legs(verdict: str) -> dict[str, dict[str, Any]]:
+    """Every leg passing, beside the rows the legs put that do not count: the comparison
+    with the scan at class 10m and the copy back-fill row."""
+    legs = {leg: {"documents": dsc.row("pass", "measured")} for leg in dsc.LEGS}
+    comparison: dict[str, Any] = {}
+    dsc.ivf_vs_scan(_run(cls="10m"), comparison.__setitem__)
+    legs["ivf-vs-scan"] = comparison
+    legs["backfill"]["copy"] = dsc.copy_backfill_row()
+    legs["cold"]["one-replica"] = dsc.row(verdict, "measured")  # type: ignore[arg-type]
+    return legs
+
+
+def test_the_class_is_admitted_only_when_every_row_that_counts_passes() -> None:
+    passed = dsc.roll_up(_legs("pass"), admitted=True)
+    assert passed["admits_class"] is True
+    assert passed["rows"]["ivf-vs-scan.comparison"] == "withheld"
+    assert passed["not_counted"] == ["backfill.copy", "ivf-vs-scan.comparison"]
+    for verdict in ("fail", "unresolved", "withheld"):
+        assert dsc.roll_up(_legs(verdict), admitted=True)["admits_class"] is False
+
+
+def test_a_row_the_run_could_not_measure_keeps_the_class_out() -> None:
+    legs = _legs("pass")
+    cold: dict[str, Any] = {}
+    dsc.cold(_run(), cold.__setitem__)
+    legs["cold"] = cold
+    assert dsc.roll_up(legs, admitted=True)["admits_class"] is False
+
+
+def test_a_setting_a_sweep_left_moved_keeps_the_class_out() -> None:
+    got = dsc.roll_up(_legs("pass"), admitted=True, unrestored={"knowledge_bm25_prune_min_chunks"})
+    assert got["admits_class"] is False
+    assert got["unrestored"] == ["knowledge_bm25_prune_min_chunks"]
+    assert dsc.roll_up(_legs("pass"), admitted=True)["unrestored"] == []
+
+
+def test_a_class_run_short_of_a_leg_or_of_an_admitting_corpus_admits_nothing() -> None:
+    assert dsc.roll_up(_legs("pass"), admitted=False)["admits_class"] is False
+    legs = _legs("pass")
+    del legs["backfill"]
+    got = dsc.roll_up(legs, admitted=True)
+    assert got["admits_class"] is False
+    assert got["not_run"] == ["backfill"]

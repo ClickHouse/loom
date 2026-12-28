@@ -998,10 +998,10 @@ minus a declared set: the identity and caller fields the server or the client fi
 hidden, the fields only the dashboard sends, the options the hand-written `loom_search`
 schema leaves out, the options `coding`, `tasks` and `atomic` cut to keep under their
 ceilings (more `loom_search` options, and on `coding` the `labels` of `memory.set` and
-`working_memory.set` and three options of `decision.record`), the fixed sets of
-`context` and `recall`, the `include_superseded` of the other roster's `loom_search` on a union
-with `context` (`core+context`, `coding+context`), and the arguments `assistant` sets or
-drops itself. Each omitted field keeps its own rules. On authenticated calls, the
+`working_memory.set` and three options of `decision.record`), the fixed sets of `context`
+and `recall`, the `include_superseded` of the other roster's `loom_search` on a union with
+`context` (`core+context`, `coding+context`), and the arguments `assistant` sets or drops
+itself. Each omitted field keeps its own rules. On authenticated calls, the
 server refuses an `org` the token cannot act in, and `loom_search` drops a `namespace`
 and names it in `ignored_args`. MCP refuses `include_hidden`. For each op with a contract,
 its page in the [operations reference](operations.md) prints the set per toolset.

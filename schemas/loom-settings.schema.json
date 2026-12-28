@@ -7781,7 +7781,7 @@
           "default": 128,
           "minimum": 0,
           "type": "integer",
-          "description": "An org's requests scanning memory vectors past which a new one answers 429, across the deployment (each process takes its share). Under the Postgres authority, the org's own scan slots, counted across the cell, which every statement of its searches holds (server/core/scan_slots.py). 0 = no cap."
+          "description": "An org's requests scanning memory vectors past which a new one answers 429, across the deployment (each process takes its share). Under the Postgres authority, the org's own scan slots, counted across the cell, which every statement of its searches but a streamed read holds (server/core/scan_slots.py). 0 = no cap."
         },
         "memory_search_per_key_cap": {
           "default": 3,

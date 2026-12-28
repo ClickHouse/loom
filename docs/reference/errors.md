@@ -859,7 +859,7 @@ Raised in `server/code/app/repo_admin.py`, `server/tracker/app/sources.py`.
 
 #### `BAD_REQUEST`
 
-Raised in `server/transport/mcp_refusals.py`.
+Raised in `server/knowledge/app/writer_listener.py`, `server/transport/mcp_refusals.py`.
 
 #### `BAD_SHA`
 

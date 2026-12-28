@@ -16,7 +16,7 @@ from server.erasure.domain.scopes import (
     parse_session_scope,
     session_columns,
 )
-from server.erasure.store.predicates import session_pred
+from server.erasure.store.predicates import table_session_pred
 
 # The census key of every copy: copies are named per rebuild, so a receipt sums them under
 # one key that does not change from one rebuild to the next.
@@ -64,7 +64,7 @@ async def copy_residue(
             if {"org", ns_column, *named} <= columns:
                 session = parse_session_scope(str(scope_value))
                 params.update(ns=session.namespace, sid=session.session_id)
-                predicates.append(session_pred(*named, namespace_column=ns_column))
+                predicates.append(table_session_pred(table))
             # else counted by org, or globally, as below: fails closed
         elif scope_type == "namespace" and "namespace" in columns:
             params["namespaces"] = (

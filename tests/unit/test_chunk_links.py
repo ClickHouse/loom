@@ -133,6 +133,7 @@ def test_a_chunk_retry_links_its_chunks_to_the_turns_it_writes_them_from(monkeyp
         org="o",
         namespace="n",
         agent="ag",
+        projection="memory_chunks",
         memory_keys=["k1"],
         source_resource_id="memory.set_from_messages:s1:-",
     )
