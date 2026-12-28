@@ -36,6 +36,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any, Final
 
+from server.core.errors import BadConfigError
 from server.core.ifc import machine_authored as machine_author
 from server.knowledge.domain import rolling, slack
 from server.knowledge.domain.kinds import github, linear
@@ -119,6 +120,14 @@ def refusal(src: KnowledgeSource) -> str:
     if is_assigned(src) and src.access == NAMESPACE_ACCESS:
         return ""
     return NOT_SHOWN_TO_ALL
+
+
+def refuse(why: str, mine_decisions: bool | None, options_sent: bool = False) -> None:
+    """Refuse mining turned on, or mining options sent (`options_sent`), for a source
+    whose documents are never mined (`why`, `refusal`'s sentence; '' when they may be):
+    BAD_CONFIG with that sentence, its reason the field sent."""
+    if why and (mine_decisions or options_sent):
+        raise BadConfigError(why, reason="mine_decisions" if mine_decisions else "mining")
 
 
 def eligible(src: KnowledgeSource) -> bool:

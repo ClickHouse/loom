@@ -62,7 +62,7 @@ def _views(
     sources: list[tuple[KnowledgeSource, str]],
     counts: dict[str, Counts] | None,
     names: dict[str, dict[str, str]] | None = None,
-    mail: frozenset[str] = frozenset(),
+    mail: frozenset[str] | None = frozenset(),
 ) -> dict[str, Any]:
     return asyncio.run(
         mining_view.views(ORG, sources, names or {}, counts, mail, op="knowledge.source.list")
@@ -173,3 +173,16 @@ def test_a_mail_source_is_mined_as_email(reads: dict[str, list[Any]]) -> None:
         mail=frozenset({INBOX}),
     )
     assert (shown["inbox"].origin, shown["pages"].origin) == ("email", "document")
+
+
+def test_an_assigned_source_s_origin_is_left_empty_while_the_cards_are_unread(
+    reads: dict[str, list[Any]],
+) -> None:
+    """Fails when, with the mail sources' cards unread, an assigned mail source is shown as
+    a document source, or its default reason names an origin nobody read, or a native
+    source loses the origin its kind gives it."""
+    raw = json.dumps({"mine_decisions": True, "default_reason": "origin_listed"})
+    shown = _views([(_assigned("inbox", INBOX), raw), (_chat(), "")], {}, mail=None)
+    assert (shown["inbox"].origin, shown["inbox"].default_reason) == ("", "")
+    assert shown["inbox"].mine_decisions is True
+    assert shown["eng-chat"].origin == "chat"

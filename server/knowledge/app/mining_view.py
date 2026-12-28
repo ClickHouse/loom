@@ -27,7 +27,7 @@ from server.knowledge.app.mining_budget import utc_day
 from server.knowledge.domain import mining, mining_defaults
 from server.knowledge.domain.mail_guard import SHAPE as EMAIL_SHAPE
 from server.knowledge.domain.source_controls import MiningOptions, mining_options
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import KnowledgeSource, is_assigned
 from server.knowledge.store import decision_mining as mining_store
 from server.knowledge.store import mining_spend
 from server.observability import degradations
@@ -39,7 +39,7 @@ async def views(
     sources: Sequence[tuple[KnowledgeSource, str]],
     names: Mapping[str, Mapping[str, str]],
     counts: Mapping[str, mining_store.Counts] | None,
-    mail: Collection[str],
+    mail: Collection[str] | None,
     *,
     op: str,
 ) -> dict[str, KnowledgeSourceMiningView]:
@@ -48,7 +48,9 @@ async def views(
     shown for each container id of its items, `counts`, by source id, the documents
     waiting of the sources that mine (None for no such source, and before the fleet mark,
     when no spend or discovery state is read), and `mail` the ids of the mail sources,
-    whose cards hold mail fields. A failed read is noted for `op`."""
+    whose cards hold mail fields (None when the cards were unread: an assigned source's
+    origin, which its card's shape decides, and the default reason that names it are then
+    left empty). A failed read is noted for `op`."""
     # It imports the sources module, which imports this one.
     from server.knowledge.app.decision_mining import backfilling
 
@@ -81,12 +83,16 @@ async def views(
         switch = mining.switch_of(src, raw)
         c = (counts or {}).get(sid) or mining_store.Counts()
         shown = names.get(src.name, {})
+        origin = reason = ""
+        # An assigned source's origin is its card's shape: unknown while the cards are unread.
+        if mail is not None or not is_assigned(src):
+            shape = EMAIL_SHAPE if mail and sid in mail else None
+            origin = mining_defaults.source_origin(src.kind, shape)
+            reason = mining_defaults.shown_reason(mining_defaults.stored_reason(stored), switch)
         out[src.name] = KnowledgeSourceMiningView(
             mine_decisions=switch,
-            origin=mining_defaults.source_origin(src.kind, EMAIL_SHAPE if sid in mail else None),
-            default_reason=mining_defaults.shown_reason(
-                mining_defaults.stored_reason(stored), switch
-            ),
+            origin=origin,
+            default_reason=reason,
             select=[
                 KnowledgeSourceMiningSelected(
                     field=f,

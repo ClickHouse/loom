@@ -24545,7 +24545,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      (`instances.fleet_at_cached(DECISION_MINING_MIGRATION)`), since a write of the
      controls by an older build drops the options; before then the source card and
      `inspect` give no reason. A default for a worker source waits for the same fleet
-     and stores nothing before it, and a sent switch answers 503 `OVERLOADED`, reason
+     and stores nothing before it, naming `mining_default_unset` in the answer's
+     `degraded`, and a sent switch answers 503 `OVERLOADED`, reason
      `rollout_incomplete`, as rule 973's update does. `knowledge.source.list` and
      `knowledge.source.inspect` answer `mining` on N and not on N-1, and N's dashboard
      shows no mining card for an answer without it. A dashboard tab loaded from N-1
@@ -24554,15 +24555,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      reload the dashboard after the rollout, and check the switch of a source added from
      an older tab. A Slack add's notice names decision mining by the switch its dry run
      answered, the default of the replica that served it, and the add that confirms the
-     notice may reach a replica that defaults otherwise: N-1, or N with another
-     `knowledge_mine_decisions_default_origins`, which is not live. N's CLI therefore
-     prints the confirming command with `--mining` or `--no-mining` from the dry run's
-     `applied`, and N's dashboard sends that switch with the Add after its Check, so
-     either build stores the switch the posted notice named; N stores one equal to its
-     own default with the default's reason, as when none is sent. An add confirmed from
-     an N-1 tab or CLI after a dry run on N sends none, and N-1 registers it mining with
-     each channel's notice recorded as naming it: turn such a source's mining off after
-     the rollout.
+     notice may reach a replica that defaults otherwise: N-1, or N after
+     `knowledge_mine_decisions_default_origins` changed between the two calls. N's CLI
+     therefore prints the confirming command with `--mining` or `--no-mining` from the
+     dry run's `applied`, and N's dashboard sends that switch with the Add after its
+     Check, so either build stores the switch the posted notice named; N stores one equal
+     to its own default with the default's reason, as when none is sent. An add confirmed
+     from an N-1 tab or CLI after a dry run on N sends none, and N-1 registers it mining
+     with each channel's notice recorded as naming it: turn such a source's mining off
+     after the rollout.
      **Rollback**: N-1 reads the switch N stored, so a source N added with its default
      off stays off, and keeps `default_reason` in a controls write as it keeps the other
      options. `tests/unit/test_mining_defaults.py` and, for the Slack notice,

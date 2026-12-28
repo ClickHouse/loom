@@ -5020,7 +5020,7 @@ settings:
 
   # Origins (meeting, chat, email, issue, document; comma-separated) whose new sources
   # mine decisions when their add or first assignment sends no switch; "" mines none by
-  # default. [restart]
+  # default. [live]
   # knowledge_mine_decisions_default_origins: ""
 
   # Days a Slack source's token may stay revoked before its copies are deleted for good;

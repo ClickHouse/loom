@@ -33,8 +33,6 @@ DEFAULT_REASONS: Final = (ORIGIN_LISTED, ORIGIN_NOT_LISTED, SET_BY_ADMIN)
 _BY_ORIGIN: Final = (ORIGIN_LISTED, ORIGIN_NOT_LISTED)
 # The key of a source's mining options (`Controls.mining_json`) the reason is stored under.
 REASON_KEY: Final = "default_reason"
-# The setting that lists the origins mined by default, as an answer's `applied` names it.
-SETTING: Final = "knowledge_mine_decisions_default_origins"
 DOCUMENT: Final = "document"
 # The origin of each native kind's documents; any other kind's are documents.
 KIND_ORIGINS: Final[Mapping[str, str]] = {
@@ -53,6 +51,12 @@ def source_origin(kind: str, shape: str | None = None) -> str:
     if kind == WORKER_KIND:
         return SHAPE_ORIGINS.get(shape or "", DOCUMENT)
     return KIND_ORIGINS.get(kind, DOCUMENT)
+
+
+def listed_origins(raw: str) -> frozenset[str]:
+    """The origins `knowledge_mine_decisions_default_origins` (`raw`, comma-separated)
+    lists."""
+    return frozenset(o for o in (part.strip() for part in raw.split(",")) if o)
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,7 +93,7 @@ def applied(choice: Choice) -> list[Applied]:
             field="mine_decisions",
             requested=choice.sent,
             served=choice.on,
-            setting=SETTING,
+            setting="knowledge_mine_decisions_default_origins",
             reason="default",
         )
     ]

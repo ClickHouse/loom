@@ -31,6 +31,7 @@ from server.knowledge.domain.mining_defaults import (
     Choice,
     applied,
     choose,
+    listed_origins,
     set_switch,
     shown_reason,
     source_origin,
@@ -39,6 +40,7 @@ from server.knowledge.domain.mining_defaults import (
 from server.knowledge.domain.source_controls import Controls, StoredControls, defaults
 from server.knowledge.domain.sources import KnowledgeSource
 from server.settings import Settings, settings
+from server.settings._live import coerce, is_live
 from tests.unit.test_assigned_source import _assign, _preview, _refusal
 from tests.unit.test_assigned_source import registry as registry  # the fixture
 from tests.unit.test_knowledge_sources import NS, ORG, _add, _Store
@@ -126,12 +128,16 @@ def test_an_admin_s_switch_the_source_holds_keeps_the_stored_reason() -> None:
 
 
 def test_the_setting_lists_the_released_origins_and_refuses_any_other() -> None:
+    """Fails when the setting ships another list, is read as other origins than it names,
+    or takes an origin outside the five from the environment or a live override."""
     assert Settings.model_fields[SETTING].default == ",".join(RELEASED_DEFAULT_ORIGINS)
-    listed = Settings(**{SETTING: "meeting, chat"})
-    assert listed.knowledge_mine_decisions_default_origin_set() == {"meeting", "chat"}
-    assert Settings(**{SETTING: ""}).knowledge_mine_decisions_default_origin_set() == set()
+    assert is_live(Settings.model_fields[SETTING])
+    assert listed_origins("meeting, chat") == {"meeting", "chat"}
+    assert listed_origins("") == set()
     with pytest.raises(ValidationError, match="slack"):
         Settings(**{SETTING: "meeting,slack"})
+    with pytest.raises(ValueError, match="slack"):
+        coerce(Settings, SETTING, "meeting,slack")
 
 
 def _controls_written(monkeypatch: pytest.MonkeyPatch) -> list[Controls]:
@@ -146,7 +152,7 @@ def _controls_written(monkeypatch: pytest.MonkeyPatch) -> list[Controls]:
     async def fleet(migration: int) -> bool:
         return migration == mining.DECISION_MINING_MIGRATION
 
-    monkeypatch.setattr(app, "_insert_add_controls", insert)
+    monkeypatch.setattr(app, "insert_add_controls", insert)
     monkeypatch.setattr(app.instances, "fleet_at_cached", fleet)
     return written
 
@@ -326,7 +332,7 @@ def _assigned_controls(monkeypatch: pytest.MonkeyPatch, registry: Any) -> dict[s
         kept["written"].append(controls)
         kept["stored"] = controls
 
-    monkeypatch.setattr(assigned.source_ops, "_insert_add_controls", insert)
+    monkeypatch.setattr(assigned.source_ops, "insert_add_controls", insert)
     monkeypatch.setattr(assigned.source_controls, "stored_controls", stored)
     monkeypatch.setattr(assigned.source_controls, "write_controls", write)
     monkeypatch.setattr(assigned.instances, "fleet_at_cached", cached)
@@ -403,10 +409,17 @@ def test_a_first_assignment_of_a_listed_origin_mines(
 def test_a_first_assignment_before_the_fleet_stores_no_switch(
     registry: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Fails when a default the fleet cannot keep yet is stored, or is skipped without the
+    answer naming `mining_default_unset` in `degraded`."""
     kept = _assigned_controls(monkeypatch, registry)
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        assigned.degradations, "partial", lambda op, effect, *_: noted.append((op, effect))
+    )
     registry.fleet_behind.add(mining.DECISION_MINING_MIGRATION)
     out = _assign()
     assert out.created is True and out.applied == [] and kept["inserted"] == []
+    assert noted == [("knowledge.source.worker_assign", "mining_default_unset")]
     # A sent switch waits for the fleet instead.
     registry.rows.clear()
     assert _refusal(mine_decisions=True)[0] == 503

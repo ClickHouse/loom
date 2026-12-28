@@ -2991,7 +2991,7 @@ class KnowledgeSourceMiningView(BaseModel):
 
     # The source's switch.
     mine_decisions: bool = False
-    # What its documents are mined as: meeting, chat, email, issue or document.
+    # What its documents are mined as (meeting, chat, email, issue or document); '' when unknown.
     origin: str = ""
     # Why the switch holds: origin_listed (on by default for its origin), origin_not_listed
     # (off by default), set_by_admin, or '' for a source added before the reason was kept.
@@ -3004,15 +3004,13 @@ class KnowledgeSourceMiningView(BaseModel):
     daily_budget_usd: float = 0.0
     # Whether the budget is the deployment's (knowledge_source_mining_daily_budget_usd).
     daily_budget_default: bool = True
-    # What its mining spent in the current UTC day, in USD; this and the two counts read 0
-    # while its switch is off.
+    # USD its mining spent in the current UTC day; 0 while its switch is off.
     spent_today_usd: float = 0.0
     # Documents waiting for the next UTC day's budget.
     queued: int = 0
     # Documents waiting to be mined, a thread's quiet period included.
     pending: int = 0
-    # Whether mining is on and the source's stored documents are still being found, which
-    # it mines once all are, newest first.
+    # Whether mining is on and the source's stored documents are still being found.
     discovering: bool = False
     # Seconds a thread waits after its last message before it is mined.
     quiet_period_s: int = 0
@@ -3646,12 +3644,7 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
     mine_decisions: bool | None = Field(
         None,
         description="Shared credential only: whether decisions are mined from the source's "
-        "documents; false writes the documents and mines none. null takes the default for the "
-        "source's origin, on only for an origin knowledge_mine_decisions_default_origins "
-        "lists, reported in `applied`, as is a value equal to that default; another value is "
-        "stored as set by an admin. A mirrored source and a rolling gdrive source take no "
-        "default and are not mined: true is refused (BAD_CONFIG) for either. A connected or "
-        "crawl source is mirrored and never mined.",
+        "documents; null takes the default for the source's origin, reported in `applied`.",
     )
     mining: KnowledgeSourceMiningOptions | None = Field(
         None,
@@ -3804,15 +3797,13 @@ class KnowledgeSourceAddOutput(AudienceEcho):
     )
     applied: list[Applied] = Field(
         default_factory=list,
-        description="The options whose default the add took: `mine_decisions` sent as null "
-        "or as the default for the source's origin (`requested`), with the switch stored "
-        "(`served`) and the setting that chose it.",
+        description="The defaults the add took: a `mine_decisions` entry with the switch "
+        "stored (`served`) and the setting that chose it.",
     )
     mining_origin: str = Field(
         default="",
         description="What the source's documents are mined as (meeting, chat, email, issue or "
-        "document), the origin its decision mining default follows; '' for a source whose "
-        "documents are never mined.",
+        "document); '' for a source whose documents are never mined.",
     )
 
 
@@ -5471,10 +5462,8 @@ class WorkerAssignFields(BaseModel):
     mine_decisions: bool | None = Field(
         None,
         description="Whether decisions are mined from the copies; null on the first "
-        "assignment takes the default for the source's origin, reported in `applied` as is a "
-        "value equal to it, and on a later change keeps the stored value. true is refused "
-        "(BAD_CONFIG) with access=mirrored; a value is stored once every live process runs "
-        "the decision mining worker (503 OVERLOADED `rollout_incomplete`).",
+        "assignment takes the default for the source's origin, reported in `applied`, and on "
+        "a later change keeps the stored value.",
     )
     preview_sha256: str = Field(
         "",
@@ -5563,15 +5552,13 @@ class KnowledgeSourceWorkerAssignOutput(AudienceEcho):
     )
     applied: list[Applied] = Field(
         default_factory=list,
-        description="The options whose default the call took: `mine_decisions` sent as null "
-        "or as the default for the source's origin (`requested`) on the call that made the "
-        "source, with the switch stored (`served`) and the setting that chose it.",
+        description="The defaults the call that made the source took: a `mine_decisions` "
+        "entry with the switch stored (`served`) and the setting that chose it.",
     )
     mining_origin: str = Field(
         default="",
-        description="On the call that made the source, what its documents are mined as "
-        "(email for a mail source, else document), the origin its decision mining default "
-        "follows; '' on any other call and for a source whose documents are never mined.",
+        description="What the documents of the source this call made are mined as (email or "
+        "document); '' on a later call and for a source whose documents are never mined.",
     )
 
 

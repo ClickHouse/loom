@@ -1040,7 +1040,8 @@ export function extractorListing(
   return { extractors: entry?.extractors ?? null, defaults: list.extractor_defaults ?? null };
 }
 
-/** The mining switch's label, on the card's Decision mining block. */
+/** The mining switch's label: on the card's Decision mining block, the add form's mining
+ *  control, and a not-applied line that names `mine_decisions`. */
 export const MINE_DECISIONS_LABEL = "Mine decisions from these documents";
 /** What the switch does, under it. */
 export const MINE_DECISIONS_HELP =

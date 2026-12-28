@@ -2106,7 +2106,7 @@ async def handle_knowledge_source_list(
         input.org, input.namespace, found, entries, states, viewer, now, op="knowledge.source.list"
     )
     await _count_held(input.org, input.namespace, found, entries)
-    mail = await _mail_cards(found, op="knowledge.source.list")
+    mail = await _mail_cards(found, viewer, synced, op="knowledge.source.list")
     await _fill_mailboxes(found, entries, states, viewer, mail)
     await legal_holds.fill_sources(input.org, input.namespace, entries)
     _fill_governance(found, entries, views)
@@ -2259,22 +2259,26 @@ async def _facet_fields(org: str, namespace: str) -> list[FacetFieldDeclared] | 
 
 
 async def _mail_cards(
-    found: Sequence[KnowledgeSource], *, op: str
-) -> Mapping[tuple[str, str], str]:
+    found: Sequence[KnowledgeSource], viewer: _WorkerViewer, shown: Collection[str], *, op: str
+) -> Mapping[tuple[str, str], str] | None:
     """{(name, source_id): its card's mail fields} of the mail sources among `found`: one
-    read, for the mailboxes a namespace admin is shown and the origin of each assigned
-    source's mining view, which every caller is shown; none for a namespace with no
-    assigned source. A failed read answers {} and is noted."""
+    read, for the mailboxes a namespace admin is shown and the origin of the mining view of
+    each assigned source whose sync block the caller is shown (`shown`, by name); none
+    when the caller is shown neither. None when the read fails, noted as what the caller
+    loses: `mailboxes_unread` to an admin, else `mining_unread`."""
     assigned = [s for s in found if domain.is_assigned(s)]
     if not assigned:
+        return {}
+    admin = await viewer.admin(assigned[0])
+    if not admin and not any(s.name in shown for s in assigned):
         return {}
     try:
         return await catalog_store.read_mail(
             assigned[0].org, assigned[0].namespace, [(s.name, s.source_id) for s in assigned]
         )
     except Exception as e:  # noqa: BLE001 — the cards must not fail the sources' answer
-        degradations.partial(op, "mailboxes_unread", e)
-        return {}
+        degradations.partial(op, "mailboxes_unread" if admin else "mining_unread", e)
+        return None
 
 
 async def _fill_mailboxes(
@@ -2282,11 +2286,11 @@ async def _fill_mailboxes(
     entries: Sequence[KnowledgeSourceEntry | KnowledgeSourceInspectOutput],
     states: Mapping[str, Mapping[str, str]],
     viewer: _WorkerViewer,
-    cards: Mapping[tuple[str, str], str],
+    cards: Mapping[tuple[str, str], str] | None,
 ) -> None:
     """Each mail source's mailboxes, to a namespace admin: the card's mailboxes (`cards`,
-    `_mail_cards`) decided on the evidence and the facts of the last check, with the
-    card's attestations as they are now."""
+    `_mail_cards`; None when unread) decided on the evidence and the facts of the last
+    check, with the card's attestations as they are now."""
     if not cards or not await viewer.admin(found[0]):
         return
     for src, entry in zip(found, entries, strict=True):
@@ -2732,7 +2736,7 @@ async def handle_knowledge_source_inspect(
             "knowledge.source.inspect",
         )
         synced = {src.name} if _sync_block_shown(src, details) else set()
-        mail = await _mail_cards([src], op="knowledge.source.inspect")
+        mail = await _mail_cards([src], viewer, synced, op="knowledge.source.inspect")
         await _fill_mailboxes([src], [output], states, viewer, mail)
         if synced:
             counts = await _fill_mining(
@@ -3474,7 +3478,7 @@ async def _land_add(
             state_value="",
             detail={} if mirror else initial,
         )
-        await _insert_add_controls(src, controls)
+        await insert_add_controls(src, controls)
         await _insert_add_rules(src, rules)  # both before the row goes active
         if card_changes:
             await catalog_admin.insert_add_card(src, card_changes)
@@ -3656,7 +3660,7 @@ async def _insert_add_rules(src: KnowledgeSource, rules: Sequence[Rule]) -> None
     )
 
 
-async def _insert_add_controls(
+async def insert_add_controls(
     src: KnowledgeSource, asked: tuple[controls_domain.Controls, str] | None
 ) -> None:
     """The controls an add sets, in force before the source's first sync pass: written
@@ -5450,16 +5454,14 @@ async def _add_mining(
     default for a source never mined. Before any probe, the mining sent is checked
     (`_require_add_mining`) and options sent wait for every live process to mine within
     them (503 `rollout_incomplete`); a dry run stores nothing, so it does not wait."""
-    held = _added_source(input, kind, options, mirrored=mirrored)
-    _require_add_mining(input, held)
+    why = _require_add_mining(input, _added_source(input, kind, options, mirrored=mirrored))
     if input.mining is not None and not input.dry_run:
         await machines.require_fleet(ch.get_client(), mining.MINING_SPEND_MIGRATION)
-    why = mining.refusal(held)
     choice = mining_defaults.choose(
         mining_defaults.source_origin(kind),
         input.mine_decisions,
         refused=bool(why),
-        listed=settings.knowledge_mine_decisions_default_origin_set(),
+        listed=mining_defaults.listed_origins(settings.knowledge_mine_decisions_default_origins),
     )
     return choice, why
 
@@ -5482,19 +5484,20 @@ def _added_source(
     )
 
 
-def _require_add_mining(input: KnowledgeSourceAddInput, held: KnowledgeSource) -> None:
-    """Refuse the mining an add sends that the source it makes (`held`, `_added_source`)
-    cannot take, before any probe, a dry run's included: mining on or mining options for a
-    source whose documents are never mined (BAD_CONFIG with `mining.refusal`'s sentence,
-    reason the field sent), as an update and an assignment are; an option both sent and
-    reset (422 `mining_reset_conflict`); a selection naming a field its documents do not
-    carry (422 `mining_select_field`)."""
+def _require_add_mining(input: KnowledgeSourceAddInput, held: KnowledgeSource) -> str:
+    """Why the source an add makes (`held`, `_added_source`) is never mined ('' when it
+    may be, `mining.refusal`), once the mining the add sends is checked before any probe,
+    a dry run's included: mining on or mining options refused for a source never mined
+    (`mining.refuse`), as an update and an assignment are; an option both sent and reset
+    (422 `mining_reset_conflict`); a selection naming a field its documents do not carry
+    (422 `mining_select_field`)."""
     sent = input.mining
-    if (why := mining.refusal(held)) and (input.mine_decisions or sent is not None):
-        raise BadConfigError(why, reason="mine_decisions" if input.mine_decisions else "mining")
+    why = mining.refusal(held)
+    mining.refuse(why, input.mine_decisions, sent is not None)
     if sent is not None:
         controls_domain.require_unconflicted(sent.sent(), sent.reset)
         _require_select_fields(held, sent)
+    return why
 
 
 async def _added_mining_json(
@@ -5535,18 +5538,17 @@ def _require_mined(
     mine_decisions: bool | None,
     kind_options: KnowledgeSourceKindOptions | None,
     *,
-    reason: str = "mine_decisions",
+    options: KnowledgeSourceMiningOptions | None = None,
 ) -> None:
-    """Refuse turning mining on, or setting mining options, for a source whose documents
-    are never mined (`mining.refusal`), a native source judged with the `kind_options` the
-    call sends; `reason` names the field sent."""
-    if not mine_decisions:
+    """Refuse turning mining on, or setting mining `options`, for a source whose documents
+    are never mined (`mining.refuse`), a native source judged with the `kind_options` the
+    call sends."""
+    if not mine_decisions and options is None:
         return
     if domain.served(src):
         merged = {**src.kind_options, **sent_options(kind_options)}
         src = dataclasses.replace(src, kind_options=merged)
-    if why := mining.refusal(src):
-        raise BadConfigError(why, reason=reason)
+    mining.refuse(mining.refusal(src), mine_decisions, options is not None)
 
 
 # What a mining update may send: an assigned source's switch lives beside its options.
@@ -5581,12 +5583,7 @@ async def _set_mining(
     )
     sent = input.mining
     await require_source_admin(input.org, input.namespace)
-    _require_mined(
-        src,
-        bool(input.mine_decisions) or sent is not None,
-        None,
-        reason="mine_decisions" if input.mine_decisions else "mining",
-    )
+    _require_mined(src, input.mine_decisions, None, options=sent)
     if sent is not None:
         _require_select_fields(src, sent)
     await source_controls.require_controls_fleet(assigned=domain.is_assigned(src))
@@ -5595,20 +5592,7 @@ async def _set_mining(
         await machines.require_fleet(ch.get_client(), mining.MINING_SPEND_MIGRATION)
     async with sources_lease(input.org, input.namespace):
         fresh = await fresh_under_lease(src, "knowledge.source.update")
-        stored = await source_controls.stored_controls(fresh)
-        before = controls_domain.mining_options(stored.controls.mining_json)
-        after = before
-        if sent is not None:
-            after = controls_domain.merge_mining(before, sent.sent(), sent.reset)
-        if input.mine_decisions is not None:
-            after = mining_defaults.set_switch(after, input.mine_decisions)
-        if after != before:
-            await source_controls.write_controls(
-                fresh,
-                dataclasses.replace(stored.controls, mining_json=json.dumps(after, sort_keys=True)),
-                actor=writer_actor(),
-                raw_scope=stored.raw_scope,
-            )
+        await write_mining(fresh, sent, input.mine_decisions)
         if sent is not None and _REJUDGED & {*sent.sent(), *sent.reset}:
             # Read with sequential consistency: a skip the worker wrote just before is
             # reopened too (the worker checks the options again after its skips).
@@ -5620,6 +5604,45 @@ async def _set_mining(
                     time.time_ns(),
                 )
     return KnowledgeSourceUpdateOutput(name=fresh.name, **await card_update_registration(fresh))
+
+
+async def merged_mining(
+    src: KnowledgeSource, sent: KnowledgeSourceMiningOptions | None, switch: bool | None
+) -> tuple[controls_domain.StoredControls, dict[str, Any]] | None:
+    """`src`'s stored controls and its mining options with the options `sent` merged over
+    them (`merge_mining`) and the `switch` an admin sent (`mining_defaults.set_switch`),
+    either None for none; None when they hold both already."""
+    from server.knowledge.app import source_controls  # it imports this module
+
+    stored = await source_controls.stored_controls(src)
+    before = controls_domain.mining_options(stored.controls.mining_json)
+    after = before
+    if sent is not None:
+        after = controls_domain.merge_mining(before, sent.sent(), sent.reset)
+    if switch is not None:
+        after = mining_defaults.set_switch(after, switch)
+    return None if after == before else (stored, after)
+
+
+async def write_mining(
+    src: KnowledgeSource, sent: KnowledgeSourceMiningOptions | None, switch: bool | None
+) -> bool:
+    """Write `merged_mining`'s options to `src`'s controls row with its other controls
+    kept, under the sources lease the caller holds, and whether that wrote: a row that
+    holds them already writes nothing."""
+    from server.knowledge.app import source_controls  # it imports this module
+
+    merged = await merged_mining(src, sent, switch)
+    if merged is None:
+        return False
+    stored, after = merged
+    await source_controls.write_controls(
+        src,
+        dataclasses.replace(stored.controls, mining_json=json.dumps(after, sort_keys=True)),
+        actor=writer_actor(),
+        raw_scope=stored.raw_scope,
+    )
+    return True
 
 
 def _require_select_fields(src: KnowledgeSource, sent: KnowledgeSourceMiningOptions) -> None:
@@ -5692,15 +5715,15 @@ async def _fill_mining_views(
     views: Mapping[str, GovernanceView],
     shown: Collection[str],
     counts: Mapping[str, mining_store.Counts] | None,
-    mail: Mapping[tuple[str, str], str],
+    mail: Mapping[tuple[str, str], str] | None,
     *,
     op: str,
 ) -> None:
     """The `mining` view of each entry whose sync block the caller is shown (`shown`, by
     name): its mining options from the page's governance views, the page's mining `counts`
     (`_fill_mining`), each selected channel's name as the entry shows it, and the mail
-    sources among them by the page's cards (`mail`, `_mail_cards`; `mining_view.views`). A
-    failed read is noted for `op`."""
+    sources among them by the page's cards (`mail`, `_mail_cards`, None when unread;
+    `mining_view.views`). A failed read is noted for `op`."""
     picked = [(s, e) for s, e in zip(found, entries, strict=True) if s.name in shown]
     if not picked:
         return
@@ -5709,7 +5732,7 @@ async def _fill_mining_views(
         [(s, view.mining_json if (view := views.get(s.name)) else "") for s, _ in picked],
         {s.name: {c.id: c.name for c in e.channels if c.name} for s, e in picked},
         counts,
-        {sid for _, sid in mail},
+        None if mail is None else {sid for _, sid in mail},
         op=op,
     )
     for s, e in picked:

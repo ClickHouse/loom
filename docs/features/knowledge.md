@@ -5021,8 +5021,15 @@ worker subject takes it from the shape its first assignment declares (`email` fo
 makes the source is stored as sent: one other than its origin's default as set by an
 admin, and one equal to it as the default, which is what the add that confirms a Slack
 notice sends. A source whose documents are never mined (a mirrored one, a rolling Drive
-source) takes no default, stores off and refuses `true` (`BAD_CONFIG`). Changing the
-setting changes no stored source.
+source) takes no default, stores off and refuses `true` (`BAD_CONFIG`). The setting is
+live (`loom settings set knowledge_mine_decisions_default_origins meeting,chat`), and
+changing it changes no stored source.
+
+A switch sent to `knowledge.source.worker_assign` is stored once every live process runs
+the decision mining worker (`OVERLOADED`, `rollout_incomplete` before). Before then the
+call that makes a source stores no default, so the source reads off, and the answer names
+`mining_default_unset` in `degraded`; send `mine_decisions` on a later call once the
+rollout ends.
 
 An add or a first assignment that took the default names it in `applied`
 (`{"field": "mine_decisions", "requested": null, "served": false, "setting":
@@ -5163,7 +5170,10 @@ found (`discovering`); a source whose switch is off answers 0 and false for them
 costs no read. Of those sources, one whose documents are never mined answers
 `not_mined`, the sentence that says why: a client reads it first, since the view's other
 fields are left at their zero values. A failed read of the spend or of the discovery
-state leaves its figures at 0 and names `mining_unread` in `degraded`. A switch sent to
+state leaves its figures at 0 and names `mining_unread` in `degraded`. A failed read of
+the mail sources' cards leaves the `origin` and `default_reason` of a source assigned to
+a worker subject empty, since its card's shape decides its origin, and names
+`mining_unread`, or `mailboxes_unread` to a namespace administrator. A switch sent to
 a source assigned to a worker subject, by `knowledge.source.update` or a later
 `knowledge.source.worker_assign`, stores `set_by_admin` with it, and one the source
 holds already writes nothing and keeps its reason. A native source's switch lives apart

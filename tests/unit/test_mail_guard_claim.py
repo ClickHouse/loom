@@ -437,7 +437,8 @@ async def test_list_and_inspect_show_the_mailboxes_to_an_admin_alone(
     states = {src.name: {"detail": json.dumps({mail_guard.STATE_KEY: checked})}}
     entry: Any = SimpleNamespace(mailboxes=None)
     viewer: Any = _Viewer(admin)
-    cards = await source_ops._mail_cards([src], op="knowledge.source.list")
+    # Shown the source's sync block, a reader's page reads the cards for its mining view.
+    cards = await source_ops._mail_cards([src], viewer, {src.name}, op="knowledge.source.list")
     await source_ops._fill_mailboxes([src], [entry], states, viewer, cards)
     if not admin:
         assert entry.mailboxes is None
@@ -494,7 +495,7 @@ def test_a_mailbox_refused_at_a_later_pass_stops_syncing_and_keeps_its_threads(
     entry: Any = SimpleNamespace(mailboxes=None)
     states = {src.name: world.states[src.name]}
     viewer: Any = _Viewer(True)
-    cards = asyncio.run(source_ops._mail_cards([src], op="knowledge.source.list"))
+    cards = asyncio.run(source_ops._mail_cards([src], viewer, set(), op="knowledge.source.list"))
     asyncio.run(source_ops._fill_mailboxes([src], [entry], states, viewer, cards))
     assert [(m.verdict, m.rule, m.text) for m in entry.mailboxes or []] == [
         ("refused", "person_address", rules.CARD_TEXT["person_address"])
@@ -504,19 +505,22 @@ def test_a_mailbox_refused_at_a_later_pass_stops_syncing_and_keeps_its_threads(
 async def test_the_cards_are_read_once_for_the_mailboxes_and_the_mining_view(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a mail source's card, which its mining view needs for every caller, is
-    not read in one read, when a reader who is no admin is shown its mailboxes, when a
-    namespace with no assigned source costs a read, or when a failed read fails the
-    sources' answer instead of being noted."""
+    """Fails when a mail source's card, which its mining view needs for a caller shown its
+    sync block, is not read in one read, when a reader who is no admin is shown its
+    mailboxes, when a caller shown neither, or a namespace with no assigned source, costs
+    a read, or when a failed read fails the sources' answer instead of being noted as what
+    the caller loses."""
     source = _MailSource(world, monkeypatch, A)
-    src, reader = source.src, cast(Any, _Viewer(False))
-    cards = await source_ops._mail_cards([src], op="knowledge.source.list")
-    assert set(cards) == {(src.name, src.source_id)} and len(source.reads) == 1
+    src, reader, admin = source.src, cast(Any, _Viewer(False)), cast(Any, _Viewer(True))
+    cards = await source_ops._mail_cards([src], reader, {src.name}, op="knowledge.source.list")
+    assert cards is not None and set(cards) == {(src.name, src.source_id)}
+    assert len(source.reads) == 1
     entry: Any = SimpleNamespace(mailboxes=None)
     await source_ops._fill_mailboxes([src], [entry], {}, reader, cards)
     assert entry.mailboxes is None
+    assert await source_ops._mail_cards([src], reader, set(), op="knowledge.source.list") == {}
     native = dataclasses.replace(src, worker_subject="")
-    assert await source_ops._mail_cards([native], op="knowledge.source.list") == {}
+    assert await source_ops._mail_cards([native], admin, set(), op="knowledge.source.list") == {}
     assert len(source.reads) == 1
 
     async def unread(*_: Any, **__: Any) -> dict[Any, str]:
@@ -527,5 +531,7 @@ async def test_the_cards_are_read_once_for_the_mailboxes_and_the_mining_view(
     monkeypatch.setattr(
         source_ops.degradations, "partial", lambda op, reason, *_: noted.append((op, reason))
     )
-    assert await source_ops._mail_cards([src], op="knowledge.source.inspect") == {}
-    assert noted == [("knowledge.source.inspect", "mailboxes_unread")]
+    op = "knowledge.source.inspect"
+    assert await source_ops._mail_cards([src], admin, set(), op=op) is None
+    assert await source_ops._mail_cards([src], reader, {src.name}, op=op) is None
+    assert noted == [(op, "mailboxes_unread"), (op, "mining_unread")]

@@ -142,7 +142,7 @@ from server.knowledge.domain.sources import (
 from server.knowledge.store import sources as store
 from server.knowledge.store.catalog import CardRow
 from server.knowledge.store.source_retirements import ACCESS_CHANGED
-from server.memory.app.provenance import writer_actor
+from server.observability import degradations
 from server.observability.invocation import call_transport
 from server.settings import PERMISSION_LAG_CAP_SETTING, settings
 
@@ -818,9 +818,8 @@ class _Mining:
 
 def _require_minable(input: WorkerAssignFields, plan: _Plan) -> None:
     """Refuse `mine_decisions: true` for a source whose documents are never mined, a
-    mirrored one (BAD_CONFIG with `mining.refusal`'s sentence)."""
-    if input.mine_decisions and (why := mining.refusal(plan.row)):
-        raise BadConfigError(why, reason="mine_decisions")
+    mirrored one (`mining.refuse`)."""
+    mining.refuse(mining.refusal(plan.row), input.mine_decisions)
 
 
 def _later_switch(input: WorkerAssignFields, plan: _Plan) -> bool | None:
@@ -839,8 +838,10 @@ async def _mining_of(input: KnowledgeSourceWorkerAssignInput, plan: _Plan) -> _M
     call stores only a switch it sends that the source does not hold, set by an admin
     (`mining_defaults.set_switch`). A sent switch waits for every live process to mine
     assigned sources (503 `rollout_incomplete`); a default is stored once this process
-    last saw every live one do so (`fleet_at_cached`) and before then stores nothing, so
-    the source reads off. A source whose documents are never mined stores none."""
+    last saw every live one do so (`fleet_at_cached`, false too when the fleet is unread)
+    and before then stores nothing, so the source reads off, and the answer names
+    `mining_default_unset` in `degraded`. A source whose documents are never mined stores
+    none."""
     _require_minable(input, plan)
     sent = input.mine_decisions
     if not plan.created or mining.refusal(plan.row):
@@ -852,12 +853,13 @@ async def _mining_of(input: KnowledgeSourceWorkerAssignInput, plan: _Plan) -> _M
     if sent is not None:
         await machines.require_fleet(ch.get_client(), mining.DECISION_MINING_MIGRATION)
     elif not await instances.fleet_at_cached(mining.DECISION_MINING_MIGRATION):
+        degradations.partial("knowledge.source.worker_assign", "mining_default_unset")
         return _Mining(origin=origin)
     choice = mining_defaults.choose(
         origin,
         sent,
         refused=False,
-        listed=settings.knowledge_mine_decisions_default_origin_set(),
+        listed=mining_defaults.listed_origins(settings.knowledge_mine_decisions_default_origins),
     )
     return _Mining(
         keys=mining_defaults.switch_options(choice),
@@ -869,41 +871,16 @@ async def _mining_of(input: KnowledgeSourceWorkerAssignInput, plan: _Plan) -> _M
 async def _write_mining(plan: _Plan, mined: _Mining) -> bool:
     """Store `mined` in the mining options of `plan`'s source under the sources lease, and
     whether that wrote: a new controls row of the defaults with its keys for a source the
-    assignment makes, else a later call's switch in the stored row with every other
-    control and mining key kept; a row that already holds that switch writes nothing."""
+    assignment makes, else a later call's switch (`source_ops.write_mining`)."""
     row = plan.row
     if mined.keys is not None:
         defaults = controls_domain.defaults(row.kind, row.source_id)
         mining_json = json.dumps(mined.keys, sort_keys=True)
-        await source_ops._insert_add_controls(
+        await source_ops.insert_add_controls(
             row, (dataclasses.replace(defaults, mining_json=mining_json), "")
         )
         return True
-    if mined.switch is None:
-        return False
-    merged = await _merged_mining(row, mined.switch)
-    if merged is None:
-        return False
-    stored, after = merged
-    await source_controls.write_controls(
-        row,
-        dataclasses.replace(stored.controls, mining_json=json.dumps(after, sort_keys=True)),
-        actor=writer_actor(),
-        raw_scope=stored.raw_scope,
-    )
-    return True
-
-
-async def _merged_mining(
-    row: KnowledgeSource, on: bool
-) -> tuple[controls_domain.StoredControls, dict[str, Any]] | None:
-    """The stored controls of the existing source `row` and its mining options with the
-    switch `on` an admin sent (`mining_defaults.set_switch`); None when they hold it
-    already."""
-    stored = await source_controls.stored_controls(row)
-    before = controls_domain.mining_options(stored.controls.mining_json)
-    after = mining_defaults.set_switch(before, on)
-    return None if after == before else (stored, after)
+    return mined.switch is not None and await source_ops.write_mining(row, None, mined.switch)
 
 
 async def _require_bound_over_mcp(request: _Request) -> KnowledgeSource:
@@ -961,7 +938,9 @@ async def handle_knowledge_source_worker_assign_preview(
     mail = await _mail(plan, stored, sent, write=False)
     card = catalog_admin.changes_card(stored, {**owner, **mail.changes})
     later = _later_switch(input, plan)
-    switched = later is not None and await _merged_mining(plan.row, later) is not None
+    switched = (
+        later is not None and await source_ops.merged_mining(plan.row, None, later) is not None
+    )
     # The rule list and inspect answer for the stored row, so the source then shows it.
     config, _items = decode_assigned_source(plan.row)
     rule = source_ops._access_rule(plan.row, items_shown=True, assignment=config)

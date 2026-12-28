@@ -283,7 +283,7 @@ async def add(
             source_id=str(uuid.uuid4()),
             config=config,
             items=items,
-            # Mirrored, so never mined: no default, and the switch stored off.
+            # Mirrored, so never mined: no default applies.
             mine_decisions=False,
             access=domain.MIRRORED_ACCESS,
             credential_mode="crawl",
