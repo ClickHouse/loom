@@ -119,7 +119,7 @@ _placement_reads: dict[str, asyncio.Task[str | None]] = {}
 
 _HOLDS = "SELECT 1 FROM loom.tenancy WHERE org = $1 AND state = 'held'"
 # The request paths that only take access away, served while an org's writes are fenced.
-# The store's fence passes their writes there (schemas/pg_migrations/188_org_move.sql),
+# The store's fence passes their writes there (schemas/pg_migrations/191_org_move.sql),
 # and refuses the widening a call of them may also ask for (a model-call switch-on).
 REVOCATIONS = frozenset(
     {
