@@ -794,7 +794,8 @@ async def test_a_take_closes_the_newest_batch_below_its_epoch(fakes: _Fakes, lan
         assert [(h["content_version"], h["state"], h["head_version"]) for h in withdrawn] == [
             (200, "withdrawn", cb.head_version(5, 0))
         ]
-    assert "pass_marks" in _tables(fakes)
+    # The mark first, then the withdrawn heads.
+    assert _tables(fakes) == ["pass_marks", "heads", "log"]
     [closing] = _logs(fakes)
     assert (closing.kind, closing.head_version, closing.prev_landed) == ("closing", at, landed)
     assert cb.rows_of(closing.payload).get("heads", []) == cb.rows_of(
@@ -848,8 +849,8 @@ async def test_a_takes_withdrawn_heads_carry_the_placement_guard(
         await cw.close_epoch(b, "shard")  # type: ignore[arg-type]
     assert e.value.extra["reason"] == "namespace_moved"
     assert guards == [content_placement.head_guard(DIRECTORY)]
-    # Refused: no recount mark or closing record, and the next take closes it again.
-    assert _tables(fakes) == [] and b.key not in cw._writers.buckets
+    # Refused after the recount mark: no closing record, and the next take closes it again.
+    assert _tables(fakes) == ["pass_marks"] and b.key not in cw._writers.buckets
 
 
 async def test_a_holder_past_the_last_batch_closes_its_epoch_and_starts_the_next(

@@ -100,7 +100,8 @@ keeps its acknowledged head. These heads carry the placement guard of every head
 ([the batch](#the-batch), step 5). With no row below its epoch, the bucket's rows left with
 the table's TTL ([the batch log](#the-batch-log)), so whether the last batch landed is
 unknown; the rows of a batch that did not land then keep no head, and no read serves them.
-In both cases the namespace is marked for the recount of its term counts.
+In both cases the namespace is first marked for the recount of its term counts, before any
+`withdrawn` head is written.
 
 A holder closes a batch of its own whose log was written and whose heads did not land (a row
 or head insert that failed, a placement refusal, a cut connection), or whose recount mark
