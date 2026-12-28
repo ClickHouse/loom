@@ -245,12 +245,14 @@ export function SettingsTab({
   id,
   canEdit = false,
   operator = false,
+  initialRefreshAt = null,
   onChanged,
 }: {
   id: CodeId;
   canEdit?: boolean;
   operator?: boolean;
-  onChanged?: () => void;
+  initialRefreshAt?: number | null;
+  onChanged?: (deadline: number) => void;
 }) {
   const [editing, edit] = useState<EditableRow | null>(null);
   // undefined while the read is out; null when the server answers none.
@@ -258,7 +260,7 @@ export function SettingsTab({
   const [error, setError] = useState<unknown>(null);
   const [attempt, retry] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
-  const [refreshAt, setRefreshAt] = useState<number | null>(null);
+  const [refreshAt, setRefreshAt] = useState(initialRefreshAt);
 
   // The first read after saving can hit a replica that still has the old entry.
   // Read once more after the refresh interval, without disturbing an open editor.
@@ -362,10 +364,11 @@ export function SettingsTab({
               `${editing.name} saved for ${id.namespace}. ${refresh_pending ? "Refresh pending. " : ""}Replicas pick up the change within ${effective_within_s} seconds.`,
             );
             edit(null);
-            setRefreshAt(Date.now() + effective_within_s * 1000);
+            const deadline = Date.now() + effective_within_s * 1000;
+            setRefreshAt(deadline);
             setRefreshing(true);
             retry((n) => n + 1);
-            onChanged?.();
+            onChanged?.(deadline);
           }}
         />
       )}

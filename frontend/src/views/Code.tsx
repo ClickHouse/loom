@@ -2284,6 +2284,28 @@ function RepoDetail({
   onJoined: () => void;
 }) {
   const id: CodeId = { org: repo.org, namespace: repo.namespace };
+  // A replica can answer with the old entry even after a successful save. Keep
+  // the refresh deadline here so switching tabs cannot cancel it.
+  const entryKey = JSON.stringify([repo.org, repo.namespace, repo.repo, repo.repo_key, repo.branch]);
+  const [deadlines, setDeadlines] = useState<Record<string, number | null>>({});
+  const refreshAt = deadlines[entryKey] ?? null;
+  const statusKey = indexStatusKey(id);
+  const settingsSaved = (deadline: number) => {
+    forgetShared(statusKey);
+    setDeadlines((all) => ({ ...all, [entryKey]: deadline }));
+    onJoined();
+  };
+  useEffect(() => {
+    if (refreshAt === null) return;
+    const timer = window.setTimeout(
+      () => {
+        forgetShared(statusKey);
+        setDeadlines((all) => ({ ...all, [entryKey]: null }));
+      },
+      Math.max(0, refreshAt - Date.now()),
+    );
+    return () => window.clearTimeout(timer);
+  }, [entryKey, refreshAt, statusKey]);
   const f = freshness(repo, stageLabel(repo)?.title);
   const actions = useJoinActions(onJoined);
   const [joinTarget, setJoinTarget] = useState<{ repo: CodeRepoSummary; role: RepoRole } | null>(null);
@@ -2423,11 +2445,19 @@ function RepoDetail({
           <CatchUpTab key={repo.namespace} id={id} onOpenPr={openPr} />
         </Tabs.Content>
         <Tabs.Content value="settings">
-          <RepositorySettings key={repo.namespace} id={id} repo={repo} selfService={selfService} onChanged={onJoined} />
+          <RepositorySettings
+            key={entryKey}
+            id={id}
+            repo={repo}
+            selfService={selfService}
+            initialRefreshAt={refreshAt}
+            onChanged={settingsSaved}
+          />
         </Tabs.Content>
         <Tabs.Content value="access">
           <AccessTab
-            key={repo.namespace}
+            key={entryKey}
+            settling={refreshAt !== null}
             id={id}
             siblings={siblings}
             repo={repo}
@@ -2629,20 +2659,26 @@ function RepositorySettings({
   id,
   repo,
   selfService,
+  initialRefreshAt,
   onChanged,
 }: {
   id: CodeId;
   repo: CodeRepoSummary;
   selfService: boolean;
-  onChanged: () => void;
+  initialRefreshAt: number | null;
+  onChanged: (deadline: number) => void;
 }) {
   const reason = useRepoActionReason(id, repo, "code.repo.update");
   const operator = useStore((s) => isAuthDisabled() || hasPlatformAdminClaim(s.whoami));
-  const saved = () => {
-    forgetShared(indexStatusKey(id));
-    onChanged();
-  };
-  return <SettingsTab id={id} canEdit={selfService && reason === null} operator={operator} onChanged={saved} />;
+  return (
+    <SettingsTab
+      id={id}
+      canEdit={selfService && reason === null}
+      operator={operator}
+      initialRefreshAt={initialRefreshAt}
+      onChanged={onChanged}
+    />
+  );
 }
 
 export function HealthTab({ id, repo }: { id: CodeId; repo: CodeRepoSummary }) {
@@ -3873,6 +3909,7 @@ export function AccessTab({
   siblings = [],
   repo: repoRow,
   selfService = true,
+  settling = false,
   onRetired,
   onChanged,
 }: {
@@ -3881,6 +3918,7 @@ export function AccessTab({
   repo?: CodeRepoSummary;
   /** Whether the page retires a configured index here (`code.repos`' `self_service`). */
   selfService?: boolean;
+  settling?: boolean;
   onRetired?: () => void;
   /** The repository list's re-read, after a retirement that left this branch. */
   onChanged?: () => void;
@@ -3902,15 +3940,20 @@ export function AccessTab({
   const [busy, setBusy] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
-  const load = useCallback(
-    (signal?: AbortSignal, live: () => boolean = () => true) => {
-      // Shared with the Health tab — one code.index_status per repository page.
+  useAbortableEffect(
+    (_, live) => {
       sharedIndexStatus(id)
         .then((s) => {
           // The status summary can predate the edit. Settings come from this read.
           if (live()) setOrgReadable(s.settings?.org_readable ?? !!s.org_readable);
         })
         .catch(() => {});
+    },
+    [id.org, id.namespace, settling],
+  );
+
+  const load = useCallback(
+    (signal?: AbortSignal, live: () => boolean = () => true) => {
       getNamespace(id, { signal })
         .then((n) => {
           if (live()) setNs(n);
@@ -4228,6 +4271,11 @@ export function AccessTab({
                 </div>
               )}
             </div>
+            {settling && (
+              <p role="status" className="mt-3 text-sm text-text-muted">
+                The join rule may still show the previous read access while replicas refresh.
+              </p>
+            )}
             {orgReadable && (
               <Alert
                 className="mt-3"

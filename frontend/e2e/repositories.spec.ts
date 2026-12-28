@@ -902,9 +902,11 @@ test("a maintainer changes only the branch's dependencies in Settings", async ({
 });
 
 test("Access reads the branch setting again after a maintainer changes org-wide reading", async ({ page }) => {
+  await page.clock.install();
   const row = await installBranchMaintainer(page);
   const { namespace } = row;
   let readable = false;
+  let refreshed = false;
   await page.route("**/v1/namespace.get", (route) =>
     route.fulfill({
       json: namespaceInfo(namespace, { kind: "code", join_policy: "closed", effective_join_policy: "closed" }),
@@ -914,12 +916,12 @@ test("Access reads the branch setting again after a maintainer changes org-wide 
   // The server can still have the old top-level flag cached when the entry has changed.
   await page.route("**/v1/code.index_status", (route) =>
     route.fulfill({
-      json: { ...row, org_readable: false, settings: { ...repoSettings(row), org_readable: readable } },
+      json: { ...row, org_readable: false, settings: { ...repoSettings(row), org_readable: refreshed && readable } },
     }),
   );
   await page.route("**/v1/code.repo.update", (route) => {
     readable = route.request().postDataJSON().org_readable;
-    return route.fulfill({ json: { effective_within_s: 30, refresh_pending: false, changed: ["org_readable"] } });
+    return route.fulfill({ json: { effective_within_s: 30, refresh_pending: true, changed: ["org_readable"] } });
   });
   await page.goto("/repositories?repo=code-clickhouse&tab=access");
   const rule = page.getByRole("region", { name: "How people join" });
@@ -931,5 +933,28 @@ test("Access reads the branch setting again after a maintainer changes org-wide 
   await dialog.getByRole("button", { name: "Save" }).click();
   await expect(dialog).toBeHidden();
   await page.getByRole("tab", { name: "Access" }).click();
+  await expect(rule.getByText(/while replicas refresh/)).toBeVisible();
+  refreshed = true;
+  await page.clock.fastForward(31_000);
   await expect(rule.getByText(/Every member of the org can read this branch/)).toBeVisible();
+});
+
+test("a replacement entry with the same namespace drops the open settings draft", async ({ page }) => {
+  await page.clock.install();
+  const row = await installBranchMaintainer(page);
+  let branch = row.branch;
+  await page.route("**/v1/code.repos", (route) => route.fulfill({ json: { repos: [{ ...row, branch }] } }));
+  await page.route("**/v1/code.index_status", (route) =>
+    route.fulfill({ json: { ...row, branch, settings: repoSettings({ ...row, branch }) } }),
+  );
+  await page.goto("/repositories?repo=code-clickhouse&tab=settings");
+  await page.getByRole("button", { name: "Change Depends on" }).click();
+  const dialog = page.getByRole("dialog", { name: "Change Depends on" });
+  await dialog.getByRole("textbox").fill("code-library");
+  branch = "replacement";
+  await page.clock.fastForward(121_000);
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole("table", { name: "This branch settings" }).getByText("replacement")).toBeVisible();
+  await page.getByRole("button", { name: "Change Depends on" }).click();
+  await expect(dialog.getByRole("textbox")).toHaveValue("");
 });
