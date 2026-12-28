@@ -463,8 +463,8 @@ class ValidationError(LoomServerError):
     reasons on the entry it refuses, the others stored, and `labelled_entries_over_limit`
     on each entry past the first 200 of a `memory.bulk_set` or `knowledge.bulk_add` call to
     be written alone for their labels, which another call writes. `memory.append_batch`
-    answers `per_item_append` for a batch that per-item reads attribute, which its one
-    commit would store for every reader of the namespace; nothing was appended.
+    answers `per_item_label_over_limit` and `person_entry_user` for the whole batch, whose
+    entries take one outcome; nothing was appended.
     `procedure.evolve`, `procedure.revise` and `procedure.fork` answer it with `reason`
     `procedure_unreadable` and the `fields` at fault for a stored procedure that holds
     its `revision`, `steps`, `tags`, `metadata` or `graph`, or a bookkeeping record of

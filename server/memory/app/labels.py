@@ -39,10 +39,10 @@ answer says which (`row_fields`, `per_item_applied`). A revision keeps the items
 version it replaces (`with_revised_items`). Nothing carrying items is stored before every
 live build reads and erases such rows (`per_item_ready`). A task or run line (`line_label`)
 and a conversation turn (`turn_label`) take that outcome alone, with no namespace entry.
-An op marked `per_item_only` (`memory.set_from_messages`) takes that outcome alone too,
-with no label from its writer's reads; `attribution_of` tells whether any per-item read
-stores its request's rows apart, and under which user, and refuses, before anything is
-written, where each of its rows' writes would refuse.
+An op marked `per_item_only` (`memory.set_from_messages`, `memory.append_batch`) takes
+that outcome alone too, with no label from its writer's reads; `attribution_of` tells
+whether any per-item read stores its request's rows apart, and under which user, and
+refuses, before anything is written, where each of its rows' writes would refuse.
 
 A derivation leg, a worker or step that writes rows built from stored rows for no request,
 labels them through `derive_label`, from what each source row passes on
