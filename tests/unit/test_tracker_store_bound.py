@@ -781,8 +781,8 @@ async def test_a_duplicate_check_binds_its_source_once_and_answers_the_refusal_o
     """A duplicate check of a namespace its source's look-up does not find answers as for a
     tracker that cannot serve, every leg down as not configured, after that one look-up,
     also where a binding of the namespace is registered after it. For that answer no fit is
-    read, no statement is sent, no scope is built, nothing is embedded and no row or cursor
-    of the index is read or written."""
+    read, its tracker source sends no statement, no scope is built, nothing is embedded and
+    no row or cursor of the index is read or written."""
     world = _vector_world(monkeypatch, views=views, rows=INDEXED, cursor=PASSED_AT)
     registry_sources.reset_for_tests()  # this process's snapshot lacks the namespace
     gate = _Registering(respond=_changed_since, finds_at=finds_at)

@@ -373,11 +373,11 @@ class SourceBase:
         store this process's snapshot names. Nothing here reads the store itself. The look-up
         of a namespace the snapshot lacks (`_look_up`) and the read of the binding's row are
         each made once for the instance, under the lock that readers gathered on one source
-        wait on. Raises `TrackerUnavailable` when the namespace is not configured after the
-        look-up or the binding's row is gone, retired or cannot be read: that refusal is kept
-        for every reader of the request, and the next request looks up and reads again. The
-        kill switch is read first at every bind, so turning it off stops the reads a request
-        has left, and its refusal is not kept."""
+        wait on. One that is cancelled keeps nothing, and the next bind makes it again.
+        Raises `TrackerUnavailable` when the namespace is not configured after the look-up or
+        the binding's row is gone, retired or cannot be read: that refusal is kept for every
+        reader of the request, and the next request looks up and reads again. The kill switch
+        is read first at every bind, and its refusal is not kept."""
         require_live_serve()
         async with self._bind_lock:
             if self._bound:

@@ -353,7 +353,8 @@ async def test_readers_gathered_on_one_source_wait_for_its_one_look_up(
     registry, monkeypatch
 ) -> None:
     """Readers gathered on a source whose namespace the snapshot lacks wait for one look-up:
-    the registry is refreshed once, and each reader is refused."""
+    the registry is refreshed once, and each reader is refused with the one refusal the
+    source keeps."""
     registry_sources.reset_for_tests([])
     registry.row = None
     recorded = registry_sources.refresh_db_sources
@@ -372,15 +373,44 @@ async def test_readers_gathered_on_one_source_wait_for_its_one_look_up(
     refused = await asyncio.gather(*readers, return_exceptions=True)
     assert len(refused) == 3 and all(isinstance(e, TrackerUnavailable) for e in refused)
     assert all("is not a configured tracker namespace" in str(e) for e in refused)
+    assert refused[0] is refused[1] is refused[2]
     assert registry.refreshes == [False] and registry.point_reads == []
+
+
+async def test_a_look_up_cancelled_under_way_keeps_nothing_for_its_source(
+    registry, monkeypatch
+) -> None:
+    """A reader cancelled while the look-up of its source is under way keeps nothing and
+    frees the lock of the bind: the next reader of that source looks the namespace up and
+    binds."""
+    registry_sources.reset_for_tests([])
+    registry.row = _switched()
+    recorded = registry_sources.refresh_db_sources
+    reached, held = asyncio.Event(), asyncio.Event()
+
+    async def refresh_held(*, force: bool = False, ch: Any | None = None) -> Any:
+        reached.set()
+        await held.wait()
+        return await recorded(force=force, ch=ch)
+
+    monkeypatch.setattr(registry_sources, "refresh_db_sources", refresh_held)
+    s = _source()
+    cancelled = asyncio.create_task(s.reads_loom())
+    await asyncio.wait_for(reached.wait(), 1)
+    cancelled.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await cancelled
+    held.set()
+    assert await asyncio.wait_for(s.reads_loom(), 1)
+    assert registry.refreshes == [False] and len(registry.point_reads) == 1
 
 
 async def test_the_kill_switch_is_read_at_every_bind_and_its_refusal_is_not_kept(
     registry, monkeypatch
 ) -> None:
     """The kill switch is read first at every bind of a source, before the look-up and on
-    a source that is bound, and its refusal is not kept: a source refused while the switch
-    is off binds once it is on, and a bound source refuses while it is off."""
+    a source that is bound, and its refusal is not kept: a bound source refuses while it
+    is off."""
     registry_sources.reset_for_tests([])
     registry.row = _switched()
     s = _source()
