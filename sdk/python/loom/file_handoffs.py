@@ -122,10 +122,11 @@ def _default_candidate(catalog: FileCatalog, link: Link) -> bool:
 
 
 def can_pair(catalog: FileCatalog, query: str, terms: _Terms) -> bool:
-    if file_local_calls.possible(catalog):
-        return bool(file_call_defaults.request(query) or file_result_uses.request(query, terms))
-    if catalog._links and file_call_defaults.request(query):
-        return any(_default_candidate(catalog, e) for e in catalog._links)
+    if (catalog._links or catalog._links_omitted) and file_call_defaults.request(query):
+        return any(
+            _default_candidate(catalog, e)
+            for e in catalog._links or file_local_calls.probes(catalog)
+        )
     if catalog._links and file_conflicts.matches(catalog, query):
         return True
     if catalog._links and (choice := tail_request(query)):
@@ -137,8 +138,27 @@ def can_pair(catalog: FileCatalog, query: str, terms: _Terms) -> bool:
             and link.target.path != link.caller.path
             for link in catalog._links
         )
-    if catalog._links and (flow := file_result_uses.request(query, terms)):
-        return any(file_result_uses.candidate(link, flow, terms) for link in catalog._links)
+    if (catalog._links or catalog._links_omitted) and (
+        flow := file_result_uses.request(query, terms)
+    ):
+        if catalog._links_omitted and isinstance(flow, file_version_aliases.Request):
+            return any(
+                file_local_calls.probes(
+                    catalog,
+                    caller_name=lambda name: name.strip("_") == flow.caller,
+                    target_name=lambda name: name.strip("_") == flow.target,
+                )
+            )
+        if catalog._links_omitted and isinstance(
+            flow, (file_result_uses.Request, file_result_uses.Encoding)
+        ):
+            return any(
+                file_local_calls.probes(catalog, target_name=lambda name: flow.names(name, terms))
+            )
+        return any(
+            file_result_uses.candidate(link, flow, terms)
+            for link in catalog._links or file_local_calls.probes(catalog)
+        )
     if not catalog._links or not (req := _request(query, terms)):
         return False
     words = req.report | req.first | req.second

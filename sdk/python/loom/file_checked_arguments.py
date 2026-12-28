@@ -13,6 +13,7 @@ from loom import file_bindings
 from loom.file_flow_roles import module_import, package_names
 from loom.file_intent import paired_locations
 from loom.file_keyed_records import private, replacements
+from loom.file_local_calls import probes
 from loom.file_lookups import _assigned, _body, _function, _params
 from loom.file_selection import _OTHER_INTENT, _locations, _ordered_anchors, _parts, _root
 from loom.file_subjects import _direct_import, _module_path, _scope
@@ -186,6 +187,24 @@ def _named_receiver(name: str) -> str:
     return source.removeprefix("bind_to_") if source.startswith("bind_to_") else ""
 
 
+def _possible(catalog: FileCatalog, req: Request) -> Iterator[_Candidate]:
+    if not catalog._links_omitted:
+        yield from _candidates(catalog)
+        return
+
+    def caller(name: str) -> bool:
+        return req.check != "sequence" or any(
+            req.owner == _digest(_actor(op)) for op in _parts(name)
+        )
+
+    for link in probes(catalog, caller_name=caller):
+        if link.caller.qualified.count("::") == 2 and (
+            "bind" in link.caller.name.lower()
+            or any(w in link.target.name.lower() for w in ("sequence", "batch", "bulk", "callable"))
+        ):
+            yield from _candidates(catalog, (link,))
+
+
 def paths(
     catalog: FileCatalog, query: str, evidence: tuple[Site, ...] | None = None
 ) -> tuple[str, ...] | None:
@@ -196,7 +215,7 @@ def paths(
         query = _UNREAD.sub("", query, count=1)
     if evidence is None:
         operations: set[tuple[str, str]] | None = None
-        for link, owner, check in _candidates(catalog):
+        for link, owner, check in _possible(catalog, req):
             if req.check != check:
                 continue
             if check == "sequence":

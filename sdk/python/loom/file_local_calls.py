@@ -4,30 +4,128 @@ from __future__ import annotations
 
 import ast
 from collections import Counter
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from functools import cache
 from typing import TYPE_CHECKING
 
 from loom.file_flow_roles import module_import, package_names
 from loom.file_links import Link
 from loom.file_subjects import _direct_import, _module_path
-from loom.file_validators import _package
+from loom.file_validators import _bindings, _package
 
 if TYPE_CHECKING:
     from loom.file_catalog import FileCatalog, _Declaration
 
 
-def possible(catalog: FileCatalog) -> bool:
-    """Only the full, opted-in listing distinguishes omission from an empty result."""
+def _rows(catalog: FileCatalog) -> dict[str, _Declaration]:
     if not catalog._links_omitted or catalog._links:
-        return False
+        return {}
     paths = set(catalog.source_paths)
     if not paths or any(not path.endswith(".py") for path in paths):
-        return False
+        return {}
     if sum(m.size_bytes or 0 for m in catalog._modules) > 1024 * 1024:
-        return False
-    siblings = Counter(_package(p) for p in paths if p != _package(p))
-    return any(root in paths and count >= 2 for root, count in siblings.items())
+        return {}
+    eligible = {
+        p for p in paths if p != _package(p) and _package(p) in paths and _module_path(p, paths)
+    }
+    declarations = [d for group in catalog._owners.values() for d in group]
+    counts = Counter(d.qualified for d in declarations)
+    rows = {
+        d.qualified: d
+        for d in declarations
+        if d.path in eligible and counts[d.qualified] == 1 and d.tier == "treesitter"
+    }
+    # Bound preliminary name checks as well as parsing. No partial candidate lists.
+    callers = Counter(_package(d.path) for d in rows.values() if d.kind in ("function", "method"))
+    targets = Counter(_package(d.path) for d in rows.values() if _top_level(d))
+    if not 0 < sum(n * targets[root] for root, n in callers.items()) <= 131072:
+        return {}
+    return rows
+
+
+def _top_level(row: _Declaration) -> bool:
+    return (
+        row.kind == "function"
+        and row.qualified == row.path[:-3].replace("/", ".") + "::" + row.name
+    )
+
+
+def probes(
+    catalog: FileCatalog,
+    *,
+    caller_name: Callable[[str], bool] | None = None,
+    target_name: Callable[[str], bool] | None = None,
+) -> Iterator[Link]:
+    """Check for plausible endpoints before asking the caller to read the checkout."""
+    rows = _rows(catalog)
+    targets: dict[str, list[_Declaration]] = {}
+    for item in rows.values():
+        if _top_level(item) and (not target_name or target_name(item.name)):
+            targets.setdefault(_package(item.path), []).append(item)
+    for caller in rows.values():
+        if caller.kind in ("method", "function") and (not caller_name or caller_name(caller.name)):
+            for target in targets.get(_package(caller.path), ()):
+                if caller.path != target.path:
+                    yield Link(caller, target, "calls")
+
+
+def _instances(tree: ast.Module) -> dict[ast.Name, str]:
+    """Keep attributes on instances of different classes separate."""
+    owners = {}
+    for cls in tree.body:
+        if not isinstance(cls, ast.ClassDef):
+            continue
+        for fn in cls.body:
+            if (
+                isinstance(fn, ast.FunctionDef)
+                and fn.args.args
+                and fn.args.args[0].arg == "self"
+                and not fn.decorator_list
+                and _bindings(fn)["self"] == 1
+            ):
+                for step in fn.body:
+                    for node in ast.walk(step):
+                        if isinstance(node, ast.Name) and node.id == "self":
+                            owners[node] = cls.name
+    return owners
+
+
+def _writes(tree: ast.Module) -> set[str]:
+    """Check attribute writes even through aliases or in package initialization code."""
+    fields = set()
+    instances = _instances(tree)
+    for node in ast.walk(tree):
+        match node:
+            case ast.Attribute(receiver, name, ast.Store() | ast.Del()):
+                pass
+            case ast.Call(
+                ast.Name("setattr" | "delattr") | ast.Attribute(_, "setattr" | "delattr"),
+                [receiver, ast.Constant(str() as name), *_],
+            ):
+                pass
+            case ast.Call(
+                ast.Name("setattr" | "delattr") | ast.Attribute(_, "setattr" | "delattr"),
+                [base, *_],
+            ):
+                while isinstance(base, (ast.Subscript, ast.Attribute)):
+                    base = base.value
+                if isinstance(base, ast.Name) and base in instances:
+                    continue
+                return {"*"}
+            case ast.Subscript(
+                ast.Attribute(_, "__dict__" | "modules")
+                | ast.Call(ast.Name("vars" | "globals" | "locals")),
+                _,
+                ast.Store() | ast.Del(),
+            ):
+                return {"*"}
+            case _:
+                continue
+        if isinstance(receiver, ast.Name) and receiver in instances:
+            fields.add(instances[receiver] + "::" + name)
+        else:
+            fields.add(name)
+    return fields
 
 
 def _functions(
@@ -75,24 +173,19 @@ def candidates(
     catalog: FileCatalog, sources: Mapping[str, str], trees: dict[str, ast.Module]
 ) -> tuple[Link, ...]:
     """Only the downstream import and data-flow checks may use these candidates."""
-    if not sources or not possible(catalog):
+    if not sources or not (rows := _rows(catalog)):
         return ()
-    paths = set(sources)
-    declarations = [d for group in catalog._owners.values() for d in group]
-    counts = Counter(d.qualified for d in declarations)
-    rows = {
-        d.qualified: d for d in declarations if counts[d.qualified] == 1 and d.tier == "treesitter"
-    }
     functions = {}
     targets = {}
-    for path in sorted(paths):
-        if path == _package(path) or _package(path) not in paths or not _module_path(path, paths):
-            continue
-        try:
+    paths = {r.path for r in rows.values()}
+    try:
+        for path in sorted(paths | {_package(p) for p in paths}):
             if path not in trees:
                 trees[path] = ast.parse(sources[path])
-        except (SyntaxError, ValueError, OverflowError, RecursionError):
-            return ()
+    except (SyntaxError, ValueError, OverflowError, RecursionError):
+        return ()
+    writes = cache(_writes)
+    for path in sorted(paths):
         for row, fn in _functions(path, trees[path], rows):
             functions[row] = fn
             if row.qualified.count("::") == 1:
@@ -117,6 +210,14 @@ def candidates(
             if len(seen) > 256:
                 return ()
             tree = trees[caller.path]
+            protected = {
+                "*",
+                target.name,
+                caller.qualified.partition("::")[2],
+                *caller.qualified.split("::")[1:],
+            }
+            if any(protected & writes(trees[path]) for path in (root, caller.path, target.path)):
+                continue
             if module:
                 if module_import(tree, link, sources) != module or {
                     module,

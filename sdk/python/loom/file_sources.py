@@ -811,8 +811,8 @@ def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) ->
     if (forward := file_generators.request(query, _terms)) and all(
         p.endswith(".py") for p in paths
     ):
-        if file_local_calls.possible(catalog) or any(
-            forward.candidate(link) for link in catalog._links
+        if any(
+            forward.candidate(link) for link in catalog._links or file_local_calls.probes(catalog)
         ):
             return True
     if file_cached_filters.request(query, _terms):
@@ -863,9 +863,9 @@ def _rust_report(catalog: FileCatalog, query: str) -> file_rust_reports.Report |
 
 def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
     if (checked := file_checked_arguments.paths(catalog, query)) is not None:
-        return bool(checked) or file_local_calls.possible(catalog)
+        return bool(checked)
     if (component := file_optional_components.paths(catalog, query)) is not None:
-        return bool(component) or file_local_calls.possible(catalog)
+        return bool(component)
     if file_java_conditions.needs_condition(catalog, query):
         return bool(file_java_conditions.request(query, cold=True) and _locations(query, paths[:1]))
     if (order := file_sequence_order.paths(catalog, query, _terms)) is not None:

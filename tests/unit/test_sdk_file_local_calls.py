@@ -151,3 +151,72 @@ def test_an_import_and_matching_words_are_not_a_result_check() -> None:
     files = _package({**calls._SOURCE, path: text})
     calls._check(files, calls._CREATION, calls._FILES)
     _declines(files, calls._CREATION)
+
+
+@pytest.mark.parametrize(
+    "files, query",
+    [
+        (components._FILES, components._QUERY.replace("empty fragment", "empty query")),
+        (versions._FILES, versions._QUERY.replace("local bundle", "remote bundle")),
+        (
+            results._FILES,
+            "The invoice is too small. Where does the service compute the fee, and where does it use that fee to update the bill?",
+        ),
+        (checks._INPUT, checks._BATCH.replace("reader", "writer")),
+        (generators._FILES, generators._QUERY.replace("packer", "formatter")),
+    ],
+)
+def test_no_read_for_conflicting_questions_or_missing_names(
+    files: dict[str, str], query: str
+) -> None:
+    catalog = _catalog(_package(files))
+    read = Mock(side_effect=AssertionError)
+    lazy = catalog.defer_sources(read, expected_commit=_REV)
+    assert lazy and not lazy.shortlist(query, expected_commit=_REV)
+    read.assert_not_called()
+
+
+def test_a_package_can_replace_the_helper_before_import() -> None:
+    for change in (
+        "rules.valid_sequence = lambda x: True",
+        "del rules.valid_sequence",
+        "setattr(rules, 'valid_sequence', replacement)",
+        "setattr(rules, key, replacement)",
+        "rules.__dict__['valid_sequence'] = replacement",
+        "vars(rules)['valid_sequence'] = replacement",
+    ):
+        files = {
+            **checks._INPUT,
+            "src/parcels/__init__.py": "from . import rules\n" + change + "\n",
+        }
+        _declines(files, checks._BATCH)
+
+
+def test_a_module_can_replace_the_calling_method() -> None:
+    files = _package(results._FILES)
+    for path in (results._RENDER, results._SCALE, "lib/__init__.py"):
+        _declines(
+            {**files, path: files[path] + "\nThumbnail.show = lambda self,image: None\n"},
+            results._QUERY,
+        )
+
+
+def test_an_unrelated_instance_field_does_not_replace_an_imported_operation() -> None:
+    files = _package(results._FILES)
+    text = (
+        files[results._RENDER]
+        + """
+class Button:
+    def __init__(self, name, value):
+        self.show = True
+        setattr(self, name, value)
+"""
+    )
+    files[results._RENDER] = text
+    catalog = _catalog(files)
+    local = catalog.with_sources(files, expected_commit=_REV)
+    assert local and local.shortlist(results._QUERY, expected_commit=_REV) == results._PAIR
+    replaced = text.replace(
+        "class Thumbnail:", "class Thumbnail:\n    def __init__(self): self.show = other"
+    )
+    _declines({**files, results._RENDER: replaced}, results._QUERY)

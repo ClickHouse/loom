@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from loom.file_class_operands import _barriers
 from loom.file_intent import paired_locations
 from loom.file_keyed_records import private, private_member, replacements
+from loom.file_local_calls import probes
 from loom.file_lookups import _assigned, _body, _function
 from loom.file_scoped_pairs import indexed_class, indexed_method
 from loom.file_selection import _locations
@@ -95,7 +96,15 @@ def paths(
         if parser[1] != field or parser[2] not in ("one", field) or report[2] != consumer[1]:
             return ()
         if sites is None:
-            if not (pairing := _link(catalog)):
+            pairing = _link(catalog)
+            if catalog._links_omitted:
+                options = probes(
+                    catalog,
+                    caller_name=lambda n: n == "__init__",
+                    target_name=lambda n: "parse" in n,
+                )
+                pairing = next((v for link in options if (v := _link(catalog, (link,)))), None)
+            if not pairing:
                 return ()
             link, _ = pairing
         else:
