@@ -24,6 +24,19 @@ describe("RowMenu", () => {
     expect(onRename).toHaveBeenCalled();
   });
 
+  // Fails if a row whose action waits ("Checking reach…") draws its trigger idle, or keeps
+  // the wait's name once it ends; the menu keeps the row's name either way.
+  it("names a busy trigger by what it waits for, and the row's name again after", async () => {
+    const { rerender } = render(<RowMenu name="customer" items={items()} busy="Checking reach…" />);
+    const trigger = screen.getByRole("button", { name: "Checking reach…" });
+    expect(trigger).toHaveAttribute("aria-busy", "true");
+    await userEvent.click(trigger);
+    expect(await screen.findByRole("menu", { name: "Actions for customer" })).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    rerender(<RowMenu name="customer" items={items()} />);
+    expect(screen.getByRole("button", { name: "Actions for customer" })).not.toHaveAttribute("aria-busy");
+  });
+
   it("keeps an item with a reason focusable, even one also disabled, and runs nothing", async () => {
     const onEdit = vi.fn();
     const reason = "Needs writer on team. An admin of it can grant that.";

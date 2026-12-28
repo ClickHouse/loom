@@ -538,6 +538,23 @@ async def _history(record_ids: list[str]) -> list[tuple[str, str]]:
     )
 
 
+def _writer_reads(
+    kept: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> list[tuple[str, dict[str, Any]]]:
+    """Each statement, with its parameters, that `kept` is sent from here on to read the
+    writers of the records a read asks (`record_query.hidden_records`)."""
+    sent: list[tuple[str, dict[str, Any]]] = []
+    query_all = kept.query_all
+
+    async def recorded(sql: str, params: dict[str, Any] | None = None, **kw: Any) -> list[Any]:
+        if "identity_agent AS agent" in sql:
+            sent.append((sql, dict(params or {})))
+        return await query_all(sql, params, **kw)
+
+    monkeypatch.setattr(kept, "query_all", recorded)
+    return sent
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.parametrize("deleted", [False, True], ids=["live row", "deleted row"])
 async def test_a_reader_a_removal_leaves_out_reads_no_version_of_a_record_written_over(
@@ -573,11 +590,14 @@ async def test_a_removal_the_writers_row_takes_after_its_record_hides_the_active
     there, which carries no removal, then a newer version of that row, live or deleted,
     that carries one. Neither record stores the removal, yet memory.record.query, at
     present and at a world time, and memory.record.history serve a reader who does not
-    hold it nothing of the key's active record: they judge it by its writer's row too. The
-    record the second write superseded is judged by the label it was written with, as a
-    closed version is under Postgres, so its history is still served. Fails when the
-    active record is judged by its own label alone, which serves it to a reader its
-    writer's row now hides until the key's next record write."""
+    hold it nothing of the key's active record: they judge it by its writer's row too, and
+    each record query reads the records' writers by the schema and keys of its page, the
+    table's sort key. The record the second write superseded is judged by the label it was
+    written with, as a closed version is under Postgres, so its history is still served.
+    Fails when the active record is judged by its own label alone, which serves it to a
+    reader its writer's row now hides until the key's next record write, or when a record
+    query reads the writers without the schema or the keys, which reads the namespace's
+    or the schema's whole range of records."""
     kept, reader = _vendor_records(tmp_path, monkeypatch)
     await kept.insert("loom.memory", [_writer_row(1)])
     first, second = await _rated("4"), await _rated("5")
@@ -587,7 +607,13 @@ async def test_a_removal_the_writers_row_takes_after_its_record_hides_the_active
     assert await _served() == await _served(as_of=later) == [second.record_id]
     assert await _history(ids) == sorted([*superseded, (second.record_id, "active")])
     reader[0] = _LACKING
+    sent = _writer_reads(kept, monkeypatch)
     assert await _served() == await _served(as_of=later) == []
+    keyed = [(p.get("schema"), p.get("memory_keys")) for _, p in sent]
+    assert keyed == [("vendor", ["vendor:x"])] * 2
+    for sql, _ in sent:
+        assert "schema_name = {schema:String}" in sql
+        assert "memory_key IN {memory_keys:Array(String)}" in sql
     assert await _history(ids) == sorted(superseded)
 
 

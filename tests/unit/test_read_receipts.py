@@ -2576,8 +2576,9 @@ def test_a_file_row_behind_its_head_leaves_no_receipt(
 
 
 def _fact_hit(key: str, *, version: int) -> Any:
-    """A fact hit as its leg leaves it: its writer, and the hash of the body it read."""
-    hit = _hit(key, version=version)
+    """A fact hit as its leg leaves it: its writer, the class of its row, which a later
+    page compares with its head's, and the hash of the body it read."""
+    hit = _hit(key, version=version, source_class="asserted")
     hit._row_identity = ("a", "-", "-")
     hit._row_content_sha256 = SHA
     return hit

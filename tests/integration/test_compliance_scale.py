@@ -35,7 +35,9 @@ def _undated(files: dict[str, bytes]) -> dict[str, Any]:
 def test_another_orgs_activity_leaves_every_file_the_same(
     control_plane_url: str, org_shape: dict[str, str], mint_test_token: Mint, tmp_path: Path
 ) -> None:
-    # A future cutoff moves with each export. The access sections list current state.
+    # The server clamps a future `until` to each request's time, and the manifest holds the
+    # window, so the second export sends the first one's. The access sections list current
+    # state.
     until = datetime.now(UTC)
     body = {
         "org": SHAPE_ORG,
@@ -44,7 +46,7 @@ def test_another_orgs_activity_leaves_every_file_the_same(
         "until": until.isoformat(),
     }
     (tmp_path / "before").mkdir()
-    _, before = _export(control_plane_url, org_shape["platform"], body, tmp_path / "before")
+    manifest, before = _export(control_plane_url, org_shape["platform"], body, tmp_path / "before")
     other = unique_org("evidence-busy")
     owner = mint_test_token(
         org=other, roles=["writer", "admin", "org_admin"], subject="busy-owner@example.com"
@@ -78,6 +80,7 @@ def test_another_orgs_activity_leaves_every_file_the_same(
     assert made.status_code == 200, made.text
     acl_change_adopted()
     (tmp_path / "after").mkdir()
-    _, after = _export(control_plane_url, org_shape["platform"], body, tmp_path / "after")
+    again = {**body, **manifest["window"]}
+    _, after = _export(control_plane_url, org_shape["platform"], again, tmp_path / "after")
     assert _undated(after) == _undated(before)
     assert not any(other.encode() in data for data in after.values())

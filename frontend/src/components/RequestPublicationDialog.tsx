@@ -20,10 +20,9 @@ import { BusyButton } from "./ui/BusyButton";
 import { Modal, ModalFooter } from "./ui/Modal";
 import { humanizeError } from "../lib/errorWords";
 import { andList, fmtInt, shortDay } from "../lib/format";
+import { REQUEST_PUBLICATION } from "../lib/labelWords";
 
-export const STAYS_PRIVATE = "This stays private.";
 export const WITHDRAWN_LINE = "Withdrawn: the memory changed after the request. Request publication again.";
-export const REQUEST_LABEL = "Request publication…";
 export const TYPED = "Another namespace";
 export const TYPED_LABEL = "Namespace to publish to";
 /** The people a line names: the first `NAMED_MAX`, then how many more. */
@@ -76,12 +75,13 @@ export function requestLines(
   }
 }
 
-/** The drawer's lines for a memory kept for the caller that the caller cannot publish: a dry
- *  run on open of the memory's own `target`, with beside it one naming no target, whose open or
- *  last request to any target is shown too when it names another one (a request the dialog
- *  sent there); for a memory kept in a personal collection (`target` null), which has none of
- *  its own, that second dry run alone, which names who could publish it to its open request's
- *  target. Request publication… is offered where the own target's request allows another. */
+/** The drawer's lines for a memory kept for the caller that the caller cannot publish, under
+ *  the line that says it is kept (`KeptShare`): a dry run on open of the memory's own `target`,
+ *  with beside it one naming no target, whose open or last request to any target is shown too
+ *  when it names another one (a request the dialog sent there); for a memory kept in a personal
+ *  collection (`target` null), which has none of its own, that second dry run alone, which names
+ *  who could publish it to its open request's target. Request publication… is offered where the
+ *  own target's request allows another. */
 export function PublicationStatus({
   org,
   memoryId,
@@ -125,7 +125,6 @@ export function PublicationStatus({
   if (none && target)
     return (
       <section className="space-y-1 text-sm" aria-label="Publication">
-        <p className="m-0">{STAYS_PRIVATE}</p>
         <p className="m-0 text-text-muted">{noPublisherLine(target)}</p>
         {other && <p className="m-0 text-text-muted">{other}</p>}
       </section>
@@ -135,12 +134,11 @@ export function PublicationStatus({
   const { line, offer } = requestLines(answer.request, answer.holders);
   return (
     <section className="space-y-1 text-sm" aria-label="Publication">
-      <p className="m-0">{STAYS_PRIVATE}</p>
       {line && <p className="m-0 text-text-muted">{line}</p>}
       {other && <p className="m-0 text-text-muted">{other}</p>}
       {offer && (
         <Button type="secondary" htmlType="button" onClick={onRequest}>
-          {REQUEST_LABEL}
+          {REQUEST_PUBLICATION}
         </Button>
       )}
     </section>

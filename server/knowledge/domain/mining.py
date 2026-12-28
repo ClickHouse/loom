@@ -19,7 +19,9 @@ deployment's quiet period and daily budget.
 The `decision_mining` worker mines a source's documents newest said time first. A thread
 (a chat, an issue or an email thread) waits the source's quiet period after its last
 message, so a conversation still going is mined once it settles; a machine-authored
-document is never mined.
+document is never mined. A chat document waits while its channel's members were not told,
+by a notice that names mining, that a model reads it (`notice_hold`), the one check every
+model read of a source's words makes.
 
 A source's mining options narrow what it mines (`not_mined_for`): a selection names the
 containers mined by field, a chat source's channels and a tracker's or a code host's
@@ -207,6 +209,29 @@ def is_upload(tags: Iterable[str], actor: str) -> bool:
 def uploads_label(namespace: str) -> str:
     """The name a summary shows for a namespace's uploads as a source."""
     return f"Uploaded files in {namespace}"
+
+
+def notice_entries(src: KnowledgeSource, detail: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The channel entries `notice_hold` reads for `src`, from its sync state's `detail`
+    (`slack.mining_entries`); none for a source of another kind."""
+    if src.kind != CHAT_KIND:
+        return {}
+    return slack.mining_entries(detail, source_mines=served_mines(src))
+
+
+def notice_hold(src: KnowledgeSource, uri: str, entries: Mapping[str, Any]) -> slack.MiningHold:
+    """Why no model may read the document of `src` at `uri` now, because the people who
+    wrote it were not told that a model reads them: for a chat source, its channel's hold
+    in the source's channel entries (`entries`, `notice_entries`): `notice` while its
+    members were not told, `no_entry` when the source records no entry for it or the
+    address names no channel. '' when one may, and for every other kind, whose documents
+    no channel notice covers."""
+    if src.kind != CHAT_KIND:
+        return ""
+    address = slack.parse_address(uri)
+    if address is None:
+        return "no_entry"
+    return slack.mining_hold(entries, address.channel_id, source_mines=served_mines(src))
 
 
 def origin_of_doc(md: Mapping[str, Any]) -> str:

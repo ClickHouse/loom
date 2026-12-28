@@ -3467,6 +3467,9 @@ type KnowledgeSourceMiningExcluded = wire.KnowledgeSourceMiningExcluded
 // KnowledgeSourceMiningExclusion is a model used by Loom operations.
 type KnowledgeSourceMiningExclusion = wire.KnowledgeSourceMiningExclusion
 
+// KnowledgeSourceMiningNotice is a model used by Loom operations.
+type KnowledgeSourceMiningNotice = wire.KnowledgeSourceMiningNotice
+
 // KnowledgeSourceMiningOptions is a model used by Loom operations.
 type KnowledgeSourceMiningOptions = wire.KnowledgeSourceMiningOptions
 
@@ -17810,10 +17813,12 @@ var appliedFieldOperations = map[string][]appliedField{
 // Each refusal reason with an error class of its own, by the class's name: an
 // answer whose code is the class's code and whose reason is listed sets Error.Class.
 var reasonClasses = map[string]string{
+	"audience_person_entry":     "LabelRefused",
 	"delegation_required":       "DelegationRequired",
 	"derivation_required":       "LabelRefused",
 	"derivation_unknown":        "LabelRefused",
 	"derived_from_mirror":       "LabelRefused",
+	"disclosure_incomplete":     "LabelRefused",
 	"label_too_wide":            "LabelRefused",
 	"per_item_label_over_limit": "LabelRefused",
 }

@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 364 tables + 8 views + 29 materialized views.
+-- Counts: 365 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (364)
+-- Tables (365)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -971,7 +971,7 @@ CREATE TABLE IF NOT EXISTS loom.citation_credits
     `session_id` String DEFAULT '-',
     INDEX run_id_bloom_idx run_id TYPE bloom_filter(0.01) GRANULARITY 1,
     INDEX ts_minmax_idx ts TYPE minmax GRANULARITY 1,
-    CONSTRAINT ordinary_namespaces_only CHECK NOT match(namespace, '^(acl|crs)-[0-9a-f]{24}$')
+    CONSTRAINT ordinary_namespaces_only CHECK NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$')
 )
 ENGINE = MergeTree
 PARTITION BY toYYYYMM(ts)
@@ -9240,6 +9240,22 @@ ENGINE = ReplacingMergeTree(version)
 PARTITION BY org
 ORDER BY (org, subject)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+
+-- loom.vector_access_sets
+CREATE TABLE IF NOT EXISTS loom.vector_access_sets
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `set_id` UInt64,
+    `key_hashes` Array(UInt64),
+    `rows` UInt64 DEFAULT 0,
+    `total` UInt64 DEFAULT 0,
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
+    INDEX key_bloom key_hashes TYPE bloom_filter GRANULARITY 1
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, set_id)
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
 
 -- loom.vector_centroids
 CREATE TABLE IF NOT EXISTS loom.vector_centroids

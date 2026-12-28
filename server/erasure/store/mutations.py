@@ -522,6 +522,8 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         # Every generation of a namespace's centroids: a rewrite would rewrite the
         # centroids of every namespace whose generations share the part.
         "loom.vector_centroids",
+        # An access mirror's sets, one row a distinct access list; no projection.
+        "loom.vector_access_sets",
         "loom.code_chunks",
         "loom.code_summaries",
         "loom.code_paths_parts",  # rows of up to 4 MiB of a shipped index's body

@@ -10,9 +10,11 @@ revision with no option keeps the row kept. Past `write_label_max_items` the sha
 refused `share_width` with nothing stored, and from a token of x's that cannot write
 `eng`, or once x's writer grant there is lowered to viewer, it is refused 403. A row whose
 label also carries a person entry from a read made for x is refused
-`audience_person_entry`. A share that also sends a value is refused `share_changes`, and
+`audience_person_entry`. The Python SDK raises `LabelRefused` for both 422s, naming no
+namespace. A share that also sends a value is refused `share_changes`, and
 one into `eng` once an agent may read it, whose readers no list names, answers `withheld`
-with the labelled message and counts none.
+with the labelled message and counts none. The share's dry run answers its count and
+stores nothing, neither a row nor a label set.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from loom.errors import LabelRefused, from_response
 
 from server.auth import namespace_labels
 from server.core import grant_cache
@@ -134,6 +137,28 @@ async def test_a_share_serves_the_readers_its_items_admit_and_counts_the_rest(
     assert await _value(writes, "r") is None
 
 
+async def test_a_shares_dry_run_answers_its_count_and_stores_nothing(
+    writes: Writes,  # noqa: F811
+) -> None:
+    memory_id = await _kept(writes, beside=True)
+    before = await _sides(writes)
+    sets = (
+        "SELECT count() AS n FROM loom.label_sets FINAL WHERE org = {org:String}"
+        " SETTINGS select_sequential_consistency = 1"
+    )
+    stored = await writes.w.store.query_one(sets, {"org": writes.w.org})
+    r = await _share(writes, memory_id, dry_run=True)
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert (out["updated"], out["dry_run"]) == (False, True), out
+    assert (out["withheld"], out["withheld_from_readers"]) == (None, 1), out
+    assert await _sides(writes) == before
+    assert await writes.w.store.query_one(sets, {"org": writes.w.org}) == stored
+    assert await _value(writes, "r") == SHARED
+    shared = (await _share(writes, memory_id)).json()
+    assert (shared["updated"], shared["withheld_from_readers"]) == (True, 1), shared
+
+
 async def test_a_shared_kept_revision_is_the_keys_one_current_version(
     writes: Writes,  # noqa: F811
 ) -> None:
@@ -193,6 +218,13 @@ async def test_a_share_past_its_width_is_refused_and_stores_nothing(
     got = detail(r)
     assert (got["reason"], got["cause"]) == ("per_item_label_over_limit", "share_width")
     assert got["next_step"] == PER_ITEM_SHARE_TOO_WIDE_NEXT
+    err = from_response(r.json(), r.status_code)
+    assert type(err) is LabelRefused
+    assert (err.reason, err.namespaces, err.detail["cause"]) == (
+        "per_item_label_over_limit",
+        (),
+        "share_width",
+    )
     assert PER_ITEM_SHARE_TOO_WIDE_TEXT in r.text and writes.w.item_p.source_uri not in r.text
     assert await _sides(writes) == before
     assert await _value(writes, "r") == SHARED
@@ -241,6 +273,9 @@ async def test_a_share_of_a_row_with_a_person_entry_from_a_read_for_x_is_refused
     r = await _share(writes, memory_id)
     assert (r.status_code, detail(r)["reason"]) == (422, "audience_person_entry"), r.text
     assert AUDIENCE_PERSON_ENTRY_TEXT in r.text and writes.w.item_p.source_uri not in r.text
+    err = from_response(r.json(), r.status_code)
+    assert type(err) is LabelRefused
+    assert (err.reason, err.namespaces) == ("audience_person_entry", ())
     assert await _sides(writes) == before
     assert await _value(writes, "r") == SHARED
 

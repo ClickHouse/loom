@@ -226,7 +226,7 @@ def relabelled(
     return [head for head, row in _shown_at_version(heads, active) if _label_drifted(row, head)]
 
 
-def unstored_published(
+def labels_to_store(
     heads: dict[tuple[str, ...], pg_records.Prior],
     active: list[dict[str, Any]],
     unstored: set[str],
@@ -322,7 +322,7 @@ async def relabel_page(
     `records_copy.heads_page`), of the org `only` alone when it is given, each of them
     `relabelled` names sent again at its version with its field rows and its writer's label
     (`records_copy.republish`, which checks it again under the key's record lock), and
-    each `unstored_published` names given the label its version was published with
+    each `labels_to_store` names given the label its version was published with
     (`records_copy.store_published`, which checks it again the same way). The heads of an
     org are skipped and the org named while it holds a `record.publish` job enqueued
     before `since` (`jobs.open_before`), which may carry no label and land after the page
@@ -338,8 +338,8 @@ async def relabel_page(
     for (org, namespace), group in groupby(rows, key=itemgetter("org", "namespace")):
         part = list(group)
         if org not in waiting and org_registry.takes_work(org, refused):
-            raised, labelled = await _relabel(org, namespace, part, ch=ch)
-            sent, stored = sent + raised, stored + labelled
+            part_sent, part_stored = await _relabel(org, namespace, part, ch=ch)
+            sent, stored = sent + part_sent, stored + part_stored
         elif org not in waiting and org_registry.gate_shut():
             return RelabelPage(read, sent, skipped, last, True, tuple(sorted(left_out)), stored)
         else:
@@ -354,7 +354,7 @@ async def _relabel(
     org: str, namespace: str, part: list[dict[str, Any]], *, ch: Any
 ) -> tuple[int, int]:
     """Send again each head of `part`, one namespace's heads of a page, that `relabelled`
-    names, and store the published label of each `unstored_published` names; the heads
+    names, and store the published label of each `labels_to_store` names; the heads
     sent and those stored on. The heads of their keys outside the page (another writer's,
     for a schema of `pg_records.PER_WRITER`) are left to their own page."""
     keys = sorted({(r["schema_name"], r["memory_key"]) for r in part})
@@ -364,7 +364,7 @@ async def _relabel(
     heads = {k: h for k, h in found.items() if h.record["record_id"] in ids}
     active = await records_copy.active_of_keys(org, namespace, keys, ch=ch)
     stored = await records_copy.store_published(
-        org, namespace, unstored_published(heads, active, unstored)
+        org, namespace, labels_to_store(heads, active, unstored)
     )
     due = relabelled(heads, active)
     if not due:

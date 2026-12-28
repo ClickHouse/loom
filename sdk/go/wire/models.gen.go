@@ -15272,6 +15272,13 @@ type KnowledgeSourceMiningExclusion struct {
 	Values []string `json:"values"`
 }
 
+// KnowledgeSourceMiningNotice is a model used by Loom operations.
+type KnowledgeSourceMiningNotice struct {
+	Count        *int64    `json:"count,omitempty"`
+	Channels     *[]string `json:"channels,omitempty"`
+	NoticeSHA256 *string   `json:"notice_sha256,omitempty"`
+}
+
 // KnowledgeSourceMiningOptions is a model used by Loom operations.
 type KnowledgeSourceMiningOptions struct {
 	DailyBudgetUsd Optional[float64]                          `json:"daily_budget_usd,omitempty"`
@@ -15302,20 +15309,21 @@ type KnowledgeSourceMiningValue struct {
 
 // KnowledgeSourceMiningView is a model used by Loom operations.
 type KnowledgeSourceMiningView struct {
-	MineDecisions      *bool                            `json:"mine_decisions,omitempty"`
-	Origin             *string                          `json:"origin,omitempty"`
-	DefaultReason      *string                          `json:"default_reason,omitempty"`
-	Select             *[]KnowledgeSourceMiningSelected `json:"select,omitempty"`
-	Exclude            *[]KnowledgeSourceMiningExcluded `json:"exclude,omitempty"`
-	DailyBudgetUsd     *float64                         `json:"daily_budget_usd,omitempty"`
-	DailyBudgetDefault *bool                            `json:"daily_budget_default,omitempty"`
-	SpentTodayUsd      *float64                         `json:"spent_today_usd,omitempty"`
-	Queued             *int64                           `json:"queued,omitempty"`
-	Pending            *int64                           `json:"pending,omitempty"`
-	Discovering        *bool                            `json:"discovering,omitempty"`
-	QuietPeriodS       *int64                           `json:"quiet_period_s,omitempty"`
-	QuietPeriodDefault *bool                            `json:"quiet_period_default,omitempty"`
-	NotMined           *string                          `json:"not_mined,omitempty"`
+	MineDecisions      *bool                                 `json:"mine_decisions,omitempty"`
+	Origin             *string                               `json:"origin,omitempty"`
+	DefaultReason      *string                               `json:"default_reason,omitempty"`
+	Select             *[]KnowledgeSourceMiningSelected      `json:"select,omitempty"`
+	Exclude            *[]KnowledgeSourceMiningExcluded      `json:"exclude,omitempty"`
+	DailyBudgetUsd     *float64                              `json:"daily_budget_usd,omitempty"`
+	DailyBudgetDefault *bool                                 `json:"daily_budget_default,omitempty"`
+	SpentTodayUsd      *float64                              `json:"spent_today_usd,omitempty"`
+	Queued             *int64                                `json:"queued,omitempty"`
+	Pending            *int64                                `json:"pending,omitempty"`
+	Discovering        *bool                                 `json:"discovering,omitempty"`
+	QuietPeriodS       *int64                                `json:"quiet_period_s,omitempty"`
+	QuietPeriodDefault *bool                                 `json:"quiet_period_default,omitempty"`
+	PendingNotice      Optional[KnowledgeSourceMiningNotice] `json:"pending_notice,omitempty"`
+	NotMined           *string                               `json:"not_mined,omitempty"`
 }
 
 // KnowledgeSourceMissingScope is a model used by Loom operations.

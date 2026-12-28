@@ -938,8 +938,8 @@ key name the class their row stores and whether an attestation binds their text,
 search's fact hits do. A held row still takes one of the slots its leg's read is limited
 to. A stored answer whose window holds a key one of whose rows probation holds is not
 served again, nor one served before retrieval whose window holds a typed record that
-probation holds or that can no longer be classed. While the setting is on, an ask that
-shows source passages (`bodies: "source"`) neither serves a stored answer nor stores one.
+probation holds or that can no longer be classed. An ask that shows source passages
+(`bodies: "source"`) neither serves a stored answer nor stores one, whatever the setting.
 A stored answer is served only to an ask made under the setting it was stored under. An
 `external` turn is held out of synthesis as well, by the class its evidence row stores,
 since no attestation covers an evidence row, wherever an ask reads raw conversation turns

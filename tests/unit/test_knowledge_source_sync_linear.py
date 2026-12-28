@@ -689,3 +689,25 @@ def test_a_turn_whose_budget_store_is_down_sends_nothing(
     detail = _detail(world)
     assert (detail["status"], detail["paused_until"]) == (BUDGET_UNAVAILABLE, "")
     assert detail["status"] in source_store.PASSED_STATUSES  # the failing-sources read skips it
+
+
+def test_a_write_that_meets_mirror_readiness_not_green_waits_unrecorded(
+    world: _World, tracker: _Tracker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Readiness that turns not green in a connected source's commit guard
+    (`connected_accounts.NotServing`, a ValidationError) is a wait, never the write's
+    refusal: the turn ends with its sync state as it was, nothing given up, and the next
+    pass writes the document."""
+    from server.knowledge.app import connected_accounts
+
+    real = source_sync.write_document
+
+    async def _not_serving(*a: Any, **kw: Any) -> bool:
+        raise connected_accounts.NotServing()
+
+    tracker.projects[PROJECT] = [_node(1, "2026-01-01T00:00:00.000Z")]
+    monkeypatch.setattr(source_sync, "write_document", _not_serving)
+    result = _sync()
+    assert result.unconverted == 0 and world.states == {} and not world.docs
+    monkeypatch.setattr(source_sync, "write_document", real)
+    assert _sync().changed == 1 and len(world.docs) == 1

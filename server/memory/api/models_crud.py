@@ -2055,8 +2055,8 @@ class MemoryUpdateByIdInput(DisclosureFields):
         default=False,
         json_schema_extra=MCP_HIDDEN,
         description=(
-            "Preview the disclosure sent beside it and store nothing; refused without "
-            "disclosure. Default false."
+            "Preview the disclosure, or the share (per_item_outcome labelled), sent beside "
+            "it and store nothing; refused without either. Default false."
         ),
     )
     # Not on the wire: the pairs of `entity_types` that name an accepted type, by canonical

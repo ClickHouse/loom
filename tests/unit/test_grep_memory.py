@@ -62,7 +62,8 @@ async def test_hit_text_held_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None
         return [namespace]
 
     # A slow scan under tracemalloc can spend the page deadline before the final key read.
-    monkeypatch.setattr(grep, "time", ManualClock())
+    # One `time` module: grep and grep_match read this clock.
+    monkeypatch.setattr(grep.time, "monotonic", ManualClock(t=50.0).monotonic)
     monkeypatch.setattr(document_grep, "grep_keys", keys)
     monkeypatch.setattr(document_grep, "grep_rows", rows)
     monkeypatch.setattr(document_grep, "grep_texts", texts)

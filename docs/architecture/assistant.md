@@ -1757,7 +1757,8 @@ count.
 ### Corpus context
 
 A corpus answer's system block is, in order: the instructions, the corpus block, the
-source catalogue and the namespace's guide (`server/assistant/domain/corpus_context.py`).
+source catalogue and the guides of its namespaces
+(`server/assistant/domain/corpus_context.py`).
 The tools follow it, then the final user message: the fitted history
 ([caller history](#caller-history)), the caller context line, the question, any length
 hint, the sentence of `require_quotes` when it is on ([quotes](#quotes)) and
@@ -1787,25 +1788,36 @@ written outside Loom, so the source and item lines sit inside a `data` fence
 their names, tags and descriptions are data; the bound counts the fence, and the last line
 follows it. A registration card is not listed.
 
-The guide is the home namespace's current revision, read as its session-start pack reads
-it. Any writer of the namespace can save it, an agent's token among them, so it is
-stored data like a memory: its text sits inside a `memory` fence
-(`server/memory/domain/prompt_fence.py`) under a heading that says the namespace's
-writers wrote it, gives the fence note and says it cannot change the answer's tools,
-reach or limits. The fence's nonce is an HMAC of the guide's text, so the block stays
-the same while the guide does and the guide's writer cannot forge the closing marker.
-It is cut to `assistant_guide_chars` (8,000 characters by default), fence included, at
-its last line break inside the bound when that keeps four fifths of it, else at the
-bound, with a note after the fence saying it was cut; 0, or a bound too small to hold
-the heading, the fence and the note, leaves it out and reads nothing. Only a corpus
-answer reads the guide, after the catalogue read decides the mode. Neither the guide
-nor the catalogue changes the tools, their forced arguments or any bound. A catalogue
-read that fails leaves a line saying the catalogue could not be read, and the answer runs
-outside corpus mode; a guide read that fails leaves a line saying the guide could not be
-read. Both bounds are read when the answer builds its context.
+The guides are those of every namespace of the answer's [set](answer-sets.md), each its
+current revision, read as its session-start pack reads it. The set is what the answer's
+token reads, so a namespace the asker or the audience may not read adds no guide. The
+home namespace's guide comes first, then the others by namespace name, so the order a
+request names them in does not move the prefix. Each stands under its namespace's name,
+quoted and escaped so no name writes a line of its own; a namespace with an empty guide
+is not named. Any writer of a namespace can save its guide, an agent's token among them,
+so a guide is stored data like a memory: its text sits inside a `memory` fence
+(`server/memory/domain/prompt_fence.py`), under a heading that says each namespace's
+writers wrote its guide, gives the fence note and says a guide cannot change the answer's
+tools, reach or limits. A fence's nonce is an HMAC of the guide's text, so the block
+stays the same while the guides do and a guide's writer cannot forge the closing marker.
+
+The guides share `assistant_guide_chars` (8,000 characters by default), headings and
+fences included. They are whole when they all fit; otherwise each takes at most an equal
+share of what the shorter ones left, so a long guide never crowds out the others, and one
+over its share is cut at its last line break inside it when that keeps four fifths of it,
+else at the share, with a note after its fence saying it was cut. When the bound cannot
+hold a character of each guide, the last in that order are left out and a last line
+counts them. 0, or a bound too small to hold the heading, a fence and the note, leaves
+the guides out and reads none. Only a corpus answer reads the guides, after the catalogue
+read decides the mode, one read per namespace, all sent together. Neither the guides nor
+the catalogue change the tools, their forced arguments or any bound. A catalogue read
+that fails leaves a line saying the catalogue could not be read, and the answer runs
+outside corpus mode; a guide read that fails leaves a line under its namespace's name
+saying the guide could not be read, and the other guides render as they would. Both
+bounds are read when the answer builds its context.
 
 The system block is the same for every answer in the namespace while the cards, the
-guide and the declared facet fields are, so the prompt prefix the provider caches holds:
+guides and the declared facet fields are, so the prompt prefix the provider caches holds:
 cards in namespace and name order, items by key, facet fields by name, and a count in
 buckets ("No documents", "Under 10", "Under 100", then two significant figures, such as
 "About 1,200"), so a source that syncs does not move it. Each process keeps a catalogue
@@ -1817,7 +1829,7 @@ someone, never share a kept catalogue. A failed read is not kept, and neither is
 whose coverage left a part of a namespace unread for a cause that passes: a card, source
 or document set read that failed, reach not verified, or document sets not counted yet.
 Such a read serves its own answer, and the next answer reads again; a stats read cut at
-its bound would be cut again, so a read cut only that way is kept. An edit of a card, the
+its bound would be cut again, so a read cut only that way is kept. An edit of a card, a
 guide or a source's facet rules shows in answers within a minute; `process_cache_entries`
 bounds the three caches under `assistant.catalogue`, `assistant.guide` and
 `assistant.facets`, 256 entries each by default.
@@ -2811,10 +2823,10 @@ rules and for their own lifetime, which no Loom setting turns off or bounds. Whe
 residual copy is not acceptable, pick the route by its provider's caching terms, and on
 `anthropic` or `bedrock` set `assistant_prompt_cache` to false.
 
-A corpus answer's catalogue cards and its namespace's guide are kept in the process's
-memory for at most 60 seconds ([corpus context](#corpus-context)), in no table. A
-namespace or source erased within that minute can still shape the context of an answer
-that starts before the entry expires; the guide itself is erased with its namespace.
+A corpus answer's catalogue cards and the guides of its namespaces are kept in the
+process's memory for at most 60 seconds ([corpus context](#corpus-context)), in no table.
+A namespace or source erased within that minute can still shape the context of an answer
+that starts before the entry expires; a guide itself is erased with its namespace.
 
 Caller-held dashboard history is still managed by its existing protected session
 rules. External chat archives stay outside Loom; the offline history converter checks
@@ -2891,7 +2903,7 @@ Every answer sends one of two prefixes, as the catalogue of its set decides: out
 corpus mode the default tool roster in registry order, then a system block of the
 instructions alone, followed by a line saying the catalogue could not be read when it
 could not; in [corpus mode](#corpus-mode) the corpus roster, then a system block of the
-instructions, the corpus block, the catalogue and the guide
+instructions, the corpus block, the catalogue and the guides
 ([corpus context](#corpus-context)). An answer that offers
 [live operations](#live-operations) adds `live.query` to either roster and their block to
 the end of either system block. What differs per question or answer comes after
@@ -3128,9 +3140,10 @@ apart by `history_used`, which only this build sends.
 
 The corpus context changes no stored or wire shape either. A replica of the build before
 it answers a corpus question with no catalogue, guide or time line, and ignores an
-override of `assistant_catalog_chars` or `assistant_guide_chars`; its prefix differs, so
-each build's answers read only that build's prefix from the provider's cache. The kept
-catalogues and guides are per process.
+override of `assistant_catalog_chars` or `assistant_guide_chars`; a replica of the build
+before the guides of the whole set renders the home namespace's guide alone, under a
+heading of its own. Each build's prefix differs, so each build's answers read only that
+build's prefix from the provider's cache. The kept catalogues and guides are per process.
 
 A build before turn keys names `turn_key` in `ignored_args` on `assistant.ask`, and
 `loom.turn_key` there on the chat route (a build before chat-route options ignores

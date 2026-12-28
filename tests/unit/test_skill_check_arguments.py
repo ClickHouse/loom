@@ -20,6 +20,7 @@ from server.identity.domain import skill_format as sf
 from server.identity.domain.skill_arguments import ARGUMENT_FINDINGS_MAX, argument_findings
 from server.operations.base import Operation, Role
 from server.operations.registry import OPERATIONS_BY_NAME, index_by_name
+from tests.unit.code_fixtures import untraced
 from tests.unit.tracked_files import ROOT
 
 FRONT = "---\nname: deploy-notes\ndescription: Use when deploying.\n---\n"
@@ -322,9 +323,13 @@ def test_a_package_at_the_size_limit_is_checked_in_linear_time() -> None:
     ]
     assert sum(len(text) for _, text in files) > 397_000
     assert all(len(text) <= sf.FILE_BYTES_MAX for _, text in files)
-    start = time.perf_counter()
-    notes = argument_findings(files, NOTES)
-    assert time.perf_counter() - start < 1.0
+    # CPU seconds, untraced: a loaded runner's wait and coverage's tracer are not the
+    # check's cost.
+    with untraced():
+        start = time.process_time()
+        notes = argument_findings(files, NOTES)
+        spent = time.process_time() - start
+    assert spent < 1.0
     assert [(n.path, n.line) for n in notes] == [("c.md", line) for line in range(2, 22)]
 
 
@@ -353,9 +358,12 @@ def test_hostile_spans_are_skipped() -> None:
             assert not _found(text, NOTES), line[:60]
     # Nesting is read to any depth, and only the top level is compared.
     assert _found(f"`{deep}`\n", NOTES) == [(1, "notes.write", "a")]
-    start = time.perf_counter()
+    # CPU seconds of the process: the check runs on a worker thread, where a loaded
+    # runner's wait is not its cost and the tracer stays on.
+    start = time.process_time()
     answer = _check(
         [{"path": "SKILL.md", "text": FRONT + "\n```\n" + "\n".join(hostile[:12]) + "\n```\n"}]
     )
-    assert time.perf_counter() - start < 1.0
+    spent = time.process_time() - start
+    assert spent < 1.0
     assert answer["ok"] and not answer["refusals"] and not answer["findings"]

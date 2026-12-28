@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 import server.memory.store as memory_repo
-from server.auth import authz, namespace_labels
+from server.auth import authz, fail_closed, namespace_labels
 from server.core import request_work
 from server.core.label_scope import RequestedRow
 from server.memory.app import id_namespace
@@ -113,6 +113,27 @@ async def test_only_the_requested_version_is_served_through_a_request(
     assert await id_namespace.requested_only("acme", "t", row(7, "b" * 64))
     world["reached"] = "t"
     assert not await id_namespace.requested_only("acme", "t", row(8))
+
+
+async def test_a_row_dropped_past_an_unread_grant_is_the_server_s(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a row answered as missing because the caller's grant on its namespace
+    could not be read leaves the request unmarked, so an outage reads as a missing row; or
+    when the requested version, served whole through the request, marks it."""
+    world["requested"] = {SHADOW: (RequestedRow(ROW, 7, SHA, "t"),)}
+
+    async def unread(org: str, namespace: str, role: Role) -> None:
+        return None
+
+    monkeypatch.setattr(authz, "row_reach", unread)
+    row = SimpleNamespace(memory_id=ROW, label_set_id=7, content_sha256=SHA, namespace=SHADOW)
+    request_work.begin()
+    assert not await id_namespace.requested_only("acme", "t", row)
+    assert not fail_closed.answered_unverified()
+    row.label_set_id = 8
+    assert await id_namespace.requested_only("acme", "t", row)
+    assert fail_closed.answered_unverified()
 
 
 def _via_request_callers() -> set[tuple[str, str]]:

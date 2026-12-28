@@ -78,15 +78,22 @@ async def requested_only(org: str, namespace: str, row: MemoryRow) -> bool:
     """Whether `row`, read in `namespace` as `namespace_for_id` answered it with
     `via_request`, is one the caller may not be served: no grant of the caller reaches
     `namespace` and the row is not a version an open request naming the caller lets it
-    read. Such a read answers as for a missing row."""
+    read. Such a read answers as for a missing row, and as the server's failure when the
+    caller's grant on `namespace` could not be read."""
     from server.auth import namespace_labels
     from server.auth.authz import row_reach
+    from server.auth.fail_closed import note_answered_unverified
 
-    if await row_reach(org, namespace, Role.VIEWER) is True:
+    reach = await row_reach(org, namespace, Role.VIEWER)
+    if reach is True:
         return False
     rows = await namespace_labels.requested_rows(org)
     version = label_scope.row_version(row)
-    return not any(r.version == version for r in rows.get(str(row.namespace), ()))
+    if any(r.version == version for r in rows.get(str(row.namespace), ())):
+        return False
+    if reach is None:
+        note_answered_unverified()
+    return True
 
 
 async def one_reached_holder(

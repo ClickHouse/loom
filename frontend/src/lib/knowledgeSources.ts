@@ -1589,12 +1589,12 @@ export interface KnowledgeSourceList {
    *  older server. */
   slack_private_channels?: boolean;
   /** Whether a slack source of private channels may keep them for each channel's members
-   *  here: the deployment also runs sign-in and mirrored sources. Absent from an older
-   *  server. */
+   *  here: the deployment also runs sign-in and mirrored sources, on and ready. Absent from
+   *  an older server. */
   slack_private_channel_members?: boolean;
   /** Whether a tracker source may keep its private teams for each team's members here,
-   *  for a caller who may add sources: the deployment runs sign-in and mirrored sources.
-   *  Absent from an older server. */
+   *  for a caller who may add sources: the deployment runs sign-in and mirrored sources, on
+   *  and ready. Absent from an older server. */
   linear_private_team_members?: boolean;
   /** How many of the namespace's assigned sources lost their copies to the age bound
    *  within seven days, how many are silent and how many have withheld copies; absent
@@ -2093,7 +2093,7 @@ const UNAVAILABLE_WORDS = new Map([
   ["auth_off", "Nobody can read the copies while sign-in is off on this deployment."],
   [
     "mirrored_sources_off",
-    "Nobody can read the copies: an operator of this deployment has permission-checked sources turned off.",
+    "Nobody can read the copies: permission-checked sources are turned off on this deployment, or not ready on every server yet.",
   ],
   [
     "worker_copies_off",
@@ -2138,7 +2138,7 @@ export function accessRuleWords(rule: AccessRule | null | undefined, noun: Place
       : code === "unavailable"
         ? worker && rule.reason === "mirrored_sources_off"
           ? // The registration this reason stops is a live one, which keeps no copy.
-            "Nobody can read this source: an operator of this deployment has permission-checked sources turned off, which a live read also needs."
+            "Nobody can read this source: permission-checked sources, which a live read also needs, are turned off on this deployment or not ready on every server yet."
           : (UNAVAILABLE_WORDS.get(rule.reason ?? "") ?? "Nobody can read the copies on this deployment for now.")
         : "This server states a rule this dashboard does not know.";
   return {
@@ -3627,8 +3627,8 @@ export const SLACK_PRIVATE_WORDS = {
   namespace: (title: string) => `Everyone with access to ${title}`,
   namespaceHint: "Includes people who are not members of the channel.",
   /** Under the choice where the list does not offer member access: sign-in is on, so the
-   *  deployment has mirrored sources off. */
-  membersOff: "Members of each channel needs mirrored sources, which this deployment has off.",
+   *  deployment has mirrored sources off or not ready on every server yet. */
+  membersOff: "Members of each channel needs mirrored sources, which are off or not ready yet on this deployment.",
   /** The same, on a deployment that runs without sign-in. */
   membersSignInOff: "Members of each channel needs sign-in, which this deployment has off.",
   attest: (title: string) => `The readers of ${title} are the intended audience of these channels`,
@@ -4680,7 +4680,7 @@ export function recordingRefusalText(
     return line ? `People, line ${line}: not a user of this account` : null;
   }
   if (detail.reason === "mirrored_sources_off" && attendeesOnly(f))
-    return "Only attendees needs mirrored sources, which this deployment has off";
+    return "Only attendees needs mirrored sources, which are off or not ready yet on this deployment";
   if (detail.reason === "not_governable" && attendeesOnly(f)) return ATTENDEES_ONLY_TEXT;
   if (detail.reason === "too_many_users" && typeof detail.message === "string") return detail.message;
   return null;
@@ -6922,7 +6922,7 @@ export const ASSIGN_WORDS = {
   everyone: "Everyone in this namespace",
   listedPeople: "Only the people each document's list names",
   needsFleet: "Needs every replica on this release",
-  mirroredOff: "Needs mirrored sources, which this deployment has off",
+  mirroredOff: "Needs mirrored sources, which are off or not ready yet on this deployment",
   trust: "Trust each list for",
   trustUnit: "Unit",
   hours: "Hours",

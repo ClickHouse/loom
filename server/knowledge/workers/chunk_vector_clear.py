@@ -14,12 +14,13 @@ written before keep theirs until this pass empties them. One pass:
    the last clear. An erasure's delete, which queues, waits behind at most one
    partition's clear.
 4. Returns until `yield_seconds()` have passed since this process first found the table
-   free of mutations after its start or its last clear. The document purge and the
-   retired-version purge end a pass that meets an unfinished mutation of the table and
-   run again a whole interval later (`YIELDS_TO`), so a purge whose pass met a clear
-   runs its next one before the next clear. Another writer's mutation seen in the gap
-   does not start it again, so a busy purge or erasure does not hold the clear back; a
-   purge whose pass met that mutation may meet the next clear too.
+   free of mutations after its start or its last clear. The document purge, the
+   retired-version purge and the source governance worker's revocation purge stop at an
+   unfinished mutation of the table and run again a whole interval later (`YIELDS_TO`),
+   so a purge whose pass met a clear runs its next one before the next clear. Another
+   writer's mutation seen in the gap does not start it again, so a busy purge or erasure
+   does not hold the clear back; a purge whose pass met that mutation may meet the next
+   clear too.
 5. Sends the mutation of the oldest partition that still holds such a vector, not waited
    for, and returns.
 
@@ -59,9 +60,13 @@ MAX_PASS_SECONDS: Final = 60.0
 # where an embedding rebuild publishes its new vectors, or a replica rolled back writes.
 # not a setting: those are rare
 QUIET_SECONDS: Final = 3600.0
-# The workers that end a pass while a mutation of loom.chunks is unfinished and wait their
-# whole interval before the next one.
-YIELDS_TO: Final = ("knowledge_document_purge", "knowledge_retired_purge")
+# The workers whose purge stops while a mutation of loom.chunks is unfinished and waits
+# their whole interval before the next pass.
+YIELDS_TO: Final = (
+    "knowledge_document_purge",
+    "knowledge_retired_purge",
+    "knowledge_source_governance",
+)
 # How long a pass waits before it sends again a statement ClickHouse could not answer.
 # not a setting: a fraction of the pass deadline, which bounds the retries
 RETRY_SECONDS: Final = 5.0

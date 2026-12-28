@@ -1814,6 +1814,7 @@
  "usage_meter_flush_interval_s": 60.0,
  "usage_reconcile_interval_seconds": 86400,
  "usage_reconcile_slice_rows": 100000,
+ "vector_access_set_fallback_share": 0.25,
  "vector_codec_required": false,
  "vector_codes_first_multiplier_code": 5.0,
  "vector_codes_first_multiplier_conversations": 5.0,

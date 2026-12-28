@@ -10731,10 +10731,12 @@ TOOLSET_MAX_CHARS = 64
 # Each refusal reason with an error class of its own, by the class's name: a body
 # whose code is the class's code and whose `reason` is listed raises that class.
 REASON_CLASSES: dict[str, str] = {
+    "audience_person_entry": "LabelRefused",
     "delegation_required": "DelegationRequired",
     "derivation_required": "LabelRefused",
     "derivation_unknown": "LabelRefused",
     "derived_from_mirror": "LabelRefused",
+    "disclosure_incomplete": "LabelRefused",
     "label_too_wide": "LabelRefused",
     "per_item_label_over_limit": "LabelRefused",
 }
@@ -30756,6 +30758,7 @@ class KnowledgeSourceMiningView(TypedDict, total=False):
     discovering: NotRequired[bool]
     quiet_period_s: NotRequired[int]
     quiet_period_default: NotRequired[bool]
+    pending_notice: NotRequired[Optional["KnowledgeSourceMiningNotice"]]
     not_mined: NotRequired[str]
 
 
@@ -30778,6 +30781,14 @@ class KnowledgeSourceMiningExcluded(TypedDict, total=False):
 
     facet: Required[str]
     values: Required[list[str]]
+
+
+class KnowledgeSourceMiningNotice(TypedDict, total=False):
+    "A chat source's read channels whose members were not told that a language model"
+
+    count: NotRequired[int]
+    channels: NotRequired[list[str]]
+    notice_sha256: NotRequired[str]
 
 
 class KnowledgeSourceGroupEvidenceShown(TypedDict, total=False):
