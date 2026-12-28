@@ -90,8 +90,7 @@ import { CancelButton, DialogFrame, ErrorNote } from "./TaskDialogFrame";
 const MAX_ITEMS = 1000;
 const MAX_ID_BYTES = 2048;
 
-const UNEDITABLE =
-  "This source cannot be edited here. Change it with `loom knowledge source assign`.";
+const UNEDITABLE = "This source cannot be edited here. Change it with `loom knowledge source assign`.";
 const UNSERVED = `This server is a release behind and cannot take an assignment yet. Try again after the upgrade. ${NOTHING_SAVED}`;
 const GONE = "This source no longer exists. Close this and assign it again from Add a source.";
 const SIGN_IN = "Sign in again to use this.";
@@ -186,8 +185,7 @@ function idsProblem(ids: string[], listed: boolean): string {
   if (ids.length > MAX_ITEMS) return "At most 1,000 documents.";
   if (new Set(ids).size !== ids.length) return "An id is named twice.";
   const bytes = new TextEncoder();
-  if (ids.some((id) => bytes.encode(id).length > MAX_ID_BYTES))
-    return "An id is longer than 2,048 bytes.";
+  if (ids.some((id) => bytes.encode(id).length > MAX_ID_BYTES)) return "An id is longer than 2,048 bytes.";
   if (ids.some((id) => [...id].some(isControl))) return "An id holds a control character.";
   return "";
 }
@@ -202,21 +200,17 @@ function limitOf(text: string): number | null {
  *  keeps the stored burst `kept`, which a lower rate may no longer take. */
 function rateProblem(declared: number | null, kept: number | null): string {
   if (Number.isNaN(declared)) return RATE_WORDS.wrong;
-  return declared !== null && kept !== null && kept > burstMax([declared])
-    ? rateLowForBurst(kept)
-    : "";
+  return declared !== null && kept !== null && kept > burstMax([declared]) ? rateLowForBurst(kept) : "";
 }
 
 /** How many items the review names, and for a list of documents how the list on the screen
  *  differs from the stored one. */
 function countWords(held: SourceAssignment, body: SourceAssignment, count: number): string {
-  if (body.selection === "listed")
-    return count === 1 ? "1 container named." : `${count} containers named.`;
+  if (body.selection === "listed") return count === 1 ? "1 container named." : `${count} containers named.`;
   const before = new Set(held.items.map((item) => item.id));
   const after = new Set(body.items.map((item) => item.id));
   const kept = [...after].filter((id) => before.has(id)).length;
-  const named =
-    count === 1 ? "1 document named" : `${count.toLocaleString("en-US")} documents named`;
+  const named = count === 1 ? "1 document named" : `${count.toLocaleString("en-US")} documents named`;
   return `${named}: ${after.size - kept} added, ${before.size - kept} removed, ${kept} kept.`;
 }
 
@@ -236,23 +230,16 @@ function switchLines(out: AssignmentPreview, noun: PlaceNoun): string[] {
   if (out.switch === "narrow") {
     const lines: string[] = [ASSIGN_WORDS.narrows];
     // An older server answers neither.
-    if (out.losing_reach)
-      lines.push(ASSIGN_WORDS.losesReach(out.losing_reach, !!out.losing_reach_truncated));
+    if (out.losing_reach) lines.push(ASSIGN_WORDS.losesReach(out.losing_reach, !!out.losing_reach_truncated));
     if (out.decisions) lines.push(ASSIGN_WORDS.decisionsKept(out.decisions.move));
     return lines;
   }
   return [];
 }
 
-function shownOf(
-  held: SourceAssignment,
-  body: SourceAssignment,
-  out: AssignmentPreview,
-  noun: PlaceNoun,
-): Shown {
+function shownOf(held: SourceAssignment, body: SourceAssignment, out: AssignmentPreview, noun: PlaceNoun): Shown {
   // The source was removed after the dialog read it: a save would assign a new one.
-  if (out.created)
-    return { body, lines: [GONE], savable: false, confirm: "", bounds: null, ack: null };
+  if (out.created) return { body, lines: [GONE], savable: false, confirm: "", bounds: null, ack: null };
   const rule = accessRuleWords(out.access_rule, noun);
   return {
     body,
@@ -309,24 +296,10 @@ function reviewAgain(e: unknown): boolean {
  *  from its own read with nothing typed. */
 export function AssignedSourceEditDialog(props: Props) {
   const scope = useStore(actorScope);
-  return (
-    <AssignedSourceEdit
-      key={JSON.stringify([scope, props.org, props.namespace, props.name])}
-      {...props}
-    />
-  );
+  return <AssignedSourceEdit key={JSON.stringify([scope, props.org, props.namespace, props.name])} {...props} />;
 }
 
-function AssignedSourceEdit({
-  open,
-  onOpenChange,
-  org,
-  namespace,
-  name,
-  noun,
-  onSaved,
-  onUnserved,
-}: Props) {
+function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, onSaved, onUnserved }: Props) {
   const mounted = useMounted();
   const idsNote = useId();
   const idsError = useId();
@@ -412,8 +385,7 @@ function AssignedSourceEdit({
   const declaring = declarable && rights !== "";
   const undeclared = switched && access === "namespace" && !declaring;
   const trustValue = trust.trim() === "" ? null : limitOf(trust);
-  const trustWrong =
-    narrowing && trust.trim() !== "" && trustValue === null ? ASSIGN_WORDS.trustWrong : "";
+  const trustWrong = narrowing && trust.trim() !== "" && trustValue === null ? ASSIGN_WORDS.trustWrong : "";
   const differs =
     !!held &&
     (switched ||
@@ -422,14 +394,7 @@ function AssignedSourceEdit({
       ids.length !== held.items.length ||
       ids.some((id, n) => id !== held.items[n]?.id));
   const reviewable =
-    !!held &&
-    phase === "idle" &&
-    !unserved &&
-    !idsWrong &&
-    !limitWrong &&
-    !trustWrong &&
-    !undeclared &&
-    differs;
+    !!held && phase === "idle" && !unserved && !idsWrong && !limitWrong && !trustWrong && !undeclared && differs;
   const storedRate = read.kind === "ready" ? read.rate : null;
   const declared = rpsOf(rate);
   const kept = storedRate?.burst ?? null;
@@ -438,10 +403,7 @@ function AssignedSourceEdit({
   const acked = !!shown?.ack && ackedFor === shown;
   // A changed assignment saves once reviewed, and acknowledged where its review asks; a
   // changed rate alone needs no review.
-  const savable =
-    phase === "idle" &&
-    !rateWrong &&
-    (differs ? !!shown?.savable && (!shown.ack || acked) : rateChanged);
+  const savable = phase === "idle" && !rateWrong && (differs ? !!shown?.savable && (!shown.ack || acked) : rateChanged);
 
   // The review was of another request than the one the fields now hold.
   const edited = () => {
@@ -499,10 +461,7 @@ function AssignedSourceEdit({
     if (!rateChanged) return true;
     try {
       await updateKnowledgeSource({ org, namespace }, name, {
-        rate_budget:
-          declared === null
-            ? {}
-            : { declared_rps: declared, ...(kept === null ? {} : { burst: kept }) },
+        rate_budget: declared === null ? {} : { declared_rps: declared, ...(kept === null ? {} : { burst: kept }) },
       });
       return true;
     } catch (e) {
@@ -525,9 +484,7 @@ function AssignedSourceEdit({
         onOpenChange(false);
         return;
       }
-      const confirmed = shown.confirm
-        ? { ...shown.body, preview_sha256: shown.confirm }
-        : shown.body;
+      const confirmed = shown.confirm ? { ...shown.body, preview_sha256: shown.confirm } : shown.body;
       const out = await assignSource(
         { org, namespace },
         shown.ack ? { ...confirmed, collection_wide_ack: shown.ack.hash } : confirmed,
@@ -537,9 +494,7 @@ function AssignedSourceEdit({
       if (!(await saveRate(RATE_NOT_SAVED))) {
         // The form stays open on the assignment as now stored: Save sends the rate alone,
         // and a further change to the items is reviewed against what was saved.
-        setRead((r) =>
-          r.kind === "ready" ? { ...r, held: { ...shown.body, upstream_rights: undefined } } : r,
-        );
+        setRead((r) => (r.kind === "ready" ? { ...r, held: { ...shown.body, upstream_rights: undefined } } : r));
         setRights("");
         setShown(null);
         onSaved();
@@ -549,17 +504,8 @@ function AssignedSourceEdit({
       // is: one removed between the review and the save is assigned again, under a new
       // id, and the answer says so.
       if (out.created)
-        toast(
-          `${saved} had been removed since the review: it is assigned again, as a new source.`,
-          "info",
-        );
-      else
-        toast(
-          out.changed
-            ? `Saved ${saved}. Its worker lists everything again on its next turn.`
-            : UNCHANGED,
-          "ok",
-        );
+        toast(`${saved} had been removed since the review: it is assigned again, as a new source.`, "info");
+      else toast(out.changed ? `Saved ${saved}. Its worker lists everything again on its next turn.` : UNCHANGED, "ok");
       onSaved();
       onOpenChange(false);
     } catch (e) {
@@ -650,9 +596,7 @@ function AssignedSourceEdit({
               </p>
             ))}
             <p className="m-0">
-              {listed
-                ? "Selection: one container, listed on every pass."
-                : "Selection: documents named one by one."}
+              {listed ? "Selection: one container, listed on every pass." : "Selection: documents named one by one."}
             </p>
           </div>
           <div>
@@ -720,8 +664,7 @@ function AssignedSourceEdit({
                   value: "mirrored",
                   label: ASSIGN_WORDS.listedPeople,
                   // A source that is mirrored already keeps the choice it holds.
-                  unavailable:
-                    stored === "namespace" && !listsReady ? listsUnavailable(lists) : undefined,
+                  unavailable: stored === "namespace" && !listsReady ? listsUnavailable(lists) : undefined,
                 },
               ]}
             />
@@ -841,11 +784,7 @@ interface CreateProps {
   onPhase: (phase: Phase, said?: string) => void;
   /** The dialog's footer slot, where Review and Save go; null until it is on the page. */
   footer: HTMLElement | null;
-  onAssigned?: (
-    name: string,
-    to: { namespace: string; title: string } | undefined,
-    answered: boolean,
-  ) => void;
+  onAssigned?: (name: string, to: { namespace: string; title: string } | undefined, answered: boolean) => void;
   onOpenChange: (v: boolean) => void;
 }
 
@@ -883,25 +822,15 @@ function refusalOf(
   saving: boolean,
 ): { words: string; self?: true; trust?: true; dropped?: true; lost?: true } {
   const code = e instanceof ApiError ? e.code : "";
-  if (code === "SOURCE_WORKER_SELF_ASSIGNED")
-    return { words: ASSIGN_WORDS.selfAssigned, self: true };
+  if (code === "SOURCE_WORKER_SELF_ASSIGNED") return { words: ASSIGN_WORDS.selfAssigned, self: true };
   // The bound's refusal names the field and the deployment's limit: it shows under the field.
-  if (
-    e instanceof ApiError &&
-    code === "BAD_CONFIG" &&
-    e.serverMessage.startsWith("permission_lag_bound_s")
-  )
+  if (e instanceof ApiError && code === "BAD_CONFIG" && e.serverMessage.startsWith("permission_lag_bound_s"))
     return { words: e.serverMessage, trust: true };
   // On a review the name is the caller's assignment to another worker subject, reader or
   // connection: the server's words say which, and reviewing again would not help.
   if (saving && code === "SOURCE_REPLACED") return { words: ASSIGN_WORDS.replaced, dropped: true };
   // What the source exposes, or its readers, moved since the review the box was ticked for.
-  if (
-    saving &&
-    e instanceof ApiError &&
-    code === "PRECONDITION_FAILED" &&
-    e.detail.reason === "preview_changed"
-  )
+  if (saving && e instanceof ApiError && code === "PRECONDITION_FAILED" && e.detail.reason === "preview_changed")
     return { words: ASSIGN_WORDS.ackChanged, dropped: true };
   if (code === "SOURCE_RETIRING") return { words: ASSIGN_WORDS.retiring };
   if (e instanceof ApiError && code === "OVERLOADED" && Number(e.detail.retry_after_s) >= 30)
@@ -1074,10 +1003,8 @@ export function AssignedSourceCreate({
 
   // A problem shows once its field holds text; a blank field only keeps Review off.
   const subjectWrong = note?.self ? note.words : "";
-  const generationWrong =
-    draft.generation !== "" && generation === null ? ASSIGN_WORDS.generationWrong : "";
-  const digestWrong =
-    draft.profileDigest !== "" && !DIGEST_RE.test(digest) ? ASSIGN_WORDS.digestNote : "";
+  const generationWrong = draft.generation !== "" && generation === null ? ASSIGN_WORDS.generationWrong : "";
+  const digestWrong = draft.profileDigest !== "" && !DIGEST_RE.test(digest) ? ASSIGN_WORDS.digestNote : "";
   const itemsWrong = itemsText !== "" ? idsWrong : "";
   const limitWrong = draft.maxDocuments !== "" && max === null ? LIMIT_WRONG : "";
   const trustWrong = trustInvalid ? ASSIGN_WORDS.trustWrong : note?.trust ? note.words : "";
@@ -1185,10 +1112,8 @@ export function AssignedSourceCreate({
       const saved = out.name || sent.name;
       // A server a release behind took the mail fields as unknown: the source it made reads
       // its items with no guard, which the admin must hear until they dismiss it.
-      if (mailUnapplied(sent, out))
-        toast(MAIL_WORDS.unappliedSaved(saved), "error", { stays: true });
-      else if (out.created)
-        toast(ASSIGN_WORDS.assigned(saved, sent.worker_subject, sent.paused), "ok");
+      if (mailUnapplied(sent, out)) toast(MAIL_WORDS.unappliedSaved(saved), "error", { stays: true });
+      else if (out.created) toast(ASSIGN_WORDS.assigned(saved, sent.worker_subject, sent.paused), "ok");
       // The same assignment was made between the review and the save.
       else toast(out.changed ? ASSIGN_WORDS.assignedMeanwhile(saved) : UNCHANGED, "info");
       onAssigned?.(saved, to, true);
@@ -1216,11 +1141,7 @@ export function AssignedSourceCreate({
           value={draft.workerSubject}
           onChange={(value: string) => change({ workerSubject: value })}
           disabled={busy}
-          {...described(
-            `${id}-subject-error`,
-            subjectWrong,
-            subjectWrong ? "" : `${id}-subject-note`,
-          )}
+          {...described(`${id}-subject-error`, subjectWrong, subjectWrong ? "" : `${id}-subject-note`)}
         />
         {!subjectWrong && <Note id={`${id}-subject-note`}>{ASSIGN_WORDS.workerSubjectNote}</Note>}
       </div>
@@ -1229,9 +1150,7 @@ export function AssignedSourceCreate({
         value={reader === PUSH_READER ? "push" : "worker"}
         // Back to a worker, the reader is named again and the push values are let go.
         onChange={(value) =>
-          change(
-            value === "push" ? PUSH_ASSIGNMENT : { reader: "", profileDigest: "", container: "" },
-          )
+          change(value === "push" ? PUSH_ASSIGNMENT : { reader: "", profileDigest: "", container: "" })
         }
         disabled={busy}
         options={[
@@ -1257,9 +1176,7 @@ export function AssignedSourceCreate({
             <Select
               label={ASSIGN_WORDS.ownerWebhook}
               value={draft.ownerWebhook || NO_WEBHOOK}
-              onSelect={(value: string) =>
-                change({ ownerWebhook: value === NO_WEBHOOK ? "" : value })
-              }
+              onSelect={(value: string) => change({ ownerWebhook: value === NO_WEBHOOK ? "" : value })}
               disabled={busy}
               triggerProps={{ "aria-describedby": `${id}-owner-note` }}
             >
@@ -1271,9 +1188,7 @@ export function AssignedSourceCreate({
               ))}
             </Select>
             <Note id={`${id}-owner-note`}>
-              {ownerHooks === null
-                ? ASSIGN_WORDS.ownerWebhooksUnread
-                : ASSIGN_WORDS.ownerWebhookNote}
+              {ownerHooks === null ? ASSIGN_WORDS.ownerWebhooksUnread : ASSIGN_WORDS.ownerWebhookNote}
             </Note>
           </div>
           <div>
@@ -1289,9 +1204,7 @@ export function AssignedSourceCreate({
         </>
       )}
       <fieldset aria-describedby={`${id}-host-note`} className="space-y-4">
-        <legend className="mb-1.5 block text-xs font-medium text-text-muted">
-          {ASSIGN_WORDS.host}
-        </legend>
+        <legend className="mb-1.5 block text-xs font-medium text-text-muted">{ASSIGN_WORDS.host}</legend>
         <p id={`${id}-host-note`} className="text-xs text-text-muted">
           {ASSIGN_WORDS.hostNote}
         </p>
@@ -1319,11 +1232,7 @@ export function AssignedSourceCreate({
             value={draft.profileDigest}
             onChange={(value: string) => change({ profileDigest: value })}
             disabled={busy}
-            {...described(
-              `${id}-digest-error`,
-              digestWrong,
-              digestWrong ? "" : `${id}-digest-note`,
-            )}
+            {...described(`${id}-digest-error`, digestWrong, digestWrong ? "" : `${id}-digest-note`)}
           />
           {!digestWrong && <Note id={`${id}-digest-note`}>{ASSIGN_WORDS.digestNote}</Note>}
         </div>
@@ -1409,9 +1318,7 @@ export function AssignedSourceCreate({
           />
           {!trustWrong && (
             <Note id={`${id}-trust-note`}>
-              {bounds
-                ? ASSIGN_WORDS.limits(bounds.min, bounds.max, bounds.fallback)
-                : ASSIGN_WORDS.limitsLater}
+              {bounds ? ASSIGN_WORDS.limits(bounds.min, bounds.max, bounds.fallback) : ASSIGN_WORDS.limitsLater}
             </Note>
           )}
         </div>

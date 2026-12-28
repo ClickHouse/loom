@@ -18,8 +18,7 @@ import { humanizeError } from "../../lib/errorWords";
 import { fmtInt } from "../../lib/format";
 import { isOpAbsent } from "../../lib/opAbsent";
 
-const NOT_SERVED =
-  "This server does not consolidate registrations yet. Try again once the upgrade completes.";
+const NOT_SERVED = "This server does not consolidate registrations yet. Try again once the upgrade completes.";
 // The people the dialog names before it counts the rest.
 const NAMED = 20;
 
@@ -59,8 +58,7 @@ function labelledLine(r: ConsolidateRetiring): string | null {
 function losingLine(a: ConsolidateAnswer): string | null {
   if (!a.losing_reach.length && !a.losing_reach_count) return null;
   const named = a.losing_reach.slice(0, NAMED).map(who);
-  if (a.losing_reach_truncated || a.losing_reach.length > NAMED)
-    named.push("others you are not shown");
+  if (a.losing_reach_truncated || a.losing_reach.length > NAMED) named.push("others you are not shown");
   return `${a.losing_reach_count ? `${people(a.losing_reach_count)} would lose reach` : "Would lose reach"}: ${named.join(", ")}.`;
 }
 
@@ -106,18 +104,12 @@ export function ConsolidateDialog({
   row: OrgDuplicateRow;
   onClose: (done: boolean) => void;
 }) {
-  const survivor = useMemo<SourceAt>(
-    () => ({ namespace: row.namespace, name: row.name }),
-    [row.namespace, row.name],
-  );
+  const survivor = useMemo<SourceAt>(() => ({ namespace: row.namespace, name: row.name }), [row.namespace, row.name]);
   const [picked, setPicked] = useState<ReadonlySet<string>>(
     () => new Set(row.others.filter((o) => !o.duplicate_reason).map(path)),
   );
   const retiring = useMemo<SourceAt[]>(
-    () =>
-      row.others
-        .filter((o) => picked.has(path(o)))
-        .map((o) => ({ namespace: o.namespace, name: o.name })),
+    () => row.others.filter((o) => picked.has(path(o))).map((o) => ({ namespace: o.namespace, name: o.name })),
     [row.others, picked],
   );
   const [extend, setExtend] = useState(false);
@@ -263,12 +255,7 @@ export function ConsolidateDialog({
                 {answer.offers.map((o) => (
                   <div key={o.subject} className="flex items-start justify-between gap-2">
                     <p className="m-0">{offerLine(o)}</p>
-                    <Button
-                      type="secondary"
-                      htmlType="button"
-                      disabled={busy}
-                      onClick={() => void grant(o)}
-                    >
+                    <Button type="secondary" htmlType="button" disabled={busy} onClick={() => void grant(o)}>
                       Grant
                     </Button>
                   </div>
@@ -286,11 +273,7 @@ export function ConsolidateDialog({
                   )}
                   <p className="m-0 text-text-muted">{decisionsLine(r)}</p>
                   {labelledLine(r) && <p className="m-0 text-warn">{labelledLine(r)}</p>}
-                  {done && (
-                    <p className="m-0">
-                      {r.done ? "Done." : "Waiting for the survivor's next listing."}
-                    </p>
-                  )}
+                  {done && <p className="m-0">{r.done ? "Done." : "Waiting for the survivor's next listing."}</p>}
                 </div>
               ))}
             </section>

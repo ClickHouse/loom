@@ -6,15 +6,7 @@
 
 import { PROVIDER_LABELS } from "./connections";
 import { NotAppliedError, notApplied } from "./notApplied";
-import {
-  andList,
-  fmtInt,
-  listTimeTitle,
-  momentAhead,
-  relativeTime,
-  sentenceCase,
-  utcDate,
-} from "./format";
+import { andList, fmtInt, listTimeTitle, momentAhead, relativeTime, sentenceCase, utcDate } from "./format";
 import { parseChTime } from "./chTime";
 import { ApiError } from "./errors";
 import { wieldedRoles } from "./role";
@@ -412,9 +404,7 @@ export function linkCounts(
 
 /** The blocks a source's last turn left out of the copies it wrote, by type in name order;
  *  none when it left none out, and for an answer without them. */
-export function skippedBlocks(
-  sync: Pick<KnowledgeSourceSync, "skipped_blocks">,
-): [type: string, n: number][] {
+export function skippedBlocks(sync: Pick<KnowledgeSourceSync, "skipped_blocks">): [type: string, n: number][] {
   return Object.entries(sync.skipped_blocks ?? {})
     .filter(([, n]) => n > 0)
     .sort(([a], [b]) => a.localeCompare(b));
@@ -557,14 +547,11 @@ export function stuckLine(r: KnowledgeSourceRepositoryState): string {
 export function repositoryLine(r: KnowledgeSourceRepositoryState): string {
   const parts = [repositoryStatusWords(r)];
   if (r.reason) parts.push(r.reason);
-  if (r.status === "rate_limited" && r.reset_at)
-    parts.push(`until ${listTimeTitle(r.reset_at) || r.reset_at}`);
+  if (r.status === "rate_limited" && r.reset_at) parts.push(`until ${listTimeTitle(r.reset_at) || r.reset_at}`);
   const copies = `${fmtInt(r.documents)} ${r.documents === 1 ? "copy" : "copies"}`;
   const pulls = r.pull_documents ?? 0;
   parts.push(
-    pulls
-      ? `${copies}, ${fmtInt(pulls)} of them ${pulls === 1 ? "a pull request" : "pull requests"}`
-      : copies,
+    pulls ? `${copies}, ${fmtInt(pulls)} of them ${pulls === 1 ? "a pull request" : "pull requests"}` : copies,
   );
   return parts.join("; ");
 }
@@ -587,13 +574,10 @@ export function teamLine(t: KnowledgeSourceTeam): string {
     words = "Private: its issues are read";
   }
   const parts = [words];
-  if (t.documents != null)
-    parts.push(`${fmtInt(t.documents)} ${t.documents === 1 ? "copy" : "copies"}`);
-  if (t.withheld != null)
-    parts.push(`${fmtInt(t.withheld)} ${t.withheld === 1 ? "issue" : "issues"} withheld`);
+  if (t.documents != null) parts.push(`${fmtInt(t.documents)} ${t.documents === 1 ? "copy" : "copies"}`);
+  if (t.withheld != null) parts.push(`${fmtInt(t.withheld)} ${t.withheld === 1 ? "issue" : "issues"} withheld`);
   if (t.acl_state) parts.push(containerStateWords(t.acl_state));
-  if (t.listing_state && t.listing_state !== "fresh")
-    parts.push(containerStateWords(t.listing_state));
+  if (t.listing_state && t.listing_state !== "fresh") parts.push(containerStateWords(t.listing_state));
   return parts.join("; ");
 }
 
@@ -808,10 +792,7 @@ export interface EffectiveRetention {
 
 /** A reader option's value: a word, a number, a switch, or one level of those by name. */
 type ReaderOptionLeaf = string | number | boolean;
-export type ReaderOptions = Record<
-  string,
-  ReaderOptionLeaf | Record<string, ReaderOptionLeaf> | null
->;
+export type ReaderOptions = Record<string, ReaderOptionLeaf | Record<string, ReaderOptionLeaf> | null>;
 
 /** A source's upstream budget as the budget store holds it, answered to a namespace admin
  *  alone. `state`: "ok", "throttled" (a rate limit in the last 24 hours), "paused" or
@@ -1236,9 +1217,7 @@ export function authorTagsChoices(kind: string, stored: AuthorTagsChoice = "defa
     : [...AUTHOR_TAGS_SET];
 }
 
-export function authorTagsChoice(
-  options: KnowledgeSourceKindOptions | null | undefined,
-): AuthorTagsChoice {
+export function authorTagsChoice(options: KnowledgeSourceKindOptions | null | undefined): AuthorTagsChoice {
   const stored = options?.author_tags;
   return stored === true ? "on" : stored === false ? "off" : "default";
 }
@@ -1313,8 +1292,7 @@ export function rollingForm(
   s: Pick<KnowledgeSource, "kind" | "worker_subject" | "kind_options" | "terms_attested_at">,
 ): { days: number | null; rederive: boolean } | null {
   const choice = rollingChoice(s);
-  if (choice !== null || !isRolling(s) || s.kind_options == null || !termsAttested(s))
-    return choice;
+  if (choice !== null || !isRolling(s) || s.kind_options == null || !termsAttested(s)) return choice;
   return { days: null, rederive: true };
 }
 
@@ -1477,9 +1455,7 @@ export function unshareLine(s: { sync?: { unshare?: KnowledgeSourceUnshare | nul
   const text = [
     hoursMinutes(held.bound_s),
     age === null ? "no id pass yet" : `last id pass ${hoursMinutes(age)} ago`,
-    ...(deferred > 0
-      ? [`${fmtInt(deferred)} ${deferred === 1 ? "page" : "pages"} left to a later pass`]
-      : []),
+    ...(deferred > 0 ? [`${fmtInt(deferred)} ${deferred === 1 ? "page" : "pages"} left to a later pass`] : []),
   ].join(" · ");
   if (held.smallest_bound_s <= held.bound_s) return { text, warn: "" };
   // A pass lists every page the integration shares, which can be more than the source stores.
@@ -1507,8 +1483,7 @@ export function rollingLine(
   const count =
     (total ? `; ${fmtInt(total)} re-derived` : "") +
     (queued ? `; ${fmtInt(queued)} handed to transcription again` : "");
-  if (choice === null)
-    return s.credential_mode === "shared" ? "" : `${ROLLING_DEFAULT_LINE}${count}`;
+  if (choice === null) return s.credential_mode === "shared" ? "" : `${ROLLING_DEFAULT_LINE}${count}`;
   if (!choice.rederive) return `${fmtInt(choice.days)}-day window; copies are not re-derived`;
   return `Copies re-derived before they are ${fmtInt(choice.days)} days old${count}`;
 }
@@ -1537,9 +1512,7 @@ export function rollingAgeLine(
   const parts: string[] = [];
   if (age > 0) parts.push(`Oldest copy derived ${derivedAgo(age)}`);
   if (purged > 0) {
-    parts.push(
-      `${fmtInt(purged)} removed ${strict ? "at their window's end" : "before they were re-derived"}`,
-    );
+    parts.push(`${fmtInt(purged)} removed ${strict ? "at their window's end" : "before they were re-derived"}`);
   }
   return parts.join("; ");
 }
@@ -1636,9 +1609,7 @@ export function observedLines(o: KnowledgeSourceObserved): string[] {
   const lines = [`${people(o.presenters)} presenting their own account`];
   if (o.in_progress) lines.push(`${o.in_progress.toLocaleString()} still on their first listing`);
   if (o.stale) {
-    lines.push(
-      `${o.stale.toLocaleString()} past the listing bound: they read nothing until their next listing`,
-    );
+    lines.push(`${o.stale.toLocaleString()} past the listing bound: they read nothing until their next listing`);
   }
   if (o.waiting) lines.push(`${people(o.waiting)} waiting until the source's rate can list them`);
   lines.push(
@@ -1778,8 +1749,7 @@ export function groupEvidenceLine(evidence: SourceGroupEvidence): string {
   return `${base}, read from ${name} in ${namespace}.`;
 }
 
-export const NO_IDENTITY_SOURCE_LINE =
-  "No identity source is designated, so group entries admit nobody.";
+export const NO_IDENTITY_SOURCE_LINE = "No identity source is designated, so group entries admit nobody.";
 
 /** Whether the Access tab tells the place's administrator that org evidence admits nobody
  *  because no identity source is designated. The server names the identity source only to
@@ -1966,11 +1936,7 @@ export function copyCountsLine(counts: CopyCounts | null | undefined): string {
 
 /** What a silent source's row says: for how many whole days nobody verified it, counted
  *  from its creation when it never was; "" for a source that is not silent. */
-export function silentLine(
-  sync: KnowledgeSourceSync,
-  createdAt: string,
-  now: Date = new Date(),
-): string {
+export function silentLine(sync: KnowledgeSourceSync, createdAt: string, now: Date = new Date()): string {
   if (sync.silent !== true) return "";
   const since = parseChTime(sync.verified_at) ?? parseChTime(createdAt);
   const days = since ? Math.max(Math.floor((now.getTime() - since.getTime()) / 86_400_000), 1) : 1;
@@ -1991,9 +1957,7 @@ export function revocationLine(sync: Pick<KnowledgeSourceSync, "revocation">): s
   const deferred = r.deferred ?? 0;
   if (deferred <= 0) return purged;
   const ids = r.hold_ids ?? [];
-  const holds = ids.length
-    ? `${ids.length === 1 ? "hold" : "holds"} ${ids.join(", ")}`
-    : "legal holds";
+  const holds = ids.length ? `${ids.length === 1 ? "hold" : "holds"} ${ids.join(", ")}` : "legal holds";
   return `${purged}; ${deferred} ${deferred === 1 ? "copy" : "copies"} deferred by ${holds}`;
 }
 
@@ -2016,8 +1980,7 @@ export function accessCountsLine(
   const stale = source.access_stale ?? 0;
   const missing = source.access_missing ?? 0;
   const kept = source.withheld_n1 ?? 0;
-  if (stale > 0)
-    parts.push(`${stale} copies withheld because their access list is older than its bound`);
+  if (stale > 0) parts.push(`${stale} copies withheld because their access list is older than its bound`);
   if (missing > 0) parts.push(`${missing} documents not stored because they have no usable list`);
   if (kept > 0) parts.push(`${kept} kept back by the worker`);
   return parts.join("; ");
@@ -2070,9 +2033,7 @@ export function pullsOffLine(repository: string, n: number): string {
 /** How the reading of a repository's pull requests stands, under its switch and its line
  *  in the source's details; "" when every one is read or none is asked for. */
 export function pullsStatusLine(state: KnowledgeSourceRepositoryState | undefined): string {
-  const since = state?.backfill_stamp
-    ? ` (listed up to ${state.backfill_stamp.slice(0, 10)} so far)`
-    : "";
+  const since = state?.backfill_stamp ? ` (listed up to ${state.backfill_stamp.slice(0, 10)} so far)` : "";
   switch (state?.pulls_status) {
     case "missing_permission":
       return "Pull requests not read: the GitHub App installation needs the Pull requests: read permission.";
@@ -2113,11 +2074,7 @@ export const CHECK_OUTCOMES: Record<KnowledgeSourceCheckLine["outcome"], string>
 function checkLine(value: unknown): KnowledgeSourceCheckLine | null {
   if (typeof value !== "object" || value === null) return null;
   const { name, outcome, detail } = value as Record<string, unknown>;
-  if (
-    typeof name !== "string" ||
-    !(typeof outcome === "string" && Object.hasOwn(CHECK_OUTCOMES, outcome))
-  )
-    return null;
+  if (typeof name !== "string" || !(typeof outcome === "string" && Object.hasOwn(CHECK_OUTCOMES, outcome))) return null;
   return {
     name,
     outcome: outcome as KnowledgeSourceCheckLine["outcome"],
@@ -2298,8 +2255,7 @@ export const REMOVAL_WORDS = {
     `Who asked: an email address or a user id (user:<id>). Leave it empty for ${me || "yourself"}.`,
   requesterInvalid: "The requester must be an email address or a user id (user:<id>).",
   forGood: "Remove its documents for good (cannot be restored)",
-  forGoodBody:
-    "Every copy of its documents is deleted, at once or over the next sync passes, and cannot be restored.",
+  forGoodBody: "Every copy of its documents is deleted, at once or over the next sync passes, and cannot be restored.",
 } as const satisfies { reasons: Record<RemovalReason, string> } & Record<string, unknown>;
 
 /** Whether a call was refused for its requester, which is neither an email address nor a
@@ -2365,8 +2321,7 @@ export interface KnowledgeSourcePauseResult extends SourceCopies {
   name: string;
 }
 
-export const SYNC_OFF =
-  "Sync is off on this deployment: sources are stored and checked, but nothing pulls from them.";
+export const SYNC_OFF = "Sync is off on this deployment: sources are stored and checked, but nothing pulls from them.";
 
 /** When the turn a recorded sync request asked for starts. `worker`: the kind of a worker
  *  source. A worker subject syncs an assigned one, so its next check starts the turn; a
@@ -2379,8 +2334,7 @@ export function syncRequestWords(
 ): string {
   if (!out.enabled && worker === "registered")
     return "Requested. Nothing runs until sync and stored worker copies are on for this deployment.";
-  if (!out.enabled)
-    return "Requested. Sync is off on this deployment: nothing runs until it is on.";
+  if (!out.enabled) return "Requested. Sync is off on this deployment: nothing runs until it is on.";
   if (worker === "assigned") return "Requested. Its worker starts it at its next check.";
   if (worker === "registered") return "Requested. It is read again at its next turn.";
   const at = parseChTime(out.starts_after);
@@ -2418,18 +2372,14 @@ export interface AccessRuleWords {
 const POLICY_WORDS = new Map<string, (noun: PlaceNoun) => string>([
   [
     "collection_wide",
-    (noun) =>
-      `Everyone who can see this ${noun} can read the copies. The provider's permissions are not checked.`,
+    (noun) => `Everyone who can see this ${noun} can read the copies. The provider's permissions are not checked.`,
   ],
   [
     "source_permission_checked",
     (noun) =>
       `Someone reads a copy only if they can see this ${noun} and the provider's permissions, as Loom last listed them, also admit them.`,
   ],
-  [
-    "owner_only",
-    (noun) => `Only the source's owner reads the copies, whoever can see this ${noun}.`,
-  ],
+  ["owner_only", (noun) => `Only the source's owner reads the copies, whoever can see this ${noun}.`],
   [
     "current_team_access",
     (noun) =>
@@ -2461,14 +2411,8 @@ export function readerPolicyShort(rule: AccessRule | null | undefined): string {
   if (rule?.reader_policy !== "collection_wide") return short;
   const n = rule.reader_count;
   const at = typeof n === "number" ? rule.acknowledged_at : null;
-  const readers = rule.public_grant
-    ? "public grant"
-    : at
-      ? `${fmtInt(n ?? 0)} ${n === 1 ? "reader" : "readers"}`
-      : "";
-  return [short, readers, at ? `acknowledged ${listTimeTitle(at)}` : ""]
-    .filter(Boolean)
-    .join(" · ");
+  const readers = rule.public_grant ? "public grant" : at ? `${fmtInt(n ?? 0)} ${n === 1 ? "reader" : "readers"}` : "";
+  return [short, readers, at ? `acknowledged ${listTimeTitle(at)}` : ""].filter(Boolean).join(" · ");
 }
 
 /** The source card's Renew confirm: what the source exposes and who reads it now. */
@@ -2480,9 +2424,7 @@ export function renewMessage(readers: number, exposure: SourceExposure | null): 
     .join("; ");
   return [
     `Every reader of this source's collection reads its copies: ${fmtInt(readers)} ${readers === 1 ? "reader" : "readers"} now.`,
-    roots
-      ? `It exposes ${fmtInt(roots)} ${roots === 1 ? "root" : "roots"}${named ? `: ${named}` : ""}.`
-      : "",
+    roots ? `It exposes ${fmtInt(roots)} ${roots === 1 ? "root" : "roots"}${named ? `: ${named}` : ""}.` : "",
     "Renewing records you as acknowledging it at this count.",
   ]
     .filter(Boolean)
@@ -2518,10 +2460,7 @@ const UNAVAILABLE_WORDS = new Map([
 
 const LIMIT_WORDS = new Map([
   ["groups_not_expanded", "A file shared only with a group is shown to no one through that group."],
-  [
-    "selected_groups_only",
-    "Only the groups this source selects, and the groups inside them, count.",
-  ],
+  ["selected_groups_only", "Only the groups this source selects, and the groups inside them, count."],
   ["link_shares_not_read", "A file shared only by link is shown to no one through the link."],
   [
     "single_presenter_items_held",
@@ -2540,11 +2479,7 @@ const PERMISSION_POLICIES = ["source_permission_checked", "owner_only"];
  *  no rule, `not_stated` and a code this dashboard does not know never read as a known rule.
  *  `worker`: the rule is a source worker's registration's, which selects exact resources,
  *  keeps a copy only in some modes and has no permission listing. */
-export function accessRuleWords(
-  rule: AccessRule | null | undefined,
-  noun: PlaceNoun,
-  worker = false,
-): AccessRuleWords {
+export function accessRuleWords(rule: AccessRule | null | undefined, noun: PlaceNoun, worker = false): AccessRuleWords {
   if (!rule || rule.reader_policy === "not_stated")
     return {
       stated: false,
@@ -2568,8 +2503,7 @@ export function accessRuleWords(
         ? worker && rule.reason === "mirrored_sources_off"
           ? // The registration this reason stops is a live one, which keeps no copy.
             "Nobody can read this source: permission-checked sources, which a live read also needs, are turned off on this deployment or not ready on every server yet."
-          : (UNAVAILABLE_WORDS.get(rule.reason ?? "") ??
-            "Nobody can read the copies on this deployment for now.")
+          : (UNAVAILABLE_WORDS.get(rule.reason ?? "") ?? "Nobody can read the copies on this deployment for now.")
         : "This server states a rule this dashboard does not know.";
   return {
     stated: known !== undefined || code === "unavailable",
@@ -2578,8 +2512,7 @@ export function accessRuleWords(
     limits: [
       ...new Set(
         (rule.limits ?? []).map(
-          (limit) =>
-            LIMIT_WORDS.get(limit) ?? "This server names a limit this dashboard does not know.",
+          (limit) => LIMIT_WORDS.get(limit) ?? "This server names a limit this dashboard does not know.",
         ),
       ),
     ],
@@ -2756,9 +2689,7 @@ export function sourceItemText(item: Record<string, unknown>): string {
   const { type, recursive, pulls, ...rest } = item;
   const label = (key: string) => ITEM_LABELS[key] ?? key;
   const text = (key: string, value: unknown) =>
-    key === "kinds" && Array.isArray(value)
-      ? fileTypePatterns(value.map(String))
-      : sourceConfigText(value);
+    key === "kinds" && Array.isArray(value) ? fileTypePatterns(value.map(String)) : sourceConfigText(value);
   const fields = Object.entries(rest).map(([key, value]) =>
     key === "id" ? sourceConfigText(value) : `${label(key)}: ${text(key, value)}`,
   );
@@ -2773,8 +2704,7 @@ export function sourceItemText(item: Record<string, unknown>): string {
 /** The credential field's label for a kind, in the add and rotate forms. */
 const CREDENTIAL_LABEL: Record<string, string> = {
   gdrive: "Service account key (JSON; stored encrypted, never shown again)",
-  github:
-    "GitHub App credential (JSON: app_id, installation_id, private_key; stored encrypted, never shown again)",
+  github: "GitHub App credential (JSON: app_id, installation_id, private_key; stored encrypted, never shown again)",
   linear: "Read-only API key (stored encrypted, never shown again)",
   notion: "Integration token (stored encrypted, never shown again)",
   recording: "Read-only credential (JSON; stored encrypted, never shown again)",
@@ -2842,8 +2772,7 @@ export const BLOCKED_LINE: Record<string, string> = {
     "Sync stopped: Loom couldn't read this source's retention settings, so it reads and deletes nothing.",
   exclusion_rules_unreadable:
     "Sync stopped: Loom couldn't read the exclusion rules, so it reads nothing that a rule might exclude.",
-  holds_unreadable:
-    "Sync stopped: Loom couldn't read this namespace's legal holds, so it deletes nothing.",
+  holds_unreadable: "Sync stopped: Loom couldn't read this namespace's legal holds, so it deletes nothing.",
   suppression_unreadable:
     "Sync stopped: Loom couldn't read the words kept out after erasures, so it writes nothing that could bring them back.",
   optout_unreadable:
@@ -2855,16 +2784,14 @@ export const BLOCKED_LINE: Record<string, string> = {
 /** What an admin does about a blocked source: save its retention or its exclusion rules
  *  again, ask for a sync once the store reads, or set its tier in its details. A map, so a
  *  reason that names an object member has no action. */
-export const BLOCKED_ACTION: ReadonlyMap<string, "retention" | "rules" | "sync" | "tier"> = new Map(
-  [
-    ["retention_unreadable", "retention"],
-    ["exclusion_rules_unreadable", "rules"],
-    ["holds_unreadable", "sync"],
-    ["suppression_unreadable", "sync"],
-    ["optout_unreadable", "sync"],
-    ["tier_mismatch", "tier"],
-  ],
-);
+export const BLOCKED_ACTION: ReadonlyMap<string, "retention" | "rules" | "sync" | "tier"> = new Map([
+  ["retention_unreadable", "retention"],
+  ["exclusion_rules_unreadable", "rules"],
+  ["holds_unreadable", "sync"],
+  ["suppression_unreadable", "sync"],
+  ["optout_unreadable", "sync"],
+  ["tier_mismatch", "tier"],
+]);
 
 /** The pending-deletion dialog's title and buttons, which no second "Cancel" sits beside. */
 export const STOP_DELETION_TITLE = "Stop the pending deletion?";
@@ -2898,19 +2825,15 @@ export function typedCounts(byType: RetentionByType | null | undefined, document
     .filter(([, n]) => typeof n === "number" && n > 0)
     .map(([t, n]) => `${n} ${typeNoun(t, n as number)}`);
   if (!parts.length) return documentsWord(documents);
-  return parts.length === 1
-    ? parts[0]
-    : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+  return parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
 }
 
 /** What stopping a pending change keeps, as the dialog's body says it. */
 export function stopDeletionBody(change: Pick<PendingChange, "cause" | "previous">): string {
-  if (change.cause === "store_check")
-    return "Deleting what Zoom deleted stays off, and nothing is deleted.";
+  if (change.cause === "store_check") return "Deleting what Zoom deleted stays off, and nothing is deleted.";
   if (isRuleChange(change)) return "The rule is removed, and nothing is deleted.";
   const days = change.previous?.retention_days;
-  const back =
-    typeof days === "number" && days > 0 ? `${days} ${days === 1 ? "day" : "days"}` : "none";
+  const back = typeof days === "number" && days > 0 ? `${days} ${days === 1 ? "day" : "days"}` : "none";
   return `Retention goes back to ${back}, and nothing is deleted.`;
 }
 
@@ -2924,15 +2847,7 @@ export function isRuleChange(change: Pick<PendingChange, "cause">): boolean {
  *  and `mcp`, whose worker's uploads pass the same check at the put, as the server's
  *  `source_controls.RETENTION_KINDS` says (tests/unit/test_source_retention_words.py keeps
  *  the two equal): the server refuses retention on another kind (`kind_not_ready`). */
-export const RETENTION_KINDS: readonly string[] = [
-  "recording",
-  "gdrive",
-  "notion",
-  "linear",
-  "slack",
-  "github",
-  "mcp",
-];
+export const RETENTION_KINDS: readonly string[] = ["recording", "gdrive", "notion", "linear", "slack", "github", "mcp"];
 
 /** Each kind by its product's name, as the server's refusals name it. */
 const PRODUCT_NAMES: Record<string, string> = {
@@ -2953,9 +2868,7 @@ export function retentionNotReady(kind: string): string {
 
 /** Whether a source takes retention: one whose copies live in the namespace, added with a
  *  shared credential. The server refuses it on any other (`not_governable`). */
-export function takesControls(
-  s: Pick<KnowledgeSource, "kind" | "credential_mode" | "access">,
-): boolean {
+export function takesControls(s: Pick<KnowledgeSource, "kind" | "credential_mode" | "access">): boolean {
   return s.credential_mode === "shared" && s.access === "namespace" && !isWorkerSource(s);
 }
 
@@ -2979,10 +2892,8 @@ export function takesUnfurl(
 
 /** The words of the unfurl row and its dialog. */
 export const UNFURL_LABEL = "Unfurl links";
-export const UNFURL_APPLIES =
-  "Applies to each item the next time it changes; items already stored keep their quotes.";
-export const UNFURL_UNREADABLE =
-  "The unfurl setting cannot be read; nothing is unfurled. Save it again to replace it.";
+export const UNFURL_APPLIES = "Applies to each item the next time it changes; items already stored keep their quotes.";
+export const UNFURL_UNREADABLE = "The unfurl setting cannot be read; nothing is unfurled. Save it again to replace it.";
 export const UNFURL_PER_DOCUMENT =
   "Counts are kept per document for this source: each document shows the pages it quotes.";
 export const UNFURL_SAVED = "Unfurl links saved";
@@ -3054,8 +2965,7 @@ export const STORE_WORDS = {
   turnOn: "Turn on",
   required: "Loom needs a finished Zoom check first.",
   stale: "The Zoom check is older than 7 days.",
-  notApplied:
-    "This server can't apply follow-the-store yet. Turn it on in Privacy and retention… after the upgrade.",
+  notApplied: "This server can't apply follow-the-store yet. Turn it on in Privacy and retention… after the upgrade.",
   heldSteps:
     "To remove them, turn off Delete transcripts Zoom has deleted, check Zoom, then turn it on again and confirm what the check found.",
   heldAction: `Open ${PRIVACY_AND_RETENTION}`,
@@ -3130,11 +3040,9 @@ export function storeUsableLine(check: StoreCheck): string {
  *  the last one is not usable. `held`: the transcripts Loom holds now. */
 export function storeCheckIntro(check: StoreCheck | null | undefined, held: number): string[] {
   const lines: string[] = [];
-  if (check?.state === "failed")
-    lines.push(`Zoom check stopped: ${check.error.replace(/\.$/, "")}.`);
+  if (check?.state === "failed") lines.push(`Zoom check stopped: ${check.error.replace(/\.$/, "")}.`);
   if (check?.state === "stale") lines.push(STORE_WORDS.stale);
-  const each =
-    held > 0 ? `each of the ${count(held)} transcripts it holds` : "each transcript it holds";
+  const each = held > 0 ? `each of the ${count(held)} transcripts it holds` : "each transcript it holds";
   lines.push(
     `Loom first asks Zoom about ${each}. This changes nothing and takes up to 6 hours. You can close this dialog: the source row shows when the check is done.`,
   );
@@ -3157,9 +3065,7 @@ export function storeCheckRowLine(
       };
     case "done":
       return {
-        text: ["Zoom check finished:", storeMissingLine(check), storeUsableLine(check)]
-          .filter(Boolean)
-          .join(" "),
+        text: ["Zoom check finished:", storeMissingLine(check), storeUsableLine(check)].filter(Boolean).join(" "),
         action: "review",
       };
     case "failed":
@@ -3190,15 +3096,10 @@ export function allDocumentsOnly(kind: string): boolean {
 
 /** The days field's words, around the number: "Delete meeting transcripts [30] days after
  *  the meeting". */
-export function retentionSentence(
-  kind: string,
-  scope: RetentionScope,
-): { lead: string; tail: string } {
-  if (kind === "recording")
-    return { lead: "Delete meeting transcripts", tail: "days after the meeting" };
+export function retentionSentence(kind: string, scope: RetentionScope): { lead: string; tail: string } {
+  if (kind === "recording") return { lead: "Delete meeting transcripts", tail: "days after the meeting" };
   if (kind === "slack") return { lead: "Delete threads", tail: "days after their last message" };
-  if (kind === "github")
-    return { lead: "Delete issues", tail: "days after the issue's last change" };
+  if (kind === "github") return { lead: "Delete issues", tail: "days after the issue's last change" };
   return {
     lead: kind === "gdrive" && scope !== "all" ? "Delete meeting transcripts" : "Delete documents",
     tail: "days after the document's last change",
@@ -3229,8 +3130,7 @@ export function retentionClause(days: number, scope: string, kind: string): stri
   if (kind === "recording") return `${span} after the meeting`;
   if (kind === "slack") return `${span} after the conversation`;
   if (kind === "github") return `${span} after the issue's last change`;
-  if (scope === "discussions")
-    return `${span} after each document's last change, for meeting transcripts`;
+  if (scope === "discussions") return `${span} after each document's last change, for meeting transcripts`;
   return `${span} after each document's last change`;
 }
 
@@ -3264,9 +3164,7 @@ export function previewSentences(
   deletedAtZoom = false,
 ): string[] {
   const atLeast = w.decisions_exact ? "" : "at least ";
-  const transcriptsOnly = Object.entries(w.by_type).every(
-    ([t, n]) => !n || t === "meeting_transcript",
-  );
+  const transcriptsOnly = Object.entries(w.by_type).every(([t, n]) => !n || t === "meeting_transcript");
   const lines: string[] = [];
   if (w.documents > 0) {
     const one = w.documents === 1;
@@ -3322,9 +3220,7 @@ export function previewSentences(
 /** Whether a preview asks for the typed confirm: it deletes at least one document, or
  *  older messages of a chat thread, held ones included. */
 export function previewDeletes(w: WouldDelete): boolean {
-  return (
-    w.documents + (w.documents_on_hold ?? 0) + (w.shortened ?? 0) + (w.shortened_on_hold ?? 0) > 0
-  );
+  return w.documents + (w.documents_on_hold ?? 0) + (w.shortened ?? 0) + (w.shortened_on_hold ?? 0) > 0;
 }
 
 /** A preview that deletes nothing now: "No meeting transcript is older than 30 days. They
@@ -3373,10 +3269,7 @@ export function retentionSavedToast(
 /** What retiring a source keeps of its retention when its documents stay: the retention
  *  ends, and each pending deletion is cancelled. */
 export function retireRetentionLines(days: number, changes: readonly PendingChange[]): string[] {
-  const lines =
-    days > 0
-      ? ["Its retention ends with it: the documents you keep stay until someone deletes them."]
-      : [];
+  const lines = days > 0 ? ["Its retention ends with it: the documents you keep stay until someone deletes them."] : [];
   if (!changes.length) return lines;
   const byType: Record<string, number> = {};
   let documents = 0;
@@ -3411,8 +3304,7 @@ export const PRIVACY_WORDS = {
   typeName: "Type the source's name to confirm.",
   holds: "Loom couldn't read this namespace's legal holds. Try again in a minute.",
   noUnreadable: "Loom found no unreadable change of this source.",
-  linksUnsupported:
-    "Not changed: the server that answered does not support recording links yet. Try again.",
+  linksUnsupported: "Not changed: the server that answered does not support recording links yet. Try again.",
 } as const;
 
 /** A Slack source's opt-out reaction, the last field of Privacy and retention…'s Exclusion
@@ -3425,8 +3317,7 @@ export const OPTOUT_WORDS = {
   set: "Set reaction",
   cleared:
     "Loom stops removing threads for the reaction. Removals waiting on a legal hold are cancelled when the hold ends; removed threads come back at their channel's next read.",
-  scope:
-    "This token lacks reactions:read. Add the scope to the app, reinstall it, then rotate the credential.",
+  scope: "This token lacks reactions:read. Add the scope to the app, reinstall it, then rotate the credential.",
 } as const;
 
 /** A reaction as the server stores it (`slack.optout_name`): colons and spaces stripped,
@@ -3457,11 +3348,7 @@ export function noticeChangedLead(names: readonly string[]): string {
  *  followed channel it does not read. */
 export function okChannelNames(channels: readonly KnowledgeSourceChannel[] | undefined): string[] {
   return (channels ?? [])
-    .filter(
-      (c) =>
-        (!c.status || c.status === "ok" || miningPending(c)) &&
-        (!c.follow || c.follow === "reading"),
-    )
+    .filter((c) => (!c.status || c.status === "ok" || miningPending(c)) && (!c.follow || c.follow === "reading"))
     .map((c) => c.name || c.id);
 }
 
@@ -3556,21 +3443,10 @@ export function windowSavedToast(name: string, days: number | null | undefined):
 export function windowLine(
   s: Pick<
     KnowledgeSource,
-    | "kind"
-    | "access"
-    | "worker_subject"
-    | "managed_by"
-    | "retention_days"
-    | "retention_unreadable"
-    | "backfill_days"
+    "kind" | "access" | "worker_subject" | "managed_by" | "retention_days" | "retention_unreadable" | "backfill_days"
   >,
 ): string {
-  if (
-    !isAssignedSource(s) ||
-    s.access !== "namespace" ||
-    s.retention_days === undefined ||
-    s.retention_unreadable
-  )
+  if (!isAssignedSource(s) || s.access !== "namespace" || s.retention_days === undefined || s.retention_unreadable)
     return "";
   return `First run reads ${windowWords(s.backfill_days)}.`;
 }
@@ -3617,10 +3493,7 @@ export function notImported(sync: KnowledgeSourceSync, maxDocuments = 0): string
   const overCap = sync.unconverted_reasons.over_cap ?? 0;
   const overBudget = sync.unconverted_reasons.over_budget ?? 0;
   const lines: string[] = [];
-  if (overCap)
-    lines.push(
-      `${docs(overCap)}: the source is at its limit${maxDocuments ? ` of ${maxDocuments}` : ""}.`,
-    );
+  if (overCap) lines.push(`${docs(overCap)}: the source is at its limit${maxDocuments ? ` of ${maxDocuments}` : ""}.`);
   if (overBudget)
     lines.push(
       `${docs(overBudget)}: the model gateway refused ${overBudget === 1 ? "its" : "their"} embedding call for this namespace.`,
@@ -3651,9 +3524,7 @@ export interface HeldPartition {
 /** One line for each partition whose documents are held while a retirement is held: its
  *  name, or the pooled documents, and how many of its documents the listing no longer
  *  named. None for a source the share was judged on whole, and from an older server. */
-export function heldPartitionLines(
-  sync: Pick<KnowledgeSourceSync, "absent_held" | "held_partitions">,
-): string[] {
+export function heldPartitionLines(sync: Pick<KnowledgeSourceSync, "absent_held" | "held_partitions">): string[] {
   if (!((sync.absent_held ?? 0) > 0)) return [];
   return (sync.held_partitions ?? []).map(
     (p) =>
@@ -3684,19 +3555,13 @@ export function containerLabel(kind: string, name: string): string {
 
 /** A source row's line naming the container past its freshness bound longest; "" when none
  *  is, and from an older server. */
-export function laggingLine(s: {
-  kind: string;
-  sync: Pick<KnowledgeSourceSync, "lagging_container">;
-}): string {
+export function laggingLine(s: { kind: string; sync: Pick<KnowledgeSourceSync, "lagging_container"> }): string {
   const name = s.sync.lagging_container ?? "";
   return name ? `Behind: ${containerLabel(s.kind, name)}` : "";
 }
 
 /** The words of a container's health; a word a later server sends is shown as it is. */
-export const CONTAINER_HEALTH: Record<
-  string,
-  { text: string; state: "success" | "warning" | "danger" | "neutral" }
-> = {
+export const CONTAINER_HEALTH: Record<string, { text: string; state: "success" | "warning" | "danger" | "neutral" }> = {
   ok: { text: "OK", state: "success" },
   failing: { text: "Failing", state: "danger" },
   rate_limited: { text: "Rate limited", state: "warning" },
@@ -3706,9 +3571,7 @@ export const CONTAINER_HEALTH: Record<
 
 /** A container's documents given up on (after three failed passes, or at once when refused
  *  or too large), with up to five ids; "" when none is. */
-export function containerLine(
-  c: Pick<KnowledgeSourceContainer, "failing_items" | "failing_item_ids">,
-): string {
+export function containerLine(c: Pick<KnowledgeSourceContainer, "failing_items" | "failing_item_ids">): string {
   if (!(c.failing_items > 0)) return "";
   const ids = c.failing_item_ids.join(", ");
   const more = c.failing_items > c.failing_item_ids.length ? ", …" : "";
@@ -3730,9 +3593,7 @@ export function revalidatedLine(r: KnowledgeSourceRevalidation | null | undefine
       ? ` (last rotation ended ${relativeTime(r.previous_rotation_ended_at)})`
       : "";
   const applied = r.last_retired + r.last_moved + r.last_held > 0;
-  const held = r.last_held
-    ? `, ${fmtInt(r.last_held)} deferred until legal holds allow retirement`
-    : "";
+  const held = r.last_held ? `, ${fmtInt(r.last_held)} deferred until legal holds allow retirement` : "";
   const counts = `${fmtInt(r.last_retired)} retired, ${fmtInt(r.last_moved)} moved${held}`;
   if (r.last_pass === "error") {
     return `The last recheck failed${applied ? ` after ${counts}` : ""}; the next sync pass tries again${when}`;
@@ -3745,9 +3606,7 @@ export function revalidatedLine(r: KnowledgeSourceRevalidation | null | undefine
 
 /** Under a containers table that lists fewer than the source has; "" when it lists all. */
 export function containersShownLine(shown: number, total: number): string {
-  return total > shown
-    ? `Showing ${fmtInt(shown)} of ${fmtInt(total)} containers; failing and behind first`
-    : "";
+  return total > shown ? `Showing ${fmtInt(shown)} of ${fmtInt(total)} containers; failing and behind first` : "";
 }
 
 /** What an assigned source's row says while its copies are gone because nobody verified
@@ -3762,12 +3621,7 @@ export function copiesExpired(sync: KnowledgeSourceSync, createdAt: string): str
   const since = parseChTime(sync.verified_at) ?? parseChTime(createdAt);
   const hours = since ? Math.floor((expired.getTime() - since.getTime()) / 3_600_000) : 0;
   const days = Math.floor(hours / 24);
-  const unchecked =
-    days >= 2
-      ? `${days} days`
-      : hours >= 1
-        ? `${hours} ${hours === 1 ? "hour" : "hours"}`
-        : "too long";
+  const unchecked = days >= 2 ? `${days} days` : hours >= 1 ? `${hours} ${hours === 1 ? "hour" : "hours"}` : "too long";
   return `Copies removed: the connection was not checked for ${unchecked}. They are imported again at the next sync.`;
 }
 
@@ -3777,19 +3631,13 @@ export function copiesExpired(sync: KnowledgeSourceSync, createdAt: string): str
  *  withhold time, after the deletion time, when the source holds no copy, and for a
  *  server that sends no times. The count is the server's; a server time is compared with
  *  this browser's clock, so a count may be absent, and the line then names none. */
-export function copiesWithheld(
-  sync: KnowledgeSourceSync,
-  createdAt: string,
-  now: number = Date.now(),
-): string {
+export function copiesWithheld(sync: KnowledgeSourceSync, createdAt: string, now: number = Date.now()): string {
   const withheldAt = parseChTime(sync.copies_withheld_at);
   const deleteAt = parseChTime(sync.copies_delete_at);
-  if (!withheldAt || !deleteAt || withheldAt.getTime() >= now || deleteAt.getTime() < now)
-    return "";
+  if (!withheldAt || !deleteAt || withheldAt.getTime() >= now || deleteAt.getTime() < now) return "";
   const copies = sync.copies_withheld;
   if (copies === 0) return "";
-  const withheld =
-    copies == null ? "Copies withheld" : `${copies} ${copies === 1 ? "copy" : "copies"} withheld`;
+  const withheld = copies == null ? "Copies withheld" : `${copies} ${copies === 1 ? "copy" : "copies"} withheld`;
   const since = listTimeTitle(sync.verified_at) || listTimeTitle(createdAt);
   const deleted = listTimeTitle(sync.copies_delete_at);
   return `${withheld}: not verified since ${since}. Deleted on ${deleted} unless the worker verifies them.`;
@@ -3809,19 +3657,11 @@ function gapWords(seconds: number): string {
 /** What an assigned source's row says when its turns arrive less often than a copy bound,
  *  with the gap between its turns when the server measured one; "" when they do not, and
  *  for a word this build does not know. */
-export function outsideBound(
-  sync: Pick<KnowledgeSourceSync, "outside_bound" | "verified_gap_seconds">,
-): string {
-  const then =
-    sync.outside_bound === "withhold"
-      ? "withheld"
-      : sync.outside_bound === "delete"
-        ? "deleted"
-        : "";
+export function outsideBound(sync: Pick<KnowledgeSourceSync, "outside_bound" | "verified_gap_seconds">): string {
+  const then = sync.outside_bound === "withhold" ? "withheld" : sync.outside_bound === "delete" ? "deleted" : "";
   if (!then) return "";
   const gap = sync.verified_gap_seconds ?? 0;
-  const turns =
-    gap > 0 ? `Turns arrive about every ${gapWords(gap)}, less often` : "Turns arrive less often";
+  const turns = gap > 0 ? `Turns arrive about every ${gapWords(gap)}, less often` : "Turns arrive less often";
   return `${turns} than the bound: its copies will be ${then} between turns.`;
 }
 
@@ -4042,20 +3882,16 @@ export const TIP_LINE_STATUSES: ReadonlySet<string> = new Set([
  *  suite"; "" before a first turn. The source's details list the held files. */
 export function syncCounts(sync: KnowledgeSourceSync): string {
   if (!sync.status) return "";
-  const parts = [
-    `${sync.documents_seen} ${sync.documents_seen === 1 ? "document" : "documents"} listed`,
-  ];
+  const parts = [`${sync.documents_seen} ${sync.documents_seen === 1 ? "document" : "documents"} listed`];
   parts.push(`${sync.changed} written`);
   if (sync.removed) parts.push(`${sync.removed} retired`);
   if (sync.unconverted) parts.push(`${sync.unconverted} not converted`);
-  if (sync.pending_transcription)
-    parts.push(`${sync.pending_transcription} waiting for transcription`);
+  if (sync.pending_transcription) parts.push(`${sync.pending_transcription} waiting for transcription`);
   if (sync.skipped) parts.push(`${sync.skipped} skipped`);
   if (sync.checks_held_total) parts.push(`${sync.checks_held_total} held by a suite`);
   if (sync.secrets_masked)
     parts.push(`${sync.secrets_masked} ${sync.secrets_masked === 1 ? "secret" : "secrets"} masked`);
-  if (sync.secrets_held)
-    parts.push(`${sync.secrets_held} ${sync.secrets_held === 1 ? "secret" : "secrets"} held`);
+  if (sync.secrets_held) parts.push(`${sync.secrets_held} ${sync.secrets_held === 1 ? "secret" : "secrets"} held`);
   if (sync.documents_refused) parts.push(`${sync.documents_refused} refused for a secret`);
   return parts.join(" · ");
 }
@@ -4145,9 +3981,7 @@ export function objectCounts(
   if (sync.objects_audio) parts.push(`${sync.objects_audio} audio`);
   if (sync.objects_video) parts.push(`${sync.objects_video} video`);
   if (sync.objects_document)
-    parts.push(
-      `${sync.objects_document} ${sync.objects_document === 1 ? "document" : "documents"}`,
-    );
+    parts.push(`${sync.objects_document} ${sync.objects_document === 1 ? "document" : "documents"}`);
   return parts.length ? `Objects: ${parts.join(", ")}` : "";
 }
 
@@ -4178,10 +4012,7 @@ export function unconvertedDetail(reasons: Record<string, number>): string {
 /** A mirrored source's `transcription_codes` as lines without numbers, since a mirror's
  *  figures stay in it: "Some meetings wait for transcription" ("Some files" for Drive),
  *  then each reason media went untranscribed ("Not transcribed: no speech"). */
-export function transcriptionCodeLines(
-  kind: string,
-  codes: readonly string[] | null | undefined,
-): string[] {
+export function transcriptionCodeLines(kind: string, codes: readonly string[] | null | undefined): string[] {
   const lines: string[] = [];
   for (const code of codes ?? []) {
     if (code === "pending_transcription")
@@ -4214,44 +4045,43 @@ const RECORDING_CREDENTIAL =
 
 /** What the form says about each kind: the dialog's description, what a passed check
  *  read, and what to ask for when no credential is typed. */
-export const KIND_FORM: Record<SourceKind, { about: string; reads: string; noCredential: string }> =
-  {
-    gdrive: {
-      about:
-        "A shared folder of documents, presentations, PDFs, .pptx decks and .docx documents, including Meet notes and transcripts saved as documents. Share it read-only with a service account and paste the account's key; Loom checks the key and the folders before anything is stored.",
-      reads: "The key reads the folders",
-      noCredential: "Paste the service account's key.",
-    },
-    github: {
-      about:
-        "The issues of GitHub repositories, and their pull requests when you turn them on, with their comments, read through an installation of a GitHub App with read-only access to issues and metadata, and to pull requests for those. Loom checks the installation and every repository before anything is stored, and refuses an installation that can write. A private repository needs your statement that this namespace's readers are its intended audience.",
-      reads: "The App reads the repositories",
-      noCredential: "Paste the App's private key.",
-    },
-    linear: {
-      about:
-        "A project tracker's projects' documents, or its teams' issues with their comments, projects, project updates and project documents. Paste a read-only API key of an account that sees them, or an app's client credentials; Loom checks the credential, and the projects or teams, before anything is stored. A private team's issues are left out unless Private teams says who reads them.",
-      reads: "The credential reads the projects",
-      noCredential: "Paste the read-only API key.",
-    },
-    notion: {
-      about:
-        "A page store's pages and databases, or everything shared with its integration. Share them with an integration that has read content access and paste its token; Loom checks the token and every page and database before anything is stored.",
-      reads: "The token reads the pages and databases",
-      noCredential: "Paste the integration token.",
-    },
-    recording: {
-      about: `${RECORDING_CREDENTIAL} Loom checks it and every meeting id before anything is stored. For Meet notes and transcripts, choose Google Drive.`,
-      reads: "The credential reads the meetings",
-      noCredential: "Paste the read-only credential.",
-    },
-    slack: {
-      about:
-        "The threads of public Slack channels, read with the bot token of an internal app you created in your workspace, with channels:history and channels:read. Add users:read and users:read.email to show names and match people exactly, and reactions:read for an opt-out reaction. Loom refuses a token that can read private channels or direct messages, or that can write. Invite the app to each channel.",
-      reads: "The token reads",
-      noCredential: "Paste the app's bot token.",
-    },
-  };
+export const KIND_FORM: Record<SourceKind, { about: string; reads: string; noCredential: string }> = {
+  gdrive: {
+    about:
+      "A shared folder of documents, presentations, PDFs, .pptx decks and .docx documents, including Meet notes and transcripts saved as documents. Share it read-only with a service account and paste the account's key; Loom checks the key and the folders before anything is stored.",
+    reads: "The key reads the folders",
+    noCredential: "Paste the service account's key.",
+  },
+  github: {
+    about:
+      "The issues of GitHub repositories, and their pull requests when you turn them on, with their comments, read through an installation of a GitHub App with read-only access to issues and metadata, and to pull requests for those. Loom checks the installation and every repository before anything is stored, and refuses an installation that can write. A private repository needs your statement that this namespace's readers are its intended audience.",
+    reads: "The App reads the repositories",
+    noCredential: "Paste the App's private key.",
+  },
+  linear: {
+    about:
+      "A project tracker's projects' documents, or its teams' issues with their comments, projects, project updates and project documents. Paste a read-only API key of an account that sees them, or an app's client credentials; Loom checks the credential, and the projects or teams, before anything is stored. A private team's issues are left out unless Private teams says who reads them.",
+    reads: "The credential reads the projects",
+    noCredential: "Paste the read-only API key.",
+  },
+  notion: {
+    about:
+      "A page store's pages and databases, or everything shared with its integration. Share them with an integration that has read content access and paste its token; Loom checks the token and every page and database before anything is stored.",
+    reads: "The token reads the pages and databases",
+    noCredential: "Paste the integration token.",
+  },
+  recording: {
+    about: `${RECORDING_CREDENTIAL} Loom checks it and every meeting id before anything is stored. For Meet notes and transcripts, choose Google Drive.`,
+    reads: "The credential reads the meetings",
+    noCredential: "Paste the read-only credential.",
+  },
+  slack: {
+    about:
+      "The threads of public Slack channels, read with the bot token of an internal app you created in your workspace, with channels:history and channels:read. Add users:read and users:read.email to show names and match people exactly, and reactions:read for an opt-out reaction. Loom refuses a token that can read private channels or direct messages, or that can write. Invite the app to each channel.",
+    reads: "The token reads",
+    noCredential: "Paste the app's bot token.",
+  },
+};
 
 /** What a github add says under the App's fields. */
 export const GITHUB_INSTALLATION_HELP =
@@ -4269,21 +4099,18 @@ export const SLACK_PRIVATE_WORDS = {
     "A namespace reads either the public or the private channels of one workspace. Who reads the copies is set now and cannot be changed later.",
   access: "Who can find the copies",
   members: "Members of each channel",
-  membersHint:
-    "Each copy is readable by the channel's current members only; people who leave lose it.",
+  membersHint: "Each copy is readable by the channel's current members only; people who leave lose it.",
   namespace: (title: string) => `Everyone with access to ${title}`,
   namespaceHint: "Includes people who are not members of the channel.",
   /** Under the choice where the list does not offer member access: sign-in is on, so the
    *  deployment has mirrored sources off or not ready on every server yet. */
-  membersOff:
-    "Members of each channel needs mirrored sources, which are off or not ready yet on this deployment.",
+  membersOff: "Members of each channel needs mirrored sources, which are off or not ready yet on this deployment.",
   /** The same, on a deployment that runs without sign-in. */
   membersSignInOff: "Members of each channel needs sign-in, which this deployment has off.",
   attest: (title: string) => `The readers of ${title} are the intended audience of these channels`,
   restrict:
     "Private channels need a restricted namespace. A person with a direct admin grant here restricts it with this command, which cannot be undone:",
-  command: (namespace: string) =>
-    `loom namespace set ${namespace} classification=restricted --apply`,
+  command: (namespace: string) => `loom namespace set ${namespace} classification=restricted --apply`,
   guide: "Restricted namespaces",
 };
 
@@ -4354,12 +4181,7 @@ export function trackerOptions(
 /** Add choices name the active stores; stored recordings keep their generic kind label. */
 export const KIND_OPTIONS = SOURCE_KINDS.map((k) => ({
   value: k,
-  label:
-    k === "recording"
-      ? "Zoom transcripts"
-      : k === "slack" || k === "github"
-        ? KIND_LABEL[k]
-        : PROVIDER_LABELS[k],
+  label: k === "recording" ? "Zoom transcripts" : k === "slack" || k === "github" ? KIND_LABEL[k] : PROVIDER_LABELS[k],
 }));
 
 /** A file type a Drive source's `include` takes: its key, the pattern the form shows for
@@ -4413,9 +4235,7 @@ export const DEFAULT_FILE_TYPES = fileTypePatterns(DEFAULT_INCLUDE);
 
 /** Every extension the form takes, to the key it names. */
 const FILE_TYPE_BY_EXTENSION: ReadonlyMap<string, string> = new Map(
-  FILE_TYPES.flatMap((t) =>
-    [t.pattern.slice(2), ...(t.also ?? [])].map((ext) => [ext, t.value] as const),
-  ),
+  FILE_TYPES.flatMap((t) => [t.pattern.slice(2), ...(t.also ?? [])].map((ext) => [ext, t.value] as const)),
 );
 
 /** The File types field read: the keys it names in FILE_TYPES order, each once; the
@@ -4437,9 +4257,7 @@ export function parseFileTypes(text: string): ParsedFileTypes {
   const notTypes = new Set<string>();
   for (const token of text.split(/[\s,;]+/).filter(Boolean)) {
     const ext = token.toLowerCase().replace(/^\*?\./, "");
-    const value =
-      FILE_TYPE_BY_EXTENSION.get(ext) ??
-      FILE_TYPES.find((t) => t.value === token.toLowerCase())?.value;
+    const value = FILE_TYPE_BY_EXTENSION.get(ext) ?? FILE_TYPES.find((t) => t.value === token.toLowerCase())?.value;
     if (value) named.add(value);
     // A dot left after the leading one is a file's name, not its type.
     else if (!ext || /[.*?\/\\[\]{}]/.test(ext)) notTypes.add(token);
@@ -4528,12 +4346,7 @@ export const LINEAR_DATA_SETS = [
 
 /** The data sets a team or workspace item reads unless its form says otherwise: the server's
  *  LINEAR_DEFAULT_INCLUDE, every one but customer requests. */
-export const LINEAR_DEFAULT_INCLUDE = [
-  "issues",
-  "projects",
-  "project_updates",
-  "documents",
-] as const;
+export const LINEAR_DEFAULT_INCLUDE = ["issues", "projects", "project_updates", "documents"] as const;
 
 /** A tracker source's team items, at most: the server's MAX_TEAMS. */
 export const MAX_TEAMS = 100;
@@ -4680,10 +4493,7 @@ export interface SourceForm {
 export type SetField = <K extends keyof SourceForm>(key: K, value: SourceForm[K]) => void;
 
 /** A github repository's ignore lists as a form types them, comma-separated. */
-export type IgnoreLists = Pick<
-  SourceForm,
-  "ignoreLabels" | "ignoreIssueAuthors" | "ignoreCommentAuthors"
->;
+export type IgnoreLists = Pick<SourceForm, "ignoreLabels" | "ignoreIssueAuthors" | "ignoreCommentAuthors">;
 /** What every repository a github form adds takes: its pull requests and ignore lists. */
 export type RepositoryOptions = Pick<SourceForm, "pulls"> & IgnoreLists;
 /** Those options before a person sets one: no pull requests and no ignore list. */
@@ -4705,19 +4515,14 @@ export function linearTeams(f: SourceForm): boolean {
  *  attendees); "" when it may be mined. */
 export function addedNotMined(f: SourceForm): string {
   if (isRolling({ kind: f.kind })) return ROLLING_NOT_MINED;
-  const members =
-    f.kind === "slack"
-      ? f.privateChannels === "members"
-      : linearTeams(f) && f.privateTeams === "members";
+  const members = f.kind === "slack" ? f.privateChannels === "members" : linearTeams(f) && f.privateTeams === "members";
   return members || attendeesOnly(f) ? MIRRORED_NOT_MINED : "";
 }
 
 /** The `mine_decisions` an add sends: the switch for On and Off, none for the default for
  *  the source's origin or for a source never mined. */
 function addMiningBody(f: SourceForm): { mine_decisions?: boolean } {
-  return f.mineDecisions === "default" || addedNotMined(f)
-    ? {}
-    : { mine_decisions: f.mineDecisions === "on" };
+  return f.mineDecisions === "default" || addedNotMined(f) ? {} : { mine_decisions: f.mineDecisions === "on" };
 }
 
 /** Whether the form sends an app's client credentials: a shared tracker source whose
@@ -4766,23 +4571,17 @@ export function toggleLinearInclude(include: readonly string[], set: string): st
 /** The team keys and ids typed: an id lower-cased, a key upper-cased, as the server stores
  *  them; duplicates dropped. */
 export function teamRefs(text: string): string[] {
-  return pieces(text, ANY_SPACE, (p) =>
-    TRACKER_ID_RE.test(p.toLowerCase()) ? p.toLowerCase() : p.toUpperCase(),
-  );
+  return pieces(text, ANY_SPACE, (p) => (TRACKER_ID_RE.test(p.toLowerCase()) ? p.toLowerCase() : p.toUpperCase()));
 }
 
 /** The team or workspace items a tracker form sends, each with its data sets unless they
  *  are the default ones. */
 export function linearItems(f: SourceForm): Record<string, unknown>[] {
   const include =
-    f.linearInclude.join(",") === LINEAR_DEFAULT_INCLUDE.join(",")
-      ? {}
-      : { include: [...f.linearInclude] };
+    f.linearInclude.join(",") === LINEAR_DEFAULT_INCLUDE.join(",") ? {} : { include: [...f.linearInclude] };
   if (f.linearScope === "workspace") return [{ type: "workspace", ...include }];
   return teamRefs(f.teams).map((ref) =>
-    TRACKER_ID_RE.test(ref)
-      ? { type: "team", id: ref, ...include }
-      : { type: "team", key: ref, ...include },
+    TRACKER_ID_RE.test(ref) ? { type: "team", id: ref, ...include } : { type: "team", key: ref, ...include },
   );
 }
 
@@ -4801,17 +4600,12 @@ export function linearDataSetNames(sets: readonly string[]): string {
 /** A tracker item's data sets as the server reads them: its `include`, else the default. */
 export function trackerItemSets(item: Record<string, unknown>): string[] {
   const raw = item.include;
-  return Array.isArray(raw)
-    ? raw.filter((d): d is string => typeof d === "string")
-    : [...LINEAR_DEFAULT_INCLUDE];
+  return Array.isArray(raw) ? raw.filter((d): d is string => typeof d === "string") : [...LINEAR_DEFAULT_INCLUDE];
 }
 
 /** A tracker item's row in the edit dialog: the team's name and key as the source's teams
  *  answer them, else the stored item without its data sets. */
-export function trackerItemText(
-  item: Record<string, unknown>,
-  teams: readonly KnowledgeSourceTeam[] = [],
-): string {
+export function trackerItemText(item: Record<string, unknown>, teams: readonly KnowledgeSourceTeam[] = []): string {
   if (item.type === "workspace") return "Whole workspace";
   const team = teams.find((t) => t.id === item.id);
   if (team) return `Team ${team.name} (${team.key})`;
@@ -4959,8 +4753,7 @@ const MAX_IGNORE_ENTRIES = 50;
 const MAX_IGNORE_CHARS = 256;
 const GITHUB_APP_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const GITHUB_REPOSITORY_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\/[A-Za-z0-9_.-]{1,100}$/;
-const GITHUB_LINK_RE =
-  /^(?:https?:\/\/)?(?:www\.)?github\.com\/([^/\s]+)\/([^/\s?#]+?)(?:\.git)?(?:[/?#].*)?$/i;
+const GITHUB_LINK_RE = /^(?:https?:\/\/)?(?:www\.)?github\.com\/([^/\s]+)\/([^/\s?#]+?)(?:\.git)?(?:[/?#].*)?$/i;
 
 /** The repositories typed, each `owner/name`: one per line or comma-separated, or a link to
  *  the repository on github.com. Anything else is kept as typed so `githubProblems` names
@@ -5022,19 +4815,14 @@ export function ignoreListsChanged(lists: IgnoreLists, item: Record<string, unkn
 
 /** The held repository `item` with the ignore lists `lists` names in place of its own: an
  *  update's added item replaces the held one whole. */
-export function withIgnoreLists(
-  item: Record<string, unknown>,
-  lists: IgnoreLists,
-): Record<string, unknown> {
+export function withIgnoreLists(item: Record<string, unknown>, lists: IgnoreLists): Record<string, unknown> {
   const { ignore_labels: _, ignore_issue_authors: __, ignore_comment_authors: ___, ...kept } = item;
   return { ...kept, ...ignoreListFields(lists) };
 }
 
 /** The repository items a github form adds, each with `pulls` when the form reads pull
  *  requests and the ignore lists it names: a new source's, and those Edit items adds. */
-export function githubItems(
-  f: Pick<SourceForm, "repositories"> & RepositoryOptions,
-): Record<string, unknown>[] {
+export function githubItems(f: Pick<SourceForm, "repositories"> & RepositoryOptions): Record<string, unknown>[] {
   const options = { ...(f.pulls ? { pulls: true } : {}), ...ignoreListFields(f) };
   return githubRepositories(f.repositories).map((full) => {
     const [owner, name] = full.split("/");
@@ -5059,8 +4847,7 @@ function githubProblems(f: SourceForm): string[] {
   const names = githubRepositories(f.repositories);
   const problems = names.length ? [] : ["Add at least one repository."];
   problems.push(...repositoryProblems(names));
-  if (!GITHUB_APP_ID_RE.test(f.githubAppId.trim()))
-    problems.push("App ID: the GitHub App's id or client id.");
+  if (!GITHUB_APP_ID_RE.test(f.githubAppId.trim())) problems.push("App ID: the GitHub App's id or client id.");
   if (!/^[1-9][0-9]{0,18}$/.test(f.githubInstallationId.trim()))
     problems.push("Installation ID: the number in the installation's settings address.");
   problems.push(...ignoreListProblems(f));
@@ -5070,11 +4857,8 @@ function githubProblems(f: SourceForm): string[] {
 /** What is wrong with the repositories named, as an add or an edit takes them: no more than
  *  MAX_REPOSITORIES, each an `owner/name` GitHub takes. */
 export function repositoryProblems(names: readonly string[]): string[] {
-  const problems =
-    names.length > MAX_REPOSITORIES ? [`At most ${MAX_REPOSITORIES} repositories.`] : [];
-  const bad = names.filter(
-    (n) => !GITHUB_REPOSITORY_RE.test(n) || [".", ".."].includes(n.split("/")[1] ?? ""),
-  );
+  const problems = names.length > MAX_REPOSITORIES ? [`At most ${MAX_REPOSITORIES} repositories.`] : [];
+  const bad = names.filter((n) => !GITHUB_REPOSITORY_RE.test(n) || [".", ".."].includes(n.split("/")[1] ?? ""));
   if (bad.length) problems.push(`Not a repository (owner/name): ${bad.join(", ")}.`);
   return problems;
 }
@@ -5116,9 +4900,7 @@ export function folderIds(text: string): string[] {
 /** Project ids, lower-cased as the server stores them; any other piece (a pasted link)
  *  is kept as typed, so the form can name it. */
 export function projectIds(text: string): string[] {
-  return pieces(text, ANY_SPACE, (p) =>
-    TRACKER_ID_RE.test(p.toLowerCase()) ? p.toLowerCase() : p,
-  );
+  return pieces(text, ANY_SPACE, (p) => (TRACKER_ID_RE.test(p.toLowerCase()) ? p.toLowerCase() : p));
 }
 
 /** A bare id (dashed or not), a peek link's `p=` (pages field), or the id ending a link's
@@ -5145,8 +4927,7 @@ function pageStoreLink(text: string): { peek: string | null; segment: string } |
   }
   const host = url.hostname;
   const web = url.protocol === "https:" || url.protocol === "http:";
-  if (!web || !(host === "notion.so" || host === "www.notion.so" || host.endsWith(".notion.site")))
-    return null;
+  if (!web || !(host === "notion.so" || host === "www.notion.so" || host.endsWith(".notion.site"))) return null;
   const peek = url.searchParams.get("p");
   const segment = url.pathname.replace(/\/+$/, "").split("/").pop() ?? "";
   return {
@@ -5192,8 +4973,7 @@ export const NOTION_WORKSPACE_WORDS = {
   dataSources: "Excluded data sources (one per line)",
   dataSourcesNote: "Paste the data source's link or id.",
   creators: "Excluded creators (one per line)",
-  creatorsNote:
-    "The person's or integration's id, as the page store's member settings or API show it.",
+  creatorsNote: "The person's or integration's id, as the page store's member settings or API show it.",
   count: (n: number) => `${n} of ${MAX_NOTION_EXCLUSIONS} exclusions`,
   database: "This is a database: exclude its data sources instead",
   replace: (n: number) => `Exclude its ${n} data ${n === 1 ? "source" : "sources"}`,
@@ -5247,27 +5027,20 @@ export function notionExclusions(dataSources: string, creators: string): Record<
 export function notionExclusionProblems(dataSources: string, creators: string, held = 0): string[] {
   const items = notionExclusions(dataSources, creators);
   const problems =
-    held + items.length > MAX_NOTION_EXCLUSIONS
-      ? [`At most ${MAX_NOTION_EXCLUSIONS} exclusions in all.`]
-      : [];
+    held + items.length > MAX_NOTION_EXCLUSIONS ? [`At most ${MAX_NOTION_EXCLUSIONS} exclusions in all.`] : [];
   const sources = items.filter((i) => i.type === "exclude_data_source" && !pageStoreDashedId(i.id));
-  if (sources.length > 0)
-    problems.push(`Not a data source id or link: ${sources.map((i) => i.id).join(", ")}.`);
+  if (sources.length > 0) problems.push(`Not a data source id or link: ${sources.map((i) => i.id).join(", ")}.`);
   const people = items.filter((i) => i.type === "exclude_creator" && !bareId(i.id));
-  if (people.length > 0)
-    problems.push(`Not an id (32 hex digits): ${people.map((i) => i.id).join(", ")}.`);
+  if (people.length > 0) problems.push(`Not an id (32 hex digits): ${people.map((i) => i.id).join(", ")}.`);
   return problems;
 }
 
 /** A refusal of a database's id pasted as an excluded data source: the database's dashed
  *  id and its data sources' ids, to exclude instead; null for any other error. */
-export function databaseNotDataSource(
-  error: unknown,
-): { database: string; dataSources: string[] } | null {
+export function databaseNotDataSource(error: unknown): { database: string; dataSources: string[] } | null {
   if (!error || typeof error !== "object" || !("detail" in error)) return null;
   const detail = (error as { detail: Record<string, unknown> }).detail ?? {};
-  if (detail.reason !== "database_not_data_source" || typeof detail.database !== "string")
-    return null;
+  if (detail.reason !== "database_not_data_source" || typeof detail.database !== "string") return null;
   const dataSources = Array.isArray(detail.data_sources)
     ? detail.data_sources.filter((d): d is string => typeof d === "string")
     : [];
@@ -5276,11 +5049,7 @@ export function databaseNotDataSource(
 
 /** `text` (one excluded data source a line) with the line that names `database` replaced
  *  by `dataSources`, one a line. */
-export function replaceDatabaseRow(
-  text: string,
-  database: string,
-  dataSources: readonly string[],
-): string {
+export function replaceDatabaseRow(text: string, database: string, dataSources: readonly string[]): string {
   const lines = text.split(/\r?\n/);
   const at = lines.findIndex((line) =>
     pieces(line, ANY_SPACE, (p) => p.trim()).some((p) => pageStoreDashedId(p) === database),
@@ -5301,17 +5070,14 @@ export function meetingIds(text: string): string[] {
 /** Meeting ids' problems. Spaced digits left whole are too long for one id; 18 or more
  *  of them (two ids of at least 9) are two ids on one line. */
 function zoomProblems(ids: string[]): string[] {
-  const joined = ids.filter(
-    (id) => /\s/.test(id) && /^[0-9\s]+$/.test(id) && id.replace(/\s/g, "").length >= 18,
-  );
+  const joined = ids.filter((id) => /\s/.test(id) && /^[0-9\s]+$/.test(id) && id.replace(/\s/g, "").length >= 18);
   const rest = ids.filter((id) => !joined.includes(id));
   // Only joined runs typed: there are ids, they are just on one line.
   const problems =
     joined.length > 0 && rest.length === 0
       ? []
       : idProblems(rest, MEETING_ID_RE, "meeting id", "a meeting id (9-12 digits)");
-  if (joined.length > 0)
-    problems.push(`Put one meeting id per line, or comma-separated: ${joined.join("; ")}.`);
+  if (joined.length > 0) problems.push(`Put one meeting id per line, or comma-separated: ${joined.join("; ")}.`);
   return problems;
 }
 
@@ -5439,13 +5205,9 @@ function recordingAudience(f: SourceForm): Record<string, unknown> {
 
 /** What keeps a recording form from being checked, as the server would refuse it. */
 export function recordingProblems(f: SourceForm): string[] {
-  const problems =
-    f.recordingScope === "ids" ? zoomProblems(meetingIds(f.meetings)) : scopeProblems(f);
+  const problems = f.recordingScope === "ids" ? zoomProblems(meetingIds(f.meetings)) : scopeProblems(f);
   // Any scope sends the groups with only attendees (`recordingAudience`).
-  if (
-    f.audience === "participants" &&
-    peopleLines(f.audienceGroups).values.length > MAX_AUDIENCE_GROUPS
-  )
+  if (f.audience === "participants" && peopleLines(f.audienceGroups).values.length > MAX_AUDIENCE_GROUPS)
     problems.push(`Groups: at most ${MAX_AUDIENCE_GROUPS}.`);
   return problems;
 }
@@ -5493,21 +5255,15 @@ export function recordingRefusalText(
   if (detail.reason === "mirrored_sources_off" && attendeesOnly(f))
     return "Per item (only attendees) needs mirrored sources, which are off or not ready yet on this deployment";
   if (detail.reason === "not_governable" && attendeesOnly(f)) return ATTENDEES_ONLY_TEXT;
-  if (detail.reason === "too_many_users" && typeof detail.message === "string")
-    return detail.message;
+  if (detail.reason === "too_many_users" && typeof detail.message === "string") return detail.message;
   return null;
 }
 
 /** `recordingRefusalText` of a refused call's error, whose `detail` the server answered. */
-export function recordingRefusal(
-  error: unknown,
-  f: Pick<SourceForm, "kind" | "audience" | "people">,
-): string | null {
+export function recordingRefusal(error: unknown, f: Pick<SourceForm, "kind" | "audience" | "people">): string | null {
   if (!error || typeof error !== "object" || !("detail" in error)) return null;
   const detail = (error as { detail: unknown }).detail;
-  return detail && typeof detail === "object"
-    ? recordingRefusalText(detail as Record<string, unknown>, f)
-    : null;
+  return detail && typeof detail === "object" ? recordingRefusalText(detail as Record<string, unknown>, f) : null;
 }
 
 /** Whether a recording config reads people's meetings (a users or account scope) rather
@@ -5532,18 +5288,11 @@ export function recordingWindowLines(
       lines.push(`Backfill: ${n("days_listed")} of ${n("days_total")} days listed, ${user}`);
       break;
     case "full":
-      lines.push(
-        `Listing the last ${n("days_total")} days again: ${n("days_listed")} listed, ${user}`,
-      );
+      lines.push(`Listing the last ${n("days_total")} days again: ${n("days_listed")} listed, ${user}`);
       break;
     case "incremental": {
-      const at =
-        typeof sync.window_advanced_at === "string" ? new Date(sync.window_advanced_at) : null;
-      lines.push(
-        at && !Number.isNaN(at.getTime())
-          ? `Up to date, listed ${at.toLocaleString()}`
-          : "Up to date",
-      );
+      const at = typeof sync.window_advanced_at === "string" ? new Date(sync.window_advanced_at) : null;
+      lines.push(at && !Number.isNaN(at.getTime()) ? `Up to date, listed ${at.toLocaleString()}` : "Up to date");
       break;
     }
     default:
@@ -5559,20 +5308,13 @@ export function recordingWindowLines(
  *  its transcripts and summaries and who reads the copies. The config's people and groups,
  *  and so their count, go to a namespace admin alone; the walk's user total
  *  (`recordingWindowLines`) is shown to every reader. */
-export function recordingReadsRows(
-  config: Record<string, unknown>,
-): { label: string; value: string }[] {
-  const list = (key: string) =>
-    Array.isArray(config[key]) ? (config[key] as unknown[]).map(String) : null;
+export function recordingReadsRows(config: Record<string, unknown>): { label: string; value: string }[] {
+  const list = (key: string) => (Array.isArray(config[key]) ? (config[key] as unknown[]).map(String) : null);
   const rows: { label: string; value: string }[] = [];
   if (readsPeople(config)) {
     const named = list("users");
     const reads =
-      config.scope === "account"
-        ? "Whole account"
-        : named
-          ? `Named people: ${named.length}`
-          : "Named people";
+      config.scope === "account" ? "Whole account" : named ? `Named people: ${named.length}` : "Named people";
     rows.push({ label: "Reads", value: reads });
     const excluded = list("exclude_users")?.length;
     if (excluded) rows.push({ label: "Excluded", value: String(excluded) });
@@ -5597,9 +5339,7 @@ export function recordingReadsRows(
 }
 
 /** Who reads a recording source's copies, as its config says. */
-export function recordingAudienceOf(
-  config: Record<string, unknown> | null | undefined,
-): RecordingAudience {
+export function recordingAudienceOf(config: Record<string, unknown> | null | undefined): RecordingAudience {
   return config?.audience === "participants" ? "participants" : "namespace";
 }
 
@@ -5615,8 +5355,7 @@ export const AUDIENCE_FIXED_TEXT =
 /** The add form's recording fields as a source's stored config fills them, for its edit. */
 export function recordingFormOf(config: Record<string, unknown> | null | undefined): SourceForm {
   const stored = config ?? {};
-  const lines = (key: string) =>
-    Array.isArray(stored[key]) ? (stored[key] as unknown[]).map(String).join("\n") : "";
+  const lines = (key: string) => (Array.isArray(stored[key]) ? (stored[key] as unknown[]).map(String).join("\n") : "");
   return {
     ...emptySourceForm(),
     kind: "recording",
@@ -5637,10 +5376,8 @@ export function recordingFormOf(config: Record<string, unknown> | null | undefin
 const CHANNEL_ID_RE = /^C[A-Z0-9]{6,20}$/;
 // A private source's channel id also starts with G (PRIVATE_CHANNEL_ID_RE there).
 const PRIVATE_CHANNEL_ID_RE = /^[CG][A-Z0-9]{6,20}$/;
-const ARCHIVES_RE =
-  /^https:\/\/[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)*\.slack\.com\/archives\/(C[A-Za-z0-9]{6,20})\/?$/i;
-const CLIENT_RE =
-  /^https:\/\/app\.slack\.com\/client\/T[A-Za-z0-9]{6,20}\/(C[A-Za-z0-9]{6,20})\/?$/i;
+const ARCHIVES_RE = /^https:\/\/[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)*\.slack\.com\/archives\/(C[A-Za-z0-9]{6,20})\/?$/i;
+const CLIENT_RE = /^https:\/\/app\.slack\.com\/client\/T[A-Za-z0-9]{6,20}\/(C[A-Za-z0-9]{6,20})\/?$/i;
 // A message's link: its `p` and 16 digits, or a reply's `thread_ts`.
 const MESSAGE_LINK_RE = /\/p\d{16}|thread_ts=/;
 /** A slack source's channels: the server's MAX_SLACK_CHANNELS. */
@@ -5675,10 +5412,7 @@ export function followPatterns(text: string): string[] {
 }
 
 /** A follow item of the patterns typed. */
-export function followItem(
-  include: string,
-  exclude: string,
-): { type: "follow"; include: string[]; exclude: string[] } {
+export function followItem(include: string, exclude: string): { type: "follow"; include: string[]; exclude: string[] } {
   return { type: "follow", include: followPatterns(include), exclude: followPatterns(exclude) };
 }
 
@@ -5695,8 +5429,7 @@ export function proposeItem(
 export const PROPOSE_NEEDS_INCLUDE = "Name at least one pattern to propose.";
 /** A propose item on a source of private channels, which the server refuses: it offers
  *  public channels. */
-export const PROPOSE_PRIVATE =
-  "A source of private channels proposes none: turn off Propose channels by name.";
+export const PROPOSE_PRIVATE = "A source of private channels proposes none: turn off Propose channels by name.";
 
 /** What the server would refuse in one list of patterns, each line named by its number. */
 function patternListProblems(label: string, text: string): string[] {
@@ -5710,8 +5443,7 @@ function patternListProblems(label: string, text: string): string[] {
         : `${label}, line ${index + 1}: use a-z, 0-9, -, _, * and ?.`,
     );
   });
-  if (followPatterns(text).length > MAX_FOLLOW_GLOBS)
-    problems.push(`${label}: at most ${MAX_FOLLOW_GLOBS} patterns.`);
+  if (followPatterns(text).length > MAX_FOLLOW_GLOBS) problems.push(`${label}: at most ${MAX_FOLLOW_GLOBS} patterns.`);
   return problems;
 }
 
@@ -5738,8 +5470,7 @@ export function storedPatternItem(
 } | null {
   const item = (items ?? []).find((i) => i.type === type);
   if (!item) return null;
-  const list = (v: unknown) =>
-    Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
   return { include: list(item.include), exclude: list(item.exclude) };
 }
 
@@ -5792,14 +5523,11 @@ export const MINING_WAIT_NOTE =
   "A channel waiting for the mining notice is read, and none of its documents is mined until you post the notice, which now says a model reads it, and confirm it.";
 
 /** How to settle a channel waiting for the mining notice without mining it. */
-export const SETTLE_UNMINED =
-  "Not to be mined? Turn the source's decision mining off: the channel is read either way.";
+export const SETTLE_UNMINED = "Not to be mined? Turn the source's decision mining off: the channel is read either way.";
 
 /** How many read channels wait for the mining notice, as the mining switch's answer says it. */
 export function miningWaitLine(n: number): string {
-  return n === 1
-    ? "1 channel waits for the mining notice"
-    : `${fmtInt(n)} channels wait for the mining notice`;
+  return n === 1 ? "1 channel waits for the mining notice" : `${fmtInt(n)} channels wait for the mining notice`;
 }
 
 /** The waiting list's heading in a source's details, which the form, the work list and the
@@ -5836,9 +5564,7 @@ function waitingSince(c: KnowledgeSourceChannel): string {
 
 /** A source's channels waiting for their notice, offered by its propose item or waiting for
  *  the mining notice, the longest waiting first. */
-export function waitingChannels(
-  source: Pick<KnowledgeSource, "channels">,
-): KnowledgeSourceChannel[] {
+export function waitingChannels(source: Pick<KnowledgeSource, "channels">): KnowledgeSourceChannel[] {
   return (source.channels ?? [])
     .filter((c) => WAITING_STATES.includes(c.follow ?? "") || miningPending(c))
     .sort((a, b) => waitingSince(a).localeCompare(waitingSince(b)) || a.name.localeCompare(b.name));
@@ -5852,13 +5578,10 @@ export function proposeLine(propose: KnowledgeSourcePropose | null | undefined):
   const counts = [
     `${fmtInt(propose.proposed)} proposed`,
     `${fmtInt(propose.awaiting)} waiting for the app`,
-    ...(propose.awaiting_place
-      ? [`${fmtInt(propose.awaiting_place)} waiting for a place under the follow limit`]
-      : []),
+    ...(propose.awaiting_place ? [`${fmtInt(propose.awaiting_place)} waiting for a place under the follow limit`] : []),
     ...(propose.skipped_count ? [`${fmtInt(propose.skipped_count)} past the follow limit`] : []),
   ];
-  const failed =
-    propose.read === "failed" ? " The last listing of the public channels failed." : "";
+  const failed = propose.read === "failed" ? " The last listing of the public channels failed." : "";
   return `Proposes public channels named ${propose.include.join(", ")}${except}: ${counts.join(", ")}.${failed}`;
 }
 
@@ -5913,12 +5636,8 @@ function slackProblems(f: SourceForm): string[] {
   if (f.propose && priv) problems.push(PROPOSE_PRIVATE);
   const cap = slackChannelCap(f.follow, f.propose);
   if (ids.length > cap) {
-    const beside = [f.follow && "the follow item", f.propose && "the propose item"]
-      .filter(Boolean)
-      .join(" and ");
-    problems.push(
-      beside ? `At most ${cap} channels beside ${beside}.` : `At most ${cap} channels.`,
-    );
+    const beside = [f.follow && "the follow item", f.propose && "the propose item"].filter(Boolean).join(" and ");
+    problems.push(beside ? `At most ${cap} channels beside ${beside}.` : `At most ${cap} channels.`);
   }
   for (const line of ids.filter((id) => !(priv ? PRIVATE_CHANNEL_ID_RE : CHANNEL_ID_RE).test(id))) {
     problems.push(
@@ -5956,11 +5675,9 @@ function isHttpsLink(link: string): boolean {
 /** Pasted content links, as the add form and the item editor both check them: no more
  *  links than the kind's item cap, and each a complete https address. */
 export function sourceLinkProblems(kind: string, links: string[]): string[] {
-  const max =
-    kind === "gdrive" ? MAX_GDRIVE_ITEMS : kind === "slack" ? MAX_SLACK_CHANNELS : MAX_IDS;
+  const max = kind === "gdrive" ? MAX_GDRIVE_ITEMS : kind === "slack" ? MAX_SLACK_CHANNELS : MAX_IDS;
   const problems = links.length > max ? [`Use at most ${max} links.`] : [];
-  if (links.some((link) => !isHttpsLink(link)))
-    problems.push("Use complete https links, one per line.");
+  if (links.some((link) => !isHttpsLink(link))) problems.push("Use complete https links, one per line.");
   return problems;
 }
 
@@ -5991,17 +5708,12 @@ function configProblems(f: SourceForm): string[] {
       const databases = databaseIds(f.databases);
       const all = [...pages, ...databases];
       if (all.length === 0) return ["Add at least one page or database."];
-      const problems =
-        all.length > MAX_IDS ? [`At most ${MAX_IDS} pages and databases in all.`] : [];
+      const problems = all.length > MAX_IDS ? [`At most ${MAX_IDS} pages and databases in all.`] : [];
       const linked = pages.filter(isDatabaseLink);
-      if (linked.length > 0)
-        problems.push(`Paste a database link under Databases: ${linked.join(", ")}.`);
+      if (linked.length > 0) problems.push(`Paste a database link under Databases: ${linked.join(", ")}.`);
       const pageLinks = databases.filter(isPageLink);
-      if (pageLinks.length > 0)
-        problems.push(`Paste a page link under Pages: ${pageLinks.join(", ")}.`);
-      const bad = all.filter(
-        (id) => !PAGE_ID_RE.test(id) && !linked.includes(id) && !pageLinks.includes(id),
-      );
+      if (pageLinks.length > 0) problems.push(`Paste a page link under Pages: ${pageLinks.join(", ")}.`);
+      const bad = all.filter((id) => !PAGE_ID_RE.test(id) && !linked.includes(id) && !pageLinks.includes(id));
       if (bad.length > 0) problems.push(`Not an id (32 hex digits): ${bad.join(", ")}.`);
       return problems;
     }
@@ -6026,10 +5738,8 @@ export function sourceFormProblems(f: SourceForm): string[] {
   problems.push(...configProblems(f));
   const credential = f.credential.trim();
   if (linearApp(f)) {
-    if (!f.clientId.trim() || !f.clientSecret.trim())
-      problems.push("Paste the app's client ID and client secret.");
-  } else if (f.credentialMode === "shared" && !credential)
-    problems.push(KIND_FORM[f.kind].noCredential);
+    if (!f.clientId.trim() || !f.clientSecret.trim()) problems.push("Paste the app's client ID and client secret.");
+  } else if (f.credentialMode === "shared" && !credential) problems.push(KIND_FORM[f.kind].noCredential);
   else if (f.kind === "slack" && !credential.startsWith("xoxb-"))
     problems.push("Paste a bot token: it starts with xoxb-.");
   if (formRetention(f)) {
@@ -6047,17 +5757,13 @@ function formRetention(f: SourceForm): boolean {
 
 /** Whether the add form turns on deleting what Zoom deleted: a shared recording source. */
 export function formFollowStore(f: SourceForm): boolean {
-  return (
-    f.followStore && f.credentialMode === "shared" && f.kind === "recording" && !attendeesOnly(f)
-  );
+  return f.followStore && f.credentialMode === "shared" && f.kind === "recording" && !attendeesOnly(f);
 }
 
 /** The retention an add sends, or null for none: notion, linear and github name `all`,
  *  which the server needs there; gdrive names the scope picked; a recording source takes
  *  no scope, and names `follow_store` when it deletes what Zoom deleted. */
-function addRetention(
-  f: SourceForm,
-): {
+function addRetention(f: SourceForm): {
   retention_days?: number;
   retention_scope?: "discussions" | "all";
   follow_store?: true;
@@ -6066,9 +5772,7 @@ function addRetention(
   if (!formRetention(f)) return formFollowStore(f) ? follow : null;
   const retention_days = Number(f.retentionDays.trim());
   if (allDocumentsOnly(f.kind)) return { retention_days, retention_scope: "all" };
-  return f.kind === "gdrive"
-    ? { retention_days, retention_scope: f.retentionScope }
-    : { retention_days, ...follow };
+  return f.kind === "gdrive" ? { retention_days, retention_scope: f.retentionScope } : { retention_days, ...follow };
 }
 
 /** The chosen kind's config, in the keys the server reads for it. */
@@ -6174,9 +5878,7 @@ function addKindOptions(f: SourceForm): { kind_options?: KnowledgeSourceKindOpti
     ...(teams && f.archived === "retire" ? { archived: "retire" as const } : {}),
     ...historyFieldsBody(historyKind(f), f.historyFields),
     ...(teams && f.privateTeams ? { private_teams: { access: f.privateTeams } } : {}),
-    ...(teams && f.privateTeams === "namespace" && f.privateTeamsAttested
-      ? { private_teams_attested: true }
-      : {}),
+    ...(teams && f.privateTeams === "namespace" && f.privateTeamsAttested ? { private_teams_attested: true } : {}),
   };
   return Object.keys(options).length ? { kind_options: options } : {};
 }
@@ -6233,10 +5935,7 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
         ? { items: linearItems(f) }
         : notionWorkspace(f)
           ? {
-              items: [
-                { type: "workspace" },
-                ...notionExclusions(f.excludedDataSources, f.excludedCreators),
-              ],
+              items: [{ type: "workspace" }, ...notionExclusions(f.excludedDataSources, f.excludedCreators)],
             }
           : f.inputMode === "links" && f.kind !== "recording"
             ? {
@@ -6313,8 +6012,7 @@ export function sourceFormFingerprint(f: SourceForm): string {
     const { participants_notified: ____, ...config } = checked.config as Record<string, unknown>;
     checked.config = config;
   }
-  if (f.kind === "slack")
-    return JSON.stringify({ ...checked, private_channels: f.privateChannels });
+  if (f.kind === "slack") return JSON.stringify({ ...checked, private_channels: f.privateChannels });
   return JSON.stringify(linearTeams(f) ? { ...checked, private_teams: f.privateTeams } : checked);
 }
 
@@ -6332,8 +6030,7 @@ export function noticeFormChange(prev: SourceForm, next: SourceForm): SourceForm
 /** `next` with the members' statement cleared when what it was given for changed: the
  *  channels, the window, the credential or the contact the notice carries. */
 export function slackFormChange(prev: SourceForm, next: SourceForm): SourceForm {
-  const moved =
-    sourceFormFingerprint(prev) !== sourceFormFingerprint(next) || prev.contact !== next.contact;
+  const moved = sourceFormFingerprint(prev) !== sourceFormFingerprint(next) || prev.contact !== next.contact;
   return moved && next.membersNotified ? { ...next, membersNotified: false } : next;
 }
 
@@ -6441,9 +6138,7 @@ export function slackRefusalLines(error: unknown): string[] | null {
   const scope = typeof detail.scope === "string" ? detail.scope : "";
   switch (detail.reason) {
     case "scope_refused":
-      return [
-        `This token can read or change more than Loom allows (${scope}). Create a token without that scope.`,
-      ];
+      return [`This token can read or change more than Loom allows (${scope}). Create a token without that scope.`];
     case "scope_missing":
       return [`This token lacks ${scope}. Add it to the app and reinstall it.`];
     case "scopes_unknown":
@@ -6451,18 +6146,14 @@ export function slackRefusalLines(error: unknown): string[] | null {
     case "org_install":
       return ["The app is installed for a whole Enterprise org. Install it in one workspace."];
     case "rotating_token":
-      return [
-        "Token rotation is on for this app. Turn it off, reinstall, and paste the new xoxb- token.",
-      ];
+      return ["Token rotation is on for this app. Turn it off, reinstall, and paste the new xoxb- token."];
     case "not_a_bot_token":
       return ["Paste the app's bot token: it starts with xoxb-."];
     case "other_workspace":
       return ["This token belongs to another Slack workspace than the source's."];
     case "rate_limited": {
       const wait = Number(detail.retry_after_s);
-      return [
-        `Slack limited the requests. Check again ${wait > 0 ? `in ${wait} s` : "in a minute"}.`,
-      ];
+      return [`Slack limited the requests. Check again ${wait > 0 ? `in ${wait} s` : "in a minute"}.`];
     }
     default:
       return null;
@@ -6470,9 +6161,7 @@ export function slackRefusalLines(error: unknown): string[] | null {
 }
 
 /** What a token without the scopes that name people cannot do; "" when it has them. */
-export function missingScopeLine(
-  probe: Pick<KnowledgeSourceProbe, "participants" | "missing_scope">,
-): string {
+export function missingScopeLine(probe: Pick<KnowledgeSourceProbe, "participants" | "missing_scope">): string {
   if (probe.participants !== "unavailable") return "";
   if (probe.missing_scope === "users:read")
     return "Without users:read, threads show member IDs instead of names, and people cannot be found by name or email.";
@@ -6517,8 +6206,7 @@ const _costFmt = new Intl.NumberFormat("en-US", {
 const _countFmt = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
 const projectedHours = (h: number) => `${_hoursFmt.format(h)} h`;
 const projectedDays = (n: number) => `${_countFmt.format(n)} ${n === 1 ? "day" : "days"}`;
-const projectedCost = (usd: number | null) =>
-  usd == null ? "" : `, about $${_costFmt.format(usd)}`;
+const projectedCost = (usd: number | null) => (usd == null ? "" : `, about $${_costFmt.format(usd)}`);
 
 /** What a transcription projection says, the CLI's sentences (`_projection_lines`): the
  *  hours a window transcribes against the namespace's daily quota (for a Drive source that
@@ -6616,9 +6304,7 @@ export function transcriptionLines(
 /** A slack source's channel items as the list answered them; from its items, with no
  *  name and status `ok`, when the answer carries none. The channels its follow item found
  *  are left out: Remove and Read again do not apply to them. */
-export function slackChannelsOf(
-  source: Pick<KnowledgeSource, "channels" | "items">,
-): KnowledgeSourceChannel[] {
+export function slackChannelsOf(source: Pick<KnowledgeSource, "channels" | "items">): KnowledgeSourceChannel[] {
   if (source.channels?.length) return source.channels.filter((c) => !c.follow);
   return (source.items ?? [])
     .filter((item) => item.type === "channel")
@@ -6777,8 +6463,7 @@ export function rateWords(rate: KnowledgeSourceRate | null | undefined): {
       time: rate.paused_until,
       tip,
     };
-  if (rate.state === "throttled")
-    return { text: `Throttled · ${rate.rate_limited_24h} in 24 h`, tip };
+  if (rate.state === "throttled") return { text: `Throttled · ${rate.rate_limited_24h} in 24 h`, tip };
   const known = rate.learned_rps ?? declared;
   if (known !== null) return { text: rpsWords(known), tip };
   if (rate.rate_rps !== null) return { text: `${rpsWords(rate.rate_rps)} (not declared)`, tip };
@@ -6802,9 +6487,7 @@ export function slackErrorShown(
   sync: Pick<KnowledgeSourceSync, "error">,
   channels: readonly Pick<KnowledgeSourceChannel, "id" | "name" | "status">[],
 ): boolean {
-  return !channels.some(
-    (c) => c.status === "not_in_channel" && sync.error === `not_in_channel: #${c.name || c.id}`,
-  );
+  return !channels.some((c) => c.status === "not_in_channel" && sync.error === `not_in_channel: #${c.name || c.id}`);
 }
 
 /** The words a source form shows for each field it sends that an older server may not
@@ -6892,8 +6575,7 @@ export const SOURCE_FIELD_THEN: Readonly<Partial<Record<string, string>>> = {
   kind_options: "Set the source's options in Edit items after the upgrade.",
   access:
     "It is read by the whole collection: remove it with its documents, then add it again once every replica runs this build.",
-  collection_wide_ack:
-    "Renew its acknowledgement on the source card once every replica runs this build.",
+  collection_wide_ack: "Renew its acknowledgement on the source card once every replica runs this build.",
 };
 
 /** The keys every add carries, which any server reads: where the source goes, its name and
@@ -6917,9 +6599,7 @@ const SOURCE_ADD_FRAME: ReadonlySet<string> = new Set([
  *  counted: off is the server's default, so the source stands as asked without them. */
 export function sourceAddSent(f: SourceForm): string[] {
   const body: Record<string, unknown> = sourceAddBody("", "", f, false);
-  return Object.keys(body).filter(
-    (k) => !SOURCE_ADD_FRAME.has(k) && !(k === "recording_links" && body[k] === false),
-  );
+  return Object.keys(body).filter((k) => !SOURCE_ADD_FRAME.has(k) && !(k === "recording_links" && body[k] === false));
 }
 
 /** The add form's Recording links switch: its label and its help. */
@@ -6931,8 +6611,7 @@ export const RECORDING_LINKS_HELP =
 export const RECORDING_LINKS_OFF = "No link: recording links are off for this source";
 
 /** Under a Zoom recording's link. */
-export const ZOOM_PASSCODE_LINE =
-  "People outside the host's Zoom account may be asked for the recording's passcode.";
+export const ZOOM_PASSCODE_LINE = "People outside the host's Zoom account may be asked for the recording's passcode.";
 
 /** The line a recording source whose credential cannot read participants shows, naming
  *  the scope to add. */
@@ -6953,8 +6632,7 @@ export function turnTimesLine(kind: string, counts: Record<string, number> | und
       `${count(marker)} Meet ${marker === 1 ? "transcript has its" : "transcripts have their"} time markers.`,
     ];
     if (pending) line.push(`${count(pending)} ${pending === 1 ? "is" : "are"} still being read.`);
-    if (section)
-      line.push(`${count(section)} ${section === 1 ? "has" : "have"} none Loom can read.`);
+    if (section) line.push(`${count(section)} ${section === 1 ? "has" : "have"} none Loom can read.`);
     return line.join(" ");
   }
   if (kind === "slack") {
@@ -7013,10 +6691,7 @@ export function probeReach(p: KnowledgeSourceProbe, subject: string): string[] {
   if (p.users == null) return [`${subject} lists ${probeCount(p)}.`];
   const about = p.users_estimated ? "about " : "";
   const people = p.users === 1 ? `${about}1 person` : `${about}${p.users} people`;
-  return [
-    `${subject} reads the meetings of ${people}.`,
-    `In the newest month of the first of them: ${probeCount(p)}.`,
-  ];
+  return [`${subject} reads the meetings of ${people}.`, `In the newest month of the first of them: ${probeCount(p)}.`];
 }
 
 /** The signed-in caller as one comparable string: a source view or dialog keyed by it
@@ -7040,11 +6715,7 @@ export function isWorkerSource(s: Pick<KnowledgeSource, "kind">): boolean {
 }
 
 /** The reader options a sentence of `readerOptionLines` words; it lists any other as sent. */
-const WORDED_READER_OPTIONS = new Set([
-  "markdown_alternate",
-  "follow_redirects",
-  "drop_leading_blockquote_prefix",
-]);
+const WORDED_READER_OPTIONS = new Set(["markdown_alternate", "follow_redirects", "drop_leading_blockquote_prefix"]);
 
 /** A reported option's value as `readerOptionLines` lists it: one level of values as its
  *  first value with the rest in parentheses, as the CLI prints it. */
@@ -7060,8 +6731,7 @@ function readerOptionValue(value: ReaderOptionLeaf | Record<string, ReaderOption
  *  worker whose reader reports them sends them with each sync, so a source no sync has
  *  reported them for says when they appear, and for which readers. */
 export function readerOptionLines(options: ReaderOptions | null | undefined): string[] {
-  if (!options)
-    return ["Reader options: shown after the first sync, for a reader that reports them."];
+  if (!options) return ["Reader options: shown after the first sync, for a reader that reports them."];
   const lines: string[] = [];
   const alternate = options.markdown_alternate;
   if (alternate && typeof alternate === "object") {
@@ -7072,8 +6742,7 @@ export function readerOptionLines(options: ReaderOptions | null | undefined): st
         : `${suffix}.`,
     );
   }
-  if (options.follow_redirects === "same_origin")
-    lines.push("Redirects: one hop on the same site.");
+  if (options.follow_redirects === "same_origin") lines.push("Redirects: one hop on the same site.");
   if (options.drop_leading_blockquote_prefix === true) lines.push("Leading note removed.");
   const others = Object.entries(options).flatMap(([name, value]) =>
     WORDED_READER_OPTIONS.has(name) || value === null || value === false
@@ -7087,9 +6756,7 @@ export function readerOptionLines(options: ReaderOptions | null | undefined): st
 /** A worker row an administrator assigned to a worker subject: the server names who syncs
  *  it and who manages it. The subject that assigned it edits, pauses, resumes and removes
  *  it. */
-export function isAssignedSource(
-  s: Pick<KnowledgeSource, "kind" | "worker_subject" | "managed_by">,
-): boolean {
+export function isAssignedSource(s: Pick<KnowledgeSource, "kind" | "worker_subject" | "managed_by">): boolean {
   return isWorkerSource(s) && !!s.worker_subject && !!s.managed_by;
 }
 
@@ -7098,9 +6765,7 @@ export function isAssignedSource(
 export type WorkerKind = "registered" | "assigned";
 
 /** A worker source's kind; null for any other source. */
-export function workerKind(
-  s: Pick<KnowledgeSource, "kind" | "worker_subject" | "managed_by">,
-): WorkerKind | null {
+export function workerKind(s: Pick<KnowledgeSource, "kind" | "worker_subject" | "managed_by">): WorkerKind | null {
   if (!isWorkerSource(s)) return null;
   return isAssignedSource(s) ? "assigned" : "registered";
 }
@@ -7179,10 +6844,7 @@ const WITHDRAWN = "Access was withdrawn at the provider. Assign the source again
 
 /** Why Sync now cannot be used on a worker source: its access was withdrawn, or it is
  *  paused, the first winning; undefined when it can. */
-function syncRefusal(
-  s: Pick<KnowledgeSource, "paused" | "managed_by" | "sync">,
-  kind: WorkerKind,
-): string | undefined {
+function syncRefusal(s: Pick<KnowledgeSource, "paused" | "managed_by" | "sync">, kind: WorkerKind): string | undefined {
   if (kind === "assigned" && s.sync.status === "revoked") return WITHDRAWN;
   if (s.paused !== true) return undefined;
   return kind === "assigned" ? `Paused by ${s.managed_by}` : "Paused";
@@ -7223,14 +6885,7 @@ export function acceptAbsentOnly(managedBy: string): string {
 export function sourceActions(
   s: Pick<
     KnowledgeSource,
-    | "kind"
-    | "worker_subject"
-    | "managed_by"
-    | "owned_by_caller"
-    | "paused"
-    | "worker"
-    | "sync"
-    | "access_rule"
+    "kind" | "worker_subject" | "managed_by" | "owned_by_caller" | "paused" | "worker" | "sync" | "access_rule"
   >,
   caller: SourceCaller,
 ): SourceAction[] {
@@ -7242,9 +6897,7 @@ export function sourceActions(
       ? registrant || caller.platformAdmin
       : caller.admin || (s.owned_by_caller === true && caller.writer);
   const team =
-    kind === "registered" &&
-    s.worker?.mode === "live" &&
-    s.access_rule?.reader_policy === "current_team_access";
+    kind === "registered" && s.worker?.mode === "live" && s.access_rule?.reader_policy === "current_team_access";
   const member = team && s.owned_by_caller !== true;
   const unlinks: SourceAction[] = [
     ...(member ? [{ action: "unlink" } as const] : []),
@@ -7255,25 +6908,19 @@ export function sourceActions(
   if (caller.closed) return last;
   const pauses =
     typeof s.paused === "boolean" &&
-    (kind === "assigned"
-      ? registrant && (s.paused ? caller.admin : caller.writer)
-      : retires && !!s.worker);
+    (kind === "assigned" ? registrant && (s.paused ? caller.admin : caller.writer) : retires && !!s.worker);
   const syncs = kind === "assigned" ? caller.writer : pauses && s.worker?.mode !== "live";
-  const edits =
-    kind === "registered" && s.owned_by_caller === true && caller.writer && !!s.worker?.source_id;
+  const edits = kind === "registered" && s.owned_by_caller === true && caller.writer && !!s.worker?.source_id;
   const reason = syncRefusal(s, kind);
   const held = kind === "assigned" && (s.sync.absent_held ?? 0) > 0;
   // The acceptance asks no role of the browser: the server admits who may retire the source.
-  const acceptReason =
-    registrant || caller.platformAdmin ? reason : acceptAbsentOnly(s.managed_by ?? "");
+  const acceptReason = registrant || caller.platformAdmin ? reason : acceptAbsentOnly(s.managed_by ?? "");
   return [
     ...(registrant && caller.admin ? [{ action: "edit-assignment" } as const] : []),
     ...(edits ? [{ action: "edit-selection" } as const] : []),
     ...(pauses ? [{ action: s.paused ? "resume" : "pause" } as const] : []),
     ...(syncs ? [{ action: "sync", ...(reason ? { reason } : {}) } as const] : []),
-    ...(held
-      ? [{ action: "accept-absent", ...(acceptReason ? { reason: acceptReason } : {}) } as const]
-      : []),
+    ...(held ? [{ action: "accept-absent", ...(acceptReason ? { reason: acceptReason } : {}) } as const] : []),
     ...(member ? [{ action: "link" } as const] : []),
     ...last,
   ];
@@ -7345,9 +6992,7 @@ export function copiesWords(out: SourceCopies, action?: SourceAction["action"]):
     return `Its copies are withheld after ${at(out.copies_withheld_at)} and deleted on ${at(out.copies_delete_at)} unless it is resumed and verified.`;
   }
   const words = COPIES_WORDS.get(word) ?? word;
-  return word === "kept" && action === "pause"
-    ? `${words} They are not served while it is paused.`
-    : words;
+  return word === "kept" && action === "pause" ? `${words} They are not served while it is paused.` : words;
 }
 
 /** What the server behind a worker account supports, as its panel shows it: the keys of
@@ -7393,8 +7038,7 @@ export const CAPABILITY_ROWS = [
   {
     key: "document_permissions",
     label: "Per-document permissions",
-    sentence:
-      "Loom cannot read who may see a document on this server, so copies stay with their owner.",
+    sentence: "Loom cannot read who may see a document on this server, so copies stay with their owner.",
   },
 ] as const;
 
@@ -7477,9 +7121,7 @@ export function exclusionRefusal(
     if ((!!caller.subject && s.managed_by === caller.subject) || caller.platformAdmin) return null;
     return `Only ${s.managed_by}, who assigned this source, or a platform administrator can change what it excludes.`;
   }
-  return caller.admin
-    ? null
-    : `Only an administrator of this ${noun} can change what its sources exclude.`;
+  return caller.admin ? null : `Only an administrator of this ${noun} can change what its sources exclude.`;
 }
 
 /** What a source's row says of its exclusion list: "3 excluded"; "" for none and for a
@@ -7617,11 +7259,7 @@ export const UNREADABLE_RULE = "A rule Loom couldn't read";
  *  (`cli_source_rules.rule_label`): "Title contains '[privileged]'", "Attended by
  *  ana@acme.com", "Meeting 84512345678 on Dec 20, 2026 (Europe/Berlin)"; a document rule's
  *  note, else its address. */
-export function ruleLabel(rule: {
-  kind: string;
-  value: Record<string, string>;
-  note?: string;
-}): string {
+export function ruleLabel(rule: { kind: string; value: Record<string, string>; note?: string }): string {
   const v = rule.value ?? {};
   switch (rule.kind) {
     case "title_contains":
@@ -7633,9 +7271,7 @@ export function ruleLabel(rule: {
     case "occurrence":
       return `Meeting ${v.meeting_id ?? ""} on ${utcDate(v.date) || v.date || ""} (${v.timezone ?? ""})`;
     case "thread":
-      return v.permalink
-        ? `Thread ${v.permalink}`
-        : `Thread ${v.channel_id ?? ""} ${v.thread_ts ?? ""}`;
+      return v.permalink ? `Thread ${v.permalink}` : `Thread ${v.channel_id ?? ""} ${v.thread_ts ?? ""}`;
     case "document":
       return rule.note || v.address || "One document";
     case "author":
@@ -7671,10 +7307,7 @@ const STORE_STILL: Record<string, { it: string; that: string }> = {
 /** The store in a let-back-in or rule-removal sentence, as the SDK's CLI words it
  *  (`cli_source_rules.STORE_STILL`): "if Zoom still lists it (last 30 days)", with the days
  *  a recording source lists back, "2 that Drive still has". */
-export function storeStill(
-  kind: string,
-  backfillDays = BACKFILL_DAYS,
-): { it: string; that: string } {
+export function storeStill(kind: string, backfillDays = BACKFILL_DAYS): { it: string; that: string } {
   if (kind === "recording")
     return {
       it: `Zoom still lists it (last ${backfillDays} days)`,
@@ -7685,12 +7318,7 @@ export function storeStill(
 
 /** The confirm before a document rule is removed: the document it deleted for good is read
  *  again if the store still has it. */
-export function letBackInRuleConfirm(
-  title: string,
-  source: string,
-  kind: string,
-  backfillDays = BACKFILL_DAYS,
-) {
+export function letBackInRuleConfirm(title: string, source: string, kind: string, backfillDays = BACKFILL_DAYS) {
   return {
     title: `Let '${title}' back in?`,
     message: `It was deleted for good. ${source} reads it again at its next sync if ${storeStill(kind, backfillDays).it}, and mines its decisions again if mining is on.`,
@@ -7752,11 +7380,7 @@ export function heldDeletedToast(title: string): string {
 /** The toast after a meeting rule was added from a transcript: when its stored
  *  transcripts are deleted, which the row's Cancel stops; `change` absent when it matched
  *  none. */
-export function seriesRuleToast(
-  source: string,
-  meetingId: string,
-  change: PendingChange | undefined,
-): string {
+export function seriesRuleToast(source: string, meetingId: string, change: PendingChange | undefined): string {
   const never = `${source} never reads meeting ${meetingId} again.`;
   if (!change) return never;
   return `${never} Its ${typedCounts(change.by_type, change.documents)} will be deleted ${momentAhead(change.deletes_at)}. Until then, Cancel on the source's row stops it.`;
@@ -7771,9 +7395,7 @@ function keptDecisions(n: number, exact: boolean): string {
  *  decisions mined from it, once `knowledge.inspect` counted them (null: not yet, or the
  *  read failed). */
 export function restorableChoiceBody(effects: { unfrozen: number; frozen: number } | null): string {
-  const lines = [
-    "It leaves search now, and you can let it back in from the source's details (Excluded).",
-  ];
+  const lines = ["It leaves search now, and you can let it back in from the source's details (Excluded)."];
   if (effects && effects.unfrozen > 0)
     lines.push(
       `${plural(effects.unfrozen, "decision")} mined from it will be retired. Restoring it within 14 days also brings ${effects.unfrozen === 1 ? "it" : "them"} back; after that, only the document comes back.`,
@@ -7793,18 +7415,13 @@ export function deleteForGoodBody(would: WouldDelete, transcript: boolean): stri
   const lines = [
     `Loom deletes this ${transcript ? "transcript" : "document"}${mined} now, and never reads ${transcript ? "this meeting" : "it"} again. This cannot be undone.`,
   ];
-  if (would.decisions_kept > 0)
-    lines.push(keptDecisions(would.decisions_kept, would.decisions_exact));
+  if (would.decisions_kept > 0) lines.push(keptDecisions(would.decisions_kept, would.decisions_exact));
   return lines.join(" ");
 }
 
 /** Delete for good now on a copy a legal hold covers: the rule applies now, the deletion
  *  when no hold covers the copy. `decisions`: those mined only from it, once counted. */
-export function heldDeleteBody(
-  source: string,
-  transcript: boolean,
-  decisions: number | null,
-): string {
+export function heldDeleteBody(source: string, transcript: boolean, decisions: number | null): string {
   const mined = decisions ? ` and ${plural(decisions, "decision")} mined only from it` : "";
   return `This ${transcript ? "transcript" : "document"} is under a legal hold. Loom keeps it until no hold covers it, then deletes it${mined}. ${source} never reads ${transcript ? "this meeting" : "it"} again from now.`;
 }
@@ -7819,14 +7436,8 @@ function seriesTranscripts(n: number, withThis: boolean): string {
 
 /** Never read this meeting series: what the meeting rule's dry run counts. `thisHeld`: a
  *  legal hold covers the transcript the dialog opened on, so it waits with the held ones. */
-export function seriesBody(
-  meetingId: string,
-  would: WouldDelete | null,
-  thisHeld: boolean,
-): string[] {
-  const lines = [
-    `Loom stops reading meeting ${meetingId} now: none of its meetings is downloaded again.`,
-  ];
+export function seriesBody(meetingId: string, would: WouldDelete | null, thisHeld: boolean): string[] {
+  const lines = [`Loom stops reading meeting ${meetingId} now: none of its meetings is downloaded again.`];
   if (!would) return lines;
   if (would.documents > 0) {
     const atLeast = would.decisions_exact ? "" : "at least ";
@@ -7838,8 +7449,7 @@ export function seriesBody(
       `${seriesTranscripts(would.documents, !thisHeld)}${mined} will be deleted for good 1 hour after you confirm.`,
     );
   }
-  if (would.decisions_kept > 0)
-    lines.push(keptDecisions(would.decisions_kept, would.decisions_exact));
+  if (would.decisions_kept > 0) lines.push(keptDecisions(would.decisions_kept, would.decisions_exact));
   const held = would.documents_on_hold ?? 0;
   if (held > 0)
     lines.push(
@@ -7851,10 +7461,8 @@ export function seriesBody(
 /** What a refused change of an exclusion list says, by what the server refused. */
 export const EXCLUSION_REFUSALS = {
   behind: {
-    exclude:
-      "This server is a release behind and cannot exclude documents yet. Try again after the upgrade.",
-    "let-in":
-      "This server is a release behind and cannot let documents back in yet. Try again after the upgrade.",
+    exclude: "This server is a release behind and cannot exclude documents yet. Try again after the upgrade.",
+    "let-in": "This server is a release behind and cannot let documents back in yet. Try again after the upgrade.",
   },
   notACopy: (source: string) => `This document is no longer a copy of ${source}.`,
   listFull: "The exclusion list is full. Let a document back in first.",
@@ -7895,8 +7503,7 @@ export interface AssignmentDraft {
  *  in the SDKs), and the profile digest every push source is assigned with: SHA-256 of
  *  `loom push contract 1`, as the server and the SDKs hold it. */
 export const PUSH_READER = "push";
-export const PUSH_PROFILE_DIGEST =
-  "496002fa3640d826b415861a8df681f4efbd74b85c29cbcf9c63dcceae4e8ed6";
+export const PUSH_PROFILE_DIGEST = "496002fa3640d826b415861a8df681f4efbd74b85c29cbcf9c63dcceae4e8ed6";
 
 /** What the push choice fills in: a push source is assigned with its reader, its digest
  *  and the one listed item `*`, its whole set. */
@@ -7912,11 +7519,8 @@ export const OWNER_READERS: readonly string[] = ["table", PUSH_READER];
 
 /** Seconds in words, as a whole number of hours, else of minutes. */
 export function durationWords(seconds: number): string {
-  const unit = (n: number, word: string) =>
-    `${n.toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`;
-  return seconds % 3600 === 0
-    ? unit(seconds / 3600, "hour")
-    : unit(Math.round(seconds / 60), "minute");
+  const unit = (n: number, word: string) => `${n.toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`;
+  return seconds % 3600 === 0 ? unit(seconds / 3600, "hour") : unit(Math.round(seconds / 60), "minute");
 }
 
 /** An untyped assignment: documents named one by one, the server's default document
@@ -7972,11 +7576,9 @@ export const ASSIGN_WORDS = {
     "Told when an erasure removes documents of this source, so the owner erases its own copy. Only this namespace's webhooks that take source.erasure_notice are listed.",
   ownerWebhooksUnread: "This namespace's webhooks could not be read; the source names none.",
   derived: "Rows are produced from Loom reads",
-  derivedNote:
-    "Each document then declares the namespaces it was produced from; one that declares nothing is refused.",
+  derivedNote: "Each document then declares the namespaces it was produced from; one that declares nothing is refused.",
   host: "From the host",
-  hostNote:
-    "Copy these three values from the host that runs the worker. Loom refuses a turn whose values differ.",
+  hostNote: "Copy these three values from the host that runs the worker. Loom refuses a turn whose values differ.",
   ref: "Connection reference",
   generation: "Generation",
   generationWrong: "The generation is a whole number from 1.",
@@ -8021,30 +7623,25 @@ export const ASSIGN_WORDS = {
     `A source named ${name} is already assigned here. Choose another name, or edit its assignment from its row.`,
   ruleUnstated:
     "This server did not say who can read the copies, so the source cannot be assigned yet. Review again in a moment.",
-  audienceChanged: (title: string) =>
-    `Who can see ${title} changed since the review. ${NOTHING_SAVED} Review again.`,
-  audienceUnread: (title: string) =>
-    `Who can see ${title} could not be read again. ${NOTHING_SAVED} Review again.`,
+  audienceChanged: (title: string) => `Who can see ${title} changed since the review. ${NOTHING_SAVED} Review again.`,
+  audienceUnread: (title: string) => `Who can see ${title} could not be read again. ${NOTHING_SAVED} Review again.`,
   assigned: (name: string, worker: string, paused: boolean) =>
     paused
       ? `Assigned ${name} to ${worker}. It is paused: resume it from its row to start importing.`
       : `Assigned ${name} to ${worker}. It imports at the worker's next turn.`,
-  assignedMeanwhile: (name: string) =>
-    `${name} was assigned while you reviewed. This save changed that assignment.`,
+  assignedMeanwhile: (name: string) => `${name} was assigned while you reviewed. This save changed that assignment.`,
   selfAssigned: `Assign the source to a subject other than your own. ${NOTHING_SAVED}`,
   replaced: `A source of this name was replaced while you edited. Review again. ${NOTHING_SAVED}`,
   retiring: `A source of this name is being retired. Try again when it is gone. ${NOTHING_SAVED}`,
   upgrading: `The server is upgrading and cannot take an assignment yet. Try again in a few minutes. ${NOTHING_SAVED}`,
   widens: (copies: number, readers: number, noun: PlaceNoun) =>
     `${copies.toLocaleString("en-US")} ${copies === 1 ? "copy becomes" : "copies become"} readable by every reader of this ${noun}: ${readers.toLocaleString("en-US")} ${readers === 1 ? "person" : "people"} through grants on it${noun === "collection" ? " and the collections above it" : ""}.`,
-  narrows:
-    "Copies stop being shown to every reader now; each document is sent again with its list.",
+  narrows: "Copies stop being shown to every reader now; each document is sent again with its list.",
   losesReach: (subjects: readonly string[], more: boolean) =>
     `Loses reach: ${subjects.length ? subjects.join(", ") : "no grant subject you can see"}${more ? " and others you cannot see" : ""}. Each then reads only the items whose list names them.`,
   decisionsKept: (n: number) =>
     `${n.toLocaleString("en-US")} ${n === 1 ? "decision" : "decisions"} that people confirmed, pinned or recorded an outcome for ${n === 1 ? "is" : "are"} kept.`,
-  reviewChanged:
-    "What the change does has changed since its review. Check this review, then confirm again.",
+  reviewChanged: "What the change does has changed since its review. Check this review, then confirm again.",
 } as const;
 
 /** One value a source's documents hold aside (`knowledge.source.held`). */
@@ -8074,9 +7671,7 @@ export interface HeldAnswer {
 /** The toast after a release or a purge. */
 export function heldDoneWords(out: HeldAnswer): string {
   const done = out.state === "purged" ? "Purged" : "Released";
-  return out.rewritten
-    ? `${done} as revision ${out.revision}`
-    : `${done}; the next write of this document applies it`;
+  return out.rewritten ? `${done} as revision ${out.revision}` : `${done}; the next write of this document applies it`;
 }
 
 /** The link of a source row's held values: "Held (N)", "Held (200+)" past a page. */

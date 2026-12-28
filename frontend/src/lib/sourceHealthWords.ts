@@ -25,15 +25,7 @@ export const SYNCED_COLUMNS = [
 /** The live sources' columns, in order. No in-flight count: each process holds its own. */
 export const LIVE_COLUMNS = ["Namespace", "Name", "Engine", "Breaker", "Outcomes (24 h)"] as const;
 /** The duplicate registrations' columns, in order; the last holds Consolidate…. */
-export const DUPLICATE_COLUMNS = [
-  "Namespace",
-  "Name",
-  "Kind",
-  "Read",
-  "Also registered",
-  "Kept because",
-  "",
-] as const;
+export const DUPLICATE_COLUMNS = ["Namespace", "Name", "Kind", "Read", "Also registered", "Kept because", ""] as const;
 
 /** How a registration's copies are read, as the Duplicates table words it. */
 export function accessWords(access: string): string {
@@ -135,8 +127,7 @@ export function probeCell(probe: SyncProbe | null | undefined): {
 } {
   if (!probe) return { words: ABSENT, at: null };
   const status = own(PROBE_WORDS, probe.status) ?? probe.status;
-  const counted =
-    COUNTED.has(probe.status) && probe.failures > 1 ? `${status} ×${probe.failures}` : status;
+  const counted = COUNTED.has(probe.status) && probe.failures > 1 ? `${status} ×${probe.failures}` : status;
   const reason = own(PROBE_REASON_WORDS, probe.reason);
   return { words: reason ? `${counted}: ${reason}` : counted, at: probe.at || null };
 }
@@ -160,10 +151,7 @@ export function outcomeWord(key: string): string {
 
 // Outcomes by their words, counts summed over keys that read alike, the largest first and
 // ties by words; only the keys `keep` keeps.
-function ranked(
-  outcomes: Readonly<Record<string, number>>,
-  keep: (key: string) => boolean,
-): [string, number][] {
+function ranked(outcomes: Readonly<Record<string, number>>, keep: (key: string) => boolean): [string, number][] {
   const summed = new Map<string, number>();
   for (const [key, n] of Object.entries(outcomes)) {
     if (n <= 0 || !keep(key)) continue;
@@ -186,10 +174,7 @@ const BREAKER_OPEN = "unavailable:breaker_open";
 /** Why a breaker opened, most likely: the largest failing outcome of the last day, worded;
  *  null with none. */
 export function breakerReason(outcomes: Readonly<Record<string, number>>): string | null {
-  const failed = ranked(
-    outcomes,
-    (key) => key !== BREAKER_OPEN && FAILING.has(key.split(":", 1)[0]),
-  );
+  const failed = ranked(outcomes, (key) => key !== BREAKER_OPEN && FAILING.has(key.split(":", 1)[0]));
   return failed[0]?.[0] ?? null;
 }
 
