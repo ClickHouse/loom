@@ -26,7 +26,7 @@ from typing import Any, Final
 
 import server.memory.store as memory_repo
 from server.auth import namespace_labels
-from server.core import label_scope, request_work
+from server.core import label_scope, naming, request_work
 from server.core.errors import PreconditionFailedError, ValidationError
 from server.core.label_scope import ItemRef
 from server.identity.app.policy_gate import gate_row
@@ -39,6 +39,13 @@ from server.memory.app.id_namespace import namespace_for_id, refuse_wildcard_row
 from server.memory.app.write import handle_memory_set, nested_value_refusal
 from server.memory.domain import labels as label_rules
 from server.memory.domain.delete_marks import carried_trace
+from server.memory.domain.provenance import (
+    class_from_trace,
+    class_marker,
+    fenced_class,
+    is_declarable,
+)
+from server.memory.domain.transcript_rows import EVENT_SOURCE_TRACE
 from server.memory.store.rows import MemoryRow, serves_unread_text
 from server.operations.base import Role
 
@@ -184,6 +191,29 @@ async def _read_row(input: MemoryUpdateByIdInput) -> _Read | None:
     return _Read(row, disclosure.own_target(row.namespace, entries), requested)
 
 
+# The trace that implies each class no write may declare, for a row whose own does not.
+_CLASS_TRACES: Final = {"extracted": "conversation:", "observed": "observe.extract:"}
+
+
+def _copy_trace(row: MemoryRow, target: str) -> str:
+    """The trace a kept row's copy into `target` carries. For an `extracted` or `observed`
+    row, a prefix that implies the class, without the source the row's trace names, since
+    the target's readers may not be served that source; '' for any other class. A profile
+    built from memories of `target` keeps its trace: `memory.redact` of one of them finds
+    the profiles of its namespace under agent '-' by the ids there."""
+    built = row.memory_type == "profile" and class_marker(row.source_trace) == "profile.fold"
+    if built and row.agent == "-" and naming.target_of(row.namespace) == target:
+        return carried_trace(row.source_trace)
+    if row.source_class not in _CLASS_TRACES:
+        return ""
+    if row.source_class == "observed" and row.source_trace.startswith(EVENT_SOURCE_TRACE):
+        return EVENT_SOURCE_TRACE  # by which reads tell a step's transcript from a fact
+    marker = class_marker(row.source_trace)
+    if class_from_trace(marker) == row.source_class:
+        return marker
+    return _CLASS_TRACES[row.source_class]
+
+
 async def _publish_copy(row: MemoryRow, target: str, items: tuple[ItemRef, ...]) -> dict[str, Any]:
     """A kept row's disclosure of `items`: a write of its key into `target`, its content
     as it is, over memory.set's path. The write settles its label over the version it is
@@ -194,12 +224,15 @@ async def _publish_copy(row: MemoryRow, target: str, items: tuple[ItemRef, ...])
 
     A kept row whose label also names namespaces is copied into the target's shadow, under
     the kept row's own name: there the copy is that row's next version."""
+    held = fenced_class(row.source_class)
     copy = set_input_from_row(
         row,
         namespace=target,
         entities=list(row.entities),
         confidence=float(row.confidence),
-        source_trace=carried_trace(row.source_trace),
+        source_trace=_copy_trace(row, target),
+        # A class a write may declare is kept; the trace implies the others.
+        source_class=held if is_declarable(held) else None,
         valid_at=row.valid_at,
         valid_to=row.valid_to,
         sensitivity=row.sensitivity or "",
