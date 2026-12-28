@@ -136,7 +136,7 @@ describe("Contract", () => {
       "Contract check failed: grants — the user holds INSERT ON feed.documents; a table source reads with SELECT only",
     );
     rerender(contractSection({ ...failed, kit_check: "", kit_detail: "" }));
-    expect(container).toHaveTextContent(/Contract check failed$/);
+    expect(screen.getByText("Contract check failed")).toBeInTheDocument();
     rerender(contractSection({ ...TABLE, kit_passed: null }));
     expect(screen.queryByText(/Contract check failed/)).toBeNull();
   });
