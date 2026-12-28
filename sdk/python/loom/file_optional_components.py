@@ -327,6 +327,7 @@ def _rejects_options(node: ast.AST, mapping: str, keys: Mapping[str, int]) -> bo
 
 def _changes(steps: list[ast.stmt], mapping: str, field: str, writes: Mapping[str, int]) -> bool:
     """Check the path where the component is supplied without other options."""
+    captured: set[str] = set()
     pending: list[ast.AST] = list(steps)
     while pending:
         node = pending.pop()
@@ -338,6 +339,18 @@ def _changes(steps: list[ast.stmt], mapping: str, field: str, writes: Mapping[st
             ) if alias == mapping:
                 # Mutation through another reference cannot be excluded.
                 return True
+            case (
+                ast.Assign([ast.Name(local)], lookup)
+                | ast.AnnAssign(ast.Name(local), _, lookup)
+                | ast.NamedExpr(ast.Name(local), lookup)
+            ):
+                match lookup:
+                    case ast.Call(
+                        ast.Attribute(ast.Name(receiver), "get"), [ast.Constant(key), *_], _
+                    ) | ast.Subscript(ast.Name(receiver), ast.Constant(key)) if (
+                        receiver == mapping and key == field
+                    ):
+                        captured.add(local)
             case ast.If(
                 ast.Compare(ast.Constant(str() as key), [ast.In()], [ast.Name(receiver)]), _, other
             ) if receiver == mapping and (key not in writes or writes[key] > node.lineno):
@@ -398,7 +411,7 @@ def _changes(steps: list[ast.stmt], mapping: str, field: str, writes: Mapping[st
                 pending.extend(node.orelse)
                 continue
         pending.extend(ast.iter_child_nodes(node))
-    return False
+    return bool(captured) and _rejects(steps, *captured)
 
 
 def _input(
@@ -412,10 +425,12 @@ def _input(
     setup = _body(caller)[:-1]
     parameter = fn.args.args[0].arg
     sent = _option_keys(setup, init.kwarg.arg, set()) if init.kwarg and fn.args.kwarg else {}
-    # Passing a positional argument twice prevents the parser from running.
+    # A positional argument cannot also be supplied through a keyword mapping.
     if parameter in sent:
         return False
     if parameter == field:
+        if init.kwarg and fn.args.kwarg and _changes(setup, init.kwarg.arg, field, sent):
+            return False
         # The conditional store accepts only strings. None cannot take that path.
         return not isinstance(_body(caller)[-1], ast.If)
     if (

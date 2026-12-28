@@ -557,3 +557,24 @@ def test_a_validator_can_use_the_key_without_comparing_it() -> None:
         "    fragment = opts.",
     )
     _check({_WRITER: _FORWARD, _LOADER: read}, _QUERY, _EXPECT, links=_LINKS)
+
+
+@pytest.mark.parametrize("lookup", ["options.get('fragment')", "options['fragment']"])
+@pytest.mark.parametrize("local", ["fragment", "supplied"])
+def test_a_guard_can_reject_a_component_read_from_options(lookup: str, local: str) -> None:
+    writer = _FORWARD.replace(
+        "self.parts =",
+        f"{local} = {lookup}\n        if {local} is None: raise ValueError()\n        self.parts =",
+    )
+    _check({_WRITER: writer, _LOADER: _FROM_OPTIONS}, _QUERY, (), links=_LINKS)
+    other = writer.replace(" = " + lookup, " = options.get('format', 'ascii')")
+    _check({_WRITER: other, _LOADER: _FROM_OPTIONS}, _QUERY, _EXPECT, links=_LINKS)
+
+
+@pytest.mark.parametrize(
+    "change", ["options.update(fragment=name)", "options.setdefault('fragment', name)"]
+)
+def test_a_mapping_method_can_also_duplicate_the_positional_argument(change: str) -> None:
+    read = _VALUES.replace("parse_address(fragment)", "parse_address(fragment, **opts)")
+    writer = _FORWARD.replace("self.parts =", f"{change}\n        self.parts =")
+    _check({_WRITER: writer, _LOADER: read}, _QUERY, (), links=_LINKS)
