@@ -124,9 +124,10 @@ async def _page(
         return
     await store.write(out)
     result.rows += len(out)
+    orgs = {r["org_id"]: r["org"] for r in out}
     written = {(r["org_id"], r["ns_id"]) for r in out}
     for org_id, ns_id in sorted(written & await store.left_active(c, walk.hour, after, walk.after)):
-        await store.take_back(org_id, ns_id, walk.shard)
+        await store.take_back(orgs[org_id], org_id, ns_id, walk.shard)
         result.taken_back += 1
 
 

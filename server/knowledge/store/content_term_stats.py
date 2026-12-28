@@ -186,13 +186,13 @@ _TAKE_BACK = (
 
 
 async def take_back(
-    org_id: int, ns_id: int, shard: int, *, client: ch.CHClient | None = None
+    org: str, org_id: int, ns_id: int, shard: int, *, client: ch.CHClient | None = None
 ) -> None:
-    """Delete the rows of a slice whose namespace left `active` while a refresh wrote it."""
+    """Delete the rows of a slice of `org` whose namespace left `active` while a refresh
+    wrote it."""
+    params = {"org_id": org_id, "ns_id": ns_id, "shard": shard}
     with governance_journal.not_journalled("knowledge.content_term_stats"):
-        await (client or ch.get_client()).execute(
-            _TAKE_BACK, {"org_id": org_id, "ns_id": ns_id, "shard": shard}
-        )
+        await ch.mutate_org([org], _TAKE_BACK, params, client=client)
 
 
 # A scope's rows of its query terms: the scope's slices travel as an external table, since a

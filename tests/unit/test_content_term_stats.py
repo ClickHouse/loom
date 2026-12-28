@@ -724,9 +724,18 @@ async def test_the_refresh_writes_only_active_namespaces_and_carries_an_orgs_tha
 
 
 async def test_a_slice_whose_namespace_leaves_active_while_it_is_written_is_taken_back(
-    world: Any,
+    world: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     shard, cell = world.shard, world.cell
+    named: list[list[str]] = []
+    mutate_org = ch.mutate_org
+
+    async def checked(orgs: Any, *args: Any, **kwargs: Any) -> int:
+        named.append(list(orgs))
+        return await mutate_org(orgs, *args, **kwargs)
+
+    # The delete is a mutation of the org's rows, which a move's check must see.
+    monkeypatch.setattr(ch, "mutate_org", checked)
     shard.place("org-a", 5, 1)
     shard.place("org-a", 5, 2)
     shard.count(1, 5, 1, {(A, 3): 1})
@@ -739,7 +748,7 @@ async def test_a_slice_whose_namespace_leaves_active_while_it_is_written_is_take
 
     shard.after_page = erased
     result = await content_term_stats.refresh()
-    assert result.taken_back == 1
+    assert result.taken_back == 1 and named == [["org-a"]]
     assert {(r["org_id"], r["ns_id"]) for r in cell.rows.values()} == {(5, 1)}
 
 
