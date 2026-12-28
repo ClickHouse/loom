@@ -116,7 +116,7 @@ def test_the_servers_name_the_model_whose_vectors_the_stub_answers(profile: str)
 
 @pytest.mark.parametrize(
     ("profile", "minutes"),
-    [("postgres", 231), ("clickhouse", 216), ("lite", 58), ("content", 149)],
+    [("postgres", 241), ("clickhouse", 226), ("lite", 58), ("content", 159)],
 )
 def test_the_phase_budgets_fit_the_job_timeout(profile: str, minutes: float) -> None:
     total = schedule.total_budget_min(schedule.timeline(7, profile))
@@ -179,7 +179,7 @@ def test_the_content_timeline_runs_each_registered_case_between_preload_and_quie
     monkeypatch.setattr(cases, "CASES", cases.registry((case,)))
     content = schedule.timeline(7, "content")
     assert [p.name for p in content] == ["setup", "preload", "warm-up-killed", *after]
-    assert schedule.total_budget_min(content) == 137 + 6
+    assert schedule.total_budget_min(content) == 147 + 6
     assert "warm-up-killed" not in [p.name for p in schedule.timeline(7, "postgres")]
 
 
@@ -235,8 +235,7 @@ def test_clickhouse_only_runs_the_faults_its_mode_has_and_the_leakage_file_after
     assert not {"F1a", "F1b", "F3", "F7"} & set(names)
     assert names.index("F4") < names.index("quiesce 2") < names.index("leakage")
     assert names.index("leakage") < names.index("oracle 2")
-    steps = [(s.name, dict(s.args)) for s in _phase("clickhouse", "leakage").steps]
-    assert steps == [("restart_for_leakage", {}), ("leakage", {})]
+    assert _phase("clickhouse", "leakage") == _phase("postgres", "leakage")
     every = {s.name for _, s in _steps("clickhouse")}
     assert not every & {"registry_required", "kill_primary", "reconcile", "embedder_down"}
     assert "wait_caught_up" in {s.name for s in _phase("clickhouse", "F8").steps}

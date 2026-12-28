@@ -623,9 +623,16 @@ class ReplicatedDeployment(Deployment):
         return behind(logs, replica) == 0
 
     def leakage_env(self) -> dict[str, str]:
-        """The leakage file's environment: server A's, with its stores reached straight."""
+        """The leakage file's environment: server A's, with its stores reached straight. The
+        test process reads the cell's rows once a case, on no timer, so a case that runs an op
+        in process late must not find them stale."""
         a = self.servers["A"]
-        return {**self.server_env(a), "LOOM_BASE_URL": a.url, "LOOM_CH_PORT": str(CH_PORTS[0])}
+        return {
+            **self.server_env(a),
+            "LOOM_BASE_URL": a.url,
+            "LOOM_CH_PORT": str(CH_PORTS[0]),
+            "LOOM_JWT_REVOCATION_MAX_STALE_SECONDS": "3600",
+        }
 
     # -- setup ------------------------------------------------------------------------------
 

@@ -500,15 +500,15 @@ class Runner:
     async def restart_for_leakage(self) -> None:
         """The servers restarted as the tenant-isolation job runs its own: with no workers,
         so the mirror sender holds the security mirrors' senders, and with the fake embedder
-        in the process. The assistant's cost budget refuses a call to the stub, a provider at
-        an address with no price, and the stub answers the same vectors under the same model
-        name."""
+        in the process: the assistant's cost budget refuses a call to the stub, a provider at
+        an address with no price."""
         self.sender = self.d.start_mirror_sender()
         self.d.plan_env["LOOM_EMBEDDING_PROVIDER"] = "fake"
         await self._restart_all(dict.fromkeys(self.d.servers, "off"))
 
     async def restart_after_leakage(self) -> None:
-        """The servers as they were, B and C with workers, for F4."""
+        """The servers as they were, for the steps after: B and C with workers, and the stub,
+        which alone embeds a sentinel as the stored rows' vectors have it."""
         del self.d.plan_env["LOOM_EMBEDDING_PROVIDER"]
         await self._restart_all({n: "off" if n == "A" else "auto" for n in self.d.servers})
         if self.sender is not None:
@@ -530,8 +530,8 @@ class Runner:
         the cases that only ClickHouse's can run (schedule.LEAKAGE_CLICKHOUSE_ALONE)."""
         env = self._replicated().leakage_env()
         path = "tests/integration/test_cross_principal_leakage.py"
-        alone = isinstance(self.d, PostgresDeployment)
-        left_out = schedule.LEAKAGE_CLICKHOUSE_ALONE if alone else ()
+        on_postgres = isinstance(self.d, PostgresDeployment)
+        left_out = schedule.LEAKAGE_CLICKHOUSE_ALONE if on_postgres else ()
         argv = [
             sys.executable,
             "-m",

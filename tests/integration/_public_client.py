@@ -6,8 +6,8 @@ password sign-in.
 `document_host` serves the documents. `public_client_server` starts a server that requires
 a token, runs the authorization code flow, lets bots read as people, and fetches documents
 from that host alone: its address is in `outbound_hosts_allowlist` and in
-`oauth_client_metadata_private_hosts`, and its certificate is the one the server trusts
-(`SSL_CERT_FILE`). `authorize` signs a person in and answers the page they are shown,
+`oauth_client_metadata_private_hosts`, and the server trusts its certificate beside those
+of the environment's `SSL_CERT_FILE`, such as a cell router's. `authorize` signs a person in and answers the page they are shown,
 `approve` sends their Approve and answers the code, `tokens` the token answer for the code
 (`redeem` its access token alone), and `refresh` the answer to a refresh.
 """
