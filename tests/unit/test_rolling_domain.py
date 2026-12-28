@@ -366,39 +366,54 @@ def test_a_recorded_copy_comes_due_before_its_window_ends() -> None:
 
 def test_an_edge_comes_due_by_its_revisions_range_or_at_once() -> None:
     """Fails when an edge is not stamped by the range holding its revision, or at once with
-    none; or when an edge the decision cascade's backfill wrote, which cites revision 0,
-    is stamped at once beside a range or later than the earliest of its address's."""
+    none; when an edge the decision cascade's backfill wrote since mining was turned on,
+    which cites revision 0, is stamped at once beside a range or later than the earliest
+    of its address's; or when one it wrote before then, or with mining off, waits."""
     window = rolling.Rolling(14, True)
+    since = NOW - timedelta(days=3)
+
+    def stamp_at(ranges: list[rolling.Mined], revision: int, written: datetime | None) -> Any:
+        return rolling.stamp_at(ranges, revision, window, NOW, written_at=written, since=since)
+
     ranges = rolling.record_mined([], 3, NOW - timedelta(days=1))
-    assert rolling.stamp_at(ranges, 3, window, NOW) == rolling.decision_due(
-        NOW - timedelta(days=1), window
-    )
+    assert stamp_at(ranges, 3, None) == rolling.decision_due(NOW - timedelta(days=1), window)
     # Mined before mining was turned on, or its range dropped once due: stamped now.
-    assert rolling.stamp_at(ranges, 2, window, NOW) == NOW
-    assert rolling.stamp_at([], 3, window, NOW) == NOW
-    # The backfill's edge comes due with the earliest range, whichever revisions it holds.
+    assert stamp_at(ranges, 2, NOW) == NOW
+    assert stamp_at([], 3, NOW) == NOW
+    # The backfill's edge comes due with the earliest range, whichever revisions it holds,
+    # read back as ClickHouse answers a time (naive UTC).
     ranges = rolling.record_mined(ranges, 1, NOW - timedelta(days=2))
-    assert rolling.stamp_at(ranges, 0, window, NOW) == rolling.decision_due(
-        NOW - timedelta(days=2), window
-    )
-    assert rolling.stamp_at([], 0, window, NOW) == NOW
+    written = (since + timedelta(hours=1)).replace(tzinfo=None)
+    assert stamp_at(ranges, 0, written) == rolling.decision_due(NOW - timedelta(days=2), window)
+    assert stamp_at([], 0, written) == NOW
+    # Written before mining was turned on (an older decision's), at no known time, or with
+    # mining off: it may rest on a copy no range records, so it is stamped now.
+    assert stamp_at(ranges, 0, since - timedelta(seconds=1)) == NOW
+    assert stamp_at(ranges, 0, None) == NOW
+    assert rolling.stamp_at(ranges, 0, window, NOW, written_at=written, since=None) == NOW
 
 
 def test_an_edges_window_ends_by_its_revisions_range_or_is_unknown() -> None:
     """Fails when the window end a decision takes from another copy it rests on is not
     the one that copy's own decisions carry (`Recorded.ends`), when an edge no range
     judges, which is stamped at once, names one, or when one the backfill wrote ends later
-    than its address's earliest range."""
+    than its address's earliest range, or names one though written before mining was
+    turned on."""
     window = rolling.Rolling(14, True)
-    at = NOW - timedelta(days=1)
+    at, since = NOW - timedelta(days=1), NOW - timedelta(days=3)
+
+    def window_end(ranges: list[rolling.Mined], revision: int, written: datetime) -> Any:
+        return rolling.window_end(ranges, revision, window, written_at=written, since=since)
+
     ranges = rolling.record_mined([], 3, at)
-    assert rolling.window_end(ranges, 3, window) == rolling.Recorded.of(3, at, window).ends
-    assert rolling.window_end(ranges, 2, window) is None
-    assert rolling.window_end([], 3, window) is None
+    assert window_end(ranges, 3, since) == rolling.Recorded.of(3, at, window).ends
+    assert window_end(ranges, 2, NOW) is None
+    assert window_end([], 3, NOW) is None
     # The backfill's edge, citing revision 0, ends with its address's earliest range.
     ranges = rolling.record_mined(ranges, 5, NOW)
-    assert rolling.window_end(ranges, 0, window) == at + timedelta(days=14)
-    assert rolling.window_end([], 0, window) is None
+    assert window_end(ranges, 0, NOW) == at + timedelta(days=14)
+    assert window_end([], 0, NOW) is None
+    assert window_end(ranges, 0, since - timedelta(seconds=1)) is None
 
 
 def test_the_maps_keyed_by_address_are_document_maps() -> None:
@@ -420,16 +435,18 @@ async def test_a_cited_copys_window_end_is_read_from_its_sources_ranges(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the end of a cited copy's window is not read from the ranges its source
-    recorded, when a copy of a source that is not rolling, or that is gone, names one, or
-    when a source is read more than once."""
+    recorded, when a copy of a source that is not rolling, or that is gone, names one, when
+    the backfill's edge written before mining was turned on names one, or when a source is
+    read more than once."""
     import json
 
     from server.knowledge.app import document_reads
     from server.knowledge.store import sources as source_store
 
     at = NOW - timedelta(days=2)
+    since = at - timedelta(hours=1)  # when mining was turned on
     sources = {
-        "drive": _source(kind_options={rolling.DAYS_KEY: 14}),
+        "drive": _source(kind_options={rolling.DAYS_KEY: 14}, mining_enabled_at=since.isoformat()),
         "wiki": _source("notion"),
     }
     reads: list[tuple[str, Any]] = []
@@ -445,15 +462,19 @@ async def test_a_cited_copys_window_end_is_read_from_its_sources_ranges(
 
     monkeypatch.setattr(source_store, "get_source", get_source)
     monkeypatch.setattr(source_store, "read_states", read_states)
+    backfilled = ("docs", "drive", URI, 0, at)  # the backfill's edge, since mining is on
     cited = {
-        ("docs", "drive", URI, 3),
-        ("docs", "drive", URI, 2),  # no range holds it
-        ("docs", "wiki", "https://example.com/page", 1),  # not rolling
-        ("docs", "gone", URI, 3),  # no source by the name
-        ("docs", "", URI, 3),  # no source at all
+        ("docs", "drive", URI, 3, None),
+        backfilled,
+        ("docs", "drive", URI, 0, since - timedelta(hours=1)),  # written before mining
+        ("docs", "drive", URI, 2, None),  # no range holds it
+        ("docs", "wiki", "https://example.com/page", 1, None),  # not rolling
+        ("docs", "gone", URI, 3, None),  # no source by the name
+        ("docs", "", URI, 3, None),  # no source at all
     }
     ends = await document_reads.copy_window_ends("acme", cited)
-    assert ends == {("docs", "drive", URI, 3): at + timedelta(days=14)}
+    end = at + timedelta(days=14)
+    assert ends == {("docs", "drive", URI, 3, None): end, backfilled: end}
     assert sorted(reads, key=str) == sorted(
         [
             ("source", "drive"),

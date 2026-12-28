@@ -1077,18 +1077,20 @@ async def _window_tags(
         tag.startswith(WINDOW_TAG) for row, _record in own for tag in row.tags
     ):
         return None
-    from server.knowledge.app.document_reads import copy_window_ends
+    from server.knowledge.app.document_reads import CitedCopy, copy_window_ends
 
     idents = sorted((t.rows_namespace, EXTRACTOR_AGENT, "-", "-", key) for key in state.keys)
     stored = await decision_sources.edges_of_decisions(org, idents)
     here = (t.doc_namespace, source.source_uri)
     others = [e for es in stored.values() for e in es if e.state != "deleted" and e.address != here]
-    ends = await copy_window_ends(
-        org, {(e.doc_namespace, e.source_name, e.source_uri, e.doc_revision) for e in others}
-    )
+
+    def cited(e: LineageEdge) -> CitedCopy:
+        return (e.doc_namespace, e.source_name, e.source_uri, e.doc_revision, e.changed_at)
+
+    ends = await copy_window_ends(org, {cited(e) for e in others})
     found = {key: [t.window_end] if t.window_end else [] for key in state.keys}
     for e in others:
-        end = ends.get((e.doc_namespace, e.source_name, e.source_uri, e.doc_revision))
+        end = ends.get(cited(e))
         if end is not None and e.key[4] in found:
             found[e.key[4]].append(end)
     return {key: window_tag(min(at)) if at else "" for key, at in found.items()}

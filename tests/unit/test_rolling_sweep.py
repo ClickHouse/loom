@@ -1154,7 +1154,7 @@ async def test_an_edge_the_cascade_writes_late_is_stamped_when_its_range_comes_d
     await world.sweep()
     assert _stamped(world) == [] and world.state(src)[rolling.TERMS_SWEPT_KEY] is True
     # Within its forced sweep, the cascade's backfill writes the edge the extractor left out.
-    world.edges.append(_edge("decision:late", A_URI, doc_revision=0))
+    world.edges.append(_edge("decision:late", A_URI, doc_revision=0, changed_at=world.now))
     world.now += FORCED_SWEEP_EVERY
     world.calls.clear()
     await world.sweep()
@@ -1180,12 +1180,12 @@ async def test_an_edge_the_cascade_writes_waits_for_its_own_addresss_range(world
     world.edges = [
         _edge("decision:a", A_URI, doc_revision=2),
         _edge("decision:b", B_URI),
-        _edge("decision:none", "https://example.com/c", doc_revision=0),
+        _edge("decision:none", "https://example.com/c", doc_revision=0, changed_at=world.now),
     ]
     await world.sweep()
     assert _stamped(world) == ["decision:none"]
     # The backfill writes the edge of a decision mined from A that the extractor left out.
-    world.edges.append(_edge("decision:late", A_URI, doc_revision=0))
+    world.edges.append(_edge("decision:late", A_URI, doc_revision=0, changed_at=world.now))
     # B's range comes due first: the read of every edge it starts leaves A's.
     world.now = rolling.decision_due(b_mined, window)
     world.calls.clear()
@@ -1197,6 +1197,28 @@ async def test_an_edge_the_cascade_writes_waits_for_its_own_addresss_range(world
     world.calls.clear()
     await world.sweep()
     assert _stamped(world) == ["decision:late"]
+
+
+async def test_an_edge_the_cascade_wrote_before_mining_was_turned_on_is_stamped_at_once(
+    world: World,
+) -> None:
+    """Fails when an edge the decision cascade's backfill wrote before mining was turned on
+    (citing no revision), such as that of a confirmed decision an earlier step stamped, a
+    cascade kept and an older build's cascade released, waits for the earliest range its
+    address holds: its decision was mined from a copy no range records, so a wait would
+    keep it past that copy's window. The backfill's edge written since waits for the
+    range."""
+    src = _mining(world)
+    world.state(src)[rolling.MINED_KEY] = _ranges(a=[(1, 1, NOW - timedelta(days=1))])
+    released = (STARTED - timedelta(days=1)).replace(tzinfo=None)  # as ClickHouse reads it
+    world.edges = [
+        _edge("decision:released", A_URI, doc_revision=0, changed_at=released),
+        _edge("decision:late", A_URI, doc_revision=0, changed_at=NOW - timedelta(hours=1)),
+    ]
+    tally = await world.sweep()
+    assert world.calls["edges_of_source"] == [("", "")]
+    assert _stamped(world) == ["decision:released"] and tally.decisions_marked == 1
+    assert world.state(src)[rolling.MINED_KEY] == _ranges(a=[(1, 1, NOW - timedelta(days=1))])
 
 
 async def test_a_mining_turn_holding_the_lease_defers_the_stamp_within_its_lead(

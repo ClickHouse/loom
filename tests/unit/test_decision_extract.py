@@ -20,6 +20,7 @@ import pytest
 from server.cli import decisions as cli
 from server.core.errors import DerivationPendingError
 from server.knowledge.app import discussion_reads
+from server.knowledge.app.document_reads import CitedCopy
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.domain.addresses import decision_address
 from server.knowledge.domain.discussion import Participant, Turn, TurnMap
@@ -358,8 +359,8 @@ class _World:
         self.records_keep_removals = True
         # The end of each rolling copy's window (`document_reads.copy_window_ends`), and the
         # copies each read of them named.
-        self.copy_ends: dict[tuple[str, str, str, int], datetime] = {}
-        self.copy_reads: list[set[tuple[str, str, str, int]]] = []
+        self.copy_ends: dict[CitedCopy, datetime] = {}
+        self.copy_reads: list[set[CitedCopy]] = []
         # The reserved tag prefixes each decision.record and tag update wrote as owner.
         self.owned: list[frozenset[str]] = []
         self._patch(monkeypatch)
@@ -1330,7 +1331,7 @@ async def test_a_decision_carries_the_earliest_window_of_the_copies_it_rests_on(
     world = _World(monkeypatch, [c])
     before = ["decision", window_tag(_ENDS - timedelta(days=2))]
     world.record(_key(c), _same_fields(c), files=[HEADER], tags=before)
-    other = ("ns", "plans", "other.md", 2)
+    other = ("ns", "plans", "other.md", 2, None)
     world.copy_ends[other] = _ENDS + timedelta(days=other_days)
     row = world.rows[-1]
     world.edges = [_edge(row), _edge(row, "other.md", doc_revision=2, source_name="plans")]

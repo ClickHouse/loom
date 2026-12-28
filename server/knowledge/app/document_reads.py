@@ -27,7 +27,7 @@ from server.core.cursors import (
     encode_bound_cursor,
     encode_cursor,
 )
-from server.core.datetimes import to_naive_utc_second
+from server.core.datetimes import parse_iso_aware, to_naive_utc_second
 from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
 from server.core.errors import (
@@ -227,16 +227,18 @@ async def rolling_window(
     return rolling.document_rolling(metadata, src)
 
 
-# A copy a decision rests on: (document namespace, source name, address, revision).
-CitedCopy = tuple[str, str, str, int]
+# A copy a decision rests on: (document namespace, source name, address, revision, when
+# the edge citing it was last written, None unknown).
+CitedCopy = tuple[str, str, str, int, datetime | None]
 
 
 async def copy_window_ends(org: str, copies: Collection[CitedCopy]) -> dict[CitedCopy, datetime]:
     """The end of the window of each copy of `copies` whose source is rolling and recorded
     its revision before mining it (`rolling.MINED_KEY`, `rolling.window_end`), as the
     decisions mined from it carry it. A copy of another source, or one no recorded range
-    judges (one mined before mining was turned on, or whose range was dropped once its
-    decisions were stamped), has none. One read of the source and one of its ranges for
+    judges (one mined before mining was turned on, the backfill's revision 0 on an edge
+    written before then, or one whose range was dropped once its decisions were stamped),
+    has none. One read of the source and one of its ranges for
     each source named; a failed read raises."""
     from server.knowledge.store import sources as source_store
 
@@ -250,13 +252,18 @@ async def copy_window_ends(org: str, copies: Collection[CitedCopy]) -> dict[Cite
         window = rolling.rolling_of(src) if src is not None else None
         if src is None or window is None:
             continue
-        uris = sorted({uri for _ns, _name, uri, _revision in cited})
+        uris = sorted({copy[2] for copy in cited})
         states = await source_store.read_states(
             org, namespace, {name: src.source_id}, entries={name: {rolling.MINED_KEY: uris}}
         )
         mined = rolling.mined_map(json_object((states.get(name) or {}).get("detail", "")))
+        since = parse_iso_aware(src.mining_enabled_at)
         for copy in cited:
-            if (end := rolling.window_end(mined.get(copy[2], []), copy[3], window)) is not None:
+            _ns, _name, uri, revision, written_at = copy
+            end = rolling.window_end(
+                mined.get(uri, []), revision, window, written_at=written_at, since=since
+            )
+            if end is not None:
                 ends[copy] = end
     return ends
 

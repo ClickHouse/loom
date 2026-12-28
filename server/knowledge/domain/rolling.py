@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Final, Literal, NamedTuple
 
-from server.core.datetimes import parse_iso_aware
+from server.core.datetimes import as_aware_utc, parse_iso_aware
 from server.knowledge.domain.modes import Rung
 from server.knowledge.domain.source_fields import TERMS_KEY
 from server.knowledge.domain.sources import KnowledgeSource, is_worker_source
@@ -452,29 +452,54 @@ class Recorded(NamedTuple):
         )
 
 
-def _judged_by(ranges: Sequence[Mined], revision: int) -> Mined | None:
-    """The range of an address's `ranges` that an edge citing `revision` there is judged
-    by: the one holding it, or for revision 0, which the decision cascade's backfill writes
-    on an edge the extractor's write left out, the one derived earliest, since the decision
-    was mined from a recorded copy no older. None when there is none."""
-    if revision == 0:
-        return min(ranges, key=lambda m: m.derived_at, default=None)
-    return next((m for m in ranges if m.first <= revision <= m.last), None)
+def _judged_by(
+    ranges: Sequence[Mined], revision: int, written_at: datetime | None, since: datetime | None
+) -> Mined | None:
+    """The range of an address's `ranges` that an edge citing `revision` there, last
+    written at `written_at` (its `changed_at`), is judged by: the one holding it. Revision
+    0 is the decision cascade's backfill's, on an edge the extractor's write left out:
+    written once mining was last turned on for the source (`since`), its decision was mined
+    from a recorded copy no older than the range derived earliest; written before, with
+    mining off or at no known time, it may rest on a copy no range records. None when
+    there is none."""
+    if revision:
+        return next((m for m in ranges if m.first <= revision <= m.last), None)
+    written = as_aware_utc(written_at)
+    if written is None or since is None or written < since:
+        return None
+    return min(ranges, key=lambda m: m.derived_at, default=None)
 
 
-def stamp_at(ranges: Sequence[Mined], revision: int, window: Rolling, now: datetime) -> datetime:
-    """When an edge citing the copy at `revision` is stamped: `decision_due` of the range
-    it is judged by (`_judged_by`), else `now`: an edge mined before mining was turned on,
-    or whose range was dropped once due."""
-    held = _judged_by(ranges, revision)
+def stamp_at(
+    ranges: Sequence[Mined],
+    revision: int,
+    window: Rolling,
+    now: datetime,
+    *,
+    written_at: datetime | None,
+    since: datetime | None,
+) -> datetime:
+    """When an edge citing the copy at `revision`, last written at `written_at`, is
+    stamped: `decision_due` of the range it is judged by (`_judged_by`, mining last turned
+    on at `since`), else `now`: an edge mined before mining was turned on, or whose range
+    was dropped once due."""
+    held = _judged_by(ranges, revision, written_at, since)
     return now if held is None else decision_due(held.derived_at, window)
 
 
-def window_end(ranges: Sequence[Mined], revision: int, window: Rolling) -> datetime | None:
-    """The end of the window of the copy at `revision`, from the range it is judged by, as
-    the decisions mined from it carry it (`Recorded.ends`); None with no such range, for an
-    edge `stamp_at` stamps at once."""
-    held = _judged_by(ranges, revision)
+def window_end(
+    ranges: Sequence[Mined],
+    revision: int,
+    window: Rolling,
+    *,
+    written_at: datetime | None,
+    since: datetime | None,
+) -> datetime | None:
+    """The end of the window of the copy at `revision`, from the range an edge citing it,
+    last written at `written_at`, is judged by (`_judged_by`, mining last turned on at
+    `since`), as the decisions mined from it carry it (`Recorded.ends`); None with no such
+    range, for an edge `stamp_at` stamps at once."""
+    held = _judged_by(ranges, revision, written_at, since)
     return None if held is None else held.derived_at + timedelta(days=window.days)
 
 

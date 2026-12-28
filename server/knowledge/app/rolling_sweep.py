@@ -245,24 +245,21 @@ async def _sweep_leased(
         with customer.for_org(src.org, namespace=src.namespace), pipeline_actor(SYNC_WORKER_ACTOR):
             set_worker_identity(WORKER, org=src.org, namespace=src.namespace)
             pass_context.set_namespace(src.namespace)
-            await sweep(src, budget=budget, out=out, beats=beats)
+            await _sweep(src, budget, out, beats)
 
 
-async def sweep(
-    src: KnowledgeSource,
-    *,
-    budget: PassBudget,
-    out: Tally | None = None,
-    beats: _Heartbeats | None = None,
-) -> Tally:
+async def sweep(src: KnowledgeSource, *, budget: PassBudget, out: Tally | None = None) -> Tally:
     """One source's sweep, its state read again under the turn lease the caller holds:
     remove the copies, retired copies and versions past their expire age, stamp the
-    decisions citing the source (with the pass's `beats`, else its own), and record what
-    it found. It starts no read, removal or purge past `budget` (`out.behind`). Once it
-    has read the copies, it counts, reports and records what it removed however it stops,
-    on `out` when given, which a caller still holds when the sweep raises."""
-    out = Tally() if out is None else out
-    beats = _Heartbeats() if beats is None else beats
+    decisions citing the source, and record what it found. It starts no read, removal or
+    purge past `budget` (`out.behind`). Once it has read the copies, it counts, reports
+    and records what it removed however it stops, on `out` when given, which a caller
+    still holds when the sweep raises."""
+    return await _sweep(src, budget, Tally() if out is None else out, _Heartbeats())
+
+
+async def _sweep(src: KnowledgeSource, budget: PassBudget, out: Tally, beats: _Heartbeats) -> Tally:
+    """`sweep`, with the heartbeats of older builds the pass read once (`beats`)."""
     detail = await _read_state(src)
     now = utc_now()
     if not _due(src, detail, now):
@@ -738,6 +735,7 @@ async def _stamp_due(
     (docs/architecture/source-governance.md#rolling-sources)."""
     ranges, kept = rolling.mined_map(detail), _held_addresses(detail)
     window, now = clock.rolling, clock.now
+    since = parse_iso_aware(src.mining_enabled_at)
     began = _began(detail, older)
     whole = _whole(detail, ranges, began, clock)
     after = None
@@ -747,7 +745,11 @@ async def _stamp_due(
         after = _position(detail.get(rolling.DECISIONS_AFTER_KEY))
 
     def due(e: LineageEdge) -> bool:
-        return rolling.stamp_at(ranges.get(e.source_uri, ()), e.doc_revision, window, now) <= now
+        mined = ranges.get(e.source_uri, ())
+        at = rolling.stamp_at(
+            mined, e.doc_revision, window, now, written_at=e.changed_at, since=since
+        )
+        return at <= now
 
     marked = await decision_lineage.mark_source(
         src.org,

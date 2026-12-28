@@ -384,16 +384,19 @@ sweep, the purge's bound and one sweep), so the cascade has deleted the decision
 vectors before the window ends. An edge whose revision no range holds was mined before
 mining was turned on, or its range was dropped once due, so it is stamped at once; a
 decision a later mining moved to a fresher copy's revision is not. An edge the decision
-cascade's backfill wrote cites revision 0, since the extractor's write left it out: it
-comes due with the earliest range its address holds, since its decision was mined from a
-recorded copy no older, and at once at an address that holds none. The cascade keeps no
-decision for this cause, confirmed, pinned or restored ones included, and purges the rows
-derived from it first ([terms causes](decision-lineage.md#terms-causes)). The leg also
-writes `live`, with its cause, an edge an earlier build's cascade kept under it, and with
-`rolling_expired` each due edge a person's confirmation kept for another cause (the copy's
-removal by a person, say), which the cascade then purges. With a 4-day window a copy's
-decisions are stamped at the first sweep after 42 hours and gone within 28 hours of the
-stamp, so by about 71 hours, inside its 72-hour expire age.
+cascade's backfill wrote cites revision 0, since the extractor's write left it out. One
+last written since mining was turned on for the source comes due with the earliest range
+its address holds, since its decision was mined from a recorded copy no older, and at once
+at an address that holds none. One written before then, or while mining is off, is
+stamped at once: its decision may rest on a copy no range records, as does a confirmed
+decision an earlier step stamped and an older build's cascade kept and released. The
+cascade keeps no decision for this cause, confirmed, pinned or restored ones included, and
+purges the rows derived from it first ([terms causes](decision-lineage.md#terms-causes)).
+The leg also writes `live`, with its cause, an edge an earlier build's cascade kept under
+it, and with `rolling_expired` each due edge a person's confirmation kept for another
+cause (the copy's removal by a person, say), which the cascade then purges. With a 4-day
+window a copy's decisions are stamped at the first sweep after 42 hours and gone within 28
+hours of the stamp, so by about 71 hours, inside its 72-hour expire age.
 
 The step starts at the first sweep at least 6 hours after `rolling_since` (the decision
 cascade's backfill gives an edge to any decision mined before then whose edge write
@@ -427,20 +430,21 @@ mines a mirrored source, so its step is done at once: the edges citing its name 
 namespace are another source's.
 
 Until no process of a build that keeps a decision under the terms may still write (rule
-1047), no rolling source mines, and the step stamps every edge once a window
-(`rolling_decisions_done`): an older build's cascade keeps a decision a person stood
-behind and releases it once its documents are live, so a stamp at every sweep would keep
-it again each time. The leg reads when such a process last beat from the heartbeats, once
-a pass, which keep each build's newest beat after it stops, and counts the live window and
-the shutdown drain past it. While the heartbeats cannot be read, the step stamps nothing.
-With an older process beside this build again (a rollback or a canary), a source that
-mines, holds a mined range or was stamped by revision in its window is not stamped at all,
-since once a window would stamp the decisions of fresh copies, and each sweep logs a
-warning naming it. The older process reads only `rolling_decisions_done`, which the sweep
-that begins a read by revision sets, under the turn lease the older process's sweep also
-takes, so it stamps none of them either. An older process that may have written after a
-read of every edge began, even one that ran only between two sweeps, has the next sweep
-read every edge again from the first.
+1047), the step stamps every edge once a window (`rolling_decisions_done`): an older
+build's cascade keeps a decision a person stood behind and releases it once its documents
+are live, so a stamp at every sweep would keep it again each time. It does not stamp a
+source that mines, holds a mined range or was stamped by revision in its window, since
+once a window would stamp the decisions of fresh copies, and each sweep logs a warning
+naming it. Mining is turned on for a rolling source only while every live process runs
+this build (`machines.fleet_at`), but a source turned on before an older process came back
+beside it (a rollback or a canary) keeps mining while the step waits. The leg reads when
+such a process last beat from the heartbeats, once a pass, which keep each build's newest
+beat after it stops, and counts the live window and the shutdown drain past it. While the
+heartbeats cannot be read, the step stamps nothing. The older process reads only
+`rolling_decisions_done`, which the sweep that begins a read by revision sets, under the
+turn lease the older process's sweep also takes, so it stamps none of them either. An
+older process that may have written after a read of every edge began, even one that ran
+only between two sweeps, has the next sweep read every edge again from the first.
 
 The window rides a tag rather than the row's `expires_at`. An expiry would have the expiry
 sweep tombstone the decision when its window ends, and it reads no legal hold. A decision
