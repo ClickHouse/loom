@@ -371,6 +371,92 @@ def test_the_generator_folds_drops_and_retypes_and_skips_refusals(tmp_path: Path
         content_schema.tables([a, b])
 
 
+def test_the_generator_replaces_a_modified_column_in_place(tmp_path: Path) -> None:
+    a, b = tmp_path / "001_a.sql", tmp_path / "002_b.sql"
+    a.write_text(
+        "CREATE TABLE IF NOT EXISTS t\n(\n    `x` UInt8,\n    `y` UInt8\n)\nENGINE = MergeTree\n"
+        "ORDER BY x\nSETTINGS index_granularity = 8;\n"
+    )
+    b.write_text(
+        "ALTER TABLE t ADD COLUMN IF NOT EXISTS `z` UInt8 EPHEMERAL;\n"
+        "ALTER TABLE t MODIFY COLUMN `x` UInt8 DEFAULT z;\n"
+    )
+    found = content_schema.tables([a, b])["t"]
+    assert found.columns == {"x": "UInt8 DEFAULT z", "y": "UInt8", "z": "UInt8 EPHEMERAL"}
+    # A column the table does not have is no modification.
+    b.write_text("ALTER TABLE t MODIFY COLUMN `w` UInt8;\n")
+    with pytest.raises(ValueError, match="no column w"):
+        content_schema.tables([a, b])
+
+
+@pytest.mark.parametrize(
+    ("modify", "refusal"),
+    [
+        # ClickHouse keeps the default a type-only change does not name.
+        ("`x` UInt16", "drops CODEC, DEFAULT"),
+        # ...and the type a default-only change does not name.
+        ("`x` DEFAULT 7", "names no type"),
+        ("`x` UInt8 DEFAULT 5", "drops CODEC"),
+        # A change of one part leaves the rest as it was, the type included.
+        ("`x` REMOVE DEFAULT", "names no type"),
+        ("`x` MODIFY SETTING max_compress_block_size = 1048576", "names no type"),
+        ("`x` SETTINGS (max_compress_block_size = 1048576)", "names no type"),
+        ("`x` STATISTICS(tdigest)", "names no type"),
+        ("`x` UInt16 DEFAULT 5 CODEC(ZSTD(1)) AFTER `y`", "moves the column"),
+        ("`x` UInt16 DEFAULT 5 CODEC(ZSTD(1)) FIRST", "moves the column"),
+    ],
+)
+def test_the_generator_refuses_a_modified_column_it_cannot_restate_whole(
+    tmp_path: Path, modify: str, refusal: str
+) -> None:
+    a, b = tmp_path / "001_a.sql", tmp_path / "002_b.sql"
+    a.write_text(
+        "CREATE TABLE IF NOT EXISTS t\n(\n    `x` UInt8 DEFAULT 5 CODEC(ZSTD(1)),\n"
+        "    `y` UInt8\n)\nENGINE = MergeTree\nORDER BY y\nSETTINGS index_granularity = 8;\n"
+    )
+    b.write_text(f"ALTER TABLE t MODIFY COLUMN {modify};\n")
+    with pytest.raises(ValueError, match=f"002_b.sql: t.x: a MODIFY COLUMN {refusal}"):
+        content_schema.tables([a, b])
+    # Restated whole, another kind of default included, it replaces the line.
+    b.write_text("ALTER TABLE t MODIFY COLUMN `x` UInt16 MATERIALIZED y CODEC(ZSTD(3));\n")
+    found = content_schema.tables([a, b])["t"]
+    assert found.columns["x"] == "UInt16 MATERIALIZED y CODEC(ZSTD(3))"
+
+
+@pytest.mark.parametrize(
+    ("clause", "kind"),
+    [
+        ("STATISTICS(tdigest)", "STATISTICS"),
+        ("SETTINGS (max_compress_block_size = 1048576)", "SETTINGS"),
+    ],
+)
+def test_the_generator_keeps_a_column_s_statistics_and_settings(
+    tmp_path: Path, clause: str, kind: str
+) -> None:
+    a, b = tmp_path / "001_a.sql", tmp_path / "002_b.sql"
+    a.write_text(
+        f"CREATE TABLE IF NOT EXISTS t\n(\n    `x` UInt8,\n    `y` UInt8 {clause}\n)\n"
+        "ENGINE = MergeTree\nORDER BY x\nSETTINGS index_granularity = 8;\n"
+    )
+    # ClickHouse keeps the clause a type-only change does not name.
+    b.write_text("ALTER TABLE t MODIFY COLUMN `y` UInt16;\n")
+    with pytest.raises(ValueError, match=f"t.y: a MODIFY COLUMN drops {kind}"):
+        content_schema.tables([a, b])
+    b.write_text(f"ALTER TABLE t MODIFY COLUMN `y` UInt16 {clause};\n")
+    assert content_schema.tables([a, b])["t"].columns["y"] == f"UInt16 {clause}"
+
+
+def test_the_generator_reads_no_clause_in_a_string_literal(tmp_path: Path) -> None:
+    a, b = tmp_path / "001_a.sql", tmp_path / "002_b.sql"
+    a.write_text(
+        "CREATE TABLE IF NOT EXISTS t\n(\n    `x` UInt8,\n    `y` UInt8 COMMENT 'TTL note'\n)\n"
+        "ENGINE = MergeTree\nORDER BY x\nSETTINGS index_granularity = 8;\n"
+    )
+    b.write_text("ALTER TABLE t MODIFY COLUMN `y` UInt16 COMMENT 'kept AFTER x';\n")
+    found = content_schema.tables([a, b])["t"]
+    assert found.columns["y"] == "UInt16 COMMENT 'kept AFTER x'"
+
+
 def test_codes_centres_bitmaps_counts_and_access() -> None:
     assert TABLES["vector_codes"].clause("ENGINE =") == "ReplacingMergeTree(ins_time)"
     assert _key("vector_codes") == (
@@ -382,7 +468,11 @@ def test_codes_centres_bitmaps_counts_and_access() -> None:
     bitmaps = TABLES["access_principal_groups"]
     assert bitmaps.clause("ENGINE =") == "AggregatingMergeTree"
     assert _key("access_principal_groups") == ("org_id", "ns_id", "principal", "source")
-    assert bitmaps.columns["groups"] == "AggregateFunction(groupBitmap, UInt32)"
+    # A batch inserts a row's indexes as plain values, which `groups` folds into its state.
+    assert bitmaps.columns["groups"] == (
+        "AggregateFunction(groupBitmap, UInt32) DEFAULT arrayReduce('groupBitmapState', indexes)"
+    )
+    assert bitmaps.columns["indexes"] == "Array(UInt32) EPHEMERAL"
     assert bitmaps.columns["row_count"] == "SimpleAggregateFunction(sum, UInt64)"
     assert TABLES["term_df"].clause("ENGINE =") == "SummingMergeTree((chunks, postings))"
     # Counted by the postings' level.

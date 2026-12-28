@@ -21,6 +21,7 @@ import pytest
 from server.core.numbers import percent
 from server.core.vectors.index import arena, ivf
 from server.core.vectors.index import domain as vi
+from server.core.vectors.index.classes import DERIVED_SCOPE
 from server.knowledge.domain import vector_method_reference as reference
 from server.knowledge.domain import vector_search_option as rules
 from server.settings import (
@@ -176,6 +177,33 @@ def test_below_the_scan_threshold_the_scope_is_read_as_one_cluster() -> None:
     (warning,) = [w for w in dry.warnings if w.code == "one_cluster"]
     assert warning.setting == SCAN_SETTING and "2,200,000" in warning.text
     assert "one_cluster" not in _codes(_dry(vi.IVF, _scope(2_200_000)))
+
+
+def test_a_derived_shadows_clusters_are_counted_within_its_label_sets() -> None:
+    """A shadow's label set clusters on its own rows alone: set 0 and two sets of
+    1,320,000 rows each, past the 2,200,000 threshold together, train none, so the scope
+    is read set by set whole; a set of 3,000,000 rows takes its own 300 clusters."""
+    sets = {0: 5_000_000, 1: 1_320_000, 2: 1_320_000}
+    shadow = _scope(sum(sets.values()), scope=DERIVED_SCOPE, set_rows=sets)
+
+    dry = _dry(vi.IVF, shadow)
+
+    assert dry.clusters is None and dry.memory_bytes == 0
+    (warning,) = [w for w in dry.warnings if w.code == "one_cluster"]
+    assert warning.text == rules.SHADOW_ONE_CLUSTER.format(rows="2,200,000 rows")
+    clustered = _dry(vi.IVF, shadow._replace(set_rows={**sets, 3: 3_000_000}))
+    assert clustered.clusters == 300 and clustered.memory_bytes == 300 * 3072 * 4
+    assert "one_cluster" not in _codes(clustered)
+
+
+def test_a_derived_shadows_clustered_sets_are_those_at_the_threshold() -> None:
+    """Each set that holds the threshold trains its own clusters, named by its rows and
+    clusters in set order; set 0 and every smaller set train none, and a read takes them
+    whole."""
+    sets = {0: 5_000_000, 1: 1_320_000, 3: 3_000_000, 4: 2_200_000}
+    clustered = reference.clustered_sets(sets, dim=3072, scan_rows=2_200_000, target=10_000)
+    assert clustered == ((3_000_000, 300), (2_200_000, 220))
+    assert reference.clustered_sets({0: 10}, dim=3072, scan_rows=2_200_000, target=10_000) == ()
 
 
 def test_the_dead_row_cadence_reads_the_planes_rule() -> None:

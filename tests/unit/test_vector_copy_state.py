@@ -317,6 +317,7 @@ async def test_the_count_is_the_last_turn_of_the_pass(monkeypatch: pytest.Monkey
     for module in (
         pass_turns.vector_method_move,
         pass_turns.vector_ivf_build,
+        pass_turns.shadow_clusters,
         pass_turns.vector_ivf_maintenance,
         pass_turns.vector_copy_state,
     ):
@@ -325,6 +326,7 @@ async def test_the_count_is_the_last_turn_of_the_pass(monkeypatch: pytest.Monkey
     assert order == [
         "vector_method_move",
         "vector_ivf_build",
+        "shadow_clusters",
         "vector_ivf_maintenance",
         "vector_copy_state",
     ]

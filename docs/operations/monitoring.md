@@ -347,8 +347,10 @@ A capacity class is the size a deployment is admitted to: `10m` holds up to ten 
 vectors and one million documents, `100m` up to a hundred million vectors and ten million
 documents, each over up to 10,000 namespaces. Larger classes (`1b`, `10b`, `100b`) are
 not built: no class run admits them. A platform admin declares the class with
-`capacity_class`, a live setting, once the [class run](../benchmarks/running.md#documents-class-run)
-at that class's size passed on its reference shape and its report reads admissible:
+`capacity_class`, a live setting, once the
+[class runs](../benchmarks/running.md#documents-class-run) at that class's size, one
+against a deployment of each memory authority, passed on its reference shape and the
+second's report, which reads the first's, reads admissible:
 
 ```bash
 curl -s "$LOOM_BASE_URL/v1/admin/settings.set" -H "Authorization: Bearer $TOKEN" \
@@ -424,7 +426,7 @@ vectors bound. `ops.health` warns, every `10m` SLO reads `admitted` and every `1
 `not_admitted`, and `loom doctor --capacity` prints:
 
 ```text
-[WARN]  capacity_class  10m admitted; bound used: vectors 10,000,000; observed 8,500,000 (85%); documents 400,000 of 1,000,000; namespaces 2,300 of 10,000; past 80% of its vectors bound; the next class needs the 100m class run on the reference shape (docs/benchmarks/running.md), then set capacity_class to 100m
+[WARN]  capacity_class  10m admitted; bound used: vectors 10,000,000; observed 8,500,000 (85%); documents 400,000 of 1,000,000; namespaces 2,300 of 10,000; past 80% of its vectors bound; the next class needs the 100m class runs, one per memory authority, on the reference shape (docs/benchmarks/running.md), then set capacity_class to 100m
 ```
 
 With `--check` the line is `FAIL` and the command exits 1. Past 10,000,000 vectors the

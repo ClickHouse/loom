@@ -196,7 +196,7 @@ async def start(client: ch.CHClient) -> Listener:
     """Start this process's writer listener. Refuses (RuntimeError) without the Postgres
     authority or the listener's secret, and when the batch log's table could lose an
     acknowledged row (`batch_logs.check_replicated`)."""
-    if pg.authority() != "postgres":
+    if not pg.enabled():
         raise RuntimeError("content_writer_port needs the Postgres authority")
     if not settings.content_writer_secret:
         raise RuntimeError("content_writer_port needs content_writer_secret")

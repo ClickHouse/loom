@@ -10,7 +10,13 @@ from typing import Any, Final
 from uuid import UUID
 
 from server.core import ch, ch_params
-from server.knowledge.domain.access_groups import AccessScope, Interned, StoredList
+from server.knowledge.domain.access_groups import (
+    AccessScope,
+    Group,
+    Interned,
+    Member,
+    StoredList,
+)
 from server.knowledge.domain.assigned_source import COPY_ADDRESSES, copy_source_sql
 from server.knowledge.domain.sources import SOURCE_TAG_PREFIX
 
@@ -48,6 +54,27 @@ def _lists(groups: str) -> str:
     )
 
 
+def _members(term: str) -> str:
+    # `term` keeps the rows of some groups, or of some principals.
+    return (
+        "/* content:access_group_members */ SELECT hex(access_group) AS group_hex, "
+        "hex(principal) AS principal_hex, max(fetch_only) AS fetch_only "
+        "FROM access_members WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
+        f"AND {term} GROUP BY access_group, principal ORDER BY access_group, principal"
+    )
+
+
+def _holding(sources: str, principals: str) -> str:
+    # Every index each bucket gave a group of `sources`, or a group naming `principals`.
+    return (
+        "/* content:access_groups_holding */ SELECT DISTINCT hex(access_group) AS group_hex, "
+        "group_index, source_id, namespace_wide FROM access_groups "
+        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
+        f"AND ({sources} OR access_group IN (SELECT access_group FROM access_members "
+        f"WHERE org_id = {{org_id:UInt64}} AND ns_id = {{ns_id:UInt64}} AND {principals}))"
+    )
+
+
 # Any head row stored, of any state, keeps its group: a live or retained version's, and one
 # a merge has yet to replace, which only keeps a group longer.
 _UNREFERENCED_NOW = (
@@ -78,12 +105,20 @@ def _key(org_id: int, ns_id: int) -> dict[str, Any]:
     return {"org_id": org_id, "ns_id": ns_id}
 
 
-def _one_of(params: dict[str, Any], groups: Collection[bytes]) -> str:
-    """`access_group` is one of `groups`: a batch or a page of candidates may hold more
-    groups than one form field carries, so they take as many parameters as they need."""
-    term, bound = ch_params.one_of(
-        "access_group", sorted(set(groups)), "groups", of="FixedString(16)"
-    )
+# The parameter and the type of each column `_one_of` binds a list of.
+_BOUND: Final = {
+    "access_group": ("groups", "FixedString(16)"),
+    "principal": ("principals", "FixedString(16)"),
+    "source_id": ("sources", "UUID"),
+}
+
+
+def _one_of(params: dict[str, Any], values: Collection[Any], column: str = "access_group") -> str:
+    """`column` is one of `values`, group ids by default: a batch, a page of candidates or a
+    rebuild may hold more of them than one form field carries, so they take as many
+    parameters as they need."""
+    name, of = _BOUND[column]
+    term, bound = ch_params.one_of(column, sorted(set(values)), name, of=of)
     params.update(bound)
     return term
 
@@ -123,23 +158,89 @@ async def stored_indexes(
 
 
 async def lists(
-    client: ch.ContentShardClient, org_id: int, ns_id: int, groups: Collection[bytes]
+    client: ch.ContentShardClient,
+    org_id: int,
+    ns_id: int,
+    groups: Collection[bytes],
+    *,
+    settings: dict[str, Any] | None = None,
 ) -> dict[bytes, StoredList]:
     """The stored list of each of `groups` the namespace holds; a group it does not hold is
     left out, and admits nobody."""
     if not groups:
         return {}
     params = _key(org_id, ns_id)
-    rows = await client.query_all(
-        _lists(_one_of(params, groups)),
-        params,
-    )
+    rows = await client.query_all(_lists(_one_of(params, groups)), params, settings=settings)
     return {
         _group(r): StoredList(
             UUID(str(r["source_id"])), str(r["access_json"]), bool(r["namespace_wide"])
         )
         for r in rows
     }
+
+
+def _members_by_group(rows: Iterable[dict[str, Any]]) -> dict[bytes, list[Member]]:
+    found: dict[bytes, list[Member]] = {}
+    for r in rows:
+        found.setdefault(_group(r), []).append(
+            Member(bytes.fromhex(str(r["principal_hex"])), bool(r["fetch_only"]))
+        )
+    return found
+
+
+async def stored_groups(
+    client: ch.ContentShardClient, org_id: int, ns_id: int, groups: Collection[bytes]
+) -> dict[bytes, Group]:
+    """Each of `groups` the namespace holds, as its writer interned it: its source, list and
+    members, which never change once interned. A batch that codes a version whose group no
+    entry of it carries interns that group again from these. A group the namespace does not
+    hold is left out. Both reads are by key, with `ch.SHARD_KEYED_READ`."""
+    found = await lists(client, org_id, ns_id, groups, settings=ch.SHARD_KEYED_READ)
+    if not found:
+        return {}
+    params = _key(org_id, ns_id)
+    rows = await client.query_all(
+        _members(_one_of(params, found)), params, settings=ch.SHARD_KEYED_READ
+    )
+    members = _members_by_group(rows)
+    return {
+        gid: Group(gid, s.source_id, s.access_json, s.namespace_wide, tuple(members.get(gid, ())))
+        for gid, s in found.items()
+    }
+
+
+async def groups_holding(
+    client: ch.ContentShardClient,
+    org_id: int,
+    ns_id: int,
+    *,
+    sources: Collection[UUID],
+    principals: Collection[bytes],
+) -> list[tuple[Group, int]]:
+    """The groups a bitmap row of principal 0 or `ALL` under one of `sources`, or of one of
+    `principals`, can hold, with each index a bucket gave them: every group of `sources`,
+    and every group naming one of `principals`, each with its members among `principals`.
+    What a bitmap rebuild recomputes those rows from."""
+    params = _key(org_id, ns_id)
+    of_sources = _one_of(params, sources, "source_id")
+    naming = _one_of(params, principals, "principal")
+    rows = await client.query_all(_holding(of_sources, naming), params)
+    params = _key(org_id, ns_id)
+    members = _members_by_group(
+        await client.query_all(_members(_one_of(params, principals, "principal")), params)
+    )
+    return [
+        (
+            Group(
+                _group(r),
+                UUID(str(r["source_id"])),
+                namespace_wide=bool(r["namespace_wide"]),
+                members=tuple(members.get(_group(r), ())),
+            ),
+            int(r["group_index"]),
+        )
+        for r in rows
+    ]
 
 
 async def unreferenced_now(

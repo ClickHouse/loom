@@ -42,12 +42,12 @@ LAST_BATCH: Final = (1 << EPOCH_SHIFT) - 1
 LAST_EPOCH: Final = (1 << 32) - 1
 
 # The tables a batch inserts before its heads, in the order it sends them; they go out
-# concurrently, and every one is acknowledged before the head insert starts. `vector_codes`
-# and `access_principal_groups` rows are added to the batch by the vector search's writer
-# side; the batch log leaves `vector_codes` out, which a restore recomputes.
+# concurrently, and every one is acknowledged before the head insert starts. The batch log
+# leaves `vector_codes` out, which a restore's replay codes again.
 BEFORE_HEADS: Final = (
     "segments",
     "vectors",
+    "vector_codes",
     "chunk_terms",
     "postings",
     "term_df",
@@ -55,6 +55,7 @@ BEFORE_HEADS: Final = (
     "embed_queue",
     "access_groups",
     "access_members",
+    "access_principal_groups",
     "held_keys",
     "hold_waits",
     "document_blobs",
