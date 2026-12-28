@@ -25,6 +25,10 @@ pytestmark = pytest.mark.asyncio
 
 _LIB = b"namespace DB {\nint other() { return 1; }\n}\n"
 _LIB_HELPER = b"namespace DB {\nint other() { return 1; }\nint helper() { return 2; }\n}\n"
+_LIB_THIRD = (
+    b"namespace DB {\nint other() { return 1; }\nint helper() { return 2; }\n"
+    b"int third() { return 3; }\n}\n"
+)
 _CALLER = b"namespace DB {\nint run0() { return helper(); }\n}\n"
 _CALLER_FUTURE = b"namespace DB {\nint run0() { return future(); }\n}\n"
 
@@ -341,6 +345,47 @@ async def test_a_heal_whose_step_fails_records_the_tip_it_wrote_at(env) -> None:
     assert await _git_head(repo, cfg) == first
     owed, revision = await dependents.read_owed_record(repo, cfg.org, cfg.namespace)
     assert set(owed) == {"src/lib.cpp"} and revision == tip
+
+
+async def _lib_rows(repo: Any, cfg: Any) -> list[list[str]]:
+    """Every live row of `src/lib.cpp`: its file row, chunks and symbols, as read."""
+    from server.embedding.embedder import get_embedder
+
+    org, ns, path = cfg.org, cfg.namespace, "src/lib.cpp"
+    reads = (
+        await repo.live_files_for_path(org, ns, path),
+        await repo.live_chunks_for_path(org, ns, path, get_embedder().model_name),
+        await repo.live_symbols_for_path(org, ns, path, "treesitter"),
+    )
+    return [sorted(map(repr, rows)) for rows in reads]
+
+
+async def test_the_walk_behind_a_heal_keeps_the_rows_the_heal_wrote(env) -> None:
+    """The heal writes `src/lib.cpp` at the branch tip; the walk then reaches an older
+    commit that changed it and keeps the tip's rows instead of writing its blob over them,
+    so the caller stays bound and nothing re-derives it."""
+    repo, cfg, work, first = env
+    walked = _commit(work, {"src/lib.cpp": _LIB_HELPER})
+    tip = _commit(work, {"src/lib.cpp": _LIB_THIRD})
+
+    assert await _heal(repo, cfg, work) == 0
+    healed = await _lib_rows(repo, cfg)
+    (row,) = await repo.live_files_for_path(cfg.org, cfg.namespace, "src/lib.cpp")
+    assert row["indexed_commit"] in (tip, tip.encode()), "the heal wrote at the tip"
+    assert await _bound(repo, cfg) == (1, [])
+
+    landed, result = await _step(repo, cfg, first, walked)
+
+    assert landed is True and result.errors == []
+    assert (result.kept_newer_files, result.kept_newer_deletes) == (1, 0)
+    assert await _lib_rows(repo, cfg) == healed, "no row of the older blob was written"
+    assert await _bound(repo, cfg) == (1, [])
+    assert await _git_head(repo, cfg) == walked
+
+    landed, result = await _step(repo, cfg, walked, tip)  # the commit the heal wrote at
+
+    assert landed is True and result.errors == [] and result.kept_newer_files == 0
+    assert await _git_head(repo, cfg) == tip
 
 
 async def test_a_commit_waits_while_an_earlier_record_cannot_be_settled(env) -> None:

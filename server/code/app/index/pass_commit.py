@@ -30,11 +30,11 @@ _BRIEF_SECONDS = 60.0
 class CommitFiles(NamedTuple):
     """What `_ingest_commit_files` did with the commit's files."""
 
-    changed_paths: list[str]  # the risk refresh's
+    changed_paths: list[str]  # every file it wrote or kept, for the risk refresh
     changed_symbols: list[dict[str, Any]]  # of the files it wrote, for the pack
     file_stats: list[Any]  # the commit's name-table delta
     done: int  # how many of the commit's files are durable
-    kept: int  # files, deletes aside, it kept because a newer commit wrote them
+    kept_files: int  # files, deletes aside, it kept because a newer commit wrote them
 
 
 async def _ingest_commit(
@@ -174,7 +174,7 @@ async def _ingest_commit(
             changed_paths=changed_paths,
             changed_symbols=files.changed_symbols,
             # the symbols of the files an earlier pass wrote, and of those this one kept
-            unlisted_files=sum(1 for e in entries[:skip] if e.status != "D") + files.kept,
+            unlisted_files=sum(1 for e in entries[:skip] if e.status != "D") + files.kept_files,
         )
         await repo.insert_rows(
             "code_context_packs",
@@ -248,6 +248,7 @@ async def _ingest_commit_files(
     size = round_size()
     descends: dict[str, bool] = {}
     kept: list[Any] = []
+    kept_files = 0
     for planned in rounds(entries[done:], size):
         if clock is not None and not clock.can_start(len(planned)):
             break
@@ -263,7 +264,7 @@ async def _ingest_commit_files(
             descends=descends,
         )
         round_entries = [e for e in planned if e.path not in newer]
-        kept += [e for e in planned if e.path in newer]
+        round_kept = [e for e in planned if e.path in newer]
         sources: dict[str, bytes] = {}
         oversize: dict[str, BlobTooLarge] = {}
         for entry in round_entries:
@@ -322,31 +323,32 @@ async def _ingest_commit_files(
         result.read_hits += reads.hits
         result.read_misses += reads.misses
         done += len(planned)
+        kept += round_kept
+        kept_files += _count_kept(result, round_kept)  # done once the round lands
         if clock is not None:
             # the time of the files it wrote: a kept file costs no blob read and no write
             clock.observe(len(round_entries), time.monotonic() - round_started)
         if on_round is not None and done < len(entries):
             await on_round(done)  # the round is flushed: a kill now loses nothing
     changed_paths += [e.path for e in kept]  # the risk refresh reads their live rows
-    _count_kept(result, ns, sha, kept)
-    kept_files = sum(1 for e in kept if e.status != "D")
+    if kept:
+        logger.info(
+            "code_ingest: %s commit %s kept %d files (%d deletes) a newer commit wrote",
+            ns,
+            sha[:12],
+            len(kept),
+            len(kept) - kept_files,
+        )
     return CommitFiles(changed_paths, changed_symbols, file_stats, done, kept_files)
 
 
-def _count_kept(result: CodeIngestResult, ns: str, sha: str, kept: list[Any]) -> None:
-    if not kept:
-        return
-    deletes = sum(1 for e in kept if e.status == "D")
+def _count_kept(result: CodeIngestResult, kept: list[Any]) -> int:
+    """Count `kept` in the pass result; how many of them are not deletes."""
+    files = sum(1 for e in kept if e.status != "D")
     result.files_done += len(kept)
-    result.kept_newer_files += len(kept) - deletes
-    result.kept_newer_deletes += deletes
-    logger.info(
-        "code_ingest: %s commit %s kept %d files (%d deletes) a newer commit wrote",
-        ns,
-        sha[:12],
-        len(kept),
-        deletes,
-    )
+    result.kept_newer_files += files
+    result.kept_newer_deletes += len(kept) - files
+    return files
 
 
 async def _prefetch_round_models(
@@ -546,8 +548,8 @@ async def _brief_after_pack(
                     merge_sha=merge_sha,
                     parent_sha=parent_sha,
                     changed_paths=changed_paths,
-                    # the rows of the PR's files are at the merge this step wrote; `git_head`
-                    # moves after it
+                    # the rows of the PR's files are at the merge this step wrote, but for
+                    # the files it kept, which the brief checks; `git_head` moves after it
                     rows_at=merge_sha,
                 )
         result.briefs_built += 1

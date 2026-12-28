@@ -1693,16 +1693,16 @@ async def build_for_merge(
     history_before: str = "",
 ) -> dict[str, Any]:
     """Build the brief of one merged PR from the mirror's diff and store it. Used by the
-    ingest step after the pack and by the op on a miss. `provenance` rides the payload
-    when given — a brief built without a ledger row says so; a ledger-backed payload
-    carries no such key. The author comes from the
-    caller or the ledger's row, when the PR backfill has written it (one point read);
-    blank otherwise. `rows_at` is the commit the index rows of the PR's files are at: the
-    ingest step passes the merge it just wrote, before it moves `git_head`; else
-    `git_head`. An empty `git_dir` is a host without the mirror, and `gap` says why
-    (`mirrors.history_dir`): no git is started, and a brief of a PR that changed files
-    is built from the caller's file list, names the gap and is not stored.
-    `history_before` bounds the history section's record (`BriefInputs`)."""
+    ingest step after the pack and by the op on a miss. `provenance` rides the payload when
+    given — a brief built without a ledger row says so; a ledger-backed payload carries no
+    such key. The author comes from the caller or the ledger's row, when the PR backfill has
+    written it (one point read); blank otherwise. `rows_at` is the commit the index rows of
+    the PR's files are at: the ingest step passes the merge it just wrote, before it moves
+    `git_head`; else `git_head`. A file whose rows another commit wrote is checked
+    (`_rows_drifted`). An empty `git_dir` is a host without the mirror, and `gap` says why
+    (`mirrors.history_dir`): no git is started, and a brief of a PR that changed files is
+    built from the caller's file list, names the gap and is not stored. `history_before`
+    bounds the history section's record (`BriefInputs`)."""
     # the brief is stored only when the reads that built it noted nothing
     with degradations.unit():
         if not author:
@@ -1886,16 +1886,10 @@ async def _rows_drifted(
     tests: bool = False,
 ) -> tuple[set[str], str]:
     """(the changed source files a drift read checks whose live file row holds another blob
-    than the file at `rows_at`; the read's failure, `failure_cause`).
-
-    The heal and the re-chunk write a file at the branch head while the walk is behind it,
-    and a commit past the per-commit file cap leaves a file at an older blob. Such a file's
-    rows hold other lines than `rows_at`'s, so it is drifted and noted: what was built over
-    it is not kept, and a read after the rows catch up builds it again. A row `rows_at`
-    wrote, or one that names no blob, is not checked, nor is a file the brief does not read
-    as source (`ingest_parse.is_lane` by the row's language, as in `_path_kinds`): no line
-    maps onto a document's rows, and a file with no language keeps its old row, which no
-    later write replaces."""
+    than the file at `rows_at`; the read's failure, `failure_cause`), noted so what was
+    built over them is not kept. A row `rows_at` wrote, one that names no blob, and a file
+    the brief does not read as source (`ingest_parse.is_lane`, as in `_path_kinds`) are not
+    checked: a file with no language keeps its old row, which no later write replaces."""
     from server.code.app.index import gitrepo
     from server.code.app.index.ingest_parse import is_lane
 

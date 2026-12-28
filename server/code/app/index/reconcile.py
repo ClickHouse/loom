@@ -239,10 +239,11 @@ async def resolve_heal_dependents(
     """The files a heal re-ingested, backfilled or tombstoned at `head` (their `stats`)
     change the name table as a commit's files do, so the untouched files whose edges or
     declined sites name what they added, removed or retired are re-resolved the same way
-    (`pass_commit.resolve_dependents`, which takes `at_head`): the per-commit caps, the
-    overflow queued in `dependents_pending` for the next pass's drain. None when nothing
-    ran; with `reraise`, a failed step raises once it is recorded. A failure reading what
-    the step needs (the denylist, the embedder) is recorded the same way."""
+    (`pass_commit.resolve_dependents`): the per-commit caps, the overflow queued in
+    `dependents_pending` for the next pass's drain. None when nothing ran; with `reraise`, a
+    failed step raises once it is recorded. A failure reading what the step needs (the
+    denylist, the embedder) is recorded the same way. With `at_head`, `head` is the branch
+    head the heal wrote at, past which no row was written."""
     if not stats:
         return None
     from server.code.app.index import gitrepo
@@ -341,8 +342,9 @@ async def resolve_owed_dependents(
     path. The delta is what the rows say changed since, so the record, not memory, carries
     the work: its paths are cleared once the step has run, and a reconcile that died after
     its writes, or whose step failed, leaves them for the next one. With `reraise`, a failed
-    step raises once it is recorded. `at_head` is for a `head` that is the branch head the
-    reconcile healed at, not a record's own revision (`resolve_heal_dependents`)."""
+    step raises once it is recorded. With `at_head`, `head` is the branch head the reconcile
+    healed at; a record an earlier step left runs at its own revision, which may be behind
+    rows a later heal wrote."""
     if not owed:
         return None
     from server.code.app.index.dependents import settle_owed

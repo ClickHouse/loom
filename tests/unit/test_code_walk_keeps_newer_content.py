@@ -217,25 +217,33 @@ def test_a_round_it_keeps_whole_moves_the_cursor_and_is_timed_by_no_files(
 
 
 @pytest.mark.parametrize(
-    ("stored", "skip", "writes"),
+    ("stored", "skip", "round_files", "writes"),
     [
-        ({"f.py": "D"}, 0, [("tombstone", "g.py")]),
-        ({"f.py": "D", "g.py": "D"}, 0, []),
-        ({}, 1, [("tombstone", "g.py")]),
+        ({"f.py": "D"}, 0, 0, [("tombstone", "g.py")]),
+        ({"f.py": "D", "g.py": "D"}, 0, 0, []),
+        ({"f.py": "D", "g.py": "D"}, 0, 1, []),
+        ({}, 1, 0, [("tombstone", "g.py")]),
     ],
-    ids=["a kept file", "a kept file and a kept delete", "an earlier pass"],
+    ids=[
+        "a kept file",
+        "a kept file and a kept delete",
+        "a kept file and a kept delete, a round each",
+        "an earlier pass",
+    ],
 )
 def test_the_pack_of_a_commit_counts_the_files_whose_symbols_it_lacks(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     stored: dict[str, str],
     skip: int,
+    round_files: int,
     writes: list[tuple[str, str]],
 ) -> None:
     """The pack lists the symbols of the files this pass wrote. A kept file's rows are a
     later commit's, and an earlier pass wrote the first `skip` files, so the pack is told
     how many files it lists no symbols of; a delete has none to list."""
     git_dir, c = _history(tmp_path)
+    monkeypatch.setattr(settings, "code_ingest_round_files", round_files)
     monkeypatch.setattr(settings, "code_ingest_dependents_enabled", False)
     monkeypatch.setattr(settings, "code_closure_repair_enabled", False)
 
@@ -291,8 +299,8 @@ def test_the_pack_of_a_commit_counts_the_files_whose_symbols_it_lacks(
     ("unlisted", "said"),
     [
         (0, ""),
-        (1, " · symbols of 1 file not listed: an earlier pass or a later commit wrote them"),
-        (2, " · symbols of 2 files not listed: an earlier pass or a later commit wrote them"),
+        (1, " · symbols of 1 file not listed"),
+        (2, " · symbols of 2 files not listed"),
     ],
 )
 def test_a_pack_header_says_how_many_files_it_lists_no_symbols_of(unlisted: int, said: str) -> None:

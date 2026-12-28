@@ -811,6 +811,7 @@ async def _retry_owed(
     owed: dict[str, Any],
     result: CodeIngestResult,
     budget: PassBudget | None,
+    at_head: bool = False,
 ) -> None:
     from server.code.app.index.reconcile import resolve_owed_dependents
 
@@ -823,6 +824,7 @@ async def _retry_owed(
             result=result,
             stop_after=budget.stop_after if budget is not None else None,
             reraise=True,
+            at_head=at_head,
         )
 
 
@@ -835,15 +837,17 @@ async def _settle_retired_dependents(
     budget: PassBudget | None,
     keep: Any,
     after: str,
+    at_head: bool = False,
 ) -> bool:
-    """The dependents step of the retirement scan; False when it failed and the scan stops
-    for this pass. A held model call stops it: the owed record stays in storage, `keep`
-    saves `after`, the position of the page the scan was on, and the hold is raised so the
-    repository waits. Any other failure, including the read of the current symbol keys, is
-    recorded here in `result.errors` and as the ingest tier's failure, leaves the record in
-    storage for the next pass, and saves `after` as a hold does."""
+    """The dependents step of the retirement scan (`at_head` for a batch it retired at the
+    branch head); False when it failed and the scan stops for this pass. A held model call
+    stops it: the owed record stays in storage, `keep` saves `after`, the position of the
+    page the scan was on, and the hold is raised so the repository waits. Any other failure,
+    including the read of the current symbol keys, is recorded here in `result.errors` and
+    as the ingest tier's failure, leaves the record in storage for the next pass, and saves
+    `after` as a hold does."""
     try:
-        await _retry_owed(repo, cfg, head, owed, result, budget)
+        await _retry_owed(repo, cfg, head, owed, result, budget, at_head)
     except customer.HOLDS:
         await keep(after)
         raise
@@ -963,7 +967,7 @@ async def _retire_refused(
                 done = await _tombstone_gone(repo, cfg, head, batch)
                 _report_retired(result, cfg, len(done), len(batch))
                 if not await _settle_retired_dependents(
-                    repo, cfg, head, owed, result, budget, keep, after
+                    repo, cfg, head, owed, result, budget, keep, after, at_head=True
                 ):
                     return
                 owed = {}

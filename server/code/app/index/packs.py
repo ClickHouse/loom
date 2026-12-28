@@ -137,10 +137,7 @@ async def build_pr_pack(
     )
     if unlisted_files:
         plural = "s" if unlisted_files != 1 else ""
-        header += (
-            f" · symbols of {unlisted_files} file{plural} not listed:"
-            " an earlier pass or a later commit wrote them"
-        )
+        header += f" · symbols of {unlisted_files} file{plural} not listed"
     lines: list[str] = [f"# PR #{pr_number}: {title}".strip(), header]
 
     # Order = what a reviewer cannot get from the diff itself, first. Budget

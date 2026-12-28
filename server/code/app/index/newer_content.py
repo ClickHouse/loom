@@ -15,7 +15,7 @@ from typing import Any
 
 from server.core.ch import own_write_reads
 
-# not a setting: the git processes one call runs at a time
+# not a setting: a bound on one call's git processes, as the brief's git reads have
 _GIT_AT_ONCE = 8
 
 
