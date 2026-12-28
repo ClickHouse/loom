@@ -21,6 +21,7 @@ from loom import (
     file_paired_inputs,
     file_rust_reports,
     file_scoped_pairs,
+    file_sequence_order,
     file_subjects,
     file_writer_flags,
 )
@@ -817,6 +818,8 @@ def _rust_report(catalog: FileCatalog, query: str) -> file_rust_reports.Report |
 
 
 def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
+    if (order := file_sequence_order.paths(catalog, query, _terms)) is not None:
+        return bool(order)
     if writer := file_writer_flags.request(catalog, query):
         return file_writer_flags.can_read(catalog, query, writer[0])
     if len(paths) >= 2 and default_request(query, catalog) and _locations(query, paths[:2]):
@@ -1163,6 +1166,7 @@ def source_catalog(
         _bindings=MappingProxyType(binding_sites(catalog, python_files, trees)),
         _validators=MappingProxyType(validators),
         _script_errors=script_errors(catalog, verified, _terms),
+        _sequence_orders=file_sequence_order.sites(catalog, python_files, trees, _terms),
         _subjects=file_subjects.sites(catalog, python_files, trees, _subject_terms),
         _handoffs=handoffs(catalog, python_files, trees, lambda s: _cached_terms(s, memo)),
         _slices=_slice_terms(catalog, verified, unique),
@@ -1695,6 +1699,7 @@ class SourceCatalog:
     _limits: _LimitIndex = field(repr=False)
     _omitted: Mapping[bytes, str] = field(repr=False)
     _script_errors: tuple[ScriptError, ...] = field(repr=False)
+    _sequence_orders: tuple[file_sequence_order.Site, ...] = field(repr=False)
     _subjects: tuple[file_subjects.Site, ...] = field(repr=False)
     _handoffs: tuple[Handoff, ...] = field(repr=False)
     _predicates: Mapping[bytes, str] = field(repr=False)
@@ -2097,6 +2102,10 @@ class SourceCatalog:
             return self._checked_limit(query, limit)
         if self._delegated and (handoff := delegated_error(self.catalog, query)):
             return handoff.paths(self._delegated, _digest)
+        if (
+            ordered := file_sequence_order.paths(self.catalog, query, _terms, self._sequence_orders)
+        ) is not None:
+            return ordered
         if self._subjects and (pair := file_subjects.paths(query, self._subjects, _subject_terms)):
             return pair
         if self._branches.scoped and (
