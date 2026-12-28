@@ -739,7 +739,6 @@ async def _purge_derived_rows(org: str) -> str:
     await _write_derived(org, ns)
     derived_print, kept_print = await _write_key_rows(org, ns)
     chunk = await _conversation_chunk(org, ns, "note:p")
-    # The cascade reaches a derived row a pass after its promotion.
     found = await decision_purge.derived_identities(org, ns, DERIVED_KEYS)
     assert set(found) == {
         (org, ns, "agent-x", "u1", "s1", "note:p"),

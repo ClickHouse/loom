@@ -577,10 +577,14 @@ def sends(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     async def finish_held(job: jobs.Job) -> None:
         done.append("finish")
 
+    async def complete(job: jobs.Job) -> None:
+        done.append("complete")
+
     async def fail(job: jobs.Job, error: str, *, retry_after_s: float) -> None:
         done.append(f"fail {retry_after_s}")
 
     monkeypatch.setattr(jobs, "finish_held", finish_held)
+    monkeypatch.setattr(jobs, "complete", complete)
     monkeypatch.setattr(jobs, "fail", fail)
     return done
 
@@ -598,6 +602,24 @@ async def test_a_held_job_is_sent_under_its_lease_then_deleted(
     monkeypatch.setattr(shared_publish, "send", send)
     await shared_publish.send_held(_job())
     assert sends == ["send", "finish"]
+
+
+async def test_a_held_job_whose_insert_was_sent_again_is_left_done(
+    sends: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the job is deleted while its first insert may still run on the server: a
+    purge would not wait that insert out."""
+    from server.core import rmt_carry
+
+    async def send(_batch: Any) -> None:
+        rmt_carry.note_send("cut")  # its connection dropped before an answer
+        rmt_carry.note_send("again")
+        rmt_carry.note_ended("again")
+        sends.append("send")
+
+    monkeypatch.setattr(shared_publish, "send", send)
+    await shared_publish.send_held(_job())
+    assert sends == ["send", "complete"]
 
 
 async def test_a_held_send_that_fails_releases_the_job_and_answers_publication_pending(

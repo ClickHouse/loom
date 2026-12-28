@@ -735,14 +735,17 @@ serves the scans, such as a promotion's conflict check and a read at a time fiel
 A promotion, a definition and a demote commit the head and its job in one transaction, with
 no ClickHouse statement while it is open, and send the job's rows after the commit, and for
 a definition after its claim, as its first run (`jobs.enqueue_held`: the job is enqueued
-already held, under a lease of `LOOM_PG_PUBLISH_LEASE_SECONDS`). Once the send returns, the
-writer deletes the job (`jobs.finish_held`): no other run held it, so nothing of it can
-still land, and a purge, an erasure or a demote after it has no run to wait out. A send that
-fails or outruns the lease releases the job to `pg_delivery` and answers 503
-`PUBLICATION_PENDING` with `committed: true`. A promotion locks the key's head, or inserts a placeholder that its
-commit fills, so two first promotions of a key make one head and keep its memory id. The
-definition checks read the heads, and a definition's version is drawn above the newest
-shared vector of its key, which ClickHouse is asked before the transaction opens. A demote's
+already held, under a lease of `LOOM_PG_PUBLISH_LEASE_SECONDS`). Once the send returns and
+ClickHouse has answered every insert it made, the writer deletes the job
+(`jobs.finish_held`): no other run held it, so nothing of it can still land, and a purge, an
+erasure or a demote after it has no run to wait out. When an insert lost its connection and
+was sent again, the first one may still run on the server: the job is left done, and those
+fences wait the insert bound out. A send that fails or outruns the lease releases the job to
+`pg_delivery` and answers 503 `PUBLICATION_PENDING` with `committed: true`. A promotion locks
+the key's head, or inserts a placeholder that its commit fills, so two first promotions of a
+key make one head and keep its memory id. The definition checks read the heads, and a
+definition's version is drawn above the newest shared vector of its key, which ClickHouse is
+asked before the transaction opens. A demote's
 tombstone keeps the row's value and sources while those name provable users and no erasure
 refuses their value; otherwise the demote scrubs the key's pending versions from their jobs
 and leaves a version-only head, whose job deletes the key's rows below it once no scrubbed
