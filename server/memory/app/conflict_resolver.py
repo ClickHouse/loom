@@ -218,7 +218,7 @@ async def _assertion_order(org: str, namespace: str, rows: list[Any]) -> Asserti
     then."""
     keys = [(str(_field(r, "memory_id")), str(_field(r, "content_sha256") or "")) for r in rows]
     sessions = []
-    if rows and (key := getattr(rows[0], "memory_key", None)):
+    if rows and (key := getattr(rows[0], "memory_key", None)) is not None:
         # Separate sessions can share a key. If they used to flag each
         # other, the absence of both links is itself a decision.
         sessions = [

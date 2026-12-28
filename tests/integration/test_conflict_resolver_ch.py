@@ -64,7 +64,7 @@ class _ScriptedLLM:
     async def complete(self, system: str, user: str, **kw: Any) -> Any:
         from types import SimpleNamespace
 
-        key = re.search(r"NEW note \(key ([^,)]+)", user).group(1)  # type: ignore[union-attr]
+        key = re.search(r"NEW note \(key ([^,)]*)", user).group(1)  # type: ignore[union-attr]
         self.calls.append(key)
         verdict, confidence = _SCRIPT.get(key, ("related", 0.5))
         peers = re.findall(r"^\[(p\d+)\]", user, re.M)
@@ -669,9 +669,10 @@ async def test_one_owed_session_flags_every_peer_sharing_its_key(ch, wired, monk
         assert current.status == "conflicted" and set(map(str, current.conflict_with)) == linked
 
 
+@pytest.mark.parametrize("key", ["office_session", ""])
 @pytest.mark.parametrize("third_first", [True, False])
 async def test_an_allowed_session_pair_stays_settled_when_both_are_flagged_again(
-    ch, wired, monkeypatch, third_first: bool
+    ch, wired, monkeypatch, third_first: bool, key: str
 ) -> None:
     from server.memory.api.models_conflicts import ConflictsListInput, ConflictsResolveInput
     from server.memory.app import after_write, conflicts
@@ -681,7 +682,6 @@ async def test_an_allowed_session_pair_stays_settled_when_both_are_flagged_again
     from server.settings import settings
 
     org, _ = wired
-    key = "office_session"
     _policy(monkeypatch, "manual_review")
     monkeypatch.setitem(_SCRIPT, key, ("contradiction", 1.0))
     await _pair(ch, org, key, key, 211)
