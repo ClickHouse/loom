@@ -13,9 +13,11 @@ which refuses a lightweight UPDATE of a column a TTL reads
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from typing import Any
 
 from server.core import pg_org_retention, pg_registry
+from server.core.ch import mutate_org
 from server.core.ch_names import split_table
 from server.core.ch_params import chunks_multi, rendered_width
 from server.core.repo_base import _CHClient, _default_client
@@ -198,17 +200,22 @@ async def lightweight_update(
     where: str,
     params: dict[str, Any],
     *,
+    orgs: Collection[str],
     partition: str | None = None,
     ch: _CHClient | None = None,
 ) -> None:
-    """A lightweight UPDATE: a patch part of the matched rows, applied by reads, merges
-    and mutations; `partition` limits it to one partition."""
-    ch = ch or _default_client()
+    """A lightweight UPDATE of rows of `orgs`: a patch part of the matched rows, applied by
+    reads, merges and mutations; `partition` limits it to one partition."""
     scope = ""
     if partition is not None:
         scope = " IN PARTITION ID {p:String}"
         params = {**params, "p": partition}
-    await ch.execute(f"UPDATE {table} SET {set_clause}{scope} WHERE {where}", params=params)
+    await mutate_org(
+        orgs,
+        f"UPDATE {table} SET {set_clause}{scope} WHERE {where}",
+        params=params,
+        client=ch or _default_client(),
+    )
 
 
 async def matched_rows(

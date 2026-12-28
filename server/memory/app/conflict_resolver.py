@@ -6,11 +6,10 @@ from __future__ import annotations
 
 import asyncio
 import calendar
-import json
 import logging
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Any, NamedTuple
 
@@ -28,7 +27,7 @@ from server.memory.app import intent_marks
 from server.memory.app.projection_errors import ProjectionScope
 from server.memory.domain import conflict_resolution as cr
 from server.memory.domain import fact_scope, memory_stage
-from server.memory.domain.conflicts import conflict_peer
+from server.memory.domain.conflicts import conflict_peer, plain_claim
 from server.memory.domain.memory_types import judged_alone
 from server.memory.domain.sensitivity import reads_high, value_reads_high
 from server.memory.domain.trust import subject_of
@@ -101,15 +100,6 @@ class Counts:
         """Add `other`'s counts to these: a row's own, into its pass's."""
         for name, value in asdict(other).items():
             setattr(self, name, getattr(self, name) + value)
-
-
-def _plain(stored: str) -> str:
-    """A stored value as text: a JSON string is shown unquoted."""
-    try:
-        value = json.loads(stored)
-    except (TypeError, ValueError):
-        return stored
-    return value if isinstance(value, str) else stored
 
 
 def _client() -> Any:
@@ -218,6 +208,7 @@ class AssertionOrder(NamedTuple):
 
     when: dict[str, tuple[int, int]]
     undos: list[queue.Undo]
+    kept: frozenset[tuple[str, str]] = frozenset()
 
 
 async def _assertion_order(org: str, namespace: str, rows: list[Any]) -> AssertionOrder:
@@ -237,7 +228,7 @@ async def _assertion_order(org: str, namespace: str, rows: list[Any]) -> Asserti
         if isinstance(valid, datetime):
             holds = min(holds, calendar.timegm(valid.utctimetuple()) * 1_000_000_000)
         out[mid] = (holds, asserted)
-    return AssertionOrder(out, found.undos)
+    return AssertionOrder(out, found.undos, found.kept)
 
 
 @dataclass
@@ -292,7 +283,12 @@ async def _retire(
         refined_peers=[conflict_peer(loser)],
         record_into=into,
         expected_sha256=str(winner.content_sha256 or ""),
-        skip_peer=lambda row: str(row.content_sha256 or "") != loser_sha,
+        expected_version=winner.version,
+        # Allow both can land after the exception read. It changes the
+        # peer's version even when the reviewed text stays the same.
+        skip_peer=lambda head: (
+            str(head.content_sha256 or "") != loser_sha or head.version != loser.version
+        ),
         reason=CONFLICT_RESOLVER,
     )
     retired = [{**r, "label": cr.UPDATE, **why} for r in into.get(CONFLICT_RESOLVER, [])]
@@ -340,6 +336,28 @@ async def _after_retire(org: str, namespace: str, done: Retired) -> None:
         intent_marks.resolve_soon(org, [done.intent])
 
 
+def _linked(row: Any, peer: Any) -> bool:
+    """A pair can appear on only one side. A selected peer is a mapping."""
+    return str(_field(peer, "memory_id")) in row.conflict_with or str(row.memory_id) in (
+        _field(peer, "conflict_with") or ()
+    )
+
+
+def _kept_sessions(row: Any, peer: Any, kept: frozenset[tuple[str, str]] = frozenset()) -> bool:
+    """Allow both leaves active rows linked. A third claim can cause both
+    to be flagged again without changing either of those statements."""
+    return (
+        row.memory_key == _field(peer, "memory_key")
+        and (
+            row.status == "active"
+            or _field(peer, "status") == "active"
+            or (str(row.memory_id), str(_field(peer, "memory_id"))) in kept
+        )
+        and str(_field(peer, "memory_id")) in row.conflict_with
+        and str(row.memory_id) in (_field(peer, "conflict_with") or ())
+    )
+
+
 def _flagged_together(row: Any, peer: Any) -> bool:
     return (
         row.status == "conflicted"
@@ -362,6 +380,7 @@ async def _flag(org: str, row: Any, peer: Any) -> bool:
         peer_ids=[str(peer.memory_id)],
         expected_sha256=str(row.content_sha256 or ""),
         peer_sha256={str(peer.memory_id): str(peer.content_sha256 or "")},
+        guard_versions={str(r.memory_id): r.version for r in (row, peer)},
         namespace=row.namespace,
     )
     if landed != "conflict":
@@ -383,14 +402,18 @@ def _queue_key(org: str, row: Any) -> dict[str, Any]:
 
 
 async def _unlink(org: str, row: Any, *other_ids: str) -> bool:
-    """Remove `other_ids` from `row`'s flags; a row left with none is active again."""
+    """Remove links left by expired or retired peers."""
+    return await _remove_flags(org, row.namespace, {str(row.memory_id): (row, set(other_ids))})
+
+
+async def _remove_flags(org: str, namespace: str, links: dict[str, tuple[Any, set[str]]]) -> bool:
+    """Clear each listed link. A pair depends on both versions even if only
+    one side still points at the other. A pinned event keeps its own links."""
     from server.memory.app.conflicts import holds_content, judged_write
 
-    sha = str(row.content_sha256 or "")
-    _, version = judged_write(sha)
-    gone = set(other_ids)
-
     def update(r: Any) -> dict[str, Any]:
+        read, gone = links[str(r.memory_id)]
+        _, version = judged_write(str(read.content_sha256 or ""))
         rest = [x for x in r.conflict_with if str(x) not in gone]
         cols: dict[str, Any] = {"conflict_with": rest, **version(r)}
         if r.status == "conflicted" and not rest:
@@ -398,7 +421,8 @@ async def _unlink(org: str, row: Any, *other_ids: str) -> bool:
         return cols
 
     def skip(r: Any) -> bool:
-        # A clear reads no text: the flags of a row redacted since go too.
+        read, gone = links[str(r.memory_id)]
+        sha = str(read.content_sha256 or "")
         return (
             r.pinned
             or not gone & {str(x) for x in r.conflict_with}
@@ -406,19 +430,21 @@ async def _unlink(org: str, row: Any, *other_ids: str) -> bool:
         )
 
     written: list[dict[str, Any]] = []
+    guards = {mid: read.version for mid, (read, _) in links.items()} if len(links) > 1 else None
     await protection_gate.rejudged_apart(
         lambda held: memory_repo.write_versions_by_ids(
             org,
-            [str(row.memory_id)],
+            list(links),
             update,
-            namespace=row.namespace,
+            namespace=namespace,
             skip=lambda r: skip(r) or held(r),
+            guard_versions=guards,
             strong=True,
             on_written=written.extend,
             judged=True,
         )
     )
-    # The write mirrors only a hiding status; search penalises on the vector row's.
+    # The write mirrors only a hiding status. Search also needs the return to active.
     active = [r for r in written if r.get("status") == "active"]
     if active:
         await memory_repo.mirror_status_to_embeddings(active, judged=True)
@@ -437,31 +463,56 @@ async def clear_retired_flag(org: str, namespace: str, winner_id: str, loser_id:
 
 
 async def _clear(org: str, row: Any, peer: Any) -> bool:
-    a = await _unlink(org, row, str(peer.memory_id))
-    b = await _unlink(org, peer, str(row.memory_id))
-    return a or b
+    a, b = str(row.memory_id), str(peer.memory_id)
+    return await _remove_flags(org, row.namespace, {a: (row, {b}), b: (peer, {a})})
+
+
+async def hold_review_keys(
+    stack: AsyncExitStack, org: str, namespace: str, rows: Sequence[Any]
+) -> None:
+    """Take each key once in lock-name order, including across pairs in an import."""
+    from server.memory.store.key_write_lock import key_write_locks, lock_name
+
+    keys = sorted(
+        {queue.key_identity(row) for row in rows},
+        key=lambda k: lock_name(org, namespace, *k),
+    )
+    for k in keys:
+        await stack.enter_async_context(key_write_locks.hold(org, namespace, *k, for_review=True))
 
 
 @asynccontextmanager
 async def _pair_locks(org: str, namespace: str, row: Any, peer: Any) -> AsyncIterator[None]:
-    """Both rows' key write locks, in lock-name order, so two settles of one pair never
-    wait on each other."""
-    from server.memory.store.key_write_lock import key_write_locks, lock_name
-
-    keys = sorted(
-        {queue.key_identity(row), queue.key_identity(peer)},
-        key=lambda k: lock_name(org, namespace, *k),
-    )
     async with AsyncExitStack() as stack:
-        for k in keys:
-            await stack.enter_async_context(key_write_locks.hold(org, namespace, *k))
+        await hold_review_keys(stack, org, namespace, (row, peer))
         yield
+
+
+@dataclass
+class _ComparedTarget:
+    """The row shown to the judge and the version its next comparison can still use."""
+
+    row: Any
+    version: int
+    retry: set[str] = field(default_factory=set)
+
+    def note_write(self, row: Any, head: Any, action: str, *, flag_cleared: bool) -> None:
+        # A judged write lands at the version read + 1. Never adopt a version
+        # from a different write, including a decision that kept the text.
+        if not self.row.content_sha256 or row.version != self.version:
+            return
+        if (
+            (action == cr.FLAG and not _flagged_together(row, head))
+            or (action == cr.CLEAR and str(head.memory_id) in row.conflict_with)
+            or flag_cleared
+        ):
+            self.version += 1
 
 
 async def _settle_pair(
     org: str,
     namespace: str,
-    row: Any,
+    judged: _ComparedTarget,
     peer: Mapping[str, Any],
     action: str,
     counts: Counts,
@@ -485,36 +536,158 @@ async def _settle_pair(
         "captured_conflict_policy": str(current.get("captured_conflict_policy") or "manual_review"),
         "captured_conflict_confidence": str(current.get("captured_conflict_confidence") or 0.98),
     }
-    async with _pair_locks(org, namespace, row, peer):
+    async with _pair_locks(org, namespace, judged.row, peer):
         taken, retired = await _settle_locked_pair(
-            org, namespace, row, peer, action, counts, why=settled_why
+            org, namespace, judged, peer, action, counts, why=settled_why
         )
     if retired is not None:
         await _after_retire(org, namespace, retired)
     return taken
 
 
-async def _settle_locked_pair(
-    org: str,
-    namespace: str,
-    judged: Any,
-    peer: Mapping[str, Any],
-    action: str,
-    counts: Counts,
-    *,
-    why: Mapping[str, str],
-) -> tuple[dict[str, Any] | None, Retired | None]:
-    """Act on one pair's verdict as both rows stand under their key locks."""
+def _can_flag_clear(row: Any, head: Any, confidence: float) -> bool:
+    """A comparison that missed a dispute still has to meet the rules for a flag."""
+    return confidence >= settings.memory_conflict_resolver_flag_confidence and not _cross_session(
+        row, {"session_id": head.session_id}
+    )
+
+
+def _check_values(row: Any, head: Any, action: str, confidence: float) -> tuple[str, str]:
+    """An explicit change can ask for review, never authorize retirement."""
+    from server.memory.domain.conflicts import (
+        compatible_bounds,
+        current_claims,
+        different_measured_amounts,
+        different_restored_values,
+        different_sites_only,
+        different_targets,
+        explicit_replacement,
+        first_statement,
+        mixed_unit_change,
+        opposing_decisions,
+        opposite_signs,
+        reading_change,
+        same_change_elsewhere,
+        separate_facts_reason,
+        several_changes,
+        shares_last_unit,
+        updates_value,
+        values_differ,
+    )
+
+    left = plain_claim(memory_repo.stored_value_text(row))
+    right = plain_claim(memory_repo.stored_value_text(head))
+    linked = _linked(row, head)
+    if several_changes(left, right):
+        if action in (cr.FLAG, cr.RETIRE) and different_sites_only(left, right):
+            return cr.NOTHING, "different_locations"
+        if action != cr.FLAG and same_change_elsewhere(left, right):
+            if linked and action == cr.CLEAR:
+                return cr.CLEAR, ""
+            return cr.NOTHING, "different_targets"
+        # No single judgement covers both claims. Keep existing links,
+        # and let a person consider a proposed replacement.
+        return (cr.FLAG if action in (cr.FLAG, cr.RETIRE) else cr.NOTHING), "different_targets"
+    a, b = current_claims(left, right)
+    reason = separate_facts_reason(left, right)
+    # Two different targets block an automatic overwrite. Only a
+    # confident unrelated verdict releases a flag already under review.
+    if not reason and different_targets(a, b):
+        reason = "different_targets"
+    if reason:
+        if action == cr.CLEAR and linked:
+            return cr.CLEAR, ""
+        return cr.NOTHING, reason
+    # A change such as “from 12 to 40ms” lends its last unit to both
+    # amounts. Check explicit conversions before comparing just the current readings.
+    mixed = mixed_unit_change(left, right) if (a, b) != (left, right) else None
+    reading = mixed or reading_change(a, b)
+    if reading == "different_values" and (mixed or not shares_last_unit(left, right, a, b)):
+        # One amount can be a conversion or an error. Keep both records for review.
+        if not linked and (action != cr.CLEAR or _can_flag_clear(row, head, confidence)):
+            return cr.FLAG, "different_values"
+        return cr.NOTHING, "different_values"
+    bounds = compatible_bounds(left, right)
+    if bounds and action != cr.CLEAR:
+        return cr.NOTHING, "compatible_bounds"
+    if bounds is False:
+        # A minimum above the maximum needs review even under newest_wins.
+        if action != cr.CLEAR or (not linked and _can_flag_clear(row, head, confidence)):
+            return cr.FLAG, "inverted_bounds"
+        return cr.NOTHING, "inverted_bounds"
+    if action != cr.CLEAR:
+        if (a == b and left != right) or reading == "same_current_value":
+            return cr.NOTHING, "same_current_value"
+        if action == cr.RETIRE and (
+            reading == "different_targets"
+            or ((a, b) != (left, right) and values_differ(left, right) and not values_differ(a, b))
+        ):
+            # Old amounts can differ while the rest of each note discusses another fact.
+            return cr.NOTHING, "different_targets"
+        return action, ""
+    changed = (a, b) != (left, right)
+    if not linked and not changed:
+        return cr.NOTHING, ""
+    replacement = changed and explicit_replacement(
+        a, b, left, right, old_key=row.memory_key, new_key=head.memory_key
+    )
+    if linked:
+        if (
+            replacement
+            or opposite_signs(a, b)
+            or different_measured_amounts(a, b, old_key=row.memory_key, new_key=head.memory_key)
+            or different_restored_values(a, b, old_key=row.memory_key, new_key=head.memory_key)
+            or opposing_decisions(a, b, old_key=row.memory_key, new_key=head.memory_key)
+            or updates_value(a, b, old_key=row.memory_key, new_key=head.memory_key)
+            or (
+                changed
+                and updates_value(
+                    first_statement(a),
+                    first_statement(b),
+                    old_key=row.memory_key,
+                    new_key=head.memory_key,
+                )
+            )
+        ):
+            return cr.NOTHING, "different_values"
+        return cr.CLEAR, ""
+    # A comparison may be the only one the pair gets. Send an explicit
+    # replacement back to a person even if the judge missed the handoff.
+    if replacement and _can_flag_clear(row, head, confidence):
+        return cr.FLAG, "different_values"
+    return cr.NOTHING, ""
+
+
+async def _allowed(org: str, namespace: str, row: Any, peer: Any) -> bool:
+    """Allow both can land while the judge is comparing these rows."""
+    from server.core.hashing import sha256_value_json
+    from server.memory.domain.conflicts import pair_exempts
+    from server.memory.store import conflicts as conflicts_repo
+
+    kept = await conflicts_repo.allowed_pair(
+        org, namespace, str(row.memory_key), str(peer.memory_key)
+    )
+    return kept is not None and pair_exempts(
+        kept,
+        sha256_value_json(memory_repo.stored_value_text(row)),
+        sha256_value_json(memory_repo.stored_value_text(peer)),
+    )
+
+
+async def _current_pair(
+    org: str, namespace: str, judged: _ComparedTarget, peer: Mapping[str, Any], counts: Counts
+) -> tuple[Any, Any] | None:
+    """Recheck the contents and protections under both key locks."""
     # memory.set takes no key lock, so a set can still land on the winner after this
     # re-read: the supersede (`apply_refines` with the judged hash) reads the winner again
     # and retires nothing once it holds another value.
     row, head = await asyncio.gather(
-        _head(org, namespace, str(judged.memory_id)),
+        _head(org, namespace, str(judged.row.memory_id)),
         _head(org, namespace, str(peer["memory_id"])),
     )
     if (
         not (
-            _holds(row, namespace, str(judged.content_sha256 or ""))
+            _holds(row, namespace, str(judged.row.content_sha256 or ""))
             and _holds(head, namespace, str(peer["content_sha256"]))
         )
         or judged_alone(row)
@@ -523,18 +696,59 @@ async def _settle_locked_pair(
         # Revised since, or retyped as a row judged alone, such as a definition or a
         # hypothesis (a type-only rewrite keeps the hash).
         counts.skipped_changed += 1
-        return None, None
+        return None
+    if row.version != judged.version or head.version != peer["version"]:
+        # Different keys can have a saved exception. Two sessions of one
+        # key keep their links while the status records the decision.
+        if row.memory_key != head.memory_key and await _allowed(org, namespace, row, head):
+            counts.skipped_no_action += 1
+            return None
+        counts.skipped_changed += 1
+        if not _linked(judged.row, peer) or (
+            _linked(row, head)
+            and (row.status == "conflicted" or head.status == "conflicted")
+            and not _kept_sessions(row, head)
+        ):
+            # A new date or scope can keep both hashes without queuing either key.
+            judged.retry.add(str(head.memory_id))
+        return None
     leaves = await protection_gate.skipper(org, namespace, "retire")
     if row.pinned or head.pinned or leaves(row) or leaves(head):
         counts.skipped_pinned += 1
-        return None, None
+        return None
     # Right before the write: an erasure requested meanwhile deletes what this writes.
     if await queue.under_erasure(org):
+        return None
+    return row, head
+
+
+async def _write_pair_action(
+    org: str, namespace: str, row: Any, head: Any, action: str, why: Mapping[str, str]
+) -> tuple[bool, Retired | None]:
+    """Whether the action landed and any retirement to finish outside the locks."""
+    if action == cr.RETIRE:
+        retired = await _retire(org, namespace, row, head, why=why)
+        return retired is not None, retired
+    if action == cr.FLAG:
+        return await _flag(org, row, head), None
+    return await _clear(org, row, head), None
+
+
+async def _settle_locked_pair(
+    org: str,
+    namespace: str,
+    judged: _ComparedTarget,
+    peer: Mapping[str, Any],
+    action: str,
+    counts: Counts,
+    *,
+    why: Mapping[str, str],
+) -> tuple[dict[str, Any] | None, Retired | None]:
+    """Act on one pair's verdict as both rows stand under their key locks."""
+    current = await _current_pair(org, namespace, judged, peer, counts)
+    if current is None:
         return None, None
-    if action == cr.CLEAR and not (
-        str(head.memory_id) in row.conflict_with or str(row.memory_id) in head.conflict_with
-    ):
-        return None, None  # nothing flagged between them: nothing to clear
+    row, head = current
     # The captured policy only adds retirements: a pair it does not retire keeps the
     # general policy's action, so a build that ignores it settles no more than this one.
     general = action
@@ -549,6 +763,12 @@ async def _settle_locked_pair(
     elif action == cr.NOTHING:
         counts.skipped_no_action += 1
         return None, None
+    action, reason = _check_values(row, head, action, float(why.get("judge_confidence", "0")))
+    if action == cr.NOTHING:
+        if not reason:
+            return None, None
+        counts.skipped_no_action += 1
+        return {"action": cr.NOTHING, "reason": reason}, None
     if action in (cr.RETIRE, cr.FLAG):
         settled_action = await _ordered_pair_action(org, namespace, row, head, action)
         if settled_action is None:
@@ -565,18 +785,17 @@ async def _settle_locked_pair(
         if action == cr.NOTHING:
             counts.skipped_no_action += 1
             return None, None
-    retired = None
-    if action == cr.RETIRE:
-        retired = await _retire(org, namespace, row, head, why=why)
-        done = retired is not None
-    elif action == cr.FLAG:
-        done = await _flag(org, row, head)
-    else:
-        done = await _clear(org, row, head)
+    done, retired = await _write_pair_action(org, namespace, row, head, action, why)
     if not done:
+        # A write can lose the race after our locked read. An unrelated
+        # verdict with no links had nothing to write in the first place.
+        if action != cr.CLEAR or _linked(row, head):
+            await _current_pair(org, namespace, judged, peer, counts)
         return None, None
     _count_action(counts, action, row, head)
     taken: dict[str, Any] = {"action": action}
+    if reason:
+        taken["reason"] = reason
     if captured_update:
         taken["applied_policy"] = "captured_resolver_update"
         taken["retired_capture_origin"] = str(head.capture_origin)
@@ -586,6 +805,7 @@ async def _settle_locked_pair(
         # The pair is settled: the winner's flag against the row it retired goes too,
         # or it stays on the review queue, stamped and never re-checked.
         taken["flag_cleared"] = await _unlink(org, row, str(head.memory_id))
+    judged.note_write(row, head, action, flag_cleared=bool(taken.get("flag_cleared")))
     return taken, retired
 
 
@@ -603,9 +823,11 @@ def _count_action(counts: Counts, action: str, row: Any, head: Any) -> None:
 async def _ordered_pair_action(
     org: str, namespace: str, row: Any, head: Any, action: str
 ) -> str | None:
+    if await _allowed(org, namespace, row, head):
+        return None
     # Read under the locks so a date corrected during judging can change the action.
     found = await _assertion_order(org, namespace, [row, head])
-    if _undone(row, head, found.when, found.undos):
+    if _kept_sessions(row, head, found.kept) or _undone(row, head, found.when, found.undos):
         return None
     if action == cr.RETIRE and (
         cr.same_fact_day(_dated_note(row, found.when), _dated_note(head, found.when))
@@ -686,8 +908,7 @@ def _undone(
 async def _audit(
     org: str, namespace: str, row: Any, acted: list[dict[str, Any]], model: str
 ) -> None:
-    """One hash-only audit row per judged row that changed memory: ids, hashes and
-    the verdicts, never the text."""
+    """Record ids, hashes and verdicts for actions and the flags left for a reviewer."""
     from server.observability import audit
 
     await audit.emit(
@@ -717,6 +938,20 @@ async def _current(q: Mapping[str, Any]) -> Any:
     )
     rows = await memory_repo.memory_rows_by_identity_keys([key], sequential=True)
     return rows.get(key)
+
+
+async def _reviewable_peers(
+    org: str, row: Any, cluster: queue.Cluster, flagged: frozenset[str]
+) -> tuple[Any, list[dict[str, Any]]]:
+    """Filter the selected peers and recheck the target before a model call.
+    A flagged peer missing from the current snapshot holds the row back."""
+    peers = await memory_repo.served_rows(cluster.peers)
+    behind = {str(p["memory_id"]) for p in cluster.peers} - {str(p["memory_id"]) for p in peers}
+    if behind & flagged:
+        raise PeerBehind()
+    # Even an empty selection belongs to the scope that produced it. A
+    # metadata edit can widen that scope without changing the write hash.
+    return await _still_unprotected(org, row, peers)
 
 
 async def resolve_row(
@@ -764,6 +999,7 @@ async def resolve_row(
         await queue.stamp_judged(q)
         return None
     if row.conflict_with:
+        cleared = counts.cleared
         try:
             await _release_dead_flags(org, namespace, row, counts)
             events = await queue.event_flags(org, namespace, queue.key_identity(row))
@@ -772,6 +1008,18 @@ async def resolve_row(
         except PreconditionFailedError:
             counts.skipped_changed += 1  # a key is busy: the row stays owed
             return None
+        if counts.cleared != cleared:
+            # Select peers against the version left by our own cleanup.
+            fresh = await _head(org, namespace, str(row.memory_id))
+            if (
+                not _holds(fresh, namespace, str(row.content_sha256 or ""))
+                or fresh.pinned
+                or leaves(fresh)
+                or memory_stage.is_distilled_event(fresh.source_trace)
+            ):
+                counts.skipped_changed += 1
+                return None
+            row = fresh
     if judged_alone(row):
         # A definition, requirement, hypothesis, experiment or proven query is judged
         # against no row under another key: the resolver never judges one, however it was
@@ -786,8 +1034,9 @@ async def resolve_row(
         await queue.stamp_judged(q)
         return None
     flagged = frozenset(str(x) for x in row.conflict_with)
+    # The queued vector can predate a type correction that kept the text.
     cluster = await queue.cluster_peers(
-        q,
+        dict(q, memory_type=row.memory_type),
         floor=float(settings.memory_conflict_resolver_min_similarity),
         limit=int(settings.memory_conflict_resolver_max_peers),
         prefer=flagged,
@@ -795,16 +1044,14 @@ async def resolve_row(
         only_flagged=undecided,
         scope_id=fact_scope.scope_id(row.tags, row.session_id),
     )
-    # A peer the Postgres authority no longer serves at the version read is never sent; an
-    # unflagged one is left out of this judgement, a flagged one holds the row back.
-    peers = await memory_repo.served_rows(cluster.peers)
-    behind = {str(p["memory_id"]) for p in cluster.peers} - {str(p["memory_id"]) for p in peers}
-    if behind & flagged:
-        raise PeerBehind()
-    if peers:
-        row, peers = await _still_unprotected(org, row, peers)
+    fresh, peers = await _reviewable_peers(org, row, cluster, flagged)
+    if fresh is not None and fresh.version != row.version:
+        # The selection used the previous scope, stage and links.
+        counts.skipped_changed += 1
+        return None
+    row = fresh
     if row is not None and peers:
-        unanswered = await _judge_and_act(
+        unanswered, retry = await _judge_and_act(
             org,
             namespace,
             row,
@@ -814,11 +1061,10 @@ async def resolve_row(
             captured_policy=captured_policy,
             captured_confidence=captured_confidence,
         )
-        judged_ids = frozenset(str(p["memory_id"]) for p in peers)
-        if unanswered & {str(x) for x in row.conflict_with} or cluster.flags_left:
-            # A flagged peer the answer left out, or one past the cluster's places: stamped,
-            # its flag would never be judged.
-            return judged_ids
+        if retry or unanswered & {str(x) for x in row.conflict_with} or cluster.flags_left:
+            # Count this call against the attempt limit. A peer that changed
+            # still needs its place, even if other pairs could be settled.
+            return frozenset(str(p["memory_id"]) for p in peers) - retry
     await queue.stamp_judged(q)  # under erasure it writes nothing: the row stays owed
     return None
 
@@ -856,7 +1102,7 @@ async def _release_event_pairs(
     them. The clears write one audit row, against the head the last was written under;
     when a later pair stops or fails, the pairs done still get it. Each pair runs to its
     end through a cancellation (the pass deadline, a shutdown), as a verdict's pairs do:
-    cut between its two writes it would stay half cleared, with no audit row. Between
+    a cancellation after the clear must still leave the audit row. Between
     pairs the release stops, and the event's next turn goes on."""
     sha = str(row.content_sha256 or "")
     acted: list[dict[str, Any]] = []
@@ -936,7 +1182,48 @@ def _reads_high(value: Any, memory_key: Any) -> bool:
     return value_reads_high(value) or reads_high(str(memory_key))
 
 
-def _action(v: cr.PeerVerdict, policy: str, *, cross_session: bool, same_written: bool) -> str:
+def _action(
+    v: cr.PeerVerdict, policy: str, new: cr.Note, peer: cr.Note | None, *, cross_session: bool
+) -> str:
+    from server.memory.domain.conflicts import (
+        canonical,
+        current_claims,
+        explicit_replacement,
+        opposing_decisions,
+        updates_value,
+    )
+
+    # A judge can recognize a change and miss the shared property.
+    # The words in the two claims can only ask for review.
+    if (
+        v.verdict in (cr.CONTRADICTION, cr.UPDATE)
+        and not (v.same_entity and v.same_attribute)
+        and not cross_session
+        and peer is not None
+        and v.confidence
+        >= max(
+            settings.memory_conflict_resolver_flag_confidence,
+            settings.memory_conflict_resolver_clear_confidence,
+        )
+    ):
+        a, b = current_claims(peer.value, new.value)
+        if explicit_replacement(
+            a, b, peer.value, new.value, old_key=peer.memory_key, new_key=new.memory_key
+        ):
+            return cr.FLAG
+        if v.verdict == cr.CONTRADICTION and opposing_decisions(
+            peer.value, new.value, old_key=peer.memory_key, new_key=new.memory_key
+        ):
+            return cr.FLAG
+        if (
+            v.verdict == cr.CONTRADICTION
+            and v.same_entity
+            and canonical(peer.value).rpartition(" ")[0] == canonical(new.value).rpartition(" ")[0]
+            and updates_value(
+                peer.value, new.value, old_key=peer.memory_key, new_key=new.memory_key
+            )
+        ):
+            return cr.FLAG
     return cr.action_for(
         v,
         policy=policy,
@@ -944,7 +1231,7 @@ def _action(v: cr.PeerVerdict, policy: str, *, cross_session: bool, same_written
         clear_at=float(settings.memory_conflict_resolver_clear_confidence),
         flag_at=float(settings.memory_conflict_resolver_flag_confidence),
         cross_session=cross_session,
-        same_written=same_written,
+        same_written=peer is not None and cr.same_fact_day(new, peer),
     )
 
 
@@ -965,7 +1252,7 @@ def notes_for(
     new = cr.Note(
         str(row.memory_id),
         str(row.memory_key),
-        _plain(memory_repo.stored_value_text(row)),
+        plain_claim(memory_repo.stored_value_text(row)),
         written=cr.written_at(holds.get(str(row.memory_id)), row.valid_at),
         dated=row.valid_at is not None,
     )
@@ -973,7 +1260,7 @@ def notes_for(
         cr.Note(
             str(p["memory_id"]),
             str(p["memory_key"]),
-            _plain(str(p["value"])),
+            plain_claim(str(p["value"])),
             p["similarity"],
             written=cr.written_at(holds.get(str(p["memory_id"])), p.get("valid_at")),
             dated=p.get("valid_at") is not None,
@@ -996,16 +1283,19 @@ async def _judge_and_act(
     counts: Counts,
     captured_policy: str = "manual_review",
     captured_confidence: float = 0.98,
-) -> set[str]:
-    """Judge the row and act on the answer; the ids of the peers it gave no verdict."""
+) -> tuple[set[str], set[str]]:
+    """Return the peers left unanswered and the ones that changed during the call."""
     found = await _assertion_order(org, namespace, [row, *peers])
-    # A pair a person's Undo settled skips the judge call; for the others the re-read
-    # under the locks decides.
-    settled = {str(p["memory_id"]) for p in peers if _undone(row, p, found.when, found.undos)}
+    # A retry for another peer must respect an earlier Undo or Allow both.
+    settled = {
+        str(p["memory_id"])
+        for p in peers
+        if _kept_sessions(row, p, found.kept) or _undone(row, p, found.when, found.undos)
+    }
     counts.skipped_no_action += len(settled)
     peers = [p for p in peers if str(p["memory_id"]) not in settled]
     if not peers:
-        return set()
+        return set(), set()
     new, notes = notes_for(row, peers, {mid: when for mid, (when, _) in found.when.items()})
     with customer.for_org(
         org,
@@ -1032,7 +1322,7 @@ async def _judge_and_act(
         )
     )
     try:
-        await asyncio.shield(acting)
+        retry = await asyncio.shield(acting)
     except asyncio.CancelledError:
         # A cancellation (the pass deadline, a shutdown) lets the pairs finish with
         # their records, follows and audit row, and the pass ends only after them.
@@ -1046,7 +1336,7 @@ async def _judge_and_act(
     except Exception as e:  # re-raised: a failure after the paid call is an attempt
         # A busy key included: the row stays owed until its attempts run out.
         raise JudgedThenFailed(f"{type(e).__name__}: {e}") from e
-    return {str(p["memory_id"]) for p in peers} - set(verdicts)
+    return {str(p["memory_id"]) for p in peers} - set(verdicts), retry
 
 
 async def _act_on_verdicts(
@@ -1063,23 +1353,18 @@ async def _act_on_verdicts(
     *,
     captured_policy: str = "manual_review",
     captured_confidence: float = 0.98,
-) -> None:
-    """Settle each pair the answer acts on, then one audit row for the row, written
-    even when a later pair fails, for the pairs done. `new` and `notes`: the row and its
-    peers as the prompt showed them."""
+) -> set[str]:
+    """Settle and audit the pairs, even if a later pair fails. Return the peers
+    that need a new comparison. The prompt used `new` and `notes`."""
     shown = {n.memory_id: n for n in notes}
+    judged = _ComparedTarget(row, row.version)
     acted: list[dict[str, Any]] = []
     try:
         for peer in peers:
             v = verdicts.get(str(peer["memory_id"]))
             cross = _cross_session(row, peer)
             note = shown.get(str(peer["memory_id"]))
-            same = note is not None and cr.same_fact_day(new, note)
-            action = (
-                cr.NOTHING
-                if v is None
-                else _action(v, policy, cross_session=cross, same_written=same)
-            )
+            action = cr.NOTHING if v is None else _action(v, policy, new, note, cross_session=cross)
             check_captured_floor = (
                 v is not None
                 and captured_policy == "resolver_update"
@@ -1105,8 +1390,10 @@ async def _act_on_verdicts(
                 "captured_conflict_policy": captured_policy,
                 "captured_conflict_confidence": str(captured_confidence),
             }
-            taken = await _settle_pair(org, namespace, row, peer, action, counts, why=why)
+            taken = await _settle_pair(org, namespace, judged, peer, action, counts, why=why)
             if taken is not None:
+                if taken["action"] == cr.FLAG and not (v.same_entity and v.same_attribute):
+                    taken.setdefault("reason", "different_values")
                 acted.append(
                     {"peer_id": str(peer["memory_id"]), **taken}
                     | {
@@ -1127,6 +1414,7 @@ async def _act_on_verdicts(
             log.warning("conflict_resolver: audit after a failed pair not written: %s", e)
         raise
     await _audit_unless_erasing(org, namespace, row, acted, model)
+    return judged.retry
 
 
 async def _audit_unless_erasing(

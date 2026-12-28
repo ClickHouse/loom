@@ -114,6 +114,7 @@ async def test_a_schema_reads_back_field_for_field_and_lands_nothing_in_clickhou
         "name": "ticket",
         "description": text,
         "status": "active",
+        "link_json": "",
     }
     fields = await h._schema_fields(org, NS, found)
     assert fields == [
@@ -200,6 +201,7 @@ async def test_a_register_racing_a_proposal_leaves_the_active_schema(ch: Any) ->
         "status": "active",
         "version": 1,
         "created_by": "admin",
+        "link_json": "",
     }
     conn = await asyncpg.connect(settings.pg_dsn)
     try:

@@ -15,6 +15,7 @@ gates open, the model scripted for the re-derivation. Skips without LOOM_CH_HOST
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -109,6 +110,59 @@ async def test_the_strip_empties_the_texts_and_serves_the_decision_as_being_rest
     assert not got.rederiving and got.value == v.statement((await v.records_of(org, NS, key))[v2])
     (found,) = await _precedents(org, NS, key)
     assert (found.outcome, found.rederiving) == (rx.RESTATED, False)
+
+
+async def _found(org: str, namespace: str, key: str, words: str) -> list[Any]:
+    """The hits of the decision when `memory.search` is asked for `words`."""
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.search.handler import handle_memory_search
+
+    with rv.person(org, namespace):
+        out = await handle_memory_search(
+            MemorySearchInput(org=org, namespace=namespace, agent="*", query=words, top_k=25)
+        )
+    return [h for h in out.results if h.memory_key == key]
+
+
+@pytest.mark.parametrize("gone", ["mined again without it", "deleted by its writer"])
+async def test_a_retired_change_is_not_found_once_a_stripped_version_is_current(
+    org: str, model: rx.Restating, gone: str
+) -> None:
+    """Fails when a mining run, or the cascade of a removal for no privacy cause, retires
+    the current version, and so makes current one a removal stripped, and leaves the retired
+    version's words to a search."""
+    key = v.key()
+    await v.mine(org, NS, "design/a.md", v.doc(v.THREE))
+    v1 = v.active(await v.records_of(org, NS, key))
+    report = await v.mine(org, NS, "design/a2.md", v.doc(v.THREE))
+    assert v.action(report, key) == "restated", report.records
+    await asyncio.sleep(1.1)
+    report = await v.mine(org, NS, "design/b.md", v.doc(v.FIVE))
+    assert v.action(report, key) == "version", report.records
+
+    await lineage.privacy_remove(org, NS, "design/a.md")
+
+    async def judged() -> bool:
+        return bool(await rx.rows(org, NS))
+
+    await rx.cascade(org, judged, NS)
+    assert any(rx.FIVE_WORDS in h.model_dump_json() for h in await _found(org, NS, key, v.FIVE))
+
+    if gone == "deleted by its writer":
+        await lineage.delete(org, NS, "design/b.md")
+
+        async def emptied() -> bool:
+            return bool((await v.head(org, NS, key)).value == "")
+
+        await rx.cascade(org, emptied, NS)
+    else:
+        model.gone = {key}
+        await v.mine(org, NS, "design/b.md", v.BACKUPS)
+        model.gone = set()
+    assert v.active(await v.records_of(org, NS, key)) == v1
+    assert (await v.head(org, NS, key)).value == ""
+    found = await _found(org, NS, key, v.FIVE)
+    assert not any(rx.FIVE_WORDS in h.model_dump_json() for h in found), found
 
 
 async def test_a_rewrite_that_empties_a_required_field_is_refused(org: str) -> None:

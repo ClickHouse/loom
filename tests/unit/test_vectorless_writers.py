@@ -30,6 +30,10 @@ QUEUES_A_STUB = "queues a stub"
 # The module writes a new version of a key that is already stored (a status, a lock, a
 # tag, an expiry, a tombstone): the value is the head's, and so is its vector.
 CHANGES_NO_SEARCHABLE_ROW = "changes no searchable row"
+# The module writes a version that states nothing over one that did: it has no text to
+# embed, and the key's older vectors, which hold that text, are retired by the module, or
+# with the versions a removal redacts.
+RETIRES_ITS_VECTORS = "retires the key's vectors"
 # The module writes only rows of a type that has no vector (`NON_SEARCHABLE_TYPES`).
 NEVER_EMBEDDED = "never embedded"
 
@@ -44,6 +48,8 @@ CLASSIFIED: dict[str, str] = {
     # The automatic clean-up's expiry and its tag, which `apply.mirror` carries onto the
     # key's vectors.
     "memory/app/clean_up_pass.py": CHANGES_NO_SEARCHABLE_ROW,
+    # observe.record's episodic rows, landed from the capture inbox after its answer.
+    "memory/app/capture_landing.py": NEVER_EMBEDDED,
     "memory/app/consolidate.py": WRITES_THE_VECTOR,
     # memory.copy_to and memory.cross_promote embed the copy in the call; a copy rule's run
     # queues a stub for the proposal it stores.
@@ -51,6 +57,8 @@ CLASSIFIED: dict[str, str] = {
     # A row declassified in place has its vectors written again under its new label; a row
     # moved to its target is queued for the embedding worker, as a copy is.
     "memory/app/declassify_places.py": WRITES_THE_VECTOR,
+    # The empty revision of a decision whose texts a removal stripped (`_retire_emptied`).
+    "memory/app/decision_current.py": RETIRES_ITS_VECTORS,
     # The removal of people tags from a decision's heads: a kept decision of a person
     # erasure, or a removal's plan for the versions of a mined decision.
     "memory/app/decision_purge.py": CHANGES_NO_SEARCHABLE_ROW,
@@ -112,11 +120,17 @@ def test_every_memory_insert_site_is_classified() -> None:
     assert inserting, "the scan found no loom.memory writer: the insert funnels were renamed"
     assert inserting - set(CLASSIFIED) == set(), (
         "a module inserts loom.memory rows and is not classified: say whether it writes "
-        "the vector, queues a stub, changes no searchable row or writes a type that is "
-        "never embedded"
+        "the vector, queues a stub, changes no searchable row, retires the key's vectors or "
+        "writes a type that is never embedded"
     )
     assert set(CLASSIFIED) - inserting == set(), "a classified module no longer inserts"
-    classes = {WRITES_THE_VECTOR, QUEUES_A_STUB, CHANGES_NO_SEARCHABLE_ROW, NEVER_EMBEDDED}
+    classes = {
+        WRITES_THE_VECTOR,
+        QUEUES_A_STUB,
+        CHANGES_NO_SEARCHABLE_ROW,
+        NEVER_EMBEDDED,
+        RETIRES_ITS_VECTORS,
+    }
     assert set(CLASSIFIED.values()) <= classes
 
 
@@ -406,3 +420,9 @@ async def test_a_written_row_is_queued_under_the_served_label_without_the_embedd
         ("a", "text-embedding-3-large")
     ]
     assert caplog.text == ""
+
+
+def test_a_module_that_retires_the_keys_vectors_calls_the_retirement() -> None:
+    for module, how in CLASSIFIED.items():
+        if how == RETIRES_ITS_VECTORS:
+            assert "retire_vectors_for_keys" in _calls(SERVER / module), module

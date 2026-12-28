@@ -189,6 +189,8 @@ built from it is right.
   width and at its renormalised DIMS-prefix, writes both reports and judges the prefix as
   `retrieval_gate.py --arm-field dims` does. It embeds the corpus once and keeps the
   vectors under `bench/datasets/vectors/`.
+  `--sign-codes DIMS` reads the same vectors and runs `sign_codes.py`: whether the int8
+  vectors of record and their sign codes keep the exact scan's top 10.
 - **`retrieval_gate.py`** — the paired verdict on a document-search ranking
   change: two `--out` reports of `knowledge_retrieval.py` or `beir_knowledge.py`,
   one measurement that differs in one arm (`--arm-field`, a request knob both reports
@@ -701,6 +703,13 @@ Latency, throughput and storage at scale.
   sentences that state their inputs, which `tests/unit/test_cost_per_million.py`
   holds to its output. Free: it reads committed files and calls nothing
   ([results](../docs/benchmarks/results.md#memory-at-scale)).
+- **`embedder_cost.py`** — what a self-hosted content embedder costs a million tokens on its
+  GPU, from a phase of batch calls alone, and its query embed's p50 and p99, from a phase of
+  single queries with no batch call in flight, sent through the content embedder's client
+  (`content_embedder`). It prices a million tokens at the GPU hour the command names and
+  judges them against its line; `--gpus 0` is a CPU run, which checks correctness only. No
+  Loom server; it spends only the endpoint's time
+  ([running](../docs/benchmarks/running.md#self-hosted-embedder-cost)).
 - **`web_cpu_per_op.py`** — the release check of the web tier's CPU: starts this
   checkout's web tier at one process and times each call's main-thread CPU for
   `memory.get`, `memory.set` of a new key and of a revision, and `memory.search`, one
@@ -728,6 +737,21 @@ Latency, throughput and storage at scale.
   behind, the spend cap or a server with auth off withholds the run. Spends: replayed
   assistant answers call the server's model, so `--spend-cap-usd` is required
   ([results](../docs/benchmarks/results.md#load-mix)).
+- **`documents_scale_class.py`** — the class run: per vector class, the values each
+  vector search method's settings take at a capacity class (`10m` or `100m`), measured
+  on a listed corpus against the exact scan, beside the load mix: the codes shortlist
+  multiplier, the scan thresholds from a fitted ladder, the graph's search settings,
+  loaded bytes and quantization, the probe-list settings, the part budget, the graph's
+  minimum scope, the filter settings and the scans' concurrent-read threshold; and at
+  class size the keyword and literal searches, the searches after a restart of one and
+  of every ClickHouse replica (through an operator's `--restart-command`), and an hour's
+  back-fill into a new graph namespace. Prints the plan; `--apply-settings` stores it
+  through the settings ops, with the value in force as `expected`, and writes the
+  restart settings to a file of its own (`--settings-file`) to merge into the server's.
+  A random or unlisted corpus is no evidence, and with `--admission` it stops the run.
+  Spends: probe queries are embedded with the corpus's model, so `--spend-cap-usd` is
+  required
+  ([results](../docs/benchmarks/results.md#class-run)).
 - **`graph_read_cost.py`** — what the graph reads cost: writes five namespaces
   straight into ClickHouse with the row builders the write path uses (a hub entity in
   100,000 of 1,000,000 co-occurrence pairs; 10,000,000 relations; both at a tenth of
@@ -1119,6 +1143,7 @@ Langfuse's run-comparison view shows which queries moved. Details:
 | Did `knowledge.search` document ranking regress?                               | `knowledge_retrieval.py` (labelled fixture, per query kind)                   |
 | Where does `knowledge.search` sit on a public passage-retrieval set?           | `beir_knowledge.py` (SciFact ≈ 5K passages; ingest embeds the corpus)         |
 | Does document search at a vector's prefix match its full width?                | `beir_knowledge.py --prefix-dims 1024` (no Loom server; embeds once)          |
+| Do int8 vectors of record and their sign codes keep the exact top 10?          | `beir_knowledge.py --sign-codes 1024` (no Loom server; embeds nothing)        |
 | Does Loom find what a baseline search system found, for the same people?       | `baseline_replay.py` (viewer tokens; only `--op search.query` may spend)      |
 | Are Loom's results as relevant as a baseline search system's, by a judge?      | `baseline_replay.py --judge` (paid; a human audit sample for a gate)          |
 | Which window size should each content class default to?                        | `window_classes.py` (two servers; each class's documents embedded per arm)    |

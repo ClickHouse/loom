@@ -60,8 +60,8 @@ class CodeIngestResult:
     kept_newer_files: int = 0
     kept_newer_deletes: int = 0
     kept_newer_dependents: int = 0
-    # Precomputed risk rows written for the commits' changed
-    # files and the files their calls reach; refreshes that failed
+    # Precomputed risk rows written for the commits' changed files and the files whose amp
+    # or callees their edges moved; refreshes that failed
     unit_risk_rows: int = 0
     unit_risk_failed: int = 0
     # The pass's units, planned up front and counted as done,

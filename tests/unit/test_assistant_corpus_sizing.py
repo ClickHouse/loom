@@ -123,7 +123,7 @@ def _run(
         return DECLARED
 
     monkeypatch.setattr(facet_reads, "declared", declared)
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     answer, events = run_answer(
         monkeypatch,
         question,
@@ -204,7 +204,7 @@ def test_an_aggregate_question_counts_with_sql_charts_the_rows_and_cites_the_sta
             return {"tables": [{"name": "docs", "columns": [{"name": "source_uri"}]}]}
         return {"memory": {"results": []}, "knowledge": {"results": []}}
 
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     chart = {"receipt": digest, "mark": "bar", "x": "month", "y": "n", "title": "Per month"}
     turns = [
         Turn(calls=[("loom_insights_query", {"sql": sql, "doc_sets": sets})]),

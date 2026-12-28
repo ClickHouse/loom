@@ -175,7 +175,7 @@ async def _plan(q: SearchQuery, ch: _CH | None = None) -> leg.MemoryLegPlan:
 
 def _asked(q: SearchQuery) -> int:
     """The candidates the read of a graph asks for, with no filter."""
-    count = vi.candidate_count(fact_limit(q), settings.vector_hnsw_rescore_multiplier)
+    count = vi.candidate_count(fact_limit(q.top_k), settings.vector_hnsw_rescore_multiplier)
     return min(2 * count, settings.vector_index_candidate_ceiling)
 
 

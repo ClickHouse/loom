@@ -10,6 +10,7 @@ under the ClickHouse authority.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from datetime import timedelta
 from typing import Any
@@ -100,7 +101,7 @@ async def test_version_and_history_writes_agree_with_the_authority(org: str) -> 
     assert v.action(report, key) == "version", report.records
     version, value, rid = await _agreed(org, key)
     current = (await v.records_of(org, NS, key))[rid]
-    assert current["record"]["outcome"] == v.FIVE and value == v.statement(current)
+    assert current["record"]["outcome"] == v.FIVE and json.loads(value) == v.statement(current)
 
     said = utc_now().replace(microsecond=0) - timedelta(days=1)
     report = await v.mine(org, NS, "design/old.md", v.doc(v.SEVEN), at=said)
@@ -130,4 +131,4 @@ async def test_retires_agree_with_the_authority(org: str, model: v.Model) -> Non
     report = await v.mine(org, NS, "design/b.md", v.BACKUPS)
     assert report.retired_sources == [key]
     _version, value, rid = await _agreed(org, key)
-    assert rid == v1 and value == v.statement((await v.records_of(org, NS, key))[v1])
+    assert rid == v1 and json.loads(value) == v.statement((await v.records_of(org, NS, key))[v1])

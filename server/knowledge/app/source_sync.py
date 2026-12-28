@@ -75,6 +75,19 @@ listed again and its written files are skipped by revision. A listing that outla
 pass budget writes nothing (no time is left to write), so a source's listing must fit in
 one pass; the item and walk bounds keep it there.
 
+A kind whose source reads several containers (a chat source's channels, a tracker
+source's projects, a code host source's repositories) records each one's outcome
+(`TurnResult.container`) in the sync state's `containers` (`source_containers`). A
+container that fails keeps its synced-through time and its copies and leaves the turn
+incomplete, so the stamp holds, while the others advance, the turn ends ok and the sync
+request it served is settled; a turn fails when every container failed. What else such
+a turn retires is the kind's: a tracker turn retires nothing without its whole list, a
+code host turn nothing of the failing repository, while a chat turn still applies the
+other channels' deletions and retires the channels the source dropped. A container with
+an item still waiting short of the give-up count keeps its time too: that item is not in
+Loom yet. A mirrored source's entries are under its mirror, and its namespace row keeps
+their earliest time, so a read's coverage holds it behind as the catalogue card does.
+
 A turn of a kind whose listing cannot report a removal, a move or a child record's edit
 ends with that kind's revalidation pass (`revalidation`), which hands the kind's
 revalidator its oldest-checked copies and retires nothing.
@@ -180,6 +193,7 @@ from server.knowledge.app import (
     source_gate,
     source_passes,
     source_profile,
+    source_state_notices,
     source_tiers,
     source_unread,
     suite_checks,
@@ -204,6 +218,7 @@ from server.knowledge.domain import (
     recording_scope,
     rolling,
     slack_follow,
+    source_containers,
     source_fields,
     transcripts,
 )
@@ -216,6 +231,12 @@ from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, source
 from server.knowledge.domain.mcp_worker_source import HINTED_AT, worker_copied
 from server.knowledge.domain.media import MediaCapabilities, MediaSourceRef
 from server.knowledge.domain.removals import Decided, Mechanism
+from server.knowledge.domain.source_containers import (
+    CONTAINER_ID_MAX,
+    CONTAINER_NAME_MAX,
+    ERROR_MAX,
+    ContainerHealth,
+)
 from server.knowledge.domain.source_controls import (
     RULES_UNREADABLE,
     TIER_MISMATCH,
@@ -429,6 +450,14 @@ class TurnMark(StrEnum):
     INCOMPLETE_SEARCH = "listing: incomplete search"
     ITEM_LOST = "listing: an item listed nothing"
     INCOMPLETE_RESULT = "listing: incomplete result"
+    # One container (a channel, a project, a repository) could not be read; the others
+    # went on.
+    CONTAINER_FAILED = "listing: a container could not be read"
+
+
+# The marks that are no reader's bound: the pass bound has its own reason, and a failed
+# container stopped only itself.
+_NOT_CUTS = frozenset({TurnMark.PASS_BOUND, TurnMark.CONTAINER_FAILED})
 
 
 class _Unread(Enum):
@@ -531,6 +560,9 @@ class TurnResult:
     # failed read waits as a fetch does, but one given up leaves no copy unconverted, as
     # the central copy serves the item. Never stored.
     covered_reads: set[str] = field(default_factory=set)
+    # The files that waited this turn short of the give-up count (`wait`): each keeps the
+    # synced-through time of the container it is listed under (`listed_in`).
+    waited: set[str] = field(default_factory=set)
     # Files whose write a required regression suite holds: id -> the record
     # (`hold_for_checks`). Read and stored with the waits.
     checks_held: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -552,6 +584,12 @@ class TurnResult:
     retry_granted_for: str | None = None
     # Every listed file was handled, so the stamp may move.
     complete: bool = True
+    # The turn failed or stopped short for a reason of its own, not a failed container's:
+    # it settles no sync request (`settles_request`). `fail` and `mark` set it, and a kind
+    # may decide it at the turn's end instead: a Slack turn sets it from its stop, from
+    # whether every readable channel failed and from whether it served a full request,
+    # whatever its failures and marks set.
+    unserved: bool = False
     # The newest revision the listing returned, capped at the listing's start.
     newest: str = ""
     full: bool = False
@@ -650,6 +688,42 @@ class TurnResult:
     # The id of this turn's pass record (`source_passes.PassRecord.pass_id`), one a turn:
     # not the sync loop's `Pass.pass_id`, which names a pass over every source.
     pass_id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    # The containers (channels, projects, repositories) the turn read, by id (`container`);
+    # the source's container ids now, None for a kind that keeps none or a turn that did
+    # not learn them; and the container each listed item is under, by item id.
+    # `_record_turn` merges them into the sync state's `containers`.
+    containers: dict[str, source_containers.Seen] = field(default_factory=dict)
+    container_ids: frozenset[str] | None = None
+    listed_in: dict[str, str] = field(default_factory=dict)
+    # The malformed stored container entries the record dropped (`_record_containers`).
+    containers_dropped: int = 0
+
+    def container(
+        self,
+        cid: str,
+        *,
+        name: str,
+        health: ContainerHealth,
+        synced_through: str | None = None,
+        error: str = "",
+    ) -> None:
+        """Record one container's outcome this turn; a later record of it keeps the time
+        an earlier one reached. A container that could not be read (`failing`,
+        `no_access`, `rate_limited`) marks the turn incomplete (`CONTAINER_FAILED`): the
+        stamp holds and the engine keeps that container's copies, while the status is
+        left to the turn-wide rules and the sync request is still settled, so one
+        container's failure fails no source and holds no request."""
+        key = cid[:CONTAINER_ID_MAX]
+        if synced_through is None and (prior := self.containers.get(key)) is not None:
+            synced_through = prior["synced_through"]
+        self.containers[key] = source_containers.Seen(
+            name=name[:CONTAINER_NAME_MAX],
+            health=health,
+            synced_through=synced_through,
+            error=error[:ERROR_MAX],
+        )
+        if health in source_containers.TROUBLED:
+            self.mark(TurnMark.CONTAINER_FAILED)
 
     def fail(self, status: str, error: str) -> None:
         """The turn ends `status` with `error`, as a pair: the first plain failure
@@ -658,6 +732,7 @@ class TurnResult:
         turn-wide status: a plain failure replaces it (`set_dependency_hold`). Nothing
         replaces `upstream_disabled` (`end_disabled`)."""
         self.complete = False
+        self.unserved = True
         if self.disabled is not None:
             return
         route_held = self.status == "dependency_hold" and not self.hold_stops
@@ -724,8 +799,11 @@ class TurnResult:
     def mark(self, why: TurnMark, *, bound: str = "") -> None:
         """Record why the turn stopped short, once: it keeps its stamp and retires
         nothing more. The pass bound goes first, with which of the pass's two bounds
-        it was (`bound`); the first one given stays."""
+        it was (`bound`); the first one given stays. A failed container leaves the
+        request to be settled (`settles_request`)."""
         self.complete = False
+        if why is not TurnMark.CONTAINER_FAILED:
+            self.unserved = True
         if why is TurnMark.PASS_BOUND:
             self.pass_bound = self.pass_bound or bound
         if why in self.marks:
@@ -736,6 +814,14 @@ class TurnResult:
             self.marks.append(why)
 
     @property
+    def settles_request(self) -> bool:
+        """The turn settles the sync request it served (`_write_state`): it is complete, or
+        only a failed container (`CONTAINER_FAILED`) keeps it from being. The other
+        containers were read, and one that keeps failing would otherwise hold the request
+        for as long as it fails; it still holds the stamp and retirements."""
+        return self.complete or (TurnMark.CONTAINER_FAILED in self.marks and not self.unserved)
+
+    @property
     def cut(self) -> bool:
         """The pass bound stopped the turn before every file was handled."""
         return TurnMark.PASS_BOUND in self.marks
@@ -744,12 +830,13 @@ class TurnResult:
     def cut_reason(self) -> str:
         """Which bound cut the turn short, one of `CUT_REASONS`; '' when it ran to its
         end. The pass bound leads, as it leads the error text: a listing mark is set
-        before any document is handled, so it would otherwise hide every pass cut."""
+        before any document is handled, so it would otherwise hide every pass cut. A
+        failed container cut nothing short: its entry in `containers` says so."""
         if self.pass_bound:
             return self.pass_bound
         if self.status == "rate_limited":
             return CUT_RATE_LIMITED
-        if any(mark is not TurnMark.PASS_BOUND for mark in self.marks):
+        if any(mark not in _NOT_CUTS for mark in self.marks):
             return CUT_READER_BOUND
         return ""
 
@@ -1874,7 +1961,8 @@ async def _end_turn(
 ) -> list[passes.PassRecord]:
     """What a turn records once it ran: what its gate learned, what its listing did not
     read when it ended a complete full listing (`_record_unread`, counted once its sync
-    state is written), and its sync state, and the records of its pass for the caller to
+    state is written), and its sync state, with a line naming the source when its record
+    dropped malformed container entries, and the records of its pass for the caller to
     insert. Its read of every copy is dropped then, since only the turn reads it and a
     pass keeps the turn's result through the next turn."""
     await _close_gate(gate, turn)
@@ -1886,6 +1974,12 @@ async def _end_turn(
     if summary is not None and recorded:
         source_unread.recorded(summary)
     turn.copies = None
+    if turn.containers_dropped:
+        log.info(
+            "knowledge_source_sync: %s: dropped %d malformed container entries",
+            _cursor_of(src),
+            turn.containers_dropped,
+        )
     return recorded
 
 
@@ -3999,11 +4093,13 @@ def wait(
     if (dep := failures.dependency_of_reason(reason)) is None:
         return _charge(f, turn, reason, error)
     turn.uncharged.append(_Uncharged(f, reason, error, dep, service, sent))
-    # The stamp waits as a charge would make it wait: a file the charge would give up
-    # leaves the turn whole, unless the turn's end holds the dependency.
+    # The stamp and the file's container time wait as a charge would make them wait: a
+    # file the charge would give up leaves the turn whole, unless the turn's end holds
+    # the dependency.
     entry = _waiting(turn, f)
     if (entry[1] + 1 if entry is not None else 1) < failures.GIVE_UP_PASSES:
         turn.complete = False
+        turn.waited.add(str(f["id"]))
     turn.streak += 1
     return "stop" if turn.streak >= failures.STREAK else "waiting"
 
@@ -4020,6 +4116,7 @@ def _charge(f: dict[str, Any], turn: TurnResult, reason: str, error: str) -> str
     turn.waits[file_id] = [revision, passes, reason]
     if passes < failures.GIVE_UP_PASSES:
         turn.fail("failed", error[:200])
+        turn.waited.add(file_id)
     elif file_id not in turn.covered_reads:
         turn.unconverted_for(reason)
     return "waiting"
@@ -4702,17 +4799,23 @@ async def _write_state(
     the turn started from (`_turn_start`), was made during the turn and stays. A mirrored
     source's namespace row keeps only its request, status, times and upstream hold: the
     rest is derived from the mirror's documents, so it goes under the mirror
-    (`mirror_state`).
-    A complete turn that served a request settles it (`_settle_request`). A source that
+    (`mirror_state`). A turn that served a request settles it
+    (`TurnResult.settles_request`, `_settle_request`), one whose only gap is a failed
+    container included. A source that
     holds no follow item as registered now keeps its follow keys cleared, whatever the
     turn resolved (`slack_follow.clear_follow_state`), and a recording source that lists
     meeting ids now keeps no keys of a walk by scope (`stale_walk_keys`); nor does a page
     store source whose workspace item an update removed during the turn keep its
     traversal's. A served source counts the documents the turn wrote by what started it
-    (`_count_hints`)."""
+    (`_count_hints`). A turn that moved the source into or out of a failing state sends
+    its notice once the state is written, whatever ends the call after it
+    (`source_state_notices`)."""
     read_detail = json_object(read.get("detail", ""))
     asked = read_detail.get("requested_at")
-    async with source_ops.sources_lease(src.org, src.namespace, wait_s=wait_s):
+    async with (
+        source_state_notices.sent_on_exit() as due,
+        source_ops.sources_lease(src.org, src.namespace, wait_s=wait_s),
+    ):
         with sequential_reads():
             fresh = await _registered(src)
             if fresh is None:
@@ -4722,9 +4825,8 @@ async def _write_state(
             )
             mirror_row = await mirror_state(src, turn.mirror) if turn.mirror else {}
             # A marker written since the turn's start cleared it: asked for again.
-            again = bool(asked and turn.complete and served(src)) and await request_markers.read(
-                src.org, src.namespace, src.name
-            )
+            settled = bool(asked and turn.settles_request and served(src))
+            again = settled and await request_markers.read(src.org, src.namespace, src.name)
         current = states.get(src.name) or {}
         unfollowed = follow_item(fresh.items) is None
         proposing = propose_item(fresh.items) is not None
@@ -4759,21 +4861,22 @@ async def _write_state(
             stamp = max(turn.newest, stamp if valid_stamp(stamp) else "")
             if turn.full:
                 detail["full_listed_at"] = now
-            if detail.get("requested_at") == asked:
-                for key in REQUEST_KEYS:
-                    detail.pop(key, None)
-                if asked:
-                    _settle_request(detail, turn, now, again=again)
+        if turn.settles_request and detail.get("requested_at") == asked:
+            for key in REQUEST_KEYS:
+                detail.pop(key, None)
+            if asked:
+                _settle_request(detail, turn, now, again=again)
         if recovery := _recovery_request(read_detail, detail, turn):
             detail.update(recovery)
-        await store.write_state(
-            src.org,
-            src.namespace,
-            src.name,
-            source_id=src.source_id,
-            state_value=stamp,
-            detail=detail,
-        )
+        with due.recorded(fresh, detail):
+            await store.write_state(
+                src.org,
+                src.namespace,
+                src.name,
+                source_id=src.source_id,
+                state_value=stamp,
+                detail=detail,
+            )
     return [_pass_record(src, read, turn, now, ended=ended)]
 
 
@@ -4911,19 +5014,21 @@ def _count_hints(detail: dict[str, Any], trigger: str, changed: int) -> None:
 
 
 def _settle_request(detail: dict[str, Any], turn: TurnResult, now: str, *, again: bool) -> None:
-    """What a complete turn leaves in `detail` once the request it served is cleared.
+    """What a turn leaves in `detail` once the request it served is cleared.
     Asked for `again` during the turn (a change notification that joined the request
     wrote its marker, `source_push.request_sync`): a plain request takes its place, so
-    an edit the turn's listing was too early for gets a turn of its own. A turn that
-    ended ok and neither wrote nor retired a document holds the source's next prompt
+    an edit the turn's listing was too early for gets a turn of its own. A complete turn
+    that ended ok and neither wrote nor retired a document holds the source's next prompt
     turn for a sync interval (`prompt_not_before`): requests that concern none of its
     documents start one turn per interval. The hold is left as it is by every other
-    turn, ended by one that wrote or retired a document or left a leg's work for the next
-    turn (`continues`), and never set once another request was made during the turn,
-    which only a person's request can be."""
+    turn, one with a failed container included, whose unread container may hold what
+    the next request is for; it is ended by one that wrote or retired a document or left
+    a leg's work for the next turn (`continues`), and never set once another request was
+    made during the turn, which only a person's request can be."""
     if again:
         detail["requested_at"] = source_ops._request_stamp()
-    if turn.status == "ok" and not (turn.changed or turn.removed or turn.continues):
+    idle = not (turn.changed or turn.removed or turn.continues)
+    if turn.complete and turn.status == "ok" and idle:
         detail["request_idle_at"] = now
 
 
@@ -4981,6 +5086,7 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str, *, transcri
     detail.update(turn.kind_state)
     _add_count(detail, rolling.REDERIVED_KEY, turn.rederived)
     _add_count(detail, rolling.REDERIVE_QUEUED_KEY, turn.rederive_queued)
+    _record_containers(detail, turn, now)
     blocked = merge_blocked(detail.get("blocked"), checked=turn.block_checked, found=turn.blocked)
     if blocked:
         detail["blocked"] = blocked
@@ -5075,6 +5181,27 @@ def _ends_full_listing(turn: TurnResult, detail: Mapping[str, Any]) -> bool:
     )
 
 
+def _record_containers(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
+    """The turn's container records merged into the sync state's `containers`: a
+    container with an item that waited this turn keeps its synced-through time, and each
+    container recorded `ok` counts its items given up (`failures.given_up`). A malformed
+    stored entry is dropped, never raised on, and counted on the turn
+    (`containers_dropped`) for `_end_turn` to log with its source. A turn that records
+    none and learned none (a kind that keeps none, or one that failed before its listing)
+    leaves the stored entries as they are."""
+    if turn.container_ids is None and not turn.containers:
+        return
+    key = source_containers.CONTAINERS
+    held = {cid for item in turn.waited if (cid := turn.listed_in.get(item)) is not None}
+    containers, turn.containers_dropped = source_containers.merge(
+        detail.get(key), turn.containers, turn.container_ids, now=now, held=held
+    )
+    if turn.waits_read:
+        given_up = [file_id for file_id, w in turn.waits.items() if failures.given_up(w)]
+        source_containers.count_failing(containers, turn.containers, given_up, turn.listed_in)
+    detail[key] = containers
+
+
 async def mirror_state(src: KnowledgeSource, mirror: str) -> dict[str, str]:
     """A mirrored source's own sync state: under its mirror and id, so a source added
     again under the name starts afresh and the namespace's erasure takes it with the
@@ -5130,16 +5257,18 @@ async def _write_mirrored_state(
     (`LAST_OK_AT`), each a time and nothing else, until a turn records another, and the
     `disabled` record of a turn that ended `upstream_disabled`. It keeps the upstream
     hold the turn recorded too, the dependency and its times, so a pass skips the source
-    as it skips a namespace source (`_upstream_held`). A source that holds no follow item
-    as registered now (`unfollowed`) keeps its follow keys cleared in both rows. A
-    recording source's walk keeps its progress there too (`recording_scope.SHOWN_KEYS`),
-    days, counts and times that name no user, and the turn's transcription codes, without
-    their counts (`transcription_codes`). Neither row keeps the keys `_write_state` drops
-    of a namespace source (`stale`, from `stale_walk_keys`). The mirror row keeps the
-    turn's stamp. The namespace row keeps when a full listing last and first completed,
-    times the mirror row holds. So do the pass's records: its namespace's holds the codes
-    and times, its mirror's the counts too; a turn that wrote no mirror row ended no
-    listing."""
+    as it skips a namespace source (`_upstream_held`), and the earliest synced-through time
+    of the containers recorded under the mirror (`source_containers.SYNCED_THROUGH`), which
+    a read's coverage reads there, until a turn that knows its mirror records it again. A
+    source that holds no follow item as registered now (`unfollowed`) keeps its follow
+    keys cleared in both rows. A recording source's walk keeps its progress there too
+    (`recording_scope.SHOWN_KEYS`), days, counts and times that name no user, and the
+    turn's transcription codes, without their counts (`transcription_codes`). Neither row
+    keeps the keys `_write_state` drops of a namespace source (`stale`, from
+    `stale_walk_keys`). The mirror row keeps the turn's stamp. The namespace row keeps when
+    a full listing last and first completed, times the mirror row holds. So do the pass's
+    records: its namespace's holds the codes and times, its mirror's the counts too; a
+    turn that wrote no mirror row ended no listing."""
     now = _now_iso()
     ended = False
     stored = json_object(current.get("detail", ""))
@@ -5151,6 +5280,7 @@ async def _write_mirrored_state(
         *recording_scope.SHOWN_KEYS,
         "last_full_at",
         FIRST_FULL_KEY,
+        source_containers.SYNCED_THROUGH,
     )
     shown: dict[str, Any] = {k: stored[k] for k in kept if k in stored}
     asked = json_object(read.get("detail", "")).get("requested_at")
@@ -5187,7 +5317,7 @@ async def _write_mirrored_state(
         and since["since"]
     ):
         shown[PENDING_OLDEST] = {"since": since["since"]}
-    if turn.complete and shown.get("requested_at") == asked:
+    if turn.settles_request and shown.get("requested_at") == asked:
         for key in REQUEST_KEYS:
             shown.pop(key, None)
     if turn.mirror:
@@ -5203,6 +5333,10 @@ async def _write_mirrored_state(
                 shown[key] = at
         for key in stale:
             detail.pop(key, None)
+        floor = source_containers.synced_through(detail.get(source_containers.CONTAINERS))
+        shown.pop(source_containers.SYNCED_THROUGH, None)
+        if floor is not None:
+            shown[source_containers.SYNCED_THROUGH] = floor.isoformat()
         # The turn's stamp, moved as a namespace source's is: a turn that lists changes
         # since its last listing reads it (`source_sync_mirror.in_mirror`).
         stamp = mirror_row.get("state_value", "")

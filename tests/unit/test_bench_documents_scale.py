@@ -259,6 +259,9 @@ def test_the_shape_is_the_declared_counts() -> None:
     assert full.chunk_rows == 1_500_000 + 900_000 + 300_000
     rows = ds._rows_sql(0, 10, 4, 3)
     assert "if(d < 4, 0, 1 + (d - 4) % 11)" in rows and "range(15)" in rows
+    # Each narrow source takes the documents after the one before it.
+    narrow = ds._rows_sql(0, 10, 100, 1, narrow=(10, 1))
+    assert "if(d < 100, 0, if(d < 110, 1, if(d < 111, 2, 3 + (d - 111) % 9)))" in narrow
 
 
 def test_a_missed_bar_exits_non_zero(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
@@ -722,6 +725,11 @@ def test_a_backfill_writes_its_batches_and_reports_each_outcome() -> None:
     uris = sorted(e["source_uri"] for b in sent for e in b["entries"])
     assert uris == sorted(f"{ds.LARGEST}doc{n}" for n in range(15))  # every call new ones
     assert sorted(outcomes) == ["429:org", "ConnectError", "ok", "ok", "ok"]
+
+
+def test_a_backfill_writes_into_the_namespace_it_is_given() -> None:
+    sent, _outcomes, _loop = _backfill(namespace="class-backfill-1")
+    assert {b["namespace"] for b in sent} == {"class-backfill-1"}
 
 
 def test_a_wrapped_backfill_replaces_its_addresses_and_a_stopped_one_sends_nothing() -> None:

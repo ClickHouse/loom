@@ -575,6 +575,50 @@ export interface CodeCompilerTier {
   note: string;
 }
 
+export type CodeRepoChange =
+  | { access_token: string }
+  | { depends_on: string[] }
+  | { forge: "" | "git" | "forgejo" }
+  | { org_readable: boolean };
+
+export function updateCodeRepo({ org, namespace }: CodeId, change: CodeRepoChange) {
+  return post<{ refresh_pending: boolean; effective_within_s: number }>("/v1/code.repo.update", {
+    org,
+    namespace,
+    ...change,
+  });
+}
+
+export type CodeSettingApplies = "at_once" | "next_pass" | "remove_add" | "configuration" | "never";
+
+/** What a repository entry says about itself, as `code.index_status` answers it. */
+export interface CodeRepoSettings {
+  source: "config" | "registry";
+  remote: string;
+  branch: string;
+  forge: string;
+  depends_on: string[];
+  org_readable: boolean;
+  trunk: boolean;
+  scip_producer: string;
+  scip_extra_producers: string[];
+  scip_ts_projects: string[];
+  path_prefixes: string[];
+  exclude: string[];
+  exclude_generated: boolean;
+  embed_exclude: string[];
+  include_contrib: boolean;
+  include_contrib_paths: string[];
+  ignore_file: string;
+  embed_reuse_from: string;
+  git_extra_branches: string;
+  git_fetch_pr_heads: boolean;
+  indexer: string;
+  access_token_stored: boolean;
+  applies: Record<string, CodeSettingApplies>;
+  at_default: string[];
+}
+
 export interface CodeIndexStatus extends Omit<CodeRepoSummary, "indexed_at"> {
   scip_commit: string;
   scip_commit_py: string;
@@ -582,12 +626,13 @@ export interface CodeIndexStatus extends Omit<CodeRepoSummary, "indexed_at"> {
   compiler_tiers: CodeCompilerTier[];
   pr_cursor: string;
   last_refresh_detail: string;
-  /** Deployment-level read rule (LOOM_CODE_ORG_READABLE): when true, every
-   *  org principal reads this entry regardless of namespace visibility. */
+  /** The entry's org-wide read rule as of the cached status. The settings
+   *  on a full answer hold the value as of this request. */
   org_readable?: boolean;
   path_prefixes: string[];
   state: Record<string, { value: string; detail: string; updated_at: string }>;
   workers: Record<string, CodeWorkerStatus>;
+  settings?: CodeRepoSettings | null;
 }
 
 export async function codeIndexStatus(id: CodeId, opts: RequestOpts = {}): Promise<CodeIndexStatus> {

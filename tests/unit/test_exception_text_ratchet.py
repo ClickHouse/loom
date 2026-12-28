@@ -15,11 +15,16 @@ attribute kept unformatted (`error=e.stderr`), an alias formatted after the hand
 ends or bound inside a logging call, `traceback` or `sys` imported under another
 name, a serialiser that stringifies it (`json.dumps(..., default=str)`,
 `Template.substitute`), and a reviewed site swapped for a new one in the same file
-are not caught, so review those by hand. CH-free."""
+are not caught, so review those by hand.
+
+The last two cases are a separate scan: no message writes a possessive ending directly
+after a quoted value (`test_no_message_puts_a_possessive_ending_after_a_quoted_value`).
+CH-free."""
 
 from __future__ import annotations
 
 import ast
+import re
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -523,3 +528,45 @@ except Exception:
     assert names == frozenset()
     found = [n for st in handler.body for n in _outside_logging(st) if _quotes(n, names)]
     assert len(found) == 2
+
+
+# A possessive ending directly after a quoted value: `{name!r}'s`, `{quoted_name(x)}'s`,
+# `{quoted_scope(org, ns)}'s` or `'{name}''s` in a string, the ending written `'s` or `\'s`.
+_POSSESSIVE_AFTER_VALUE = re.compile(r"(?:!r\}|quoted_\w+\([^{}]*\)\}|'\{[^{}]*\}')\\?'s\b")
+
+
+def test_no_message_puts_a_possessive_ending_after_a_quoted_value() -> None:
+    """The text Loom keeps for a failed call ends at the first quote mark of a line whose
+    marks do not pair (`event_args.bounded_error`), and `org 'acme''s claim` is such a
+    line: the stored text would lose the words that say what was refused. Fails when a
+    module under `server/`, `source_worker/`, `extractor/` or the Python SDK writes one:
+    name the value with `of` instead (`the claim of org 'acme'`)."""
+    found = [
+        f"{path.relative_to(ROOT)}:{number}"
+        for top in ("server", "source_worker", "extractor", "sdk/python/loom")
+        for path in sorted((ROOT / top).rglob("*.py"))
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+        if _POSSESSIVE_AFTER_VALUE.search(line)
+    ]
+    assert not found, (
+        "a possessive ending follows a quoted value, so the stored error text ends at its "
+        f"first quote mark; name the value with `of` (`the claim of org 'acme'`): {found}"
+    )
+
+
+def test_the_possessive_scan_reads_a_quoted_value_and_leaves_a_bare_name() -> None:
+    hit = (
+        'f"org {name!r}\'s claim"',
+        'f"{quoted_name(cfg.ns)}\'s grants"',
+        "f\"cell '{cell}''s row\"",
+        'f"{quoted_name(naming.target_of(ns))}\'s rows"',
+        'f"{quoted_scope(org, ns)}\'s grants"',
+        "f'org {name!r}\\'s \"own\" claim'",
+    )
+    clean = (
+        'f"{name}\'s rows"',
+        '"this cell\'s Postgres"',
+        'f"the claim of org {name!r} is spent"',
+    )
+    assert all(_POSSESSIVE_AFTER_VALUE.search(line) for line in hit)
+    assert not any(_POSSESSIVE_AFTER_VALUE.search(line) for line in clean)

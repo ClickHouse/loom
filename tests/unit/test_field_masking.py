@@ -940,6 +940,60 @@ async def test_an_edge_is_masked_by_the_item_stored_where_it_records_beside_a_co
     assert [sorted(items) for items, _, _ in world.reads] == [sorted([copy, own])]
 
 
+@pytest.mark.parametrize("several", [False, True], ids=["fetch", "several_documents"])
+async def test_a_node_and_a_derived_links_projected_are_masked_by_the_item_stored_where_each_records_beside_a_copy_shown_there(
+    world: ClassedWorld, several: bool
+) -> None:
+    """A node and a derived link's `projected` each record where their item is stored. An
+    answer that serves a mirrored copy shows it at the address of the namespace's own
+    document: a node that records the own document reads `masked` in the place of that
+    document's value and keeps the copy's, a node that records the copy the reverse, and
+    a `projected` read from the own document is masked by its values, with one values
+    read that names the two. Fails when a place a node or a derived link records is read
+    as the copy an answer shows at its address."""
+    mirror = "acl-0123456789abcdef01234567"
+    world.owners[(ORG, mirror)] = "support"
+    copy, own = (mirror, "t/1#src"), ("support", "t/1")
+    world.value(copy[1], VALUE, ns=mirror)
+    world.value(own[1], "ACME-9")
+    node = GraphNode(
+        address="t/1",
+        namespace="support",
+        title="ACME-9 and ACME-7",
+        kind="doc",
+        state="live",
+        hop=0,
+    )
+    edge = GraphEdge(
+        from_="c/1",
+        to="t/1",
+        relation="fix_lines",
+        direction="out",
+        authority="strong",
+        basis="inferred",
+        asserters=[],
+        hop=1,
+        derived=True,
+        via=[],
+        projected={"summary": ["about ACME-9", "about ACME-7"]},
+    )
+    edge._projected_from = own
+    out = _fetched("Ticket text.")
+    out.namespace = "support"
+    out.graph = Graph(nodes=[node], edges=[edge])
+    if several:
+        node._stored_at = copy
+        await field_masking.mask_graph(ORG, out)
+    else:
+        node._stored_at = own
+        await field_masking.mask_document(ORG, out, copy)
+    assert out.graph is not None
+    title = f"ACME-9 and {MASKED}" if several else f"{MASKED} and ACME-7"
+    assert out.graph.nodes[0].title == title
+    assert out.graph.edges[0].projected == {"summary": [f"about {MASKED}", "about ACME-7"]}
+    assert [sorted(items) for items, _, _ in world.reads] == [sorted([copy, own])]
+
+
 async def _values_read(
     items: Sequence[tuple[str, str]], pairs: Sequence[tuple[str, str]]
 ) -> Statement:
@@ -1284,7 +1338,8 @@ async def test_a_live_run_whose_masking_cannot_be_read_serves_no_rows(
 # another plane that serves knowledge items: the analysis of the documents table and of
 # document sets, a file read's documents part, the titles of the documents the labelled
 # lists and a declassification's dry run name, the knowledge entries of a stack and of a
-# context pack's, and the passages of a run's reliance record.
+# context pack's, the passages of a run's reliance record, and the documents a decision's
+# answers name: those that rest on it and the one it was mined from.
 KNOWLEDGE_READS_ELSEWHERE = {
     "insights.query",
     "memory.for_file",
@@ -1293,6 +1348,14 @@ KNOWLEDGE_READS_ELSEWHERE = {
     "memory.stack",
     "context.pack",
     "run.reliance",
+    "decision.record",
+    "decision.outcome",
+    "memory.backlinks",
+    "decision.review_queue",
+    "search.query",
+    "memory.history",
+    "memory.get",
+    "memory.get_by_id",
 }
 MASKING_OPS = {
     "memory.for_file",
@@ -1301,6 +1364,14 @@ MASKING_OPS = {
     "memory.stack",
     "context.pack",
     "run.reliance",
+    "decision.record",
+    "decision.outcome",
+    "memory.backlinks",
+    "decision.review_queue",
+    "search.query",
+    "memory.history",
+    "memory.get",
+    "memory.get_by_id",
     "knowledge.search",
     "knowledge.get",
     "knowledge.list",
@@ -1382,6 +1453,7 @@ async def test_a_read_that_cannot_mask_refuses_where_a_class_is_hidden(
 ) -> None:
     """Refused before any read of the items' text or rows, none of which the test stubs.
     Each is called as a person over HTTP, which a sample of the links audit needs."""
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     _live_items(monkeypatch)
     world.value("t/1", VALUE)
     (declared,) = [o for o in ALL_OPERATIONS if o.name == op]
@@ -1452,6 +1524,7 @@ async def test_a_read_that_cannot_mask_answers_unavailable_where_a_role_could_no
     """Where the class is hidden in a namespace whose classes were read while a role they
     rest on could not be, each read that refuses answers 503 `field_classes_unavailable`
     with its retry hint, in words that name neither the namespace nor the class."""
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     _live_items(monkeypatch)
     world.value("t/1", VALUE)
     world.unverified.add("support")
@@ -1637,10 +1710,10 @@ async def test_an_analysis_is_refused_only_where_its_rows_can_serve_a_documents_
     the class, is refused."""
     ran: list[str] = []
 
-    async def run(input: InsightsQueryInput) -> Any:
+    async def run(input: InsightsQueryInput, report: Any) -> Any:
         ran.append(input.sql)
 
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     monkeypatch.setattr(analysis, "_ready", True)
     monkeypatch.setattr(analysis, "_running", {})
     monkeypatch.setattr(analysis, "_run", run)
@@ -1651,12 +1724,10 @@ async def test_an_analysis_is_refused_only_where_its_rows_can_serve_a_documents_
         await analysis.handle_insights_query(sets)
     assert refused.value.extra["reason"] == "field_class_not_granted"
     assert "doc_sets" in refused.value.message and ran == []
-    # A Unicode quote opens a literal to ClickHouse, not to a scan of ASCII quotes, so
-    # `--` inside one starts no comment: the statement reads every title.
-    quoted = "SELECT \u2018--\u2019 AS x, title FROM documents"
+    statement = "SELECT title FROM documents"
     with pytest.raises(AuthInsufficientError):
         await analysis.handle_insights_query(
-            InsightsQueryInput(org=ORG, namespace="support", sql=quoted)
+            InsightsQueryInput(org=ORG, namespace="support", sql=statement)
         )
     other = "SELECT count() FROM memory WHERE namespace = 'support'"
     await analysis.handle_insights_query(

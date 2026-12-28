@@ -32,6 +32,7 @@ _LOOM_TERMS: Final = re.compile(r"\bloom\b|\bLOOM_[A-Z0-9_]+\b", re.I)
 ROSTER: Final[frozenset[str]] = frozenset(
     {
         "search.query",
+        "knowledge.query",
         "knowledge.get",
         "insights.catalog",
         "insights.query",
@@ -46,16 +47,6 @@ ROSTER: Final[frozenset[str]] = frozenset(
         "code.symbol",
     }
 )
-# What a corpus answer is also offered when a source of its namespace declares facets:
-# counts and summaries of documents by facet value.
-FACET_ROSTER: Final[frozenset[str]] = frozenset({"knowledge.query"})
-
-
-def roster(*, facets: bool = False) -> frozenset[str]:
-    """The tools a corpus answer is offered: `ROSTER`, and `FACET_ROSTER` too when a
-    source of its namespace declares `facets`. Both are namespace facts, never the
-    question, so the tool list stays the same whatever is asked."""
-    return ROSTER | FACET_ROSTER if facets else ROSTER
 
 
 def plan(question: str) -> context.Plan:
@@ -77,4 +68,4 @@ def plan(question: str) -> context.Plan:
     return planned
 
 
-__all__ = ["CORPUS_CARDS", "FACET_ROSTER", "ROSTER", "plan", "roster"]
+__all__ = ["CORPUS_CARDS", "ROSTER", "plan"]

@@ -570,6 +570,60 @@ describe("a GitHub source's edit", () => {
     expect(vi.mocked(updateKnowledgeSource).mock.calls[0]?.[2]).toEqual({ add_items: [{ ...held, pulls: true }] });
   });
 
+  // Fails when a repository Edit items adds leaves out the pull requests or ignore lists
+  // the form gives it, as Add a source gives a new source's repositories.
+  it("adds a repository with the pull requests and filters the form gives the added ones", async () => {
+    const { onClose } = open(GITHUB);
+    fireEvent.input(screen.getByLabelText(/^Repositories to add/), { target: { value: "acme/web" } });
+    await userEvent.click(screen.getByRole("switch", { name: "Pull requests" }));
+    const filters = screen.getByRole("group", { name: "Leave out, in every repository added (comma-separated)" });
+    const labels = within(filters).getByRole("textbox", { name: "Issues with these labels" });
+    fireEvent.change(labels, { target: { value: Array.from({ length: 51 }, (_, i) => `l${i}`).join(", ") } });
+    expect(screen.getByText(/An ignore list holds at most 50 entries\./)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
+    fireEvent.change(labels, { target: { value: "wontfix, duplicate" } });
+    await review();
+    expect(await screen.findByText(/1 repository to add/)).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(vi.mocked(updateKnowledgeSource).mock.calls[0]?.[2]).toEqual({
+      add_items: [
+        { type: "repository", owner: "acme", name: "web", pulls: true, ignore_labels: ["wontfix", "duplicate"] },
+      ],
+    });
+  });
+
+  // Fails when a held repository's changed filters are not sent, or its other fields are
+  // dropped from the item that replaces it.
+  it("changes a held repository's filters by sending its whole item with the new lists", async () => {
+    const held = {
+      type: "repository",
+      id: "acme/api",
+      owner: "acme",
+      name: "api",
+      pulls: true,
+      ignore_labels: ["wontfix"],
+      ignore_issue_authors: ["release-bot"],
+    };
+    const { onClose } = open({ ...GITHUB, items: [held] });
+    const filters = screen.getByRole("group", { name: "Leave out, in acme/api (comma-separated)" });
+    expect(within(filters).getByRole("textbox", { name: "Issues with these labels" })).toHaveValue("wontfix");
+    fireEvent.change(within(filters).getByRole("textbox", { name: "Issues with these labels" }), {
+      target: { value: "wontfix, duplicate" },
+    });
+    fireEvent.change(within(filters).getByRole("textbox", { name: "Issues opened by these logins" }), {
+      target: { value: "" },
+    });
+    await review();
+    expect(await screen.findByText(/filters changed for acme\/api/)).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    const { ignore_issue_authors: _, ...kept } = held;
+    expect(vi.mocked(updateKnowledgeSource).mock.calls[0]?.[2]).toEqual({
+      add_items: [{ ...kept, ignore_labels: ["wontfix", "duplicate"] }],
+    });
+  });
+
   it("names the stored pull requests that turning them off removes", async () => {
     const held = { type: "repository", id: "acme/api", owner: "acme", name: "api", pulls: true };
     const off =
@@ -766,6 +820,54 @@ describe("a GitHub source's edit", () => {
         kind_options: { board_rules: ["Roadmap *", "Plan *"] },
       });
     });
+
+    // Fails when an answer that ignored the options closes the dialog as saved, or leaves
+    // the form without the change for Save to send again.
+    it("keeps board rules an older server ignored, says so, and sends them again", async () => {
+      vi.mocked(updateKnowledgeSource).mockResolvedValueOnce({ ...UPDATED, ignored_args: ["kind_options"] });
+      const { onClose, onUpdated } = open(withBoards());
+      fireEvent.input(screen.getByLabelText(/^Board rules/), { target: { value: "Plan *" } });
+      await review();
+      const save = await screen.findByRole("button", { name: "Save changes" });
+      await userEvent.click(save);
+      expect(await screen.findByText(/the source's options/)).toBeVisible();
+      expect(onClose).not.toHaveBeenCalled();
+      expect(onUpdated).not.toHaveBeenCalled();
+      expect(screen.getByLabelText(/^Board rules/)).toHaveValue("Plan *");
+      expect(save).toBeEnabled();
+      await userEvent.click(save);
+      await waitFor(() => expect(onClose).toHaveBeenCalled());
+      expect(vi.mocked(updateKnowledgeSource).mock.calls.map((call) => call[2])).toEqual([
+        { kind_options: { board_rules: ["Plan *"] } },
+        { kind_options: { board_rules: ["Plan *"] } },
+      ]);
+    });
+  });
+
+  // Fails when a refused save drops the checklist its refusal carries, which Add a source
+  // shows for a refused check.
+  it("shows the checklist a refused save carries", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "ada", org: "acme", roles: ["admin"] } });
+    const refusal = unattested();
+    refusal.detail.checks = [
+      { name: "credential", outcome: "passed", detail: "The installation reads acme." },
+      { name: "private_repositories", outcome: "refused", detail: "acme/secret is private." },
+    ];
+    vi.mocked(updateKnowledgeSource).mockRejectedValueOnce(refusal);
+    open(GITHUB);
+    fireEvent.input(screen.getByLabelText(/^Repositories to add/), { target: { value: "acme/secret" } });
+    await review();
+    await userEvent.click(await screen.findByRole("button", { name: "Save changes" }));
+    const checks = await screen.findByRole("list", { name: "Checks" });
+    expect(
+      within(checks)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual([
+      "Credential: Passed. The installation reads acme.",
+      "Private repositories: Refused. acme/secret is private.",
+    ]);
+    expect(await axeViolations(document.body)).toEqual([]);
   });
 
   it("tells a repository whose installation cannot read pull requests, and sends nothing for it", () => {

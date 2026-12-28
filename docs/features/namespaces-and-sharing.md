@@ -1130,15 +1130,16 @@ What its members can then count on:
   carries that repository's `repo:<id>` tag, so it is not printed for a file of the same
   path in another repository; a rule with no `repo:` tag holds for the path wherever it is.
 
-Two figures say whether the team uses it, and both need `viewer`. The writers and new
-memories of each week come from [`insights.query`](../reference/operations/insights.md#insightsquery)
-over the `memory` table:
+Two figures say whether the team uses it, and both need `viewer`. The weekly counts
+of writers and new memories use [`insights.query`](../reference/operations/insights.md#insightsquery)
+over the `memory` table. This example requires a full server with
+`LOOM_CH_ANALYSIS_ENABLED=true`.
 
 ```python
 from loom import Agent
 
 WRITERS_BY_WEEK = """
-SELECT toStartOfWeek(created_at, 1) AS week, uniqExact(actor) AS writers, count() AS memories
+SELECT toStartOfWeek(created_at) AS week, uniqExact(actor) AS writers, count() AS memories
 FROM memory
 WHERE status IN ('active', 'conflicted')
 GROUP BY week
@@ -1623,9 +1624,11 @@ by default, at most 100), why its rows wait (`reason`), the operation and role t
 settle one (`settle_op`, `settle_role`), the lowest role that may list it
 (`listing_role`), and `capped` when its read stopped at a scan cap, so that `total` is a
 floor. On the assistant connection `truncated` is also set when rows of the kind were
-dropped to fit the tool result bound, and an answer that lists rows carries each kind it
-lists no row of as its counts, without `reason`, `settle_op`, `settle_role` and
-`listing_role` ([the assistant toolset](../reference/mcp.md#the-assistant-toolset)). An
+dropped to fit the tool result bound, an answer that lists rows carries each kind it lists
+no row of as its counts, without `reason`, `settle_op`, `settle_role` and `listing_role`,
+and an answer that lists no rows leaves each null count out of every kind and, where it is
+over the bound, carries kinds as their counts until it fits, the kinds with nothing
+waiting first ([the assistant toolset](../reference/mcp.md#the-assistant-toolset)). An
 item names one row by its key, id, version and identity columns, with
 `source_class`, `sensitivity` and `updated_at`, and never carries its value. Under every
 kind it also carries who verified the row and when (`verified_by`, `verified_at`): empty
@@ -1802,7 +1805,14 @@ its owner tags, never by a name. Each
 entry has `target_kind` `memory`, `state` `open`, in `open_count` the person's open
 decisions, in `waiting_since` the oldest one's said time, in `target_key`, `agent` and
 `ref` that decision's key, writer agent and id, which `loom review show` reads, and in
-`label` the owner's name as its record quotes it. Besides `entity_suggestion`, no other
+`label` the owner's name as its record quotes it. The entry names in `source_class` the
+class that name is read by: the copied class (`imported` or `external`) of a decision
+copied from outside Loom, and `imported` when a source named the owner, quoted from it or
+read from its own field, or when its record stores no basis for the owner. Over MCP the
+label of such an entry is fenced
+([provenance](provenance.md#copied-text-reaching-a-model)). An entry whose owner a writer
+or a person signed in named, on a decision written in Loom, carries no `source_class`,
+and neither does one whose record quotes no owner. Besides `entity_suggestion`, no other
 kind's entry carries `open_count`. `loom worklist` names
 `loom review list --kind owner_inactive`, which lists every open decision whose owner
 left. The dashboard's Decisions tab lists each entry above its rows ("Dana Lee left. 3
@@ -3121,7 +3131,10 @@ The guide reaches agents without being asked for:
   each namespace's writers wrote its guide and that a guide cannot change the answer's
   tools, reach or limits. The guides share `assistant_guide_chars` (8,000 characters by
   default; 0 leaves them out), each cut to an equal share of what the shorter ones left
-  when they do not all fit. A save shows in answers within a minute
+  when they do not all fit. When the bound cannot hold each guide's name, fence and 200
+  characters of its text with the cut note (the whole text of a shorter one), the last
+  guides are left out and a line counts them, from about 25 long guides at the default.
+  A save shows in answers within a minute
   ([corpus context](../architecture/assistant.md#corpus-context)).
 
 The MCP `initialize` instructions omit the guide. An explicit `loom_activate` call

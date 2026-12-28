@@ -51,7 +51,6 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from server.core.input_bounds import ClosedModel
 from server.core.read_envelope import Applied
 from server.core.vectors.index.classes import Method, VectorClass
 from server.core.vectors.index.methods import MethodPhase
@@ -368,7 +367,8 @@ class ScopeStatus(BaseModel):
     # check of the serving generation or of a build under way or failed, so null while a
     # ready build serves no generation.
     recall: float | None = None
-    # ivf: the clusters of the serving generation; null at generation 0.
+    # ivf: the clusters of the generation the build keeps, which searches read only
+    # while `serving` is ivf, never at budget 0; null at generation 0.
     clusters: int | None = None
     # ivf: the serving centroid generation; 0 while the copy is read as one cluster.
     generation: int | None = None
@@ -416,7 +416,10 @@ class ScopeStatus(BaseModel):
     # The clusters of a scope configured or serving ivf.
     ivf: VectorIvfStatus | None = None
     # Method -> the sentence a set to it is refused with now, whatever the scope's
-    # size: a deployment state, or clusters over a graph still in place. Admin only.
+    # size: a method the class does not serve, a graph of an agent's scope, a
+    # deployment state, or a graph or clusters a set queues at budget 0. Memory's
+    # `chunks` holds none, and the mirror's graph and clusters carry its remedy
+    # sentence. Admin only.
     refused: dict[str, str] = Field(default_factory=dict)
     warnings: list[ScopeWarning] = Field(default_factory=list, max_length=16)
     # What the threshold watch last found of the scope, for an admin of the namespace. Null
@@ -481,7 +484,7 @@ class VectorSearchSetOutput(VectorSearchStatusOutput):
     applied: list[Applied] = Field(default_factory=list, max_length=2)
 
 
-class VectorSearchReportInput(ClosedModel):
+class VectorSearchReportInput(BaseModel):
     """List the vector scopes past their method's report share, or whose graph is not
     helping their searches, ranked by their share of the deployment's scan CPU."""
 

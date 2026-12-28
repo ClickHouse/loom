@@ -1573,6 +1573,19 @@ test("active paths leave the checkout only for compact searches in the same scop
   assert.ok(!("focus_paths" in seen.at(-1).body));
 });
 
+test("active paths are scoped by the token's jti, so another signature over it keeps them", async (t) => {
+  const jwt = (jti, signature) => `e30.${Buffer.from(JSON.stringify({ jti })).toString("base64url")}.${signature}`;
+  const { post, ask, seen, env, index } = await focused(t, { LOOM_API_KEY: jwt("one", "first") });
+  assert.deepEqual(await post(), SILENT);
+  env.LOOM_API_KEY = jwt("one", "second");
+  await ask(structural);
+  assert.deepEqual(seen.at(-1).body.focus_paths, ["a.cpp"]);
+  env.LOOM_API_KEY = jwt("two", "first");
+  index();
+  await ask(structural);
+  assert.ok(!("focus_paths" in seen.at(-1).body));
+});
+
 test("active paths need index status for the same commit on both recording and reuse", async (t) => {
   const { post, ask, seen, index } = await focused(t);
   // code.repos may still supply asOf when code.index_status failed and the

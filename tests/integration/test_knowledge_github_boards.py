@@ -6,6 +6,8 @@ repository's owner, which inspect answers to the namespace's admin; the admin ap
 by sending the held repository item again with the board's number; the next turn lists
 the board and writes a `member_of` link from its issue to the board, which `knowledge.get`
 reads with the board's status and fields as attributes, the board a node of kind `board`.
+A search's `linked_to` at the board's address, where no item is stored, lists the board's
+items whose link's `status` is one named, under the search's other filters.
 `test_cross_principal_leakage` reads such a source from another namespace.
 
 The journey case is a namespace admin's setup of a source's linking and boards, each
@@ -19,7 +21,8 @@ rule and the extractor's audit give them.
 
 A defect these fail on: a proposal inspect does not answer, an approval that drops the
 held item's other fields or answers no `boards_added`, a listing whose links a read does
-not serve or serves without the board's attributes, a dry run that writes a link or a
+not serve or serves without the board's attributes, a search by the board's link that
+keeps nothing or keeps an item of another column, a dry run that writes a link or a
 facet, a re-derivation the source list never shows ending, a sample or label the audit
 does not answer, and a link or facet written other than the preview listed it. Skips
 without LOOM_CH_HOST."""
@@ -35,7 +38,13 @@ import httpx
 import pytest
 
 from server.core.secrets_at_rest import seal
-from server.knowledge.app import item_derive, item_links_read, item_links_write, links_expand
+from server.knowledge.app import (
+    item_derive,
+    item_links_read,
+    item_links_write,
+    link_filters,
+    links_expand,
+)
 from server.knowledge.app.source_sync import run_sync
 from server.knowledge.domain.kinds import github
 from server.knowledge.domain.kinds.github_boards import NODE_KIND, BoardId, board_address
@@ -113,6 +122,7 @@ def gate_open(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(item_links_write, "links_open", opened)
     monkeypatch.setattr(item_links_write, "may_hold_rows", opened)
     monkeypatch.setattr(item_links_read, "fleet_at_cached", opened)
+    monkeypatch.setattr(link_filters, "fleet_at_cached", opened)
     monkeypatch.setattr(links_expand, "fleet_at_cached", opened)
     yield
 
@@ -240,6 +250,62 @@ async def test_an_approved_board_links_its_items_with_the_boards_fields(
         [edge] = _member_edges(read)
         assert (edge["from"], edge["to"], edge["authority"]) == (ISSUE, BOARD, "strong")
         assert edge["attributes"] == {"status": "In progress", "field.PVTF_points": "3"}
+
+
+# The board's other items beside the hub's issue 5: each issue's column and its state.
+COLUMNS = {
+    6: ("Blockers", "open"),
+    7: ("Blockers", "closed"),
+    8: ("Blockers", "open"),
+    10: ("Done", "open"),
+}
+
+
+async def test_a_search_lists_the_open_items_in_one_column_of_a_board(
+    ch_client: Any,
+    github_app_key: tuple[str, Any],
+    hub: FakeGitHub,
+    gate_open: None,
+    mint_test_token: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `linked_to` at a board's address, where no item is stored, keeps
+    nothing, when its `attributes` keep an item of another column or leave out one of a
+    column a list names, or when the open-state tag does not narrow what it keeps."""
+    for n, (column, state) in COLUMNS.items():
+        hub.issue(REPO, n, updated=10 + n, title=f"Board item {n}", state=state, node_id=f"I_{n}")
+        hub.board_item("acme", 7, repo=REPO, n=n, values={"PVTSSF_status": column})
+    org, ns = unique_org("github-boards"), f"gb-{uuid.uuid4().hex[:8]}"
+    _seed(ch_client, github_app_key[0], org, ns)
+    admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="ana")
+    viewer = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="vic")
+    scope = {"org": org, "namespace": ns, "name": NAME}
+    async with _in_process.served(monkeypatch) as client:
+        done = await run_sync(org=org, namespace=ns, only=NAME)
+        assert done.failed == 0, done.errors
+        add = {**scope, "add_items": [{**ITEM, "boards": [7]}]}
+        assert (await _ok(client, admin, "knowledge.source.update", add))["boards_added"] == [
+            "acme/7"
+        ]
+        done = await run_sync(org=org, namespace=ns, only=NAME)
+        assert done.failed == 0, done.errors
+        [board] = (await _ok(client, admin, "knowledge.source.inspect", scope))["boards"]
+        assert (board["status"], board["counts"]["member"]) == ("ok", 1 + len(COLUMNS))
+
+        async def listed(status: str | list[str], **filters: Any) -> list[str]:
+            """The addresses an empty-query search lists of the board's items whose link
+            holds `status`, under `filters`."""
+            link = {"address": BOARD, "relations": ["member_of"], "attributes": {"status": status}}
+            body = {"org": org, "namespace": ns, "query": "", "order": "recent", "top_k": 20}
+            answer = await _ok(
+                client, viewer, "knowledge.search", {**body, "linked_to": link, **filters}
+            )
+            return sorted(h["source_uri"] for h in answer["results"])
+
+        open_blockers = await listed("Blockers", tags=["state:open"])
+        assert open_blockers == sorted(github.address(REPO, n) for n in (6, 8))
+        either = await listed(["Blockers", "In progress"])
+        assert either == sorted(github.address(REPO, n) for n in (5, 6, 7, 8))
 
 
 @pytest.fixture

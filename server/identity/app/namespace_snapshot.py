@@ -158,9 +158,11 @@ async def handle_namespace_snapshot(
     )
     # The namespaces an account's, a token's or a consent's row lists as held are answered
     # by the caller's read of the whole org, as `audit.list` and `erasure.export` answer
-    # them, beside the snapshot's own namespace, which its caller reads: for the tail
-    # alone, since a lineage is named by the viewer check.
-    held = await held_names_shown(input.org, events, op="namespace.snapshot")
+    # them, beside the snapshot's own namespace, which its caller reads and the scope is
+    # not asked about: for the tail alone, since a lineage is named by the viewer check.
+    held = await held_names_shown(
+        input.org, events, op="namespace.snapshot", filed_under=[input.namespace] * len(events)
+    )
     told = named | held | {input.namespace}
     for m in [*memories, *labelled]:
         if m.cross_promoted_from_namespace and m.cross_promoted_from_namespace not in named:
@@ -173,8 +175,9 @@ async def handle_namespace_snapshot(
             event_type=event,
             actor=a.get("actor") or "",
             # An erasure failure an older build wrote with the driver's text is cut. A
-            # repository group edit's member names, and the branches a trunk access
-            # change wrote, and the documents a write cited, are withheld for every
+            # repository group edit's member names, the branches a trunk access change
+            # wrote, the admins a label settings change names (counted, as for any reader
+            # but an admin) and the documents a write cited are withheld for every
             # caller: the tail leaves the server inside the snapshot, a file read later by
             # people no scope check saw.
             subject_json=caller_audit_subject(

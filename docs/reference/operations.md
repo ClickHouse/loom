@@ -342,7 +342,7 @@ python scripts/codegen/docs_reference.py --check  # exit 1 when a region is stal
 
 639 operations in 62 groups. Every op is served at `POST /v1/<op>` and, unless its line says otherwise, as the MCP tool `loom_<op>` (dots become underscores).
 
-Columns: **Role** is the minimum role (`viewer` < `writer` < `admin` < `org_admin` < `platform_admin`); **Kind** is `read` (idempotent, viewer, unaudited, writes nothing — MCP `readOnlyHint`), `idempotent` (safe to retry), `idempotent, no replay` (safe to retry, and the server stores no answer of it), `write` or `write, no replay` (the server stores no answer of it); an `idempotent` or `write` op answers a call repeated with one [idempotency key](http-api.md#idempotency) from its stored answer (a dry run of `knowledge.source.update` and a call whose answer was checked against a mirrored document run again), and an op of any other kind runs again; **Listed under `all`** says whether an MCP connection on the `all` toolset lists the op in `tools/list` (`code.*` ops only with `LOOM_MCP_CODE_TOOLS=true`); an op marked `no` is still callable by name or through `loom_op`; an op marked `hidden` is not served over MCP, except where its line on its group's page names the one place that serves it; **Audit** marks ops that leave an `audit_log` row.
+Columns: **Role** is the minimum role (`viewer` < `writer` < `admin` < `org_admin` < `platform_admin`); **Kind** is `read` (idempotent, viewer, unaudited, writes nothing — MCP `readOnlyHint`), `idempotent` (safe to retry), `idempotent, no replay` (safe to retry, and the server stores no answer of it), `write` or `write, no replay` (the server stores no answer of it); an `idempotent` or `write` op answers a call repeated with one [idempotency key](http-api.md#idempotency) from its stored answer (a dry run of `knowledge.source.update` and a call whose answer was checked against a mirrored document run again), and an op of any other kind runs again; **Listed under `all`** says whether an MCP connection on the `all` toolset lists the op in `tools/list` (`code.*` ops only with `LOOM_MCP_CODE_TOOLS=true`). The `insights.query` row assumes reports are on, its default. It is listed and callable only with `LOOM_CH_ANALYSIS_ENABLED=true` on a full server. Other ops marked `no` are still callable by name or through `loom_op`; an op marked `hidden` is not served over MCP, except where its line on its group's page names the one place that serves it; **Audit** marks ops that leave an `audit_log` row.
 
 Groups: [`admin`](#admin) · [`agents`](#agents) · [`assistant`](#assistant) · [`audit`](#audit) · [`blacklist`](#blacklist) · [`calibration`](#calibration) · [`code`](#code) · [`collection`](#collection) · [`compliance`](#compliance) · [`conflicts`](#conflicts) · [`connection`](#connection) · [`consolidations`](#consolidations) · [`content`](#content) · [`context`](#context) · [`conversation`](#conversation) · [`cost`](#cost) · [`credentials`](#credentials) · [`curator`](#curator) · [`decision`](#decision) · [`delegation`](#delegation) · [`deployment`](#deployment) · [`entity`](#entity) · [`erasure`](#erasure) · [`experiment`](#experiment) · [`extraction_policy`](#extraction_policy) · [`facts`](#facts) · [`governance`](#governance) · [`grants`](#grants) · [`help`](#help) · [`hypothesis`](#hypothesis) · [`identity`](#identity) · [`inbox`](#inbox) · [`insights`](#insights) · [`instance`](#instance) · [`knowledge`](#knowledge) · [`learnings`](#learnings) · [`live`](#live) · [`memory`](#memory) · [`memory_schema`](#memory_schema) · [`mentor`](#mentor) · [`namespace`](#namespace) · [`observe`](#observe) · [`ops`](#ops) · [`org`](#org) · [`person`](#person) · [`policy`](#policy) · [`procedure`](#procedure) · [`profile`](#profile) · [`profile_schema`](#profile_schema) · [`question`](#question) · [`requirement`](#requirement) · [`run`](#run) · [`search`](#search) · [`session`](#session) · [`skill`](#skill) · [`stewardship`](#stewardship) · [`task`](#task) · [`tracker`](#tracker) · [`ui`](#ui) · [`usage`](#usage) · [`webhook`](#webhook) · [`working_memory`](#working_memory)
 
@@ -767,8 +767,8 @@ Fields for every `insights` op: [operations/insights.md](operations/insights.md)
 
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
-| [`insights.catalog`](operations/insights.md#insightscatalog) | List the tables `insights.query` can read: each column with its type and meaning, how to read the table correctly (one live row per key, or one row per event), and the caps a statement runs under. | viewer | read | yes |  |
-| [`insights.query`](operations/insights.md#insightsquery) | Run one read-only SQL SELECT (or WITH) over the tables `insights.catalog` lists, for questions no other read answers: counts, rankings and trends over memories, conflicts, usage, documents and the… | viewer | read | yes |  |
+| [`insights.catalog`](operations/insights.md#insightscatalog) | List the analysis tables, column types, meanings and statement limits. | viewer | read | yes |  |
+| [`insights.query`](operations/insights.md#insightsquery) | Run a scoped report SELECT over one insights.catalog table or docs_&lt;name>. | viewer | read | yes |  |
 | [`insights.sql_access`](operations/insights.md#insightssql_access) | List the SQL users whose `loom sql-access` grant covers this namespace: the views each holds, whether the grant names the namespace, its organization or the whole deployment, and the answer in one… | viewer | read | no |  |
 
 ### instance
@@ -836,7 +836,7 @@ Fields for every `knowledge` op: [operations/knowledge.md](operations/knowledge.
 | [`knowledge.list`](operations/knowledge.md#knowledgelist) | Paginated listing of the documents of one namespace or several, for curation tools. | viewer | read | yes |  |
 | [`knowledge.move`](operations/knowledge.md#knowledgemove) | Move documents to another namespace of the org: a collection, `@me` (an end user's own collection), or a namespace. | writer | idempotent | no | yes |
 | [`knowledge.outline`](operations/knowledge.md#knowledgeoutline) | A document's table of contents, as recorded on its chunks at ingest, and optionally one section's assembled text. | viewer | read | no |  |
-| [`knowledge.query`](operations/knowledge.md#knowledgequery) | Calculate over the live snapshots of ingested datasets with a typed plan: filters, inner joins, groups and aggregates, or the rows themselves. | viewer | read | yes |  |
+| [`knowledge.query`](operations/knowledge.md#knowledgequery) | Use a typed plan to count indexed documents, group items by facet or calculate over ingested datasets. | viewer | read | yes |  |
 | [`knowledge.query_history.add`](operations/knowledge.md#knowledgequery_historyadd) | Register a read-only ClickHouse source: for definition drafts from its query log, or with `query_log` false for schema checks only. | admin | write | hidden | yes |
 | [`knowledge.query_history.list`](operations/knowledge.md#knowledgequery_historylist) | List the namespace's registered query-history sources. | admin | idempotent | no |  |
 | [`knowledge.query_history.remove`](operations/knowledge.md#knowledgequery_historyremove) | Remove a query-history source registration from the namespace. | admin | idempotent | no | yes |
@@ -1012,8 +1012,8 @@ Fields for every `memory` op: [operations/memory.md](operations/memory.md).
 | [`memory.proposal_decide`](operations/memory.md#memoryproposal_decide) | Accept, reject or reopen pending proposals by key, only with a decision the user gave in this conversation, never on your own judgement. | writer | idempotent | no | yes |
 | [`memory.proposals`](operations/memory.md#memoryproposals) | List facts on trial (memory.set proposed=true) with the graded runs that used each — passes, fails — and `ready`: `accept` = enough passes for a person to review, `reject` = at the fail limit. | viewer | read | no |  |
 | [`memory.provenance`](operations/memory.md#memoryprovenance) | Resolve a memory's origin for user-facing provenance. | viewer | read | yes |  |
-| [`memory.publish_decline`](operations/memory.md#memorypublish_decline) | Decline a publication request that names you; its person sees it declined. | viewer | idempotent | hidden |  |
-| [`memory.publish_request`](operations/memory.md#memorypublish_request) | Ask the people who could publish your kept memory to publish it to a namespace you name. | viewer | idempotent | hidden |  |
+| [`memory.publish_decline`](operations/memory.md#memorypublish_decline) | Decline a publication request that names you; its person sees it declined. | viewer | idempotent, no replay | hidden |  |
+| [`memory.publish_request`](operations/memory.md#memorypublish_request) | Ask the people who could publish your kept memory to publish it to a namespace you name. | viewer | idempotent, no replay | hidden |  |
 | [`memory.recall`](operations/memory.md#memoryrecall) | Search the raw conversation turns behind this namespace's memories — the messages `memory.set_from_messages` extracted from — by text and by time. | viewer | read | hidden |  |
 | [`memory.record.conflicts`](operations/memory.md#memoryrecordconflicts) | Field-level disagreements recorded when a typed record superseded the active record for its logical key: which field, both values, both record ids and both citing memories. | viewer | read | no |  |
 | [`memory.record.history`](operations/memory.md#memoryrecordhistory) | Every version of one typed record, newest first. | viewer | read | yes |  |
@@ -1333,13 +1333,13 @@ Fields for every `task` op: [operations/task.md](operations/task.md).
 | [`task.block`](operations/task.md#taskblock) | Mark a task blocked, releasing its lease, with the reason and what it is blocked on. | writer | write | no |  |
 | [`task.cancel`](operations/task.md#taskcancel) | A transition anyone entitled may make, with a reason; ``fence`` is required only when the caller is the current owner of an in_progress task. | writer | write | no |  |
 | [`task.claim`](operations/task.md#taskclaim) | Claim a todo task under a lease; the returned fence guards every later progress, block or finish. | writer | write | no |  |
-| [`task.complete`](operations/task.md#taskcomplete) | WHAT: Finish a task you claimed: pass the fence from task.pull and an outcome (links, ids, a short result). | writer | write | no |  |
+| [`task.complete`](operations/task.md#taskcomplete) | WHAT: Finish claimed work with the fence from task.pull and an outcome. | writer | write | no |  |
 | [`task.counts`](operations/task.md#taskcounts) | Count tasks by status for one inbox or every inbox of a namespace. | viewer | read | no |  |
 | [`task.create`](operations/task.md#taskcreate) | ``namespace`` is the poster's own namespace; ``inbox`` the target. | writer | idempotent | no |  |
-| [`task.defer`](operations/task.md#taskdefer) | WHAT: Put a claimed task back with a resume_at; the sweeper returns it to the queue at that time. | writer | write | no |  |
-| [`task.fail`](operations/task.md#taskfail) | WHAT: Mark a claimed task failed with a reason; the owner side may reopen it, and the inbox's max_attempts decides when it is blocked on a human instead. | writer | write | no |  |
+| [`task.defer`](operations/task.md#taskdefer) | WHAT: Defer a claim with a reason until resume_at or task.resume, up to max_defers. | writer | write | no |  |
+| [`task.fail`](operations/task.md#taskfail) | WHAT: Mark a claimed task failed with a reason. | writer | write | no |  |
 | [`task.get`](operations/task.md#taskget) | One task by `task_id`: its state, lease, poster, result and history. | viewer | read | no |  |
-| [`task.heartbeat`](operations/task.md#taskheartbeat) | WHAT: Renew the lease on a task you claimed (fence from task.pull) and optionally leave a progress note. | writer | idempotent | no |  |
+| [`task.heartbeat`](operations/task.md#taskheartbeat) | WHAT: Renew a lease with the fence from task.pull. | writer | idempotent | no |  |
 | [`task.history`](operations/task.md#taskhistory) | Return a task's event history (posted, accepted, claimed, progress, finished, ...). | viewer | read | no |  |
 | [`task.list`](operations/task.md#tasklist) | Tasks in ``inbox`` (owner side) or, with ``posted_by_me``, the tasks the caller posted anywhere in the org. | viewer | read | no |  |
 | [`task.progress`](operations/task.md#taskprogress) | Record a progress note on a claimed task without extending its lease. | writer | write | no |  |
@@ -1401,9 +1401,9 @@ Fields for every `webhook` op: [operations/webhook.md](operations/webhook.md).
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
 | [`webhook.deliveries`](operations/webhook.md#webhookdeliveries) | The namespace's webhook events of the last 3 days and their delivery state. | admin | idempotent | no |  |
-| [`webhook.list`](operations/webhook.md#webhooklist) | The namespace's memory webhooks. | admin | idempotent | no |  |
-| [`webhook.register`](operations/webhook.md#webhookregister) | Register a URL that is told when memory in the namespace changes. | admin | idempotent | no | yes |
-| [`webhook.remove`](operations/webhook.md#webhookremove) | Remove one memory webhook; none of its events is sent after the call, save a POST already in flight. | admin | idempotent | no | yes |
+| [`webhook.list`](operations/webhook.md#webhooklist) | The namespace's webhooks. | admin | idempotent | no |  |
+| [`webhook.register`](operations/webhook.md#webhookregister) | Register a URL that is told of the namespace's memory changes and source state changes. | admin | idempotent | no | yes |
+| [`webhook.remove`](operations/webhook.md#webhookremove) | Remove one webhook; none of its events is sent after the call, save a POST in flight. | admin | idempotent | no | yes |
 
 ### working_memory
 

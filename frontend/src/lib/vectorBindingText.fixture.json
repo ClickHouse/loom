@@ -22,5 +22,12 @@
     "part_budget": "No method to change now: a graph would bring this scope below its threshold, but every index table it could take is at its part budget or the organization's share of it, or their parts cannot be read.",
     "memory_budget": "No method to change now: a graph or cluster index would bring this scope below its threshold, but it would pass the vector index memory budget or the organization's share of it.",
     "other": "No method this release serves would bring this scope below its threshold."
-  }
+  },
+  "method_words": {
+    "exact": "exact scan",
+    "codes_first": "compressed scan",
+    "hnsw": "HNSW",
+    "ivf": "IVF"
+  },
+  "read_only": ["documents/mirror", "memory/chunks", "memory/derived"]
 }

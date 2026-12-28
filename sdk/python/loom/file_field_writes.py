@@ -18,6 +18,7 @@ from loom.file_options import (
     _receiver,
     _text,
     go_loader,
+    go_variants,
 )
 from loom.file_selection import _OTHER_INTENT, _locations, _ordered_anchors
 
@@ -470,21 +471,6 @@ def _fields_written(
             yield alias, grouped
 
 
-# Go retains historical OS and architecture names in filename matching.
-_PLATFORM = frozenset(
-    "aix android darwin dragonfly freebsd hurd illumos ios js linux nacl netbsd openbsd plan9 "
-    "solaris wasip1 windows zos 386 amd64 amd64p32 arm armbe arm64 arm64be loong64 mips mipsle "
-    "mips64 mips64le mips64p32 mips64p32le ppc ppc64 ppc64le riscv riscv64 s390 s390x sparc "
-    "sparc64 wasm".split()
-)
-
-
-def _constrained(path: str) -> bool:
-    name = path.rpartition("/")[2]
-    prefix = name.partition(".")[0].removesuffix("_test")
-    return name.startswith((".", "_")) or ("_" in prefix and prefix.rpartition("_")[2] in _PLATFORM)
-
-
 def sites(
     catalog: FileCatalog, sources: Mapping[str, str], digest: Callable[[str], bytes]
 ) -> dict[bytes, Site | None]:
@@ -499,13 +485,11 @@ def sites(
         directory = link.caller.path.rpartition("/")[0]
         if directory not in packages:
             package = {p: s for p, s in sources.items() if p.rpartition("/")[0] == directory}
-            variants = frozenset(
-                path
-                for path, source in package.items()
-                if _constrained(path) or re.search(r"//[^\S\n]*(?:go:build|\+build)\b", source)
-            )
             packages[directory] = go_loader(
-                catalog, package, variants=variants, builtins=("make", "len", "delete", "string")
+                catalog,
+                package,
+                variants=go_variants(package),
+                builtins=("make", "len", "delete", "string"),
             )()
         decls = packages[directory]
         caller = decls.get(link.caller.qualified.partition("::")[2])

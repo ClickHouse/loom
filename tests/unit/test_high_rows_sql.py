@@ -12,7 +12,6 @@ from typing import Any
 
 import pytest
 
-from server.core import label_scope
 from server.core.label_scope import LabelScope
 from server.memory import store as memory_repo
 from server.memory.store.reads import CONTAINS_PREDICATE
@@ -146,8 +145,7 @@ def _validate_check(name: str, params: dict[str, Any]) -> str:
     bound in `params`."""
     from server.identity.app import namespace_validate as nv
 
-    _severity, _hint, sql = nv._CHECKS[name]
-    return label_scope.fill(sql, LabelScope(targets=("n",)), params)
+    return nv._filled(nv._CHECKS[name][2], LabelScope(targets=("n",)), params)
 
 
 def _memory(*rows: str) -> _LocalCH:

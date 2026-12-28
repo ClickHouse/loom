@@ -1964,13 +1964,15 @@ _DISCOVERY = (
 _FORGE = (
     "a kind of code host, not an org (the name only holds the letters): where the "
     "repository's merged pull requests are read from, `forgejo`, `git` or '' for what the "
-    "remote's host says"
+    "remote's host says; `code.repo.add_branch` and `code.repo.update` also take null, "
+    "which keeps the stored value"
 )
 _ORG_READABLE = (
     "a flag, not an org: whether every member of the entry's own org reads the index; a "
-    "platform admin's to set (repo_admin._require_reach_admin)"
+    "platform admin's to turn on, and on `code.repo.update` to name "
+    "(repo_admin._require_reach_admin)"
 )
-# Every op input field other than `org` that names an org, and how it is checked.
+# Every op input field other than `org` whose name holds `org`, and how it is checked.
 ORG_FIELDS = {
     "memory.copy_to.from_org": "the source row's scope through check_authorized (row_in_scope)",
     "memory.cross_promote.from_org": "the source row's scope through check_authorized (row_in_scope)",
@@ -2199,7 +2201,7 @@ def test_the_held_orgs_are_the_rows_of_the_tenancy_table(
     assert asyncio.run(tenancy.held_orgs()) == ["held"]
     cell_pg.held.add("recorded-since")
     assert asyncio.run(tenancy.held_orgs()) == ["held", "recorded-since"]
-    assert statements == [("SELECT org FROM loom.tenancy", ())] * 2
+    assert statements == [(tenancy._HELD, ())] * 2
     failing = True
     with pytest.raises(RuntimeError):
         asyncio.run(tenancy.held_orgs())

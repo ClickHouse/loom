@@ -93,6 +93,8 @@ def _change(
     assigned: bool = True,
     kind: str = "mcp",
     always_withhold: bool = False,
+    access: str = "namespace",
+    prove_kept: bool = False,
 ) -> CardContract:
     return validate_change(
         change,
@@ -100,10 +102,11 @@ def _change(
         stored=stored if stored is not None else CardContract(),
         deletion_max_s=DELETION_MAX,
         team_namespace=False,
-        permissioned=False,
+        access=access,
         assigned=assigned,
         kind=kind,
         always_withhold=always_withhold,
+        prove_kept=prove_kept,
     )
 
 
@@ -155,6 +158,23 @@ def test_a_rung_above_the_terms_is_refused() -> None:
     refused = _refused(contract, _modes(documents=Rung("rolling", days=60)))
     assert refused.reason == "terms_ceiling"
     assert "at most rolling(30)" in str(refused)
+
+
+# Fails when a copy rung over an access this build does not know is kept, sent or carried
+# through an approval, or its refusal blames the terms: it misses no word, and no copy of
+# such a source is provable.
+@pytest.mark.parametrize("rung", [Rung("cache", ttl_s=60), Rung("rolling", days=7), Rung("index")])
+def test_a_copy_rung_over_an_unknown_access_is_refused(rung: Rung) -> None:
+    contract = _contract(EVERY)
+    stored = CardContract(mode_choices={"documents": rung})
+    sent = _refused(contract, _modes(documents=rung), access="other")
+    kept = _refused(contract, ContractChange(), stored=stored, access="other", prove_kept=True)
+    for refused in (sent, kept):
+        assert refused.reason == "rung_unproven"
+        assert refused.extra == {"data_set": "documents", "rung": rung.name, "missing": []}
+        assert "access is 'other'" in str(refused)
+    live = _change(contract, _modes(documents=Rung("live")), access="other")
+    assert live.choice("documents") == Rung("live")
 
 
 # Fails when null for a data set does not remove its choice, or is refused though the
@@ -387,7 +407,7 @@ def test_an_unreadable_choice_reads_as_none(raw: str) -> None:
         contract.terms,
         stored.choice("documents"),
         team_namespace=False,
-        permissioned=False,
+        access="namespace",
     )
     assert found.computed == Rung("none")
     # A change of the bounds alone leaves the unread choice as stored.

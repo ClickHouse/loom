@@ -904,6 +904,9 @@ TABLE_MODULES: dict[str, str] = {
     # search's scope selects or a page read at their keys.
     "server/knowledge/store/vector_copy.py": "writer, count, through: knowledge.app.search._where",
     "server/knowledge/store/vector_index.py": "writer",
+    # The vector method watch counts each scope's chunk rows of the serving model, every
+    # org's at once, and names no document.
+    "server/knowledge/store/vector_method_watch.py": "count",
     "server/knowledge/workers/blob_gc.py": "text",
     "server/knowledge/workers/chunk_terms.py": "text",
     "server/knowledge/workers/chunk_vector_clear.py": "text",

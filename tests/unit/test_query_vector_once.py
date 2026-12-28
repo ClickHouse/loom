@@ -279,7 +279,7 @@ async def test_a_stream_binding_a_lone_surrogate_is_refused_before_the_driver(
     async with client.raw_stream(_READ, {"key": "clé"}):
         pass
     assert driver.calls == ["raw_stream"]
-    assert client._stream_slots._value == ch_mod.STREAM_SLOTS
+    assert client._stream_slots.in_use == 0
 
 
 async def test_a_command_binding_a_lone_surrogate_is_refused_before_the_driver(

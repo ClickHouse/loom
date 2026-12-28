@@ -1175,9 +1175,7 @@ async def test_the_withholding_terms_leave_out_what_main_leaves_out(
     held = WITHHELD[case]
     for n, (namespace, uri, tags) in enumerate(ROWS):
         shard.head(n, GROUP_ZERO, ns_id=NAMES[namespace], uri=uri, tags=tags)
-    scope = AccessScope(
-        frozenset(), {ns_id: access_scope.head_terms(held, ns) for ns, ns_id in NAMES.items()}
-    )
+    scope = AccessScope(frozenset(), {ns_id: held.head_terms(ns) for ns, ns_id in NAMES.items()})
     params: dict[str, Any] = {}
     where = store.withheld_sql(params, scope)
     expected = {
@@ -1207,7 +1205,7 @@ async def test_withheld_pairs_and_tags_past_one_field_take_more_parameters(
     }
     for n, (uri, tags) in rows.items():
         shard.head(n, GROUP_ZERO, ns_id=NS_ID, uri=uri, tags=tags)
-    scope = AccessScope(frozenset(), {NS_ID: access_scope.head_terms(held, "docs")})
+    scope = AccessScope(frozenset(), {NS_ID: held.head_terms("docs")})
     params: dict[str, Any] = {}
     where = store.withheld_sql(params, scope)
     for name in ("wh_pairs", "wh_tagged"):
@@ -1225,15 +1223,13 @@ def test_head_terms_and_the_withheld_sources_the_vector_leg_subtracts() -> None:
         tagged=frozenset({("docs", "source:wiki")}),
         unread_native=frozenset({"docs"}),
     )
-    docs = access_scope.head_terms(held, "docs")
+    docs = held.head_terms("docs")
     assert docs == HeadTerms(
         copy_sources=frozenset({SID, "not-a-source-id"}),
         tags=frozenset({"source:wiki"}),
         any_source_tag=True,
     )
-    assert access_scope.head_terms(held, "team") == HeadTerms(
-        copy_sources=frozenset({OTHER}), copies=True
-    )
+    assert held.head_terms("team") == HeadTerms(copy_sources=frozenset({OTHER}), copies=True)
     scope = AccessScope(frozenset(), {NS_ID: docs})
     assert scope.withheld_sources(NS_ID) == {SRC} and scope.withheld_sources(9) == frozenset()
 
@@ -1243,15 +1239,23 @@ STRICT_URIS = {
     "native": ["https://wiki/page"],
     "both": [f"{assigned_prefix(SID)}a", "https://wiki/page"],
 }
+# case of WITHHELD -> the addresses asked for -> the one namespace that refuses them.
+STRICT_REFUSED = {
+    "stamps unread": {"copies": "docs", "both": "docs"},
+    "cards unread": {"native": "team", "both": "team"},
+    "clocks unread": {"native": "docs", "both": "docs"},
+    "all at once": {"copies": "team", "native": "team", "both": "team"},
+}
 
 
 @pytest.mark.parametrize("case", list(WITHHELD))
 @pytest.mark.parametrize("uris", list(STRICT_URIS))
-async def test_a_strict_caller_is_refused_where_mains_strict_kept_refuses(
+async def test_a_strict_caller_is_refused_in_the_namespaces_whose_state_was_not_read(
     monkeypatch: pytest.MonkeyPatch, case: str, uris: str
 ) -> None:
     monkeypatch.setattr(documents, "tags_of", AsyncMock(return_value={}))
     held = WITHHELD[case]
+    expected = STRICT_REFUSED.get(case, {}).get(uris, "")
     for namespace in NAMES:
         try:
             await copy_freshness.kept(held, "acme", namespace, STRICT_URIS[uris], strict=True)
@@ -1259,9 +1263,10 @@ async def test_a_strict_caller_is_refused_where_mains_strict_kept_refuses(
             refused = True
         else:
             refused = False
-        assert access_scope.refuses(held, namespace, STRICT_URIS[uris]) == refused
+        assert refused == (namespace == expected)
+        assert held.refuses(namespace, STRICT_URIS[uris]) == refused
         # A statement that has not read its rows yet may meet either kind of address.
-        assert access_scope.refuses(held, namespace) >= refused
+        assert held.refuses(namespace) >= refused
 
 
 @pytest.mark.parametrize(
@@ -1286,7 +1291,7 @@ async def test_access_scope_refuses_a_strict_caller_each_case_apart(
         await access_scope.shard_scope("acme", namespaces, frozenset(), strict=True)
     # Served less, not refused, when not strict.
     scope = await access_scope.shard_scope("acme", namespaces, frozenset())
-    assert scope.terms[NS_ID] == access_scope.head_terms(held, "docs")
+    assert scope.terms[NS_ID] == held.head_terms("docs")
 
 
 async def test_a_strict_fetch_is_refused_only_for_the_addresses_it_names(

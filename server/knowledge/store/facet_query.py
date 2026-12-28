@@ -82,6 +82,16 @@ def _array(c: FacetColumn, p: Params) -> str:
     return f"groupUniqArrayIf({_PIVOT_SQL[c.pivot]}, {held})"
 
 
+def document_count(where: Sequence[str], *, mirrors: bool, has_prefix: bool = False) -> str:
+    """Count once across passages and across a readable mirror and its home."""
+    key = item_key_sql(mirrors=mirrors)
+    if mirrors and has_prefix:
+        # Keep the index range from documents.prefix_term. The single prefix it binds
+        # must also fit the public URI, which ends before the mirror's storage suffix.
+        where = [*where, f"startsWith(tupleElement({key}, 2), {{pfx0:String}})"]
+    return f"SELECT uniqExact({key}) AS n FROM loom.chunks WHERE {' AND '.join(where)}"
+
+
 def compile_facet_plan(
     plan: FacetPlan, where: Sequence[str], params: Mapping[str, Any], *, mirrors: bool
 ) -> tuple[str, dict[str, Any]]:

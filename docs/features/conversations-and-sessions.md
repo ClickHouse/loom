@@ -278,6 +278,39 @@ text that reads as high: each turn is checked whole. Read the turns around any h
 the caller), labelled as a hit's. A kept turn (`source: "evidence"`) belongs to no recorded
 thread: read around it by its `ref`.
 
+#### Sketching a conversation
+
+Use `mode="sketch"` on `conversation.get` to sample a recorded thread without a model
+call. For example, read the last 500 messages with a budget of 1,200 characters of text.
+
+```json
+{
+  "op": "conversation.get",
+  "arguments": {
+    "thread_id": "9f3c1a2b",
+    "mode": "sketch",
+    "order": "desc",
+    "limit": 500,
+    "max_chars": 1200
+  }
+}
+```
+
+With `thread_id`, `order`, `offset` and `limit` select the page as for message replay
+(the first 100 messages by default). With `ref`, `window` selects the range around the hit.
+The sketch returns `turns` in chronological order and leaves `messages` empty.
+
+The sketch keeps the first user turn (or the first turn if no user speaks) and the
+last turn. It collapses repeated text and turns with nearly the same words, then
+samples evenly between the two ends. An empty range gives no turns. A single turn
+appears once.
+
+The selected turns share `max_chars` characters of `content` (40 to 8,000, default 2,000).
+Short turns leave more room for long ones. Each turn keeps its full `ref` and sets
+`truncated` when cut. Pass that `ref` to `conversation.get` without `mode` to read around it.
+If a sampled reference cannot fit the existing ref input contract, sketch asks the caller
+to use the default read instead of returning a reference that cannot be replayed.
+
 #### Reading around a hit
 
 `conversation.get` with a hit's `ref` in place of `thread_id` returns the turn and `window`

@@ -28,7 +28,7 @@ The namespace's webhook events of the last 3 days and their delivery state.
 
 ## `webhook.list`
 
-The namespace's memory webhooks.
+The namespace's webhooks.
 
 `POST /v1/webhook.list` · MCP `loom_webhook_list` · role `admin` · idempotent · not listed under the MCP `all` toolset · experimental
 
@@ -43,7 +43,7 @@ The namespace's memory webhooks.
 
 ## `webhook.register`
 
-Register a URL that is told when memory in the namespace changes.
+Register a URL that is told of the namespace's memory changes and source state changes.
 
 `POST /v1/webhook.register` · MCP `loom_webhook_register` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
 
@@ -53,7 +53,7 @@ Register a URL that is told when memory in the namespace changes.
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `url` | `str` | required | Where events are POSTed: an https URL (http only where the deployment allows it) whose host resolves to public addresses. |
 | `secret_ref` | `str` | required | Name of the environment variable holding the signing secret (never the secret): `LOOM_WEBHOOK_SECRET_<ORG>__<NAME>`, ORG the org id upper-cased with every byte other than a-z and 0-9 as `_` plus two hex digits. |
-| `events` | `list[Literal['memory.written', 'memory.revised', 'memory.tombstoned', 'memory.restored', 'memory.redacted', 'memory.erased', 'source.erasure_notice']] \| TaggedEvents` | *(computed)* | List events (all memory events by default), or send types and require_tag to filter writes and revisions. |
+| `events` | `list[Literal['memory.written', 'memory.revised', 'memory.tombstoned', 'memory.restored', 'memory.redacted', 'memory.erased', 'source.erasure_notice', 'source.state_changed']] \| TaggedEvents` | *(computed)* | List events (all memory events by default), or send types and require_tag to filter writes and revisions. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -61,7 +61,7 @@ Register a URL that is told when memory in the namespace changes.
 
 ## `webhook.remove`
 
-Remove one memory webhook; none of its events is sent after the call, save a POST already in flight.
+Remove one webhook; none of its events is sent after the call, save a POST in flight.
 
 `POST /v1/webhook.remove` · MCP `loom_webhook_remove` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
 

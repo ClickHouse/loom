@@ -754,8 +754,10 @@ class Listed:
 @dataclass(frozen=True)
 class Entry:
     """One waiting thing that is not a memory row. It holds no value or text of the
-    thing it names, and no count but an entity kind's open suggestions or a decision
-    kind's open decisions, in `open_count`."""
+    thing it names but the names it quotes (under `NAMES_REPLACED` those of its mark, in
+    `replaced`; under `DECISION_OWNER_INACTIVE` the owner's, in `label`), and no count
+    but an entity kind's open suggestions or a decision kind's open decisions, in
+    `open_count`."""
 
     kind: str
     # What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
@@ -800,7 +802,11 @@ class Entry:
     # kind.
     replaced: Mapping[str, Any] | None = None
     # Under `NAMES_REPLACED`, the memory's source class, by which the MCP fence tells a
-    # copied memory's mark; None under every other kind.
+    # copied memory's mark. Under `DECISION_OWNER_INACTIVE`, the class the owner's name in
+    # its `label` is read by, by which the fence tells that label: the copied class of the
+    # decision that quotes it, else `imported` for an owner a source named; None there for
+    # an owner a writer or a person signed in gave of a decision written in Loom, and for
+    # a label that quotes none. None under every other kind.
     source_class: str | None = None
     # On a stale section, to a writer of the namespace: the document's open drafts, each
     # with the marks publishing it clears; None to another reader and on other kinds.

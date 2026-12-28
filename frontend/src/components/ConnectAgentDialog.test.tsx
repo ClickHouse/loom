@@ -17,9 +17,23 @@ vi.mock("../api", async (importOriginal) => {
 vi.mock("../views/Tokens", () => ({
   // The token form is the Tokens page's, tested there; here only that it sits in the dialog
   // and that its close closes the dialog.
-  QuickConnect: ({ onClose, focusTitle }: { onClose: () => void; focusTitle?: boolean }) => (
+  QuickConnect: ({
+    onClose,
+    focusTitle,
+    onMinting,
+  }: {
+    onClose: () => void;
+    focusTitle?: boolean;
+    onMinting: (v: boolean) => void;
+  }) => (
     <div>
       Token form{focusTitle === false ? " (no focus)" : ""}
+      <button type="button" onClick={() => onMinting(true)}>
+        Start mint
+      </button>
+      <button type="button" onClick={() => onMinting(false)}>
+        Finish mint
+      </button>
       <button type="button" onClick={onClose}>
         Cancel the form
       </button>
@@ -43,7 +57,7 @@ describe("ConnectAgentButton", () => {
   it("opens the dialog with its title and focuses the instructions", async () => {
     render(<ConnectAgentButton />);
     const { dialog } = await open();
-    await waitFor(() => expect(within(dialog).getByText(/Make a token for it below/)).toHaveFocus());
+    await waitFor(() => expect(within(dialog).getByText(/Choose what your agent can read/)).toHaveFocus());
     expect(await within(dialog).findByText("Token form (no focus)")).toBeInTheDocument();
     expect(await axeViolations(dialog)).toEqual([]);
   });
@@ -54,6 +68,17 @@ describe("ConnectAgentButton", () => {
     await userEvent.click(await within(dialog).findByRole("button", { name: "Cancel the form" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() => expect(button).toHaveFocus());
+  });
+
+  it("keeps the dialog open while issuing a token", async () => {
+    render(<ConnectAgentButton />);
+    const { dialog } = await open();
+    await userEvent.click(await within(dialog).findByRole("button", { name: "Start mint" }));
+    await userEvent.keyboard("{Escape}");
+    expect(dialog).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Finish mint" }));
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
   it("returns focus to the button on Escape", async () => {
@@ -70,6 +95,8 @@ describe("ConnectAgentButton", () => {
     const { dialog } = await open();
     const lead = within(dialog).getByText(/no token is needed/);
     await waitFor(() => expect(lead).toHaveFocus());
+    expect(within(dialog).getByRole("radio", { name: "Read only" })).toBeChecked();
+    await userEvent.click(within(dialog).getByText("Advanced setup for coding and recording"));
     expect(within(dialog).getByText(/claude plugin install clickhouse-loom@loom/)).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Copy commands" })).toBeInTheDocument();
     expect(within(dialog).queryByText(/Token form/)).toBeNull();

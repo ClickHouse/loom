@@ -525,7 +525,7 @@ async def claimed(name: str, claim_version: int, claim_hash: bytes) -> dict[str,
             or expires <= datetime.now(UTC)
         ):
             raise OwnerClaimSpentError(
-                f"org {quoted_name(name)}'s owner claim is spent, expired or reissued"
+                f"the owner claim of org {quoted_name(name)} is spent, expired or reissued"
             )
         now = _now()
         new = {

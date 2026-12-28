@@ -135,7 +135,7 @@ async def _ad_hoc_on(client: Any, admin: str, org: str, monkeypatch: pytest.Monk
 async def test_a_role_that_can_write_or_holds_a_listed_role_is_refused_naming_it(
     pg_served: Any, live_pg: LivePg, mint_test_token: Any
 ) -> None:
-    table = f"{ident(live_pg.schema)}.t"
+    table = f"{ident(live_pg.schema)}.{ident('t')}"
     writer = await live_pg.role("live_rw", grants=["GRANT INSERT ON {table} TO {role}"])
     org, admin, refused = await _add(pg_served, mint_test_token, writer, "live-pg-rw")
     assert refused.status_code == 422, refused.text[:800]
@@ -201,7 +201,7 @@ async def test_the_cli_names_the_write_privilege(
     import httpx
     from loom import cli
 
-    table = f"{ident(live_pg.schema)}.t"
+    table = f"{ident(live_pg.schema)}.{ident('t')}"
     writer = await live_pg.role("live_rw", grants=["GRANT INSERT ON {table} TO {role}"])
     org = unique_org("live-pg-cli")
     loop = asyncio.get_running_loop()

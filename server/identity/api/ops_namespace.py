@@ -4,6 +4,7 @@ server/identity/app/namespace*.py."""
 
 from __future__ import annotations
 
+from server.core import per_item_scope
 from server.identity.api.models import (
     NamespaceBrowseInput,
     NamespaceBrowseOutput,
@@ -458,7 +459,7 @@ namespace_validate = Operation(
     session_content=True,
     input_model=NamespaceValidateInput,
     output_model=NamespaceValidateOutput,
-    handler=handle_namespace_validate,
+    handler=per_item_scope.counted(handle_namespace_validate),
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,

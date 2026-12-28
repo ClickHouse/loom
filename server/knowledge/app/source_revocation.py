@@ -48,7 +48,6 @@ REVOKED_CODES: Final = frozenset({"token_revoked", "account_inactive", "team_acc
 REVOKED_AFTER: Final = timedelta(hours=24)  # not a setting: refusals before the status says so
 PURGE_SLICE: Final = 200  # not a setting: addresses one removal call names under the lease
 CAUSE: Final = "credential_revoked"
-STATUS: Final = "credential_revoked"
 
 
 def note_turn(
@@ -71,7 +70,9 @@ def status_of(keys: Mapping[str, Any], now: datetime) -> str:
     """`credential_revoked` once the clock in `keys` has run `REVOKED_AFTER`, else
     `credential_invalid`."""
     since = parse_iso_aware(keys.get("revoked_since"))
-    return STATUS if since is not None and now - since >= REVOKED_AFTER else "credential_invalid"
+    if since is not None and now - since >= REVOKED_AFTER:
+        return domain.CREDENTIAL_REVOKED
+    return "credential_invalid"
 
 
 async def purge_if_due(
@@ -237,7 +238,6 @@ __all__ = [
     "PURGE_SLICE",
     "REVOKED_AFTER",
     "REVOKED_CODES",
-    "STATUS",
     "note_turn",
     "purge_if_due",
     "status_of",
