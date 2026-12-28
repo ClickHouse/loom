@@ -64,10 +64,11 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.knowledge.app.media_projection": (_UNDER, "sources' add and check op scopes"),
     "server.knowledge.app.media_sources": (_OPENS, "a source media job's: sync_scope per request"),
     "server.knowledge.app.mining_notice": (_NONE, "notice_hold: a sync state read"),
+    "server.knowledge.app.notion_paths": (_UNDER, "a dry run's op scope; a listing's per person"),
     "server.knowledge.app.overlap": (_UNDER, "source_sync._sync_turn: a tenant after a turn"),
     "server.knowledge.app.person_directory": (
         _OPENS,
-        "member_names: live_scope on the workspace's drawer",
+        "member_names: live_scope on the workspace's drawer; lookup: on each credential's",
     ),
     "server.knowledge.app.read_item_github": (_UNDER, "a fresh read's verify leg: the broker's"),
     "server.knowledge.app.read_item_native": (_UNDER, "a fresh read's verify leg: the broker's"),

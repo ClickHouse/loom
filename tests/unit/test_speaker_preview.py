@@ -207,6 +207,10 @@ class World:
     identified_keys: list[dict[str, str]] = field(default_factory=list)
     key_unavailable: bool = False
     directory: dict[str, person_directory.MemberNames | Exception] = field(default_factory=dict)
+    # What the user directories of the served sources answer, and the (source names,
+    # emails, deadline) each lookup asked
+    accounts: person_directory.Directory = field(default_factory=person_directory.Directory)
+    accounts_asked: list[tuple[list[str], list[str], float]] = field(default_factory=list)
     spaces: list[docs.SlackSpace] = field(default_factory=list)
     names_asked: list[tuple[str, list[str]]] = field(default_factory=list)
     names_by: list[float] = field(default_factory=list)
@@ -363,8 +367,15 @@ def install_world(monkeypatch: pytest.MonkeyPatch) -> World:
             if d.ns == ns and d.uri in uris
         }
 
-    async def top_labels(org: str, ns: str, *, source_names: Any, per_source: int) -> set[str]:
-        return {r.label for r in w.labels if r.source_tag.removeprefix("source:") in source_names}
+    async def top_labels(
+        org: str, ns: str, *, source_names: Any, per_source: int
+    ) -> dict[str, set[str]]:
+        w.reads.append(("S4t", ns))
+        out: dict[str, set[str]] = {}
+        for r in w.labels:
+            if (name := r.source_tag.removeprefix("source:")) in source_names:
+                out.setdefault(r.label, set()).add(name)
+        return out
 
     async def label_counts(org: str, ns: str, labels: Any) -> list[Any]:
         return [r for r in w.labels if r.label in labels]
@@ -416,6 +427,10 @@ def install_world(monkeypatch: pytest.MonkeyPatch) -> World:
         if isinstance(answer, Exception):
             raise answer
         return answer or person_directory.MemberNames()
+
+    async def lookup(sources: Any, emails: Any, *, deadline: float) -> person_directory.Directory:
+        w.accounts_asked.append(([s.name for s in sources], list(emails), deadline))
+        return w.accounts
 
     def rows_matching(ns: str, logins: Any) -> list[dict[str, Any]]:
         wanted = {login.lower() for login in logins}
@@ -490,6 +505,7 @@ def install_world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(keyed_hash, "_label_keys", {})
     monkeypatch.setattr(entity_key, "ensure", ensure_entity_key)
     monkeypatch.setattr(person_directory, "member_names", member_names)
+    monkeypatch.setattr(person_directory, "lookup", lookup)
     monkeypatch.setattr(person_rows, "authors_by_namespace", authors_by_namespace)
     monkeypatch.setattr(person_rows, "rows_of", rows_of)
     monkeypatch.setattr(person_rows, "login_repositories", lambda org: dict(w.repositories))

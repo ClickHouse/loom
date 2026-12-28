@@ -57,6 +57,8 @@ export async function listMemories(
     conflictedOnly?: boolean;
     // Only rows whose stage is `undecided`.
     undecidedOnly?: boolean;
+    // Only the rows kept in the reader's own scope. A server a release behind ignores it.
+    keptOnly?: boolean;
     // Only memories a repository's instruction file carries (`present`) or whose line a
     // review declined (`declined`).
     instructionState?: "present" | "declined";
@@ -99,6 +101,7 @@ export async function listMemories(
       ...(opts.pinnedOnly ? { pinned_only: true } : {}),
       ...(opts.conflictedOnly ? { conflicted_only: true } : {}),
       ...(opts.undecidedOnly ? { undecided_only: true } : {}),
+      ...(opts.keptOnly ? { kept_only: true } : {}),
       ...(opts.instructionState ? { instruction_state: opts.instructionState } : {}),
       ...(opts.marker ? { marker: opts.marker } : {}),
       ...(opts.applies ? { applies: opts.applies } : {}),

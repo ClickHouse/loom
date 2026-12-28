@@ -223,6 +223,7 @@ _WHOAMI_KEYS = {
     "audience",
     "write_labels",
     "declassifies",
+    "publication_requests",
     "private_notes",
 }
 

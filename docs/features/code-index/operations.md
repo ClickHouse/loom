@@ -1221,7 +1221,12 @@ readers may open, credentials masked. Each is listed with its scenario and outco
 named in the frontmatter's `decisions`. Undecided decisions are counted in one sentence
 that links to the trunk's Memories page, and never named. A decision
 [set aside](../../concepts/memory.md#set-aside-not-refuted) is neither listed nor counted
-until it is restored.
+until it is restored. A draft that lists a decision copied from outside Loom is stored
+with the copied class that decision is read by (`imported` or `external`, `imported`
+when it lists both) and any other draft as `derived`. The document published from a
+draft stores the draft's class, unless the publish leaves a live document's text as it
+is, which keeps the class that document holds; a read of a copied draft or document
+fences it ([provenance](../provenance.md#copied-text-reaching-a-model)).
 
 The Purpose is the module's docstring or its README's first paragraph, cited. Without
 either, a model writes it from the facts when `code_draft_doc_model` (or the deployment's
@@ -1462,9 +1467,10 @@ before it answers, and escapes every label.
 
   At most 50 entries and 6,000 characters are listed, and the summary counts them all. A
   file of a merged pull request that changed since the merge in a way its lines cannot be
-  placed is listed too (`drifted_since_merge`). A pull request's diff is read up to
-  200,000 characters, whole files first, and the summary counts the source files left out
-  (`diff_cut`). [How a change diagram is built](../../architecture/code-index-architecture.md#diagrams).
+  placed, or whose index rows hold another version than the indexed commit's, is listed too
+  (`drifted_since_merge`). A pull request's diff is read up to 200,000 characters, whole
+  files first, and the summary counts the source files left out (`diff_cut`).
+  [How a change diagram is built](../../architecture/code-index-architecture.md#diagrams).
 
 `max_nodes` (default 60, at most 200) and `max_edges` (default 120, at most 400) cap the
 drawing. The nodes past the cap fold into one "N more not shown" node, and `omitted_nodes`

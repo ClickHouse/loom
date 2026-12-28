@@ -14,7 +14,7 @@ statement.
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -139,6 +139,7 @@ class FakePg:
         kinds: Any = None,
         exclude_kinds: Any = None,
         admitted: Any = None,
+        readers: Sequence[str] | None,
     ) -> list[dict[str, Any]]:
         self.statements += 1
         todo = [
@@ -147,12 +148,15 @@ class FakePg:
             if (r["org"], r["inbox"], r["status"]) == (org, inbox, "todo")
             and (not kinds or r["kind"] in kinds)
             and r["kind"] not in (exclude_kinds or ())
+            and (
+                readers is None or not r.get("readers") or not set(readers).isdisjoint(r["readers"])
+            )
         ]
         todo.sort(key=lambda r: (r["priority"], r["created_at"]))
         return [self._claimed(r, owner, lease_seconds, actor) for r in todo[:limit]]
 
     async def todo_line_sets(self, org: str, inbox: str) -> list[int]:
-        # No fake task carries a line: a pull claims every task.
+        # No fake task carries a labelled line.
         return []
 
     def _owned(self, row: dict[str, Any] | None, fence: int, agent: str) -> bool:
@@ -378,6 +382,23 @@ async def test_a_task_lives_in_postgres_and_each_move_commits_its_event(
     assert [e["event"] for e in fake.sent] == ["heartbeat"]
     assert fake.events == [] and fake.leases.rows == {} and fake.leases.deleted == []
     assert fake.tasks[t.task_id]["status"] == "done"
+
+
+async def test_a_pull_leaves_tasks_for_other_readers_unclaimed(
+    fake: PgRepo, store: FakePg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _register(fake)
+    hidden = await _todo(fake, title="private")
+    visible = await _todo(fake, title="shared")
+    fake.tasks[hidden.task_id]["readers"] = ["sub:other"]
+    fake.tasks[visible.task_id]["readers"] = ["sub:other", "sub:mine"]
+    monkeypatch.setattr(transitions.per_item, "identities", lambda: ("sub:mine",))
+    pulled = await transitions.handle_task_pull(
+        wire.TaskPullInput(**_caller("private", "bot-a"), inbox="private-bot")
+    )
+    assert [task.task_id for task in pulled.tasks] == [visible.task_id]
+    assert fake.tasks[hidden.task_id]["status"] == "todo"
+    assert _events(store, hidden.task_id) == ["created"]
 
 
 async def test_a_create_takes_no_key_lease_and_a_stored_key_answers_with_its_task(

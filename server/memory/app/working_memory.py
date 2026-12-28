@@ -300,6 +300,8 @@ class _NeedsOffload(Exception):
         self.plan = plan
 
 
+# not a setting: the plans of one compaction, two when no other write changes its block.
+# Past them the call answers a retryable refusal, so a higher bound only holds it longer.
 _COMPACT_MAX_ATTEMPTS: Final = 5
 
 # A write's change: the new content and char_limit from the served head (None for a

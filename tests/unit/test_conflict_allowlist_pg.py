@@ -227,8 +227,31 @@ async def test_the_list_pairs_and_dispute_reads_read_postgres(store: Store) -> N
     listing, pairs, among = store.statements
     assert "ORDER BY allowed_at DESC" in listing[0] and listing[1] == ("o", "n", 5)
     assert pairs[1] == ("o", "n", ["a"], ["b"])
+    assert "confirmed_sha256_a = '' AND confirmed_sha256_b = ''" in pairs[0]
     assert "memory_key_a = ANY($3::text[]) AND memory_key_b = ANY($3::text[])" in among[0]
     assert among[1] == ("o", "n", ["a", "b", "c"])
+
+
+@pytest.mark.parametrize("a,b", [("", ""), ("first", ""), ("", "second"), ("first", "second")])
+async def test_the_resolver_reads_only_its_two_keys_and_skips_confirmations(
+    store: Store, a: str, b: str
+) -> None:
+    store.rows = [
+        dict(
+            memory_key_a="a",
+            memory_key_b="z",
+            content_sha256_a="left",
+            content_sha256_b="right",
+            confirmed_sha256_a=a,
+            confirmed_sha256_b=b,
+            allowed_at=datetime(2026, 1, 2, tzinfo=UTC),
+        )
+    ]
+    pair = await conflicts.allowed_pair("o", "n", "z", "a", ch=NoClickHouse())
+    assert pair == (None if a or b else ("right", "left"))
+    ((sql, args),) = store.statements
+    assert "memory_key_a = ANY($3::text[]) AND memory_key_b = ANY($3::text[])" in sql
+    assert args == ("o", "n", ["a", "z"])
 
 
 async def test_a_key_postgres_cannot_store_reads_as_no_pair(store: Store) -> None:
@@ -343,7 +366,7 @@ async def test_under_clickhouse_only_no_allowlist_call_reaches_postgres(
             self.sent.append(sql)
             self.params.append(params)
 
-        async def query_all(self, sql: str, **_: Any) -> list[Any]:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
             self.sent.append(sql)
             return []
 
@@ -366,6 +389,7 @@ async def test_under_clickhouse_only_no_allowlist_call_reaches_postgres(
     assert "ALTER TABLE loom.conflict_allowlist" in ch.sent[2]
     assert ch.params[0]["note"] == "unallow:why:me"
     assert all("loom.conflict_allowlist FINAL" in s for s in ch.sent[3:])
+    assert "confirmed_sha256_a = '' AND confirmed_sha256_b = ''" in ch.sent[4]
 
 
 async def test_under_postgres_curation_tombstone_sends_no_postgres_statement(

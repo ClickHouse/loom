@@ -1003,6 +1003,9 @@ async def parked_count() -> int:
     )
 
 
+_EVIDENCE_UNFENCED = org_registry.pg_unfenced_sql("erased_documents.org")
+
+
 async def sweep_erasure_evidence(
     limit: int, after: datetime | None = None
 ) -> tuple[int, datetime | None]:
@@ -1014,7 +1017,7 @@ async def sweep_erasure_evidence(
         "  SELECT ctid FROM loom.erased_documents "
         "  WHERE erased_at < now() - make_interval(hours => $1) "
         "  AND erased_at >= coalesce($3::timestamptz, '-infinity') "
-        f"  AND {election_fence.fence(4, 5)} "
+        f"  AND {_EVIDENCE_UNFENCED} AND {election_fence.fence(4, 5)} "
         "  ORDER BY erased_at LIMIT $2 FOR UPDATE SKIP LOCKED) RETURNING erased_at) "
         "SELECT count(*), max(erased_at) FROM gone",
         settings.pg_erasure_evidence_hours,
@@ -1031,7 +1034,8 @@ async def erasure_evidence_age(after: datetime | None = None) -> float:
     age = await pg.fetchval(
         "SELECT extract(epoch FROM now() - erased_at - make_interval(hours => $1)) "
         "FROM loom.erased_documents WHERE erased_at < now() - make_interval(hours => $1) "
-        "AND erased_at >= coalesce($2::timestamptz, '-infinity') ORDER BY erased_at LIMIT 1",
+        "AND erased_at >= coalesce($2::timestamptz, '-infinity') "
+        f"AND {_EVIDENCE_UNFENCED} ORDER BY erased_at LIMIT 1",
         settings.pg_erasure_evidence_hours,
         after,
     )
@@ -1042,7 +1046,8 @@ async def erasure_evidence_age(after: datetime | None = None) -> float:
 # replaced can still land a row. From the cursor ($2) on.
 _SETTLED = (
     "settled AND lease_until < now() - make_interval(secs => $1) "
-    "AND lease_until >= coalesce($2::timestamptz, '-infinity')"
+    "AND lease_until >= coalesce($2::timestamptz, '-infinity') "
+    f"AND {org_registry.pg_unfenced_sql('knowledge_deliveries.org')}"
 )
 
 

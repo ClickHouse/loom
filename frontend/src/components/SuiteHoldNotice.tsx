@@ -192,7 +192,6 @@ export function SuiteHoldNotice({
             </p>
           )}
           {acts ? (
-            // A div: Click UI draws the external link's icon as one.
             <div>
               {/* Results for a document are recorded with its address in place of a key. */}
               {repin && "Pin the current evidence on the suite's page first: that publish writes a new revision. "}

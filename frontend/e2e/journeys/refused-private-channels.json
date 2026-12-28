@@ -1,0 +1,13 @@
+{
+  "op": "knowledge.source.add",
+  "refusal": {
+    "status": 422,
+    "detail": {
+      "code": "BAD_CONFIG",
+      "message": "private channels go only to a restricted namespace; 'bench' is not restricted",
+      "reason": "namespace_not_restricted",
+      "category": "input",
+      "retryable": false
+    }
+  }
+}

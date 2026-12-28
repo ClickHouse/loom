@@ -87,7 +87,7 @@ def _standing(choice: Rung | None, data_sets: Iterable[str] = ("documents",)) ->
     caps = capabilities_from(held, report, DIGEST)
     sets = tuple(DataSet(n, held) for n in data_sets)
     terms = Terms("allowed")
-    flags = {"team_namespace": False, "permissioned": False}
+    flags = modes.ModeFlags(team_namespace=False, access="namespace")
     contract = Contract(
         version=2,
         engine="native",

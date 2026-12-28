@@ -77,6 +77,7 @@ def test_the_worker_gauges_are_each_registered_once() -> None:
             "loom.decision.cascade.lag_s",
             "loom.decision.purge.lag_s",
             "loom.decision.owners_inactive",
+            "loom.decision.mining.sources_queued_past_alert",
             "loom.erasure.compaction_overdue_seconds",
             "loom.erasure.sagas",
             "loom.erasure.saga_oldest_in_flight_seconds",

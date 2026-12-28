@@ -347,7 +347,7 @@ async def _gone(t: _PassTurn, file_id: str) -> bool | None:
             return None
         t.answers[file_id] = "kept" if e.refused else "failed"
         return False
-    gone = bool(page.get("in_trash") or page.get("archived"))
+    gone = kind.is_gone(page)
     t.answers[file_id] = "gone" if gone else "kept"
     return gone
 

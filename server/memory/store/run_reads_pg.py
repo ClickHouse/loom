@@ -17,7 +17,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any, Final
 
-from server.core import governance_journal, naming, pg
+from server.core import governance_journal, naming, org_registry, pg
 from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.errors import ValidationError
 from server.memory.domain.run_reads import (
@@ -376,6 +376,7 @@ async def _sweep_expired_rows(
         f"WITH gone AS (DELETE FROM {table} WHERE ctid IN ("
         f"  SELECT ctid FROM {table} WHERE expires_at < now() "
         "  AND expires_at >= coalesce($2::timestamptz, '-infinity') "
+        f"  AND {_unfenced(table)} "
         "  ORDER BY expires_at LIMIT $1 FOR UPDATE SKIP LOCKED) RETURNING expires_at) "
         "SELECT count(*), max(expires_at) FROM gone",
         limit,
@@ -384,11 +385,16 @@ async def _sweep_expired_rows(
     return int(row[0]), row[1]
 
 
+def _unfenced(table: str) -> str:
+    """`org_registry.pg_unfenced_sql` for `table`'s org column."""
+    return org_registry.pg_unfenced_sql(f"{table.removeprefix('loom.')}.org")
+
+
 async def _expired_age(table: str, after: datetime | None) -> float:
     age = await pg.fetchval(
         f"SELECT extract(epoch FROM now() - expires_at) FROM {table} "
         "WHERE expires_at < now() AND expires_at >= coalesce($1::timestamptz, '-infinity') "
-        "ORDER BY expires_at LIMIT 1",
+        f"AND {_unfenced(table)} ORDER BY expires_at LIMIT 1",
         after,
     )
     return float(age or 0)

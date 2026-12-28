@@ -181,13 +181,30 @@ class _Account:
         self.pending: asyncio.Task[None] | None = None
         self.linger: asyncio.TimerHandle | None = None
         self.permits = asyncio.Semaphore(permits) if permits > 0 else None
+        # The context its claims and renewals run in: while the search runs they wait for
+        # Postgres as the search does, also when a deferred task of it sends one
+        # (`background.outside_request`); `counting` lets them wait as background work does
+        # once the search has answered, except as `_claim_context` says.
+        self.context = contextvars.copy_context()
+
+    def _claim_context(self) -> contextvars.Context:
+        """The context for a claim or renewal sent now: the account's, which waits as a
+        request does when the statement that sends it answers one. Other searches wait for
+        the recall-credit closer read's answer, so its claims keep a request's wait also
+        after the search that started it answered."""
+        context = self.context.copy()
+        if pg.answering():
+            context.run(pg.answer_request)
+        return context
 
     async def _held(self) -> None:
         """Return once the hold was confirmed under `RENEW_AFTER_S` ago, sending its claim
         or renewal unless another statement is."""
         while self.row is None or time.monotonic() - self.confirmed_at >= RENEW_AFTER_S:
             if self.pending is None:
-                self.pending = asyncio.get_running_loop().create_task(self._claim_or_renew())
+                self.pending = asyncio.get_running_loop().create_task(
+                    self._claim_or_renew(), context=self._claim_context()
+                )
                 self.pending.add_done_callback(_claim_done)
             await asyncio.shield(self.pending)
 
@@ -280,7 +297,13 @@ class Statement:
         self.account.finish(self.permit)
 
 
-# The request's account: every task the request starts sees the same object.
+# The request's account: every task the request starts sees the same object, a deferred one
+# included (`background.outside_request`). A load other requests join starts without it
+# (`ch.shared_context`, `ch.shared_work`, `background.detached_task`, or a context with it
+# cleared, as the mentor's profile read does): one request's refusal is never theirs. The
+# recall-credit closer read puts it back (`recall_credit.consumer_closed_loop`): a refusal
+# there only leaves the searches that share it uncredited, and its claims wait as
+# `_Account._claim_context` says.
 ACCOUNT: contextvars.ContextVar[_Account | None] = contextvars.ContextVar(
     "loom_scan_account", default=None
 )
@@ -304,6 +327,7 @@ def counting(org: str) -> Iterator[None]:
         yield
         return
     listing_token = _listing.set(False)
+    account: _Account | None = None
     account_token = None
     if ACCOUNT.get() is None:
         account = _Account(
@@ -317,6 +341,11 @@ def counting(org: str) -> Iterator[None]:
     finally:
         if account_token is not None:
             ACCOUNT.reset(account_token)
+        if account is not None:
+            # The search has answered: a claim a deferred task of it sends from now on fails
+            # nobody's response, so it waits as background work does, except as
+            # `_Account._claim_context` says.
+            account.context = pg.leave_request(account.context)
         _listing.reset(listing_token)
 
 

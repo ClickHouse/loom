@@ -123,7 +123,7 @@ def test_a_rederivation_s_spend_is_one_row_of_its_kind_and_removal_on_the_utc_da
 
 def test_the_day_s_spend_is_read_for_the_budgeted_kinds_alone() -> None:
     ch = RecordingCH(strict=False)
-    asyncio.run(mining_spend.today(ORG, [(NS, DECKS)], DAY, ch=ch))
+    asyncio.run(mining_spend.for_day(ORG, [(NS, DECKS)], DAY, ch=ch))
     [(sql, params)] = [(c.sql, c.params) for c in ch.calls]
     assert "sum(spent_usd)" in sql and "kind IN {kinds:Array(String)}" in sql
     assert params["kinds"] == ["mining", "lineage"] and params["day"] == DAY
@@ -140,12 +140,12 @@ def test_the_day_is_the_utc_one(monkeypatch: pytest.MonkeyPatch) -> None:
     assert mining_budget.utc_day(late) == DAY
     reads = []
 
-    async def today(org: str, keys: Any, day: date, **_: Any) -> dict[str, float]:
+    async def for_day(org: str, keys: Any, day: date, **_: Any) -> dict[str, float]:
         assert ch.sequential_reads_active()
         reads.append((keys, day))
         return {DECKS: 0.75}
 
-    monkeypatch.setattr(mining_spend, "today", today)
+    monkeypatch.setattr(mining_spend, "for_day", for_day)
     opened = asyncio.run(TurnBudget.open(ORG, NS, DECKS, 1.0, late))
     assert reads == [([(NS, DECKS)], DAY)]  # one keyed read for the source's turn
     assert (opened.day, opened.left()) == (DAY, Allowance(0.25, ""))
@@ -159,11 +159,11 @@ def test_the_sources_with_nothing_left_are_found_in_one_read(
 ) -> None:
     reads = []
 
-    async def today(org: str, keys: Any, day: date, **_: Any) -> dict[str, float]:
+    async def for_day(org: str, keys: Any, day: date, **_: Any) -> dict[str, float]:
         reads.append(keys)
         return {DECKS: 1.0, NOTES: 0.5}
 
-    monkeypatch.setattr(mining_spend, "today", today)
+    monkeypatch.setattr(mining_spend, "for_day", for_day)
     budgets = [(NS, DECKS, 1.0), (NS, NOTES, 2.0), (NS, "paused", 0.0)]
     noon = datetime(2026, 3, 2, 12, tzinfo=UTC)
     found = asyncio.run(mining_budget.spent(ORG, budgets, noon))

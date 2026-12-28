@@ -194,6 +194,7 @@ def test_initialize_result_carries_instructions(monkeypatch: pytest.MonkeyPatch)
         schema_profile: str | None = None,
         client_name: str | None = None,
         code_line: str = "",
+        connection: str = "",
     ) -> str:
         return "SESSION-START-PRIMER"
 
@@ -257,6 +258,7 @@ def test_initialize_survives_instructions_failure(monkeypatch: pytest.MonkeyPatc
         schema_profile: str | None = None,
         client_name: str | None = None,
         code_line: str = "",
+        connection: str = "",
     ) -> str:
         raise RuntimeError("CH down")
 
@@ -284,6 +286,7 @@ def test_initialize_with_profile_leaves_a_ledger_row(monkeypatch: pytest.MonkeyP
         schema_profile: str | None = None,
         client_name: str | None = None,
         code_line: str = "",
+        connection: str = "",
     ) -> str:
         return "PRIMER-WITH-PROFILE"
 
@@ -337,6 +340,7 @@ def test_initialize_survives_ledger_failure(monkeypatch: pytest.MonkeyPatch) -> 
         schema_profile: str | None = None,
         client_name: str | None = None,
         code_line: str = "",
+        connection: str = "",
     ) -> str:
         return "PRIMER"
 
@@ -447,6 +451,7 @@ def _mcp_client(monkeypatch: pytest.MonkeyPatch):
         schema_profile: str | None = None,
         client_name: str | None = None,
         code_line: str = "",
+        connection: str = "",
     ) -> str:
         return ""
 

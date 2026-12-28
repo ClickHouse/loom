@@ -504,6 +504,40 @@ describe("SpeakerErasure", () => {
     expect(body.selection).toEqual({ eng: { "zoom://b": ["Ana Ruiz", "Ana R."] } });
   });
 
+  // Fails when an account a source's user directory found shows no step or login, or a
+  // suggestion hides the account ID that searches its source's items once given.
+  it("shows an account a user directory found with its login, and a suggestion's account ID", async () => {
+    vi.mocked(speakerPreview).mockResolvedValueOnce(
+      answer(
+        block({
+          documents: [doc("issue://1", { item_type: "issue_thread", role: "authored" })],
+          matched_ids: [
+            {
+              kind: "github",
+              id: "id:4242",
+              id_sha256: "b".repeat(64),
+              step: "directory",
+              display_names: [],
+              current_name: "ana-r",
+              no_display_name: false,
+            },
+          ],
+          name_suggestions: [
+            { label: "Ana R.", sources: [{ name: "Tracker", items: 2 }], sample_turn: "", upstream_id: "linear:a0" },
+          ],
+        }),
+      ),
+    );
+    render(<SpeakerErasure onBack={() => undefined} />);
+    await preview();
+    expect(
+      await screen.findByText("github id:4242: found from the email in the source's user directory; now ana-r."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Account linear:a0: add it under Accounts in other sources to search its items."),
+    ).toBeInTheDocument();
+  });
+
   it("names the namespace of each warning and suggestion when several were previewed", async () => {
     signIn(["org_admin"]);
     const hint = {

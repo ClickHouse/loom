@@ -1213,7 +1213,6 @@ function ConnectStep({
             onChange={(v) => set("database", v)}
             aria-describedby={id("fills")}
           />
-          {/* A div: the link's icon is a block element, which a paragraph cannot hold. */}
           <div className="mt-1 text-xs text-text-muted">
             <span id={id("fills")}>{FILLS_NOTE}</span>{" "}
             <ExternalLink size="sm" href={docsUrl(FILLS_DOCS_PAGE, FILLS_DOCS_ANCHOR)}>
@@ -1254,13 +1253,13 @@ function ConnectStep({
             aria-hidden="true"
             className={`transition-transform ${advanced ? "rotate-90" : ""}`}
           />
-          Advanced
+          Advanced{" "}
           <span className="text-xs text-text-muted truncate">
             — name <span className="font-mono">{form.name || "…"}</span>,{" "}
             {form.restricted
               ? "private, join by approval"
               : `public, ${form.join_policy === "open" ? "joins at once" : "join by approval"}`}
-          </span>
+          </span>{" "}
           {nameProblem && !advanced && (
             <Icon name="warning" size="xs" color={WARN} aria-label="needs attention" className="ml-auto shrink-0" />
           )}

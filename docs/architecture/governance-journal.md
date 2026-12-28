@@ -763,7 +763,8 @@ lost) is listed, since a redaction refuses a live head and no other store scrubs
 before the clear's recorded time, to the microsecond, and weighing each lock at that time's
 second, so a row a lock kept from the clear stays once the lock has lapsed. An erasure runs
 again under the requester, times and mirror mark of its `erasure.receipt`; one with no
-receipt did not complete, and is left to the recovery worker, which runs its saga again
+receipt is read as one that did not complete (a later erasure of the same scope that ends
+its wait writes none for it), and is left to the recovery worker, which runs its saga again
 under the requester and urgency its request record names, when that record was committed in
 the 88 days before the run started, the five days for a session erasure (a day inside the
 days the recovery worker resumes, so a first pass within a day of the run's start still
@@ -838,7 +839,9 @@ The outbox holds no memory content, and is classified as such in the erasure cen
 and subject ids, an erasure's scope and a blacklist pattern stay plain in a row until the
 row is journalled and sealed, and an org's deletion keeps them: a row stays until its day
 ended 8 days ago and the journal holds each of its rows, when the day leaves the outbox. In
-the journal those values are sealed under the month's data key, and the journal's tables are
+Postgres the day's delete leaves out the rows of an org a move fences at the cell, which
+stay until the move has ended there ([moving an org](cells.md#moving-an-org)). In the
+journal those values are sealed under the month's data key, and the journal's tables are
 classified with no memory content. The erasure saga's own record goes to the outbox before
 the saga's first write, and its receipt before its completed row. `loom reconcile` writes an
 erasure's record before it runs the erasure again or requeues it (after a Postgres restore,

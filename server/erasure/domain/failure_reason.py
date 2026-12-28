@@ -40,7 +40,8 @@ ABANDONED_REASON_PREFIX = "max_attempts ("
 # made after the erasure. A completed run replaces it; one that failed leaves it. The
 # reconcile also writes it over the restored row of an erasure it holds back for a legal
 # hold its journal replay did not make again (`ledger.leave_to_reconcile`), which a run
-# after the hold is placed again replays or requeues.
+# after the hold is placed again replays or requeues, or a later erasure of the same
+# scope ends when it completes (`ledger.end_waits`).
 REPLAY_PENDING_REASON = "replay after a restore pending: run loom reconcile again"
 # The failure_reason of a namespace erasure whose only residue is the erased originals'
 # noncurrent versions in a versioned document bucket that no lifecycle rule expires: no
@@ -95,6 +96,7 @@ def caller_audit_subject(
     org: str,
     readable_names: frozenset[str] = frozenset(),
     listed_namespaces: frozenset[str] = frozenset(),
+    names_admins: bool = False,
     withhold_items: bool = False,
 ) -> str:
     """An audit row's subject as `audit.list`, `erasure.export` and a snapshot's audit
@@ -108,6 +110,11 @@ def caller_audit_subject(
     the namespaces it names the caller reads, a repository group edit's and a trunk
     access change's by which of the namespaces it names `code.repos` lists to the caller,
     any other subject as stored. `org` is the org of the row.
+
+    `names_admins` says the caller administers the namespace the row is filed under
+    (`restricted_access.administered_namespaces`): a label settings change's subject
+    names the admins who lose the namespace only then, and counts them for any other
+    caller (`scoped_label_subject`).
 
     A copy rule run's subject counts the memories of the rule's source namespace, and
     it, a rule save's and a copy's (`memory.copy_to`, `memory.cross_promote`) name that
@@ -142,7 +149,7 @@ def caller_audit_subject(
     if event_type in SOURCE_NAMING_EVENTS:
         return _copy_subject(event_type, subject, readable_names)
     if event_type == LABEL_SETTINGS_EVENT:
-        return scoped_label_subject(subject, readable_names)
+        return scoped_label_subject(subject, readable_names, admins=names_admins)
     if event_type in NAMING_EVENTS:
         return scoped_naming_subject(event_type, subject, readable_names, org)
     field = _REASON_FIELDS.get(event_type)
@@ -234,8 +241,10 @@ __all__ = [
     "LAST_REASON_SEP",
     "NONCURRENT_UNEXPIRED_REASON",
     "REPLAY_PENDING_REASON",
+    "SPEAKER_HANDED_OFF",
     "UNSHOWN_REASON",
     "caller_audit_subject",
     "caller_reason",
+    "kept_as_stored",
     "shown_reason",
 ]

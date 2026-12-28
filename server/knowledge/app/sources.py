@@ -195,6 +195,7 @@ from server.knowledge.app import (
     source_probes,
     source_profile,
     source_publication,
+    source_state_notices,
     source_tiers,
     source_titles,
     source_unfurl,
@@ -221,6 +222,7 @@ from server.knowledge.domain import (
     rate_budget,
     recording_scope,
     reference_rules,
+    source_containers,
 )
 from server.knowledge.domain import mail_guard as mail_rules
 from server.knowledge.domain import slack as slack_domain
@@ -331,8 +333,8 @@ _CAPABILITY_MISSING = (
     "{kind}'s does not; {instead}leave access out to add it for every reader of the namespace"
 )
 _MEMBERS_INSTEAD = (
-    "set kind_options.{option}.access to members, which keeps each private copy for its "
-    "members, or "
+    "set kind_options.{option}.access to members, which keeps each private container's "
+    "copies for its members, or "
 )
 _ATTENDEES_INSTEAD = (
     "set config.audience to participants, which keeps each meeting for its attendees, or "
@@ -1421,6 +1423,7 @@ _MIRRORED_COUNTS = (
     "failed_reasons",
     "absent_held",
     "copies",
+    "held_partitions",
     "reader_stats",
     "dropped_elements",
     "fields",
@@ -1824,9 +1827,10 @@ async def _worker_registration(
     """What list and inspect show of a source worker's registration: how it reads and
     whether it is paused to every reader of the namespace; the worker and profile it runs
     on and its turn's state (from `state`, the source's namespace sync state) to its
-    owner and a namespace administrator; and the registration's id, its team access and
-    the owner's account on them, with the selected resource ids when `resources` asks
-    (inspect), to its owner alone."""
+    owner and a namespace administrator; and its team access, the owner's account on
+    them and the registration's id as a replacement's input, with the selected resource
+    ids when `resources` asks (inspect), to its owner alone. The entry's `source_id`
+    shows the id to every reader."""
     try:
         config, items = decode_worker_source(src)
     except WorkerSourceRefused:
@@ -2119,6 +2123,7 @@ async def handle_knowledge_source_list(
         entries.append(
             KnowledgeSourceEntry(
                 name=s.name,
+                source_id=s.source_id,
                 kind=domain.wire_kind(s),
                 credential_mode=s.credential_mode,
                 access=s.access,
@@ -2249,7 +2254,8 @@ def _fill_rates(
     """Each entry's budget (`rates`, by source id) and sync health. Health is judged as the
     org-wide list judges it, from the sync details read for the list, for the sources whose
     sync block the namespace's readers are shown: one whose rate the caller is shown also
-    reads paused while that budget's pause runs."""
+    reads paused while that budget's pause runs. An entry that shows its containers names
+    the one past the health's bound longest (`lagging_container`)."""
     pauses = {i: parse_iso_aware(r.paused_until) for i, r in rates.items() if r.paused_until}
     served = [s for s in found if domain.served(s)]
     health = sync_health.health_of_details(
@@ -2258,8 +2264,24 @@ def _fill_rates(
     for s, entry in zip(found, entries, strict=True):
         entry.rate = rates.get(s.source_id)
         if (h := health.get(s.source_id)) is not None:
-            entry.sync.health, entry.sync.lag_bound_s = h.state, h.lag_bound_s
-            entry.sync.last_success_age_s = success_age_s(s, sync_details[s.name], h, now)
+            detail, sync = sync_details[s.name], entry.sync
+            sync.health, sync.lag_bound_s = h.state, h.lag_bound_s
+            sync.last_success_age_s = success_age_s(s, detail, h, now)
+            sync.lagging_container = lagging_container(
+                sync.containers_total, detail, h.lag_bound_s, now
+            )
+
+
+def lagging_container(
+    containers_total: int, detail: dict[str, Any], lag_bound_s: int | None, now: datetime
+) -> str:
+    """The name of the container past `lag_bound_s` longest (`source_containers.lagging`)
+    of a source whose sync block shows its containers (`containers_total`), from its
+    sync-state `detail`; '' for any other, and while none is."""
+    if not containers_total:
+        return ""
+    containers = detail.get(source_containers.CONTAINERS)
+    return source_containers.lagging(containers, lag_bound_s=lag_bound_s, now=now)
 
 
 async def _fill_unresolved(
@@ -2645,6 +2667,19 @@ async def failing_sources(
     return await store.failing_sources(org, sample=sample, scope=scope, scope_params=scope_params)
 
 
+async def held_partition_sources(
+    org: str, *, sample: int, scope: str, scope_params: dict[str, Any]
+) -> tuple[int, list[dict[str, Any]]]:
+    """How many partitions the share guard holds across the org's sources assigned to a
+    worker subject that every reader of their namespace sees, and `sample` of them
+    ({namespace, name, partition, absent, copies}), the latest turn first. A mirrored
+    source is not counted. The caller decides who may read them: they span every
+    namespace of the org."""
+    return await store.held_partition_sources(
+        org, sample=sample, scope=scope, scope_params=scope_params
+    )
+
+
 async def notice_waiting_sources(
     org: str, *, sample: int, cutoff: datetime, scope: str, scope_params: dict[str, Any]
 ) -> tuple[int, list[dict[str, str]]]:
@@ -2820,6 +2855,12 @@ async def handle_knowledge_source_inspect(
             output.sync.copies_withheld = await store.count_assigned_copies(
                 src.org, src.namespace, src.source_id
             )
+        if total := output.sync.containers_total:
+            # Inspect serves no health: the bound is the one list judges by.
+            now = utc_now()
+            health = sync_health.health_of_details([src], {src.source_id: detail}, {}, now)
+            bound = health[src.source_id].lag_bound_s
+            output.sync.lagging_container = lagging_container(total, detail, bound, now)
         await _fill_revocations(
             src.org,
             src.namespace,
@@ -7148,8 +7189,13 @@ async def edit_sync_detail(src: KnowledgeSource, edit: Callable[[dict[str, Any]]
     """Apply `edit` to the source's sync state detail, re-read under the sources lease as
     every write of it, keeping its stamp and every other key, and write it when `edit`
     returns True. False when nothing was written: the source is gone, replaced or a
-    worker source, or `edit` declined. A failed write raises."""
-    async with sources_lease(src.org, src.namespace):
+    worker source, or `edit` declined. A failed write raises. An edit that moved the
+    source into or out of a failing state sends its notice once it is written, whatever
+    ends the call after it (`source_state_notices`)."""
+    async with (
+        source_state_notices.sent_on_exit() as due,
+        sources_lease(src.org, src.namespace),
+    ):
         with sequential_reads():
             fresh = await current_native_source(src)
         if fresh is None:
@@ -7158,7 +7204,8 @@ async def edit_sync_detail(src: KnowledgeSource, edit: Callable[[dict[str, Any]]
         detail = domain.json_object(state.get("detail", ""))
         if not edit(detail):
             return False
-        await _write_detail(fresh, state, detail)
+        with due.recorded(fresh, detail):
+            await _write_detail(fresh, state, detail)
     return True
 
 
@@ -7739,6 +7786,7 @@ __all__ = [
     "document_address",
     "document_addresses_in",
     "failing_sources",
+    "held_partition_sources",
     "mark_removal_done",
     "notice_waiting_sources",
     "retire_sources_of",

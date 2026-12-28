@@ -132,6 +132,11 @@ def _keys(parsed: Mapping[str, Any], field: str) -> list[Any] | None:
     return list(held) if isinstance(held, dict) else None
 
 
+def _entry_name(entry: Any) -> Any:
+    """The name an entry of a list of names is."""
+    return entry
+
+
 def _pair_name(entry: Any) -> Any:
     """The name a `[name, role]` pair holds; None for an entry of any other shape."""
     return entry[0] if isinstance(entry, list) and len(entry) == 2 else None
@@ -210,16 +215,12 @@ def scoped_naming_subject(event: str, subject: str, readable: Collection[str], o
             continue
         if elsewhere or not _told(name, readable):
             cut[field] = ""
-    for field, count in naming.lists:
-        entries = _entries(parsed, field)
-        kept = [name for name in entries if _told(name, readable)]
-        if len(kept) != len(entries):
-            cut |= {field: kept, count: len(entries) - len(kept)}
-    for field, count in naming.pairs:
-        entries = _entries(parsed, field)
-        kept = [pair for pair in entries if _told(_pair_name(pair), readable)]
-        if len(kept) != len(entries):
-            cut |= {field: kept, count: len(entries) - len(kept)}
+    for fields, name_of in ((naming.lists, _entry_name), (naming.pairs, _pair_name)):
+        for field, count in fields:
+            entries = _entries(parsed, field)
+            kept = [entry for entry in entries if _told(name_of(entry), readable)]
+            if len(kept) != len(entries):
+                cut |= {field: kept, count: len(entries) - len(kept)}
     for field, count in naming.maps:
         keys = _keys(parsed, field)
         if keys is None:
