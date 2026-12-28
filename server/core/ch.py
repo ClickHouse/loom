@@ -803,11 +803,89 @@ def _driver_release() -> str:
         return ""
 
 
+_DRIVER_RELEASE = _driver_release()
+
+# clickhouse-connect 1.14 runs three Python scans over each statement's text, and each
+# answer depends on the text alone, so `_cache_sql_scans` caches them by text. Delete
+# through the `_cache_sql_scans()` call, with test_ch_sql_scans.py, once the driver caches
+# these answers itself or runs the scans in C.
+_SQL_SCAN_DRIVERS = ("1.14.0",)
+# not a setting: bounds the workaround's memory; deleted with it
+_SQL_SCAN_CACHE_SIZE = 2048
+# not a setting: bounds one entry's memory; deleted with the workaround
+_SQL_SCAN_MAX_CHARS = 16_384
+
+
+def _cacheable(query: Any) -> bool:
+    """Whether a scan's answer for `query` is cached: a str (a bytes text holds binary
+    values) of up to `_SQL_SCAN_MAX_CHARS` characters, sent outside `uncaptured()` (whose
+    texts may hold a secret) and `as_analyst()` (a caller's SQL, rarely sent twice)."""
+    return (
+        type(query) is str
+        and len(query) <= _SQL_SCAN_MAX_CHARS
+        and not _uncaptured_var.get()
+        and _analyst_var.get() is None
+    )
+
+
+def _cached_by_text[T](scan: Callable[[Any], T]) -> Callable[[Any], T]:
+    """`scan` with its answers cached by text (`_cacheable`)."""
+    cached = functools.lru_cache(maxsize=_SQL_SCAN_CACHE_SIZE)(scan)
+
+    @functools.wraps(scan)
+    def scan_cached(query: Any) -> T:
+        return cached(query) if _cacheable(query) else scan(query)
+
+    return scan_cached
+
+
+def _cached_bind_matches(
+    scan: Callable[[str, Collection[str]], list[tuple[str, str]]],
+) -> Callable[[str, Collection[str]], list[tuple[str, str]]]:
+    """`_server_bind_matches` with its answers cached by text (`_cacheable`). The names of
+    binary values change the answer, so a call that has some (Loom sends none) is scanned
+    each time. Each caller gets a list of its own."""
+
+    @functools.lru_cache(maxsize=_SQL_SCAN_CACHE_SIZE)
+    def cached(query: str) -> tuple[tuple[str, str], ...]:
+        return tuple(scan(query, ()))
+
+    @functools.wraps(scan)
+    def bind_matches(query: str, binary_names: Collection[str]) -> list[tuple[str, str]]:
+        if binary_names or not _cacheable(query):
+            return scan(query, binary_names)
+        return list(cached(query))
+
+    return bind_matches
+
+
+def _cache_sql_scans() -> None:
+    """Put the cached scans in each driver module that imported the driver's. Another
+    driver release is left alone."""
+    if _DRIVER_RELEASE not in _SQL_SCAN_DRIVERS:
+        return
+    from clickhouse_connect.driver import _backendclient, asyncclient, binding, client, query
+
+    swaps = {
+        "_server_bind_matches": _cached_bind_matches(binding._server_bind_matches),
+        "_query_is_read_only": _cached_by_text(binding._query_is_read_only),
+        "_strip_trailing_semicolons": _cached_by_text(binding._strip_trailing_semicolons),
+    }
+    # Not `_backend.httpcommon`: it also scans a command's text joined to the command's
+    # data, which must not be cached.
+    for module in (binding, query, client, asyncclient, _backendclient):
+        for name, scan in swaps.items():
+            if name in vars(module):
+                setattr(module, name, scan)
+
+
+_cache_sql_scans()
+
+
 # The driver releases whose own resend of a batch is read and run by a test through the
 # real driver: `_GuardedBatch` counts a resend only as those make it. On any other release
 # a resend could go unseen, so no refused batch counts and its write keeps its fences.
 _RESEND_COVERED_DRIVERS = ("1.14.0",)
-_DRIVER_RELEASE = _driver_release()
 
 
 def _count_refusal(answer: BaseException, table: str, resent: int) -> None:

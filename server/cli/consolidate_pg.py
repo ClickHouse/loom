@@ -765,7 +765,8 @@ async def _copied_before(
     orgs have been served here since, and what either side wrote since is kept. A table the
     record does not name, as a build that did not carry it wrote it, counts as no rows. One
     that holds rows the copy left out is refused, and the build that made the copy, which
-    compares no such table, finishes the absorb. This deployment's rows are not read,
+    compares no such table, finishes the absorb; a recorded table that changed, which that
+    build refuses too, is named first. This deployment's rows are not read,
     as serving the orgs changes them."""
     stopped = ". The orgs have been served here since that copy, so neither side is "
     stopped += "overwritten: keep the source stopped from the last pass on"
@@ -776,21 +777,16 @@ async def _copied_before(
         )
     now = await source_tallies(src, source, names, orgs, before.held_bots)
     none = (0, 0)
+    if changed := sorted(t for t, was in before.tallies.items() if now.get(t, none) != was):
+        raise Diverged(
+            "the source's Postgres rows of these orgs changed since this absorb's copy "
+            "committed here: " + ", ".join(changed) + stopped
+        )
     if left := sorted(t for t, (n, _) in now.items() if n and t not in before.tallies):
         raise Diverged(
             "the build that made this absorb's Postgres copy did not carry these tables, and "
             "the source holds rows of these orgs in them: " + ", ".join(left) + ". Finish the "
             "absorb with that build, which leaves those rows on the source"
-        )
-    changed = sorted(
-        t
-        for t in now.keys() | before.tallies.keys()
-        if now.get(t, none) != before.tallies.get(t, none)
-    )
-    if changed:
-        raise Diverged(
-            "the source's Postgres rows of these orgs changed since this absorb's copy "
-            "committed here: " + ", ".join(changed) + stopped
         )
     return PgAbsorbReport(
         tables={t: n for t, (n, _) in before.tallies.items() if n}, copied_before=True

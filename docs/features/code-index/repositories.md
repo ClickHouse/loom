@@ -516,8 +516,20 @@ or for an operator's entry what this deployment gives an entry that leaves the k
 the server (a remote that is one reads ''), and the remote without user info, query or
 fragment. `depends_on` and `embed_reuse_from` name only namespaces the caller reads, so
 the dashboard's **None** for either can also mean none that the reader can read.
-The brief answer leaves `settings` out. The dashboard shows it on a repository's
-**Settings** tab, which changes nothing.
+The brief answer leaves `settings` out.
+
+In **Repositories**, open a branch and choose **Settings**. The editor names the org,
+namespace and branch. When two orgs share a namespace name or the entry belongs to
+another org, the address carries the selected org in `repo_org`. A maintainer can
+change one setting at a time on an entry added through self-service. **Depends on** replaces the
+whole list, including any names hidden from the maintainer, and asks for confirmation.
+**Readable by the whole org** also requires a platform admin. On the trunk it also
+opens branches that inherit the trunk's readers to the org. Turning it off leaves
+other grants and inherited access in place. Both settings are live as replicas
+refresh the entry. A new pull request source takes effect on the next
+indexing pass and a new access token on the next fetch. Neither needs a restart.
+The tab also marks settings that need a configuration change and restart, settings
+that require removing and adding the entry again, and those that do not apply.
 
 ### An index another Loom instance builds
 

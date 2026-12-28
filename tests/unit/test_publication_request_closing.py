@@ -22,7 +22,6 @@ stores carries every column of its table but the version a close leaves to the t
 
 from __future__ import annotations
 
-import inspect
 from dataclasses import asdict, replace
 from datetime import datetime
 from types import SimpleNamespace
@@ -30,7 +29,6 @@ from typing import Any
 
 import pytest
 
-from server import wiring
 from server.auth import fail_closed, namespace_labels
 from server.auth.namespace_labels import OpenRequest, Requested
 from server.core import ch, request_work
@@ -256,10 +254,8 @@ async def test_a_holder_without_writer_on_the_target_declines_nothing(
 
     monkeypatch.setattr(disclosure.authz, "row_in_scope", row_in_scope)
     monkeypatch.setattr(namespace_labels, "open_requests_for", open_requests_for)
-    monkeypatch.setattr(namespace_labels, "_request_check", None)
-    installed = "namespace_labels.install_request_check(publish_requests.still_holds)"
-    assert installed in inspect.getsource(wiring)
-    namespace_labels.install_request_check(publish_requests.still_holds)
+    # As the suite's conftest installed it, through the `wire()` every server start calls.
+    assert namespace_labels._request_check is publish_requests.still_holds
     monkeypatch.setattr(publish_requests.store, "by_id", by_id)
     monkeypatch.setattr(publish_requests, "_own_call", lambda: True)
     sent = MemoryPublishDeclineInput(org="acme", request_id="r1")

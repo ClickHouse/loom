@@ -151,6 +151,9 @@ var parityCalls = map[string]parityCall{
 	"memory.chain": typedCall(func(ctx context.Context, c *Client, in MemoryChainInput) (*MemoryChainOutput, error) {
 		return c.Memory.Chain(ctx, in.MemoryKey, WithInput(in))
 	}),
+	"memory.get_by_id": typedCall(func(ctx context.Context, c *Client, in MemoryGetByIDInput) (*MemoryGetByIDOutput, error) {
+		return c.Memory.GetByID(ctx, in.MemoryID, WithInput(in))
+	}),
 	"memory.history": typedCall(func(ctx context.Context, c *Client, in MemoryHistoryInput) (*MemoryHistoryOutput, error) {
 		return c.Memory.History(ctx, in.MemoryKey, WithInput(in))
 	}),

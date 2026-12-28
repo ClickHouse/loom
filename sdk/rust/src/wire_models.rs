@@ -80328,6 +80328,14 @@ impl KnowledgeSourceImportArchiveInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct KnowledgeSourceHeldPartition {
+    pub partition: String,
+    pub absent: Integer,
+    pub copies: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KnowledgeSourceApiVersionHeld {
     #[serde(default = "default_knowledge_source_api_version_held_approved")]
     pub approved: String,
@@ -80708,6 +80716,8 @@ pub struct KnowledgeSourceSync {
     pub absent_held: Integer,
     #[serde(default = "default_knowledge_source_sync_copies")]
     pub copies: Integer,
+    #[serde(default = "default_knowledge_source_sync_held_partitions")]
+    pub held_partitions: Vec<KnowledgeSourceHeldPartition>,
     #[serde(default = "default_knowledge_source_sync_silent")]
     pub silent: bool,
     #[serde(default = "default_knowledge_source_sync_copies_withheld_at")]
@@ -87489,6 +87499,14 @@ impl KnowledgeSourceWorkerClaimInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceWorkerHeldPartition {
+    pub partition: String,
+    pub absent: Integer,
+    pub copies: Integer,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum KnowledgeSourceWorkerCommitOutputQualification {
@@ -87516,6 +87534,8 @@ pub struct KnowledgeSourceWorkerCommitOutput {
     pub retired: Integer,
     #[serde(default = "default_knowledge_source_worker_commit_output_absent_held")]
     pub absent_held: Integer,
+    #[serde(default = "default_knowledge_source_worker_commit_output_held_partitions")]
+    pub held_partitions: Vec<KnowledgeSourceWorkerHeldPartition>,
     #[serde(default = "default_knowledge_source_worker_commit_output_qualification")]
     pub qualification: KnowledgeSourceWorkerCommitOutputQualification,
     #[serde(default = "default_knowledge_source_worker_commit_output_budget")]
@@ -87579,6 +87599,12 @@ pub struct KnowledgeSourceWorkerCounts {
         deserialize_with = "present_value"
     )]
     pub absent: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub absent_by_partition: Option<std::collections::HashMap<String, Integer>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -87753,6 +87779,7 @@ impl KnowledgeSourceWorkerCounts {
             over_cap_moved: None,
             over_budget: None,
             absent: None,
+            absent_by_partition: None,
             access_missing: None,
             acl_stale: None,
             withheld_n1: None,
@@ -87815,6 +87842,13 @@ impl KnowledgeSourceWorkerCounts {
     }
     pub fn absent(mut self, absent: impl Into<Integer>) -> Self {
         self.absent = Some(absent.into());
+        self
+    }
+    pub fn absent_by_partition(
+        mut self,
+        absent_by_partition: std::collections::HashMap<String, Integer>,
+    ) -> Self {
+        self.absent_by_partition = Some(absent_by_partition);
         self
     }
     pub fn access_missing(mut self, access_missing: impl Into<Integer>) -> Self {
@@ -89245,6 +89279,12 @@ pub struct KnowledgeSourceWorkerPutInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub partition: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub payload_kind: Option<KnowledgeSourceWorkerPutInputPayloadKind>,
     #[serde(
         default,
@@ -89338,6 +89378,7 @@ impl KnowledgeSourceWorkerPutInput {
             links: None,
             facets: None,
             moved_from: None,
+            partition: None,
             payload_kind: None,
             upload_id: None,
             filename: None,
@@ -89428,6 +89469,10 @@ impl KnowledgeSourceWorkerPutInput {
     }
     pub fn moved_from(mut self, moved_from: impl Into<String>) -> Self {
         self.moved_from = Some(moved_from.into());
+        self
+    }
+    pub fn partition(mut self, partition: impl Into<String>) -> Self {
+        self.partition = Some(partition.into());
         self
     }
     pub fn payload_kind(mut self, payload_kind: KnowledgeSourceWorkerPutInputPayloadKind) -> Self {
@@ -89619,6 +89664,12 @@ pub struct KnowledgeSourceWorkerBatchEntry {
         deserialize_with = "present_value"
     )]
     pub moved_from: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub partition: Option<String>,
 }
 impl KnowledgeSourceWorkerBatchEntry {
     pub fn new(
@@ -89648,6 +89699,7 @@ impl KnowledgeSourceWorkerBatchEntry {
             links: None,
             facets: None,
             moved_from: None,
+            partition: None,
         }
     }
     pub fn source_link(mut self, source_link: impl Into<String>) -> Self {
@@ -89707,6 +89759,10 @@ impl KnowledgeSourceWorkerBatchEntry {
     }
     pub fn moved_from(mut self, moved_from: impl Into<String>) -> Self {
         self.moved_from = Some(moved_from.into());
+        self
+    }
+    pub fn partition(mut self, partition: impl Into<String>) -> Self {
+        self.partition = Some(partition.into());
         self
     }
 }
@@ -90142,6 +90198,8 @@ pub struct KnowledgeSourceWorkerStoredItem {
     pub searchable: bool,
     #[serde(default = "default_knowledge_source_worker_stored_item_access_checked_at")]
     pub access_checked_at: String,
+    #[serde(default = "default_knowledge_source_worker_stored_item_partition")]
+    pub partition: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -143065,6 +143123,16 @@ pub struct OpsHeldCatalogue {
     pub status: OpsHeldCatalogueStatus,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OpsHeldPartition {
+    pub namespace: String,
+    pub name: String,
+    pub partition: String,
+    pub absent: Integer,
+    pub copies: Integer,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum OpsIncidentSourcesRead {
@@ -143091,6 +143159,10 @@ pub struct OpsIncidentSources {
     pub catalogues_held: Integer,
     #[serde(default = "default_ops_incident_sources_catalogues_held_sample")]
     pub catalogues_held_sample: Vec<OpsHeldCatalogue>,
+    #[serde(default = "default_ops_incident_sources_partitions_held")]
+    pub partitions_held: Integer,
+    #[serde(default = "default_ops_incident_sources_partitions_held_sample")]
+    pub partitions_held_sample: Vec<OpsHeldPartition>,
     #[serde(default = "default_ops_incident_sources_read")]
     pub read: OpsIncidentSourcesRead,
 }

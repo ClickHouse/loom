@@ -475,12 +475,20 @@ async def test_a_share_its_person_cannot_write_and_is_not_served_notes_no_namesp
         request_work.note_row_namespace(org, T)
         return T
 
+    noted: list[tuple[str, str] | None] = []
+
+    async def serves(org: str, row: Any) -> bool:
+        noted.append(request_work.row_namespace())
+        return False
+
     monkeypatch.setattr(id_namespace, "namespace_for_id", namespace_for_id)
     monkeypatch.setattr(update, "get_client", lambda: None)
-    world.reads = False
+    monkeypatch.setattr(labels, "serves", serves)
     request_work.begin()
     out = await update.handle_memory_update_by_id(_input())
     assert out.updated is False
+    # The viewer's lookup noted the namespace, and the answer dropped it.
+    assert noted == [(ORG, T)]
     assert request_work.row_namespace() is None
 
 

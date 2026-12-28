@@ -1516,7 +1516,6 @@ async def _page(
             person_turn_ids=facts.turn_ids,
             needles=ctx.needles,
             person_keys=ctx.person_keys,
-            with_class=True,
         )
         _keep_decisions(ctx, block, found)
     # `_take` keeps runs, maybe none, for every document it lists.

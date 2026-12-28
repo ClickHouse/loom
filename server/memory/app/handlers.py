@@ -1665,7 +1665,7 @@ async def delete_unread_row(row: Any) -> bool:
     (`audit_label`). While another version of its key
     stays live, the row's own vectors and chunks go and the key's ledger, record and
     summaries stay; else they go too, the summaries the caller reads left as they are. A
-    version only a person may delete is refused 409 before anything is written. A lock on
+    version only a person may delete is refused 423 before anything is written. A lock on
     the row does not refuse it, unlike `memory.delete`: `memory.unlock` reads the row by
     its key, and a row that reads for nobody is read by no caller, so its lock would keep
     it forever. Whether the tombstone was written: false when the head moved since it was
