@@ -236,7 +236,7 @@ async def _newest_per_pr(
     with own_write_reads():  # a mark this worker wrote a moment ago
         held = await pr_decision_reads.heads(ch, org, ns, [r.pr_number for r in due])
     newest = {n: max(hs, key=lambda h: (h.queued_at, h.requeue)) for n, hs in held.items()}
-    tried = {n for n, hs in held.items() if pr_decision_reads.tried(hs)}
+    tried = {n for n, hs in held.items() if pr_decision_reads.tried(hs, newest[n].repo_id)}
     out = []
     for row in due:
         top = newest.get(row.pr_number)

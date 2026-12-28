@@ -241,6 +241,15 @@ async def test_switch_off_counts_then_ages_out(world: World) -> None:
     assert world.queue.marks_of(1) == [{"reason": "switch_off"}]
 
 
+async def test_a_read_in_another_repository_does_not_admit_a_short_description(
+    world: World,
+) -> None:
+    world.queue.add(1, days_ago=1, attempts=1, state="read", repo_id="old-repo")
+    world.queue.add(1, body="Retry with backoff")
+    result = await worker.run_pass()
+    assert result.prs_skipped_too_short == 1 and not world.read
+
+
 async def test_too_short_calls_no_model(world: World) -> None:
     """Fails when a description that held only a Loom block or nothing past its title is
     read by the model."""

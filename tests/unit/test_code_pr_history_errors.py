@@ -242,8 +242,10 @@ async def test_after_a_sync_the_forge_refused_no_description_is_read_again(
     monkeypatch.setattr(pr_links, "rules_digest", lambda: "0123456789abcdef")
     real = closing.catch_up
 
-    async def catch_up(cfg: Any, repo: Any, refetch: Any, *, stop: Any) -> int:
-        return await real(CFG, world, refetch, stop=stop)  # the fake ledger's entry
+    async def catch_up(cfg: Any, repo: Any, refetch: Any, *, verify_remote: bool, stop: Any) -> int:
+        return await real(
+            CFG, world, refetch, verify_remote=verify_remote, stop=stop
+        )  # the fake ledger's entry
 
     async def no_items(*_: Any, **__: Any) -> list[Any]:
         return []

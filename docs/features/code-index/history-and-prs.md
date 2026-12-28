@@ -170,7 +170,9 @@ more: where no description can be read again, a whole text of many-byte characte
 its links as a cut one does, and where one can, its stored row shows it whole and it takes
 none of the 50 reads. Where an entry's name is not the one its remote has, every description
 is read again, and a PR closes nothing where the remote does not have it, merged it into
-another branch, or has it from an author the namespace keeps out. Until an entry's catch-up
+another branch, or has it from an author the namespace keeps out. This check continues
+when the remote points back to the original repository because the ledger can still hold
+rows from the fork. Until an entry's catch-up
 completes, an older PR may be missing from
 closure. A pass after which the ledger is unchanged costs one aggregate read of it, and
 one whose new rows the sync already derived under the current rule costs a second, over

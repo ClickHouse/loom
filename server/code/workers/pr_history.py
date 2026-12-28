@@ -204,8 +204,11 @@ async def _pass_entry(
         # Last, so a catch-up that fails holds back none of the entry's other steps. A
         # forge's 404 for one PR says the PR is gone only once the same token read the
         # repository: after a sync the forge refused, no description is read again.
-        refetch = await _refetch(cfg) if git or answered else None
-        await closing.catch_up(cfg, repo, refetch, stop=budget.exhausted)
+        verify = cfg.pr_source == "github" and (
+            cfg.remote_repo != cfg.repo or await closing.has_remote_history(cfg, repo)
+        )
+        refetch = await _refetch(cfg, verify_remote=verify) if git or answered else None
+        await closing.catch_up(cfg, repo, refetch, verify_remote=verify, stop=budget.exhausted)
 
 
 def _not_read(cfg: Any) -> str:
@@ -387,6 +390,7 @@ async def walk_window(
             # While the full bodies are in hand: the ledger keeps an excerpt.
             marks = await run_links.record_trailers(cfg, read)
             queued = await pr_decision_queue.enqueue_reads(cfg, await keep.readable(read))
+            await closing.note_remote(cfg, repo)
             await repo.insert_rows("code_pr_history", rows)
             await closing.record(cfg, rows, bodies)
             await keep.audit()
@@ -523,7 +527,7 @@ async def _remotes_description(cfg: Any, keep: KeepOut, row: Mapping[str, Any]) 
     return pr.body if pr else None
 
 
-async def _refetch(cfg: Any) -> closing.Refetch | None:
+async def _refetch(cfg: Any, *, verify_remote: bool = False) -> closing.Refetch | None:
     """How the closing links' catch-up reads a change's full description again: from the
     mirror for an entry read from its history, while this host holds it, and from the
     entry's forge with its token; none for an entry with no token, whose anonymous
@@ -534,7 +538,7 @@ async def _refetch(cfg: Any) -> closing.Refetch | None:
         git_dir = await mirrors.dir_on_disk(cfg)
         return functools.partial(_git_description, git_dir) if git_dir else None
     if cfg.pr_source in ("github", "forgejo") and cfg.github_token:
-        if cfg.remote_repo != cfg.repo:
+        if verify_remote or cfg.remote_repo != cfg.repo:
             return functools.partial(_remotes_description, cfg, KeepOut(cfg, WORKER_ACTOR))
         return functools.partial(_forge_description, cfg)
     return None
@@ -838,6 +842,7 @@ async def _sync_repo(cfg: Any, repo: Any, result: CodePrHistoryResult, keep: Kee
     # While the full bodies are in hand: the ledger keeps an excerpt.
     marks = await run_links.record_trailers(cfg, prs)
     queued = await pr_decision_queue.enqueue_reads(cfg, await keep.readable(prs))
+    await closing.note_remote(cfg, repo)
     await repo.insert_rows("code_pr_history", rows)
     await closing.record(cfg, rows, bodies)
     await keep.audit()

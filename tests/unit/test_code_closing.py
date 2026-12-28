@@ -403,6 +403,23 @@ async def test_an_unchanged_ledger_is_derived_again_for_another_remote(world: Wo
         assert await closing.catch_up(cfg, world, _rereads({})) == 0
 
 
+async def test_a_fork_only_pr_closes_nothing_after_switching_back_to_the_original(
+    world: World,
+) -> None:
+    fork = SimpleNamespace(**{**vars(CFG), "remote_repo": "Fork/Widgets"})
+    assert not await closing.has_remote_history(CFG, world)
+    await closing.note_remote(fork, world)
+    world.rows = {3: ledger_row(3, "Fixes #13")}
+    verify = await closing.has_remote_history(CFG, world)
+    assert verify
+    assert await closing.catch_up(CFG, world, None, verify_remote=verify) == 0
+    fetched: list[int] = []
+    refetch = _rereads({3: None}, fetched)
+    assert await closing.catch_up(CFG, world, refetch, verify_remote=verify) == 1
+    ((stated,),) = world.batches
+    assert fetched == [3] and _closes(stated) == []
+
+
 async def test_a_tombstoned_row_retracts_its_links_without_a_read(world: World) -> None:
     world.rows = {1: ledger_row(1, f"Fixes #5\n{CUT}", tombstoned=True)}
     refetch = _rereads({1: AssertionError("a tombstoned change is not read again")})
