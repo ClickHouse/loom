@@ -409,7 +409,7 @@ class ScopeDecision:
 
 class _ScopeRow(NamedTuple):
     """A decided row of a scope: what its privacy is judged on, and the class it stores,
-    which the decision it writes is read by."""
+    which its decision is read by."""
 
     facts: pr_block_select.KeyRowFacts
     source_class: str

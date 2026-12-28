@@ -1882,7 +1882,7 @@ async def test_scope_statements_read_files_and_links(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_a_scopes_decided_rows_carry_the_class_each_stores(tmp_path: Path) -> None:
     """Fails when the decided rows of a scope are read without their stored class, which
-    the decision each one writes is read by."""
+    each one's decision is read by."""
     from server.memory.store import code_plane_reads as reads
 
     ch = KeptCH(tmp_path, ddl("memory"), ddl("memory_code_links"))

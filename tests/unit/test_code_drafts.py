@@ -118,13 +118,8 @@ async def test_write_code_draft_refuses_a_publish(monkeypatch: pytest.MonkeyPatc
         await _write(monkeypatch, _answer("published", draft_id=""))
 
 
-@pytest.mark.parametrize("source_class", ["derived", "external", "imported"])
-async def test_a_code_draft_and_the_document_published_from_it_keep_its_class(
-    monkeypatch: pytest.MonkeyPatch, source_class: str
-) -> None:
-    """Fails when the draft row the write of a code draft stores, read back, holds another
-    class than the write named, or when the publish of that row plans its document with
-    another: the person who publishes it did not write its text."""
+async def _held(monkeypatch: pytest.MonkeyPatch, source_class: str) -> DraftRow:
+    """The draft row the write of a code draft of `source_class` stores, read back."""
     from server.knowledge.app import writes
 
     _, sent = await _write(monkeypatch, _answer("draft"), source_class)
@@ -148,7 +143,19 @@ async def test_a_code_draft_and_the_document_published_from_it_keep_its_class(
         drafts_app._DryRun(),
         AT,
     )
-    held = store.decoded(store.encoded(row))
+    return store.decoded(store.encoded(row))
+
+
+@pytest.mark.parametrize("source_class", ["derived", "external", "imported"])
+async def test_a_code_draft_and_the_document_published_from_it_keep_its_class(
+    monkeypatch: pytest.MonkeyPatch, source_class: str
+) -> None:
+    """Fails when the draft row the write of a code draft stores, read back, holds another
+    class than the write named, or when the publish of that row plans its document with
+    another: the person who publishes it did not write its text."""
+    from server.knowledge.app import writes
+
+    held = await _held(monkeypatch, source_class)
     assert (held.agent, held.source_class) == (drafts.CODE_DRAFT_AGENT, source_class)
     published = writes._plan(
         None, await drafts_app._body(held), drafts_app._author_stamp(held), kind="agent"
@@ -164,28 +171,7 @@ async def test_a_publish_that_keeps_a_live_documents_text_keeps_its_class(
     draft's class. Fails when the plan of either names the other's class."""
     from server.knowledge.app import writes
 
-    _, sent = await _write(monkeypatch, _answer("draft"), "imported")
-    body = sent["body"]
-    stamp = writes.authorship_of(
-        agent=sent["drafted_by"],
-        session_id="",
-        source_class=body.source_class,
-        actor="human:it@example.com",
-    )
-    row = drafts_app._draft_row(
-        "o",
-        "ns",
-        URI,
-        None,
-        stamp,
-        writes.proposal_of(body, kind="agent"),
-        "c" * 64,
-        (),
-        Live(False, 0),
-        drafts_app._DryRun(),
-        AT,
-    )
-    held = store.decoded(store.encoded(row))
+    held = await _held(monkeypatch, "imported")
     drafted = await drafts_app._body(held)
     live = DocumentRow(
         org="o",

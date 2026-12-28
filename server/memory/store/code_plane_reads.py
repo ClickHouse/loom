@@ -166,7 +166,7 @@ async def scope_decided(
 ) -> list[dict[str, Any]]:
     """The decided decision rows of the trunk `_in_scope` reads for a draft's scope
     (`draft_doc.Scope`'s `path`, `exact` and `prefix`), newest first, at most `limit`, each
-    with the class it stores, which the decision it writes is read by."""
+    with the class it stores, which its decision is read by."""
     rows, params = await _in_scope(org, trunk, path, exact, prefix)
     sql = f"""
 SELECT memory_key, memory_id, namespace, agent, user_id, session_id, version,
