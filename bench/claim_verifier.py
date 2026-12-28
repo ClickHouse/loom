@@ -2002,10 +2002,11 @@ def _refuse_judged_twice(path: str, rows_of: Mapping[str, Sequence[Mapping[str, 
 def _refuse_cohorts_apart(
     path: str, rows: Sequence[Mapping[str, Any]], items: Mapping[str, Item]
 ) -> None:
-    """ValueError for `--by`, which counts a judgment in its own cohort and a receipt in
-    its item's in `items`: a judgment without a cohort, or one in another cohort than its
-    item's, as an `--items` other than the judged one holds. Such an item would count in
-    two cohorts."""
+    """ValueError for `--by`, which reads an item's cohort both from its judgments and from
+    `items`, so the two must agree: a judgment without a cohort refuses, and so does one
+    whose cohort differs from its item's in `items`, as when `--items` is not the file
+    that was judged. With `--from-run`, such an item would otherwise count in two cohorts:
+    its judgments in theirs, its broken trials in the one `items` names."""
     if any(not r.get("cohort") for r in rows):
         raise ValueError(f"{path}: a judgment has no cohort, which --by reads")
     apart = sorted(

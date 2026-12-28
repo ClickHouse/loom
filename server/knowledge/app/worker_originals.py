@@ -61,7 +61,7 @@ from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.domain.item_links import WriteCounts
 from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.domain.media import MediaCapabilities, MediaSourceRef
-from server.knowledge.domain.source_fields import BYTES_KEY
+from server.knowledge.domain.source_fields import BYTES_KEY, PARTITION_KEY
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, json_object, retention_governed
 from server.knowledge.domain.unfurl import Sections
 from server.knowledge.domain.worker_originals import ObjectKind, kind_of
@@ -292,7 +292,12 @@ async def _refresh(
     turn, copy = plan.turn, plan.copy
     src = turn.src
     same = held["title"] == copy.title and turns.same_copy(
-        turn.bound_s, held, copy.revision, copy.access, now
+        turn.bound_s,
+        held,
+        copy.revision,
+        copy.access,
+        now,
+        partition=copy.metadata.get(PARTITION_KEY, ""),
     )
     if same or await turns.keeps_chunks(
         src,

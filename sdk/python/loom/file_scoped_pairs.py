@@ -93,7 +93,8 @@ def indexed_method(
 ) -> _Declaration | None:
     if len(rows) > 128:
         return None
-    target = cls.qualified + "::" + label
+    separator = "." if cls.path.endswith(".java") else "::"
+    target = cls.qualified + separator + label
     methods = [d for d in rows if d.qualified == target]
     if len(methods) != 1:
         return None

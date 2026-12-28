@@ -1050,9 +1050,11 @@ async def test_the_user_erasure_blanks_the_task_lines_kept_for_the_user(
 async def test_the_user_census_counts_the_task_lines_kept_up_to_the_erasure() -> None:
     """Fails when the user census of `pg:loom.tasks` counts a line kept for the user on a
     task updated after the second the erasure was recorded in: a person who keeps closing
-    tasks stores more behind the step, and the census would fail the saga on them."""
+    tasks stores more behind the step, and the census would fail the saga on them. Fails too
+    when a task the caller already counted is counted again for its kept line."""
     from server.erasure.store import mutations
 
+    counted = uuid.uuid4()
     sent: list[tuple[str, tuple[Any, ...]]] = []
 
     class _Conn:
@@ -1061,11 +1063,21 @@ async def test_the_user_census_counts_the_task_lines_kept_up_to_the_erasure() ->
             return 1
 
     with mutations.recorded_scope(datetime(2030, 1, 2, 3, 4, 5, 600000, tzinfo=UTC)):
-        assert await steps_pg._count_kept_tasks(_Conn(), ORG, ["erin@example.com", "e\x00"]) == 2
+        assert (
+            await steps_pg._count_kept_tasks(_Conn(), ORG, ["erin@example.com", "e\x00"], [counted])
+            == 2
+        )
     (tasks_sql, tasks_args), (unsent_sql, _) = sent
-    assert tasks_sql.endswith(f"{steps_pg._KEPT_TASK} AND updated_at < $3")
+    assert tasks_sql.endswith(
+        f"{steps_pg._KEPT_TASK} AND updated_at < $3 AND task_id <> ALL($4::uuid[])"
+    )
     # The second the erasure was recorded in counts whole.
-    assert tasks_args == (ORG, ["erin@example.com"], datetime(2030, 1, 2, 3, 4, 6, tzinfo=UTC))
+    assert tasks_args == (
+        ORG,
+        ["erin@example.com"],
+        datetime(2030, 1, 2, 3, 4, 6, tzinfo=UTC),
+        [counted],
+    )
     assert unsent_sql == steps_pg._KEPT_UNSENT
 
 

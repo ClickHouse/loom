@@ -580,8 +580,6 @@ async def test_without_a_reserve_the_noisy_org_fills_the_postgres_pool(
 
 # The per-process gates outside the reserve, and why each stays outside it.
 OUTSIDE_RESERVE = {
-    ("server/core/ch.py", "_stream_slots"): "a streamed read runs in a held call, which the held "
-    "pool's reserve admits",
     ("server/core/ch.py", "_heartbeat_slots"): "the process's own liveness statements: no org's",
     ("server/core/ch.py", "_proof_slots"): "a coordination proof is shared by every request "
     "waiting on it",
@@ -629,14 +627,15 @@ def _own_connections() -> list[str]:
 
 def test_every_per_process_pool_keeps_the_reserve(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails on a pool a request takes from that bypasses `TenantPool`: an admission pool,
-    the ClickHouse slots or their share, or the Postgres places, or a new semaphore in the
-    files that hold them, or a new connection beside the Postgres pool, that OUTSIDE_RESERVE
-    or OWN_CONNECTIONS does not name with its reason."""
+    the ClickHouse slots, their share or the stream slots, or the Postgres places, or a new
+    semaphore in the files that hold them, or a new connection beside the Postgres pool,
+    that OUTSIDE_RESERVE or OWN_CONNECTIONS does not name with its reason."""
     monkeypatch.setattr(settings, "ch_pool_maxsize", 8)
     client = ch.CHClient()
     pools: dict[str, Any] = {name: admission._POOLS[name] for name in admission.POOLS}
     pools["clickhouse slots"] = client._slots
     pools["clickhouse share"] = client._share_slots
+    pools["clickhouse streams"] = client._stream_slots
 
     async def postgres() -> None:
         pools["postgres pool"] = pg._pool_places()

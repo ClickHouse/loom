@@ -329,7 +329,11 @@ async def test_a_scopes_drop_waits_for_its_own_fill_alone(monkeypatch: pytest.Mo
         scope=SHARED,
     )
     env = engine.Pass(
-        plane=memory_build.MEMORY, model="m", width=4, fleet=instances.Below(0, 0, None)
+        plane=memory_build.MEMORY,
+        model="m",
+        width=4,
+        quantization="i8",
+        fleet=instances.Below(0, 0, None),
     )
 
     assert await engine._build(engine._Turn(state, env)) == "waiting"

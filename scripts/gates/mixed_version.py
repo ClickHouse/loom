@@ -441,9 +441,9 @@ Then it writes from each build and reads from the other, and checks:
   build before the migration that lets a write store chunk vectors in the copy alone,
   with the rows a search that asks for brute force returns; each build answers its
   status, N with a default method for every vector class; and a `brute_force` set through
-  N writes its row over the `ivf` one, after which N-1 searches by the scan within one
-  method state cache period (the base build's checks skipped where it has no vector
-  search method);
+  N writes its row over the `ivf` one, after which either build still searches as before
+  the set, since no worker has checked it (the base build's checks skipped where it has no
+  vector search method);
 - a `decision.record` naming an owner is served by a base build without the people
   fields, which stores no owner and names it in `ignored_args`; while a base build
   without the person erasure's decision migration serves, N refuses it with a 503
@@ -1218,7 +1218,9 @@ class LinkGateWorld:
     def documents(self) -> dict[str, Any]:
         """The `knowledge.bulk_add` of every item."""
         uris = [self.hub, self.issue, self.fix, *self.backports, *self.leaves]
-        entries = [{"source_uri": u, "title": u, "content": f"A note of {u}."} for u in uris]
+        entries = [
+            {"source_uri": u, "title": u, "content": f"A note of {u}.", "labels": []} for u in uris
+        ]
         return {**self.scope, "entries": entries}
 
     def _links(self) -> list[tuple[str, str, datetime, bool]]:
@@ -1583,6 +1585,7 @@ class Scenario:
         ids = {}
         for label in self.builds:
             body = {**self.ident, "memory_key": f"facts/{label}", "value": f"by {label}"}
+            body["labels"] = []  # from outside Loom: the gate's token, a bot's, has read nothing
             ids[label] = str(self.call(label, "memory.set", body)["memory_id"])
         for label, other in (("N", "N-1"), ("N-1", "N")):
             got = self.get(label, f"facts/{other}")
@@ -1623,7 +1626,8 @@ class Scenario:
             }
             what = f"{restorer} restores a snapshot {taker} took"
             try:
-                self.call(taker, "memory.set", {**at, "namespace": source, "value": text}, token)
+                fact = {**at, "namespace": source, "value": text, "labels": []}
+                self.call(taker, "memory.set", fact, token)
                 if labelled:
                     self.call(taker, "memory.set", summary, token)
                 payload = self.call(
@@ -4758,7 +4762,7 @@ class Scenario:
             body = {"org": org, "namespace": name, "owner_email": owner}
             self.call("N", "namespace.register", body, boss)
         key = {"org": org, "namespace": team, "agent": "gate", "memory_key": "facts/labelled"}
-        self.call("N", "memory.set", {**key, "value": "read beside hr alone"}, boss)
+        self.call("N", "memory.set", {**key, "value": "read beside hr alone", "labels": []}, boss)
         change = {"org": org, "namespace": team, "owner_email": owner, "default_label": [hr]}
         if not any((tree / "schemas" / "migrations").glob("*_label_state.sql")):
             status, detail = self.answer(
@@ -7813,8 +7817,9 @@ class Scenario:
         phase of an `ivf` build; a base build that predates the blocks its flat
         `brute_force` method. A `brute_force` set through N writes the class's scan over
         `ivf`, which a base build that compares the request with `hnsw` alone would
-        answer as no change, and the base build searches by the scan once the method
-        state it read before the set has aged out of its cache (`STATE_CACHE_SECONDS`).
+        answer as no change. The clusters answer until a worker has checked that move, and
+        either build still searches as it did once the method state it read before the set
+        has aged out of its cache (`STATE_CACHE_SECONDS`).
         A search that sends `brute_force` names `brute_force` in `vector_methods` on
         either build, whatever scan ranked it. A base build with no vector search method
         is checked for nothing here."""
@@ -7838,7 +7843,10 @@ class Scenario:
             "The harbour crane lifts containers onto the freight train.",
             "Fishing boats return to the harbour before the evening tide.",
         )
-        entries = [{"source_uri": f"gate://methods/{i}", "content": t} for i, t in enumerate(texts)]
+        entries = [
+            {"source_uri": f"gate://methods/{i}", "content": t, "labels": []}
+            for i, t in enumerate(texts)
+        ]
         search = {**scope, "query": "when do boats come back to the harbour", "top_k": 3}
 
         def answered(label: str, op: str, body: dict[str, Any]) -> dict[str, Any] | None:
@@ -7863,6 +7871,7 @@ class Scenario:
         # the namespace's turn while the builds read it.
         ivf_phases = ("queued", "clustering", "verifying", "ready", "failed")
         scans: dict[str, list[tuple[Any, Any]]] = {}
+        method_of: dict[str, str] = {}
         for label in self.builds:
             status = answered(label, "knowledge.vector_search_status", scope)
             if status is None and label == "N-1":
@@ -7895,7 +7904,7 @@ class Scenario:
                 f"{label} searches a namespace whose stored method is ivf "
                 + ("through its clusters" if clustered else "by the scan"),
             )
-            scans[label] = hits(exact)
+            scans[label], method_of[label] = hits(exact), method
         changed = answered("N", "knowledge.vector_search_set", {**scope, "method": "brute_force"})
         stored = sql(
             self.ch_port,
@@ -7908,18 +7917,21 @@ class Scenario:
             "N writes a brute_force set over a stored ivf as the class's scan",
         )
         if "N-1" in scans:
-            # N-1 serves the method state it read before the set until its cache ages out;
-            # 5 s more for the search that reads the state again.
-            deadline = time.monotonic() + STATE_CACHE_SECONDS + 5
+            # The clusters answer until a worker has checked the move to the scan, and no
+            # build runs workers here. N-1 serves the method state it read before the set
+            # until its cache ages out, so it is asked 5 s after that.
+            time.sleep(STATE_CACHE_SECONDS + 5)
             after = answered("N-1", "knowledge.search", search)
-            while (after or {}).get("vector_methods") == ["ivf"] and time.monotonic() < deadline:
-                time.sleep(2)
-                after = answered("N-1", "knowledge.search", search)
+            now = answered("N", "knowledge.search", search)
+            self.check(
+                hits(now) == scans["N"] and (now or {}).get("vector_methods") == ["ivf"],
+                "N searches through the clusters until its brute_force set is checked",
+            )
             self.check(
                 bool(hits(after))
                 and hits(after) == scans["N-1"]
-                and (after or {}).get("vector_methods") == ["brute_force"],
-                "N-1 searches by the scan after N's brute_force set",
+                and (after or {}).get("vector_methods") == [method_of["N-1"]],
+                "N-1 searches as before N's brute_force set until the set is checked",
             )
 
     def decision_schema_across(self) -> None:

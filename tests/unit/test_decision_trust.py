@@ -713,7 +713,7 @@ async def test_cited_documents_whose_classes_cannot_be_read_are_withheld(reads, 
     """Declarations that cannot be read withhold the facts of the cited document, as a
     facts read that fails does: the quote is served with its words and no title, address
     or link, a search hit names no quote source, and `degraded` names
-    `decision_trust: item_facts_unread`."""
+    `decision_trust: item_facts_unread` with the reason `field_classes_unavailable`."""
     from server.knowledge.app import field_masking
     from server.memory.app.loom_search import fanout
 
@@ -729,7 +729,7 @@ async def test_cited_documents_whose_classes_cannot_be_read_are_withheld(reads, 
     assert t.quote is not None and (t.quote.text, t.quote.link) == (QUOTE.text, "")
     assert (t.source_title, t.quote_source) == ("", None)
     assert fanout.decision_quote(t) is None
-    assert any("decision_trust: item_facts_unread" in n for n in noted)
+    assert "decision_trust: item_facts_unread (field_classes_unavailable)" in noted
 
 
 @pytest.mark.asyncio

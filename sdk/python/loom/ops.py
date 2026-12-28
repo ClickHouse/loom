@@ -9649,6 +9649,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "derived_from_run": "label_checked",
         "labels": "label_checked",
         "if_record_version": "",
+        "ttl_seconds": "",
         "audience": "audience",
     },
     "memory.set": {
@@ -30661,6 +30662,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     hint_share: NotRequired[Optional[float]]
     absent_held: NotRequired[int]
     copies: NotRequired[int]
+    held_partitions: NotRequired[list["KnowledgeSourceHeldPartition"]]
     silent: NotRequired[bool]
     copies_withheld_at: NotRequired[str]
     copies_delete_at: NotRequired[str]
@@ -30758,6 +30760,15 @@ class KnowledgeSourceSync(TypedDict, total=False):
     containers: NotRequired[list["KnowledgeSourceContainer"]]
     containers_total: NotRequired[int]
     lagging_container: NotRequired[str]
+    revalidated: NotRequired[Optional["KnowledgeSourceRevalidation"]]
+
+
+class KnowledgeSourceHeldPartition(TypedDict, total=False):
+    "A partition of a source assigned to a worker subject whose documents the last full"
+
+    partition: Required[str]
+    absent: Required[int]
+    copies: Required[int]
 
 
 class KnowledgeSourceApiVersionHeld(TypedDict, total=False):
@@ -30907,6 +30918,18 @@ class KnowledgeSourceContainer(TypedDict, total=False):
     failures: NotRequired[int]
     failing_items: NotRequired[int]
     failing_item_ids: NotRequired[list[str]]
+
+
+class KnowledgeSourceRevalidation(TypedDict, total=False):
+    "Where a source's revalidation stands: the pass at the end of each sync turn that"
+
+    rotation_started_at: NotRequired[str]
+    previous_rotation_ended_at: NotRequired[str]
+    last_pass: NotRequired[Literal["", "complete", "partial", "error"]]
+    last_checked: NotRequired[int]
+    last_retired: NotRequired[int]
+    last_moved: NotRequired[int]
+    last_held: NotRequired[int]
 
 
 class KnowledgeSourceDocument(TypedDict, total=False):
@@ -32621,6 +32644,7 @@ class KnowledgeSourceWorkerCounts(TypedDict, total=False):
     over_cap_moved: NotRequired[int]
     over_budget: NotRequired[int]
     absent: NotRequired[int]
+    absent_by_partition: NotRequired[dict[str, int]]
     access_missing: NotRequired[int]
     acl_stale: NotRequired[int]
     withheld_n1: NotRequired[int]
@@ -32808,10 +32832,19 @@ class KnowledgeSourceWorkerCommitOutput(TypedDict, total=False):
     source_id: NotRequired[str]
     retired: NotRequired[int]
     absent_held: NotRequired[int]
+    held_partitions: NotRequired[list["KnowledgeSourceWorkerHeldPartition"]]
     qualification: NotRequired[
         Literal["", "stored", "stored_revision", "other_digest", "not_last_commit"]
     ]
     budget: NotRequired[Optional["KnowledgeSourceWorkerBudget"]]
+
+
+class KnowledgeSourceWorkerHeldPartition(TypedDict, total=False):
+    "A partition of a source whose absent documents are over its share of them."
+
+    partition: Required[str]
+    absent: Required[int]
+    copies: Required[int]
 
 
 class KnowledgeSourceWorkerPutInput(TypedDict, total=False):
@@ -32839,6 +32872,7 @@ class KnowledgeSourceWorkerPutInput(TypedDict, total=False):
     links: NotRequired[list[dict[str, Any]]]
     facets: NotRequired[dict[str, Any]]
     moved_from: NotRequired[str]
+    partition: NotRequired[str]
     payload_kind: NotRequired[Literal["text", "original", "transcript"]]
     upload_id: NotRequired[str]
     filename: NotRequired[str]
@@ -32877,6 +32911,7 @@ class KnowledgeSourceWorkerPutBody(TypedDict, total=False):
     links: NotRequired[list[dict[str, Any]]]
     facets: NotRequired[dict[str, Any]]
     moved_from: NotRequired[str]
+    partition: NotRequired[str]
     payload_kind: NotRequired[Literal["text", "original", "transcript"]]
     upload_id: NotRequired[str]
     filename: NotRequired[str]
@@ -32934,6 +32969,7 @@ class KnowledgeSourceWorkerBatchEntry(TypedDict, total=False):
     links: NotRequired[list[dict[str, Any]]]
     facets: NotRequired[dict[str, Any]]
     moved_from: NotRequired[str]
+    partition: NotRequired[str]
 
 
 class KnowledgeSourceWorkerPutBatchBody(TypedDict, total=False):
@@ -33101,6 +33137,7 @@ class KnowledgeSourceWorkerStoredItem(TypedDict, total=False):
     content_sha256: Required[str]
     searchable: Required[bool]
     access_checked_at: NotRequired[str]
+    partition: NotRequired[str]
 
 
 class KnowledgeSourceWorkerAccountsInput(TypedDict, total=False):
@@ -41446,6 +41483,7 @@ class MemoryRecordWriteInput(TypedDict, total=False):
     fields: Required[dict[str, "RecordFieldInput"]]
     valid_at: NotRequired[Optional[str]]
     valid_to: NotRequired[Optional[str]]
+    ttl_seconds: NotRequired[Optional[int]]
     if_record_version: NotRequired[Optional[str]]
     source_class: NotRequired[Optional[Literal["derived", "external", "imported"]]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
@@ -41473,6 +41511,7 @@ class MemoryRecordWriteBody(TypedDict, total=False):
     fields: Required[dict[str, "RecordFieldInput"]]
     valid_at: NotRequired[Optional[str]]
     valid_to: NotRequired[Optional[str]]
+    ttl_seconds: NotRequired[Optional[int]]
     if_record_version: NotRequired[Optional[str]]
     source_class: NotRequired[Optional[Literal["derived", "external", "imported"]]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
@@ -46626,6 +46665,8 @@ class OpsIncidentSources(TypedDict, total=False):
     notice_waiting_sample: NotRequired[list["OpsNoticeWaiting"]]
     catalogues_held: NotRequired[int]
     catalogues_held_sample: NotRequired[list["OpsHeldCatalogue"]]
+    partitions_held: NotRequired[int]
+    partitions_held_sample: NotRequired[list["OpsHeldPartition"]]
     read: NotRequired[Literal["read", "not_permitted", "unread"]]
 
 
@@ -46657,6 +46698,16 @@ class OpsHeldCatalogue(TypedDict, total=False):
     proposed_rows: Required[int]
     held_since: Required[str]
     status: NotRequired[Literal["catalogue_held"]]
+
+
+class OpsHeldPartition(TypedDict, total=False):
+    "A partition of a worker's source whose absent documents are over its share: they"
+
+    namespace: Required[str]
+    name: Required[str]
+    partition: Required[str]
+    absent: Required[int]
+    copies: Required[int]
 
 
 class OpsObjective(TypedDict, total=False):

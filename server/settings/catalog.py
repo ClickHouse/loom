@@ -3821,6 +3821,11 @@ class KnowledgeSettings(BaseModel):
     # Seconds knowledge_chunk_terms waits, instead of its 60, after a pass that stopped
     # at its budget with postings left to write (1 to 60).
     knowledge_chunk_terms_behind_interval_seconds: int = Field(default=10, ge=1, le=60)
+    # Deleted-row share of a link, alias, facet or entity table (tombstone rows over every
+    # row in its active parts) above which LoomDerivedTableDeletedShare warns (0.01 to 0.9).
+    knowledge_derived_deleted_share_alert: Annotated[float, LIVE] = Field(
+        default=0.10, ge=0.01, le=0.9
+    )
 
     # ---- decision lineage ----
     # Runs the cascade of decision_cascade: decisions mined from a document that left every
@@ -4445,12 +4450,13 @@ class KnowledgeSettings(BaseModel):
     # documents one commit of a worker's turn may report as removed, 500 at most.
     knowledge_source_retire_documents_per_pass: Annotated[int, LIVE] = Field(default=40, ge=1)
     # The share of the copies of a source assigned to a worker subject that one full turn may
-    # retire because its listing no longer names them. A turn that finds more absent retires none
-    # of them until `knowledge.source.sync_now` with `accept_absent` accepts the loss. Also the
-    # share of a recording source's copies its open store deletions may be while it follows the
-    # store: past it, each governance pass removes none until one finds them within it, and
-    # turning following off cancels them. A source of fewer than 20 copies is not held; 1 never
-    # holds.
+    # retire because its listing no longer names them, judged per declared partition: each
+    # partition of 20 copies or more on its own, the other copies pooled. A partition that
+    # finds more absent retires none of them until `knowledge.source.sync_now` with
+    # `accept_absent` accepts the loss. Also the share of a recording source's copies its open
+    # store deletions may be while it follows the store: past it, each governance pass removes
+    # none until one finds them within it, and turning following off cancels them. A source or
+    # partition of fewer than 20 copies is not held; 1 never holds.
     knowledge_source_absent_share_max: Annotated[float, LIVE] = Field(default=0.10, ge=0.0, le=1.0)
     # Copies the revalidation pass at the end of a sync turn of a kind with a revalidator
     # re-reads at most, oldest-checked first; 0 turns it off. A pass scans 20,000 at most.
@@ -6187,9 +6193,9 @@ class MemoryAskSettings(BaseModel):
     # Serve the earlier synthesized answer to the same question and shape, with no LLM call,
     # when the synthesis window is byte-identical (same keys, same content_sha256 per key);
     # otherwise synthesize and store. An ask whose prompt holds its run's working-memory
-    # blocks neither reuses nor stores one, nor does an ask that shows source passages, and
-    # an ask that read a raw session turn stores none. A per-request precedents field
-    # overrides.
+    # blocks neither reuses nor stores one, nor does an ask that shows source passages or
+    # one for an audience that narrows the read, and an ask that read a raw session turn
+    # stores none. A per-request precedents field overrides.
     memory_ask_precedents: Annotated[bool, LIVE] = False
     # Hours a stored precedent stays servable; 0 = no age bound, the evidence alone decides.
     memory_ask_precedents_max_age_hours: Annotated[int, LIVE] = 0
@@ -6518,8 +6524,8 @@ class MemorySearchSettings(BaseModel):
     memory_search_private_first_stop_similarity: Annotated[float, LIVE] = 0.30
     # An org's requests scanning memory vectors past which a new one answers 429, across the
     # deployment (each process takes its share). Under the Postgres authority, the org's own
-    # scan slots, counted across the cell, which every statement of its searches holds
-    # (server/core/scan_slots.py). 0 = no cap.
+    # scan slots, counted across the cell, which every statement of its searches but a
+    # streamed read holds (server/core/scan_slots.py). 0 = no cap.
     memory_search_org_vector_slots: Annotated[int, LIVE] = Field(default=128, ge=0)
     # Under the Postgres authority, the cell's pool of scan slots that an org claims once
     # its own are all held. 0 = no pool.

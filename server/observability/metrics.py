@@ -242,6 +242,8 @@ _embed_calls_saved: Any = None
 _listing_tokens: Any = None
 _mcp_requests: Any = None
 _knowledge_windows: Any = None
+_content_sync_write_seconds: Any = None
+_content_vector_lag_seconds: Any = None
 _mining_held: Any = None
 _decision_mining_spend: Any = None
 _tier_held: Any = None
@@ -753,6 +755,7 @@ def _init_document_instruments(meter: Any) -> None:
     _init_discussion_instruments(meter)
     _init_stt_instruments(meter)
     _init_knowledge_window_instruments(meter)
+    _init_content_writer_instruments(meter)
     _init_mining_held_instruments(meter)
     _init_tier_held_instruments(meter)
 
@@ -1005,7 +1008,7 @@ def _init_revalidation_instruments(meter: Any) -> None:
     _revalidation = meter.create_counter(
         name="loom.knowledge.revalidation",
         description="Revalidation pass outcomes by kind: checked, changed, gone, moved, "
-        "skipped, partial, error",
+        "skipped, retired, relocated, held, partial, error",
         unit="1",
     )
     _change_requests_written = meter.create_counter(
@@ -1645,6 +1648,24 @@ def _init_knowledge_window_instruments(meter: Any) -> None:
         name="loom.knowledge.windows",
         description="Document windows of each stored document version, by content class",
         unit="1",
+    )
+
+
+def _init_content_writer_instruments(meter: Any) -> None:
+    """The clocks of a content namespace's writes: a synchronous write's answer, and each
+    batch that commits a new version's vectors."""
+    global _content_sync_write_seconds, _content_vector_lag_seconds
+    _content_sync_write_seconds = meter.create_histogram(
+        name="loom.knowledge.content_writer.sync_write_seconds",
+        description="Seconds a synchronous content write took to its answer, forwarding and "
+        "an error's answer included, by outcome",
+        unit="s",
+    )
+    _content_vector_lag_seconds = meter.create_histogram(
+        name="loom.knowledge.content_writer.vector_lag_seconds",
+        description="Seconds from a content version's write to each writer batch that "
+        "committed vectors of it under the serving model, one sample a version a batch",
+        unit="s",
     )
 
 
@@ -4179,8 +4200,10 @@ def record_store_check(*, mode: str, verdict: str) -> None:
 @public_only
 def record_revalidation(kind: str, outcomes: Mapping[str, int]) -> None:
     """Add one revalidation pass's counts by outcome: copies checked, changed, gone,
-    moved and skipped, and a pass that ended partial or with an error. `kind`: the
-    source kind, cut at 32 characters. No org, source or address. Never raises."""
+    moved and skipped, the gone ones it retired, the moved ones whose old address it
+    retired (relocated) and those whose retirement waits on the legal holds (held), and a
+    pass that ended partial or with an error. `kind`: the source kind, cut at 32
+    characters. No org, source or address. Never raises."""
     try:
         if _revalidation is None:
             return
@@ -5261,6 +5284,27 @@ def record_knowledge_windows(content_class: str, n: int) -> None:
         return
     try:
         _knowledge_windows.add(n, attributes={"content_class": content_class})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_content_sync_write(seconds: float, outcome: str) -> None:
+    """A synchronous content write's time to its answer: `outcome` `answered` (each
+    document written or refused) or `error` (the call raised)."""
+    if _content_sync_write_seconds is None:
+        return
+    try:
+        _content_sync_write_seconds.record(max(seconds, 0.0), attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_content_vector_lag(seconds: float) -> None:
+    """The time from a content version's write to a batch that committed vectors of it."""
+    if _content_vector_lag_seconds is None:
+        return
+    try:
+        _content_vector_lag_seconds.record(max(seconds, 0.0))
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

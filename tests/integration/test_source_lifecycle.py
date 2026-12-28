@@ -380,6 +380,8 @@ async def test_a_collections_archive_is_set_by_its_admin_and_listed_as_its_reade
         # The call names no per-item limit: it stores neither.
         "recall_per_item": None,
         "bulk_per_item": None,
+        # Its uploads are not mined: the setting is off until an admin turns it on.
+        "mine_uploads": False,
     }
     again = await post(served, owner, "collection.settings_set", body)
     assert again.json()["changed"] is False

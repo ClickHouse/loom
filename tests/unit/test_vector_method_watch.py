@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from server.core import org_registry, pg
 from server.core.errors import AuthInsufficientError
@@ -36,7 +37,8 @@ from server.knowledge.domain.vector_search_option import NO_RECOMMENDATION, no_r
 from server.knowledge.store import vector_method_watch as store
 from server.knowledge.workers import vector_method_watch as watch
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX, state_spec
-from server.settings import settings
+from server.observability import degradations
+from server.settings import Settings, settings
 
 MIRROR = "acl-0123456789abcdef01234567"
 
@@ -324,6 +326,38 @@ def test_a_scope_that_shrinks_below_the_clear_share_is_written_clear(world: Worl
     world.slots = [r._replace(written_at=r.written_at - _aged(60)) for r in world.slots]
     assert run(world)["written"] == 0
     assert report_app.scope_threshold({r.slot.partition("/")[0]: r for r in world.slots}) is None
+
+
+def test_the_check_and_clear_shares_place_a_scopes_state(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At or past the check share a scope reads `over`, and a listed scope stays listed
+    until it falls below the clear share."""
+    world.sizes = [store.Sized("memory", "acme", "support", "shared", 984_400, graphed=True)]
+    monkeypatch.setattr(settings, "vector_method_check_share", 0.9)
+    run(world)
+    slot = "support", "threshold/memory/shared"
+    assert written(world)[slot].value == "over"  # 0.92 of the threshold
+    world.sizes = [store.Sized("memory", "acme", "support", "shared", 400_000, graphed=True)]
+    monkeypatch.setattr(settings, "vector_method_clear_share", 0.3)
+    run(world)
+    assert written(world)[slot].value == "report"  # 0.37
+    monkeypatch.setattr(settings, "vector_method_clear_share", 0.5)
+    run(world)
+    assert written(world)[slot].value == "clear"
+
+
+@pytest.mark.parametrize(
+    "shares",
+    [
+        {"vector_method_clear_share": 0.8, "vector_method_report_share": 0.8},
+        {"vector_method_report_share": 0.9, "vector_method_check_share": 0.85},
+    ],
+    ids=["clear at report", "report past check"],
+)
+def test_shares_out_of_order_are_refused_at_load(shares: dict[str, float]) -> None:
+    with pytest.raises(ValidationError, match="LOOM_VECTOR_METHOD_REPORT_SHARE"):
+        Settings(**shares)
 
 
 def test_an_unreadable_setting_writes_nothing_and_raises(
@@ -1514,7 +1548,10 @@ def test_an_unread_restricted_set_answers_no_entry(
         return ["*"], False
 
     monkeypatch.setattr(report_app, "restricted_hidden", unread)
-    assert _report(world, org="acme").entries == []
+    with degradations.scoped():
+        assert _report(world, org="acme").entries == []
+        (note,) = degradations.current()
+    assert "restricted_unread" in note
 
 
 def test_a_watch_that_has_not_passed_lately_is_stale(monkeypatch: pytest.MonkeyPatch) -> None:

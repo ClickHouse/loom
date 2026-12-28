@@ -1959,13 +1959,21 @@ number it held as `absent_held`. The turn still ends `ok` and renews
 applied and not counted in the share. A source of fewer than 20 copies is not held, and
 the setting at 1 holds nothing.
 
+A worker whose reader names each document's partition, such as a region or a container,
+puts it with the document, and the share is then judged per partition: each partition
+of 20 documents or more against its own documents, an email thread once, every other
+document pooled. A partition that vanished from the listing is held while the other
+partitions' losses within their share are retired, and the turn goes on reporting them.
+A source with no partition of 20 documents is judged whole, as above.
+
 `knowledge.source.list` and `inspect` show a held retirement in `sync`:
 
-| Field               | Meaning                                                                                                                       |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `sync.absent_held`  | The number of documents the last full listing no longer named and Loom did not retire.                                        |
-| `sync.copies`       | The number of documents the source held when that count was taken, an email thread once; 0 when nothing is held.              |
-| `sync.last_full_at` | When a full listing last completed. A listing that named no document leaves a held count, which is then older than this time. |
+| Field                  | Meaning                                                                                                                                                                  |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `sync.absent_held`     | The number of documents the last full listing no longer named and Loom did not retire.                                                                                   |
+| `sync.copies`          | The number of documents the source held when that count was taken, an email thread once; 0 when nothing is held.                                                         |
+| `sync.held_partitions` | Each held partition with its absent documents and its documents (`{partition, absent, copies}`, `partition` '' for the pooled documents); empty for a source held whole. |
+| `sync.last_full_at`    | When a full listing last completed. A listing that named no document leaves a held count, which is then older than this time.                                            |
 
 Every full turn whose listing completes, names at least one document and whose worker
 checked which copies it no longer names (`absence_checked` on its last commit) decides
@@ -7601,11 +7609,13 @@ sets the documents leg's `coverage.legs[].tier` to `cold` instead.
 [The search's read of the index](../architecture/clickhouse.md#a-search-through-the-index)
 has the statements and the rule for when an index is read.
 
-A scan ranks the copy rows of every namespace but a derived shadow and reads the chunk
-row of each hit. When the copy's nearest rows are of chunks the search no longer
-reads, such as those of an erasure stopped before it deleted their copy rows, the scan
-ranks the copy once more, 16 times as deep; a page still short then is served short,
-with `knowledge: copy_page_short` in `degraded`.
+A scan ranks the copy rows of its namespaces and reads the chunk row of each hit. A
+readable derived shadow is read beside them, from the copy by the label sets the caller
+holds there once its copy is filled, by a scan of its chunks before. When the copy's
+nearest rows are of chunks the search no longer reads, such as those of an erasure
+stopped before it deleted their copy rows, the scan ranks the copy once more, 16 times
+as deep; a page still short then is served short, with `knowledge: copy_page_short` in
+`degraded`.
 
 ### Searching named live sources
 

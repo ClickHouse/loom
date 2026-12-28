@@ -11,12 +11,14 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
+from server.core.ch_writes import batched_insert_settings
 from server.core.datetimes import naive_utc_now
 from server.embedding.documents import document_vector, document_vectors
 from server.llm import customer
 from server.memory.app.projection_errors import record_input_projection_failure
 from server.memory.app.sensitive_passages import embed_chunks_of
 from server.memory.domain import chunk_shape
+from server.memory.domain.set_chunk_session import CAPTURE_SOURCE
 
 log = logging.getLogger(__name__)
 
@@ -285,12 +287,15 @@ async def write_memory_chunks(
     msgs: list[dict[str, str]],
     parent_memory_keys: list[str] | None = None,
     evidence_ids: list[str] | None = None,
+    label: Mapping[str, Any] | None = None,
 ) -> None:
     """Write verbatim chunks of the conversation to loom.memory_chunks.
 
     Parallel to the extracted-fact layer — preserves raw text so future
     searches recover what the extractor missed. Same embedder + dim as the
-    fact layer so cosine is comparable. Fail-open.
+    fact layer so cosine is comparable. Fail-open. `label`: the label columns
+    (`label_scope.DEPENDENT_COLUMNS`) of chunks stored in a derived shadow, which a
+    read serves only under that label; None for chunks of the namespace itself.
     """
     import hashlib
     import uuid
@@ -322,9 +327,7 @@ async def write_memory_chunks(
     session_id = getattr(input, "session_id", "") or uuid.uuid4().hex
     parent_keys = list(dict.fromkeys(k for k in (parent_memory_keys or []) if k))
     parent_memory_key = next((k for k in parent_keys if k), "")
-    source_resource_id = (
-        f"memory.set_from_messages:{session_id}" if session_id else "memory.set_from_messages"
-    )
+    source_resource_id = f"{CAPTURE_SOURCE}:{session_id}" if session_id else CAPTURE_SOURCE
 
     now = naive_utc_now()
     evidence_line_refs = message_line_evidence_refs(msgs, evidence_ids or [])
@@ -364,6 +367,7 @@ async def write_memory_chunks(
                 "source_url": source_resource_id,
                 "created_at": now,
                 "tombstoned_at": None,
+                **(label or {}),
             }
         )
         spans.append((int(i), content_sha256, int(line_start), int(line_end)))
@@ -393,6 +397,16 @@ async def write_memory_chunks(
     # and with it every other insert in that flush.
     from server.memory.store.refusals import insert_content_rows
 
+    if label is not None:
+        # A person erasure and its census find a chunk stored apart only through its links
+        # (`apart_turns`), so they are committed before the chunks, and a failed write
+        # raises before any chunk is stored: the caller records it as `memory_chunks_apart`,
+        # whose retry stores this call's chunks and links alone. No `memory_chunk_sources`
+        # failure is recorded for them: its repair links every chunk of the session to every
+        # turn of the source, another capture's included.
+        await ch.insert(SOURCES_TABLE, provenance_rows, settings=batched_insert_settings())
+        await insert_content_rows(ch, "loom.memory_chunks", rows)
+        return
     await insert_content_rows(ch, "loom.memory_chunks", rows)
     if provenance_rows:
         try:

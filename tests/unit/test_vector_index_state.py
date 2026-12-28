@@ -558,19 +558,16 @@ def test_the_index_columns_are_listed_once() -> None:
     stamped = [*docs.INDEX_COLUMNS, *STAMP_COLUMNS]
     assert stamped == column_names("chunk_vectors") and docs.INDEX_COLUMNS[-1] == "created_at"
     assert repo._COPIED == ", ".join(stamped)
-    copies = (
-        repo.COPIES[DOCUMENT_INDEX.index_table].fill_versions,
-        repo.COPIES[DOCUMENT_INDEX.index_table].fill_versions_unexpired,
-    )
-    given = (
-        repo.COPIES[DOCUMENT_INDEX.index_table].revision,
-        repo.COPIES[DOCUMENT_INDEX.index_table].revision_shown,
-        repo.COPIES[DOCUMENT_INDEX.index_table].revisions,
-    )
-    for statement in (*copies, *given):
+    index = repo.COPIES[DOCUMENT_INDEX.index_table]
+    copies = (index.fill_versions, index.fill_versions_unexpired)
+    given = (index.revision, index.revision_shown, index.revisions)
+    from_shadow = (index.revision_from_shadow, index.revision_shown_from_shadow)
+    for statement in (*copies, *given, *from_shadow):
         assert statement.startswith(f"INSERT INTO loom.chunk_vectors ({repo._COPIED}) ")
     for statement in given:
         assert f"c.embedding, {repo._GIVEN} FROM loom.chunk_ivf AS c " in statement
+    for statement in from_shadow:
+        assert f"k.embedding, {repo._GIVEN} FROM (SELECT " in statement
 
 
 @needs_clickhouse
@@ -1221,10 +1218,10 @@ async def test_a_shadow_keeps_no_build_method_or_slot_row(monkeypatch: pytest.Mo
 
 
 @needs_clickhouse
-def test_the_copy_backfill_lists_no_shadow() -> None:
+def test_the_copy_backfill_lists_a_shadow_too() -> None:
     """`COPY_NAMESPACES`, the back-fill's walk order and the upgrade check's list, names
-    every namespace holding live vectors of the model but a derived shadow, whose chunks
-    the copy never holds."""
+    every namespace holding live vectors of the model, a derived shadow too, whose copy
+    the daily count's fill completes (`shadow_copy.fill`)."""
     rows = [("docs", "a", "m"), ("docs", "b", "m"), ("docs~derived", "a", "m"), ("wiki", "a", "x")]
     insert = (
         "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, embedding_model, "
@@ -1235,7 +1232,7 @@ def test_the_copy_backfill_lists_no_shadow() -> None:
         )
     )
     got = run([EMBEDDINGS[0], ddl("chunks"), insert], vi.COPY_NAMESPACES, {"model": "m"})
-    assert [(r["namespace"], int(r["n"])) for r in got] == [("docs", 2)]
+    assert sorted((r["namespace"], int(r["n"])) for r in got) == [("docs", 2), ("docs~derived", 1)]
 
 
 async def test_the_document_callers_of_the_org_state_read_its_three_columns(

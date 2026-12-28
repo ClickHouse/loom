@@ -49,6 +49,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app import source_access as plan_app
 from server.knowledge.app import sources as app
+from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.list_order import Position
@@ -826,6 +827,10 @@ async def _no_statement(*_: Any, **__: Any) -> tuple[str, dict[str, Any]]:
     return "", {}
 
 
+# Asks for the exact scan, whose one stream over the whole mirror `_Stream` stands in for.
+_QUERY = HybridSearchQuery(ORG, (NS,), "m", [1.0], 10, brute_force=True)
+
+
 def test_search_asks_with_its_stream_closed_about_the_copies_it_shows(
     mirror: _Mirror, upstream: _Upstream, reader: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -836,12 +841,11 @@ def test_search_asks_with_its_stream_closed_about_the_copies_it_shows(
     stream = _Stream([_candidate(1), _candidate(2), _candidate(3)])
     monkeypatch.setattr(source_search.store, "candidates", stream)
     monkeypatch.setattr(source_search, "_statement", _no_statement)
-    query: Any = SimpleNamespace(namespaces=(NS,), after=None)
 
     async def run() -> list[str]:
         plan = await _plan()
         upstream.probe = lambda: (stream.open, plan._checking.locked())
-        pools = await source_search.discover(plan, query, legs=("semantic",), limit=10)
+        pools = await source_search.discover(plan, _QUERY, legs=("semantic",), limit=10)
         return [item.candidate["source_uri"] for item in pools["semantic"]]
 
     with request_work.bind(request_work.RequestWork()), coverage_tally.collect() as tally:
@@ -866,10 +870,9 @@ def _searched(monkeypatch: pytest.MonkeyPatch, *uris: str) -> tuple[list[str], d
     stream = _Stream([{**_candidate(1), "source_uri": uri} for uri in uris])
     monkeypatch.setattr(source_search.store, "candidates", stream)
     monkeypatch.setattr(source_search, "_statement", _no_statement)
-    query: Any = SimpleNamespace(namespaces=(NS,), after=None)
 
     async def run() -> list[str]:
-        pools = await source_search.discover(await _plan(), query, legs=("semantic",), limit=10)
+        pools = await source_search.discover(await _plan(), _QUERY, legs=("semantic",), limit=10)
         return [item.candidate["source_uri"] for item in pools["semantic"]]
 
     with request_work.bind(request_work.RequestWork()), coverage_tally.collect() as tally:

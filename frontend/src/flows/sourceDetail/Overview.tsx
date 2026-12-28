@@ -9,6 +9,7 @@ import {
   DOCUMENTS_IN_LIBRARY,
   evidenceWords,
   fileTypePatterns,
+  heldPartitionLines,
   hintShareText,
   isTrackerItem,
   kindLabel,
@@ -24,6 +25,7 @@ import {
   rateWords,
   RECORDING_LINKS_LABEL,
   RETIREMENT_HELD,
+  revalidatedLine,
   rollingAgeLine,
   rollingLine,
   rpsWords,
@@ -118,6 +120,7 @@ export function Overview({
   // An assigned source's copies are withheld: its badge says so, as its list row does.
   const withheld = assigned ? copiesWithheld(detail.sync, detail.created_at) : "";
   const limit = hidden ? "" : rateLimitLine(detail.sync);
+  const revalidation = hidden ? "" : revalidatedLine(detail.sync.revalidated);
   // The notice posted in each channel names the reaction: every reader is told it.
   const optout = detail.kind === "slack" ? (detail.optout_reaction ?? "") : "";
   const archived = detail.card?.lifecycle?.status === "archived" ? detail.card.lifecycle : null;
@@ -315,6 +318,8 @@ export function Overview({
             </div>
           )}
         </MetaRow>
+        {/* A kind whose listing cannot report a removal or a move reads its copies again. */}
+        {revalidation && <MetaRow label="Revalidation">{revalidation}</MetaRow>}
         {/* Answered to the place's administrators alone, and by no older server. */}
         {!!detail.sync.last_hint_at && (
           <MetaRow label={LAST_HINT}>
@@ -343,6 +348,9 @@ export function Overview({
         {(detail.sync.absent_held ?? 0) > 0 && (
           <MetaRow label={RETIREMENT_HELD} tone="warn">
             <div>{absentHeldLine(detail.sync)}</div>
+            {heldPartitionLines(detail.sync).map((line) => (
+              <div key={line}>{line}</div>
+            ))}
             {detail.sync.last_full_at && (
               <div>
                 {LAST_FULL_LISTING} <ListTime time={detail.sync.last_full_at} />

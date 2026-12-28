@@ -17,7 +17,7 @@ from server.core.errors import ValidationError
 from server.core.hashing import sha256_value_json as _sha256
 from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_scope
-from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_conflicts import (
     ConflictBacklog,
     ConflictsAllowlistListInput,
@@ -45,6 +45,7 @@ from server.memory.app.review_routes import refuse_non_person
 from server.memory.domain import conflict_resolution as cr
 from server.memory.domain import protection, review_policy
 from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
+from server.memory.domain.proposal_review import pending_review, row_field
 from server.memory.domain.sensitivity import HIGH
 from server.memory.domain.temporal_sql import PROPOSED_STATUS, SERVED_STATUSES
 from server.memory.store import protection_gate
@@ -340,45 +341,10 @@ async def handle_conflicts_propose_revision(
 ) -> ConflictsProposeRevisionOutput:
     """Return non-destructive revise/contract/allow suggestions."""
 
-    from server.core.ch import get_client
     from server.memory.store import conflicts as conflicts_repo
 
-    target = await conflicts_repo.lookup_target(input.org, input.namespace, input.memory_id)
-    if target is None:
-        return ConflictsProposeRevisionOutput(found=False)
-
-    peer_ids = list(target.conflict_with)
-    if input.peer_id:
-        peer_ids = [p for p in peer_ids if p == input.peer_id]
-    ids = [input.memory_id, *peer_ids]
-    if not ids:
-        return ConflictsProposeRevisionOutput(found=False)
-
-    ch = get_client()
-    params: dict[str, Any] = {"org": input.org, "ids": ids, "target": input.memory_id}
-    # The request's read scope and label condition bind these rows as they bind
-    # conflicts.list.
-    names = await label_scope.where(params, org=input.org, targets=[input.namespace])
-    in_scope = scope_and(request_scope(), params)
-    rows = await ch.query_all(
-        f"""
-        -- `AS mid`, not `AS memory_id`: a same-name alias SHADOWS the column,
-        -- so `memory_id IN {{ids:Array(UUID)}}` would compare the String alias
-        -- against UUIDs and match nothing (see live_edges_for_path in
-        -- server/code/store/index/edges.py).
-        SELECT toString(memory_id) AS mid, memory_key, value,
-               pinned, created_at
-        FROM loom.memory FINAL
-        WHERE org = {{org:String}}
-          AND {names}
-          AND memory_id IN {{ids:Array(UUID)}}
-          AND tombstoned_at IS NULL
-          -- A high value is readable by key only, not as a revision suggestion.
-          AND sensitivity != 'high'
-          {in_scope}
-        ORDER BY memory_id = {{target:UUID}} DESC, created_at DESC
-        """,
-        params=params,
+    rows = await conflicts_repo.revision_rows(
+        input.org, input.namespace, input.memory_id, peer_id=input.peer_id, scope=request_scope()
     )
     if not rows:
         return ConflictsProposeRevisionOutput(found=False)
@@ -403,12 +369,42 @@ async def handle_conflicts_propose_revision(
     if target_mem is None:
         # The target is high or outside the read scope: not found, whatever its peers are.
         return ConflictsProposeRevisionOutput(found=False)
-    peer_mems = [m for m in memories if m.memory_id != target_mem.memory_id]
+    heads = {str(r["mid"]): r for r in rows}
+    own = target_mem.memory_id
+    target = heads[own]
+    if not _awaits_decision(target):
+        return ConflictsProposeRevisionOutput(
+            found=True,
+            memories=memories,
+            note=(
+                "This memory no longer needs a conflict decision. Refresh Conflicts. "
+                "No changes were applied."
+            ),
+        )
+    # A previous peer can still help explain the history. Recommend only
+    # comparisons that the same pair of records would let a reviewer settle.
+    named = set(_named(target))
+    peer_mems = [
+        m
+        for m in memories
+        if m.memory_id != own and m.memory_id in named and _flagged_against(heads[m.memory_id], own)
+    ]
+    if not peer_mems:
+        return ConflictsProposeRevisionOutput(
+            found=True,
+            memories=memories,
+            note=(
+                "This memory is still flagged. No open pair is visible. "
+                "The other memory may have changed or be unavailable to you. "
+                "Refresh conflicts and leave this open until you can compare both records. "
+                "No changes were applied."
+            ),
+        )
     peer_local_ids = [m.local_id for m in peer_mems]
 
     suggestions: list[_ConflictRevisionSuggestion] = []
     pinned_peers = [m for m in peer_mems if m.pinned]
-    if target_mem.pinned and peer_mems:
+    if target_mem.pinned:
         suggestions.append(
             _ConflictRevisionSuggestion(
                 decision="revise",
@@ -441,7 +437,7 @@ async def handle_conflicts_propose_revision(
                 ),
             )
         )
-    elif peer_mems:
+    else:
         suggestions.append(
             _ConflictRevisionSuggestion(
                 decision="allow",
@@ -483,9 +479,7 @@ def _awaits_decision(head: Any) -> bool:
     """The row is one side of an unresolved conflict: flagged `conflicted`, and not held
     for a proposal's review, which only `memory.proposal_decide` clears (the write fence
     refuses it here). A resolve decides no other target and writes no other peer."""
-    from server.memory.domain.proposal_review import pending_review
-
-    return str(getattr(head, "status", "") or "") == "conflicted" and not pending_review(head)
+    return row_field(head, "status") == "conflicted" and not pending_review(head)
 
 
 def _judge(head: Any, *, losing: frozenset[str], affected_versions: dict[str, str]) -> bool:
@@ -506,7 +500,11 @@ def _judge(head: Any, *, losing: frozenset[str], affected_versions: dict[str, st
 
 def _named(target: Any) -> list[str]:
     """The peers a row names in `conflict_with`, flagged now or settled earlier."""
-    return list(dict.fromkeys(str(p) for p in (target.conflict_with or []) if p))
+    return list(dict.fromkeys(str(p) for p in (row_field(target, "conflict_with") or []) if p))
+
+
+def _flagged_against(head: Any, own: str) -> bool:
+    return _awaits_decision(head) and own in _named(head)
 
 
 async def _sides(
@@ -542,7 +540,7 @@ async def _sides(
     heads = [await _head(input, p) for p in ([input.peer_id] if input.peer_id else named)]
     # A row is not its own peer, whatever its `conflict_with` says.
     peers = {str(h.memory_id): h for h in heads if h is not None and str(h.memory_id) != own}
-    flagged = [p for p, head in peers.items() if _awaits_decision(head) and own in _named(head)]
+    flagged = [p for p, head in peers.items() if _flagged_against(head, own)]
     if input.peer_id and not flagged:
         return None
     if any(review_policy.shared_scope(head) for head in (target, *(peers[p] for p in flagged))):

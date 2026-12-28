@@ -204,9 +204,9 @@ async def unchecked_counts_org(
 async def top_labels(
     org: str, ns: str, *, source_names: Sequence[str], per_source: int
 ) -> dict[str, set[str]]:
-    """S4t: the most common `name:` labels of each named source, each with the names of
-    the sources it is among them of. A source name '' is the uploads, which carry no
-    `source:` tag: S4t reads their tag as ''."""
+    """S4t: the most common `name:` labels of each named source, each label with the names
+    of the sources whose most common labels hold it. A source name '' is the uploads, which
+    carry no `source:` tag: S4t reads their tag as ''."""
     tags = [f"source:{n}" if n else "" for n in source_names]
     out: dict[str, set[str]] = {}
     for tag, label in await store.top_labels(org, ns, source_tags=tags, per_source=per_source):

@@ -34,6 +34,7 @@ import pytest
 
 from server.auth import machines
 from server.core.errors import OverloadedError
+from server.core.naming import shadow_of
 from server.erasure.app import handlers, hold_waits, speaker_derived, speaker_saga
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.scopes import PERSON_DERIVED_MIGRATION
@@ -355,6 +356,37 @@ async def test_the_census_counts_what_an_erase_left(d: DerivedWorld) -> None:
     )
     # Its judged head still holds its text, and is still the live head.
     assert await speaker_derived.residue(run) == {"derived:loom.memory": 2}
+
+
+async def test_an_erased_shadow_row_takes_the_turns_stored_beside_it(d: DerivedWorld) -> None:
+    """Fails when the erase of a shadow row, a fact a capture drawn from per-item reads
+    stored apart, leaves the turns that capture stored beside it, which no other row
+    reaches; when the census does not count them while they are left; when the erase of
+    a row of the namespace itself, whose capture stored its turns for every reader, takes
+    any; or when a page's erased shadow rows purge their turns one row at a time."""
+    run = _run(d)
+    ship = d.memo("notes/ship", f"Decided: {SHIP}", ns=shadow_of(WIKI), label_set_id=7)
+    plan = d.memo("notes/plan", f"Decided: {SHIP}", ns=shadow_of(WIKI), label_set_id=7)
+    own = d.memo("notes/demo", f"Decided: {SHIP}")
+    d.turns = {ship.key: 3, plan.key: 1, own.key: 2}
+    await run.record(
+        [
+            (
+                speaker_derived.ITEM,
+                m.key[0],
+                dw.memo_key(m),
+                speaker_items.dumps({"kind": kind, "action": "erase", "head": 100}),
+            )
+            for m, kind in ((ship, "shadow"), (plan, "shadow"), (own, "memory"))
+        ]
+    )
+    assert (await speaker_derived.residue(run))["derived:loom.memory_evidence"] == 4
+    replay = sw.run_of(sw.stored(sw.request(preview_id=sw.PREVIEW_ID)), replay=True)
+    await speaker_derived.step(replay)
+    purges = [c for c in d.calls if c.startswith("purge_turns")]
+    assert purges == ["purge_turns:notes/plan,notes/ship"]
+    assert d.turns == {own.key: 2}
+    assert "derived:loom.memory_evidence" not in await speaker_derived.residue(run)
 
 
 def test_the_census_reopens_the_derived_step_for_its_keys() -> None:

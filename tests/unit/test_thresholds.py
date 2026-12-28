@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from server.core.vectors.index import thresholds
-from server.core.vectors.index.classes import VECTOR_CLASSES
+from server.core.vectors.index.classes import VECTOR_CLASSES, VectorClass
 from server.settings import settings
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -26,6 +26,26 @@ def test_each_class_reads_its_own_setting_live(cls: str, monkeypatch: pytest.Mon
     assert thresholds.scan_rows(cls) == getattr(settings, name)  # type: ignore[arg-type]
     monkeypatch.setattr(settings, name, 12_345)
     assert thresholds.scan_rows(cls) == 12_345  # type: ignore[arg-type]
+
+
+_EXACT: dict[VectorClass, str] = {
+    "documents": "vector_method_threshold_exact_documents",
+    "memory": "vector_method_threshold_exact_memory",
+    "code": "vector_method_threshold_exact_code",
+    "conversations": "vector_method_threshold_exact_conversations",
+    "entities": "vector_method_threshold_exact_entities",
+    "tracker": "vector_method_threshold_exact_tracker",
+    "other": "vector_method_threshold_exact_other",
+}
+
+
+def test_each_class_reads_its_own_exact_threshold_live(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert set(_EXACT) == set(VECTOR_CLASSES)
+    scans = {cls: thresholds.scan_rows(cls) for cls in _EXACT}
+    for rows, name in enumerate(_EXACT.values(), 20_001):
+        monkeypatch.setattr(settings, name, rows)
+    assert [thresholds.exact_rows(cls) for cls in _EXACT] == list(range(20_001, 20_008))
+    assert {cls: thresholds.scan_rows(cls) for cls in _EXACT} == scans
 
 
 def test_no_module_names_a_training_floor() -> None:

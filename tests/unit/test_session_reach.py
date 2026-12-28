@@ -3,11 +3,14 @@ compares `writer` with."""
 
 from __future__ import annotations
 
+import dataclasses
 from typing import Any
 
 import pytest
 
-from server.auth import service_accounts
+from server.auth import gateway, service_accounts
+from server.auth import reach as auth_reach
+from server.auth.bot_flags import BotFlags
 from server.auth.jwt import AuthInfo
 from server.auth.service_accounts import RegistryUnreadable
 from server.knowledge.app import session_reach as app
@@ -16,7 +19,9 @@ from server.knowledge.store import conversations as conversation_repo
 from server.memory.app.provenance import session_owner
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, run
+from tests.unit.clock_fake import ManualClock
 from tests.unit.principals import acting_as
+from tests.unit.session_reach_fakes import read_for_a_group, reader_of
 
 ORG = "acme"
 ANA = "ana@example.com"
@@ -73,6 +78,25 @@ def test_reach_from_rows_reads_everyone_where_own_or_recording() -> None:
 def test_an_empty_writer_list_reads_no_mine_only_namespace() -> None:
     reach = _reach([_row("team")], ["team"], me="", mine=())
     assert reach.split() == ([], [])
+
+
+def test_a_reach_with_no_writer_binds_no_own_session_in_either_statement() -> None:
+    """The reach of a read for an audience that narrows it: no writer and no own
+    namespace. The ClickHouse predicate and the Postgres one, which the waiting batches
+    are read with under the Postgres authority, bind the namespaces that record
+    conversations as read whole, and no namespace and no writer for the caller's own
+    turns."""
+    reach = _reach([_row("team"), _row("rec", recording=True)], ["team", "rec"], me="", mine=())
+    bound: dict[str, Any] = {}
+    reach_sql(reach, bound)
+    assert bound == {
+        "reach_everyone": ["rec", "rec~derived"],
+        "reach_mine_ns": [],
+        "reach_writers": [],
+    }
+    args: list[Any] = [ORG]
+    pg_reach_sql(reach, args, namespace="j.namespace", writer="j.owner", time_column="j.created_at")
+    assert args == [ORG, ["rec"], [], []]
 
 
 @pytest.mark.parametrize(
@@ -337,6 +361,83 @@ async def test_session_reach_for_a_signed_in_person(monkeypatch: pytest.MonkeyPa
 
 
 @pytest.mark.asyncio
+async def test_session_reach_for_an_audience_holds_no_writer_and_no_own_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under an audience that narrows the read, the reach holds no writer and no own
+    namespace: every session is read only where the namespace records conversations, no
+    namespace gives the caller's own turns, and each retention window stands. Read for
+    the caller alone, and for an audience that is the person read as, the reach is the
+    caller's. Fails when a read for an audience reaches the caller's own sessions."""
+
+    async def rows(org: str, namespaces: list[str], **_: Any) -> list[dict[str, Any]]:
+        return [
+            _row("personal-ana", owner=ANA),
+            _row("rec", owner="b@x", recording=True),
+            _row("team", owner="b@x", days=5),
+        ]
+
+    async def tokens_of(*_a: Any, **_kw: Any) -> frozenset[str]:
+        return frozenset({"sa:ana-ci"})
+
+    monkeypatch.setattr(conversation_repo, "session_reach_rows", rows)
+    monkeypatch.setattr(app, "inheriting_tokens_of", tokens_of)
+    monkeypatch.setattr(app.time, "time", ManualClock(t=NOW).time)
+    names = ["personal-ana", "rec", "team"]
+    herself = auth_reach.Audience("user", name=ANA, sent="user:" + ANA)
+    group = auth_reach.Audience("group", name="g", sent="group:g")
+    with acting_as(_auth(ANA, session_id="s-1", first_party=True)):
+        alone = await app.session_reach(ORG, names)
+        with auth_reach.bound(auth_reach.Reach(org=ORG, person=ANA, audience=herself)):
+            for_herself = await app.session_reach(ORG, names)
+        with auth_reach.bound(auth_reach.Reach(org=ORG, person=ANA, audience=group)):
+            for_a_group = await app.session_reach(ORG, names)
+    assert (alone.me, alone.mine) == ("human:" + ANA, ("human:" + ANA, "process:sa:ana-ci"))
+    assert alone.split() == (["personal-ana", "rec"], ["team"])
+    assert for_herself == alone
+    assert (for_a_group.me, for_a_group.mine) == ("", ())
+    assert [ns for ns, r in for_a_group.by_ns.items() if r.own] == []
+    assert for_a_group.split() == (["rec"], [])
+    assert for_a_group.by_ns["team"].not_before_s == NOW - 5 * DAY
+    assert for_a_group.by_ns["rec"].not_before_s == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("acting_for", "narrows"), [("attribution", True), ("strict", False)])
+async def test_session_reach_of_a_trusted_caller_under_the_audience_of_its_person(
+    monkeypatch: pytest.MonkeyPatch, acting_for: str, narrows: bool
+) -> None:
+    """A trusted caller acting for a person, read for the audience `user:<that person>`.
+    Its turns record the person as a process, in either mode. By attribution it reads
+    under its own token's roles, so every audience narrows it, the person's own
+    included, and the reach holds no writer. Registered `acting_for: strict` it reads as
+    the person, whose own audience narrows nothing, so the reach is the one it has with
+    no audience. Fails when a caller acting by attribution reads its own sessions for
+    an audience."""
+
+    async def rows(org: str, namespaces: list[str], **_: Any) -> list[dict[str, Any]]:
+        return [_row("rec", owner="b@x", recording=True), _row("team", owner="b@x")]
+
+    monkeypatch.setattr(conversation_repo, "session_reach_rows", rows)
+    monkeypatch.setattr(settings, "trusted_callers", "sa:helper")
+    bot = _auth("sa:helper", sa=True, bot_flags=BotFlags(acting_for=acting_for))
+    acted = gateway.effective_auth(bot, ANA)
+    herself = auth_reach.Audience("user", name=ANA, sent="user:" + ANA)
+    for_her = dataclasses.replace(auth_reach.for_token(acted, ORG), audience=herself)
+    assert (for_her.mode, for_her.narrowed) == (acting_for, narrows)
+    with acting_as(acted):
+        alone = await app.session_reach(ORG, ["rec", "team"])
+        with auth_reach.bound(for_her):
+            read = await app.session_reach(ORG, ["rec", "team"])
+    assert (alone.me, alone.mine) == ("process:" + ANA, ("process:" + ANA,))
+    assert alone.split() == (["rec"], ["team"])
+    if narrows:
+        assert (read.me, read.mine, read.split()) == ("", (), (["rec"], []))
+    else:
+        assert read == alone
+
+
+@pytest.mark.asyncio
 async def test_session_reach_refuses_when_the_directory_is_unread(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -412,3 +513,50 @@ async def test_the_saved_keyword_search_reads_only_turns_in_reach() -> None:
 
     assert await found(_ben(recording=False)) == {"m2"}
     assert await found(_ben(recording=True)) == {"m1", "m2", "m3"}
+
+
+@pytest.mark.asyncio
+@local_only
+@pytest.mark.parametrize("recording", [False, True], ids=["own_sessions", "every_session"])
+async def test_the_saved_keyword_search_for_an_audience_reads_only_where_every_session_is_read(
+    monkeypatch: pytest.MonkeyPatch, recording: bool
+) -> None:
+    """The saved search's words statement run on the table, under the reach
+    `session_reach` reads for the request. Read for an audience that narrows it, a saved
+    turn of the caller's own session is not found in a namespace that is not the caller's
+    own and does not record conversations; where the namespace records conversations
+    every saved turn of no one user is found. Read for the caller alone, its own saved
+    turn is found in both. Fails when a read for an audience reaches the caller's own
+    sessions."""
+    from server.identity.app.request_scope import request_scope
+    from server.knowledge.store.session_lexical import TurnFilter, rank_conversations
+
+    async def found(ch: LocalCH) -> set[str]:
+        turns = TurnFilter(
+            org=ORG,
+            namespaces=["team"],
+            reach=await app.session_reach(ORG, ["team"]),
+            narrow="any",
+            narrow_tokens=["rollout"],
+            user_id="-",
+            saved_only=True,
+            scope=request_scope(),
+        )
+        rows = await rank_conversations(turns, None, window=10, order="recent", ch=ch)
+        return {r["msg_id"] for r in rows}
+
+    with reader_of(monkeypatch, ORG, "team", recording=recording) as me:
+        ch = LocalCH(
+            ddl("conversations"),
+            "INSERT INTO loom.conversations (org, namespace, agent, thread_id, msg_id, role,"
+            " content, user_id, is_saved, writer, ts) VALUES"
+            f" ('{ORG}', 'team', 'a', 'my-t', 'm1', 'user', 'rollout Tuesday', '-', true,"
+            f" '{me}', now() - 200),"
+            f" ('{ORG}', 'team', 'a', 'ben-t', 'm2', 'user', 'rollout Friday', '-', true,"
+            f" '{_BEN}', now() - 100)",
+        )
+        alone = await found(ch)
+        with read_for_a_group(ORG):
+            for_a_group = await found(ch)
+    assert alone == ({"m1", "m2"} if recording else {"m1"})
+    assert for_a_group == ({"m1", "m2"} if recording else set())

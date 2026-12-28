@@ -14,7 +14,10 @@ The code is `server/knowledge/app/content_writer.py` (leases, batches, forwardin
 `server/knowledge/app/writer_client.py` (its requests),
 `server/knowledge/domain/content_batch.py` (the pure checks, rows and order),
 `server/knowledge/store/shard_writes.py` (the shard statements) and
-`server/knowledge/store/batch_logs.py` (the batch log).
+`server/knowledge/store/batch_logs.py` (the batch log). The writer's clocks are
+`loom.knowledge.content_writer.sync_write_seconds` and
+`loom.knowledge.content_writer.vector_lag_seconds`
+([telemetry](../features/observability/telemetry.md)).
 
 ## Where writers run
 
@@ -27,11 +30,11 @@ step are each a batch of their own, at once, ahead of the queued changes; any ot
 waits for the bucket's next batch, `content_writer_batch_seconds` after the first change
 queued since the last one.
 
-A call that writes documents of several buckets starts the writer of each bucket this
-process runs before any bucket writes, so a `writer_starting` from one of them means nothing
-was written. A bucket forwarded to its holder answers only when the holder runs it, so once
-another bucket wrote, its `writer_starting`, like any bucket's error, answers
-`outcome_unknown`. Every insert and every read a batch decides by goes to the shard's
+A call that writes documents of several buckets, or inserts vectors of several, starts the
+writer of each bucket this process runs before any bucket writes, so a `writer_starting` from
+one of them means nothing was written. A bucket forwarded to its holder answers only when the
+holder runs it, so once another bucket wrote, its `writer_starting`, like any bucket's error,
+answers `outcome_unknown`. Every insert and every read a batch decides by goes to the shard's
 database on its warehouse's writer service
 ([warehouse services](content-directory.md#warehouse-services)).
 
@@ -83,25 +86,27 @@ past.
 
 ## Epochs
 
-Each holder writes under an epoch, a `UInt32` per (namespace, writer bucket) above every
-epoch of the bucket: its first statement reads the bucket's highest epoch from the shard's
-`writer_epochs` and inserts the next. A head row's `head_version` is the epoch above the
-batch number within it (`content_batch.head_version`), so every head a holder writes sorts
-above every head of the holder before it. A holder that would pass the last batch number
-closes its epoch and starts the next.
+Each holder writes under an epoch, a `UInt32` per (namespace, writer bucket): its first
+statement reads the highest epoch of every bucket of its namespace on the shard from
+`writer_epochs`, in one statement with the bucket's own, and inserts the next. A head row's
+`head_version` is the epoch above the batch number within it (`content_batch.head_version`),
+so every head a holder writes sorts above every head of the holder before it, and above
+every head of a bucket whose documents a [change of bucket count](#a-change-of-bucket-count)
+gave it. A holder that would pass the last batch number closes its epoch and starts the
+next.
 
 A take reads the bucket's newest batch-log row below its own epoch. When that is a batch
 row, a holder stopped without closing it (or died before closing its own predecessor's), and
 the new holder writes its closing record: the batch landed when the shard holds a head of
-its head version, read under sequential consistency. A batch that did not land gets a
-`withdrawn` head, at batch 0 of the new epoch, for each version it created, a (document,
-content version) its log's heads name with no row in `heads`; a version that already has one
-keeps its acknowledged head. These heads carry the placement guard of every head insert
-([the batch](#the-batch), step 5). With no row below its epoch, the bucket's rows left with
-the table's TTL ([the batch log](#the-batch-log)), so whether the last batch landed is
-unknown; the rows of a batch that did not land then keep no head, and no read serves them.
-In both cases the namespace is first marked for the recount of its term counts, before any
-`withdrawn` head is written.
+its head version, read under sequential consistency, or when it wrote no head (returned
+vectors alone). A batch that did not land gets a `withdrawn` head, at batch 0 of the new
+epoch, for each version it created, a (document, content version) its log's heads name with
+no row in `heads`; a version that already has one keeps its acknowledged head. These heads
+carry the placement guard of every head insert ([the batch](#the-batch), step 5). With no
+row below its epoch, the bucket's rows left with the table's TTL ([the batch
+log](#the-batch-log)), so whether the last batch landed is unknown; the rows of a batch that
+did not land then keep no head, and no read serves them. In both cases the namespace is
+first marked for the recount of its term counts, before any `withdrawn` head is written.
 
 A holder closes a batch of its own whose log was written and whose heads did not land (a row
 or head insert that failed, a placement refusal, a cut connection), or whose recount mark
@@ -169,6 +174,59 @@ that fails leaves the batch to the holder's close, which marks it, and the write
 answered. The recount counts only versions whose newest head is `live`. Every insert names
 no `ins_time`, which the server sets, and none is a mutation or a lightweight delete.
 
+## Embedding
+
+The embedder returns each vector to its document's bucket writer
+(`content_writer.submit_vectors`), on this process or forwarded to the holder, every
+bucket's part at once, with what its `vectors` row holds: the int8 values and scale, the
+digest of its embedding input under the version's document key, and its chunk's `hidden`
+flag and passage. A vector whose values are not int8 or not as many as its model's
+`prefix:<dims>:` label names, or whose scale is negative or not finite, is refused where it
+is made (`content_batch.Embedded`), so it never fails the batch it would join. The bucket's
+next batch, `content_writer_batch_seconds` after the first change queued, reads the heads of
+the vectors' documents in step 1's heads statement and inserts each vector as a `vectors`
+row with the rows of step 4, logged with them, only while its version's newest head is
+`live`, no entry of the same batch ends it and its model is one of the namespace's. A vector
+whose version was superseded, deleted, withdrawn or erased after it was queued, or whose
+model a switch retired (as the batch's cached directory row names the models), is dropped,
+and its caller is told which. A batch of vectors alone writes no head: its rows are of
+versions already committed, and it answers `outcome_unknown` when its lease re-check fails.
+The writer is the only process that inserts vectors, so its lease fences embedding as it
+fences every other write.
+
+## A change of bucket count
+
+`content_writer.change_buckets` changes a namespace's writer-bucket count while its writers
+are stopped:
+
+1. It takes every writer lease of the namespace at once, each by a [handover](#leases) on
+   request, or after the full wait from a holder that does not answer, so the namespace
+   waits for its slowest take alone.
+2. It starts an epoch in each old bucket, which closes that bucket's last epoch as a take
+   does, so a batch that did not land gets its `withdrawn` heads even when the bucket is
+   gone after the change.
+3. One Postgres transaction writes the new count and the shard entries for it, and inserts a
+   released lease row for each bucket that has none
+   (`content_directory.set_writer_buckets`). A document never changes shard: each shard
+   entry's first and last key must fall on a bucket edge of both counts
+   (`content_directory.bucket_change`). Only an `active` namespace changes, and only to
+   another count.
+4. Only then does it release the old buckets' leases.
+
+A bucket's next holder starts above every epoch of its namespace on the shard
+([epochs](#epochs)), so its heads sort above those another bucket wrote for the documents it
+took over. A head change that moves a version to another access group, or a restore that
+indexes it again, names the writer's bucket on the head, since the group's index is that
+bucket's. A process that still holds the old count sends a change to the wrong bucket: the
+holder refuses it with `reason: "namespace_moved"`, and the caller retries once its
+directory cache has the new count. A take refuses a bucket past the count the same way,
+before it takes the row. Once it holds the row, which a change must take first, it reads the
+count again. When the count changed between the two reads, or that read fails, it releases
+the row, or leaves one it took from a holder that stopped unheard to expire so the next take
+still waits; then it refuses, or raises the read's error. A bucket left over after a smaller
+count keeps its row until the namespace's deletion deletes it, and a larger count that makes
+the bucket again takes that row as any other.
+
 ## Unanswered sends
 
 Every insert is sent under the lease (`rmt_carry.under_lease`): it starts by the lease's
@@ -212,17 +270,20 @@ deletion every row of its `org_id`; a document's or a user's rows leave with the
 
 Each process binds the first free port from `content_writer_port`, among
 `content_writer_ports`, on its pod's private network, and names `<pod ip>:<port>` in every
-writer lease it takes. The listener takes forwarded writes and handover requests, each with
-the listener's own secret (`content_writer_secret`) as a bearer token: only the server pods
-hold it, and a request without it, a caller's or the extractor's token included, is refused
-(401). A forward names the (org, namespace) of the sending process's caller, from its token.
-A process that does not hold the bucket, such as one that let the lease go after the sender
-read the row, answers so (409 `NOT_HOLDER`): the sender reads the row once more and sends
-there, or takes the lease, and a second such answer is `writer_starting`. A holder that
-cannot be reached, its connection refused or not accepted within 2 seconds, is waited out by
-its lease's expiry, and the sender answers `writer_starting`, since nothing was sent. A
-forward that was sent and not answered, or that the holder failed with an error it did not
-expect, answers `outcome_unknown`. The sending side is `writer_client`.
+writer lease it takes. The listener takes forwarded writes, forwarded vectors and handover
+requests, each with the listener's own secret (`content_writer_secret`) as a bearer token:
+only the server pods hold it, and a request without it, a caller's or the extractor's token
+included, is refused (401). A forward names the (org, namespace) of the sending process's
+caller, from its token. A process that does not hold the bucket, such as one that let the
+lease go after the sender read the row, answers so (409 `NOT_HOLDER`): the sender reads the
+row once more and sends there, or takes the lease, and a second such answer is
+`writer_starting`. A forward whose body the holder cannot read is refused (400) before its
+writer runs, having written nothing, and the sender answers a server error (500
+`INTERNAL_ERROR`) that names no retry, since the same body fails again. A holder that cannot
+be reached, its connection refused or not accepted within 2 seconds, is waited out by its
+lease's expiry, and the sender answers `writer_starting`, since nothing was sent. A forward
+that was sent and not answered, or that the holder failed with an error it did not expect,
+answers `outcome_unknown`. The sending side is `writer_client`.
 
 ## Settings
 

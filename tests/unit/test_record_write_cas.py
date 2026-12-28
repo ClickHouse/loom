@@ -4,7 +4,9 @@ caller is served, so a record it is not served reads as none."""
 from __future__ import annotations
 
 import asyncio
+import json
 import re
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
@@ -169,6 +171,7 @@ class _Records:
                 namespace=r["namespace"],
                 version=r["version"],
                 source_class=r["source_class"],
+                valid_to=r["valid_to"],
             )
             for r in newest.values()
         ]
@@ -251,6 +254,27 @@ async def test_unconditional_writes_each_land_over_the_last(table: _Records) -> 
     assert len(table.active_records()) == 1 and len(table.rows) == 2
 
 
+async def test_an_active_record_past_its_valid_to_reads_as_none(table: _Records) -> None:
+    """Fails when a write folds onto, or checks `if_record_version` against, the key's
+    active record once its `valid_to` has passed: memory.record.query serves it no more,
+    so the caller sends "absent" and a field it leaves empty must not come back. The write
+    still supersedes it, so the key holds one active record."""
+    from server.core.datetimes import naive_utc_now
+
+    ended = naive_utc_now() - timedelta(hours=1)
+    first = await records.write_record(_input(valid_to=ended))
+    with pytest.raises(PreconditionFailedError) as refused:
+        await records.write_record(_input(if_record_version=str(table.rows[-1]["version"])))
+    assert refused.value.extra["current_version"] == ""
+    out = await records.write_record(
+        _input(fields={"name": {"value": ""}}, if_record_version="absent")
+    )
+    assert (out.fold, out.superseded_record_id, out.conflicts) == ({}, "", 0)
+    assert json.loads(table.rows[-1]["record_json"]) == {"name": ""}
+    (active,) = table.active_records()
+    assert active["record_id"] == out.record_id != first.record_id
+
+
 @pytest.mark.parametrize("sent", ["9", "absent", "12"])
 async def test_under_postgres_the_version_is_checked_in_the_commit(
     monkeypatch: pytest.MonkeyPatch, sent: str
@@ -274,6 +298,7 @@ async def test_under_postgres_the_version_is_checked_in_the_commit(
             "record_json": "{}",
             "created_at": datetime(2030, 1, 1),
             "source_class": "asserted",
+            "valid_to": None,
         }
         written = build(pg_records.Prior(head, []), 13, label_scope.head_defaults())
         committed.append(written)
@@ -308,14 +333,13 @@ _HEAD_WRITER = "scribe"
 
 
 def _under_postgres(
-    monkeypatch: pytest.MonkeyPatch, label: dict[str, Any] | None = None
+    monkeypatch: pytest.MonkeyPatch,
+    label: dict[str, Any] | None = None,
+    valid_to: datetime | None = None,
 ) -> list[Any]:
     """Postgres record writes over one head of a `contact` record holding a copied name and
-    an email, written by `_HEAD_WRITER`, whose memory row carries `label`; what each
-    commits."""
-    import json
-    from datetime import datetime
-
+    an email, written by `_HEAD_WRITER`, whose memory row carries `label` and which ends at
+    `valid_to`; what each commits."""
     from server.memory.app import record_publish
     from server.memory.store import pg_records
 
@@ -333,6 +357,7 @@ def _under_postgres(
             "identity_agent": _HEAD_WRITER,
             "user_id": "-",
             "session_id": "-",
+            "valid_to": valid_to,
         }
         # The writer's own row at the key: the head's writer's, or none.
         own = label if label and kw["writer"][0] == _HEAD_WRITER else None
@@ -372,6 +397,26 @@ async def test_under_postgres_a_fold_over_a_copied_head_takes_its_class(
     assert out.fold["filled_from_prior"] == ["email"]
     assert (written.record["source_class"], out.source_class) == ("external", "external")
     assert [c["source_class"] for c in written.conflicts] == ([] if removals else ["external"])
+
+
+async def test_under_postgres_a_head_past_its_valid_to_reads_as_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the Postgres write folds onto, or checks `if_record_version` against, a
+    head whose `valid_to` has passed: memory.record.query serves it no more. The commit
+    still replaces it."""
+    from server.core.datetimes import naive_utc_now
+
+    committed = _under_postgres(monkeypatch, valid_to=naive_utc_now() - timedelta(hours=1))
+    with pytest.raises(PreconditionFailedError) as refused:
+        await records.write_record(_input(if_record_version="12"))
+    assert refused.value.extra["current_version"] == ""
+    out = await records.write_record(
+        _input(fields={"name": {"value": "Grace"}}, if_record_version="absent")
+    )
+    [written] = committed
+    assert (out.fold, out.superseded_record_id, written.conflicts) == ({}, "", [])
+    assert json.loads(written.record["record_json"]) == {"name": "Grace"}
 
 
 @pytest.mark.parametrize("hidden", [False, True])

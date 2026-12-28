@@ -78,6 +78,7 @@ from server.knowledge.domain.mcp_worker_source import WorkerMode
 from server.knowledge.domain.rate_budget import CLASSES_MAX, METHOD_CLASS_RE, RPS_MAX, RPS_MIN
 from server.knowledge.domain.removal_request import MAX_REQUESTER
 from server.knowledge.domain.removals import Reason
+from server.knowledge.domain.revalidation import LastPass
 from server.knowledge.domain.screen import ALLOW_PATTERN_CHARS_MAX, ALLOW_PATTERNS_MAX
 from server.knowledge.domain.slack import (
     BOT_THREAD_KEEPS_MAX,
@@ -1823,6 +1824,67 @@ class KnowledgeSourceContainer(BaseModel):
     )
 
 
+class KnowledgeSourceHeldPartition(BaseModel):
+    """A partition of a source assigned to a worker subject whose documents the last full
+    listing no longer named, more than its share: they were not retired."""
+
+    partition: str = Field(
+        ...,
+        description="The partition's name, as the worker put its documents; empty for the "
+        "pooled documents: those of no partition, or of one under 20 documents or past the "
+        "256 largest.",
+    )
+    absent: int = Field(..., description="How many of the partition's documents were not retired.")
+    copies: int = Field(
+        ...,
+        description="The documents the partition held when that listing was measured, an "
+        "email thread once whatever its parts.",
+    )
+
+
+class KnowledgeSourceRevalidation(BaseModel):
+    """Where a source's revalidation stands: the pass at the end of each sync turn that
+    reads again, oldest-checked first, the copies its kind's listing cannot vouch for."""
+
+    rotation_started_at: str = Field(
+        default="",
+        description="When the walk over every copy in progress started, ISO UTC; empty "
+        "while none is in progress.",
+    )
+    previous_rotation_ended_at: str = Field(
+        default="",
+        description="When the last walk over every copy ended, ISO UTC; empty before the "
+        "first one ends.",
+    )
+    last_pass: LastPass = Field(
+        default="",
+        description="How the last pass ended: complete, partial (stopped early; a pass "
+        "stopped while reading copies again retires none) or error; empty before the first.",
+    )
+    last_checked: int = Field(
+        default=0,
+        ge=0,
+        description="The copies the upstream answered for in the last pass: read again, "
+        "answered missing or moved. A copy the revalidator skipped is not counted.",
+    )
+    last_retired: int = Field(
+        default=0,
+        ge=0,
+        description="The copies it retired because the upstream answered them missing.",
+    )
+    last_moved: int = Field(
+        default=0,
+        ge=0,
+        description="The copies the upstream moved whose old address it retired.",
+    )
+    last_held: int = Field(
+        default=0,
+        ge=0,
+        description="The copies, missing or moved, whose retirement it deferred until the "
+        "legal holds allow it; they stay live.",
+    )
+
+
 class KnowledgeSourceSync(BaseModel):
     """A source's sync state: the request waiting for the worker, and what its last
     pass over the source did."""
@@ -1894,7 +1956,8 @@ class KnowledgeSourceSync(BaseModel):
         default=0,
         description="Only for a source assigned to a worker subject: how many documents "
         "its last full listing no longer named and did not retire, because they were more "
-        "than the share one sync pass may retire. They stay searchable until "
+        "than the share one sync pass may retire of the source, or of their partition "
+        "(`held_partitions`). They stay searchable until "
         "`knowledge.source.sync_now` with `accept_absent` accepts the loss, or a full "
         "listing names them again. 0 when none is held.",
     )
@@ -1902,6 +1965,13 @@ class KnowledgeSourceSync(BaseModel):
         default=0,
         description="With `absent_held` above 0: the documents the source held when that "
         "listing was measured, an email thread once whatever its parts. 0 otherwise.",
+    )
+    held_partitions: list[KnowledgeSourceHeldPartition] = Field(
+        default_factory=list,
+        description="With `absent_held` above 0, for a source whose worker puts its "
+        "documents in partitions: the partitions whose documents were held, by name, each "
+        "judged on its own; the other partitions' were retired. Empty otherwise, and for a "
+        "source whose copies are in a mirror.",
     )
     silent: bool = Field(
         default=False,
@@ -2508,6 +2578,11 @@ class KnowledgeSourceSync(BaseModel):
         max_length=CONTAINER_NAME_MAX,
         description="The channel, project or repository past the source's freshness bound "
         "longest, a Linear project by its id; empty when none is.",
+    )
+    revalidated: KnowledgeSourceRevalidation | None = Field(
+        default=None,
+        description="For a source whose kind reads its copies again one at a time: where "
+        "that stands. Null until its first revalidation pass, and for a mirrored source.",
     )
 
     @model_serializer(mode="wrap")
@@ -3480,7 +3555,8 @@ _ITEMS_DESCRIPTION = (
     f"github: {{type: repository, owner, name (or id `<owner>/<name>` alone), and any of "
     f"ignore_labels, ignore_issue_authors and ignore_comment_authors: lists of at most "
     f"{MAX_IGNORE_ENTRIES} labels or logins of 1 to {MAX_IGNORE_CHARS} characters, compared "
-    f"without case, and pulls (default false: true also writes its pull requests, which "
+    f"without case, a bot's login with or without its [bot] suffix, and pulls (default "
+    f"false: true also writes its pull requests, which "
     f"the installation's pull_requests read permission must cover)}}: an issue with an "
     f"ignored label or author is not written, and an ignored commenter's comments are "
     f"left out; an added item replaces the held item of its repository, so send the whole "

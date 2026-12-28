@@ -1763,6 +1763,8 @@ stays without its wording, which may be the removed source's, and a version stat
 has no due text: the try writes the four statement texts only. When it is current, the
 memory row takes an empty memory version (`decision_current.retire_versions`), so no
 statement is rendered over the empty texts and no earlier version is served in its place.
+The settle then retires the decision's vectors, so no search finds it by the text it
+stated; a retirement that fails is made again by the decision's next settle.
 The memory versions that held its text are redacted as those of a purged version are. A
 version purged in the pass for want of a notice or past the cap leaves a `purged` row
 with its reason, so the removal's counts hold it. When no version can stay and the

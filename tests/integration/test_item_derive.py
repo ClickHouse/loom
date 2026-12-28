@@ -396,7 +396,6 @@ async def test_a_pass_over_a_settled_source_reads_no_text(
         await _passes(lambda: _settled(src))
         # Every repair check is due, the source's and the alias catch-up's.
         monkeypatch.setattr(derive_domain, "REPAIR_EVERY_S", 0)
-        monkeypatch.setattr(item_derive, "REPAIR_EVERY_S", 0)
         start = (await ch.query_one("SELECT toString(now64(6)) AS t"))["t"]
         # A quota key of the test's own marks every statement of the pass, whatever its
         # query tag: a step under a tag of its own replaces the worker's.

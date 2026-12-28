@@ -179,6 +179,7 @@ EXTRACTION_PROTOCOL_FIELDS = frozenset(
         "include_per_item",
         "per_item_outcome",
         "audience",
+        "extract_profile",
     }
 )
 

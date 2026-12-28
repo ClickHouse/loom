@@ -6583,7 +6583,7 @@ class _MethodBuild:
         *,
         carries: bool,
         clusters: bool,
-        lag: float | None = 0.0,
+        lag: float | None = None,
         blocks: bool = True,
         stray: bool = False,
     ) -> None:
@@ -6631,31 +6631,47 @@ class _MethodBuild:
 _N_1_CLUSTERS: Final = "N-1 searches a namespace whose stored method is ivf through its clusters"
 _N_1_SCAN: Final = "N-1 searches a namespace whose stored method is ivf by the scan"
 _N_CLUSTERS: Final = "N searches a namespace whose stored method is ivf through its clusters"
-_N_1_AFTER: Final = "N-1 searches by the scan after N's brute_force set"
+_N_AFTER: Final = "N searches through the clusters until its brute_force set is checked"
+_N_1_AFTER: Final = "N-1 searches as before N's brute_force set until the set is checked"
 
 
 @pytest.mark.parametrize(
     ("base", "head", "failures"),
     [
-        # Both builds serve `ivf`: clusters before the set, the scan once N-1's cache ages.
-        pytest.param({"carries": True, "clusters": True, "lag": 30.0}, {}, [], id="both-ivf"),
+        # Both builds serve `ivf`: clusters before the set, and after it until it is checked.
+        pytest.param({"carries": True, "clusters": True}, {}, [], id="both-ivf"),
         pytest.param(
             {"carries": False, "clusters": False, "blocks": False}, {}, [], id="base-scans"
         ),
         pytest.param({"carries": False, "clusters": False}, {}, [], id="base-blocks-scans"),
         pytest.param(
-            {"carries": True, "clusters": False}, {}, [_N_1_CLUSTERS], id="base-scans-ivf"
-        ),
-        pytest.param({"carries": False, "clusters": True}, {}, [_N_1_SCAN], id="base-ivf-unserved"),
-        pytest.param(
-            {"carries": True, "clusters": True}, {"clusters": False}, [_N_CLUSTERS], id="n-scans"
-        ),
-        pytest.param(
-            {"carries": True, "clusters": True}, {"stray": True}, [_N_CLUSTERS], id="n-other-rows"
+            {"carries": True, "clusters": False},
+            {},
+            [_N_1_CLUSTERS, _N_1_AFTER],
+            id="base-scans-ivf",
         ),
         pytest.param(
-            {"carries": True, "clusters": True, "lag": None}, {}, [_N_1_AFTER], id="base-stays"
+            {"carries": False, "clusters": True},
+            {},
+            [_N_1_SCAN, _N_1_AFTER],
+            id="base-ivf-unserved",
         ),
+        pytest.param(
+            {"carries": True, "clusters": True},
+            {"clusters": False},
+            [_N_CLUSTERS, _N_AFTER],
+            id="n-scans",
+        ),
+        pytest.param(
+            {"carries": True, "clusters": True},
+            {"stray": True},
+            [_N_CLUSTERS, _N_AFTER],
+            id="n-other-rows",
+        ),
+        pytest.param(
+            {"carries": True, "clusters": True, "lag": 30.0}, {}, [_N_1_AFTER], id="base-moves"
+        ),
+        pytest.param({"carries": True, "clusters": True}, {"lag": 30.0}, [_N_AFTER], id="n-moves"),
     ],
 )
 def test_each_build_searches_a_stored_ivf_method_as_its_tree_serves_it(
@@ -6668,8 +6684,8 @@ def test_each_build_searches_a_stored_ivf_method_as_its_tree_serves_it(
     """Fails when a build whose tree carries the migration that lets a write store chunk
     vectors in the copy alone searches a stored `ivf` namespace other than through its
     clusters, when an earlier build does not scan it, when either ranks other rows than a
-    brute force search, or when N-1 still reads the clusters one state cache period after
-    N's `brute_force` set. N-1 is searched again until its cache ages out."""
+    brute force search, or when either leaves the clusters for N's `brute_force` set, which
+    no worker has checked, once the state cache has aged out."""
     from server.core.vectors.index.domain import STATE_CACHE_SECONDS
 
     clock = ManualClock()
@@ -6688,11 +6704,8 @@ def test_each_build_searches_a_stored_ivf_method_as_its_tree_serves_it(
     scenario = mixed_version.Scenario(old, new, new, 0)  # type: ignore[arg-type]
     scenario.vector_methods_across()
     assert scenario.failures == failures
-    # The poll sleeps 2 s after a deadline check that passed.
-    assert clock.t <= STATE_CACHE_SECONDS + 5 + 2
-    if base.get("lag"):
-        # N-1 is searched again until it names the scan, and no more.
-        assert old.searched_at[-1] == sets[0] + base["lag"]
+    # Each is asked once the state it read before the set has aged out of its cache.
+    assert min(old.searched_at[-1], new.searched_at[-1]) > sets[0] + STATE_CACHE_SECONDS
 
 
 _TOOLS = [{"name": "loom_memory_get"}]

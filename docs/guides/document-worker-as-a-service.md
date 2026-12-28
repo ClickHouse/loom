@@ -1168,6 +1168,7 @@ it says who reads the copies and how a document leaves the table.
 | `private`                                 | `UInt8` or `Bool`, either `Nullable`; optional                            | Not 0 for a row only a restricted audience may read; a `NULL` reads as private.                                                                                                                   |
 | `fresh_until`                             | `DateTime` or `DateTime64(3)`; optional                                   | After the newest of these has passed, the rows are stale.                                                                                                                                         |
 | `container`                               | `String`; optional                                                        | What splits the table into the items of its sources, such as a repository.                                                                                                                        |
+| `partition`                               | `String`, `Nullable(String)`, `UInt32`, `UInt64` or `Int64`; optional     | What splits a source's rows into parts that can vanish together, such as a region. The share of documents a full turn may retire is judged per partition; 128 characters at most.                 |
 | `acl_emails`, `acl_groups`, `acl_domains` | `Array(String)`; with `access: per_document`                              | The addresses, upstream groups and mail domains that may read the row's document. A blank entry is left out.                                                                                      |
 | `acl_anyone`                              | `UInt8` or `Bool`; with `access: per_document`                            | Not 0 when every signed-in reader may read the row's document.                                                                                                                                    |
 | `acl_checked_at`                          | `DateTime64(3)` or `Nullable(DateTime64(3))`; with `access: per_document` | When the row's access list was last read upstream.                                                                                                                                                |
@@ -1182,7 +1183,10 @@ it says who reads the copies and how a document leaves the table.
 The left column is the profile's name for the column; the table names it as it likes.
 Every write of a row must move `updated_at` forward, or the edit is listed in the past
 and missed until the next full listing. On a `ReplacingMergeTree`, map `updated_at` to
-the version column and set `final`.
+the version column and set `final`. A `partition` column mapped for a source that
+already holds copies puts each of them again once, under its partition and within
+`documents_per_turn` a turn: a put rewrites the copy's row alone and embeds nothing,
+and a batch writes the copy whole.
 
 Each listing statement orders the item's rows by `(updated_at, id)`, newest first or
 oldest first, and each read finds one row by its id. A large table needs a sort key or
@@ -1544,6 +1548,10 @@ uploads its row again, as it does once the row's revision changes.
   walk that took more than one turn retires nothing by absence, and neither does one
   whose listing of the rows written while it ran took the next turn, so a table too
   large for both in one turn must mark its deleted rows and use `deletion_mode: column`.
+  A turn that finds more than `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` of a source's
+  documents absent retires none of them until the loss is accepted; with a `partition`
+  column the share is judged per partition of 20 rows or more, so a region that left
+  the table is held while the other regions' losses within their share are retired.
   With `column`, no copy is retired by absence, and the next turn clears a retirement
   the share guard held for the source, as one held while its profile was `snapshot`.
 - **It asks the table about each copy a walk did not name.** Before a snapshot table's

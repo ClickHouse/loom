@@ -1582,23 +1582,30 @@ async def test_a_copied_decision_names_its_class_so_its_outcome_is_fenced(world:
     assert written == answer["decisions_quoting"][1] and count == 2
 
 
-async def test_the_preview_asks_for_the_class_of_the_decisions_it_finds(
+async def test_a_decision_found_by_its_people_fields_names_the_class_its_outcome_is_read_by(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the preview's read of a page's decisions leaves out `with_class`, by
-    which `find_decisions` names the class each found decision's text is read by."""
-    asked: list[dict[str, Any]] = []
+    """A decision found by its people fields alone is listed with the outcome and the
+    class `served_outcomes` answers for it, and one a page finds too is listed once, with
+    its page's. Fails when the block lists a decision no page found without its class."""
 
-    async def find_decisions(org: str, ns: str, runs: Any, **kw: Any) -> list[FoundDecision]:
-        asked.append(kw)
-        return list(world.decisions)
+    async def served_outcomes(org: str, keys: Any) -> dict[Any, tuple[str, str, str]]:
+        return {k: (k[4].removeprefix("decision."), "the outcome", "imported") for k in keys}
 
-    monkeypatch.setattr(speaker_decisions, "find_decisions", find_decisions)
+    monkeypatch.setattr(speaker_decisions, "served_outcomes", served_outcomes)
     world.docs = [_ana()]
-    world.decisions = [_decision("m1", "eng", quoting=True)]
+    paged = replace(_decision("m6", "eng", quoting=False), source_class="external")
+    world.decisions = [paged]
+    world.holding["eng"] = [("eng", "agent", "-", "-", "decision.m5"), paged.key]
+    world.judged = {
+        "decision.m5": Judged("naming", by_field=True, clear=True),
+        "decision.m6": Judged("naming", by_field=True, clear=True),
+    }
     block = (await _preview(world)).namespaces[0]
-    assert [d.memory_id for d in block.decisions_quoting] == ["m1"]
-    assert asked and all(kw.get("with_class") is True for kw in asked)
+    assert [(d.memory_id, d.outcome, d.source_class) for d in block.decisions_naming] == [
+        ("m5", "the outcome", "imported"),
+        ("m6", "ship on friday", "external"),
+    ]
 
 
 @pytest.mark.parametrize("read", ["find_decisions", "served_outcomes"])
