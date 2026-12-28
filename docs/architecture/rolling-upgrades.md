@@ -24570,7 +24570,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_cli_knowledge_source.py` check N's side; the mixed-version gate
      does not check this rule.
 
-989. **Decision and review text drawn from per-item reads is refused, and capture review
+990. **Decision and review text drawn from per-item reads is refused, and capture review
      reads the caller's own kept captures** (no migration; nothing stored). N refuses
      `decision.record`, `decision.outcome` and a `decision.review` correction, note or
      reject reason 422 `derived_from_mirror` when the item entries of the writer's run, or
