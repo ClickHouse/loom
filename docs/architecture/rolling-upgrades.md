@@ -25087,7 +25087,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `source_worker/tests/test_upstream_http.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1007. **A document drafted from code and the worklist entry of an owner who left name
+1008. **A document drafted from code and the worklist entry of an owner who left name
       the class of the text they quote** (no migration; no wire field added; nothing
       stored differs in shape). N's `code.draft_doc` stores a draft with the strictest
       class of the decisions it lists: `imported` or `external` when a listed decision
