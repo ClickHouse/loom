@@ -24,8 +24,8 @@ that row now serves, which is the one the last boot configured. Each directory w
 compares the row it read and the queue and the deletes are idempotent, so a step is safe
 to repeat or to run twice at once. The `metering` counts of chunks without a vector it
 writes are approximate: the next exact read narrows a drift, and at the flip only the step
-whose compare-and-set wins writes one. ClickHouse-only and Lite have no content namespace
-and read nothing here.
+whose compare-and-set wins writes the new model's count. ClickHouse-only and Lite have no
+content namespace and read nothing here.
 """
 
 from __future__ import annotations

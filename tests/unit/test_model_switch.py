@@ -463,8 +463,8 @@ async def test_two_steps_at_once_leave_the_new_models_count_right_after_the_flip
 ) -> None:
     """Two steps run at once in every round under steady writes. In the first both count
     the three chunks they queue, so NEW's count is three too high after the drains. In the
-    second both find the space complete and the one whose compare-and-set flips the row
-    alone writes its delta, so NEW's count ends right and the flip starts wiki."""
+    second both find the space complete and only the step whose compare-and-set flips the
+    row writes its delta, so NEW's count ends right and the flip starts wiki."""
     directory.place("team", 1, OLD)
     directory.place("wiki", 2, OLD)
     shard.put(1, 3, OLD)
@@ -472,6 +472,8 @@ async def test_two_steps_at_once_leave_the_new_models_count_right_after_the_flip
     (team,) = await model_switch.start_at_boot()
     team, rounds = await _flip_under_writes(shard, team, together=2)
     assert (team.models, rounds) == ((NEW,), 2)
+    # Both steps read exactly in both rounds, so the first round counted the backfill twice.
+    assert len(shard.sent("/* content:chunks_without_vector */")) == 4
     assert shard.counted(1, NEW) == 0
     assert directory.models("wiki") == (OLD, NEW)
 
