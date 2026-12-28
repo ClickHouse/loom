@@ -58,7 +58,7 @@ from server.knowledge.domain.entry_links import ENTRY_LINKS_KEY
 from server.knowledge.domain.item_links import WriteCounts
 from server.knowledge.domain.source_fields import ITEM_TYPE_KEY
 from server.knowledge.domain.source_worker_observations import clean_title
-from server.knowledge.domain.sources import TOO_MANY_ENTRIES, KnowledgeSource
+from server.knowledge.domain.sources import TOO_MANY_ENTRIES
 from server.knowledge.domain.thread_records import RecordInvalid
 from server.memory.app import labels as write_labels
 from server.observability import metrics
@@ -227,6 +227,7 @@ async def write(
     *,
     op: str = turns.WORKER_PUT,
     unfurl_by: Callable[[], float] | None = None,
+    on_stored: Callable[[str], Awaitable[None]] | None = None,
 ) -> Answer:
     """The composed `thread` written by `op` as the copies of `document_id`, part 0 as
     `copy`, in order, their pages fetched under a put batch's deadline (`unfurl_by`), and
@@ -239,7 +240,9 @@ async def write(
     `stored` lists the thread not current, so the worker sends it again. Else the answer
     is `stored` when any part was written and `unchanged` when none was; a thread every
     message of which is automated mail writes nothing, retires every part held, and
-    answers `unchanged`."""
+    answers `unchanged`. `on_stored` is awaited with a part's address as soon as that part
+    is stored, so a write stopped at a later part, by a status or a raise, has reported
+    every part it stored."""
     note_costlier_budget_shape(op, EMAIL_THREAD_SHAPE)
     src = turn.src
     count = len(thread.parts)
@@ -254,6 +257,8 @@ async def write(
     discussion: _Write = functools.partial(
         worker_originals.write_discussion, declared=declared, now=now, op=op, unfurl_by=unfurl_by
     )
+    if on_stored is not None:
+        discussion = _reporting(discussion, on_stored)
     first = await _write_part(turn, copy, document_id, thread, 0, discussion, stale=held != count)
     if first not in HELD:
         return Answer(status=first)
@@ -270,6 +275,18 @@ async def write(
             return Answer(status=status)
         written = written or status == "stored"
     return Answer(status="stored" if written else "unchanged", source_uri=copy.uri)
+
+
+def _reporting(discussion: _Write, on_stored: Callable[[str], Awaitable[None]]) -> _Write:
+    """`discussion`, awaiting `on_stored` with the address of each part it stores."""
+
+    async def write_part(turn: turns.Turn, copy: turns.Copy, item: DiscussionItem) -> str:
+        status = await discussion(turn, copy, item)
+        if status == "stored":
+            await on_stored(copy.uri)
+        return status
+
+    return write_part
 
 
 async def _parts_held(org: str, home: str, uri: str) -> int:
@@ -300,7 +317,7 @@ async def _write_part(
     part = thread.parts[n]
     composed = part.composed
     own_id = email_thread.part_id(document_id, n)
-    uri = part_uri(src, copy, document_id, n)
+    uri = copy.uri if n == 0 else copy_uri(src, own_id)
     title, metadata, tags = copy.title, dict(copy.metadata), copy.tags
     if n == 0:
         metadata[PARTS_KEY] = len(thread.parts)
@@ -341,16 +358,10 @@ async def _write_part(
     return await discussion(turn, part_copy, item)
 
 
-def part_uri(src: KnowledgeSource, copy: turns.Copy, document_id: str, n: int) -> str:
-    """The address part `n` of the thread `document_id` is written at, part 0 as `copy`."""
-    return copy.uri if n == 0 else copy_uri(src, email_thread.part_id(document_id, n))
-
-
 __all__ = [
     "EMAIL_THREAD_SHAPE",
     "HELD",
     "list_past_cap",
-    "part_uri",
     "past_cap",
     "put",
     "thread_of",

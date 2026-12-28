@@ -45,7 +45,12 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from server.core import pg
-from server.core.document_formats import MEDIA_FORMATS, format_of_media_type, read_format
+from server.core.document_formats import (
+    MEDIA_FORMATS,
+    format_of_media_type,
+    job_declared_format,
+    read_format,
+)
 from server.core.token_counter import TokenCounter
 from server.embedding import Embedder, get_embedder, input_token_limit
 from server.identity.api.models_namespace_tune import (
@@ -490,12 +495,13 @@ async def _embedder() -> Embedder:
 def _failing_formats(rows: list[dict[str, Any]]) -> dict[str, dict[str, list[str]]]:
     """format -> the URL of the service its sources go to -> the source_uris whose current
     job failed format_unavailable (no_extractor for audio and video): the format and the
-    service read as knowledge.ingest read them, from the job's name, media type and declared
-    format (an audio or video job's is its row's, so one with no file name groups too)."""
+    service read as the job's run read them, from the job's name, media type and declared
+    format (`job_declared_format`; an audio or video job's is its row's, so one with no file
+    name groups too)."""
     out: dict[str, dict[str, list[str]]] = {}
     for r in rows:
-        media = str(r["content_type"])
-        fmt = read_format(str(r["filename"]), media, str(r["declared_format"]))
+        name, media = str(r["filename"]), str(r["content_type"])
+        fmt = read_format(name, media, job_declared_format(name, media, str(r["declared_format"])))
         if not fmt:  # refused by name: unsupported_format, never format_unavailable
             continue
         url = extractors.endpoint_for(fmt, media)

@@ -3,7 +3,8 @@
  * file only, the mailbox picked goes as `mailbox` with its `mail_source`, and the finished
  * job says how many threads it wrote. Each thread takes its subject, so no title,
  * description or partial box is asked for or sent. Opened from a mail source's Upload, a
- * mail file starts on the first mailbox.
+ * mail file starts on the first mailbox. A job a server a release behind queued without
+ * the mailbox is cancelled.
  */
 import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
@@ -15,6 +16,7 @@ vi.mock("../api", async (importOriginal) => ({
   uploadKnowledgeFile: vi.fn(),
   ingestKnowledge: vi.fn(),
   knowledgeIngestStatus: vi.fn(),
+  cancelIngestion: vi.fn(),
   liveRevision: vi.fn(),
   listKnowledge: vi.fn(),
   listCollections: vi.fn(),
@@ -28,7 +30,14 @@ vi.mock("../components/Toast", async (importOriginal) => ({
   toast: vi.fn(),
   toastError: vi.fn(),
 }));
-import { ingestKnowledge, knowledgeFormats, knowledgeIngestStatus, liveRevision, uploadKnowledgeFile } from "../api";
+import {
+  cancelIngestion,
+  ingestKnowledge,
+  knowledgeFormats,
+  knowledgeIngestStatus,
+  liveRevision,
+  uploadKnowledgeFile,
+} from "../api";
 import { listKnowledgeSources } from "../api/knowledgeSources";
 import { toast } from "../components/Toast";
 import { ingestClock } from "../lib/fileIngest";
@@ -170,6 +179,30 @@ describe("AddDocumentDialog mail files", () => {
       mailbox: "help@example.com",
       mail_source: "help-mail",
     });
+  });
+
+  // Fails when a server a release behind, which queued the file as one text document every
+  // reader of the namespace reads, is followed as a mailbox's threads added.
+  it("cancels a job a server queued without the mailbox, and says nothing was stored", async () => {
+    vi.mocked(ingestKnowledge).mockResolvedValue({
+      ingestion_id: "job-1",
+      state: "pending",
+      source_uri: "help.mbox",
+      ignored_args: ["mailbox", "mail_source"],
+    });
+    vi.mocked(cancelIngestion).mockResolvedValue({ found: true, state: "cancelled", cancelled: true });
+    const { dialog, onAdded } = mount(true);
+    const user = await pick(dialog, "help.mbox");
+    expect(await within(dialog).findByRole("radio", { name: "For mailbox" })).toBeChecked();
+    await user.click(within(dialog).getByRole("button", { name: "Upload" }));
+    expect(
+      await within(dialog).findByText(
+        "Not applied by this server: mailbox and mail source. The upload was cancelled; nothing was stored.",
+      ),
+    ).toBeInTheDocument();
+    expect(cancelIngestion).toHaveBeenCalledWith({ org: "o", namespace: "n" }, "job-1");
+    expect(knowledgeIngestStatus).not.toHaveBeenCalled();
+    expect(onAdded).not.toHaveBeenCalled();
   });
 
   it("sends neither field for the uploader's own threads", async () => {

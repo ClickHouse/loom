@@ -2116,9 +2116,10 @@ mail upload's copy is the source's own: the reads scoped to that actor, the rene
 its list at a turn's end once its mailbox's list moves, and the source's removal treat it
 as every other copy, and a document a member wrote at its address keeps the member's
 actor, so the upload's write there is refused (`source_address_taken`). The uploader is
-recorded in the audit log instead: one `knowledge.ingest` row for each part of a thread
-the job stored, written as soon as the thread's write answers, under the uploader's
-actor, naming the source, the part's address hash, the mailbox's hash and the job. The
+recorded in the audit log instead: one `knowledge.ingest` row for each part the job
+stores, written as soon as the part is stored, so a job or a thread's write stopped later
+leaves no stored part without one, under the uploader's actor, naming the source, the
+part's address hash, the mailbox's hash and the job. The
 copy itself names nobody who uploaded it, so no erasure has to find the uploader on it,
 and the audit log outlives every erasure.
 

@@ -162,6 +162,11 @@ export function heldBySuite(status: Pick<KnowledgeIngestStatus, "state" | "error
   return status.state === "failed" && status.error_code === "checks_required";
 }
 
+/** The fields that write a mail file's threads for a mailbox. A server a release behind
+ *  names them in `ignored_args` and queues the file as one text document every reader of
+ *  the namespace reads, so a form cancels that job. */
+export const MAIL_FIELDS = ["mailbox", "mail_source"] as const;
+
 /** Whether a Stop (`knowledge.ingest_cancel`) found the job published: ended ready or
  *  partial, or pending and not cancelled, which the server answers only for a published
  *  transcript whose job waits to write its turns. */

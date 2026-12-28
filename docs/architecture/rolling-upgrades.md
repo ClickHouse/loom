@@ -27277,10 +27277,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       client retries there after N's 503, and one sent during the roll or after a
       rollback. An upload for a mailbox names `mailbox` and `mail_source` in its answer's
       `ignored_args`, and the applied-fields table lists both for `knowledge.ingest`, so
-      each SDK raises its not-applied error, the job already queued; an upload of the
-      caller's own threads sends neither, so nothing tells its caller, as nothing told one
-      before the gate. N-1 fails a job whose options declare `mail`, a format it does not
-      know, `unsupported_format`, so no N-1 worker runs N's job as anything else. A mail
+      each SDK raises its not-applied error and the dashboard cancels the job, the job
+      already queued; an upload of the caller's own threads sends neither, so nothing tells
+      its caller, as nothing told one before the gate. Such a job declares no format and
+      holds no mail options, and N's worker reads it as N-1 queued it, as text
+      (`document_formats.job_declared_format`), so it ends as one text document whichever
+      build's worker takes it. N-1 fails a job whose options declare `mail`, a format it
+      does not know, `unsupported_format`, so no N-1 worker runs N's job as anything else;
+      N fails one declared `mail` with no mail options, which only N-1 queues, the same
+      way. A mail
       upload for a mailbox writes the source's copies under the source's turn lease, as a
       worker original's media write does; each holds `mail_upload_mailbox` in its
       metadata, which N's `knowledge.source.worker.stored` reads to leave the copy out of
@@ -27299,8 +27304,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       uploaded copies: the first complete listing of the source it serves retires them,
       and it withholds each one left once its list is past the source's bound, until the
       file is uploaded again under the same `source_uri` on N.
-      `tests/unit/test_mail_ingest.py` checks the gate, and the mixed-version gate does
-      not check this rule.
+      `tests/unit/test_mail_ingest.py` checks the gate and N's worker taking N-1's job,
+      and the mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -78,6 +78,7 @@ from server.core.document_formats import (
     MAIL_FORMAT,
     MEDIA_FORMATS,
     TRANSCRIPT_FORMAT,
+    job_declared_format,
     read_format,
 )
 from server.core.error_summary import error_summary
@@ -836,7 +837,7 @@ async def _extract(job: dict[str, Any]) -> tuple[Artifact, int]:
     own, fails `unsupported_format` before its original is read: media goes only to the
     transcribe worker."""
     opts = json.loads(job["options"] or "{}")
-    declared = str(opts.get("format") or "")
+    declared = _declared(job)
     if read_format(job["filename"], job["content_type"], declared) in MEDIA_FORMATS:
         raise JobFailed("unsupported_format", media.UNQUEUED_TEXT)
     data = await _original(job)
@@ -858,12 +859,18 @@ async def _extract(job: dict[str, Any]) -> tuple[Artifact, int]:
     return artifact, len(data)
 
 
-def _job_format(job: dict[str, Any]) -> str:
-    """The format the job's file is read by: its declared format, else its name's, else
-    its media type's; '' for a name refused where an extractor is asked
-    (`unsupported_format`)."""
+def _declared(job: dict[str, Any]) -> str:
+    """The format the job's options declare, as the build that queued it read its file
+    (`job_declared_format`): a mail file an older build queued with none reads as text."""
     declared = str(json.loads(job["options"] or "{}").get("format") or "")
-    return read_format(job["filename"], job["content_type"], declared)
+    return job_declared_format(job["filename"], job["content_type"], declared)
+
+
+def _job_format(job: dict[str, Any]) -> str:
+    """The format the job's file is read by: its declared format (`_declared`), else its
+    name's, else its media type's; '' for a name refused where an extractor is asked
+    (`unsupported_format`)."""
+    return read_format(job["filename"], job["content_type"], _declared(job))
 
 
 def _server_converts(job: dict[str, Any]) -> bool:
@@ -881,8 +888,9 @@ async def _run_mail(job: dict[str, Any]) -> str:
     written, the job then `ready`, or `partial` when a thread was refused or left past the
     bound, its coverage counting threads. A mail source that cannot take the threads now
     leaves the job waiting (`_busy_for`), the attempt refunded, and its next run writes
-    again only what changed; a store that asks it to slow down waits as long as asked;
-    any other failure ends as a job's does (`_after_failure`)."""
+    again only what changed; a store that asks it to slow down waits as long as asked; a
+    cancel ends it `cancelled` before its next thread, and any other failure ends as a
+    job's does (`_after_failure`)."""
     from server.knowledge.app import mail_ingest  # it builds on the source worker turns
 
     busy_for = _busy_for(job)  # from the wait the job was taken after

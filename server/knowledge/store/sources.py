@@ -4172,16 +4172,20 @@ async def uploaded_threads(
 ) -> list[dict[str, Any]]:
     """The live copies of the assigned source `source_id` at `namespace`
     (`assigned_copies`) that a mail upload wrote for the mailbox whose hash is
-    `mailbox_sha256` (`MAIL_UPLOAD_KEY`): each one's address, title, tags and metadata,
-    and whether its list is not `access_json` (`stale`), at most `limit`, those off the
-    list first, then in address order. One statement: no row says no such copy is left,
-    and a row at the list says every one off it was read. A decision read, after
-    the turn's own writes of the mailbox's threads: its answer decides which copies take
-    the mailbox's list."""
+    `mailbox_sha256` (`MAIL_UPLOAD_KEY`): each one's address and whether its list is not
+    `access_json` (`stale`), with the title, tags and metadata its renewal writes again
+    only for a stale one (empty for the others), at most `limit`, those off the list
+    first, then in address order. One statement: no row says no such copy is left, and a
+    row at the list says every one off it was read. A decision read, after the turn's own
+    writes of the mailbox's threads: its answer decides which copies take the mailbox's
+    list."""
     with sequential_reads(), decision_reads():
+        # Aliased apart from the columns, which the filter reads.
         rows = await (ch or _default_client()).query_all(
-            "SELECT source_uri, title, tags, metadata, "
-            f"access_json != {{access_json:String}} AS stale {_ASSIGNED_COPIES} "
+            "SELECT source_uri, access_json != {access_json:String} AS stale, "
+            "if(stale, title, '') AS stale_title, "
+            "if(stale, tags, emptyArrayString()) AS stale_tags, "
+            f"if(stale, metadata, '') AS stale_metadata {_ASSIGNED_COPIES} "
             "AND JSONExtractString(metadata, {upload_key:String}) = {mailbox:String} "
             "ORDER BY stale DESC, source_uri LIMIT {limit:UInt32}",
             params={
@@ -4198,9 +4202,9 @@ async def uploaded_threads(
     return [
         {
             "source_uri": str(r["source_uri"]),
-            "title": str(r["title"]),
-            "tags": [str(t) for t in r["tags"]],
-            "metadata": json_object(str(r["metadata"] or "")),
+            "title": str(r["stale_title"]),
+            "tags": [str(t) for t in r["stale_tags"]],
+            "metadata": json_object(str(r["stale_metadata"] or "")),
             "stale": bool(r["stale"]),
         }
         for r in rows

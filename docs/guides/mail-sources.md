@@ -421,7 +421,7 @@ loom call knowledge.ingest --namespace support upload_id=<upload_id> \
   out (`retention`), and one a write refuses is named by the refusal's code, such as
   `source_address_taken` for a member's document at its address. Each copy carries the
   source's actor, as the threads its worker sends do; the audit log names the admin who
-  uploaded it, one row for each part of a thread, written as the thread is stored.
+  uploaded it, one row for each part, written as soon as the part is stored.
 - With neither `mailbox` nor `mail_source`, the file is the uploader's own: each thread
   keeps the messages one of their verified addresses sent or received, and it is read
   only by its uploader. A file with no thread of theirs fails `mail_not_own`.

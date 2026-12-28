@@ -224,3 +224,13 @@ def read_format(name: str, media_type: str = "", declared: str = "") -> str:
         return format_of(name, media_type, declared)
     except ValueError:
         return ""
+
+
+def job_declared_format(name: str, media_type: str, declared: str) -> str:
+    """The format an ingestion job's file is declared as, as the build that queued the job
+    read it: `declared`, its options' own, else text for a file named or typed as mail. A
+    build that threads mail queues a mail job declared `mail`, so a mail file's job that
+    declares no format is an older build's, which read the file as text."""
+    if declared or read_format(name, media_type) != MAIL_FORMAT:
+        return declared
+    return DEFAULT_FORMAT

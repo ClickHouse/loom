@@ -16,6 +16,7 @@ from typing import Any
 from server.core.document_formats import (
     MEDIA_FORMATS,
     SERVER_FORMATS,
+    job_declared_format,
     media_type_of,
     read_format,
     routed_format_of,
@@ -25,14 +26,15 @@ from server.core.document_formats import (
 def route_format(job: Mapping[str, Any]) -> str:
     """The format the route of `job`'s run is read by (`ingest_run.route_of`): an audio or
     video job's own `format`, its transcriber's; else the format `read_format` reads from
-    its name, media type and declared format, '' for one the server converts (a
-    transcript) and for a name or a declared format `read_format` refuses."""
+    its name, media type and declared format (`job_declared_format`, text for a mail file
+    an older build queued), '' for one the server converts (a transcript, mail) and for a
+    name or a declared format `read_format` refuses."""
     own = str(job.get("format") or "")
     if own in MEDIA_FORMATS:
         return own
     declared = str(json.loads(job.get("options") or "{}").get("format") or "")
     name, media_type = str(job.get("filename") or ""), str(job.get("content_type") or "")
-    fmt = read_format(name, media_type, declared)
+    fmt = read_format(name, media_type, job_declared_format(name, media_type, declared))
     return "" if fmt in SERVER_FORMATS else fmt
 
 

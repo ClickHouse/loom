@@ -60,6 +60,9 @@ MEMBERS_UNKNOWN: Final = "mailbox_members_unknown"
 NOT_OWN: Final = "mail_not_own"
 NO_THREADS: Final = "no_threads"
 SOURCE_GONE: Final = "mail_source_gone"
+# A job declared `mail` with no mail options: an older build queued a format it did not
+# know, and fails it `unsupported_format`, as this one does.
+UNQUEUED_TEXT: Final = "a mail job queued without its mail options; upload the file again"
 NOT_OWN_TEXT: Final = (
     "None of these threads has one of your verified addresses as sender or recipient. "
     "To upload a team mailbox's mail, choose the mailbox it came from."
@@ -104,9 +107,11 @@ class MailOptions(BaseModel):
     person: str = ""
 
     @classmethod
-    def of(cls, options: Mapping[str, Any]) -> MailOptions:
+    def of(cls, options: Mapping[str, Any]) -> MailOptions | None:
+        """The mail options of a job's `options`; None for options that hold none, which
+        no build that threads mail queues (`UNQUEUED_TEXT`)."""
         raw = options.get("mail")
-        return cls.model_validate(raw if isinstance(raw, dict) else {})
+        return cls.model_validate(raw) if isinstance(raw, dict) else None
 
 
 class UploadThread(NamedTuple):
@@ -268,6 +273,7 @@ __all__ = [
     "OWN_SENDERS",
     "REFUSED",
     "SOURCE_GONE",
+    "UNQUEUED_TEXT",
     "UPLOADED_MAILBOXES_KEY",
     "Counts",
     "MailOptions",

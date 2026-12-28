@@ -65,6 +65,7 @@ import {
   ingestFile,
   ingestStep,
   isMediaJob,
+  MAIL_FIELDS,
   stopFoundPublished,
   tagsFrom,
   titleFromName,
@@ -618,9 +619,10 @@ export function AddDocumentDialog({
     setBusy(null);
   };
 
-  // A job a server a release behind queued without the transcription options is cancelled
-  // rather than transcribed without them; the form keeps them for after the upgrade.
-  const cancelUnapplied = async (queued: string, uri: string) => {
+  // A job a server a release behind queued without the transcription options, or without
+  // a mail file's mailbox (as one text document every reader of the namespace reads), is
+  // cancelled rather than read without them; the form keeps them for after the upgrade.
+  const cancelUnapplied = async (queued: string, uri: string, fields: readonly string[]) => {
     setStep("");
     try {
       const r = await cancelIngestion(identity, queued);
@@ -628,13 +630,13 @@ export function AddDocumentDialog({
       const added = stopFoundPublished(r);
       if (added) onAdded();
       setUnapplied(
-        notAppliedLine([TRANSCRIPTION_FIELD], {
+        notAppliedLine(fields, {
           labels: TRANSCRIPTION_LABELS,
           then: added ? `${uri} was already added without them.` : "The upload was cancelled; nothing was stored.",
         }),
       );
     } catch (e) {
-      const line = notAppliedLine([TRANSCRIPTION_FIELD], {
+      const line = notAppliedLine(fields, {
         labels: TRANSCRIPTION_LABELS,
         then: "Cancelling the upload failed, so it may be added without them:",
       });
@@ -648,6 +650,9 @@ export function AddDocumentDialog({
     if (!file) return;
     const adds = guard.expected_revision === 0;
     const transcription = optionsShown ? transcriptionBody(transcriptionForm) : undefined;
+    const mailSent = mailShown ? mailFields(mail.choice) : {};
+    // The fields a server a release behind may queue the job without, which cancels it.
+    const required = [...(transcription ? [TRANSCRIPTION_FIELD] : []), ...MAIL_FIELDS.filter((f) => mailSent[f])];
     // The job the ingest queued, for the cancel of one queued without its options.
     let queued = "";
     const ctrl = new AbortController();
@@ -668,7 +673,7 @@ export function AddDocumentDialog({
           tags: tags(),
           allow_partial: !mailShown && allowPartial,
           transcription,
-          ...(mailShown ? mailFields(mail.choice) : {}),
+          ...mailSent,
           ...sourceFields(),
           ...guard,
         },
@@ -683,15 +688,16 @@ export function AddDocumentDialog({
             setJobId(id);
             dateIgnored.current = ignored.includes(DATE_FIELD);
             // Throws before the first poll when the server did not read the options.
-            if (transcription) requireApplied("knowledge.ingest", { ignored_args: ignored }, [TRANSCRIPTION_FIELD]);
+            requireApplied("knowledge.ingest", { ignored_args: ignored }, required);
           },
         },
       );
       if (await settled(status, uri, adds, guard, ctrl.signal, file.name)) return;
     } catch (e) {
       // Queued without its options: cancelled even when the page has gone meanwhile, or the
-      // recording would be transcribed without them and nobody told.
-      if (e instanceof NotAppliedError) return cancelUnapplied(queued, uri);
+      // recording would be transcribed without them, or the mail stored as one text document,
+      // and nobody told.
+      if (e instanceof NotAppliedError) return cancelUnapplied(queued, uri, e.fields);
       if (followFailed(e, ctrl.signal, uri, adds)) return;
       setFailure(failureOf(e, identity.namespace));
     }

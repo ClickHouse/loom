@@ -24,6 +24,7 @@ from server.auth.jwt import AuthorizationClaims
 from server.core import instances, label_scope, leases
 from server.core.errors import (
     AuthInsufficientError,
+    ChecksRequiredError,
     OverloadedError,
     SourceAddressTakenError,
     ValidationError,
@@ -40,6 +41,8 @@ from server.knowledge.app import (
     catalog_tags,
     extractors,
     ingest,
+    ingest_jobs,
+    ingest_run,
     mail_access,
     mail_guard,
     mail_ingest,
@@ -53,7 +56,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.app import sources as source_ops
-from server.knowledge.domain import access_list, email_thread, hidden_text
+from server.knowledge.domain import access_list, email_thread, hidden_text, job_routes
 from server.knowledge.domain import mail_ingest as rules
 from server.knowledge.domain.assigned_source import (
     AssignedItem,
@@ -488,6 +491,48 @@ def test_a_mail_job_that_cannot_be_written_fails_with_its_code_and_words(
     assert (job["error_code"], job["error_message"]) == ("mail_not_own", rules.NOT_OWN_TEXT)
 
 
+def test_a_cancelled_mail_job_ends_cancelled(world: World, ran: list[Any]) -> None:
+    ran.append(JobFailed("cancelled", mail_ingest.CANCELLED_TEXT))
+    job_id = _ingest(world, _mail_upload(world), source_uri=URI)
+    assert _run(world, job_id) == "cancelled"
+    job = world.job(job_id)
+    assert job is not None and (job["state"], job["error_code"]) == ("cancelled", "cancelled")
+
+
+def test_an_older_builds_mail_file_job_is_read_as_it_queued_it(
+    world: World, submit: _Submit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when this build's worker takes a `.mbox` job an older build queued as text,
+    with no format and no mail options, and threads it, failing `mail_not_own` for a
+    caller who asked for nothing of the kind: it is sent to the extractor as text, as the
+    older build sends it. A job declared `mail` with no mail options, a format an older
+    build does not know, fails `unsupported_format`, as there."""
+    sent: list[str] = []
+
+    async def extract(data: bytes, *, name: str, media_type: str, declared_format: str, **_: Any):
+        sent.append(extractors.format_of(name, media_type, declared_format))
+        raise extractors.ExtractionFailed("invalid_source", "not read here")
+
+    async def run_mail_job(job: Any, data: bytes) -> rules.Counts:
+        raise AssertionError("an older build's job is not threaded")
+
+    def older(options: dict[str, Any]) -> str:
+        job_id = _ingest(world, _mail_upload(world), source_uri=URI)
+        world.job(job_id)["options"] = json.dumps(options)  # type: ignore[index]
+        return job_id
+
+    monkeypatch.setattr(ingest_run, "extract", extract)
+    declared = older({"format": "mail"})
+    assert _run(world, declared) == "failed"
+    assert world.job(declared)["error_code"] == "unsupported_format"  # type: ignore[index]
+    monkeypatch.setattr(mail_ingest, "run_mail_job", run_mail_job)
+    undeclared = older({"format": "", "encoding": "", "sql_dialect": ""})
+    assert job_routes.route_format(world.job(undeclared)) == "text"  # type: ignore[arg-type]
+    assert _run(world, undeclared) == "failed"
+    assert world.job(undeclared)["error_code"] == "invalid_source"  # type: ignore[index]
+    assert sent == ["text"]
+
+
 def test_a_mail_job_whose_source_is_busy_waits_with_its_attempt_given_back(
     world: World, ran: list[Any]
 ) -> None:
@@ -533,6 +578,7 @@ class _Own:
         self.held: dict[str, Any] = {}  # address: the head stored there
         self.writes: list[tuple[Any, dict[str, Any]]] = []
         self.recorded: list[tuple[str, Any]] = []
+        self.cancel_after: int | None = None  # writes made before a cancel is read
 
 
 @pytest.fixture
@@ -571,12 +617,16 @@ def own(monkeypatch: pytest.MonkeyPatch) -> _Own:
         )
         return KnowledgeUpsertOutput.model_construct(outcome="published")
 
+    async def cancel_requested(org: str, namespace: str, ingestion_id: str) -> bool:
+        return o.cancel_after is not None and len(o.writes) >= o.cancel_after
+
     monkeypatch.setattr(aliases, "verified_tie", verified_tie)
     monkeypatch.setattr(aliases, "canonical_subject", canonical_subject)
     monkeypatch.setattr(aliases, "account_handle", account_handle)
     monkeypatch.setattr(write_labels, "record_write", record_write)
     monkeypatch.setattr(documents_repo, "get_one", get_one)
     monkeypatch.setattr(writes, "handle_knowledge_upsert", upsert)
+    monkeypatch.setattr(ingest_jobs, "cancel_requested", cancel_requested)
     return o
 
 
@@ -614,6 +664,45 @@ def test_a_refused_own_thread_is_named_by_its_place_in_the_file(
     counts = asyncio.run(mail_ingest.run_mail_job(_job(person=CY), MBOX))
     assert (counts.not_own, counts.kept) == (2, 0)
     assert [(f.unit, f.reason) for f in counts.refused] == [("thread 2", "conflict")]
+
+
+@pytest.mark.parametrize(
+    ("refusal", "refused_as"),
+    [
+        (ChecksRequiredError([]), "checks_required"),
+        (ValidationError("content: too long"), "validation_failed"),
+        (ValidationError("too many entries", reason="too_many_entries"), "too_many_entries"),
+    ],
+)
+def test_a_refused_own_thread_is_named_by_its_code_and_the_others_are_written(
+    own: _Own, monkeypatch: pytest.MonkeyPatch, refusal: Exception, refused_as: str
+) -> None:
+    """As for a mailbox's thread: a write refused for one thread names it by its refusal's
+    reason, else its code, and the job writes the others."""
+    own.verified, own.handles = ((ANA, CY), True), {ANA: "Ana"}
+    upsert = writes.handle_knowledge_upsert
+
+    async def refused_first(body: Any, **kw: Any) -> KnowledgeUpsertOutput:
+        if not own.writes:
+            own.writes.append((body, kw))
+            raise refusal
+        return await upsert(body, **kw)
+
+    monkeypatch.setattr(writes, "handle_knowledge_upsert", refused_first)
+    counts = asyncio.run(mail_ingest.run_mail_job(_job(person=ANA), MBOX))
+    assert [(f.unit, f.reason) for f in counts.refused] == [("thread 1", refused_as)]
+    assert counts.kept == 1 and [b.title for b, _kw in own.writes] == ["Launch plan", "Invoice"]
+
+
+def test_a_cancel_stops_an_own_upload_before_its_next_thread(own: _Own) -> None:
+    """Fails when a cancelled mail job writes every thread left and ends as if none was
+    asked: it stops before its next thread, the threads written before it kept."""
+    own.verified, own.cancel_after = ((ANA, CY), True), 1
+    with pytest.raises(JobFailed) as failed:
+        asyncio.run(mail_ingest.run_mail_job(_job(person=ANA), MBOX))
+    assert (failed.value.code, str(failed.value)) == ("cancelled", mail_ingest.CANCELLED_TEXT)
+    ((body, _kw),) = own.writes
+    assert body.title == "Launch plan" and body.source_uri in own.held
 
 
 async def test_the_uploader_signed_in_by_address_reads_their_thread_and_nobody_else_does(
@@ -757,7 +846,8 @@ class _Box:
         self.states: list[dict[str, Any]] = []  # each sync state detail written
         self.excluded: frozenset[str] = frozenset()  # the exclusion list's addresses
         self.kept_out: set[str] = set()  # the dates retention keeps out
-        self.audited: list[tuple[str, str, list[dict[str, Any]]]] = []  # actor, ns, subjects
+        self.audited: list[tuple[str, str, dict[str, Any]]] = []  # actor, ns, subject
+        self.cancel_after: int | None = None  # threads written before a cancel is read
 
 
 @pytest.fixture
@@ -813,8 +903,13 @@ def box(monkeypatch: pytest.MonkeyPatch) -> _Box:
     async def write(
         turn: Any, copy: Any, document_id: str, thread: Any, declared: Any, now: Any, **kw: Any
     ) -> KnowledgeSourceWorkerPutOutput:
+        """As the write reports each part it stores, at its address."""
         assert kw["op"] == "knowledge.ingest" and turn.holder == "mail:job-1"
         b.written.append((document_id, copy, thread))
+        if b.status == "stored":
+            for n in range(len(thread.parts)):
+                part = copy_uri(turn.src, email_thread.part_id(document_id, n))
+                await kw["on_stored"](copy.uri if n == 0 else part)
         return KnowledgeSourceWorkerPutOutput(status=b.status)
 
     monkeypatch.setattr(sources_store, "get_source", get_source)
@@ -835,14 +930,20 @@ def box(monkeypatch: pytest.MonkeyPatch) -> _Box:
     async def kept_by_controls(turn: Any, date: str, *, copy_held: Any) -> bool:
         return date in b.kept_out
 
-    async def emit_many(event_type: str, **kw: Any) -> None:
+    async def emit(event_type: str, **kw: Any) -> str:
         assert event_type == "knowledge.ingest"
-        b.audited.append((kw["actor"], kw["namespace"], kw["subjects"]))
+        b.audited.append((kw["actor"], kw["namespace"], kw["subject"]))
+        return ""
+
+    async def cancel_requested(org: str, namespace: str, ingestion_id: str) -> bool:
+        assert (org, namespace, ingestion_id) == ("o", "ns", "job-1")
+        return b.cancel_after is not None and len(b.written) >= b.cancel_after
 
     monkeypatch.setattr(worker_mail, "write", write)
     monkeypatch.setattr(turns, "excluded_addresses", excluded_addresses)
     monkeypatch.setattr(turns, "kept_by_controls", kept_by_controls)
-    monkeypatch.setattr(audit, "emit_many", emit_many)
+    monkeypatch.setattr(audit, "emit", emit)
+    monkeypatch.setattr(ingest_jobs, "cancel_requested", cancel_requested)
     monkeypatch.setattr(source_sync, "as_source", lambda src, worker: contextlib.nullcontext())
     return b
 
@@ -880,16 +981,15 @@ def _uploaded_by(uri: str) -> dict[str, Any]:
     }
 
 
-def test_each_thread_an_upload_stored_is_audited_as_the_uploaders_as_it_is_written(
-    box: _Box, monkeypatch: pytest.MonkeyPatch, settings_override: Any
+def test_each_part_an_upload_stores_is_audited_as_the_uploaders_as_it_is_stored(
+    box: _Box, settings_override: Any
 ) -> None:
     """A copy carries the sync worker's actor, as every copy of the source does: the
     upload's own audit row is what names who uploaded it, by each part's address hash,
-    written as the thread's write answers, so a job stopped later leaves no stored copy
-    without one."""
+    written as soon as the part is stored."""
     asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), MBOX))
     assert box.audited == [
-        ("user:ana", "ns", [_uploaded_by(copy.uri)]) for _id, copy, _thread in box.written
+        ("user:ana", "ns", _uploaded_by(copy.uri)) for _id, copy, _thread in box.written
     ]
     # The same file again stores nothing, so it names nobody as uploading it.
     box.status, box.audited = "unchanged", []
@@ -902,20 +1002,58 @@ def test_each_thread_an_upload_stored_is_audited_as_the_uploaders_as_it_is_writt
     document_id, copy, thread = box.written[0]
     parts = [copy_uri(box.src, email_thread.part_id(document_id, n)) for n in (1, 2)]
     assert len(thread.parts) == 3
-    assert box.audited[0][2] == [_uploaded_by(u) for u in (copy.uri, *parts)]
-    # A write that stops the job leaves the thread stored before it audited.
-    settings_override(knowledge_mail_messages_per_thread_max=1_000)
-    statuses = iter(["stored", "over_cap"])
-    box.audited, box.written = [], []
+    assert [a[2] for a in box.audited[:3]] == [_uploaded_by(u) for u in (copy.uri, *parts)]
 
-    async def write(turn: Any, copy: Any, *a: Any, **k: Any) -> KnowledgeSourceWorkerPutOutput:
+
+# The thread write the `box` fixture replaces.
+_WRITE = worker_mail.write
+
+
+@pytest.mark.parametrize(
+    ("third", "refused_as"),
+    [
+        ("too_large", "too_large"),
+        (SourceAddressTakenError("a member's document is here"), "source_address_taken"),
+        ("over_cap", ""),  # the job waits for the source
+    ],
+)
+def test_the_parts_a_thread_stored_before_a_later_part_was_refused_are_audited(
+    box: _Box,
+    monkeypatch: pytest.MonkeyPatch,
+    settings_override: Any,
+    third: str | Exception,
+    refused_as: str,
+) -> None:
+    """Fails when a thread written in three parts whose third is refused, by its status or
+    by a raise, or stops the job, leaves its first two parts stored with no audit row
+    naming the uploader, or audits a part it did not store."""
+    settings_override(knowledge_mail_messages_per_thread_max=1)
+    monkeypatch.setattr(worker_mail, "write", _WRITE)
+
+    async def parts_held(org: str, home: str, uri: str) -> int:
+        return 0
+
+    async def write_discussion(turn: Any, copy: Any, item: Any, **kw: Any) -> str:
         box.written.append(("", copy, None))  # type: ignore[arg-type]
-        return KnowledgeSourceWorkerPutOutput(status=next(statuses))
+        if copy.metadata[email_thread.PART_KEY] < 2:
+            return "stored"
+        if isinstance(third, Exception):
+            raise third
+        return third
 
-    monkeypatch.setattr(worker_mail, "write", write)
-    with pytest.raises(media_sources.SourceBusy):
-        asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), MBOX))
-    assert box.audited == [("user:ana", "ns", [_uploaded_by(box.written[0][1].uri)])]
+    monkeypatch.setattr(worker_mail, "_parts_held", parts_held)
+    monkeypatch.setattr(worker_mail.worker_originals, "write_discussion", write_discussion)
+    if refused_as:
+        counts = asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), MBOX))
+        # The launch thread is named refused, and the invoice thread is written whole.
+        assert [(f.unit, f.reason) for f in counts.refused] == [("thread 1", refused_as)]
+        assert counts.kept == 1
+    else:
+        with pytest.raises(media_sources.SourceBusy):
+            asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), MBOX))
+    stored = [c.uri for _id, c, _t in box.written if c.metadata[email_thread.PART_KEY] < 2]
+    assert len(stored) == (3 if refused_as else 2)
+    assert box.audited == [("user:ana", "ns", _uploaded_by(uri)) for uri in stored]
 
 
 def test_a_thread_a_write_refuses_is_named_by_its_code_and_the_others_are_written(
@@ -935,7 +1073,18 @@ def test_a_thread_a_write_refuses_is_named_by_its_code_and_the_others_are_writte
     counts = asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), MBOX))
     assert [(f.unit, f.reason) for f in counts.refused] == [("thread 1", "source_address_taken")]
     assert counts.kept == 1 and len(box.written) == 2
-    assert [s[2] for s in box.audited] == [[_uploaded_by(box.written[1][1].uri)]]
+    assert [s[2] for s in box.audited] == [_uploaded_by(box.written[1][1].uri)]
+
+
+def test_a_cancel_stops_a_mailbox_upload_before_its_next_thread(box: _Box) -> None:
+    """Fails when a cancelled mail job writes every thread left: it stops before its next
+    thread, the one written and audited before it kept."""
+    box.cancel_after = 1
+    with pytest.raises(JobFailed) as failed:
+        asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), MBOX))
+    assert failed.value.code == "cancelled"
+    ((_id, copy, _thread),) = box.written
+    assert box.audited == [("user:ana", "ns", _uploaded_by(copy.uri))]
 
 
 def test_a_thread_the_source_keeps_out_is_refused_and_not_written(box: _Box) -> None:
