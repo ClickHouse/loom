@@ -311,6 +311,7 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/core/vectors/index/state.py": {
         ("sql", "INSERT INTO", "{t}"): 7,
         ("write_layered_sql", "INSERT INTO", "{t}"): 1,
+        ("_scope_reset_sql", "INSERT INTO", "{t}"): 1,
     },
     # A vector index build's fill of a graph table or its staging table (the documents'
     # through `_from_copy`, the insert a revision's copy shares; the memory and memory chunk
