@@ -240,6 +240,7 @@ UNBOUNDED: dict[str, str] = {
     "server/knowledge/app/ingest_jobs.py::_last_org": "code-keyed: one org per queue lane of `ingestions.Lane`",
     "server/knowledge/app/lexical_leg.py::_COUNTERS": _CODE_KEYED,
     "server/knowledge/app/mirror_readiness.py::_registered": "code-keyed: one entry per prerequisite a module of this build registers",
+    "server/knowledge/app/observed_listing.py::_recorded": "replaced: the last listing turn per observed source, pruned to the active ones with a recent turn at each publication",
     "server/knowledge/app/outbound_screen.py::_reading": _IN_FLIGHT,
     "server/knowledge/app/read_item.py::READERS": "code-keyed: one fresh-read reader per source kind, registered at import",
     "server/knowledge/app/vector_index_discovery.py::_retry_at": "per-org: an org whose discovery turn failed, dropped at its next good turn or at the first pass that does not find it due",
