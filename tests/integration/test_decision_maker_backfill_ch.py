@@ -157,7 +157,7 @@ async def test_the_backfill_empties_the_extractor_as_maker_and_nothing_else(org:
     served = dict.fromkeys(mined, "") | {own: AGENT}
     for key in mined:
         assert before[key]["record"]["decision_maker"] == MINING_PROCESS
-        (version,) = (await versions(org, NS, [key]))[(NS, EXTRACTOR_AGENT, "-", "-", key)]
+        (version,) = (await versions(org, NS, [key]))[(NS, *EXTRACTOR_WRITER, key)]
         assert version.people.decision_maker is None
         assert version.people.decision_maker_basis is None
     assert _served_makers(await record_app.handle_memory_record_query(query)) == served
