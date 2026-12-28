@@ -15,8 +15,8 @@ from server.operations.base import Operation, Role
 # handler reads the row as the caller does and answers anyone but its person as for a
 # missing row. `replays=False`: only the person's own call asks, which the handler alone
 # checks, so a keyed call sent again is decided again: it answers the request the first
-# call opened while that request is open and names the same holders, and opens one
-# otherwise.
+# call opened while that request is open on the row's version and names the same holders,
+# and is decided as a first call otherwise.
 memory_publish_request = Operation(
     name="memory.publish_request",
     maturity="experimental",
