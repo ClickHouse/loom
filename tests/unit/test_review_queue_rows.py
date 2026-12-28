@@ -686,7 +686,10 @@ async def test_a_quote_of_a_text_that_spells_a_hidden_value_is_served_without_it
     assert first is not None and second is not None
     assert (first.text, first.turn_before, first.turn_after) == (stored, "", "")
     assert first.low_confidence_spans == []
-    assert classed.counted == [("customer_id", "search", 1)]  # the text left out, once
+    assert classed.counted == []  # a revision left out serves nothing, so nothing counts
+    # One values read for the facts of the cited documents, one for the quoted revisions.
+    both = [(NS, "zoom://m1"), (NS, "zoom://m2")]
+    assert [items for items, _, _ in classed.reads] == [both, both]
     assert (second.turn_before, second.turn_after) == ("", ANA_LINE)
 
     classed.held[NS] = EVERY
@@ -696,6 +699,57 @@ async def test_a_quote_of_a_text_that_spells_a_hidden_value_is_served_without_it
     spans = [(s.char_start, s.char_end) for s in first.low_confidence_spans]
     assert [stored[a:b] for a, b in spans] == ["Monday"]
     assert (second.turn_before, second.turn_after) == ("", ANA_LINE)
+    assert len(classed.reads) == 2 and classed.counted == []
+
+
+@pytest.mark.parametrize(
+    ("value", "speaker", "said", "line"),
+    [
+        ("ACME 7", "Ben", "Ben: ACME\n7 signs on Tuesday.", "Ben: ACME 7 signs on Tuesday."),
+        ("ACME North", "ACME North", "We sign on Tuesday.", "ACME North: We sign on Tuesday."),
+    ],
+    ids=["a_turn_s_whitespace", "a_speaker_s_label"],
+)
+async def test_a_quote_whose_turn_line_spells_a_hidden_value_is_served_without_its_turns(
+    queue: _Queue, monkeypatch: pytest.MonkeyPatch, value: str, speaker: str, said: str, line: str
+) -> None:
+    """A quoted revision is kept by the line each of its turns is served as: its text with
+    each whitespace run collapsed to one space, after its speaker's label. Where a line
+    spells a value of a class the request does not read, the quote is served as one whose
+    text cannot be read: with its own words, no turn before or after it and no
+    low-confidence span placed by that text, and nothing is counted. A request that reads
+    the class is served both turns. Fails when the stored text alone decides which
+    revisions are kept."""
+    classed = classed_world(monkeypatch, _classed())
+    classed.value("zoom://m1", value, ns=NS)
+    text = f"{BEN_LINE}\n\n{ANA_LINE}\n\n{said}\n"
+    assert value not in text and value in line
+    ana_at, said_at, monday = text.index(ANA_LINE), text.index(said), text.index("Monday")
+    end = said_at + said.index(" ")
+    stored = " ".join(text[ana_at:end].split())  # Ana's turn and the first word after it
+    cut = _quote(stored, turn_id=2, speaker="Ana Ruiz", char_start=ana_at, char_end=end)
+    queue.add(1, quotes=(cut,))
+    queue.maps[(NS, "zoom://m1", 2)] = replace(
+        _map(((monday, monday + 6, 0.3, 1),)),
+        turns=(*_map().turns, _turn(3, speaker, said_at, said_at + len(said))),
+    )
+    queue.texts[(NS, "zoom://m1", 2)] = text
+
+    quote = (await _list()).rows[0].quote
+    assert quote is not None
+    assert (quote.text, quote.turn_before, quote.turn_after) == (stored, "", "")
+    assert quote.low_confidence_spans == []
+    assert classed.counted == []
+    # One values read for the facts of the cited document, one for the quoted revision.
+    assert [items for items, _, _ in classed.reads] == [[(NS, "zoom://m1")]] * 2
+
+    classed.held[NS] = EVERY
+    quote = (await _list()).rows[0].quote
+    assert quote is not None
+    assert (quote.turn_before, quote.turn_after) == (BEN_LINE, line)
+    spans = [(s.char_start, s.char_end) for s in quote.low_confidence_spans]
+    assert [stored[a:b] for a, b in spans] == ["Monday"]
+    assert len(classed.reads) == 2 and classed.counted == []
 
 
 async def test_a_queue_whose_field_classes_cannot_be_read_serves_no_title_and_no_turn(

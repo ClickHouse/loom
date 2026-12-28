@@ -696,9 +696,11 @@ async def _turn_context(
 ) -> tuple[dict[_DocRevision, TurnMap], dict[_DocRevision, str]]:
     """The turn maps of the quoted revisions and the text each indexes, per document
     namespace side by side; nothing, named in `degraded`, when a read fails or the field
-    classes of the texts cannot be read. A text that spells a value of a field class the
-    request does not read is left out, as one that cannot be read: the turns and the
-    low-confidence spans of its quotes are placed by offsets into the stored text."""
+    classes of the texts cannot be read. A revision whose text, or whose turn line as
+    served (`_reads_whole`), spells a value of a field class the request does not read
+    is left out, as one that cannot be read: the turns and the low-confidence spans of
+    its quotes are placed by offsets into the stored text. Nothing of it is served, so
+    the masking counts nothing."""
     namespaces = sorted(wanted)
     maps: dict[_DocRevision, TurnMap] = {}
     texts: dict[_DocRevision, str] = {}
@@ -715,14 +717,25 @@ async def _turn_context(
         for n, (by_pair, text_by_pair) in zip(namespaces, found, strict=True):
             maps.update({(n, *pair): m for pair, m in by_pair.items()})
             texts.update({(n, *pair): t for pair, t in text_by_pair.items()})
-        masked = await field_masking.mask_texts(
-            org, [((n, uri), (t,)) for (n, uri, _), t in texts.items()], "search"
-        )
+        masking = await field_masking.page_masking(org, [], also={(n, uri) for n, uri, _ in texts})
     except Exception as e:  # noqa: BLE001 — a row without its turns is still a row to review
         degradations.partial("decision_trust", "turn_context_unread", e)
         return {}, {}
-    served = {at: t for (at, t), (shown,) in zip(texts.items(), masked, strict=True) if shown == t}
-    return maps, served
+    if masking is None:
+        return maps, texts
+    return maps, {at: t for at, t in texts.items() if _reads_whole(masking, at, t, maps.get(at))}
+
+
+def _reads_whole(
+    masking: field_masking.PageMasking, at: _DocRevision, text: str, tmap: TurnMap | None
+) -> bool:
+    """Whether a quoted revision spells no value of a field class the request does not
+    read, in its stored text and in the line each turn of its map is served as: a line
+    collapses the whitespace of its turn and may name its speaker, so it is compared
+    as served."""
+    key = at[:2]
+    lines = "\n".join(_words(t, text) for t in tmap.turns) if tmap is not None else ""
+    return masking.text(key, text) == text and masking.text(key, lines) == lines
 
 
 async def _served(
@@ -1014,12 +1027,20 @@ def _around(q: Quote, tmap: TurnMap | None, text: str | None) -> tuple[str, str]
     return _line(turns.get(q.turn_id - 1), text), _line(turns.get(q.turn_id + 1), text)
 
 
-def _line(turn: Turn | None, text: str) -> str:
-    if turn is None:
-        return ""
+def _words(turn: Turn, text: str) -> str:
+    """A turn as its line reads before the cut: its text with each whitespace run
+    collapsed to one space, after its speaker's label where the text does not start
+    with it."""
     words = " ".join(text[turn.char_start : turn.char_end].split())
     if turn.speaker and not words.startswith(f"{turn.speaker}:"):
         words = f"{turn.speaker}: {words}"
+    return words
+
+
+def _line(turn: Turn | None, text: str) -> str:
+    if turn is None:
+        return ""
+    words = _words(turn, text)
     return words if len(words) <= CONTEXT_CHARS else words[: CONTEXT_CHARS - 1] + "…"
 
 
