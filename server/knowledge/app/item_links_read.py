@@ -1134,8 +1134,8 @@ def _one_item_per_address(
             items[end.address] = end
     places: dict[tuple[str, int, str], set[Address]] = {}
     for link, end in found.items():
-        form = (link[0], link[1], end.address)
-        places.setdefault(form, set()).add((end.namespace, end.source_uri))
+        joined = (link[0], link[1], end.address)
+        places.setdefault(joined, set()).add((end.namespace, end.source_uri))
     out: dict[LinkKey, Resolved] = {}
     for link in held:
         end = found[link]
@@ -2430,9 +2430,10 @@ async def expand(
     field class hidden from the request (`field_masking.mask_answers`, in one values
     read): the node by its own item, and the edge as a graph's is, once, by the values of
     the items it records (`_edge`): the item the hit was placed at, where that item is
-    stored, its other end and every item that asserts its link, taken together. The
-    answer retains the proof of every mirrored copy the expansion rests on: each seed's
-    and those its served links rest on (`_admitted`)."""
+    stored, its other end, every other item its link found at that end's address and
+    every item that asserts its link, taken together. The answer retains the proof of
+    every mirrored copy the expansion rests on: each seed's and those its served links
+    rest on (`_admitted`)."""
     followed = [i for i, hit in enumerate(hits) if hit.namespace in follows]
     if not followed:
         return [_UNEXPANDED] * len(hits)
