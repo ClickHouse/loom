@@ -2577,7 +2577,7 @@ async def _fill_disclosure(
         return
     try:
         rows = await controls_store.read_controls(org, namespace, [src.name for src, _ in mirrored])
-    except Exception as e:  # noqa: BLE001 — the read answers; the option reads `off`
+    except Exception as e:  # noqa: BLE001 — the list or inspect answers; the option reads `off`
         degradations.partial("knowledge.source", "disclosure_unread", e)
         for _, entry in mirrored:
             entry.disclosure = "off"
