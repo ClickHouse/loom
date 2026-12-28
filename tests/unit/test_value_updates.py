@@ -4,6 +4,7 @@ older/newer decision, the linker's writes, and fail-open."""
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from datetime import datetime
 from typing import Any
 
@@ -988,6 +989,82 @@ class _FakeCH:
         return [{"memory_key": r["memory_key"], "dist": 1 - r["cos"]} for r in self.rows]
 
 
+@pytest.mark.parametrize(
+    "change", ["none", "allowed", "key", "edited", "moved", "redated", "hidden", "gone"]
+)
+async def test_the_import_checks_both_values_and_the_review_under_lock(
+    monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    from server.core.hashing import sha256_value_json
+    from server.memory.app import conflict_resolver
+    from server.memory.store import conflicts, reads
+
+    (link,) = vu.decide_links(
+        "new", "later", NEW, "2023-05-30", [_peer("old", "earlier", OLD, "2023-05-23")]
+    )
+
+    def row(key: str, content: str, day: int):
+        return SimpleNamespace(
+            memory_key=key,
+            value_text=content,
+            valid_at=datetime(2023, 5, day),
+            content_sha256=sha256_value_json(content),
+            status="active",
+            tombstoned_at=None,
+            expires_at=None,
+            valid_to=None,
+            sensitivity="low",
+        )
+
+    first, second = row("earlier", OLD, 23), row("later", NEW, 30)
+    heads = {"old": first, "new": second}
+    if change == "gone":
+        del heads["new"]
+    if change == "moved":
+        second.value_text = TRAIN
+    if change == "redated":
+        first.valid_at = second.valid_at
+    if change == "hidden":
+        second.sensitivity = "high"
+    locked = False
+
+    async def read(org, namespace, ids, *, ch, strong):
+        assert (org, namespace, ids, strong) == ("o", "ns", ["old", "new"], True)
+        return heads
+
+    @asynccontextmanager
+    async def hold(org, namespace, a, b):
+        nonlocal locked
+        assert (org, namespace, a, b) == ("o", "ns", first, second)
+        locked = True
+        try:
+            yield
+        finally:
+            locked = False
+
+    async def allowed(org, namespace, a, b):
+        assert locked and (org, namespace, a, b) == ("o", "ns", "earlier", "later")
+        return {
+            "allowed": (first.content_sha256, second.content_sha256),
+            "key": ("", ""),
+            "edited": (first.content_sha256, sha256_value_json(TRAIN)),
+            "none": None,
+        }[change]
+
+    monkeypatch.setattr(reads, "heads_by_ids_for_write", read)
+    monkeypatch.setattr(conflict_resolver, "_pair_locks", hold)
+    monkeypatch.setattr(conflicts, "allowed_pair", allowed)
+    async with vu._review_update("o", "ns", link, object()) as guard:
+        if change in {"none", "edited"}:
+            assert locked and guard == {"old": first.content_sha256, "new": second.content_sha256}
+        else:
+            assert guard is None
+    assert not locked
+
+
 async def test_link_value_updates_writes_supersession_on_the_older_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1016,6 +1093,9 @@ async def test_link_value_updates_writes_supersession_on_the_older_row(
         return len(ids)
 
     monkeypatch.setattr(memory_repo, "write_versions_by_ids", fake_write)
+    monkeypatch.setattr(
+        vu, "_review_update", lambda org, ns, link, ch: nullcontext({link.newer_id: "current"})
+    )
     ch = _FakeCH([_peer("p1", "user_running_personal_best", OLD, "2023-05-23")])
     rows = [
         {
@@ -1128,6 +1208,9 @@ async def test_a_value_update_leaves_an_older_row_rewritten_as_a_definition(monk
         return 0
 
     monkeypatch.setattr(memory_repo, "write_versions_by_ids", fake_write)
+    monkeypatch.setattr(
+        vu, "_review_update", lambda org, ns, link, ch: nullcontext({link.newer_id: "current"})
+    )
     old = "User's personal best for 5k is 25 minutes"
     ch = _FakeCH([_peer("p1", "user_running_personal_best", old, "2023-05-23")])
     row = {

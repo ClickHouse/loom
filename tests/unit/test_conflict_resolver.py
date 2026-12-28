@@ -3421,17 +3421,71 @@ async def test_a_rollout_decision_is_independent_of_a_measurement_site(
 
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("decision", ["passed", "failed"])
+@pytest.mark.parametrize(
+    ("template", "reason"),
+    [
+        (
+            "The rollout {decision} and the retry delay is {n}ms at station {n}.",
+            "different_locations",
+        ),
+        (
+            "The rollout {decision} (the retry delay is {n}ms at station {n}).",
+            "different_locations",
+        ),
+        (
+            "The rollout {decision} — the retry delay is {n}ms at station {n}.",
+            "different_locations",
+        ),
+        (
+            "The retry delay is {n}ms at station {n} (the rollout {decision}).",
+            "different_locations",
+        ),
+        ("The rollout {decision} and the retry delay is {n}ms for {service}.", "different_targets"),
+        ("The rollout {decision}, the retry delay is {n}ms for {service}.", "different_targets"),
+        (
+            "The retry delay is {n}ms for {service}, but the rollout {decision}.",
+            "different_targets",
+        ),
+        ("The rollout {decision} and the retry delay is 1ms for {service}.", "different_targets"),
+        ("The rollout {decision} — the retry delay is {n}ms for {service}.", "different_targets"),
+        ("The rollout {decision} (the retry delay is {n}ms for {service}).", "different_targets"),
+        ("The retry delay is {n}ms for {service} (the rollout {decision}).", "different_targets"),
+        ("The retry delay is {n}ms for {service} — the rollout {decision}.", "different_targets"),
+        (
+            "The retry delay is {n}ms for {service} because the rollout {decision}.",
+            "different_targets",
+        ),
+        (
+            "The retry delay is {n}ms for {service} after the rollout {decision}.",
+            "different_targets",
+        ),
+        (
+            "The rollout {decision} when the retry delay is {n}ms for {service}.",
+            "different_targets",
+        ),
+        (
+            "The rollout {decision} because the retry delay is {n}ms for {service}.",
+            "different_targets",
+        ),
+        ("The rollout {decision} — the retry delay is {n}ms on node {n}.", "different_targets"),
+        ("The rollout {decision} when the retry delay is {n}ms on node {n}.", "different_targets"),
+        (
+            "The rollout {decision} because the retry delay is {n}ms on node {n}.",
+            "different_targets",
+        ),
+    ],
+)
 async def test_an_independent_decision_must_agree_before_dismissing_different_sites(
-    row_env: NS, reverse: bool, decision: str
+    row_env: NS, reverse: bool, decision: str, template: str, reason: str
 ) -> None:
-    a = "The rollout passed and the retry delay is 1ms at station 1."
-    b = f"The rollout {decision} and the retry delay is 2ms at station 2."
+    a = template.format(decision="passed", n=1, service="billing")
+    b = template.format(decision=decision, n=2, service="shipping")
     _pair_values(row_env, *((a, b) if reverse else (b, a)))
     row_env.answer = _answer(_entry("p1", "contradiction", 1.0))
     await _resolve("manual_review")
     if decision == "passed":
         assert not row_env.acted
-        assert row_env.audits[0][0]["reason"] == "different_locations"
+        assert row_env.audits[0][0]["reason"] == reason
     else:
         assert row_env.acted == [(cr.FLAG, "m1", "m2")]
 
@@ -3451,6 +3505,14 @@ async def test_an_independent_decision_must_agree_before_dismissing_different_si
         ("at 8am pst", "at 8:00 AM PST"),
         ("at 8 a.m. PDT", "at 08:00-0700"),
         ("at 8:00 p.m. America/Los_Angeles", "at 20:00 PST"),
+        ("at 8 AM UTC +05:30", "at 08:00+0530"),
+        ("at 8 AM GMT - 7", "at 08:00-0700"),
+        ("at 8 AM SGT", "at 08:00+0800"),
+        ("at 8am ET", "at 08:00 EST"),
+        ("at 8 AM PT", "at 08:00 PST"),
+        ("at 8 a.m. in production", "at 08:00 in production"),
+        ("at 8 a.m. on node 1", "at 08:00 on node 1"),
+        ("on 12.03.2025", "on March 12, 2025"),
         ("at 8am UTC+05:30", "at 08:00+0530"),
         ("at 8 am in production", "in production at 08:00"),
     ],

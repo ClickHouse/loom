@@ -191,6 +191,76 @@ async def test_a_bulk_import_counts_only_the_readings_it_replaces(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("repeat", ["rules/first", "rules/second"])
+async def test_a_bulk_import_keeps_both_values_the_reviewer_allowed(
+    control_plane_url, mint_test_token, repeat: str
+) -> None:
+    """Changing a lifetime can rewrite the same text after a reviewer kept the pair."""
+    from loom import Agent
+
+    ns = f"keep-{uuid.uuid4().hex[:8]}"
+    token = mint_test_token(org=ORG, namespaces=[ns], roles=["admin"])
+    intro = "Confirm these client settings for monthly invoices in the remote archive. "
+    first, second = "rules/first", "rules/second"
+    entries = {
+        key: {
+            "memory_key": key,
+            "value": intro + f"The retry delay is {day}ms for billing.",
+            "memory_type": "semantic",
+            "valid_at": f"2026-01-0{day}T00:00:00Z",
+            "labels": [],
+        }
+        for day, key in enumerate([first, second], 1)
+    }
+    async with Agent(
+        org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=token
+    ) as a:
+        await a.namespaces.register(
+            owner_email="test-suite", default_conflict_policy="manual_review"
+        )
+        for key in entries:
+            await a.memory.set(
+                key,
+                entries[key]["value"],
+                memory_type="semantic",
+                valid_at=datetime.fromisoformat(entries[key]["valid_at"]),
+                wait_for_verdict=True,
+                labels=[],
+            )
+            await _wait_for_embedding(a, entries[key]["value"], key)
+
+        async def flagged():
+            result = await a.conflicts.list()
+            return result if len(result["rows"]) == 2 else None
+
+        await eventually(flagged, description="both delays in review")
+        allowed = await a.conflicts.resolve(
+            (await a.memory.get(first))["memory_id"], "allow", reason="different release channels"
+        )
+        assert allowed["resolved"]
+        before = {key: await a.memory.get(key) for key in entries}
+        assert all(row["status"] == "active" for row in before.values())
+        result = await a.transport.post(
+            "/v1/memory.bulk_set",
+            {
+                "org": ORG,
+                "namespace": ns,
+                "agent": "t",
+                "entries": [{**entries[repeat], "ttl_seconds": 86400}],
+                "detect_updates": True,
+            },
+        )
+        assert len(result["written"]) == 1
+        after = {key: await a.memory.get(key) for key in entries}
+        assert after[repeat]["expires_at"]
+        assert result["value_updates_linked"] == 0
+        for key, row in after.items():
+            assert row["status"] == "active"
+            assert row["value"] == before[key]["value"]
+        assert len(await a.conflicts.allowlist_list()) == 1
+
+
+@pytest.mark.asyncio
 async def test_each_conflict_page_dates_the_claim_not_the_later_flag(
     control_plane_url: str,
     mint_test_token: Any,

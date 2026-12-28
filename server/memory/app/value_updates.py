@@ -30,7 +30,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -122,6 +123,8 @@ class UpdateLink:
     # The older side's stored value as it was judged: a row that holds another by the
     # time it is retired is left as it is.
     older_value: str
+    newer_value: str
+    newer_at: datetime
 
 
 @dataclass
@@ -171,9 +174,9 @@ def decide_links(
         )
         cos = float(p.get("cos") or 0.0)
         if new_is_newer:
-            out.append(UpdateLink(pid, new_id, pkey, new_key, cos, ptext))
+            out.append(UpdateLink(pid, new_id, pkey, new_key, cos, ptext, new_text, n_at))
         else:
-            out.append(UpdateLink(new_id, pid, new_key, pkey, cos, new_text))
+            out.append(UpdateLink(new_id, pid, new_key, pkey, cos, new_text, ptext, p_at))
     return out
 
 
@@ -241,6 +244,47 @@ async def _peers_codes_first(
         }
         for r in rows
     ]
+
+
+@asynccontextmanager
+async def _review_update(
+    org: str, namespace: str, link: UpdateLink, ch: Any
+) -> AsyncIterator[dict[str, str] | None]:
+    """Allow both writes the exception after the status change. Share both
+    review locks through the retirement and guard the two values at commit."""
+    import server.memory.store as memory_repo
+    from server.memory.app import conflict_resolver as resolver
+    from server.memory.store.reads import heads_by_ids_for_write
+
+    heads = await heads_by_ids_for_write(
+        org, namespace, [link.older_id, link.newer_id], ch=ch, strong=True
+    )
+    older = heads.get(link.older_id)
+    newer = heads.get(link.newer_id)
+    if not resolver._eligible(older) or not resolver._eligible(newer):
+        yield None
+        return
+    assert older is not None and newer is not None
+    start = _as_dt(older.valid_at)
+    if (
+        older.memory_key != link.older_key
+        or newer.memory_key != link.newer_key
+        or memory_repo.stored_value_text(older) != link.older_value
+        or memory_repo.stored_value_text(newer) != link.newer_value
+        or _as_dt(newer.valid_at) != link.newer_at
+        or start is None
+        or start.date() >= link.newer_at.date()
+    ):
+        yield None
+        return
+    async with resolver._pair_locks(org, namespace, older, newer):
+        if await resolver._allowed(org, namespace, older, newer):
+            yield None
+        else:
+            yield {
+                link.older_id: str(older.content_sha256 or ""),
+                link.newer_id: str(newer.content_sha256 or ""),
+            }
 
 
 async def link_value_updates(
@@ -312,10 +356,8 @@ async def link_value_updates(
     results = await asyncio.gather(*(_one(r) for r in rows))
     report.checked = len(rows)
     links = [ln for sub in results for ln in sub]
-    # One write per older row; if several newer rows supersede it, the latest
-    # newer id wins (the callback reads the newer row's date from the link).
+    # Write a given older row at most once.
     by_older: dict[str, UpdateLink] = {}
-    newer_at: dict[str, Any] = {str(r.get("memory_id") or ""): r.get("valid_at") for r in rows}
     for ln in links:
         by_older[ln.older_id] = ln
     retired: list[dict[str, Any]] = []
@@ -340,10 +382,15 @@ async def link_value_updates(
 
         async def _supersede(**how: Any) -> None:
             for older_id, ln in by_older.items():
-                inv = _as_dt(newer_at.get(ln.newer_id))
-                await memory_repo.write_versions_by_ids(
-                    org, [older_id], _supersession_update(ln.newer_id, inv), **how
-                )
+                async with _review_update(org, namespace, ln, ch) as checked:
+                    if checked is not None:
+                        await memory_repo.write_versions_by_ids(
+                            org,
+                            [older_id],
+                            _supersession_update(ln.newer_id, ln.newer_at),
+                            guard_sha256=checked,
+                            **how,
+                        )
 
         tracker = RetirementTracker(_refused, behind=behind)
         try:

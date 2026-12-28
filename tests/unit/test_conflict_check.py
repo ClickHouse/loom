@@ -1433,6 +1433,18 @@ async def test_a_later_change_uses_the_date_of_its_own_claim(
         "The rollout {decision} and the retry delay is 1ms at station {station}.",
         "The retry delay at station {station} is 1ms, but the rollout {decision}.",
         "The rollout {decision}; the station ID is {station} and the retry delay is 1ms.",
+        "The rollout {decision} (the retry delay is 1ms at station {station}).",
+        "The rollout {decision} — the retry delay is 1ms at station {station}.",
+        "The delay is 1ms at station {station} (the rollout {decision}).",
+        "The rollout {decision} — the delay is 1ms on node {station}.",
+        "The rollout {decision} because the delay is 1ms on node {station}.",
+        "The rollout {decision} when the delay is 1ms on node {station}.",
+        "The rollout {decision} with the delay set to 1ms at station {station}.",
+        "The rollout {decision} (the retry delay is 1ms for service {station}).",
+        "The retry delay is 1ms for service {station} (the rollout {decision}).",
+        "The retry delay is 1ms for billing — the rollout {decision}.",
+        "The retry delay is 1ms for billing since the rollout {decision}.",
+        "The retry delay is 1ms for service {station} when the rollout {decision}.",
     ],
 )
 async def test_a_site_cannot_explain_an_independent_decision(

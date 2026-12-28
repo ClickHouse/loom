@@ -342,9 +342,9 @@ _MERIDIEM = r"[ap]\.?\s*m"
 _SERVICE_TIME = re.compile(
     rf"\s+at\s+(?:\d{{1,2}}:\d\d(?::\d\d)?(?:\s*{_MERIDIEM})?|\d{{1,2}}\s*{_MERIDIEM})"
     # A change can already have folded the service and its zone to lower case.
-    r"(?:\.?\s*(?:(?:utc|gmt)?[+\-−]\d{1,2}(?::?\d\d)?|z|utc|gmt|"
-    r"(?:[a-z]|ak|ha|a[cew]|nz|ce|ee)[sd]t|cet|[ew]et|"
-    r"[a-z]\w+(?:/[\w+-]+){1,2}))?\b",
+    r"(?:\.?\s*(?:(?:(?:utc|gmt)\s*)?[+\-−]\s*\d{1,2}(?::?\d\d)?|z|utc|gmt|"
+    r"(?:[a-z]|ak|ha|a[cew]|nz|ce|ee)[sd]t|cet|[ew]et|[aecmp]t|sgt|hkt|msk|"
+    r"[a-z]\w+(?:/[\w+-]+){1,2}))?\b(?:\.(?=\s+(?:at|in|on|for)\b))?",
     re.I,
 )
 _CHANGE_PREFIX = (
@@ -1455,6 +1455,13 @@ def _has_other_reading(text: str) -> bool:
 _CLAUSE_GAP = re.compile(
     rf"{_SENTENCE_GAP.pattern}|[,;]\s+|\s+(?:and|or|but|while|whereas)\s+", re.I
 )
+# A note can give the service and then add an independent decision.
+# Only split separators outside names such as api-v2 and cache:read.
+_SERVICE_GAP = re.compile(
+    rf"{_CLAUSE_GAP.pattern}|:\s+|\s+\(|"
+    r"\s+(?:[-–—]|when|because|after|before|so|since|as|although|even though|then)\s+",
+    re.I,
+)
 
 
 # In “1ms in production instead of 4ms in staging” each side names a site.
@@ -1533,7 +1540,8 @@ def several_changes(left: str, right: str) -> bool:
     beside a dispute about a gate cannot settle the whole record."""
     if multiple_targets(left) or multiple_targets(right):
         return True
-    if not (_CLAUSE_GAP.search(left) or _CLAUSE_GAP.search(right)):
+    gap = _SERVICE_GAP if _names_service(left) or _names_service(right) else _CLAUSE_GAP
+    if not (gap.search(left) or gap.search(right)):
         return False
     return _separate_readings(*current_claims(left, right))
 
@@ -1542,7 +1550,7 @@ def _service_claims(text: str) -> Iterator[str]:
     """Keep “this applies to” with the claim it qualifies. A second
     predicate after a comma or conjunction can name another limit."""
     start = scan = 0
-    for gap in _CLAUSE_GAP.finditer(text):
+    for gap in _SERVICE_GAP.finditer(text):
         if _APPLIES.match(text, gap.start()) or _NOW.match(text, gap.start()):
             continue
         if not _SENTENCE_GAP.match(text, gap.start()) and (
@@ -1557,14 +1565,19 @@ def _service_claims(text: str) -> Iterator[str]:
     yield text[start:].rstrip(".!?")
 
 
+def _service_differences(left: str, right: str) -> Iterator[tuple[str, str]]:
+    """Compare the clauses that differ, including ones after a shared assertion."""
+    x, y = _after_intro(_service_text(left), _service_text(right), for_review=True)
+    for first, other in zip(_service_claims(x), _service_claims(y), strict=False):
+        if first != other:
+            yield first, other
+
+
 def _separate_readings(left: str, right: str) -> bool:
     """A shared reading does not account for a second, independent claim."""
     if _names_service(left) and _names_service(right):
-        x, y = _after_intro(_service_text(left), _service_text(right), for_review=True)
         distinct = disputed = False
-        for first, other in zip(_service_claims(x), _service_claims(y), strict=False):
-            if first == other:
-                continue
+        for first, other in _service_differences(left, right):
             if _different_services(first, other):
                 distinct = True
             else:
@@ -1605,15 +1618,13 @@ def _compound_site(text: str) -> bool:
     return False
 
 
-def _other_site_claims(text: str) -> list[str]:
-    """Keep an independent assertion even when it has no number or copula."""
-    other = []
-    for clause in _CLAUSE_GAP.split(_PLACE_NUMBER.sub(" ", text)):
-        if _READING.search(clause) or _CHANGE_FROM.search(clause):
-            continue
-        if claim := canonical(clause):
-            other.append(claim)
-    return other
+_SITE_READING = re.compile(_VALUE_PREFIX + _VALUE_RE.pattern, re.I)
+
+
+def _other_site_claims(text: str) -> str:
+    """Remove the measurement, not the rest of its sentence. A decision
+    can precede a reading in parentheses or follow it without a comma."""
+    return canonical(_SITE_READING.sub(" ", _PLACE_NUMBER.sub(" ", text)))
 
 
 def _locations(text: str) -> dict[str, set[Decimal]]:
@@ -1806,13 +1817,16 @@ def different_targets(a: str, b: str) -> bool:
     """A service can qualify the amount inline or in a sentence of its own."""
     if not (_names_service(a) or _names_service(b)):
         return False
-    a, b = _after_intro(_service_text(a), _service_text(b), for_review=True)
-    return _different_services(next(_service_claims(a)), next(_service_claims(b)))
+    return any(_different_services(x, y) for x, y in _service_differences(a, b))
 
 
 def _different_services(a: str, b: str) -> bool:
     left, old = _split_target(a)
     right, new = _split_target(b)
+    # A service on the final measurement cannot settle an earlier disagreement.
+    if (one := _MEASURE.search(left)) and (two := _MEASURE.search(right)):
+        if canonical(left[: one.start()]) != canonical(right[: two.start()]):
+            return False
     # A change from MB to Mb can need review on the same service.
     if old and new and old.casefold() != new.casefold():
         return True
@@ -1839,7 +1853,7 @@ _DEPLOYMENT = re.compile(
 _DIRECTION = re.compile(r"\b(?:upload|download)\b", re.I)
 
 
-def _reading_targets(text: str) -> dict[str, str]:
+def _reading_targets(text: str) -> dict[tuple[str, str], str]:
     """Only a single measurement can establish independent targets."""
     if _SENTENCE_GAP.search(text):
         return {}
@@ -1871,7 +1885,8 @@ def _reading_targets(text: str) -> dict[str, str]:
     directions = set(_DIRECTION.findall(subject.casefold()))
     if len(directions) == 1:
         targets["direction"] = directions.pop()
-    return targets
+    context = canonical(_DIRECTION.sub(" ", subject))
+    return {(context, field): value for field, value in targets.items()}
 
 
 def separate_facts_reason(a: str, b: str) -> str:

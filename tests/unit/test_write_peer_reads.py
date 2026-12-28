@@ -6,6 +6,7 @@ threshold once."""
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any
 
@@ -55,6 +56,11 @@ async def test_value_update_peers_are_read_codes_first_then_by_key(monkeypatch) 
         return len(ids)
 
     monkeypatch.setattr(memory_repo, "write_versions_by_ids", fake_write)
+    monkeypatch.setattr(
+        value_updates,
+        "_review_update",
+        lambda org, ns, link, ch: nullcontext({link.newer_id: "current"}),
+    )
     ch = StubCH()
     peer = {
         "agent": "a",
@@ -170,6 +176,11 @@ async def test_a_value_update_retires_its_peer_only_as_the_postgres_head_holds_i
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     monkeypatch.setattr(pg_memory, "heads_by_keys", heads)
     monkeypatch.setattr(memory_repo, "write_versions_by_ids", fake_write)
+    monkeypatch.setattr(
+        value_updates,
+        "_review_update",
+        lambda org, ns, link, ch: nullcontext({link.newer_id: "current"}),
+    )
     ch = StubCH()
     ch.query_all_returns = [
         [{**peer, "dist": 0.18}],  # stage A: ClickHouse's vectors
@@ -475,6 +486,11 @@ async def test_a_value_update_row_whose_peer_read_fails_counts_one_error_and_the
         return len(ids)
 
     monkeypatch.setattr(memory_repo, "write_versions_by_ids", fake_write)
+    monkeypatch.setattr(
+        value_updates,
+        "_review_update",
+        lambda org, ns, link, ch: nullcontext({link.newer_id: "current"}),
+    )
     old = {
         "agent": "a",
         "user_id": "-",

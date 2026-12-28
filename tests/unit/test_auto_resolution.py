@@ -5,6 +5,7 @@ did retire."""
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -770,7 +771,14 @@ async def _value_updates(
         stored = SimpleNamespace(value=older.get(olds[i], {}).get("value", "v"))
         return [
             vu.UpdateLink(
-                olds[i], new_id, f"old_{new_key}", new_key, 0.9, store.stored_value_text(stored)
+                olds[i],
+                new_id,
+                f"old_{new_key}",
+                new_key,
+                0.9,
+                store.stored_value_text(stored),
+                "x",
+                datetime.now(UTC),
             )
         ]
 
@@ -786,8 +794,10 @@ async def _value_updates(
         skip=None,
         strong=False,
         on_written=None,
+        guard_sha256,
         on_unconfirmed=None,
     ):
+        assert guard_sha256
         assert strong, "the retirement reads read-your-writes"
         found = [
             SimpleNamespace(
@@ -812,6 +822,9 @@ async def _value_updates(
             await on_unconfirmed([r for r in written if r["memory_id"] in unconfirmed])
 
     monkeypatch.setattr(vu, "_peers_codes_first", peers)
+    monkeypatch.setattr(
+        vu, "_review_update", lambda org, ns, link, ch: nullcontext({link.newer_id: "current"})
+    )
     monkeypatch.setattr(vu, "decide_links", links)
     monkeypatch.setattr(store, "write_versions_by_ids", write)
     rows = [

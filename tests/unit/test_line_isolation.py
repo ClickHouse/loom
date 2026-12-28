@@ -6,6 +6,7 @@ compares only rows of one scope key."""
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 from datetime import datetime
 from types import SimpleNamespace as NS
 from typing import Any
@@ -1034,6 +1035,11 @@ async def test_value_update_peers_everywhere_only(monkeypatch: pytest.MonkeyPatc
         return len(ids)
 
     monkeypatch.setattr(store, "write_versions_by_ids", fake_write)
+    monkeypatch.setattr(
+        value_updates,
+        "_review_update",
+        lambda org, ns, link, ch: nullcontext({link.newer_id: "current"}),
+    )
 
     def dated(mid: str, value: str, dist: float, tags: list[str]) -> dict[str, Any]:
         return _peer(mid, value, dist, tags, valid_at=datetime(2026, 9, 1), session_id="-")
