@@ -45,6 +45,14 @@ test("the environment wins over the config file, and the file wins over the defa
   assert.equal(fromEnv.readWindowFrom, "env");
 });
 
+test("large environment limits still take precedence over saved values", () => {
+  const limits = shuntLimits(
+    { LOOM_SHUNT_MAX_LINES: "1000000", LOOM_SHUNT_READ_CAP: "200000" },
+    { shunt_max_lines: 200, shunt_read_cap: 40 },
+  );
+  assert.deepEqual(limits, { maxLines: 1000000, readWindow: 200000, maxLinesFrom: "env", readWindowFrom: "env" });
+});
+
 test("a definite miss names the checkout and an unanswered lookup says nothing", () => {
   assert.equal(skipNoticeText("unanswered", { repo: "acme/app" }), "");
   assert.match(skipNoticeText("not_indexed", { repo: "acme/app" }), /acme\/app is not in this Loom's code index/);
