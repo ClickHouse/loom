@@ -936,8 +936,9 @@ async def test_an_expansion_whose_classes_cannot_be_read_expands_no_hit(
 ) -> None:
     """Field classes that cannot be read fail the expansion as any failed read of it does:
     the leg is `unavailable`, no hit carries a linked item, `degraded` names
-    `links_expand_dropped` and no proof is retained for items the answer does not serve.
-    With the classes read, the same search expands the hit and retains its proof."""
+    `links_expand_dropped` with the reason `field_classes_unavailable` and no proof is
+    retained for items the answer does not serve. With the classes read, the same search
+    expands the hit and retains its proof."""
     world.doc(Q, title="Call with ACME-7")
     world.link(P, P, Q)
     plain = await _knowledge(monkeypatch, [_hit(P)])
@@ -951,13 +952,14 @@ async def test_an_expansion_whose_classes_cannot_be_read_expands_no_hit(
         down.setattr(field_masking, "org_classes", unread)
         degradations.begin()
         answer = await _knowledge(monkeypatch, [_hit(P)], expand=EXPAND)
-        noted = [note.split(" (")[0] for note in degradations.current()]
+        noted = degradations.current()
 
     assert answer["results"] == plain["results"]
     leg = _leg(answer)
     assert leg is not None
     assert (leg["state"], leg["reason"]) == ("unavailable", "BACKEND_UNAVAILABLE")
-    assert noted == ["search: links_expand_dropped"] and retained == []
+    assert noted == ["search: links_expand_dropped (field_classes_unavailable)"]
+    assert retained == []
     assert _others((await _knowledge(monkeypatch, [_hit(P)], expand=EXPAND))["results"][0]) == [Q]
     assert len(retained) == 1
 
