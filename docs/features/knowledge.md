@@ -4478,7 +4478,8 @@ the collection or assigned to a worker subject) and binds each to the group audi
 answers: `knowledge.source.update` with `audience_admission`, a list of
 `{bot, bindings: [{group, conversation, host_enforced, accountable}]}`, sent with no other
 change but `dry_run` and `preview_sha256`. It replaces every enrolment the source holds,
-and `[]` clears them. The source card's Access section sets the same under **Answer in
+and `[]` clears them; a bot holds at most 50 bindings on a source, across every entry
+that names it. The source card's Access section sets the same under **Answer in
 team channels**, and `loom knowledge source update --audience-admission
 BOT=GROUP@CONVERSATION` from the CLI ([headless bots](../guides/headless-bots.md#answering-a-team-in-its-conversation)).
 
@@ -4491,20 +4492,20 @@ BOT=GROUP@CONVERSATION` from the CLI ([headless bots](../guides/headless-bots.md
 - `accountable` is the active Loom person answering for the binding, by login handle or
   verified address; left out, the caller. It is stored by login handle.
 
-| Refusal                                   | When                                                                                                                                      |
-| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| 422 `binding_incomplete`                  | a binding names neither a conversation nor `host_enforced`, or its accountable person is cleared or not an active Loom person of the org  |
-| 422 `binding_conflict`                    | a binding names a conversation and `host_enforced`                                                                                        |
-| 422 `binding_not_group`                   | the audience is not a group                                                                                                               |
-| 422 `bot_unknown`                         | no active bot of the org has the name                                                                                                     |
-| 422 `conversation_not_private`            | a chat source reports the conversation public, joinable or a group conversation                                                           |
-| 422 `conversation_unverified`             | no chat source of the collection that reads private channels holds the conversation                                                       |
-| 409 `preview_required`, `preview_changed` | a change that adds a binding without its dry run's hash, or with one of other bindings or a changed source                                |
-| 503 `rollout_incomplete`                  | a live replica of an older release still serves ([upgrades](../operations/upgrades.md#bots-bound-to-team-audiences))                      |
-| 422 `audience_admission_source`           | an enrolment on a source whose copies are not read per item, or that is neither shared by its collection nor assigned to a worker subject |
-| 422 `audience_admission_alone`            | the call sends another change beside `dry_run` and `preview_sha256`                                                                       |
-| 422 `SOURCE_WORKER_OWNED`                 | the source is a source worker's own registration                                                                                          |
-| 403                                       | the caller is not an admin of the namespace                                                                                               |
+| Refusal                                   | When                                                                                                                                                    |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 422 `binding_incomplete`                  | a binding names neither a conversation nor `host_enforced`, or its accountable person is cleared or not an active Loom person of the org                |
+| 422 `binding_conflict`                    | a binding names a conversation and `host_enforced`                                                                                                      |
+| 422 `binding_not_group`                   | the audience is not a group                                                                                                                             |
+| 422 `bot_unknown`                         | no active bot of the org has the name                                                                                                                   |
+| 422 `conversation_not_private`            | a chat source reports the conversation public, joinable or a group conversation                                                                         |
+| 422 `conversation_unverified`             | no chat source of the collection that reads private channels holds the conversation                                                                     |
+| 409 `preview_required`, `preview_changed` | a change that adds a binding without its dry run's hash, or with one of other bindings or a changed source                                              |
+| 503 `rollout_incomplete`                  | a change that adds a binding while a live replica of an older release still serves ([upgrades](../operations/upgrades.md#bots-bound-to-team-audiences)) |
+| 422 `audience_admission_source`           | an enrolment on a source whose copies are not read per item, or that is neither shared by its collection nor assigned to a worker subject               |
+| 422 `audience_admission_alone`            | the call sends another change beside `dry_run` and `preview_sha256`                                                                                     |
+| 422 `SOURCE_WORKER_OWNED`                 | the source is a source worker's own registration                                                                                                        |
+| 403                                       | the caller is not an admin of the namespace                                                                                                             |
 
 A binding the source already holds as sent is kept without these checks. The dry run
 answers, in `audience_admission.bindings`, each binding's `members`, whether they lie
@@ -4513,13 +4514,20 @@ within `LOOM_KNOWLEDGE_AUDIENCE_ADMISSION_MIN_MEMBERS` (default 2) and
 the conversation's state, the source's items counted (`items`), those whose stored list
 admits every member (`items_members`), the accountable person (`items_accountable`) and
 both (`items_admitted`, 0 outside the bounds), on an observed source `members_presenting`
-and `accountable_presenting`, and `warnings`; the card and the CLI show how many members
+and `accountable_presenting`, and `warnings`, which name what keeps a binding from
+admitting, `conversation_unreadable` among them for a conversation whose members do not
+read (`members_unread`, `members_over_limit` or `not_readable`). The card and the CLI show,
+in the same words, each binding's members and the items it admits, how many members
 present, and the accountable person's state ("presents: no", else on how many of the
 items' lists they are). A dry run of `[]` reads nothing. `audience_admission.bots` states
 each bot's write cost after an admitted read and what lowers it, and `preview_sha256` is
 what the confirm sends. Counts read the lists the source holds; `items` and its kin are null
-when a source holds more distinct lists than one dry run judges. `knowledge.source.inspect`
-shows the stored enrolments to the namespace's admins. This release stores and previews
+when a source holds more distinct lists, or its mirror more rows
+(`LOOM_KNOWLEDGE_SOURCE_READS_AS_COUNT_MAX_ROWS_TO_READ`), than one dry run judges.
+`knowledge.source.inspect` shows the stored enrolments to the namespace's admins. A user
+erasure writes `<erased>` in place of the accountable person it erases, on every source of
+the org: the binding stays and admits nothing (`accountable_erased` in its dry run), and
+naming another person is an added binding. This release stores and previews
 enrolments; a read under a group audience still serves no per-item item
 ([security](../architecture/security.md#per-item-content-under-an-audience-bound-to-a-bot)).
 

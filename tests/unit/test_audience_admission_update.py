@@ -39,6 +39,7 @@ from server.knowledge.domain import sources as domain
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.audience_admission import (
     AUDIENCE_ADMISSION_MIGRATION,
+    ERASED,
     Binding,
     Enrolment,
 )
@@ -435,16 +436,99 @@ def test_a_worker_registration_not_assigned_is_refused(world: _World) -> None:
     assert e.to_detail()["code"] == "SOURCE_WORKER_OWNED"
 
 
-def test_a_binding_waits_for_every_process_and_clearing_does_not(world: _World) -> None:
-    """Fails when a build that drops the key could rewrite a row that holds it."""
+def test_an_added_binding_waits_for_every_process_and_a_removal_does_not(world: _World) -> None:
+    """Fails when a build that drops the key could rewrite a row that holds a binding added
+    while it serves, or when a removal, which that build's rewrite only narrows further,
+    waits for it."""
     world.fleet["ready"] = False
     for call in (_admit(dry_run=True), _admit(preview_sha256="0" * 64)):
         e = _refusal(call)
         assert (e.status_code, e.to_detail()["code"]) == (503, "OVERLOADED")
         assert e.extra["reason"] == "rollout_incomplete" and e.extra["retry_after_s"] == 30
+    ops = dataclasses.replace(ENG, group="group:ops")
+    world.store.rows[KEY] = dataclasses.replace(
+        world.store.rows[KEY], audience_admission=(Enrolment(BOT, (ENG, ops)),)
+    )
     world.fleet["asked"].clear()
+    _run(_admit(dry_run=True))
+    _run(_admit())
+    assert world.store.rows[KEY].audience_admission == (Enrolment(BOT, (ENG,)),)
     _run(_update(audience_admission=[]))
+    assert world.store.rows[KEY].audience_admission == ()
     assert world.fleet["asked"] == []
+
+
+def test_a_bot_holds_the_most_bindings_across_every_entry_that_names_it(world: _World) -> None:
+    """Fails when a bot named in several entries holds more bindings than one entry may
+    send."""
+
+    def entry(first: int) -> KnowledgeSourceAudienceEnrolment:
+        bindings = [
+            _binding(group=f"group:team-{i:02d}", conversation="", host_enforced=True)
+            for i in range(first, first + 30)
+        ]
+        return KnowledgeSourceAudienceEnrolment(bot=BOT, bindings=bindings)
+
+    e = _refusal(_update(audience_admission=[entry(0), entry(30)], dry_run=True))
+    assert e.status_code == 422 and "at most 50 bindings" in str(e)
+    # The same bindings sent twice are one each.
+    shown = _run(_update(audience_admission=[entry(0), entry(0)], dry_run=True))
+    assert len(shown.audience_admission.bindings) == 30
+
+
+def test_a_conversation_whose_members_do_not_read_warns_and_the_confirm_reads_only_added_ones(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the dry run of a conversation whose member list did not read gives no
+    reason it admits nothing, or when the confirm reads the state of a conversation only a
+    held binding names, which no confirm refuses."""
+    world.entries["team-chat"]["C0ENG"] = channel_entry(acl_state="members_over_limit")
+    (binding,) = _run(_admit(dry_run=True)).audience_admission.bindings
+    assert binding.conversation_state == "members_over_limit"
+    assert "conversation_unreadable" in binding.warnings
+    world.store.rows[KEY] = dataclasses.replace(
+        world.store.rows[KEY], audience_admission=(Enrolment(BOT, (ENG,)),)
+    )
+    read: list[str] = []
+
+    async def channel_entries(src: Any) -> dict[str, dict[str, str]]:
+        read.append(src.name)
+        return dict(world.entries.get(src.name, {}))
+
+    monkeypatch.setattr(slack_sources, "channel_entries", channel_entries)
+    _run(_admit())
+    assert read == []
+    _run(_admit(dry_run=True))
+    assert read == ["team-chat"]
+
+
+def test_a_binding_whose_accountable_person_was_erased_admits_nothing(world: _World) -> None:
+    """Fails when the word a user erasure writes in a person's place passes as a person:
+    a held binding naming it admits no copy and says why, and no binding is added with
+    it."""
+    gone = dataclasses.replace(ENG, accountable=ERASED)
+    world.store.rows[KEY] = dataclasses.replace(
+        world.store.rows[KEY], audience_admission=(Enrolment(BOT, (gone,)),)
+    )
+    (binding,) = _run(
+        _update(audience_admission=_sent(_binding(accountable=ERASED)), dry_run=True)
+    ).audience_admission.bindings
+    assert binding.accountable == ERASED and "accountable_erased" in binding.warnings
+    assert (binding.items_accountable, binding.items_admitted) == (0, 0)
+    world.store.rows[KEY] = dataclasses.replace(world.store.rows[KEY], audience_admission=())
+    e = _refusal(_admit(_binding(accountable=ERASED), dry_run=True))
+    assert (e.status_code, _reason(e)) == (422, "binding_incomplete")
+
+
+def test_a_dry_run_past_the_judgements_it_makes_counts_no_copy(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the CPU a dry run spends judging lists for people grows without a bound:
+    past it the binding counts no copy, as past the most lists."""
+    monkeypatch.setattr(admission_app, "JUDGED_MAX", 3 * 5)
+    (binding,) = _run(_admit(dry_run=True)).audience_admission.bindings
+    assert binding.items is None and binding.items_admitted is None
+    assert "items_uncounted" in binding.warnings
 
 
 def test_inspect_shows_the_enrolments_to_a_namespace_admin_alone(

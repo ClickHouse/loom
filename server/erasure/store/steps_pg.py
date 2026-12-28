@@ -5644,8 +5644,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "which names bots, groups, conversation ids and accountable people's login "
         "handles), the admin and owner subjects and sealed credentials; no memory or "
         "document content; retired with its credentials, mapping and audience admission "
-        "cleared by the namespace erasure "
-        "(`pg_knowledge_sources.retire`), deleted by an owner's deletion and with the org."
+        "cleared by the namespace erasure (`pg_knowledge_sources.retire`), a binding's "
+        "accountable person written `<erased>` by a user erasure "
+        "(`knowledge_sources.forget_accountable`), deleted by an owner's deletion and with "
+        "the org."
     ),
     _MIRRORS: (
         "which `acl-` namespaces hold a namespace's mirrored documents: names only, no "

@@ -114,9 +114,11 @@ const WARNING_WORDS: Readonly<Record<string, string>> = {
   group_too_small: "the team is smaller than a binding allows",
   group_too_large: "the team is larger than a binding allows",
   accountable_reads_fewer: "the accountable person may read fewer of the items than the team",
+  accountable_erased: "the accountable person was erased: name another to admit anything",
   accountable_not_presenting: "the accountable person doesn't present their account",
   members_not_presenting: "some members don't present their account",
   conversation_not_read_yet: "the conversation's members haven't been read yet",
+  conversation_unreadable: "the conversation's members can't be read, so it admits nothing yet",
   items_uncounted: "the items are too many to count here",
 };
 

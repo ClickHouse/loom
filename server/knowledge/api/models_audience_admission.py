@@ -83,9 +83,11 @@ BindingWarning = Literal[
     "group_too_small",
     "group_too_large",
     "accountable_reads_fewer",
+    "accountable_erased",
     "accountable_not_presenting",
     "members_not_presenting",
     "conversation_not_read_yet",
+    "conversation_unreadable",
     "items_uncounted",
 ]
 
@@ -124,9 +126,12 @@ class KnowledgeSourceAudienceBindingPreview(BaseModel):
     items_members: int | None = None
     items_accountable: int | None = None
     # Why the binding admits less than it might: the group's size or evidence, the
-    # accountable person admitted to fewer copies than the members together, an observed
-    # source's members or accountable person not presenting, a conversation not read yet,
-    # or copies too many to count.
+    # accountable person admitted to fewer copies than the members together or erased (a
+    # user erasure wrote `<erased>` in their place: the binding admits nothing), an observed
+    # source's members or accountable person not presenting, a conversation not read yet
+    # or whose member list does not read (`conversation_unreadable`: its state is
+    # `members_unread`, `members_over_limit` or `not_readable`), or copies too many to
+    # count.
     warnings: list[BindingWarning] = Field(default_factory=list)
 
 

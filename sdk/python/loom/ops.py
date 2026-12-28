@@ -32826,9 +32826,11 @@ class KnowledgeSourceAudienceBindingPreview(TypedDict, total=False):
                 "group_too_small",
                 "group_too_large",
                 "accountable_reads_fewer",
+                "accountable_erased",
                 "accountable_not_presenting",
                 "members_not_presenting",
                 "conversation_not_read_yet",
+                "conversation_unreadable",
                 "items_uncounted",
             ]
         ]

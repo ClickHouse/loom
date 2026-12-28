@@ -1820,11 +1820,50 @@ def _row(src: KnowledgeSource, raw: dict[str, str]) -> dict[str, Any]:
     }
 
 
-# A row whose stored options hold a reads_as mapping or an audience admission, each naming
-# people: a native row's own options, or a worker row's history options, the same column.
-_HOLDS_MAPPING = (
-    "(JSONHas(options_json, 'reads_as') OR JSONHas(options_json, 'audience_admission'))"
-)
+# A row whose stored options hold an audience admission, whose bindings name their
+# accountable people, or also a reads_as mapping, whose principals name people: a native
+# row's own options, or a worker row's history options, the same column.
+_HOLDS_ADMISSION = f"JSONHas(options_json, '{AUDIENCE_ADMISSION}')"
+_HOLDS_MAPPING = f"(JSONHas(options_json, '{READS_AS}') OR {_HOLDS_ADMISSION})"
+
+
+async def admission_holders(org: str, *, ch: _CHClient | None = None) -> list[KnowledgeSource]:
+    """Every row of the org, active or not, whose options hold an audience admission, in
+    the registry: a user erasure's listing of the bindings that may name the user. A
+    decision statement, read in sequence: a row it misses keeps the person."""
+    if pg.enabled():
+        return [_source(r) for r in await pg_sources.admission_rows(org)]
+    with decision_reads(), sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT {_COLUMNS} FROM {TABLE} FINAL "
+            f"WHERE org = {{org:String}} AND {_HOLDS_ADMISSION}",
+            params={"org": org},
+        )
+    return [_source(r) for r in rows]
+
+
+async def write_erased(rows: Sequence[KnowledgeSource], *, ch: _CHClient | None = None) -> None:
+    """A user erasure's rewrite of `rows` (`domain.accountable_forgotten`), read under the
+    sources lease of their namespace the caller holds, each a new version in the
+    registry: a worker row's history bytes as read but for its options. Outside the
+    governance journal, as the retirement's rows (`_retire_where`): an erasure is no
+    governance change."""
+    written = [_row(s, _erased_columns(s)) for s in rows]
+    if not written:
+        return
+    if pg.enabled():
+        for row in written:
+            await pg_sources.upsert(row)
+        return
+    await (ch or _default_client()).insert(TABLE, written)
+
+
+def _erased_columns(src: KnowledgeSource) -> dict[str, str]:
+    """`write_erased`'s raw columns of `src`: a worker row's history, active or not."""
+    history = src.worker_history
+    if is_worker_source(src) and history is not None:
+        return _history_columns(src, history)
+    return _raw_columns(src)
 
 
 async def retire_frozen(org: str, namespaces: list[str], *, ch: _CHClient | None = None) -> int:
@@ -4091,6 +4130,7 @@ __all__ = [
     "active_count",
     "active_sources_of",
     "addresses_in",
+    "admission_holders",
     "all_active_sources",
     "assigned_across",
     "assigned_copies",
@@ -4145,6 +4185,7 @@ __all__ = [
     "upload_addresses",
     "worker_history_owners",
     "write_backfill_state",
+    "write_erased",
     "write_state",
     "written_by_others",
 ]

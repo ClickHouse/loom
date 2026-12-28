@@ -16148,7 +16148,7 @@ export interface KnowledgeSourceInspectOutput {
   reads_as_unchecked?: string[] | null;
   /** Where the source's group entries find their members, with the org's identity source and its freshness when they read its; null for a source whose copies carry n */
   group_evidence?: KnowledgeSourceGroupEvidenceShown | null;
-  /** To a namespace admin: the bots enrolled on the source and the group audiences each reads its per-item copies under, [] for none; null to anyone else. */
+  /** To a namespace admin: the bots enrolled on the source and the group audiences each reads its per-item copies under, [] for none; null to anyone else, and on a s */
   audience_admission?: KnowledgeSourceAudienceEnrolmentStored[] | null;
   identity_stream?: boolean;
   identity_kind?: string;
@@ -17470,7 +17470,7 @@ export interface KnowledgeSourceAudienceBindingPreview {
   items_admitted?: number | null;
   items_members?: number | null;
   items_accountable?: number | null;
-  warnings?: Array<"group_unresolved" | "group_too_small" | "group_too_large" | "accountable_reads_fewer" | "accountable_not_presenting" | "members_not_presenting" | "conversation_not_read_yet" | "items_uncounted">;
+  warnings?: Array<"group_unresolved" | "group_too_small" | "group_too_large" | "accountable_reads_fewer" | "accountable_erased" | "accountable_not_presenting" | "members_not_presenting" | "conversation_not_read_yet" | "conversation_unreadable" | "items_uncounted">;
 }
 
 export interface KnowledgeSourceAudienceBotPreview {

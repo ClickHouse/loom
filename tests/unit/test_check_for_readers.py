@@ -356,3 +356,32 @@ async def test_an_item_of_an_observed_source_is_not_gone_and_a_check_for_readers
     store.superseded = set()
     store.source_active = False
     assert await item_check.gone(ORG, ITEMS) == set(ITEMS)
+
+
+async def test_the_group_reads_bind_the_groups_in_parts_that_fit() -> None:
+    """Fails when the (mirror, source, group) triples a check or a binding's dry run reads
+    are bound whole: past one form field's worth ClickHouse refuses the statement, and a
+    source with thousands of groups answers an error."""
+    from server.core import ch_params
+    from server.knowledge.store import source_access as store
+
+    groups = [(MIRROR, SID, f"team-{i:05d}") for i in range(3_000)]
+    sent: list[list[tuple[str, str, str]]] = []
+
+    class _Ch:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+            part = params["groups"]
+            sent.append(part)
+            assert params["limit"] == len(part)
+            row = {"read_at": 0, "deleted": 0, "holds": False, "named": [], "everyone": 0}
+            return [{"namespace": m, "source_id": s, "group": g, **row} for m, s, g in part]
+
+    emails = frozenset({"ada@example.com"})
+    named = await store.named_group_members(ORG, groups[::-1], emails, ch=_Ch())
+    parts = len(sent)
+    listed = await store.group_member_lists(ORG, groups[::-1], most=50, ch=_Ch())
+    assert parts > 1 and len(sent) == 2 * parts
+    for read in (sent[:parts], sent[parts:]):
+        assert [g for part in read for g in part] == groups
+    assert all(ch_params.fits(part) for part in sent)
+    assert len(named) == len(listed) == len(groups)

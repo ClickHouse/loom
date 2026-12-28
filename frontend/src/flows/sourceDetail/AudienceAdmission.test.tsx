@@ -168,6 +168,27 @@ describe("Answer in team channels", () => {
     expect(screen.queryByText(/items' lists/)).not.toBeInTheDocument();
   });
 
+  // Fails when a group that does not resolve is shown outside the bounds, or a conversation
+  // whose member list does not read looks ready; the CLI's dry run prints the same words.
+  it("shows a group that does not resolve as unknown and warns of a conversation it cannot read", async () => {
+    const user = userEvent.setup();
+    shown();
+    const [binding] = PREVIEW.audience_admission.bindings;
+    const unread = {
+      ...binding,
+      conversation_state: "members_unread",
+      members: null,
+      members_within_bounds: false,
+      items_admitted: 0,
+      warnings: ["group_unresolved", "conversation_unreadable"],
+    };
+    answers = [{ ...PREVIEW, audience_admission: { ...PREVIEW.audience_admission, bindings: [unread] } }];
+    await user.click(screen.getByRole("button", { name: CHECK_AUDIENCE }));
+    await settle();
+    expect(screen.getByText(/in C100: members unknown; 0 of 12 items admitted$/)).toBeInTheDocument();
+    expect(screen.getByText(/members can't be read/)).toBeInTheDocument();
+  });
+
   it("shows a server that ignored the field as not applied", async () => {
     const user = userEvent.setup();
     shown();

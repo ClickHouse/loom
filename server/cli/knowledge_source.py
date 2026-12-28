@@ -4986,18 +4986,7 @@ def _admission_lines(found: Any, args: argparse.Namespace) -> list[str]:
     least, most = found.get("min_members"), found.get("max_members")
     lines = []
     for b in previews:
-        where = "host-enforced" if b.get("host_enforced") else f"in {b.get('conversation')}"
-        members = b.get("members")
-        size = "members unresolved" if members is None else f"{members} member(s)"
-        if not b.get("members_within_bounds"):
-            size += f", outside {least}-{most}: admits nothing"
-        admitted = b.get("items_admitted")
-        items = (
-            "items not counted"
-            if admitted is None
-            else f"{admitted} of {b.get('items')} item(s) admitted"
-        )
-        lines.append(f"{b.get('bot')} {b.get('group')} {where}: {size}; {items}")
+        lines.append(_binding_line(b, least, most))
         lines += [f"  {line}" for line in _presence_lines(b)]
         if warnings := b.get("warnings"):
             lines.append("  warnings: " + ", ".join(str(w) for w in warnings))
@@ -5011,6 +5000,27 @@ def _admission_lines(found: Any, args: argparse.Namespace) -> list[str]:
             f"Nothing was written. Confirm with --preview-sha256 {confirm} in place of --dry-run."
         )
     return lines
+
+
+def _binding_line(b: Mapping[str, Any], least: Any, most: Any) -> str:
+    """A previewed binding's line in the source card's words (`bindingLine` in
+    `frontend/src/lib/audienceAdmission.ts`): where the bot answers, the group's size,
+    with the bounds when it lies outside them, and the items it admits."""
+    where = "host-enforced" if b.get("host_enforced") else f"in {b.get('conversation')}"
+    members = b.get("members")
+    if members is None:
+        size = "members unknown"
+    else:
+        size = f"{members} member{'' if members == 1 else 's'}"
+        if not b.get("members_within_bounds"):
+            size += f" (a binding allows {least} to {most}: admits nothing)"
+    admitted = b.get("items_admitted")
+    items = (
+        "items not counted"
+        if admitted is None
+        else f"{admitted} of {b.get('items') or 0} items admitted"
+    )
+    return f"{b.get('bot')} · {b.get('group')} {where}: {size}; {items}"
 
 
 def _presence_lines(b: Mapping[str, Any]) -> list[str]:

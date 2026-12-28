@@ -86125,12 +86125,16 @@ pub enum KnowledgeSourceAudienceBindingPreviewWarningsItem {
     GroupTooLarge,
     #[serde(rename = "accountable_reads_fewer")]
     AccountableReadsFewer,
+    #[serde(rename = "accountable_erased")]
+    AccountableErased,
     #[serde(rename = "accountable_not_presenting")]
     AccountableNotPresenting,
     #[serde(rename = "members_not_presenting")]
     MembersNotPresenting,
     #[serde(rename = "conversation_not_read_yet")]
     ConversationNotReadYet,
+    #[serde(rename = "conversation_unreadable")]
+    ConversationUnreadable,
     #[serde(rename = "items_uncounted")]
     ItemsUncounted,
 }

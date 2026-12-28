@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import Final
+from typing import Any, Final
 
 from server.auth import authz, reach, reader_identity, scim
 from server.auth.context import current_auth
@@ -58,6 +58,10 @@ from server.settings import settings
 
 # not a setting: the distinct access lists one dry run judges, past which it counts no copy
 LISTS_MAX: Final = 5_000
+# not a setting: the judgements one dry run makes, its lists times the people, the group
+# members and the bindings it judges them for, past which it counts no copy: the CPU one
+# admin's check spends on a replica
+JUDGED_MAX: Final = 2_000_000
 _FIELD: Final = "audience_admission"
 # A chat source's channel statuses that say the conversation is not private: a public
 # channel, or a group conversation.
@@ -91,7 +95,7 @@ def _not_admitting(src: KnowledgeSource) -> str:
     whose copies are read per item (mirrored or observed), shared by its collection or
     assigned to a worker subject: a namespace-wide source is read by every reader of its
     collection, and a connected, crawl or source worker's own source through its owner."""
-    if src.access not in (domain.MIRRORED_ACCESS, domain.OBSERVED_ACCESS):
+    if src.access not in domain.MIRROR_ACCESS:
         return (
             "audience_admission applies to a source whose copies are read per item: a "
             "namespace-wide source is read by every reader of its collection"
@@ -163,22 +167,25 @@ def _sent(
 
 
 async def resolve(
-    src: KnowledgeSource, sent: Sequence[KnowledgeSourceAudienceEnrolment]
+    src: KnowledgeSource, sent: Sequence[KnowledgeSourceAudienceEnrolment], *, preview: bool
 ) -> Resolved:
-    """The enrolments `sent` stores on `src`, normalized (`admission.normalized`), with each
-    conversation's state. An added binding's bot is an active bot of the source's org
-    (422 `bot_unknown`), its accountable person an active Loom person of the org, stored
-    by login handle (422 `binding_incomplete`), and its conversation one a private chat
-    source of the collection holds and does not report public or a group conversation
-    (422 `conversation_not_private`; `conversation_unverified` when no private chat
-    source holds it). A binding the source holds as sent is not checked again."""
+    """The enrolments `sent` stores on `src`, normalized (`admission.normalized`), each
+    bot with at most MAX_BINDINGS bindings, and with `preview` each conversation's state,
+    else only the added bindings', which alone can refuse. An added binding's bot is an
+    active bot of the source's org (422 `bot_unknown`), its accountable person an active
+    Loom person of the org, stored by login handle (422 `binding_incomplete`), and its
+    conversation one a private chat source of the collection holds and does not report
+    public or a group conversation (422 `conversation_not_private`;
+    `conversation_unverified` when no private chat source holds it). A binding the source
+    holds as sent is not checked again."""
     bindings = _sent(sent, reader_identity.reader_subject(current_auth()))
     held = admission.pairs(src.audience_admission)
     added = [(bot, b) for bot, b in bindings if (bot, b) not in held]
     for bot in sorted({bot for bot, _ in added}):
         await _require_bot(src.org, bot)
     persons = await _accountable(src.org, {b.accountable for _, b in added})
-    conversations = await conversation_states(src, {b.conversation for _, b in bindings} - {""})
+    asked = bindings if preview else added
+    conversations = await conversation_states(src, {b.conversation for _, b in asked} - {""})
     for _, b in added:
         if b.conversation and (refusal := conversations[b.conversation][1]):
             raise _conversation_refused(b.conversation, refusal)
@@ -186,6 +193,12 @@ async def resolve(
         Enrolment(bot, (replace(b, accountable=persons.get(b.accountable, b.accountable)),))
         for bot, b in bindings
     )
+    if crowded := [e.bot for e in enrolments if len(e.bindings) > admission.MAX_BINDINGS]:
+        raise ValidationError(
+            f"bot {shown(crowded[0])} holds at most {admission.MAX_BINDINGS} bindings on a "
+            "source, across every entry that names it",
+            field=_FIELD,
+        )
     return Resolved(enrolments, {c: state for c, (state, _) in conversations.items()})
 
 
@@ -203,7 +216,9 @@ async def _accountable(org: str, spellings: Iterable[str]) -> dict[str, str]:
     other answers 422 `binding_incomplete`; a directory that cannot be read refuses."""
     out: dict[str, str] = {}
     for spelling in sorted(set(spellings)):
-        identity = await reader_identity.resolve_reader(org, spelling)
+        # The word a user erasure writes in a person's place names no one.
+        erased = spelling == admission.ERASED
+        identity = None if erased else await reader_identity.resolve_reader(org, spelling)
         if (
             identity is None
             or not identity.emails
@@ -321,31 +336,44 @@ async def dry_run(src: KnowledgeSource, resolved: Resolved) -> KnowledgeSourceAu
     is counted without reading its members back. No binding reads nothing."""
     least = int(settings.knowledge_audience_admission_min_members)
     most = int(settings.knowledge_audience_admission_max_members)
-    shown = KnowledgeSourceAudienceAdmission(
+    answered = KnowledgeSourceAudienceAdmission(
         enrolments=stored_shown(resolved.enrolments),
         min_members=least,
         max_members=most,
         preview_sha256=preview_hash(src, resolved.enrolments),
     )
     if not resolved.enrolments:
-        return shown
+        return answered
     if not request_work.mark_mirrored():
         raise BackendUnavailableError("the source's copies cannot be counted here")
     pairs = [(e.bot, b) for e in resolved.enrolments for b in e.bindings]
+    judged = {(b.group, b.accountable) for _, b in pairs}
     mirror = await live_mirror(src.org, src.namespace)
     bound = source_access.membership_bound_s(src)
     with private_work():
-        groups = await _groups(src, mirror, {b.group for _, b in pairs}, most, bound)
+        groups = await _groups(src, mirror, {group for group, _ in judged}, most, bound)
         members = {m for g in groups.values() for m in g.members or ()}
-        people = sorted(members | {b.accountable for _, b in pairs})
+        # The word a user erasure leaves in a person's place is no one to judge.
+        people = sorted((members | {a for _, a in judged}) - {admission.ERASED})
         presence = await _presence(src, people) if src.access == domain.OBSERVED_ACCESS else None
-        counted = await _counted(src, mirror, people, bound, presence)
+        work = len(people) + sum(len(g.members or ()) for g in groups.values()) + len(judged)
+        counted = await _counted(src, mirror, people, bound, presence, work)
+    tallies = {(g, a): _tally(groups[g], a, counted) for g, a in judged}
     previews = [
-        _preview(bot, b, groups[b.group], counted, presence, resolved, least, most)
+        _preview(
+            bot,
+            b,
+            groups[b.group],
+            tallies[b.group, b.accountable],
+            presence,
+            resolved,
+            least,
+            most,
+        )
         for bot, b in pairs
     ]
     bots = [await _bot_preview(src.org, e.bot) for e in resolved.enrolments]
-    return shown.model_copy(update={"bindings": previews, "bots": bots})
+    return answered.model_copy(update={"bindings": previews, "bots": bots})
 
 
 async def _groups(
@@ -364,17 +392,15 @@ async def _groups(
     declared = {key: src.group_evidence} if src.group_evidence.org else {}
     asked, routes = await source_access.evidence_asked(src.org, wanted, declared)
     read = await access_store.group_member_lists(src.org, asked, most=most)
-    rows = as_declared(read, routes, declared.keys())
     at = source_access.now()
+    by_name: dict[str, list[Mapping[str, Any]]] = {}
+    for r in as_declared(read, routes, declared.keys()):
+        if (r["namespace"], r["source_id"]) == key and not r["deleted"]:
+            if fresh(r["read_at"], at, bound_s):
+                by_name.setdefault(r["group"], []).append(r)
     out: dict[str, _Group] = {}
     for group, name in names.items():
-        current = [
-            r
-            for r in rows
-            if (r["namespace"], r["source_id"], r["group"]) == (*key, name)
-            and not r["deleted"]
-            and fresh(r["read_at"], at, bound_s)
-        ]
+        current = by_name.get(name, [])
         if not current:
             out[group] = _Group(None, None)
             continue
@@ -395,7 +421,7 @@ class _Presence:
     fresh: frozenset[str]
 
     def presents(self, person: str) -> bool:
-        return not self.fresh.isdisjoint(self.spellings[person])
+        return not self.fresh.isdisjoint(self.spellings.get(person, ()))
 
 
 async def _presence(src: KnowledgeSource, people: Sequence[str]) -> _Presence:
@@ -427,11 +453,14 @@ async def _counted(
     people: Sequence[str],
     bound_s: int,
     presence: _Presence | None,
+    work: int,
 ) -> _Counted:
+    """The source's distinct lists, each with whom of `people` it admits; None past
+    LISTS_MAX lists, or past JUDGED_MAX judgements of `work` each."""
     if not mirror:
         return []
     rows = await access_store.distinct_lists(src.org, mirror, src.source_id, most=LISTS_MAX)
-    if rows is None:
+    if rows is None or len(rows) * work > JUDGED_MAX:
         return None
     lists: list[AccessList] = [from_json(str(r.get("access_json") or "")) for r in rows]
     counts = [int(r["n"]) for r in rows]
@@ -446,7 +475,6 @@ async def _counted(
             people,
             evidence=src.group_evidence,
             bound_s=bound_s,
-            identities={},
         )
     if admitted is None:
         return None
@@ -461,31 +489,60 @@ async def _observed_admitted(
     presence: _Presence,
 ) -> list[frozenset[str]]:
     """For each observed list, which of `people` it admits: a person its presenter set
-    names who presents with a fresh listing, as a read admits an observed copy."""
+    names who presents with a fresh listing, as a read admits an observed copy. Each list
+    costs the spellings its set names, never the people asked."""
     sets = await presenter_store.sets_holding(
         src.org,
         mirror,
         {a.presenters for a in lists if a.presenters},
         {s for named in presence.spellings.values() for s in named},
     )
-    out: list[frozenset[str]] = []
-    for access in lists:
-        named = sets.get(access.presenters, set()) if access.presenters else set()
-        out.append(
-            frozenset(
-                p
-                for p in people
-                if presence.presents(p) and not named.isdisjoint(presence.spellings[p])
-            )
-        )
-    return out
+    named_by: dict[str, set[str]] = {}
+    for person in people:
+        if presence.presents(person):
+            for spelling in presence.spellings[person]:
+                named_by.setdefault(spelling, set()).add(person)
+    return [
+        frozenset(p for s in sets.get(access.presenters, ()) for p in named_by.get(s, ()))
+        for access in lists
+    ]
+
+
+@dataclass(frozen=True, slots=True)
+class _Tally:
+    """What one group and accountable person admit of the counted copies: every copy,
+    those whose list admits every member, the accountable person, and both; None when
+    the copies were not counted, or the members not read."""
+
+    items: int | None
+    members: int | None
+    accountable: int | None
+    both: int | None
+
+
+def _tally(group: _Group, accountable: str, counted: _Counted) -> _Tally:
+    if counted is None:
+        return _Tally(None, None, None, None)
+    items = sum(n for n, _ in counted)
+    # `in` is false for ERASED, whom no list's admitted people hold.
+    on = sum(n for n, admitted in counted if accountable in admitted)
+    if group.members is None:
+        return _Tally(items, None, on, None)
+    everyone = frozenset(group.members)
+    held = [(n, admitted) for n, admitted in counted if everyone <= admitted]
+    return _Tally(
+        items,
+        sum(n for n, _ in held),
+        on,
+        sum(n for n, admitted in held if accountable in admitted),
+    )
 
 
 def _preview(
     bot: str,
     binding: Binding,
     group: _Group,
-    counted: _Counted,
+    tally: _Tally,
     presence: _Presence | None,
     resolved: Resolved,
     least: int,
@@ -505,25 +562,19 @@ def _preview(
     )
     if state == "not_read_yet":
         warnings.append("conversation_not_read_yet")
-    accountable = binding.accountable
-    items = items_members = items_accountable = items_admitted = None
-    if counted is None:
+    elif state not in ("", "private"):
+        # Its synced member list did not read, so no read finds it within the group.
+        warnings.append("conversation_unreadable")
+    if binding.accountable == admission.ERASED:
+        warnings.append("accountable_erased")
+    if tally.items is None:
         warnings.append("items_uncounted")
-    else:
-        items = sum(n for n, _ in counted)
-        items_accountable = sum(n for n, admitted in counted if accountable in admitted)
-        if members is not None:
-            everyone = set(members)
-            items_members = sum(n for n, admitted in counted if everyone <= admitted)
-            both = sum(n for n, admitted in counted if everyone | {accountable} <= admitted)
-            if both < items_members:
-                warnings.append("accountable_reads_fewer")
-            items_admitted = both if within else 0
-        else:
-            items_admitted = 0
+    elif tally.both is not None and tally.members is not None and tally.both < tally.members:
+        warnings.append("accountable_reads_fewer")
+    items_admitted = None if tally.items is None else tally.both if within else 0
     members_presenting = accountable_presenting = None
     if presence is not None:
-        accountable_presenting = presence.presents(accountable)
+        accountable_presenting = presence.presents(binding.accountable)
         if not accountable_presenting:
             warnings.append("accountable_not_presenting")
         if members is not None:
@@ -538,10 +589,10 @@ def _preview(
         members_within_bounds=within,
         members_presenting=members_presenting,
         accountable_presenting=accountable_presenting,
-        items=items,
+        items=tally.items,
         items_admitted=items_admitted,
-        items_members=items_members,
-        items_accountable=items_accountable,
+        items_members=tally.members,
+        items_accountable=tally.accountable,
         warnings=warnings,
     )
 

@@ -5786,9 +5786,10 @@ async def _set_audience_admission(
     answers what each binding admits and the hash a confirm sends, and a change that adds
     a binding needs it (`preview_required`, `preview_changed`). The confirm checks the
     bindings against the row read under the lease, so one another administrator removed
-    meanwhile is checked as an added one. An enrolment is stored only once every live
-    process keeps it (`AUDIENCE_ADMISSION_MIGRATION`); clearing them writes no new
-    shape."""
+    meanwhile is checked as an added one. A binding is added only once every live
+    process keeps the key (`AUDIENCE_ADMISSION_MIGRATION`): an older build's rewrite drops
+    it, which leaves a removal narrower still, so a change that only removes waits for
+    none."""
     from server.knowledge.app import audience_admission  # it imports this module
 
     if domain.is_worker_source(src) and not domain.is_assigned(src):
@@ -5796,7 +5797,7 @@ async def _set_audience_admission(
     domain.changed_alone(input, _ADMISSION_CALL, reason="audience_admission_alone")
     await require_source_admin(input.org, input.namespace, refused=_ADMISSION_ADMIN)
     if input.dry_run:
-        resolved = await _admission_resolved(src, sent)
+        resolved = await _admission_resolved(src, sent, preview=True)
         return KnowledgeSourceUpdateOutput(
             name=src.name,
             audience_admission=await audience_admission.dry_run(src, resolved),
@@ -5804,7 +5805,7 @@ async def _set_audience_admission(
         )
     async with sources_lease(input.org, input.namespace):
         fresh = await fresh_under_lease(src, "knowledge.source.update")
-        wanted = (await _admission_resolved(fresh, sent)).enrolments
+        wanted = (await _admission_resolved(fresh, sent, preview=False)).enrolments
         if fresh.audience_admission != wanted or fresh.audience_admission_unread:
             if admission_domain.widens(fresh.audience_admission, wanted):
                 widening.require_preview(
@@ -5832,17 +5833,17 @@ async def _set_audience_admission(
 
 
 async def _admission_resolved(
-    src: KnowledgeSource, sent: Sequence[KnowledgeSourceAudienceEnrolment]
+    src: KnowledgeSource, sent: Sequence[KnowledgeSourceAudienceEnrolment], *, preview: bool
 ) -> Resolved:
-    """`audience_admission.resolve` of `sent` on `src`, on a source that takes an
-    enrolment unless `sent` clears them, and once every live process keeps the key when
-    it enrols a bot."""
+    """`audience_admission.resolve` of `sent` on `src` (with `preview`, for its dry run),
+    on a source that takes an enrolment unless `sent` clears them, and once every live
+    process keeps the key when it adds a binding."""
     from server.knowledge.app import audience_admission  # it imports this module
 
     if sent:
         audience_admission.require_admits(src)
-    resolved = await audience_admission.resolve(src, sent)
-    if resolved.enrolments:
+    resolved = await audience_admission.resolve(src, sent, preview=preview)
+    if admission_domain.widens(src.audience_admission, resolved.enrolments):
         await source_gates.require_fleet(admission_domain.AUDIENCE_ADMISSION_MIGRATION)
     return resolved
 
@@ -8258,6 +8259,32 @@ async def retire_frozen_sources(org: str, namespaces: list[str]) -> int:
     await catalog_store.delete_namespaces(org, namespaces)
     await unread_store.delete_namespaces(org, namespaces)
     return retired
+
+
+async def forget_accountable(org: str, spellings: Collection[str]) -> int:
+    """A user erasure's rewrite of every binding of the org's sources whose accountable
+    person one of the lower-cased `spellings` names (`domain.accountable_forgotten`): each
+    namespace holding one under its sources lease, its rows read again under it, so no
+    update that read a row before the rewrite writes the person back. In the registry of
+    the deployment's authority. How many rows were rewritten."""
+    held = await store.admission_holders(org)
+    named = sorted({s.namespace for s in held if domain.accountable_forgotten(s, spellings)})
+    written = 0
+    for namespace in named:
+        async with sources_lease(org, namespace):
+            with sequential_reads():
+                fresh = await store.latest_by_id(
+                    org, [s.source_id for s in held if s.namespace == namespace]
+                )
+            rows = [
+                row
+                for s in fresh
+                if s.namespace == namespace
+                and (row := domain.accountable_forgotten(s, spellings)) is not None
+            ]
+            await store.write_erased(rows)
+            written += len(rows)
+    return written
 
 
 async def _wait_until_free(lease_name: str, deadline: float, busy: str) -> None:

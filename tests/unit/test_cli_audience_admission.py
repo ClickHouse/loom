@@ -75,8 +75,8 @@ def test_the_dry_run_prints_what_each_binding_admits_and_the_confirm(
     assert sent == [{**CALL, "audience_admission": enrolments, "dry_run": True}]
     err = capsys.readouterr().err.splitlines()
     assert err[:2] == [
-        "desk-bot group:eng in C0ENG: 1 member(s), outside 2-50: admits nothing; "
-        "0 of 9 item(s) admitted",
+        "desk-bot · group:eng in C0ENG: 1 member (a binding allows 2 to 50: admits "
+        "nothing); 0 of 9 items admitted",
         "  warnings: group_too_small",
     ]
     assert f"Confirm with --preview-sha256 {HASH} in place of --dry-run." in err[-1]
@@ -104,6 +104,24 @@ def test_the_dry_run_prints_the_presenters_and_the_accountable_persons_state(
     binding |= {"members_presenting": None, "accountable_presenting": None}
     assert run_source([*UPDATE, *spec]) == 0
     assert capsys.readouterr().err.splitlines()[1] == "  ann is on 5 of 9 items' lists"
+
+
+def test_a_group_that_does_not_resolve_has_no_bounds_and_an_unreadable_conversation_warns(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a group with no members read is said to lie outside the bounds, which
+    has no count to compare, or the card's words differ (`bindingLine`)."""
+    answer = _preview()
+    (binding,) = answer["audience_admission"]["bindings"]
+    binding |= {"members": None, "conversation_state": "members_unread"}
+    binding |= {"warnings": ["group_unresolved", "conversation_unreadable"]}
+    answer_every_call(monkeypatch, 200, answer)
+    spec = ["--audience-admission", "desk-bot=group:eng@C0ENG", "--dry-run"]
+    assert run_source([*UPDATE, *spec]) == 0
+    assert capsys.readouterr().err.splitlines()[:2] == [
+        "desk-bot · group:eng in C0ENG: members unknown; 0 of 9 items admitted",
+        "  warnings: group_unresolved, conversation_unreadable",
+    ]
 
 
 def test_clearing_sends_no_enrolment(

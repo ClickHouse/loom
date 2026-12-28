@@ -26376,17 +26376,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       or `host_enforced` and an accountable person's login handle. N-1 reads none of it, and
       its rewrite of a source holding its own credential builds the options from the fields
       it knows and drops it, while a worker row keeps it in its history options and N-1's
-      re-sent assignment keeps those bytes. So N stores an enrolment only once every live
-      process reports the migration: before that, `knowledge.source.update` with a
-      non-empty `audience_admission`, its dry run included, answers 503 `OVERLOADED`
-      `rollout_incomplete` with a 30-second retry; `[]`, which clears them, does not wait.
+      re-sent assignment keeps those bytes. So N adds a binding only once every live
+      process reports the migration: before that, `knowledge.source.update` whose
+      `audience_admission` adds one, its dry run included, answers 503 `OVERLOADED`
+      `rollout_incomplete` with a 30-second retry. A change that only keeps or removes
+      bindings, `[]` included, does not wait: N-1 dropping what is left narrows it further.
       N-1 names `audience_admission` in `ignored_args`. Neither build serves a per-item
       item under an audience on an enrolment alone, so a mixed fleet admits nothing wider
       than either build. A rollback leaves the key in place until an older build rewrites
       the row; N reads it again on the next upgrade, and a value that does not read enrols
       no bot. `tests/unit/test_schema_baseline.py` checks that the constant names the
-      migration and `tests/unit/test_audience_admission_update.py` that an enrolment waits
-      for the mark; the mixed-version gate does not check this rule.
+      migration and `tests/unit/test_audience_admission_update.py` that an added binding
+      waits for the mark and a removal does not; the mixed-version gate does not check
+      this rule.
 
 ## What checks them
 

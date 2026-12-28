@@ -4484,8 +4484,8 @@ per-item item.
   MCP refuses the field (`OP_NOT_ON_MCP`), so no agent enrols a bot or picks the people
   it answers for. The accountable person defaults to that admin and must be an active
   Loom person of the org: an account with a verified address that SCIM has not
-  deactivated. A binding with no conversation and no `host_enforced`, or with an
-  accountable person who is not one, answers 422 `binding_incomplete`.
+  deactivated, never `<erased>`. A binding with no conversation and no `host_enforced`,
+  or with an accountable person who is not one, answers 422 `binding_incomplete`.
 - **The conversation is private.** It is read from the chat source of the collection
   that holds it: one its source reports public, joinable or a group conversation
   answers 422 `conversation_not_private`, and one that no private chat source holds
@@ -4509,11 +4509,20 @@ per-item item.
   widening and each removed one as restrictive, naming the bot, group and conversation
   and the accountable person only by a digest. The audit row names how many bots and
   bindings, how many are host-enforced and a digest of the whole, never a person.
-- **The enrolments live in the source's options.** They are written only once every live
-  process keeps the key, since an older build's rewrite of the source would drop them
-  ([rolling upgrades](rolling-upgrades.md), rule 1050). The accountable person's login
-  handle stays until the binding is removed, and a namespace erasure that retires the
-  source clears them with its `reads_as` mapping.
+- **The enrolments live in the source's options.** A binding is added only once every
+  live process keeps the key, since an older build's rewrite of the source would drop it
+  ([rolling upgrades](rolling-upgrades.md), rule 1050); a removal, which such a rewrite
+  only narrows further, waits for none. A namespace erasure that retires the source
+  clears them with its `reads_as` mapping.
+- **A user erasure takes the accountable person's name.** It writes `<erased>` in place
+  of the user wherever a binding names them as its accountable person, on every source
+  of the org, under each namespace's sources lease, in the registry of the deployment's
+  authority (`knowledge_sources.forget_accountable`). The binding stays, so its admins
+  see that it lost its person, and admits nothing: `<erased>` names no person, and the
+  dry run counts no item for it (`accountable_erased`). Naming another person is an added
+  binding, which the confirm checks.
+  Under the Postgres authority the registry rows are heads, and the step runs again
+  whenever the erasure is replayed after a restore.
 
 ## Prompt safety
 

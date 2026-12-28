@@ -8,13 +8,15 @@ answers to the group names no conversation and says so (`host_enforced`). The so
 its enrolments under AUDIENCE_ADMISSION in its options, each bot once with its bindings
 sorted, written only once every live process keeps the key (AUDIENCE_ADMISSION_MIGRATION):
 an older build's rewrite of the row drops it. A stored value that does not read admits
+nothing. A user erasure writes ERASED in place of the accountable person it erases
+(`accountable_erased`): no login handle spells it, so the binding stays and admits
 nothing. Pure: no I/O.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from collections.abc import Collection, Iterable, Mapping
+from dataclasses import dataclass, replace
 from typing import Any, Final
 
 AUDIENCE_ADMISSION: Final = "audience_admission"
@@ -28,6 +30,10 @@ MAX_BOTS: Final = 20
 MAX_BINDINGS: Final = 50
 # not a setting: a conversation's id as a chat source names it
 CONVERSATION_RE: Final = r"^[A-Za-z0-9_-]{0,64}$"
+# What a user erasure writes in place of a binding's accountable person, the word it writes
+# over each identifier it scrubs (`erasure.domain.scopes.ERASED`, which imports this
+# package): no login handle spells it.
+ERASED: Final = "<erased>"
 
 
 @dataclass(frozen=True, slots=True, order=True)
@@ -115,6 +121,23 @@ def parse(value: object) -> tuple[Enrolment, ...] | None:
     return normalized(out)
 
 
+def accountable_erased(
+    enrolments: Iterable[Enrolment], spellings: Collection[str]
+) -> tuple[Enrolment, ...]:
+    """`enrolments` with ERASED in place of each accountable person whom one of the
+    lower-cased `spellings` names, normalized: the bindings stay, and admit nothing."""
+    return normalized(
+        Enrolment(
+            e.bot,
+            tuple(
+                replace(b, accountable=ERASED) if b.accountable.lower() in spellings else b
+                for b in e.bindings
+            ),
+        )
+        for e in enrolments
+    )
+
+
 def pairs(enrolments: Iterable[Enrolment]) -> frozenset[tuple[str, Binding]]:
     """Each (bot, binding) the enrolments hold."""
     return frozenset((e.bot, b) for e in enrolments for b in e.bindings)
@@ -130,11 +153,13 @@ __all__ = [
     "AUDIENCE_ADMISSION",
     "AUDIENCE_ADMISSION_MIGRATION",
     "CONVERSATION_RE",
+    "ERASED",
     "GROUP_PREFIX",
     "MAX_BINDINGS",
     "MAX_BOTS",
     "Binding",
     "Enrolment",
+    "accountable_erased",
     "normalized",
     "pairs",
     "parse",

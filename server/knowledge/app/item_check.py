@@ -52,6 +52,7 @@ a read.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
@@ -467,45 +468,59 @@ async def lists_admitting(
     *,
     evidence: GroupEvidence,
     bound_s: int,
-    identities: dict[str, ReaderIdentity | None],
 ) -> list[frozenset[str]] | None:
     """For each of `lists`, access lists of one source's copies (`key`: its mirror and
     source id, `evidence` its group evidence declaration), which of `people` (subjects or
     verified addresses) it admits, as a fetch of a copy under it admits a reader: by
     owner, email, domain, or a group whose membership was read within `bound_s` (the
     source's, `source_access.membership_bound_s`; 0 trusts none) and that the source's
-    over-cap row does not hold back. Every person and owner is resolved in one batch, and
-    `identities` holds those a caller resolved and takes those this resolves; the groups
-    are read once for every person. It decides a count only: nothing is served or
-    recorded. None when the evidence could not be read."""
+    over-cap row does not hold back. Every person and owner is resolved in one batch and
+    the groups are read once for every person (`_group_rows`); the judging, which grows
+    as people times lists, runs on a worker thread. It decides a count only: nothing is
+    served or recorded. None when the evidence could not be read."""
     wanted = list(dict.fromkeys(people))
     if not lists or not wanted:
         return [frozenset() for _ in lists]
+    evidence_of = [(access, key) for access in lists]
+    named = sorted({a.owner for a in lists if a.owner})
     try:
         with ch.decision_reads(), ch.sequential_reads(), private_work():
-            named = sorted({a.owner for a in lists if a.owner})
-            if asked_for := [s for s in dict.fromkeys([*wanted, *named]) if s not in identities]:
-                identities.update(await reader_identity.resolve_readers(org, asked_for))
+            identities = await reader_identity.resolve_readers(
+                org, list(dict.fromkeys([*wanted, *named]))
+            )
             emails = frozenset(e for p in wanted if (r := identities.get(p)) for e in r.emails)
-            triples = sorted({(*key, g) for a in lists for g in a.groups})
             declared = {key: evidence} if evidence.org else {}
             rows, asked = (
-                await source_access.org_groups(org, triples, declared, emails, named=True)
-                if triples and emails and bound_s > 0
-                else ([], [])
+                await _group_rows(org, evidence_of, declared, emails) if bound_s > 0 else ([], [])
             )
     except Exception as e:  # noqa: BLE001 — unreadable evidence counts nothing: a preview
         log.warning("list check of org %s unread: %s", log_value(org), error_summary(e))
         return None
     owners = {o: r.subject for o in named if (r := identities.get(o)) is not None}
     at = source_access.now()
+    return await asyncio.to_thread(
+        _lists_judged, evidence_of, wanted, identities, (rows, asked, owners), at, bound_s
+    )
+
+
+def _lists_judged(
+    evidence: Sequence[_Evidence],
+    people: Sequence[str],
+    identities: Mapping[str, ReaderIdentity | None],
+    read: tuple[list[dict[str, Any]], list[_Group], Mapping[str, str]],
+    at: datetime,
+    bound_s: int,
+) -> list[frozenset[str]]:
+    """`lists_admitting`'s judging, pure: for each of `evidence`, which of `people` it
+    admits, from the membership rows, the groups asked and the owners `read` holds."""
+    rows, asked, owners = read
     members = _Membership.of(rows, asked)
-    admitted: list[set[str]] = [set() for _ in lists]
-    for person in wanted:
+    admitted: list[set[str]] = [set() for _ in evidence]
+    for person in people:
         reader = identities.get(person)
         held = members.admitting(reader, at, bound_s) if reader is not None else {}
-        for i, access in enumerate(lists):
-            if _admits_all([(access, key)], reader, held, owners):
+        for i, item in enumerate(evidence):
+            if _admits_all([item], reader, held, owners):
                 admitted[i].add(person)
     return [frozenset(a) for a in admitted]
 
