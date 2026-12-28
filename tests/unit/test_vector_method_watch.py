@@ -1368,23 +1368,24 @@ def test_a_shadow_is_reported_under_its_target_with_scope_derived(world: World) 
     assert not any("~" in w.namespace for w in world.written)
 
 
-def test_a_documents_shadow_is_judged_on_its_own_scan_and_told_no_other(
+def test_a_documents_shadow_is_judged_on_the_scan_of_its_copy_and_told_no_method(
     world: World, fresh_watch: None
 ) -> None:
-    """A documents shadow serves the scan of `loom.chunks`, `exact` where that column
-    carries no codec though the copy's does: past the report share of the exact threshold
-    it is judged on `exact` and told no method, where the class's `codes_first`, which a
-    set on the scope reads as `exact` again, would change nothing it reads."""
+    """The documents copy holds a shadow's chunks, so its scope serves the copy's
+    `codes_first`: the report share of the exact threshold leaves it unlisted, and past
+    that share of the scan threshold it is judged on `codes_first` and told no method."""
     codes_state.set_coded({"loom.chunk_ivf.embedding"})
-    assert (methods.class_scan("documents"), methods.shadow_scan("documents")) == (
-        "codes_first",
-        "exact",
-    )
-    rows = int(0.9 * thresholds.exact_rows("documents"))
-    world.sizes = [store.Sized("documents", "acme", "support~derived", "", rows, graphed=False)]
+    assert methods.shadow_scan("documents") == methods.class_scan("documents") == "codes_first"
+    slot = "support", "threshold/documents/derived"
+    exact, scan = (int(0.9 * f("documents")) for f in (thresholds.exact_rows, thresholds.scan_rows))
+    assert exact < scan
+    world.sizes = [store.Sized("documents", "acme", "support~derived", "", exact, graphed=False)]
     run(world)
-    row = written(world)["support", "threshold/documents/derived"]
-    assert (row.detail["configured"], row.detail["serving"]) == ("exact", "exact")
+    assert slot not in written(world)
+    world.sizes = [store.Sized("documents", "acme", "support~derived", "", scan, graphed=False)]
+    run(world)
+    row = written(world)[slot]
+    assert (row.detail["configured"], row.detail["serving"]) == ("codes_first", "codes_first")
     assert (row.value, row.detail["share"], row.detail["binding"]) == (
         "report",
         0.9,
@@ -1392,7 +1393,7 @@ def test_a_documents_shadow_is_judged_on_its_own_scan_and_told_no_other(
     )
     assert row.detail["recommended"] == []
     (entry,) = _report(world, org="acme").entries
-    assert (entry.scope, entry.serving, entry.recommended) == ("derived", "exact", [])
+    assert (entry.scope, entry.serving, entry.recommended) == ("derived", "codes_first", [])
 
 
 def test_memorys_derived_scope_is_told_no_method(

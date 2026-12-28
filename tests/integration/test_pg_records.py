@@ -6,7 +6,8 @@ shared job takes the user's record and its half of a conflict; a redaction and t
 decision purge delete heads and scrub the jobs' copies under the record lock, waiting out
 a send in flight but not a job its writer ended; the record locks go in one order
 whatever the order given; the residue census counts heads and field rows; and a finding's
-record read judges each head by its writer's memory row at the key."""
+record read judges each head by its writer's memory row at the key and serves no head past
+its end, a kind's excepted."""
 
 from __future__ import annotations
 
@@ -590,3 +591,28 @@ async def test_a_finding_s_record_read_judges_each_head_by_its_writer_s_memory_r
         ("k-hidden", hidden, (lapsed,)),
         ("k-plain", plain, ()),
     ]
+
+
+async def test_a_finding_s_record_read_serves_no_head_past_its_end_but_a_kind_s(
+    stores: str,
+) -> None:
+    """`scoped_heads` on Postgres leaves out a head whose `valid_to` has passed and serves
+    a kind's whatever its end, as a links read and a confirmation read them. The read a
+    finding's record write makes (`include_ended`) serves all three."""
+    org = unique_org("records")
+    held = await _head(org, "k-held")
+    ended = await _head(org, "k-ended")
+    kind = await _head(org, "k-kind", schema_name="hypothesis")
+    await pg.execute(
+        "UPDATE loom.records SET valid_to = now() - interval '1 day' "
+        "WHERE org = $1 AND memory_key IN ('k-ended', 'k-kind')",
+        org,
+    )
+    keys = [(NS, "vendor", "k-held"), (NS, "vendor", "k-ended"), (NS, "hypothesis", "k-kind")]
+    every = label_scope.every_row(NS)
+
+    served = await pg_records.scoped_heads(org, keys, every)
+    written = await pg_records.scoped_heads(org, keys, every, include_ended=True)
+
+    assert sorted(h["rid"] for h in served) == sorted([held, kind])
+    assert sorted(h["rid"] for h in written) == sorted([held, ended, kind])

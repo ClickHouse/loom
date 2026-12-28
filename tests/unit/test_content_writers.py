@@ -688,6 +688,43 @@ async def test_a_release_closes_a_batch_that_did_not_land_then_writes_its_record
     assert released == [b.name] and b.key not in cw._writers.buckets
 
 
+async def _unreadable(*_a: Any) -> ch.ContentShardClient:
+    raise BackendUnavailableError("the shard cannot be read")
+
+
+@pytest.mark.parametrize("by", ["release", "hand_over"])
+async def test_a_release_that_cannot_read_its_unanswered_sends_raises_and_stops_the_renewals(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch, by: str
+) -> None:
+    renewed: list[str] = []
+    let_go: list[str] = []
+
+    async def renew(held: list[leases.RowLease]) -> set[str]:
+        renewed.extend(h.name for h in held)
+        return {h.name for h in held}
+
+    async def let_row_go(lease: leases.RowLease, *_a: Any) -> int:
+        let_go.append(lease.name)
+        return 41
+
+    monkeypatch.setattr(cw, "_shard", _unreadable)
+    monkeypatch.setattr(leases, "renew_writer_rows", renew)
+    monkeypatch.setattr(leases, "release_writer_row", let_row_go)
+    monkeypatch.setattr(leases, "hand_over_writer_row", let_row_go)
+    b = _bucket()
+    b.unanswered = cw._Unanswered(["q1"], time.monotonic())
+    with pytest.raises(BackendUnavailableError):
+        if by == "release":
+            await cw.release(b)
+        else:
+            await cw.hand_over(b.name, "next", uuid.uuid4(), HOLDER_ADDRESS)
+    # Neither released nor handed over, the row expires unrenewed: its next take waits the
+    # TTL plus the send bound, past any send still running.
+    await cw.renew_once()
+    assert let_go == [] and renewed == []
+    assert b.key not in cw._writers.buckets and cw.held_bucket(*b.key) is None
+
+
 async def test_a_failed_head_insert_answers_outcome_unknown_and_a_failed_close_writer_starting(
     fakes: _Fakes, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1166,10 +1203,19 @@ async def test_a_writer_starts_only_on_a_log_that_outlives_a_server(
 
 
 def _through(
-    monkeypatch: pytest.MonkeyPatch, app: Any = None, *, handler: Callable[..., Any] | None = None
+    monkeypatch: pytest.MonkeyPatch,
+    app: Any = None,
+    *,
+    handler: Callable[..., Any] | None = None,
+    served: bool = False,
 ) -> None:
-    """The writer client's requests sent to `app` in process, or answered by `handler`."""
-    transport = httpx.ASGITransport(app=app) if handler is None else httpx.MockTransport(handler)
+    """The writer client's requests sent to `app` in process, or answered by `handler`.
+    `served`: an error `app` raises reaches the client as the server answers it, a 500."""
+    transport = (
+        httpx.ASGITransport(app=app, raise_app_exceptions=not served)
+        if handler is None
+        else httpx.MockTransport(handler)
+    )
     monkeypatch.setattr(
         writer_client.httpx,
         "AsyncClient",
@@ -1322,6 +1368,24 @@ async def test_a_handover_on_request_stops_the_holder_and_refuses_writes_until_h
         await writer_client.forward(operation.pod_address, "acme", "team", 0, [_write()], sync=True)
     await cw.hand_back("acme", "team", 0)
     assert released == [lease.name] and operation.operations == {}
+
+
+async def test_a_handover_whose_release_fails_answers_none_and_the_holder_lets_the_row_expire(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_writer_secret", "s3cret")
+    monkeypatch.setattr(cw, "_shard", _unreadable)
+    holder = cw._Writers(pod_address=HOLDER_ADDRESS)
+    operation = cw._writers
+    cw._writers = holder
+    b = _bucket()
+    b.unanswered = cw._Unanswered(["q1"], time.monotonic())
+    cw._writers = operation
+    _through(monkeypatch, _as_holder(holder), served=True)
+    lease = leases.RowLease(b.name, ttl_s=30, holder=operation.holder)
+    # No token: the operation waits the row out (`take_for_operation`).
+    assert await writer_client.ask_hand_over(HOLDER_ADDRESS, lease, operation.pod_address) is None
+    assert holder.buckets == {} and b.stopping
 
 
 async def test_a_bulk_write_starts_every_bucket_it_runs_before_it_writes_any(

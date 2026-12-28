@@ -637,6 +637,13 @@ evidence for the action. A direct question can name a class such as
 sentence or a reference to a test run can supply context. Asking for the
 tests themselves still needs a separate search.
 
+A test can supply the context in “We switched a test to OrderPage.
+How does JobRouter decide whether to await the callback’s result?” With local Python
+sources, the SDK checks that a method on JobRouter tests, conditionally
+awaits and returns the same result. For a per-instance size limit,
+it checks the property getter and setter against the field and the
+configuration key that supplies the default.
+
 When a report names two Python classes, a conditional question can
 point to one of them. For example, “OrderPage wraps my TaxService
 during billing and the charge changes. How does TaxService compute
@@ -685,6 +692,15 @@ It ranks the files for that action without the class name. The same file
 must rank first without a tie. This check uses the optional Python parser
 and the 1 MiB limit. The SDK returns the suggestions in preview order.
 Read the methods to verify what they do.
+
+A report can also distinguish two classes when a method name says
+little about its behavior. For example, “I gave Mailbox a short tuple
+and noticed the region had no limit. Where does Ticket decide what to
+use for the missing region value?” asks about Ticket. The SDK checks a
+direct method in the live preview against the local catalog. A condition
+must use a word from the report and the method body must use the object
+in the question. For an explicit operation, the SDK checks the guarded
+call and its object. Each requested class needs its own matching method.
 
 When a report precedes both questions, a local lookup can suggest
 one file that declares both classes. Use a plain statement such as

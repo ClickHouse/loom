@@ -223,6 +223,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "drop_committed",
             "excluded_sql",
             "follow_newest",  # a head moved onto ClickHouse's row: a write
+            "head_metadata",  # a head row's metadata decoded, no statement
             "held_addresses_sql",  # a term over the key columns, no statement
             "hidden_sql",  # a term over the hidden-text columns, no statement
             "holds_hidden_sql",  # a term over the hidden-text columns, no statement
@@ -653,6 +654,10 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.speaker_documents.load_deleted": "erasure",
     "knowledge.app.speaker_documents.owed_heads": "erasure",
     "knowledge.app.speaker_documents.unpublished_heads": "erasure",
+    # A publish's pin refusal reads the labels of addresses its pins just resolved through
+    # `document_reads.document_heads`, which applied the bound, and answers only whether
+    # one is a rolling source's copy.
+    "knowledge.app.suite_pins._refuse_rolling": "count",
     # The turn backfill reads a source's stored transcripts to map them, and to apply the
     # namespace's speaker suppression and attribution opt-out list to the maps: a
     # recording or Drive source's copies are never withheld.

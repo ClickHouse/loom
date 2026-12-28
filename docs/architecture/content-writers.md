@@ -72,13 +72,15 @@ past.
   unanswered send ends, a batch that did not land is closed ([epochs](#epochs)), the
   closing record is written, and the row goes back to the released form
   (`WRITER_RELEASE`), so the next take under synchronous durability waits for nothing. A
-  lease not released by then expires.
+  lease not released by then expires. A release that fails stops the renewals all the
+  same: the row expires, and its next take waits the full wait.
 - **Handover.** An operation that needs a namespace's writers stopped (a move, a restore, a
   change of bucket count, a namespace erasure) asks each holder over the listener to hand
   its lease over (`take_for_operation`): the holder stops as at a release and writes the
   successor's holder, nonce and address with a new token (`WRITER_HAND_OVER`), and the
-  operation needs no wait. A holder that does not answer within the TTL is waited out,
-  and the operation takes the lease with the full wait. While an operation holds the
+  operation needs no wait. A holder that does not answer within the TTL, or whose stop
+  fails and answers an error, is waited out, and the operation takes the lease with the
+  full wait. While an operation holds the
   lease, a write forwarded to it answers `writer_starting`. Its hand-back releases the row.
 - **Sweep.** The leader's lease sweep (`ROW_SWEEP`) leaves rows named `content-writer:*`:
   a released row stays until its namespace's deletion deletes it, so a namespace idle for
@@ -263,8 +265,9 @@ lost with a server. A take reads the old holder's last row under sequential cons
 SharedMergeTree, or after `SYSTEM SYNC REPLICA … LIGHTWEIGHT` on ReplicatedMergeTree.
 
 Rows leave with their day's part 8 days on (the 7-day backup window and a day), with no
-mutation. A content namespace's drop deletes its rows by `(org_id, ns_id)` and an org's
-deletion every row of its `org_id`; a document's or a user's rows leave with the TTL.
+mutation. A document's or a user's rows leave with the TTL. The erasure step that deletes a
+content namespace's rows by `(org_id, ns_id)`, and every row of a deleted org's `org_id`
+(`content.drop`), is not built yet: until it is, those rows leave with the TTL too.
 
 ## Forwarding
 

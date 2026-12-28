@@ -30,7 +30,7 @@ from server.knowledge.api.models_sources import KnowledgeSourceOverlap
 from server.knowledge.app import source_covering, source_draw
 from server.knowledge.domain.source_passes import counts_shown
 from server.knowledge.domain.sources import (
-    MIRRORED_ACCESS,
+    MIRROR_ACCESS,
     KnowledgeSource,
     copy_tag,
     mirror_uri_suffix,
@@ -107,17 +107,17 @@ async def _counted(
     """{other registration's source id: items it and `src` both hold} for the other
     central registrations of `tenant`, the first MAX_REGISTRATIONS by namespace and name:
     `found`, those a connected turn's cover read, else read here; no statement when there
-    are none. None while `src` is mirrored and `mirror` unknown."""
+    are none. None while `src` keeps its copies in the mirror and `mirror` is unknown."""
     own = _copies(src, mirror)
     if own is None:
         return None
     from server.knowledge.app import mirrors  # it imports this module through sources
 
     if found is None:
-        found = await source_covering.registrations_of(src.org, tenant)
+        found = await source_covering.tenant_registrations(src.org, tenant)
     others = [r for r in found if r.source_id != src.source_id][:MAX_REGISTRATIONS]
     homes = await mirrors.single_live_mirrors(
-        src.org, (r.namespace for r in others if r.access == MIRRORED_ACCESS)
+        src.org, (r.namespace for r in others if r.access in MIRROR_ACCESS)
     )
     counts: dict[str, int] = {}
     for other in others:
@@ -129,9 +129,9 @@ async def _counted(
 
 def _copies(src: KnowledgeSource, mirror: str) -> documents.CopySet | None:
     """Where `src`'s live copies are and how its addresses end: its namespace, or for a
-    mirrored source `mirror`, its namespace's mirror; None for a mirrored one whose
-    mirror is not known."""
-    if src.access != MIRRORED_ACCESS:
+    source whose copies live in the mirror (`MIRROR_ACCESS`) `mirror`, its namespace's
+    mirror; None for such a source whose mirror is not known."""
+    if src.access not in MIRROR_ACCESS:
         return documents.CopySet(src.namespace, copy_tag(src), "")
     if not mirror:
         return None

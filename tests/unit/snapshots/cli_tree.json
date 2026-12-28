@@ -58491,6 +58491,7 @@
                 "json",
                 "progress",
                 "unread",
+                "presentable",
                 "unresolved"
                ]
               }
@@ -58501,7 +58502,8 @@
                "dests": [
                 "json",
                 "progress",
-                "unread"
+                "unread",
+                "presentable"
                ]
               }
              ],
@@ -58641,6 +58643,21 @@
                "type": null,
                "required": false,
                "help": "Print a table of what each source's last complete full listing did not read, by reason, instead; an admin of the namespace is shown the counts",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--presentable"
+               ],
+               "dest": "presentable",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Print a table of the observed sources on every collection you read, with your presenter state, instead, then the notice a present confirms: the sources you may present your own connected account to in the dashboard's Settings → Connected accounts",
                "metavar": null
               },
               {
@@ -59377,12 +59394,13 @@
                "const": null,
                "choices": [
                 "namespace",
-                "mirrored"
+                "mirrored",
+                "observed"
                ],
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "Who reads the copies, chosen here and kept by every update: namespace, every reader of the namespace; mirrored, only the readers each copy's upstream permission list admits, for a kind whose release proves it keeps them (gdrive). Left out: namespace, or what the kind's private options set",
+               "help": "Who reads the copies, chosen here and kept by every update: namespace, every reader of the namespace; mirrored, only the readers each copy's upstream permission list admits, for a kind whose release proves it keeps them (gdrive); observed, only the readers who presented their own account and whose last listing held the item, for a kind whose release proves it lists per person. Left out: namespace, or what the kind's private options set",
                "metavar": null
               },
               {
@@ -60052,6 +60070,7 @@
                 "acknowledge_wide_credential",
                 "kind_option",
                 "rolling_days",
+                "terms_attestation",
                 "declared_rps",
                 "burst",
                 "class_rps",
@@ -60843,8 +60862,23 @@
                "nargs": null,
                "type": "builtins:int",
                "required": false,
-               "help": "gdrive: the rolling window, 2 to 30 days: each copy is derived again before it is N days old (kind_options.rolling_days)",
+               "help": "gdrive: the rolling window, 2 to 30 days, or to 365 with a terms attestation: each copy is derived again before it is N days old (kind_options.rolling_days)",
                "metavar": "N"
+              },
+              {
+               "option_strings": [
+                "--terms-attestation"
+               ],
+               "dest": "terms_attestation",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "gdrive, an org admin: record the content owner's written permission, named by where it is kept, which lifts the source's 30-day limit on keeping copies; '' withdraws it, with --rolling-days 30 or less when the window is longer (kind_options.terms_attestation)",
+               "metavar": "REFERENCE"
               },
               {
                "option_strings": [
@@ -66602,7 +66636,7 @@
             },
             {
              "dest": "remove",
-             "help": "Retire a source: its row goes inactive and its credential is cleared. The copies of a mirrored source and of one assigned to a worker subject always go; for an assigned source the answer's documents_pending counts those still live (knowledge.source.remove).",
+             "help": "Retire a source: its row goes inactive and its credential is cleared. The copies of a mirrored source and of one assigned to a worker subject always go; for an assigned source the answer's documents_pending counts those still live. Removing a rolling Drive source deletes every copy it wrote for good, whatever --delete-documents says (knowledge.source.remove).",
              "metavar": "remove"
             },
             {

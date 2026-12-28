@@ -16,13 +16,13 @@ may get is its [source contract](source-contract.md).
 
 ## What changes
 
-| Today                                                                                                  | With this design                                                                                                                                                                                                |
-| ------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A source holds 1 to 20 folders, projects, pages or databases, and no op changes its `config`.          | A source holds up to 300 items of mixed types, given as links or ids, and `knowledge.source.update` adds and removes them ([items](#items-and-links)).                                                          |
-| One shared credential per source, typed by an admin.                                                   | A shared credential, a person's own connected account, or a delegated service account that reads many people's drives ([credentials](#credentials)).                                                            |
-| Every reader of the namespace reads every synced document.                                             | A source's `access` is `namespace` or `mirrored`; a mirrored document is shown only to a reader the store says may read it ([access](#access-follows-the-source)).                                              |
-| A `linear` source reads project documents only.                                                        | A `linear` source reads its teams' issues with comments, projects, project updates and, on a restricted namespace, customer requests ([tracker teams](#tracker-teams-and-workspaces)).                          |
-| A `recording` source reads meeting-store transcripts (`meet`) or cloud-recording transcripts (`zoom`). | Meeting notes and transcripts that the meeting store saves to the shared-folder store come in through a `gdrive` source; `recording` keeps `zoom` only ([meetings](#meetings-through-the-shared-folder-store)). |
+| Today                                                                                                  | With this design                                                                                                                                                                                                                                  |
+| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A source holds 1 to 20 folders, projects, pages or databases, and no op changes its `config`.          | A source holds up to 300 items of mixed types, given as links or ids, and `knowledge.source.update` adds and removes them ([items](#items-and-links)).                                                                                            |
+| One shared credential per source, typed by an admin.                                                   | A shared credential, a person's own connected account, or a delegated service account that reads many people's drives ([credentials](#credentials)).                                                                                              |
+| Every reader of the namespace reads every synced document.                                             | A source's `access` is `namespace`, `mirrored` or `observed`; a mirrored document is shown only to a reader the store says may read it, and an observed one only to a presenter whose own listing held it ([access](#access-follows-the-source)). |
+| A `linear` source reads project documents only.                                                        | A `linear` source reads its teams' issues with comments, projects, project updates and, on a restricted namespace, customer requests ([tracker teams](#tracker-teams-and-workspaces)).                                                            |
+| A `recording` source reads meeting-store transcripts (`meet`) or cloud-recording transcripts (`zoom`). | Meeting notes and transcripts that the meeting store saves to the shared-folder store come in through a `gdrive` source; `recording` keeps `zoom` only ([meetings](#meetings-through-the-shared-folder-store)).                                   |
 
 ## Any namespace
 
@@ -3011,8 +3011,10 @@ since mirror ownership goes by source id, and it counts toward no source quota w
 waits; its pending retirement shows to a platform admin only. `remove` with
 `delete_documents` removes the source's documents for good, and without it they stay as
 kept documents, which `add` of the same name refuses to take over
-(`SOURCE_DOCUMENTS_KEPT`). A mirrored source's documents always go: retired, or removed
-for good from the mirror with `delete_documents` ([below](#the-mirror)).
+(`SOURCE_DOCUMENTS_KEPT`), unless the source was rolling: its removal purges them, and
+`add` answers `SOURCE_DELETE_PENDING` until the purge is done. A mirrored source's documents
+always go: retired, or removed for good from the mirror with `delete_documents`
+([below](#the-mirror)).
 
 ## Credentials
 
@@ -3372,6 +3374,11 @@ A source's `access`:
   `access: "mirrored"` asks for the list of the newest file its probe lists and refuses
   the add (`reason: permissions_unread`) when the store refuses it: each copy would be
   read by nobody.
+- `observed`: a `shared` source of a store that hides per-item sharing keeps one copy of
+  each item in the mirror, read only by the people who presented their own account to
+  the source and whose own complete listing held it ([observed access](#observed-access)).
+  Only a kind whose conformance run proves it lists per person (`person_listing`)
+  accepts it.
 
 The choice is made once, at add. `knowledge.source.update` takes no `access` and names
 one sent in `ignored_args`, since a switch would leave copies read under the other rule;
@@ -4337,10 +4344,11 @@ They are the paths that read under a person's or a registrant's authority, and t
 and assignments that need a namespace's mirror: a connected or crawl source's reads and
 sync turns, a live read, a worker's protected reads and its setup, a connected or crawl
 add, a member-access add, a recording add for its attendees and a worker's mirrored
-assignment (`sources.mirror_refusal`), what `access.explain` answers of a connected or
-crawl source's copies, and the `mirrored_sources` answer of `ops.capabilities`. A
-shared-credential mirror's copies are read through their lists, and its sync turns run,
-whatever readiness says. Readiness is green while every prerequisite holds:
+assignment (`sources.mirror_refusal`), an observed add (`sources._require_observed_mirror`),
+what `access.explain` answers of a connected or crawl source's copies, and the
+`mirrored_sources` answer of `ops.capabilities`. A shared-credential mirror's copies are
+read through their lists, and its sync turns run, whatever readiness says. Readiness is
+green while every prerequisite holds:
 
 | Prerequisite        | Holds while                                                                                                                                                                                                                                      |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -4898,6 +4906,66 @@ member in turn, with the registrant's standing checked again around each member'
 so the selection they can admit is bounded by that timeout too, at a size not yet measured
 against a live Workspace. `LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S` can be raised to at most
 25 seconds; a selection over what it allows answers `BACKEND_UNAVAILABLE`.
+
+### Observed access
+
+Some page stores answer an account the items it can open and never an item's permission
+list. Reading such a store as `namespace` shows every item to every reader of the
+collection; reading it as `connected` keeps one copy per person who connects, and
+`mirrored` has no list to check. An observed source (`access: observed`) stores one copy
+of each item in the mirror and derives who reads it from evidence the store does give:
+an item's reader list is the set of presenters whose own last complete listing, within
+the source's bound, held it. A person who cannot open an item never lists it, so the
+list grows no wider than the store's own answer to each person, and a listing that
+fails or goes stale admits nothing until the next complete one.
+
+A presenter is a person who reads the source's collection, connected their own account
+of the source's kind and presented it to the source by their own act
+(`knowledge.source.presenter_set`), from their primary sign-in session after reading the
+notice. A present is admitted only where the session reaches the source's collection at
+viewer (`authz.row_in_scope`), as any op addressed by an org-wide id is, and where the
+person's own grants give them viewer there (`sharing.person_role`): the listing pass
+reads those grants again for each presenter, so a present it would stop is refused at
+once. Either refusal answers as for a source that does not exist. Once both admit it, the
+call is filed under the source's collection, whose history rules judge the present before
+anything is written (`policy_gate.gate_row`), as for any other call by a row's id. The
+notice says that Loom lists and fetches with their account on the source's schedule, so
+the upstream's logs show those reads under their name, and who reads what it stores. A
+present echoes the notice's version (`observed.NOTICE_VERSION`), and an old version is
+refused `preview_changed`, so a person consents to the text they were shown. The act
+stays a person's: MCP never offers the op, and a bot, a service token, a minted token or
+a call acting for someone else is refused. A stop reads no notice and no grant and asks
+no history rule, so it always lands while the source exists; a stopped presenter admits
+nothing at once, before any pass runs. A present and a stop write under the namespace's
+sources lease and read the source again there with sequential consistency, so neither
+writes a row after a removal deleted the source's rows.
+
+`loom.knowledge_source_presenters` holds one row per source and person
+(`ReplacingMergeTree(version)`, ordered by org, source and person): the person's login
+handle, the connection that presented, the notice version and opt-ins, the state
+(`presenting`, `waiting`, `stopped`) and the listing columns a pass writes. The row sits
+under the source's collection, which a namespace erasure deletes, and a user erasure
+deletes every row of the user (`knowledge_source_presenters.delete`). Removing the
+source, or deleting its namespace, deletes its rows (`presenters.delete_of_source`): a
+source added again gets a new id, so no row of the removed one would ever match it. A
+present, under the namespace's sources lease, counts the source's presenters against
+`knowledge_observed_presenters_max`, so a source's reader set has a known ceiling. A
+present from someone still presenting, through the same connection, keeps their listing
+columns; any other present starts with none, so the reader set never carries a listing
+from an account the person replaced or from before a stop.
+
+Registration refuses in this order: a kind with no passed `person_listing` (422
+`BAD_CONFIG`, `capability_missing`, naming the word and its probe); a live process
+that does not run the migration that adds the presenter table
+(`observed.OBSERVED_MIGRATION`; 503 `OVERLOADED`, `rollout_incomplete`, retry after
+30 s; a dry run does not wait); sign-in or mirrored sources off (409
+`mirrored_sources_off`); and [mirror readiness](#mirror-readiness) not green (409
+`mirror_readiness_red` naming each red prerequisite). Until the listing pass that reads
+presenters runs, a registered observed source takes no sync turn and stores no copy.
+Only its presenters' own accounts list it, never its credential, so `check`, `rotate`,
+`sync_now` and an update of its items, file kinds, kind options or config answer 422
+`SOURCE_NOT_SERVED`, naming the removal with its documents and the new add that change
+what it reads.
 
 ### Threat model
 
@@ -5943,6 +6011,18 @@ the record's `changed_at`, or when the source is gone. It cancels the record onc
 clock stopped, whether a newer clock runs or none: a rotation, a passing token or a
 refusal with another word came in between, and a newer clock's purge hands the document
 again once it is due. It keeps the record while the sync state cannot be read.
+
+A shared Drive source runs the same clock on its token exchange, with
+`source_revocation.TOKEN_REFUSED` as the word when the folder store's token endpoint
+refuses the credential (`source_sync.open_listing` sets `TurnResult.token_answer`; a
+listing's or a file's 401 or 403 is an item's access, never the source's). It reads
+`credential_revoked` after 10 minutes, or a quarter of `LOOM_ROLLING_REVOCATION_PURGE_S`
+when that is less (`source_revocation.rolling_after`), and then queues the revocation
+purge of its copies rather than handing them itself
+([revocation of a rolling source](source-governance.md#revocation-of-a-rolling-source)).
+It shows `sync.revoked_since` and no `sync.revoked_purge_at`, which is the Slack purge's.
+A mirrored source's turn writes its clock to the namespace's sync state, and its
+answers show `sync.revoked_since` too, a time alone, as they show `sync.last_full_at`.
 
 ### Turns side by side
 
@@ -7215,7 +7295,8 @@ A person's own source is read by its owner alone and is offered no path.
   and what sits under it; a page whose chain of holders leaves what was read, or loops,
   counts under no root (`other`). The exposure is complete while the latest generation
   has ended with nothing left out: once another starts, it is incomplete until that one
-  ends. A page root is titled as its stored copy (`sources.copy_titles`). A data source
+  ends. A page root is titled as its stored copy where the caller's label scope admits
+  that copy, and stays untitled otherwise (`sources.copy_titles`). A data source
   or database root is titled as the store answers it, one request each for the first 20
   (`EXPOSURE_TITLE_READS`); one the store answers not found or refused, which the state
   holds until the sync next opens it, stays untitled. A source that names its pages and
@@ -7689,6 +7770,14 @@ statements and census keys against these, and its tests pin each one:
   clock keeps running. The status `credential_revoked` needs no gate: an older build
   counts it as failing, shows its default badge, and counts the turn as failed rather
   than refused.
+- **A Drive source's terms attestation and its copies' purge wait for N everywhere.**
+  `update` answers 503 `OVERLOADED` for `kind_options.terms_attestation`, a removal queues
+  no rolling source's purge, and a refused token starts no clock, until every live process
+  runs `510_terms_attestation_gate.sql` (`TERMS_ATTESTATION_MIGRATION`, rule 1034 of
+  [rolling upgrades](rolling-upgrades.md)): an older build's card keeps the 30-day limit
+  over an attested source, its purge leg reads a shared source's card and ends a refused
+  token's entry `not_rolling` and skips a removal's, whose cause it does not know, and it
+  shows a running clock as a chat source's deletion date.
 - **A GitHub source waits for N everywhere.** `add` and `update` of a `github` source
   answer 503 `OVERLOADED` until every live process runs `345_github_source_gate.sql`
   (`GITHUB_SOURCE_MIGRATION`, rule 657 of [rolling upgrades](rolling-upgrades.md)): an

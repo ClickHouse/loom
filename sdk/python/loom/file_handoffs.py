@@ -181,12 +181,17 @@ def _inspect(
         part = pending.pop()
         if isinstance(part, (ast.Lambda, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             return frozenset(), set()
-        pending.extend(ast.iter_child_nodes(part))
         if isinstance(part, ast.Name):
             code.append(part.id)
-        elif isinstance(part, ast.Attribute):
+            continue
+        if isinstance(part, ast.Attribute):
             code.append(part.attr)
-        elif isinstance(part, ast.Call) and isinstance(part.func, (ast.Attribute, ast.Name)):
+            pending.append(part.value)
+            continue
+        if isinstance(part, ast.Constant) or not part._fields:
+            continue
+        pending.extend(ast.iter_child_nodes(part))
+        if isinstance(part, ast.Call) and isinstance(part.func, (ast.Attribute, ast.Name)):
             code.append("request call")
             calls.add(part.func.attr if isinstance(part.func, ast.Attribute) else part.func.id)
         elif isinstance(part, ast.If) and _rejects_multiple(part):

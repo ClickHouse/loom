@@ -8,6 +8,10 @@ source."""
 
 from __future__ import annotations
 
+from server.knowledge.api.models_presenters import (
+    KnowledgeSourcePresenterSetInput,
+    KnowledgeSourcePresenterSetOutput,
+)
 from server.knowledge.api.models_source_locate import (
     KnowledgeSourceLocateInput,
     KnowledgeSourceLocateOutput,
@@ -47,6 +51,11 @@ from server.knowledge.app.assigned_sources import (
     handle_knowledge_source_worker_assign,
     handle_knowledge_source_worker_assign_preview,
     worker_assign_audit_subject,
+)
+from server.knowledge.app.presenters import (
+    handle_knowledge_source_presenter_set,
+    presenter_set_audit_namespace,
+    presenter_set_audit_subject,
 )
 from server.knowledge.app.source_controls import (
     handle_knowledge_source_set_retention,
@@ -314,6 +323,26 @@ knowledge_source_set_rules = Operation(
     audit=True,
     audit_subject=set_rules_audit_subject,
 )
+# A person presents their own connected account to an observed source, or stops: only
+# from their own sign-in session over HTTP, never over MCP. Addressed by the source's id;
+# the handler checks the session's reach and the person's own role on the source's
+# collection and answers a source they may not present to as missing. Not idempotent: each
+# call writes a new version of the person's row; no stored answer, since a present is
+# decided under the person's access now.
+knowledge_source_presenter_set = Operation(
+    name="knowledge.source.presenter_set",
+    maturity="experimental",
+    input_model=KnowledgeSourcePresenterSetInput,
+    output_model=KnowledgeSourcePresenterSetOutput,
+    handler=handle_knowledge_source_presenter_set,
+    idempotent=False,
+    required_role=Role.VIEWER,
+    row_scoped=True,
+    audit=True,
+    audit_subject=presenter_set_audit_subject,
+    audit_namespace=presenter_set_audit_namespace,
+    replays=False,
+)
 
 OPERATIONS: list[Operation] = [
     knowledge_source_list,
@@ -331,4 +360,5 @@ OPERATIONS: list[Operation] = [
     knowledge_source_worker_assign_preview,
     knowledge_source_set_retention,
     knowledge_source_set_rules,
+    knowledge_source_presenter_set,
 ]

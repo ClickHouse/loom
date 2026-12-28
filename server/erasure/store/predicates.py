@@ -841,6 +841,12 @@ STRATA_PERSON = (
     " OR has({spellings:Array(String)}, lowerUTF8(user_id))"
     f" OR {names_user('actor')})"
 )
+# A presenter row of the user (`loom.knowledge_source_presenters`): the person who
+# presented, as their login handle, which `user_id` repeats.
+PRESENTER_PERSON = (
+    "(has({spellings:Array(String)}, lowerUTF8(person))"
+    " OR has({spellings:Array(String)}, lowerUTF8(user_id)))"
+)
 # What a census counts of them: the rows stamped up to the second the erasure was recorded
 # in, as for `FEEDBACK_PERSON_UP_TO`: a person who is still labelling keeps adding rows.
 STRATA_PERSON_UP_TO = f"({STRATA_PERSON} AND toStartOfSecond(ts) <= {{recorded_at:DateTime}})"

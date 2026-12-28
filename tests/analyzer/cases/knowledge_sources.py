@@ -39,6 +39,7 @@ from server.knowledge.store import (
     group_members,
     item_links,
     mining_spend,
+    presenters,
     slack_removals,
     source_access,
     source_boards,
@@ -355,6 +356,27 @@ async def _copy_titles(ch: RecordingCH, _c: dict[str, Any]) -> None:
     await sources.copy_titles(ORG, NS, "src:wiki", ["p1", "p2"], ch=ch)
 
 
+async def _presenters(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """A person's present to an observed source: the org's observed sources the list
+    reads, the person's own row, the count against the cap, the row written, and the
+    delete of the source's rows when it is removed."""
+    await sources.active_with_access(ORG, "observed", ch=ch)
+    await presenters.own_rows(ORG, [_SOURCE], ["reader@example.com"], ch=ch)
+    await presenters.joined_count(ORG, _SOURCE, besides="reader@example.com", ch=ch)
+    row = presenters.presenter_row(
+        ORG,
+        NS,
+        _SOURCE,
+        "reader@example.com",
+        connection_id="conn-1",
+        consented_at=_DATED,
+        notice_version=1,
+        version=1,
+    )
+    await presenters.write([row], ch=ch)
+    await presenters.delete_of_source(ORG, _SOURCE, ch=ch)
+
+
 def cases() -> list[Case]:
     return [
         Case("decision_mining_reads", decision_mining.__name__, _mining, {"homes": (False, True)}),
@@ -365,6 +387,13 @@ def cases() -> list[Case]:
             facet_query.__name__,
             _document_count,
             {"filtered": (False, True), "mirrors": (False, True)},
+        ),
+        Case(
+            "observed_presenter_statements",
+            presenters.__name__,
+            _presenters,
+            {"storage_authority": ("clickhouse",)},
+            rows=rows_by_substring({"SELECT count() AS n": [{"n": 0}]}),
         ),
         Case("item_link_owned_ends", item_links.__name__, _owned_ends, {}),
         Case("item_link_lineage_holders", item_links.__name__, _holders, {}),
