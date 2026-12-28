@@ -980,6 +980,30 @@ async def test_a_three_page_listing_restates_its_first_answers_links_expand_leg(
     assert first.private[-1] is True and blobs[-1]["blob"].get("legs") == held
 
 
+async def test_a_listings_page_stores_its_next_list_as_the_rest_of_its_answer_is_stored(
+    monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
+) -> None:
+    """A page of a listing stores the list of its next documents as a first answer
+    stores its own. Fails when the list of a page whose request read mirrored items is
+    stored outside private work, or another page's inside it."""
+    _Listing(monkeypatch)
+    private: list[bool] = []
+    marked: list[bool] = []
+    stored = search_pages.store_page
+
+    async def store(ch: Any, **row: Any) -> str:
+        private.append(codes_only())
+        return await stored(ch, **row)
+
+    monkeypatch.setattr(search_pages, "store_page", store)
+    monkeypatch.setattr(parked, "mirror_marked", lambda: marked[-1])
+    for read_mirrored in (False, True):
+        marked.append(read_mirrored)
+        page = await parked.search_query_recent_page(_call(), ("page/x", 0, _blob([])))
+        assert page is not None and page.knowledge["cut"].next is not None
+    assert private == [False, True] and len(blobs) == 2
+
+
 async def test_a_listings_page_names_no_namespace_its_first_answers_view_cut(
     monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
 ) -> None:

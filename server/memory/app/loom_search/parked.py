@@ -1662,7 +1662,10 @@ async def search_query_recent_page(
     )
     metrics.record_coverage("search.query", coverage)
     if listed.note.cursor is not None:
-        await continue_listing(input, sections["knowledge"], listed.note, coverage)
+        # As a first answer stores its list: as private work for a request that read
+        # mirrored items.
+        with private_work() if mirror_marked() else nullcontext():
+            await continue_listing(input, sections["knowledge"], listed.note, coverage)
     out = SearchOutput.model_validate(
         {
             **sections,
