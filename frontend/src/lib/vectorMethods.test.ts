@@ -108,7 +108,7 @@ describe("vector method words", () => {
 
   it("name each scope, its label first, and a viewer's agent scope by its place", () => {
     expect(scopeLabel({ scope: "" })).toBe("Whole namespace");
-    expect(scopeLabel({ scope: "private" })).toBe("Private memories");
+    expect(scopeLabel({ scope: "private" })).toBe("Namespace's own memories");
     expect(scopeLabel({ scope: "shared" })).toBe("Shared memories");
     expect(scopeLabel({ scope: "chunks" })).toBe("Memory chunks");
     expect(scopeLabel({ scope: "derived" })).toBe("Derived shadow");

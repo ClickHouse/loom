@@ -1034,3 +1034,25 @@ def test_a_postgres_that_refuses_the_connection_is_refused_as_one_out_of_reach(
     monkeypatch.setattr(move_pg, "connect", opened)
     with pytest.raises(asyncpg.UndefinedTableError):
         instance_absorb._on_one("postgresql://pg/loom", None, "the source's Postgres", read)
+
+
+@pytest.mark.parametrize(("rows", "refused"), [((0, 0), False), ((2, 77), True)])
+async def test_a_rerun_reads_a_table_the_earlier_build_did_not_record_as_empty(
+    monkeypatch: pytest.MonkeyPatch, rows: tuple[int, int], refused: bool
+) -> None:
+    """Fails when a rerun of an absorb committed by a build that did not carry a table
+    refuses though the source holds no row of it, or passes though it holds rows the copy
+    left out."""
+    before = cp.Copied(["acme"], [], {"memory": (3, 9)})
+
+    async def tallies(*_a: Any) -> dict[str, tuple[int, int]]:
+        return {"memory": (3, 9), "publication_requests": rows}
+
+    monkeypatch.setattr(cp, "source_tallies", tallies)
+    names = ["memory", "publication_requests"]
+    if refused:
+        with pytest.raises(cp.Diverged, match="did not carry.*: publication_requests"):
+            await cp._copied_before(None, {}, names, ["acme"], before)
+        return
+    report = await cp._copied_before(None, {}, names, ["acme"], before)
+    assert report.copied_before and report.tables == {"memory": 3}

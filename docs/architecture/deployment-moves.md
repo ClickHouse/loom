@@ -605,7 +605,9 @@ instead of replacing:
   the copy in this run). A later last pass compares the source alone with that row, as
   serving the orgs changes their rows here and the stopped source's must not change: it
   takes the copy while they match, and refuses, naming the tables, once the source wrote
-  or holds other orgs (`consolidate_ch.Diverged`). Rows of the orgs here with no such row
+  or holds other orgs (`consolidate_ch.Diverged`), or when it holds rows of a table the
+  build that made the copy did not carry: that build finishes the absorb, and those rows
+  stay on the source. Rows of the orgs here with no such row
   refuse the copy: no absorb copy wrote them. A ClickHouse unit recorded before the commit
   whose source parts changed stands while the orgs' rows read as its record keeps them,
   read with FINAL where the engine's merges collapse rows: a merge, and the org `''` marks

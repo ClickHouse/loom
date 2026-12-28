@@ -333,8 +333,8 @@ _CAPABILITY_MISSING = (
     "{kind}'s does not; {instead}leave access out to add it for every reader of the namespace"
 )
 _MEMBERS_INSTEAD = (
-    "set kind_options.{option}.access to members, which keeps each private copy for its "
-    "members, or "
+    "set kind_options.{option}.access to members, which keeps each private container's "
+    "copies for its members, or "
 )
 _ATTENDEES_INSTEAD = (
     "set config.audience to participants, which keeps each meeting for its attendees, or "

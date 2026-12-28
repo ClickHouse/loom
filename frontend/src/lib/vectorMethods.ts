@@ -285,7 +285,7 @@ export function scopeLabel(s: { scope: string; label?: string }): string {
   if (s.label) return s.label;
   const named: Record<string, string> = {
     "": "Whole namespace",
-    private: "Private memories",
+    private: "Namespace's own memories",
     shared: "Shared memories",
     chunks: "Memory chunks",
     derived: "Derived shadow",

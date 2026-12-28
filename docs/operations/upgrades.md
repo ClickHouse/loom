@@ -4009,6 +4009,7 @@ off and delete the rows of `loom.learnings_supporters` and the `assistant_turn` 
 The previous build serves a promoted bot rule to every agent in the namespace, not only
 its bot. To prevent that, delete the documents tagged `source-kind:assistant_turn` with
 `knowledge.delete` before rolling back; otherwise accept the wider serving.
+
 A namespace erasure the previous build runs once namespace guides exist leaves that
 namespace's guide; run the erasure again once the newer build serves
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 24). A namespace erasure
@@ -4038,20 +4039,25 @@ projection repair pause, until its recovery worker abandons the saga. Run
 and request again each session erasure the previous build abandoned once the newer build
 serves (rule 219). A namespace erasure the previous build runs leaves the
 namespace's promoted rows live; step 14 of the upgrade procedure lists them once the newer build serves again (rule 45).
+
 After a rollback to a build without bot token maximums, every bot's tokens last an hour,
 and a bot that build saves keeps 3600 as its maximum; reapply a shorter or longer one
 once the newer build serves
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 26).
+
 A user erasure the previous build runs leaves what a summary of the user's memories
 fed; request again each one run without `purge` once the newer build serves, as in step
 10; a purge it completed is not found again (rule 37).
+
 An erasure the previous build runs leaves the user's principal and run on the usage
 labels, or the namespace's usage events; run it again once the newer build serves, as in
 step 19 (rule 72).
+
 An erasure the previous build completes once entity types exist leaves the type rows in
 its scope, which hold entity names from the erased memories; once the newer build serves
 again, run `loom erasure-re-verify --completed-since <rollback start> --resume`
 (rule 206).
+
 The knowledge gaps, read receipts, citation credits, knowledge reports, corrections and
 link target checks steps below delete a table's rows twice: before the rollback, and again
 once every process of the newer build has exited and the send bound has passed since the
@@ -4064,11 +4070,13 @@ that setting is zero) plus 5 s, 80 s by default (`send_bound_s` in
 `server/core/rmt_carry.py`). Knowledge-gap rows, read receipts and citation credits are
 not guarded inserts, so elapsed time alone does not settle them, and a waited async insert
 whose query timed out or was killed leaves `system.processes` while its rows stay queued.
+
 Before the second delete of those tables, confirm that on every ClickHouse replica
 neither `system.processes` nor `system.asynchronous_inserts` shows an insert into the
 table, and wait for one that does to end: killing it leaves its rows queued, and
 `SYSTEM FLUSH ASYNC INSERT QUEUE` on that replica (or `ON CLUSTER <LOOM_CH_CLUSTER>`)
 sends the queued ones at once.
+
 Before rolling back to a build without knowledge gaps (one before
 `095_knowledge_gaps.sql`), turn `LOOM_KNOWLEDGE_GAPS_ENABLED` off where it is on (read at
 startup: restart each newer process) and run
@@ -4078,6 +4086,7 @@ build has exited, the send bound (80 s by default) has passed since the last one
 and the check above finds no insert into either table: that build's erasure has no step
 for either table
 ([knowledge gaps](../architecture/knowledge-gaps.md#rolling-upgrades), rule 48).
+
 Before rolling back to a build without read receipts, turn `read_receipts_enabled` and
 `audit_reads_required` off for the deployment (`loom settings set read_receipts_enabled
 false` and `loom settings set audit_reads_required off`, which every replica applies
@@ -4094,9 +4103,11 @@ check above finds no insert into either table, for the rows written in between. 
 older build's erasure has no step for the tables, or none for the private one and its
 person and audience columns
 ([read receipts](../architecture/read-receipts.md#rolling-upgrades), rules 75 and 478).
+
 Once the newer build serves alone again, `loom settings reset read_receipts_enabled` turns
 receipts back on, and `audit_reads_required` is set back to the value it had
 (`loom settings history audit_reads_required`).
+
 Before rolling back to a build without citation credits (one before
 `476_citation_credits.sql`), run
 `TRUNCATE TABLE <LOOM_CH_DATABASE>.citation_credits SETTINGS max_table_size_to_drop = 0`,
@@ -4107,6 +4118,7 @@ completes leaves the erased namespace's, user's or person's credits
 ([read receipts](../architecture/read-receipts.md#citation-credits), rule 950). No
 setting is turned off first: the newer build writes no credit once it reads a live
 replica of that build.
+
 Before rolling back to a build without the capture inbox (one before
 `489_capture_inbox.sql`), roll the workers back last, and before the last process of the
 newer build exits, wait until `capture_sweep`'s last pass in `/v1/admin/workers.status`
@@ -4119,6 +4131,7 @@ that does not fall to 0 is worked through as [captures landing
 behind](monitoring.md#captures-landing-behind) says: step 4 for an entry no landing passes,
 `LoomErasureBehind` for an erasure that does not finish. The newer build stops queueing
 captures within 30 s of the first replica of the older build starting.
+
 Before rolling back to a build without knowledge reports, delete the rows of
 `loom.knowledge_reports`
 (`TRUNCATE TABLE <LOOM_CH_DATABASE>.knowledge_reports SETTINGS max_table_size_to_drop = 0`),
@@ -4127,10 +4140,12 @@ default) has passed since the last one exited, for the rows written in between: 
 build's erasure has no step for the table, so an erasure it completes leaves the erased
 user's or namespace's rows in the table
 ([knowledge reports](../architecture/knowledge-reports.md#rolling-upgrades), rule 101).
+
 Before rolling back to a build without corrections, do the same for `loom.corrections`
 ([corrections](../architecture/corrections.md#rolling-upgrades), rule 122). The deletes
 are permanent: once the newer build serves again, every org's reports and corrections
 are gone, open reports and plans awaiting review included.
+
 Before rolling back to a build without link target checks (one before
 `381_link_target_checks.sql`), run
 `TRUNCATE TABLE <LOOM_CH_DATABASE>.link_target_checks SETTINGS max_table_size_to_drop = 0`,
@@ -4143,6 +4158,7 @@ truncate, delete the check worker's cursors
 (`DELETE FROM <LOOM_CH_DATABASE>.code_index_state WHERE org = '' AND namespace = 'link_target_check'`),
 so that the newer build checks every namespace's links again once it serves
 ([links](../architecture/links.md#target-checks), rule 751).
+
 Before rolling back to a build without derived rules (one before
 `385_namespace_ontology_derived.sql`), tombstone every derived rule: in each namespace,
 `namespace.list_ontology` with `kind: relation_verb` lists them with `derived` set, and
@@ -4150,20 +4166,24 @@ Before rolling back to a build without derived rules (one before
 rule as a relation verb with no relation fields, accepts links stated under its name, and
 a register it serves clears the rule
 ([links](../architecture/links.md#derived-rules), rule 761).
+
 An erasure a build without stewardship runs leaves the namespace's rows in
 `loom.stewardship_events`, or the user as steward and actor on them: that build's
 erasure has no step for the table. Run again each erasure that completed while it
 served, once the newer build serves alone
 ([stewardship](../architecture/stewardship.md#rolling-upgrades), rule 87).
+
 An erasure a build without schema checks runs leaves the namespace's rows in
 `loom.knowledge_schema_checks`, or the user as actor on them: that build's erasure has
 no step for the table. Run again each erasure that completed while it served, once the
 newer build serves alone
 ([schema checks](../architecture/schema-checks.md#rolling-upgrades), rule 135).
+
 A build without the `query_log` column drafts from every stored query-history
 registration, a source registered for schema checks only included. Before a rollback to
 it, remove those registrations with `knowledge.query_history.remove`; `.list` names
 them with `query_log` false (rule 136).
+
 Before rolling back to a build without source state notices, remove each webhook whose
 only event is `source.state_changed` (`webhook.remove`): no event of a removed webhook is
 sent, so its pending source events stop at once. Register each webhook that names it
@@ -4172,11 +4192,13 @@ beside memory events again with those memory events alone, and wait until
 previous build's `webhook.list` cannot answer a webhook that names the type, and its
 delivery worker would post a pending source event in a memory event's body
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 22).
+
 After a rollback to a build without copy rules, the stored rules stay and nothing reads
 them. A namespace erasure the previous build runs leaves the rules stored in that
 namespace or reading from it: namespace names, conditions and the owner's subject, no
 memory value. Run the erasure again once the newer build serves
 ([copy rules](../architecture/copy-rules.md#rolling-upgrades), rule 92).
+
 After a rollback to a build without live handles, the pages of cut live results the newer
 build stored in `loom.live_handles` stay until their TTL drops them: up to
 `live_handle_ttl_s` after they were written (at most 86,400 s, 900 s by default), 900 s
@@ -4185,6 +4207,7 @@ previous build completes meanwhile leaves its pages, upstream rows and the calls
 them, and reports no residue: that build's erasure has no step for the table. Request each
 such erasure again once the newer build serves alone
 ([live broker](../architecture/live-broker.md#rolling-upgrades), rule 591).
+
 Do not roll back past the build that adds the label columns (migration 350) while a row
 carries a label or a `reach_removed` entry, or a namespace's label settings name a default
 label: an older build rewrites such rows without the columns and serves the namespace
@@ -4192,6 +4215,7 @@ label: an older build rewrites such rows without the columns and serves the name
 `namespace.set` or `collection.set`;
 `SELECT count() FROM loom.namespace_label_settings FINAL WHERE notEmpty(default_label)`
 answers 0 while no setting names one.
+
 While any row carries a `reach_removed` entry, do not roll back past the build whose every
 read that serves rows of a labelled table (conversations, records, session briefs, skills,
 reports, working memory, past-time reads, the change feed, the snapshot and evidence exports
