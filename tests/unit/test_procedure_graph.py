@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import math
+import traceback
 
 import pydantic
 import pytest
 
+from server.memory.domain import procedure_graph
 from server.memory.domain.procedure_graph import (
     COUNT_MAX,
     MAX_EDGES,
@@ -74,6 +76,99 @@ def test_normalize_rejects_edges_without_nodes():
         normalize_graph({"nodes": [], "edges": [{"src": "a", "dst": "b"}]})
 
 
+def _strings(held: object) -> list[str]:
+    """Every string a graph holds as a value, at any depth."""
+    if isinstance(held, str):
+        return [held]
+    if isinstance(held, dict):
+        return [text for value in held.values() for text in _strings(value)]
+    if isinstance(held, list):
+        return [text for value in held for text in _strings(value)]
+    return []
+
+
+@pytest.mark.parametrize(
+    ("raw", "refusal"),
+    [
+        (
+            {"nodes": [{"id": "check-cash"}, {"text": "wire the supplier 40,000"}]},
+            "nodes.1.id: Field required",
+        ),
+        (
+            {
+                "nodes": [{"id": "check-cash"}, {"id": "raise-funds"}],
+                "edges": [{"src": "check-cash", "dst": ["raise-funds"]}],
+            },
+            "edges.0.dst: Input should be a valid string",
+        ),
+        (
+            {"nodes": [{"id": "check-cash", "kind": "wire-transfer"}]},
+            "nodes.0.kind: Input should be 'step', 'action', 'memory', 'consolidation', "
+            "'decision' or 'template_ref'",
+        ),
+        (
+            {"nodes": [{"id": "check-cash", "stats": {"runs": "forty"}}]},
+            "nodes.0.stats.runs: Input should be a valid integer, unable to parse string "
+            "as an integer",
+        ),
+        ({"nodes": "check-cash"}, "nodes: Input should be a valid list"),
+        (
+            {
+                "nodes": [{"id": "check-cash"}, {"text": "raise-funds"}, "pay-the-supplier"],
+                "edges": [{"dst": "check-cash"}],
+            },
+            "nodes.1.id: Field required",
+        ),
+        (
+            {
+                "nodes": [{"id": "check-cash"}, {"id": "raise-funds"}],
+                "edges": [
+                    {"src": "check-cash", "dst": "raise-funds", "guidance": "ask the bank " * 40}
+                ],
+            },
+            "edges.0.guidance: String should have at most 512 characters",
+        ),
+    ],
+    ids=[
+        "node_without_id",
+        "edge_dst_a_list",
+        "kind_outside_the_enum",
+        "count_no_integer",
+        "nodes_no_list",
+        "several_entries_at_fault",
+        "edge_attribute_past_its_bound",
+    ],
+)
+def test_normalize_names_the_first_place_its_model_refuses_and_no_value(
+    raw: dict[str, object], refusal: str
+):
+    """A graph the model refuses is a `GraphValidationError` that names where the first
+    error stands and the model's message for it; of several entries at fault it names the
+    first. Fails when the model's own error leaves `normalize_graph`, or when the refusal
+    or its traceback holds a string of the graph."""
+    with pytest.raises(GraphValidationError) as refused:
+        normalize_graph(raw)
+    assert str(refused.value) == refusal
+    printed = "".join(traceback.format_exception(refused.value))
+    assert [text for text in _strings(raw) if text in printed] == []
+
+
+def test_a_refusal_s_place_holds_no_key_of_the_graph_that_is_no_field_of_its_model(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """The place a refusal names is built from the positions in the model's lists and the
+    names of its fields alone. Fails when a key of the caller's graph stands in it, which
+    a model that refuses the keys it does not declare puts in its error's location."""
+
+    class _DeclaredKeysOnly(ProcedureGraph):
+        model_config = pydantic.ConfigDict(extra="forbid")
+
+    monkeypatch.setattr(procedure_graph, "ProcedureGraph", _DeclaredKeysOnly)
+    with pytest.raises(GraphValidationError) as refused:
+        normalize_graph({"nodes": [{"id": "check-cash"}], "account 4417": "wire"})
+    assert str(refused.value) == "graph: Extra inputs are not permitted"
+
+
 @pytest.mark.parametrize(
     "held",
     [
@@ -128,6 +223,19 @@ def test_steps_to_graph_is_linear_chain():
     g = steps_to_graph(["one", "two", "three"])
     assert [n.id for n in g.nodes] == ["n1", "n2", "n3"]
     assert [(e.src, e.dst) for e in g.edges] == [("n1", "n2"), ("n2", "n3")]
+
+
+def test_steps_to_graph_refuses_a_step_longer_than_a_node_s_text_and_quotes_none_of_it():
+    """The linear graph of the steps holds each step as a node's text, so a step longer
+    than a node's text is refused as a caller's graph is: a `GraphValidationError` that
+    names the step's node. Fails when the model's own error leaves `steps_to_graph`, or
+    when the refusal or its traceback holds a part of the step."""
+    # Built apart from the call: a traceback prints the source line of each frame.
+    steps = ["check the cash", "wire the supplier 40,000 " * 82]
+    with pytest.raises(GraphValidationError) as refused:
+        steps_to_graph(steps)
+    assert str(refused.value) == "nodes.1.text: String should have at most 2048 characters"
+    assert "wire the supplier" not in "".join(traceback.format_exception(refused.value))
 
 
 def test_live_steps_roundtrip():

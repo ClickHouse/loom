@@ -24324,6 +24324,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      forward. `tests/unit/test_pg_records.py` and `tests/unit/test_records_boot.py` check
      N's side; the mixed-version gate does not check this rule.
 
+1. **`procedure.add` and `procedure.revise` answer 422 for a graph the graph's model
+     refuses** (no migration; no field added). For a caller's `graph` that holds a node
+     or an edge in another shape than the model reads (a node with no `id`, an edge
+     whose `src` or `dst` is no string, a `kind` outside the enum, a field of another
+     type, a string longer than its cap) N answers 422 `VALIDATION_FAILED`: the message
+     names where the first fault stands (`nodes.3.id`) with the model's message for it,
+     and quotes no value of the graph. N-1 answers 500 `INTERNAL_ERROR`. The same holds
+     for a `procedure.add` with `steps` and no `graph` when a step is longer than a
+     node's text: N names the step's node in the linear graph of the steps
+     (`nodes.1.text`). The check of a correction plan's `procedure` item answers such a
+     graph with the item's 422 on both builds: N's message names the place as those two
+     ops do, and N-1's says `nodes and edges are lists of objects`. Neither build writes
+     a row for such a graph or such steps, so both builds store the same rows and a
+     rollback needs no step. `tests/unit/test_procedure_graph.py`,
+     `tests/unit/test_procedure_ops.py` and `tests/unit/test_correction_plan.py` check
+     N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
