@@ -43,9 +43,7 @@ MAX_GAP: Final = timedelta(hours=25)
 # `loom upgrade check`
 DEFAULT_SOAK_DAYS: Final = 7
 # ClickHouse 26.12 renamed the join algorithm `ie_join` to `inequality`, which older releases
-# do not know, and the lines from 26.8 name it in their default. So under a `compatibility`
-# pin of those lines a new replica's statement over every replica fails on an older one. This
-# list, the same default without it, reads on both.
+# refuse. The list is the older lines' default without it, so both releases read it.
 INEQUALITY_JOIN_LINE: Final = "26.12"
 ROLL_JOIN_ALGORITHM: Final = "direct,parallel_hash,hash"
 ROLLBACK_DOCS: Final = "docs/operations/upgrades.md#rollback"
@@ -88,7 +86,7 @@ def line_of(version: str) -> str:
 
 def renames_join(oldest: str, target: str) -> bool:
     """Whether a roll from `oldest` to `target` crosses `INEQUALITY_JOIN_LINE`."""
-    renamed = version_key(INEQUALITY_JOIN_LINE)[:2]
+    renamed = version_key(INEQUALITY_JOIN_LINE)
     return version_key(oldest)[:2] < renamed <= version_key(target)[:2]
 
 

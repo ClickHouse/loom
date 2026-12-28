@@ -3045,7 +3045,9 @@ before it starts and keeps that window:
    stored profiles. In a roll from a line before 26.12 to 26.12 or later, also set
    `join_algorithm` to `direct,parallel_hash,hash` there, as the check prints: 26.12 renamed
    the algorithm `ie_join`, and under the pin a new replica sends the new name, which an
-   older one refuses. Keep it as long as the pin, since a rollback mixes the releases again.
+   older one refuses. Where the profile already sets `join_algorithm`, keep a list that
+   names neither `ie_join` nor `inequality`, and note any other value before you replace
+   it. Keep the list as long as the pin, since a rollback mixes the releases again.
 4. Upgrade the replicas one at a time. While their releases differ, `loom upgrade window`
    fails for each replica whose profile lacks the pin. A query refused with
    `Unexpected value of JoinAlgorithm: 'inequality'` means a new replica's profile lacks
@@ -3055,8 +3057,8 @@ before it starts and keeps that window:
    `loom upgrade window --from <release rolled from>` answers
    `keep compatibility = '<line>' until <time>`, and fails if the pin was lifted, or raised
    past the line rolled from, inside the window, after which a rollback is a restore. Once
-   it answers `lift compatibility now`, remove the setting from the profile, with the
-   `join_algorithm` list of step 3 where it was set. A replica
+   it answers `lift compatibility now`, remove the setting from the profile, and
+   the `join_algorithm` list where step 3 set it, or put back the value you noted. A replica
    restarted on the same release only moves the end of the window later. Without `--from`,
    a pin at the running line is not taken for a kept one: it keeps a downgrade within that
    line, as after a patch upgrade, and none to an older line, so the command says so

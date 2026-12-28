@@ -208,10 +208,12 @@ def test_a_roll_across_the_join_rename_names_the_list_both_releases_read(
     assert ("remove it only together with compatibility" in lines[-1]) is named
 
 
-def test_the_mixed_pair_pins_the_join_list_the_check_prints() -> None:
+def test_the_mixed_pair_and_the_runbook_set_the_join_list_the_check_prints() -> None:
     profile = ROOT / "dev" / "clickhouse-ci" / "mixed-pair" / "compatibility.xml"
     listed = f"<join_algorithm>{uc.ROLL_JOIN_ALGORITHM}</join_algorithm>"
     assert listed in profile.read_text()
+    runbook = (ROOT / "docs" / "operations" / "upgrades.md").read_text()
+    assert f"`join_algorithm` to `{uc.ROLL_JOIN_ALGORITHM}`" in runbook
 
 
 def test_a_target_below_the_floor_is_refused() -> None:
