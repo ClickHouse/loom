@@ -12,6 +12,10 @@ identical org that holds no copy, but for the memory search's time-bound notes
 (`_TIMED_OUT`); an ask whose model inputs alone differ is asked again (`_ASKS`) and its last
 pair compared.
 
+`OrgCaller` calls the server as the holder of a token of one org, over HTTP and through
+MCP. `signed_mirror` installs a mirrored copy whose list names one person in a fresh org,
+and calls the server as people of that org.
+
 `sso_account` and `sso_group` store a person and a group as single sign-on provisions
 them, on the stores of the server in this process; `bot_exchange_token` mints a token as
 the bot exchange mints one."""
@@ -20,9 +24,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import secrets
 import uuid
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial
@@ -30,6 +36,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 
 from tests.integration._resources import register_rows, seed_namespaces, unique_org
 from tests.integration.test_source_worker_turn_ch import (
@@ -81,6 +88,126 @@ def previous_build(client: str) -> str:
     (`tests/fixtures/previous_release.json`), for a case that sends its requests as that
     release's client does."""
     return f"{client}/{json.loads(_PREVIOUS_RELEASE.read_text())['clients'][client]}"
+
+
+def expected_per_item(
+    requested: object, items: str, rows: str, left_out: int | None
+) -> dict[str, Any]:
+    """The `include_per_item` entry of an answer that served `items` and `rows`, sent
+    `requested`, and left out `left_out` the caller's check admits under no collection
+    limit, as `_per_item_entry.per_item_entry` reads it over HTTP."""
+    return {
+        "field": "include_per_item",
+        "requested": requested,
+        "served": {"items": items, "rows": rows},
+        "setting": None,
+        "reason": "left_out",
+        "left_out": left_out,
+    }
+
+
+@dataclass(frozen=True)
+class OrgCaller:
+    """Calls into `org` as the holder of a token, each answered 200 with the op's answer."""
+
+    org: str
+    client: httpx.AsyncClient
+
+    def _body(self, fields: dict[str, Any]) -> dict[str, Any]:
+        return {"org": self.org, **fields}
+
+    async def http(
+        self, token: str, op: str, headers: dict[str, str] | None = None, **fields: Any
+    ) -> dict[str, Any]:
+        """The op's answer over HTTP."""
+        response = await self.client.post(
+            f"/v1/{op}",
+            json=self._body(fields),
+            headers={"Authorization": "Bearer " + token, **(headers or {})},
+        )
+        assert response.status_code == 200, response.text[:400]
+        return dict(response.json())
+
+    async def mcp(self, token: str, op: str, **fields: Any) -> dict[str, Any]:
+        """The op's answer as an MCP `loom_op` tool call."""
+        response = await self.client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "loom_op",
+                    "arguments": {"op": op, "arguments": self._body(fields)},
+                },
+            },
+            headers={"Authorization": "Bearer " + token, "Accept": "application/json"},
+        )
+        assert response.status_code == 200, response.text[:400]
+        result = response.json()["result"]
+        assert result["isError"] is False, result
+        return dict(result["structuredContent"])
+
+
+# The namespace `signed_mirror` installs its copy in, and the person the copy's list names.
+MIRROR_NAMESPACE = "team"
+COPY_READER = "source-owner"
+
+
+@dataclass(frozen=True)
+class SignedMirror(OrgCaller):
+    """An org whose namespace holds one mirrored copy that `COPY_READER` may read; its
+    calls name that namespace and agent `reader` unless they name their own."""
+
+    mint: Callable[..., str]
+
+    def person(self, subject: str) -> str:
+        """A signed-in person's viewer token for the namespace."""
+        return self.mint(
+            subject=subject,
+            org=self.org,
+            namespaces=[MIRROR_NAMESPACE],
+            roles=["viewer"],
+            is_service_account=False,
+            session_id=str(uuid.uuid4()),
+        )
+
+    def _body(self, fields: dict[str, Any]) -> dict[str, Any]:
+        return super()._body({"namespace": MIRROR_NAMESPACE, "agent": "reader", **fields})
+
+
+@asynccontextmanager
+async def signed_mirror(
+    label: str, secret: str, mint: Callable[..., str]
+) -> AsyncIterator[SignedMirror]:
+    """A fresh org (`unique_org(label)`) whose mirror holds a copy of `secret` under a list
+    that names `COPY_READER`, on the server at `LOOM_BASE_URL`, which must require sign-in;
+    `mint` is the `mint_test_token` fixture. Skips without `LOOM_BASE_URL` or
+    `LOOM_CH_HOST`."""
+    base = os.environ.get("LOOM_BASE_URL") or pytest.skip("LOOM_BASE_URL not set")
+    os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
+    from server.core import pg
+    from server.core.ch import get_client, set_query_tag
+    from server.knowledge.domain.access_list import AccessList
+    from server.settings import settings
+    from tests.integration import _mirrored_copy
+
+    assert settings.auth_actually_required(), "Run signed mirror HTTP cases in the auth-on profile"
+    org = unique_org(label)
+    ch = get_client()
+    set_query_tag(f"test.{label}")
+    try:
+        await ch.connect()
+        await _mirrored_copy.install(
+            org, MIRROR_NAMESPACE, secret, AccessList(owner=COPY_READER), embed=secret
+        )
+        async with httpx.AsyncClient(base_url=base, timeout=30) as client:
+            yield SignedMirror(org, client, mint)
+    finally:
+        try:
+            await ch.disconnect()
+        finally:
+            await pg.close_pool()
 
 
 def sso_user(email: str) -> str:

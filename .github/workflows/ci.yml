@@ -1451,6 +1451,7 @@ jobs:
           --ignore=tests/integration/test_collection_per_item_limits.py
           --ignore=tests/integration/test_sdk_per_item_recall.py
           --ignore=tests/integration/test_framework_stores_per_item.py
+          --ignore=tests/integration/test_per_item_census.py
           --ignore=tests/integration/test_usage_meter_requests.py
           --ignore=tests/integration/test_cross_principal_leakage.py
           --ignore=tests/integration/test_read_scope_isolation.py
@@ -1635,6 +1636,7 @@ jobs:
           tests/integration/test_per_item_reads.py
           tests/integration/test_collection_per_item_limits.py
           tests/integration/test_sdk_per_item_recall.py
+          tests/integration/test_per_item_census.py
           tests/integration/test_permission_bound_cap.py::test_a_namespace_admin_cannot_raise_the_cap
           tests/integration/test_result_audience_labels.py
           tests/integration/test_read_labels.py
@@ -2915,6 +2917,7 @@ jobs:
           tests/integration/test_per_item_reads.py
           tests/integration/test_collection_per_item_limits.py
           tests/integration/test_sdk_per_item_recall.py
+          tests/integration/test_per_item_census.py
           tests/integration/test_analysis_isolation.py
           tests/integration/test_sensitivity_high_canary.py
           tests/integration/test_run_presence_leakage.py

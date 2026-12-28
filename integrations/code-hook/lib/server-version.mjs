@@ -8,8 +8,13 @@ import { readFileSync } from "node:fs";
 
 // The manifests sit beside lib/: Claude Code's in .claude-plugin/, Codex's in
 // .codex-plugin/ (lib/ is synced into both plugins), the code hook bundle's
-// in code-hook.json (integrations/code-hook/).
-const MANIFESTS = ["../.claude-plugin/plugin.json", "../.codex-plugin/plugin.json", "../code-hook.json"];
+// in code-hook.json (integrations/code-hook/). Each with the client name its
+// package names its build by (server/core/client_build.py).
+const MANIFESTS = [
+  ["../.claude-plugin/plugin.json", "loom-claude-code-plugin"],
+  ["../.codex-plugin/plugin.json", "loom-codex-plugin"],
+  ["../code-hook.json", "loom-code-hook"],
+];
 
 // The oldest Loom server the hooks support. lib/ is synced, so both plugins
 // carry the same minimum; a release raises it (docs/development/release-process.md).
@@ -36,18 +41,37 @@ export function isOlder(version, minimum) {
   return false;
 }
 
+/** This package's client name and version from its manifest; both "" when no
+ *  manifest can be read. */
+function manifest(base) {
+  for (const [rel, client] of MANIFESTS) {
+    try {
+      const m = JSON.parse(readFileSync(new URL(rel, base), "utf8"));
+      return { client, version: String(m.version || "") };
+    } catch {
+      // Not this package's layout, or unreadable: try the next one.
+    }
+  }
+  return { client: "", version: "" };
+}
+
 /** This plugin's version from its manifest; "" when no manifest can be
  *  read. */
 export function pluginVersion(base = import.meta.url) {
-  for (const rel of MANIFESTS) {
-    try {
-      const m = JSON.parse(readFileSync(new URL(rel, base), "utf8"));
-      return String(m.version || "");
-    } catch {
-      // Not this plugin's layout, or unreadable: try the other one.
-    }
+  return manifest(base).version;
+}
+
+let ownBuild;
+
+/** `<client>/<version>`, the build every request names in `x-loom-sdk`, so the
+ *  server serves it the defaults of the release it was built for; "" when no
+ *  manifest names a version. Read once from this package's own manifest. */
+export function pluginBuild() {
+  if (ownBuild === undefined) {
+    const { client, version } = manifest(import.meta.url);
+    ownBuild = client && version ? `${client}/${version}` : "";
   }
-  return "";
+  return ownBuild;
 }
 
 /** The sentence about a server older than the plugin's minimum, or "". */
