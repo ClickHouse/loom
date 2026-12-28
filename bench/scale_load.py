@@ -1242,10 +1242,11 @@ def _sample_every_second(
 # follow-ups) by another lane or a waiting admission: sends their first holder did not
 # finish within its lease. Each stays, settled, at least the insert bound (over 60 s) after
 # its lease ends, so a sample a second sees each one. One claimed again after a holder that
-# left no insert out is not counted (`pg_memory._NO_FORMER_SENDER`).
+# left no insert out is not counted, nor is a first holder that sent a refused insert again
+# (`quiet_token` -1).
 _TAKEN_OVER = (
     "SELECT org, namespace, seq FROM loom.memory_deliveries"
-    " WHERE org = ANY($1) AND lease_token > quiet_token + 1"
+    " WHERE org = ANY($1) AND lease_token > greatest(quiet_token, 0) + 1"
 )
 
 

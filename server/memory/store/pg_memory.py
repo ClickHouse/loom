@@ -147,7 +147,7 @@ Parked = Literal["heads", "history"]
 # of theirs can be in flight. Each claim adds one.
 UNSENT_TOKEN = 0
 # The token of a delivery's first claim: no earlier holder can still be sending, so a
-# completion under it deletes the delivery at once.
+# completion under it deletes the delivery at once, unless a send of it was refused (`renew`).
 FIRST_TOKEN = UNSENT_TOKEN + 1
 # No former holder of delivery `d` can still be sending: each up to `quiet_token` handed it
 # back with none of its inserts out (`hold_back`), and a commit's delivery starts with none.
@@ -1904,9 +1904,9 @@ async def complete(
     (`server.core.unconfirmed`); a search document's names the model it was built with,
     so its clear goes through `complete_each`.
 
-    A delivery its holder took over from another sender (`_NO_FORMER_SENDER` is false) is
-    not deleted at once: the holder it replaced may still have an insert in flight. It
-    stays settled, its lease ending now, and the retention worker sweeps it once that
+    A delivery its holder took over from another sender, or sent again after a refused send
+    (`_NO_FORMER_SENDER` is false), is not deleted at once: the holder it replaced, or the
+    refused send, may still have an insert in flight. It stays settled, its lease ending now, and the retention worker sweeps it once that
     sender is waited out (`sweep_settled`)."""
     if not seqs:
         return
