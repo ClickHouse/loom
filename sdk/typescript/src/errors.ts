@@ -194,14 +194,15 @@ export class DelegationRequired extends AuthError {
 
   /**
    * What `console.log` and `util.inspect` show, short of `customInspect: false`: the
-   * error, with no getter read.
+   * error, with no getter read. `depth` is what remains below this value, where
+   * `options.depth` is the caller's whole depth.
    */
   [Symbol.for("nodejs.util.inspect.custom")](
-    _depth: number,
+    depth: number,
     options: object,
     inspect: (value: unknown, options: object) => string,
   ): string {
-    return inspect(this, { ...options, getters: false, customInspect: false });
+    return inspect(this, { ...options, depth, getters: false, customInspect: false });
   }
 }
 /** 404: the memory, document or namespace is not there. */

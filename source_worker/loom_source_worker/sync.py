@@ -1141,13 +1141,14 @@ class _Turn(_Paced):
         # the last commit says so, and only such a listing clears a held retirement or
         # the mark of a changed field profile. One resumed from a checkpoint runs none.
         self._absence_checked = False
-        # Whether the bound reader's answers prove a removal only once the claim names
-        # its word proven (`RemovalNeedsProof`).
+        # Whether the bound reader's answers prove a removal only once its word is proven
+        # (`RemovalNeedsProof`): the claim names it, and the turn's own qualification, if
+        # it runs one, does not fail it (`_proven`).
         self._needs_proof = False
         # Whether the turn retires a copy the bound reader's listing does not name: not
         # for a reader whose absence retires nothing, nor for one that needs a proof of
-        # `complete_enumeration` the claim does not name. The last commit of such a turn
-        # says so, and clears a retirement held before.
+        # `complete_enumeration` the turn does not hold (`_removes`). The last commit of
+        # such a turn says so, and clears a retirement held before.
         self._absence_retires = True
         # Until when, on `now`, the claims leave the profile out for its reader's pace
         # (`_note_rest`).
@@ -1319,10 +1320,10 @@ class _Turn(_Paced):
         self._counts["failed"] += 1
         self._failed_reasons[reason] += 1
 
-    def _proves(self, word: Word) -> bool:
-        """Whether what the bound reader reports of a removal, which `word` proves, is
-        evidence the turn retires a copy on: a reader that needs no proof, or `word` is
-        proven (`_proven`)."""
+    def _removes(self, word: Word) -> bool:
+        """Whether the turn retires a copy on what the bound reader reports of a removal,
+        which `word` proves: a reader that needs no proof, or `word` is proven
+        (`_proven`)."""
         return not self._needs_proof or word in self._proven
 
     def _report(
@@ -1444,8 +1445,12 @@ class _Turn(_Paced):
             self._length_s += self._last_batch_s
             self._last_batch_s = 0.0
         if self._qualify:
-            await self._qualify_spec()
-            self._gate_absence(reader)
+            try:
+                await self._qualify_spec()
+            finally:
+                # Also when a live check ended the turn: its last commit carries the report,
+                # and `absence_retires` as that report leaves it.
+                self._gate_absence(reader)
         if isinstance(reader, CallsPerStep):
             # Each call of a step after its first waits for the share too. Set after the
             # qualification, whose live readers wait through its own steps.
@@ -1462,7 +1467,7 @@ class _Turn(_Paced):
         (`_absence_retires`), and the reader that confirms such an absence first
         (`_confirms`): set once the reader is bound, and again after the turn's own
         qualification, which may leave `complete_enumeration` unproven."""
-        self._absence_retires = reader.absence_retires and self._proves(COMPLETE_ENUMERATION)
+        self._absence_retires = reader.absence_retires and self._removes(COMPLETE_ENUMERATION)
         self._confirms = (
             reader if self._absence_retires and isinstance(reader, ConfirmsAbsence) else None
         )
@@ -1780,7 +1785,7 @@ class _Turn(_Paced):
         complete = more = False
         # A removal the reader reports before the harness proved its removals is no
         # evidence.
-        gone_is_evidence = self._proves(REMOVAL_EVIDENCE)
+        gone_is_evidence = self._removes(REMOVAL_EVIDENCE)
         pages = reader.list_since(
             self._checkpoint or None, full=self._full, deadline=self._deadline
         )
@@ -2198,7 +2203,7 @@ class _Turn(_Paced):
                 return "", moved
             # A follow-up's failure says nothing of the document itself.
             own = not e.follow_up
-            if held and own and e.code in _ASKS_REMOVED and self._proves(REMOVAL_EVIDENCE):
+            if held and own and e.code in _ASKS_REMOVED and self._removes(REMOVAL_EVIDENCE):
                 # A fetch that found nothing fails as any unreadable answer does; only
                 # the reader's own removal check says the document is gone. A reader
                 # that steps for each of its calls steps for the check's first itself.

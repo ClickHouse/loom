@@ -788,7 +788,7 @@ Every failure is a `LoomError` with `status`, `code` (the server's `detail.code`
 `detail` carries `reason`, `next_step` and `outcome`
 ([failures and next steps](../architecture/assistant.md#failures-and-next-steps)). For an
 error whose body has no `category` or `retryable`, or one the SDK raised itself, the SDK's
-own class answers (`detail` stays what the server sent):
+own class answers (`detail` stays what the server sent, less a `consent_link`):
 
 - an op request whose connection the server never saw (code `NETWORK`) is `dependency`
   and retryable. The fetch must name a connect error: `ECONNREFUSED`, `ENOTFOUND`, `EAI_AGAIN`,

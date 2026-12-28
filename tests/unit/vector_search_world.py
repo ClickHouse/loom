@@ -226,7 +226,9 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
     w = World()
     every_graph_warm(monkeypatch)
 
-    async def build_state(spec: vi.IndexSpec, org: str, namespace: str, **_: Any) -> vi.IndexState:
+    async def build_state(
+        spec: vi.IndexSpec, org: str, namespace: str, scope: str = "", **_: Any
+    ) -> vi.IndexState:
         if namespace != NS:
             return vi.index_state({"org": org, "namespace": namespace})
         return vi.index_state({**w.row, "placed": w.slots.get((NS, spec.graph_slot), "")})

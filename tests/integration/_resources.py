@@ -24,6 +24,7 @@ sensitivity. `auth_on` tells whether the server checks bearers, and
 builds a live grant row for `grant_rows` to write. `in_postgres` runs a Postgres call from
 a sync helper.
 `from_outside` declares a write's content, or each bulk entry's, as from outside Loom.
+`SYNCHRONOUS_INSERTS` are the insert settings of a client whose rows a test reads back.
 """
 
 from __future__ import annotations
@@ -280,6 +281,16 @@ def ch_target() -> dict[str, Any]:
         "database": os.environ.get("LOOM_CH_DATABASE", "loom"),
         "secure": port == 8443 or os.environ.get("LOOM_CH_SECURE", "").lower() == "true",
     }
+
+
+# Insert settings for a client whose rows a test reads back at once: each insert is
+# stored before it returns, and no block is dropped as a duplicate, since two identical
+# event rows are two events.
+SYNCHRONOUS_INSERTS: typing.Final = {
+    "async_insert": 0,
+    "wait_for_async_insert": 1,
+    "insert_deduplicate": 0,
+}
 
 
 def ch_client_from_env(**kwargs: Any) -> Any:

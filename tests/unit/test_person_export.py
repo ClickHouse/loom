@@ -1186,10 +1186,10 @@ async def test_with_no_caller_a_shadow_row_is_exported_only_under_a_label_that_c
     record: Record, monkeypatch: pytest.MonkeyPatch, sent: bool
 ) -> None:
     """With no caller (auth off) the per-item check admits no item, so a shadow row whose
-    label carries items, those every list admits too, is absent whatever the request sends
-    as `include_per_item`, and a shadow row or document under a label that carries none is
-    served whole, named by its target as a read with a caller names it. A row stored in a
-    mirror stays out, and a decision in its own namespace is served."""
+    label carries items is absent, even when every list admits those items, whatever the
+    request sends as `include_per_item`. A shadow row or document under a label that carries
+    none is served whole, named by its target as a read with a caller names it. A row stored
+    in a mirror stays out, and a decision in its own namespace is served."""
     value = {"kind": "decision", "basis": "quotes", "source_keys": ["k"]}
     record.put(speaker_items.PREVIEW_DERIVED, "sales", speaker_items.key_text(DECISION_OPEN), value)
     shadow, uri = SHADOW_DOC_OPEN
