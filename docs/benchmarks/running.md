@@ -2266,9 +2266,10 @@ server URL, the shape file, the earlier reports, the ops each extra leg needs, a
 when each holds, else 3. A governance leg without `--plan-rates`, or with a report that
 holds no rates, exits 3. With `--admission` it also prints a `cannot admit:` line for
 each thing that keeps the run from admitting its class whatever it measures: a leg of
-the class it would not run, no restart hook, no `--other-authority-report`, or one the
-run would refuse, whose build it compares with the drill's. These leave the exit status
-alone, since the first of a class's two runs has no other report.
+the class it would not run, no restart hook, no `--other-authority-report`, one the run
+would refuse, whose build it compares with the drill's, or one that proves the memory
+authority the shape file names. These leave the exit status alone, since the first of a
+class's two runs has no other report.
 
 Every row the legs write is in the bench org. Every setting a leg changes is set back
 with `expected` when the leg ends, so a crashed run leaves at most one stale override,
@@ -2313,7 +2314,9 @@ both actions.
 
 - `kind` is `shared` (at least two replicas), `three_zone` (three replicas in three
   zones, one Keeper node in each) or `two_replica` (two replicas and three Keeper nodes,
-  one in a zone that holds no replica).
+  one in a zone that holds no replica). Admission takes a passing failover row of any
+  kind, though a `shared` shape runs neither the zone-loss trials nor the restrictive
+  changes, and a `three_zone` one no restrictive changes.
 - `authority` is the memory authority the deployment runs. The leg is withheld when the
   file names another authority than the one the first server's `/v1/health` reports. A
   class is admitted on both memory authorities, so run an admission run, with its own

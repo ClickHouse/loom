@@ -232,11 +232,11 @@ keeps its own `access_groups` row for a group with a dense 32-bit index from the
 range, `(bucket % 64) << 26` plus a sequence. A shard holds at most 64 consecutive buckets
 of a namespace, so two buckets of one slice never share a range, and an index depends on its
 bucket number alone, so a split keeps every index. A writer that takes a bucket's lease
-reads the bucket's largest index on the shard (`access_groups.largest_index`) and interns
-above it; a batch whose new groups would pass the bucket's 2^26 indexes is refused whole
-(`IndexesExhausted`). The sequence is cumulative: a deleted group's index comes back only
-when it was the bucket's largest, after the pass that deleted the group rebuilt the bitmaps
-under the bucket's lease.
+reads the bucket's largest index on the shard (`access_groups.largest_index`), before it
+closes a batch the holder before it left open, and interns above it; a batch whose new
+groups would pass the bucket's 2^26 indexes is refused whole (`IndexesExhausted`). The
+sequence is cumulative: a deleted group's index comes back only when it was the bucket's
+largest, after the pass that deleted the group rebuilt the bitmaps under the bucket's lease.
 
 A group's members are the principals its list names, each the first 16 bytes of the SHA-256
 of a key: `e:<email>` and `d:<domain>` as `access_list.key_spelling` spells them;
@@ -315,6 +315,29 @@ finds unreferenced (`access_groups.unreferenced_now`) as `pass_sets` rows of kin
 (`access_groups.unreferenced`). A batch inserts the group and member rows of every group it
 references, stored or not, so a batch that lands after a deletion restores them.
 
+## Bitmaps
+
+`access_principal_groups` keeps, for each (principal, source), a `groupBitmap` of the
+access-group indexes that name it and a count of the code rows under them
+(`access_groups.bitmap_entries`): a member principal's own row under source 0, or under the
+group's source for a `fetch_only` member; principal 0's row of a source for its
+namespace-wide groups, group 0 in an ordinary namespace and each connector source's own; and
+the `ALL` row of a source for every group the source interned. A batch inserts the bitmap
+rows of every group it interns, stored or not, since a bitmap OR is idempotent, each with
+the number of code rows the same batch inserts under its indexes
+(`access_groups.bitmap_rows`), so a group inserted again only to keep it adds none. A row
+inserted twice counts its rows twice, so a count is an upper bound. A client sends no
+aggregate state: a row carries its indexes in `indexes`, an `EPHEMERAL` column that
+`groups`' default folds into the bitmap, and the batch log carries them so.
+
+An aggregate bitmap drops no index. After the compaction pass deletes a group, under the
+writer leases it holds and before it releases them, it calls `vector_codes.rebuild_bitmaps`:
+every row holding one of the deleted indexes is deleted and inserted again from the groups
+the namespace keeps and their members, with its count from one read of the namespace's code
+rows by group index, and a row no group names any more is not inserted. A take that issues
+one of those indexes again finds no bitmap holding it. The delete is the housekeeping path
+`knowledge.bitmap_rebuild` ([governance journal](../reference/governance-journal.md)).
+
 ## Statements
 
 Every statement sent to a shard joins `placement` or reads heads, holds, access groups or
@@ -325,6 +348,14 @@ each statement's own settings and its traffic class's (`LOOM_CH_SETTINGS_BY_TRAF
 which the driver would otherwise send in their place. So every statement and insert sent
 through it carries them, and none can be sent without them
 (`tests/unit/test_content_statement_settings.py`).
+
+Only these reads send `ch.SHARD_KEYED_READ` as well: the read of the stored vectors a batch
+codes again (`vector_codes.vectors_of`), and the reads of the lists and members of the
+groups it interns again for them (`access_groups.stored_groups`). The settings are 64 KiB
+cache segments and reads, one read task a key and the I/O pool's streams, so a miss reads
+only its keys' blocks, a granule in each part whose range brackets a key. Every other
+statement keeps the defaults, which read long ranges in fewer requests, other reads by key
+among them.
 
 ## Sealing
 
@@ -702,6 +733,54 @@ model, so the read selects granules only in the parts that hold that version and
 document's rows. It matches them in process against the digests of the new chunks' inputs
 under the live version's key. A match is written for the new version with its digest under
 the new version's key and the new chunk's hidden flag and passage; the rest are queued.
+
+## Code rows
+
+A chunk version's `vector_codes` row holds its sign code, its version's access-group index,
+which the batch's writer bucket gives the group, its key and its IVF list, with the
+namespace's ids and no identity strings (`server/knowledge/store/vector_codes.py`). A slice
+is a namespace's rows on one shard, with a space of its own under each model. A list id
+carries its centres' generation in its top 8 bits (`vector_lists.list_id`), so the rows of
+two generations never share a list. A generation's fine centres are `vector_centres` rows at
+level 0 under the list ids their code rows carry, and the generation is complete once a row
+with `complete = 1` is stored; only the newest complete generation is read. Generation
+numbers wrap at 256 and a slice keeps at most two, so of two the newer is the one fewer than
+128 steps ahead. A slice with no complete generation has one list, list 0.
+
+A batch inserts a code row for each `vectors` row it inserts, and for each stored vector of
+a version it narrows, widens or restores: a `live` head whose version's newest head before
+it was not `live` or named another group (`vector_lists.recoded`). Those vectors are read by
+key, content version first, as `vectors`' key leads, so the read selects only the parts
+holding them. A head that keeps the state and the group (`hidden_visible`, a label, other
+metadata) codes nothing. Each row takes the index the batch's bucket gives its version's
+group: the batch interns the stored group of a version it codes whose entry carries none,
+and a version whose group the shard does not hold admits nobody and gets no code row
+(`content_vectors.to_code`).
+
+After its log is written and just before its rows are sent, the batch reads the slice's
+generations, one small read of `vector_centres` by its key's prefix, so a batch that codes
+into one generation alone was sent before the next one's centres were visible. The bucket
+loads a generation's centres again only when that generation or its newest `ins_time`
+changed, so a recomputed centre replaces the one it holds (`content_vectors.SliceLists`).
+Each row joins its nearest centre's list by dot product of its int8 values, never a zero
+centre's, a list a recompute left empty, unless every centre of the generation is zero:
+each row then joins the generation's lowest list (`vector_lists.assign`).
+
+`vector_codes` is a ReplacingMergeTree on `ins_time` whose key holds no group index, so a
+chunk's newer row replaces its older one in the same list, and the head check decides access
+whatever group a row carries. A batch whose heads did not land may leave the rows it coded
+again under a group its head did not take: a widening's rows would pass the vector leg for
+readers the head check refuses, and a narrowing's would keep the version out of the vector
+leg of its group's other readers. So the close of such a batch, by its holder or by the next
+take ([content writers](content-writers.md#epochs)), reads the heads of the versions it
+wrote a `live` head for that have a head of their own, and codes again, under the index of
+its newest head's group, each it coded again whose newest head is still `live`
+(`vector_lists.miscoded`), before the batch's `withdrawn` heads. Those rows are not logged.
+A version whose newest head is not `live` keeps the rows, which the head check refuses. A
+batch whose log row left with the table's TTL is not closed, and its rows stay until the
+version is coded again. The batch log leaves the code rows out: a restore's replay codes
+each logged batch again with `content_vectors.to_code` and `content_vectors.code_rows`,
+against the restored slice's newest complete generation.
 
 ## The content embedder
 
