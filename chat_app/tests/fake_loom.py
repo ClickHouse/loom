@@ -41,17 +41,20 @@ Consented delegation: the token endpoint exchanges a refresh grant `grants` hold
 token that reads as its person, `delegated-<n>`, with `renewal_link` when set, and
 answers any other grant `delegation_required`. A person assertion for an address
 `group_consent` holds it exchanges the same way, as an org admin's group consent answers
-it; any other it answers as a server that exchanges refresh grants alone, so the SDK asks
+it. Any other it answers as a server that exchanges refresh grants alone, so the SDK asks
 `/v1/delegation.consent_link`, which answers a link and records each body in
-`consent_asked`. `exchange_error` answers every exchange instead, each exchange answers
-after `exchange_delay_s`, and `exchanges` records each exchange's form.
+`consent_asked`; or, while `links_in_refusal`, `delegation_required` with a consent link
+signed into the refusal, as a Loom with an address for its consent page does, each link
+recorded in `refusal_links`. `exchange_error` answers every exchange instead, each
+exchange answers after `exchange_delay_s`, and `exchanges` records each exchange's form.
 `/v1/whoami?delegation=true` for the app's own token adds `registration` as its
 `delegation`.
 
 A chat request under a delegated token that declares session protection reads per-item
 content: its citations event takes the fields of `per_item` into each citation, and
 carries `"mirrored": true`, as does the citations event of each question in `mirrored`.
-The next `refuse_delegated` chat requests under a delegated token are answered 401; the
+The next `refuse_delegated` chat requests under a delegated token are answered 401
+`delegation_inactive`, with Loom's next step for it (`INACTIVE_STEP`); the
 next of `pages` is answered with an HTML page of that status, as a load balancer's; and
 the stream of a question in `torn` ends inside its second frame. `sent` records the path
 and the credential headers of every request, in order.
@@ -93,6 +96,8 @@ RETURN_URL = "https://chat.example.com/delegation/callback"
 TOKEN_EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange"
 REFRESH_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:refresh_token"
 DELEGATED = "Bearer delegated-"
+# The next step Loom sends with a 401 for a delegation that ended.
+INACTIVE_STEP = "The delegation ended; the person grants it again."
 PROTECTED = "v1"
 _PAGE = "<html><body><h1>Bad Gateway</h1></body></html>"
 _Scope = MutableMapping[str, Any]
@@ -215,6 +220,8 @@ class FakeLoom:
         self.exchange_error: tuple[int, dict[str, Any]] | None = None
         self.exchanges: list[dict[str, str]] = []  # each token exchange's form
         self.consent_asked: list[dict[str, Any]] = []  # each delegation.consent_link body
+        self.links_in_refusal = False  # an unconsented assertion's refusal carries a link
+        self.refusal_links: list[str] = []  # each link signed into such a refusal
         self.per_item: dict[str, Any] = {}  # citation fields a person's own token reads
         self.mirrored: set[str] = set()  # questions whose citations carry mirrored
         self.refuse_delegated = 0  # delegated chat requests still to answer 401
@@ -295,7 +302,12 @@ class FakeLoom:
                 self.refuse_delegated -= 1
             page = self.pages.pop(0) if self.pages and not refused else None
         if refused:
-            detail = {"code": "AUTH_INVALID", "message": "the token was revoked"}
+            detail = {
+                "code": "AUTH_INVALID",
+                "message": "the person's account is not active",
+                "reason": "delegation_inactive",
+                "next_step": INACTIVE_STEP,
+            }
             return JSONResponse({"detail": detail}, 401, {"X-Request-Id": request_id})
         if page is not None:
             return Response(_PAGE, page, media_type="text/html")
@@ -543,7 +555,7 @@ class FakeLoom:
     async def _exchange(self, form: dict[str, str], n: int) -> Response:
         """A bot's exchange for a token that reads as a person: of a refresh grant, or of
         a person assertion, which this fake answers for a group consent's address and
-        otherwise as a server that takes refresh grants alone."""
+        otherwise refuses (`_unconsented`)."""
         with self._lock:
             self.exchanges.append(form)
         await asyncio.sleep(self.exchange_delay_s)
@@ -554,7 +566,7 @@ class FakeLoom:
         if form.get("subject_token_type") != REFRESH_TOKEN_TYPE:
             claims = jwt.decode(subject, options={"verify_signature": False})
             if claims.get("sub") not in self.group_consent:
-                return JSONResponse({"error": "invalid_request"}, 400)
+                return self._unconsented()
         elif subject not in self.grants:
             required = {"error": "invalid_grant", "reason": "delegation_required"}
             return JSONResponse(required, 400)
@@ -567,6 +579,18 @@ class FakeLoom:
         if self.renewal_link:
             issued["renewal_link"] = self.renewal_link
         return JSONResponse(issued)
+
+    def _unconsented(self) -> Response:
+        """The refusal of a person assertion no consent holds: `delegation_required` with
+        a consent link signed into it while `links_in_refusal`, else `invalid_request`,
+        as a server that takes refresh grants alone answers it."""
+        if not self.links_in_refusal:
+            return JSONResponse({"error": "invalid_request"}, 400)
+        with self._lock:
+            link = f"https://loom.example.com/consent?refusal={len(self.refusal_links)}"
+            self.refusal_links.append(link)
+        body = {"error": "invalid_grant", "reason": "delegation_required", "consent_link": link}
+        return JSONResponse(body, 400)
 
     async def _consent_link(self, request: Request) -> Response:
         body = await request.json()

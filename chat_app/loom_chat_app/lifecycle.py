@@ -133,6 +133,7 @@ from loom_chat_app.renderer import compose, ir
 from loom_chat_app.store.base import (
     REPLAYED,
     Delivery,
+    LeaseLost,
     Store,
     StoreUnavailable,
     Turn,
@@ -172,10 +173,6 @@ class TurnContext:
     asker: Asker
     question: ThreadMessage  # the question as it reads now
     resolution: Resolution  # the audience the answer is read for, and where it goes
-
-
-class LeaseLost(Exception):
-    """The fence found another replica's live lease on the turn."""
 
 
 class AnswerLost(Exception):
@@ -697,9 +694,10 @@ class Runner:
 
     async def _delegated(self, turn: Turn, ctx: TurnContext) -> TokenOutcome | None:
         """For a person's direct message, the asker's delegated token, or why the answer
-        reads acting for them; None for any other turn, whose answer never reads as one
-        person, and while readiness finds delegation not ready."""
-        if ctx.kind != "direct" or ctx.asker.kind != "person":
+        reads acting for them. None for any other turn, whose answer never reads as one
+        person, and with delegation off, both counted as nothing; None too while readiness
+        finds delegation not ready."""
+        if ctx.kind != "direct" or ctx.asker.kind != "person" or not self.cfg.delegation.enabled:
             return None
         if not self.readiness().delegation.ready:
             metrics.DELEGATION.add(1, {"outcome": "not_ready"})

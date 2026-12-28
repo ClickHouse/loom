@@ -6,14 +6,13 @@ proxy's page or a stream torn inside a frame, is asked again."""
 from __future__ import annotations
 
 import json
-import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import READY, T0, Backend
-from fake_loom import FakeLoom, Sent
+from conftest import READY, T0, Backend, rotate
+from fake_loom import FakeLoom
 from loom.session_protection import SessionProtection, SessionProtectionUnavailable
 from loom_chat_app.adapters.testing import MemoryPlatform, member
 from loom_chat_app.config import ChatAppConfig
@@ -22,14 +21,24 @@ from loom_chat_app.loom_client import LoomClient
 from loom_chat_app.readiness import Readiness
 from loom_chat_app.store.base import Store
 
-from core.turns import PERSON, QUESTION, both_passes, consented, in_channel, mention, put, turn
+from core.turns import (
+    CHAT,
+    PERSON,
+    PRIVATE_TITLE,
+    QUESTION,
+    answers_asked,
+    both_passes,
+    consented,
+    in_channel,
+    mention,
+    put,
+    turn,
+)
 
 pytestmark = pytest.mark.parametrize("backend", ["embedded"], indirect=True)
 
-CHAT = "/v1/assistant/chat/completions"
 MAPPED = {"map": {"channel-1": "group:eng"}}
 OWNER = {"email_domains": ["example.com"], "owner_contact": "owner-1"}
-PRIVATE_TITLE = "Launch plan draft"
 REFUSED_ONCE = {
     "level": "error",
     "event": "session_protection_unavailable",
@@ -37,21 +46,10 @@ REFUSED_ONCE = {
 }
 
 
-def answers_asked(fake_loom: FakeLoom) -> list[Sent]:
-    return [s for s in fake_loom.sent if s.path == CHAT]
-
-
 def errors(capsys: pytest.CaptureFixture[str]) -> list[dict[str, Any]]:
     """The error records logged so far."""
     records = [json.loads(line) for line in capsys.readouterr().err.splitlines() if line[:1] == "{"]
     return [r for r in records if r["level"] == "error"]
-
-
-def rotate(token_file: Path, bearer: str) -> None:
-    """Replace the token file in one step, as a renewing process does."""
-    fresh = token_file.with_suffix(".new")
-    fresh.write_text(bearer + "\n")
-    os.replace(fresh, token_file)
 
 
 def on(cfg: ChatAppConfig, client: LoomClient, store: Store, platform: MemoryPlatform) -> Runner:

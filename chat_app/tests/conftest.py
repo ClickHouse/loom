@@ -1,6 +1,6 @@
 """Fixtures: a turn store of each backend, the in-memory platform, a fake Loom, and a
-config with consented delegation on a bot key, with a runner on it. Each config keeps the
-session protection capsule under the test's own directory.
+config with consented delegation on a bot key, with a runner on it. Each config keeps its
+session protection capsule in a directory of its own under the test's.
 
 The Postgres cases need LOOM_CHAT_APP_TEST_DSN; each runs in a schema of its own, dropped
 after the test. The embedded store's clock is the wall clock plus an offset a test moves.
@@ -286,7 +286,7 @@ def delegation_config(tmp_path: Path, fake_loom: FakeLoom) -> ChatAppConfig:
                 "namespace": "handbook",
                 "client_id": "chat-bot",
                 "key_file": str(key_file),
-                "session_protection_dir": str(tmp_path / "session-protection"),
+                "session_protection_dir": str(tmp_path / "session-protection-bot"),
             },
             "platform": {"adapter": "testing"},
             "store": {"embedded_file": str(tmp_path / "turns.db")},
@@ -452,6 +452,13 @@ def ask(
         "",
         f"tag-{key}",
     )
+
+
+def rotate(token_file: Path, bearer: str) -> None:
+    """Replace the token file in one step, as a renewing process does."""
+    fresh = token_file.with_suffix(".new")
+    fresh.write_text(bearer + "\n")
+    os.replace(fresh, token_file)
 
 
 def free_port() -> int:

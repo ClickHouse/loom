@@ -112,6 +112,10 @@ class StoreUnavailable(Exception):
     """The database cannot be reached: the caller retries and never acks."""
 
 
+class LeaseLost(Exception):
+    """The fence found another replica's live lease on the turn."""
+
+
 def posted_item(conversation: str, key: str, kind: str, part: str, seq: str = "") -> dict[str, str]:
     """One entry of `marks.posted`: what a turn left in chat, and for a message of an
     answer posted as several its place in the set, `k/n`."""

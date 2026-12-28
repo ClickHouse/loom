@@ -660,12 +660,14 @@ assertion's, which an org admin's group consent answers. It never raises:
 `DelegationRequired` answers `Required` with its link, and anything else that fails, the
 store, the state key or the exchange, answers `Unavailable`, logged by its class alone,
 and the answer reads acting for the person, never under a guessed token. While the
-consent line is claimed within the interval, the SDK's client asks Loom for no consent
-link (`delegation.consent_link`) and answers the link '': Loom records every link it
-signs, and the line that would carry it may not go out. The exchanges still run, so a
-group consent set after the line reads as the person at their next question. A 401 on
-the answer request before its first event gets one more exchange, past the refused
-token, and one resend; a second refusal settles the turn through `classify`. Within that
+consent line is claimed within the interval, the SDK's client makes no
+`delegation.consent_link` call, which Loom records, and answers the link ''. A Loom with
+an address for its consent page signs a link into its refusal of the exchange all the
+same, unrecorded, and the line's claim refuses it. The exchanges still run, so a group
+consent set after the line reads as the person at their next question. A 401 on the
+answer request before its first event gets one more exchange, past the refused token,
+and one resend; a second refusal settles the turn through `classify`, so the asker reads
+Loom's next step (`delegation_inactive` sends one), or the unavailable note without one. Within that
 attempt the request is never sent again acting for the person, since the first may have
 started an answer under the turn key. A later attempt of the turn, after a cut stream or
 a readiness pass that found delegation not ready, decides again and may read acting for
@@ -677,10 +679,11 @@ message in the asker's direct conversation, which only they see and a reload kee
 store's claim (`claim_prompt`) decides, so of two replicas only one sends a line of one
 kind to one member within `delegation.prompt_interval_days`. The claim comes before the
 post and the post after the answer's, so a crash between them loses one line for one
-interval, and a lost lease sends no line for an answer that was not posted. A post the
-platform refused as retryable, such as at a rate limit, gives its claim back
-(`release_prompt`, the row of that claim's time alone), so the next answer sends the
-line. A link that is not https with a host and no user name is neither claimed nor sent.
+interval. A lease lost before the post gives its claim back (`release_prompt`, the row
+of that claim's time alone): the replica that takes the turn over finds the answer
+posted and sends no line, so the asker's next answer sends it. A post the platform
+refused as retryable, such as at a rate limit, gives its claim back too. A link that is
+not https with a host and no user name is neither claimed nor sent.
 
 Every answer request declares session protection. `LoomClient.declared` gives each the
 app's declaring agent, on the app's credential as it is then (a token file read again
@@ -699,11 +702,14 @@ made leaves every answer undeclared, which reads less, never more. The readiness
 the commands, the Home and feedback run on the app's own agent, which declares nothing.
 
 Each mark appends two bytes to the capsule's state file. The app never resumes a
-capsule, so `LoomClient` removes the ones earlier starts left in
-`loom.session_protection_dir` before it makes its own, and replaces its capsule once the
-state passes `CAPSULE_STATE_MAX_BYTES` (64 KiB): the next answer builds the declaring
-agent on the fresh capsule, and the old one is removed when the last request holding it
-ends. The chart keeps the directory on a volume of its own, so a full one never stops
+capsule. Each process holds an exclusive lock on a file in each capsule it made until it
+removes the capsule, so before it makes its own, `LoomClient` removes the capsules in
+`loom.session_protection_dir` whose lock it can take: those earlier starts left, never
+one a running replica holds. A capsule another start removed before it was locked is
+made again. `LoomClient` replaces its capsule once the state passes
+`CAPSULE_STATE_MAX_BYTES` (64 KiB): the next answer builds the declaring agent on the
+fresh capsule, and the old one is removed when the last request holding it ends; `close`
+removes the last. The chart keeps the directory on a volume of its own, so a full one never stops
 the status file the probes read.
 
 ## Limits
@@ -1649,7 +1655,7 @@ The app records its metrics through the OpenTelemetry API, which records nothing
 | `loom.chat_app.chart_fallbacks{reason}`               | counter   | charts posted as rows: `off`, `spec`, `series`, `values`, `render`, `timeout` or `upload`         |
 | `loom.chat_app.answer_feedback{value}`                | counter   | votes recorded or kept as fallback rows: `correct`, `unsure`, `wrong` or `partly_correct`         |
 | `loom.chat_app.deletions{result}`                     | counter   | clicks on an answer's Delete: `deleted`, `refused` or `failed`                                    |
-| `loom.chat_app.delegation{outcome}`                   | counter   | each attempt at a direct message: `delegated`, `consent_needed`, `unavailable` or `not_ready`     |
+| `loom.chat_app.delegation{outcome}`                   | counter   | direct messages with delegation on: `delegated`, `consent_needed`, `unavailable` or `not_ready`   |
 | `loom.chat_app.private_lines{kind}`                   | counter   | consent and renewal lines sent to their askers: `consent` or `renewal`                            |
 
 Each settle also logs `turn_settled` with the turn's state, outcome, reason, run id,

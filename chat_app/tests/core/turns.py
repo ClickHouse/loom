@@ -7,7 +7,7 @@ import asyncio
 from typing import Any
 
 from conftest import T0, ask
-from fake_loom import FakeLoom
+from fake_loom import FakeLoom, Sent
 from loom_chat_app import intake
 from loom_chat_app.adapters.base import ConversationInfo, ConversationKind, Target
 from loom_chat_app.adapters.testing import MemoryPlatform, dm_conversation
@@ -24,6 +24,10 @@ DM = Target(dm_conversation("member-1"), "")
 # member-1's verified email, and the refresh grant their consent left in the store.
 PERSON = "member-1@example.com"
 GRANT = "grant-of-member-1"
+# The route an answer is asked on, and the title of an item only the asker's own token
+# reads.
+CHAT = "/v1/assistant/chat/completions"
+PRIVATE_TITLE = "Launch plan draft"
 
 
 async def put(store: Store, platform: MemoryPlatform, key: str = "m1", **event: Any) -> str:
@@ -51,6 +55,11 @@ async def turn(store: Store, tid: str) -> Turn:
     found = await store.turn(tid)
     assert found is not None
     return found
+
+
+def answers_asked(fake_loom: FakeLoom) -> list[Sent]:
+    """Each answer request the fake received, in order."""
+    return [s for s in fake_loom.sent if s.path == CHAT]
 
 
 def in_channel(platform: MemoryPlatform, kind: ConversationKind, *members: str) -> None:

@@ -25,16 +25,20 @@ only where it was asked and stores no answer text, as the declaration promises. 
 that cannot be created leaves answers undeclared, which reads less (`capsule_ready`).
 
 Each answer Loom marks as reading such copies appends a mark to the capsule's state file.
-The app never resumes a capsule, so it removes those of earlier starts at start, and it
-replaces its capsule with a fresh one once the state file passes
-`CAPSULE_STATE_MAX_BYTES` or the capsule refused a mark; the old one is removed after the
-last request holding it.
+The app never resumes a capsule. The process holds a lock on each capsule it made until
+it removes it, so a start removes only the capsules whose lock no running process holds:
+those of earlier starts, which a restarted container keeps. The app replaces its capsule
+with a fresh one once the state file passes `CAPSULE_STATE_MAX_BYTES` or the capsule
+refused a mark; the old one is removed after the last request holding it, and the last
+one at `close`.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import fcntl
+import os
 import re
 import shutil
 import time
@@ -84,6 +88,10 @@ UNREADABLE_RESPONSE = "UNREADABLE_RESPONSE"
 # The size past which the capsule's state file is replaced by a fresh capsule's: each mark
 # appends two bytes, so about 32,000 marks.
 CAPSULE_STATE_MAX_BYTES = 64 * 1024
+# The file in a capsule's directory that the process using the capsule holds a lock on.
+_LOCK_FILE = "lock"
+# The capsules a start makes in turn while another start removes each before it is locked.
+_CAPSULE_TRIES = 3
 
 
 @dataclass(frozen=True)
@@ -357,9 +365,11 @@ class LoomClient:
         self._file_bearer: str | None = None
         # The capsules of earlier starts go first: the app never resumes one.
         _remove_earlier(cfg.session_protection_dir)
+        # The lock on each capsule this process made, held until the capsule is removed.
+        self._locks: dict[SessionProtection, int] = {}
         # The capsule every declaring agent holds, made before the first agent; None when
         # it could not be made, and answers then go out undeclared.
-        self._capsule = _capsule(cfg.session_protection_dir)
+        self._capsule = self._new_capsule()
         # Requests open on each capsule: a replaced capsule is removed after its last.
         self._holding: dict[SessionProtection, int] = {}
         # A token file's agent is built at the first call that finds a token.
@@ -528,7 +538,20 @@ class LoomClient:
         if left:
             self._holding[capsule] = left
         elif capsule is not self._capsule:
-            _remove(capsule)
+            self._drop(capsule)
+
+    def _new_capsule(self) -> SessionProtection | None:
+        """A fresh capsule, locked until `_drop` removes it; None when none can be made."""
+        made = _capsule(self._cfg.session_protection_dir)
+        if made is None:
+            return None
+        capsule, lock = made
+        self._locks[capsule] = lock
+        return capsule
+
+    def _drop(self, capsule: SessionProtection) -> None:
+        """Remove a capsule no request holds, then release its lock."""
+        _remove(capsule, self._locks.pop(capsule))
 
     async def _replace(self, spent: SessionProtection) -> None:
         """A fresh capsule in place of `spent`, which is removed after the last request
@@ -536,10 +559,10 @@ class LoomClient:
         none can be made, answers go out undeclared and readiness warns."""
         if spent is not self._capsule:
             return  # another request replaced it already
-        self._capsule = _capsule(self._cfg.session_protection_dir)
+        self._capsule = self._new_capsule()
         retired, self._declaring = self._declaring, None
         if spent not in self._holding:
-            _remove(spent)
+            self._drop(spent)
         await self._retire(retired)
 
     async def answer(self, req: AskRequest) -> AsyncGenerator[LoomEvent, None]:
@@ -694,19 +717,47 @@ class LoomClient:
         return found.get("all_members") is True and not found.get("unresolved")
 
     async def close(self) -> None:
+        """Close the agents, and remove the capsule after the last request holding it."""
         for agent in (self._agent, self._declaring):
             if agent is not None:
                 await agent.close()
+        capsule, self._capsule = self._capsule, None
+        if capsule is not None and capsule not in self._holding:
+            self._drop(capsule)
 
 
-def _capsule(base: Path) -> SessionProtection | None:
-    """A new session protection capsule in `base`; None, logged by class alone, when it
-    cannot be made there."""
+def _capsule(base: Path) -> tuple[SessionProtection, int] | None:
+    """A new session protection capsule in `base`, with the lock this process holds on
+    it; None, logged by class alone, when it cannot be made there. One another start
+    removed before it was locked is made again."""
+    for _ in range(_CAPSULE_TRIES):
+        try:
+            made = SessionProtection.create(base=base)
+        except SessionProtectionUnavailable:
+            break
+        lock = _lock(made)
+        if lock is not None:
+            return made, lock
+    logs.error("session_protection_unavailable", error="SessionProtectionUnavailable")
+    return None
+
+
+def _lock(capsule: SessionProtection) -> int | None:
+    """The descriptor of an exclusive lock on the capsule's lock file, which no other
+    process may take while it is open; None when another process holds the lock or the
+    capsule is gone."""
+    flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW
     try:
-        return SessionProtection.create(base=base)
-    except SessionProtectionUnavailable:
-        logs.error("session_protection_unavailable", error="SessionProtectionUnavailable")
+        fd = os.open(capsule.base / capsule.id / _LOCK_FILE, flags, 0o600)
+    except OSError:
         return None
+    with contextlib.suppress(OSError):
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # A start that removed the capsule before the lock was taken unlinked the file.
+        if os.fstat(fd).st_nlink:
+            return fd
+    os.close(fd)
+    return None
 
 
 def _spent(capsule: SessionProtection) -> bool:
@@ -718,17 +769,21 @@ def _spent(capsule: SessionProtection) -> bool:
         return True
 
 
-def _remove(capsule: SessionProtection) -> None:
-    """Delete a capsule no request holds; logged by class alone when it cannot be."""
+def _remove(capsule: SessionProtection, lock: int) -> None:
+    """Delete a capsule no request holds, then release its `lock`; logged by class alone
+    when it cannot be deleted, and not at all when it is gone already."""
     try:
         shutil.rmtree(capsule.base / capsule.id)
+    except FileNotFoundError:
+        pass
     except OSError as e:
         logs.warning("session_protection_not_removed", error=type(e).__name__)
+    os.close(lock)
 
 
 def _remove_earlier(base: Path) -> None:
     """Delete the capsules earlier starts left in `base`, which a restarted container
-    keeps; nothing else there."""
+    keeps: those whose lock no running process holds. Nothing else there."""
     try:
         names = [path.name for path in base.iterdir()]
     except OSError:
@@ -738,7 +793,8 @@ def _remove_earlier(base: Path) -> None:
             earlier = SessionProtection.open({"base": str(base), "id": name})
         except SessionProtectionUnavailable:
             continue  # not a capsule
-        _remove(earlier)
+        if (lock := _lock(earlier)) is not None:
+            _remove(earlier, lock)
 
 
 def _wait(e: LoomError) -> float | None:

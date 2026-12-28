@@ -324,9 +324,11 @@ class Delegation:
         member, the kept one while it has time left and is not `refused`, the token Loom
         just answered 401 for; else one the SDK exchanges for the stored grant or, with
         none, for a person assertion, which an org admin's group consent answers. While
-        the consent line is claimed within the interval Loom is asked for no consent link
-        (`Required("")`): the line could not carry it, and Loom records each link it
-        signs. `fresh_link` asks for one anyway, for an asker who asked for a link. Never
+        the consent line is claimed within the interval the SDK makes no
+        `delegation.consent_link` call (`Required("")`): the line could not carry the
+        link, and Loom records each one that call signs. A link Loom signs into its
+        refusal of the exchange still comes, and the line's claim refuses it.
+        `fresh_link` asks for one anyway, for an asker who asked for a link. Never
         raises: anything that fails, or a wait past `TOKEN_TIMEOUT_S`, answers
         `Unavailable`, logged by its class alone."""
         key = (turn.platform, turn.workspace, turn.requester, person)

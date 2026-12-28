@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import math
-import os
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +14,7 @@ import httpx
 import jwt
 import loom
 import pytest
-from conftest import Clock, eventually
+from conftest import Clock, eventually, rotate
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from fake_loom import FakeLoom
@@ -67,13 +67,6 @@ def app_config(fake_loom: FakeLoom, tmp_path: Path, **credential: Any) -> ChatAp
             "identity": {"email_domains": ["example.com"]},
         }
     )
-
-
-def rotate(token_file: Path, bearer: str) -> None:
-    """Replace the token file in one step, as a renewing process does."""
-    fresh = token_file.with_suffix(".new")
-    fresh.write_text(bearer + "\n")
-    os.replace(fresh, token_file)
 
 
 @pytest.fixture(autouse=True)
@@ -209,7 +202,7 @@ def capsules(tmp_path: Path) -> set[str]:
     return {p.name for p in (tmp_path / "session-protection").iterdir() if p.is_dir()}
 
 
-async def test_a_start_removes_the_capsules_earlier_starts_left(
+async def test_a_start_removes_the_capsules_earlier_starts_left_and_not_a_running_one_s(
     fake_loom: FakeLoom, tmp_path: Path
 ) -> None:
     base = tmp_path / "session-protection"
@@ -217,13 +210,40 @@ async def test_a_start_removes_the_capsules_earlier_starts_left(
     (base / "kept").mkdir(mode=0o700)  # not a capsule: left alone
     token = tmp_path / "token"
     token.write_text("token-1")
-    client = LoomClient(app_config(fake_loom, tmp_path, token_file=str(token)))
+    cfg = app_config(fake_loom, tmp_path, token_file=str(token))
+    first = LoomClient(cfg)
     try:
         [own] = capsules(tmp_path) - {"kept"}
-        assert own not in earlier and (base / "kept").is_dir()
+        assert own not in earlier
+        # A second replica on the same directory leaves the capsule the first one holds.
+        second = LoomClient(cfg)
+        try:
+            assert len(capsules(tmp_path) - {"kept", own}) == 1
+            await answer(first, "turn-1")
+            await answer(second, "turn-2")
+        finally:
+            await second.close()
+        assert capsules(tmp_path) == {"kept", own}
+    finally:
+        await first.close()
+    assert capsules(tmp_path) == {"kept"}
+
+
+async def test_a_capsule_removed_under_the_client_is_replaced_with_no_warning(
+    fake_loom: FakeLoom, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    token = tmp_path / "token"
+    token.write_text("token-1")
+    client = LoomClient(app_config(fake_loom, tmp_path, token_file=str(token)))
+    try:
+        [gone] = capsules(tmp_path)
+        shutil.rmtree(tmp_path / "session-protection" / gone)
         await answer(client, "turn-1")
+        [fresh] = capsules(tmp_path)
+        assert fresh != gone
     finally:
         await client.close()
+    assert "session_protection_not_removed" not in capsys.readouterr().err
 
 
 async def test_a_spent_capsule_is_replaced_and_removed_after_the_last_answer_holding_it(

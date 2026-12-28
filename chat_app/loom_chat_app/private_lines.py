@@ -6,9 +6,10 @@ only they see and which a reload keeps; an ephemeral message would be gone long 
 the line may go again. A line of one kind and target goes to one asker at most once per
 `delegation.prompt_interval_days`: the store's claim decides, so of two replicas only
 one sends it. The claim comes before the post and the post after the answer's, so a
-crash between them loses one line for one interval and never sends it twice, and a lost
-lease sends no line for an answer that was not posted. A post the platform refused for
-now, such as at a rate limit, gives its claim back, so the next answer sends the line.
+crash between them loses one line for one interval and never sends it twice. A lease
+lost before the post gives the claim back, since the replica that takes the turn over
+finds the answer posted and sends no line; so does a post the platform refused for now,
+such as at a rate limit. Either way the asker's next answer sends the line.
 """
 
 from __future__ import annotations
@@ -20,10 +21,10 @@ from typing import TYPE_CHECKING, Literal
 from loom_chat_app import logs, metrics
 from loom_chat_app.adapters.base import PlatformError, Target
 from loom_chat_app.renderer.markdown import split_web_url
+from loom_chat_app.store.base import LeaseLost, Turn
 
 if TYPE_CHECKING:
     from loom_chat_app.lifecycle import Runner
-    from loom_chat_app.store.base import Turn
 
 Kind = Literal["consent", "renewal"]
 
@@ -41,7 +42,8 @@ async def offer(
     """Post `entry` with `vars` to the turn's asker when the claim of `kind` and `target`
     for them stands now; whether it posted. A `link` var that is not `safe_link` claims
     and posts nothing. The platform refusing the post is logged, and the turn goes on: the
-    answer it follows was posted. A refusal for now gives the claim back."""
+    answer it follows was posted. A refusal for now gives the claim back, and so does
+    `LeaseLost`, which is raised again."""
     if "link" in vars and not safe_link(vars["link"]):
         logs.warning("private_line_link_refused", turn_id=turn.turn_id, kind=kind)
         return False
@@ -52,6 +54,9 @@ async def offer(
         return False
     try:
         await runner.post(turn, Target.dm(turn.requester), entry, vars, part=kind)
+    except LeaseLost:
+        await runner.store.release_prompt(*member, kind, target, now)
+        raise
     except PlatformError as e:
         logs.warning("private_line_failed", turn_id=turn.turn_id, kind=kind, error=e.code)
         if e.retryable:

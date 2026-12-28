@@ -10,8 +10,8 @@ from collections.abc import Callable
 from datetime import timedelta
 
 import pytest
-from conftest import T0, eventually
-from fake_loom import TOKEN_EXCHANGE, FakeLoom, Sent
+from conftest import T0, Backend, eventually
+from fake_loom import INACTIVE_STEP, TOKEN_EXCHANGE, FakeLoom
 from loom_chat_app import delegation, metrics, private_lines
 from loom_chat_app.adapters.base import PlatformError, PlatformRateLimited, Target
 from loom_chat_app.adapters.testing import MemoryPlatform, member
@@ -20,15 +20,24 @@ from loom_chat_app.delegation import Delegation, DelegationState, Token, grant_k
 from loom_chat_app.lifecycle import Runner
 from loom_chat_app.loom_client import LoomClient
 from loom_chat_app.readiness import Readiness
-from loom_chat_app.store.base import Store, Turn
+from loom_chat_app.store.base import LeaseLost, Store, Turn
 
-from core.turns import PERSON, TTL, both_passes, consented, in_channel, mention, placed, put, turn
+from core.turns import (
+    PERSON,
+    PRIVATE_TITLE,
+    TTL,
+    answers_asked,
+    both_passes,
+    consented,
+    in_channel,
+    mention,
+    placed,
+    put,
+    turn,
+)
 
 pytestmark = pytest.mark.parametrize("backend", ["embedded"], indirect=True)
 
-# What the fake serves only to the asker's own token.
-PRIVATE_TITLE = "Launch plan draft"
-CHAT = "/v1/assistant/chat/completions"
 CONSENT_PAGE = "https://loom.example.com/consent?request="
 RENEWAL = "https://loom.example.com/consent?renew=1"
 INTERVAL = timedelta(days=7)
@@ -52,10 +61,6 @@ def outcomes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     monkeypatch.setattr(metrics, "DELEGATION", Recorder())
     return seen
-
-
-def answers_asked(fake_loom: FakeLoom) -> list[Sent]:
-    return [s for s in fake_loom.sent if s.path == CHAT]
 
 
 def exchanges(fake_loom: FakeLoom) -> list[dict[str, str]]:
@@ -154,6 +159,26 @@ async def test_a_group_consent_set_after_the_line_reads_as_the_asker_at_their_ne
     assert len(fake_loom.consent_asked) == 1 and len(lines(platform, "consent_line")) == 1
 
 
+async def test_a_link_loom_signs_into_its_refusal_goes_out_once_an_interval(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_delegating: Callable[..., Runner],
+    outcomes: list[str],
+) -> None:
+    fake_loom.links_in_refusal = True
+    for key in ("m1", "m2"):
+        tid = await put(store, platform, key)
+        await both_passes(store, make_delegating())
+        assert (await turn(store, tid)).state == "posted"
+    # Each refused exchange carried a link; the claim let the first alone go out.
+    first, second = fake_loom.refusal_links
+    [line] = lines(platform, "consent_line")
+    assert first in line and second not in line
+    assert fake_loom.consent_asked == [] and "delegation.consent_link" not in fake_loom.ops
+    assert outcomes == ["consent_needed", "consent_needed"]
+
+
 @pytest.mark.parametrize(
     ("refusal", "again"),
     [(PlatformRateLimited(1.0), True), (PlatformError("not_allowed", retryable=False), False)],
@@ -179,6 +204,26 @@ async def test_a_line_the_platform_refused_for_now_goes_at_the_next_offer(
     assert not await offered()
     assert await offered() is again
     assert len(lines(platform, "consent_line")) == int(again)
+
+
+async def test_a_line_whose_lease_was_lost_before_its_post_goes_at_the_next_offer(
+    store: Store,
+    backend: Backend,
+    platform: MemoryPlatform,
+    make_delegating: Callable[..., Runner],
+) -> None:
+    a, b = make_delegating("replica-a"), make_delegating("replica-b")
+    tid = await put(store, platform)
+    leased = await store.pick_stored(a.holder, TTL)
+    assert leased is not None
+    await backend.lapse_leases()
+    assert await store.fence(tid, b.holder, TTL)  # replica-b took the turn over
+    link = {"link": f"{CONSENT_PAGE}1"}
+    with pytest.raises(LeaseLost):
+        await private_lines.offer(a, leased, "consent", "consent", "consent_line", link)
+    assert lines(platform, "consent_line") == []
+    assert await private_lines.offer(b, leased, "consent", "consent", "consent_line", link)
+    assert len(lines(platform, "consent_line")) == 1
 
 
 async def test_a_bot_not_registered_for_delegation_reads_acting_for_and_sends_no_link(
@@ -306,7 +351,7 @@ async def test_a_refused_delegated_token_is_exchanged_once_more_and_the_answer_s
     assert len(exchanges(fake_loom)) == 2
 
 
-async def test_a_second_refusal_ends_the_turn_and_never_reads_acting_for(
+async def test_a_second_refusal_ends_the_turn_with_loom_s_step_and_never_reads_acting_for(
     store: Store,
     platform: MemoryPlatform,
     fake_loom: FakeLoom,
@@ -317,9 +362,10 @@ async def test_a_second_refusal_ends_the_turn_and_never_reads_acting_for(
     tid = await put(store, platform)
     await both_passes(store, make_delegating())
     ended = await turn(store, tid)
-    assert (ended.state, ended.outcome) == ("failed", "error")
+    assert (ended.state, ended.outcome, ended.reason) == ("failed", "error", "delegation_inactive")
     assert [s.delegated for s in answers_asked(fake_loom)] == [True, True]
-    assert [p.payload.entry for p in platform.posts] == ["unavailable"]
+    [note] = platform.posts
+    assert note.payload.entry == "loom_failure" and INACTIVE_STEP in note.text
     assert len(exchanges(fake_loom)) == 2
 
 
@@ -339,6 +385,19 @@ async def test_a_channel_answer_never_reads_as_its_asker(
     assert not asked.delegated and asked.protection == "v1"
     assert exchanges(fake_loom) == [] and fake_loom.consent_asked == []
     assert lines(platform, "consent_line") == [] and outcomes == []
+
+
+async def test_a_deployment_with_delegation_off_counts_no_direct_message(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    outcomes: list[str],
+) -> None:
+    tid = await put(store, platform)
+    await both_passes(store, make_runner())
+    assert (await turn(store, tid)).state == "posted"
+    assert outcomes == [] and exchanges(fake_loom) == []
 
 
 async def test_two_replicas_answering_the_same_asker_at_once_send_the_consent_line_once(
