@@ -564,12 +564,20 @@ async def _page(
         sent = {h.key for h in head}
         # The turns the page takes when the head's sessions fill their cap.
         rest = [h for h in capped(ranked) if h.key not in sent]
+        unread = len(head) + len(rest) < len(ranked)
         read = await _numbered(q.org, head + rest)
         leading = {_place(h) for h in head}
         first = [h for h in read if _place(h) in leading]
         after = [h for h in read if _place(h) not in leading]
         first, leg = await session_rerank.reranked(
-            reranker, q.query, first, needles=needles, org=q.org, fits=fits
+            reranker,
+            q.query,
+            first,
+            after,
+            needles=needles,
+            org=q.org,
+            # A turn the page does not even read competes for a place too.
+            fits=lambda hits: not unread and fits(hits),
         )
         numbered = capped(first + after)
     else:

@@ -57,6 +57,7 @@ async def reranked(
     name: str,
     query: str,
     head: list[SessionHit],
+    after: list[SessionHit],
     *,
     needles: Sequence[str],
     org: str,
@@ -64,17 +65,20 @@ async def reranked(
 ) -> tuple[list[SessionHit], RerankLeg | None]:
     """`head`, turns with their text, in the order the reranker `name` gives them, and the
     reranker's leg of the coverage. A turn that reads as high is left out: no page serves it
-    and no reranker may read it. Turns that all have a place on the page (`fits`) make no call
-    and no leg. A timeout, a failure or a skipped call keeps the fused order,
-    named in `degraded`; a held or refused model call raises.
+    and no reranker may read it. `after` holds the turns the page may take past the head: when
+    those of both that a page serves all have a place on it (`fits`), the reranker could
+    leave none out, and there is no call and no leg. A timeout, a failure or a skipped call
+    keeps the fused order, named in `degraded`; a held or refused model call raises.
 
     Each candidate shows the reranker the part of the turn around its first match
     (`excerpt`), since a match deep in a long turn is outside its first characters."""
     chars = settings.knowledge_search_rerank_excerpt_chars
 
-    def candidates() -> tuple[list[SessionHit], list[rerank_service.RerankCandidate]]:
+    def candidates() -> tuple[list[SessionHit], bool, list[rerank_service.RerankCandidate]]:
         readable = without_high(head, lambda h: h.content)
-        return readable, [
+        if fits(readable) and fits(readable + without_high(after, lambda h: h.content)):
+            return readable, True, []
+        sent = [
             rerank_service.RerankCandidate(
                 memory_key=str(i),
                 namespace="",
@@ -84,10 +88,11 @@ async def reranked(
             )
             for i, h in enumerate(readable)
         ]
+        return readable, False, sent
 
     # Both read whole turns, which can be long: off the event loop.
-    readable, sent = await asyncio.to_thread(candidates)
-    if fits(readable):
+    readable, all_placed, sent = await asyncio.to_thread(candidates)
+    if all_placed:
         return readable, None
     if cut_deadline.left_s() <= _RESERVE_S:
         degradations.partial("rerank", "input_order_kept", "section cut")

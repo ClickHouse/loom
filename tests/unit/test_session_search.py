@@ -729,6 +729,31 @@ async def test_turns_the_session_cap_leaves_out_are_reranked_on_a_page_with_room
     assert len(page.hits) == 7 and page.rerank is None and len(reranker["seen"]) == 1
 
 
+async def test_a_window_as_wide_as_the_page_is_reranked_when_more_turns_compete(
+    world: World, reranker: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the reranked head alone decides whether every turn has a place: three
+    turns fit three places, and seven compete for them."""
+    monkeypatch.setattr(settings, "conversation_search_rerank_top", 3)
+    reranker["best"] = "log 2"
+    world.turns = _log_turns(6)
+    page = await ss.search(_q("deploy", top_k=3, rerank=True))
+    assert [h.session_id for h in page.hits] == ["t2", "t0", "t1"]
+    assert page.rerank == RerankLeg(endpoint="builtin:cohere", state="applied")
+    assert [len(call["candidates"]) for call in reranker["seen"]] == [3]
+
+
+async def test_a_turn_past_the_window_that_reads_as_high_does_not_compete(
+    world: World, reranker: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "conversation_search_rerank_top", 3)
+    held = ("ns", "secret", "m", "user", 1, f"a deploy with {OPENAI_KEY}")
+    world.turns = [*_log_turns(3)[:-1], held]
+    page = await ss.search(_q("deploy", top_k=3, rerank=True))
+    assert [h.session_id for h in page.hits] == ["t0", "t1", "t2"]
+    assert page.rerank is None and reranker["seen"] == []
+
+
 async def test_a_page_that_holds_every_turn_makes_no_rerank_call(
     world: World, reranker: dict[str, Any]
 ) -> None:
