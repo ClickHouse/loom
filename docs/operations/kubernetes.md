@@ -991,8 +991,10 @@ server on a GPU, serving one open-weights embedding model over the OpenAI-compat
 embeddings wire format, as a Deployment, a Service and a NetworkPolicy named
 `<release>-content-embedder`. It is off by default, and content then embeds with the
 embedding provider's 1,024-dimension prefix; it becomes the default at scale only once the
-answer-quality gate and the cost gate pass. It needs `postgres.host`: content embeds only
-under the Postgres authority, so the render refuses the embedder without it.
+answer-quality gate and the cost gate pass ([the cost
+check](../benchmarks/running.md#self-hosted-embedder-cost)). It needs `postgres.host`:
+content embeds only under the Postgres authority, so the render refuses the embedder without
+it.
 
 ```yaml
 contentEmbedder:

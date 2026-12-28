@@ -633,8 +633,9 @@ counts with cl100k and keeps 80% of it: a query is cut, windows are bounded and 
 chunk is refused by that count. A text the model's own tokenizer splits into more than 1.25
 times as many tokens still passes, and an endpoint that truncates, as the chart's does,
 embeds its head. Empty, content embeds with the embedding provider's prefix, the default
-until the answer-quality and cost gates pass. The chart's regional embedder serves such a
-model ([content embedder](../operations/kubernetes.md#content-embedder)).
+until the answer-quality and cost gates pass ([the cost
+check](../benchmarks/running.md#self-hosted-embedder-cost)). The chart's regional embedder
+serves such a model ([content embedder](../operations/kubernetes.md#content-embedder)).
 
 - The service batches the calls of every process and org at once, keeps no state and logs no
   input; Loom's query cache is keyed by org (`server/embedding/_cache.py`), so no org is

@@ -1149,6 +1149,45 @@ PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/b
 
 The committed run is in [results](./results.md#vectors-of-record-and-sign-codes).
 
+#### Self-hosted embedder cost
+
+`bench/embedder_cost.py` asks what a self-hosted content embedder costs a million tokens on
+its GPU, and how fast it embeds a search's query while it embeds documents. A model needs
+this check and the answer-quality comparison to pass before content namespaces embed with it
+by default ([the content embedder](../architecture/content-shards.md#the-content-embedder)).
+It sends to the endpoint the content settings name, such as the chart's `contentEmbedder`,
+through the client content embedding builds, and asks no Loom server:
+
+- a BEIR dataset's windows, cut as a write cuts them, each sent once in batch calls,
+  `--concurrency` of them in flight;
+- the dataset's test queries, one single-text embed every 1 / `--queries-a-second` seconds
+  while the batch calls run, each timed to its vector.
+
+Tokens are Loom's count of the text sent, the unit the provider bills, with the endpoint's
+own count beside it. Tokens a second over `--gpus` prices a GPU hour at `--gpu-hour-usd`.
+The run passes at or below `--line-usd` a million tokens with a query p99 at or below 30 ms,
+and a query p99 above that fails it whatever the price. Above the provider's small model's
+price in Loom's table, content's default embedder stays the provider. Between the two, the
+self-hosted cost line is repriced. The price and the line come from the cost model, so the
+command names both, with the model's parameter count and the server's `--max-batch-tokens`,
+which the report records:
+
+```bash
+export LOOM_CONTENT_EMBEDDING_PROVIDER=compatible
+export LOOM_CONTENT_EMBEDDING_BASE_URL=http://<embedder host>:8080/v1
+export LOOM_CONTENT_EMBEDDING_MODEL=<the served model name>
+export LOOM_CONTENT_EMBEDDING_API_KEY=<its key>
+PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --fetch fiqa
+PYTHONPATH=$PWD .venv/bin/python bench/embedder_cost.py --data bench/datasets/beir/fiqa \
+  --parameters <count> --batch-tokens 16384 --gpus 1 --gpu-hour-usd <price> \
+  --line-usd <line> --out /tmp/embedder_cost.json
+```
+
+It exits 0 only when the run passes. `--gpus 0` is a CPU run: it checks that the endpoint
+answers every input at the content width and that the harness counts and times them, and
+gives no verdict, since a CPU's rate says nothing of a GPU's. Add `--windows N` to send only
+the first N windows, which a CPU embeds in minutes.
+
 ### Windows per content class
 
 `bench/window_classes.py` chooses the default of each `knowledge_window_tokens_<class>`
