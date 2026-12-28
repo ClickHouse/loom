@@ -1666,13 +1666,13 @@ expires: `knowledge.inspect`, which reads ClickHouse, shows it at its restored s
 not at all, and its `ingestions.projection` line counts it.
 
 A replay that did not finish leaves its ClickHouse row `failed` with "replay after a
-restore pending"; run `loom reconcile` again before starting the deployment, until it
-exits 0, or 3 with the journal held in the restored Postgres as the report's only reason,
-and before rolling back to a build that predates the reconcile, whose recovery worker
-would resume that row with a census. The row a run writes for an erasure held back for a
-legal hold reads the same, and the run that wrote it exits 3 when nothing else failed:
-place the hold again and run `loom reconcile` again before starting the deployment, or
-before such a rollback.
+restore pending"; run `loom reconcile` again until it exits 0 or 3 before starting the
+deployment (after an exit 3, follow [the re-issue checklist](#the-re-issue-checklist)
+first), and before rolling back to a build that predates the reconcile, whose recovery
+worker would resume that row with a census. The row a run writes for an erasure held back
+for a legal hold reads the same, and the run that wrote it exits 3 when nothing else
+failed: place the hold again and run `loom reconcile` again before starting the
+deployment, or before such a rollback.
 
 It refuses before writing anything when the point is later than now, when a worker reported
 a pass within two workers-lease terms (`LOOM_SUPERVISOR_LEASE_TTL_S`, a minute by default;
