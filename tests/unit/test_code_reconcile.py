@@ -707,7 +707,6 @@ def test_without_a_scope_nothing_is_missing_and_head_is_not_listed_for_it():
 
 
 def test_heal_names_the_paths_it_indexed_nothing_for():
-
     class _Emb:
         model_name = "m"
 
@@ -907,7 +906,7 @@ async def test_a_missing_path_the_backfill_fails_leaves_its_slot_to_the_stale_he
         return HealResult(files=len(paths), attempted=len(paths))
 
     found = _found({"x.py": "b1", "y.py": "b2"}, ["src/a.cpp", "src/b.cpp"])
-    repo, _result, _ = await _reconcile(monkeypatch, found, do_heal, count=2)
+    repo, _, _ = await _reconcile(monkeypatch, found, do_heal, count=2)
     assert heals == [["x.py", "y.py"], ["src/a.cpp"]]
     detail = json.loads(repo.state["reconcile"]["detail"])
     assert (detail["backfilled"], detail["missing"], detail["healed"]) == (1, 1, 1)
@@ -953,8 +952,8 @@ async def test_a_heal_the_pass_budget_stopped_runs_no_heal_after_it_and_still_to
 async def test_a_reconcile_that_finds_only_missing_paths_logs_what_it_backfilled(
     monkeypatch, caplog
 ):
-    """With no stale path the reconcile still logs its line: the paths it backfilled and the
-    paths still missing."""
+    """With no stale path the reconcile still logs its line: the paths it backfilled, those
+    ingest refused and the paths still missing."""
 
     async def do_heal(repo, cfg, head, paths, **k):
         return HealResult(files=len(paths), attempted=len(paths))
@@ -963,13 +962,13 @@ async def test_a_reconcile_that_finds_only_missing_paths_logs_what_it_backfilled
     with caplog.at_level("WARNING", logger="loom.workers.code_ingest"):
         await _reconcile(monkeypatch, found, do_heal, count=2)
     assert "0 of 10 paths stale" in caplog.text
-    assert "healed 0; 2 backfilled, 1 still missing" in caplog.text
+    assert "healed 0; 2 backfilled, 0 refused, 1 still missing" in caplog.text
 
 
 @pytest.mark.asyncio
-async def test_a_reconcile_that_refuses_every_missing_path_counts_no_missing(monkeypatch):
+async def test_a_reconcile_that_refuses_every_missing_path_counts_no_missing(monkeypatch, caplog):
     """A first index whose unruly files are all refused records no heal debt: each was
-    taken on, answered, and recorded as refused."""
+    taken on, answered, and recorded as refused, and its line counts them."""
     from server.code.app.index import ingest_pass as w
     from server.code.app.index import pass_budget as ingest_budget
     from server.settings import settings
@@ -1004,9 +1003,11 @@ async def test_a_reconcile_that_refuses_every_missing_path_counts_no_missing(mon
             "server.embedding.embedder.get_embedder",
             new=lambda: type("E", (), {"model_name": "m"})(),
         ),
+        caplog.at_level("WARNING", logger="loom.workers.code_ingest"),
     ):
         await w._maybe_reconcile(repo, _Cfg(), HEAD, ingest_budget.CodeIngestResult())
     detail = json.loads(repo.state["reconcile"]["detail"])
+    assert "healed 0; 0 backfilled, 2 refused, 0 still missing" in caplog.text
     assert detail["missing"] == 0, "a refused file was answered, not left owed"
     assert repo.refused == {"logo.bin": "b1", "model.gguf": "b2"}
     assert detail["backfilled"] == 0

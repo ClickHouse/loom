@@ -1208,7 +1208,7 @@ async def _maybe_reconcile(
         if found.stale_count or found.missing:
             logger.warning(
                 "code_ingest: reconcile %s: %d of %d paths stale (%d distinct commits, "
-                "truncated=%s), healed %d; %d backfilled, %d still missing",
+                "truncated=%s), healed %d; %d backfilled, %d refused, %d still missing",
                 cfg.label,
                 found.stale_count,
                 found.paths_total,
@@ -1216,6 +1216,7 @@ async def _maybe_reconcile(
                 found.truncated,
                 healed.files if healed else 0,
                 written,
+                len(refused),
                 still_missing,
             )
     except customer.HOLDS:
