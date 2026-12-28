@@ -3787,15 +3787,47 @@ async def test_a_shared_reading_cannot_decide_when_the_next_event_starts(
     assert row_env.acted == ([] if verdict == "unrelated" else [(cr.FLAG, "m1", "m2")])
 
 
+def test_a_clock_in_a_qualifier_does_not_start_an_event() -> None:
+    from server.memory.domain.conflicts import _scheduled_event
+
+    event = "On Tuesday we stop."
+    direct = f"The delay is 2ms for billing. {event}"
+    qualified = f"The delay is 2ms at 08:00 for billing. {event}"
+    assert _scheduled_event(direct) is not None
+    assert _scheduled_event(qualified) == _scheduled_event(direct)
+    dotted = f"The delay is 2ms for billing at 8 a.m. in production. {event}"
+    assert _scheduled_event(dotted) == _scheduled_event(direct)
+    next_clock = "At 9 a.m. UTC we stop."
+    assert _scheduled_event(f"The delay is 2ms at 8 a.m. {next_clock}") == _scheduled_event(
+        f"The delay is 2ms. {next_clock}"
+    )
+    next_day = "On Mar. 12, 2026, the policy changes."
+    assert _scheduled_event(f"The delay is 2ms at 8 a.m. {next_day}") == _scheduled_event(
+        f"The delay is 2ms. {next_day}"
+    )
+
+
 @pytest.mark.parametrize("reverse", [True, False])
 @pytest.mark.parametrize("verdict", ["update", "unrelated", "contradiction"])
 @pytest.mark.parametrize(
     ("first", "second"),
     [
-        (
-            "The limit changed from 20 to 40. The next review is due on March 12.",
-            "The limit changed from 20 to 40. The next review is due on March 18.",
-        ),
+        *[
+            (
+                f"The limit changed from 20 to 40. The next review is due {start}.",
+                f"The limit changed from 20 to 40. The next review is due {end}.",
+            )
+            for start, end in [
+                ("on March 12", "on March 18"),
+                ("March 12", "March 18"),
+                ("by March 12", "by March 18"),
+                ("by 12:00", "by 18:00"),
+                ("8 a.m.", "6 p.m."),
+                ("by 3/12", "by 3/18"),
+                ("2027-03-12", "2027-03-18"),
+                ("tomorrow", "today"),
+            ]
+        ],
         (
             "The retry delay changed from 1ms to 2ms for billing. On Tuesday we stop.",
             "The retry delay changed from 1ms to 2ms for billing. On Friday we stop.",
@@ -3831,6 +3863,26 @@ async def test_a_shared_reading_cannot_decide_when_the_next_event_starts(
         (
             "The retry delay is 2 ms for billing. On Tuesday we stop.",
             "The retry delay is 2ms for billing. On Friday we stop.",
+        ),
+        (
+            "The limit changed from 20 to 40.",
+            "The limit changed from 20 to 40. On Tuesday we stop.",
+        ),
+        (
+            "The retry delay is 40ms until midnight.",
+            "The retry delay used to be 12ms. It is now 40ms until midnight. On Tuesday we stop.",
+        ),
+        (
+            "The retry delay is 2ms for billing.",
+            "The retry delay changed from 1ms to 2ms for billing. On Tuesday we stop.",
+        ),
+        (
+            "The delay is 2ms at 08:00 for billing.",
+            "The delay is 2ms at 08:00 for billing. On Tuesday we stop.",
+        ),
+        (
+            "The delay is 2ms at 08:00 for billing. On Tuesday we stop.",
+            "The delay is 2ms at 08:00 for billing. On Friday we stop.",
         ),
     ],
 )
@@ -4722,6 +4774,22 @@ async def test_a_sign_can_be_the_only_difference_in_a_dispute(
         (
             "The meeting is March 12 at 09:00.",
             "The meeting changed from March 12 to March 18 at 09:00.",
+        ),
+        (
+            "The meeting is on March 12 at 09:00.",
+            "The meeting is on March 12 at 10:00 instead of 09:00.",
+        ),
+        (
+            "The meeting is at 09:00 on March 12.",
+            "The meeting is at 09:00 on March 18 instead of March 12.",
+        ),
+        (
+            "The meeting is at 09:00 on March 12.",
+            "The meeting changed from March 12 to March 18 at 09:00.",
+        ),
+        (
+            "The meeting is March 12 at 09:00.",
+            "The meeting is now at 10:00 instead of 09:00 on March 12.",
         ),
         (
             "The deadline is 2025-04-12 at 10:30.",

@@ -707,6 +707,10 @@ def _previous_value(claim: str, tail: re.Match[str]) -> str:
         if tail["movement"] and _current_place(claim):
             return previous if _unqualified_name(previous) else ""
         return previous if _same_measure_or_state(claim, previous) else ""
+    if tail["alternative"] and (meeting := _SCHEDULE.search(claim)):
+        # “Instead of” can replace the last field of the schedule.
+        field = _CLOCK if meeting["time"] else _CALENDAR_DAY
+        return previous if re.fullmatch(field, previous, re.I) else ""
     if _same_prior_attribute(claim, previous):
         return previous
     if tail["attribute"]:
@@ -1938,7 +1942,16 @@ def _review_times(text: str) -> str:
 # The stop in “8 a.m.” can end the first statement or the clock alone.
 # Compare the same local time in both spellings, including a following stop.
 _EVENT_CLOCK = re.compile(_REVIEW_TIME.pattern + r"(?:\.(?=\s|$))?", re.I)
-_EVENT_TIME = re.compile(rf"{_REVIEW_TIME.pattern}|{_SERVICE_DAY.pattern}|\s+{_WEEKDAY}\b", re.I)
+# A deadline can omit “on” or “at”. Require a cue for short numeric
+# dates with a dot or dash, which could also be decimals or ranges.
+_EVENT_TIME = re.compile(
+    rf"{_REVIEW_TIME.pattern}|{_SERVICE_DAY.pattern}|"
+    rf"\b(?:(?:due|by|before|after|until)\s+(?:{_NUMERIC_DAY}|{_MONTH}|{_ORDINAL}|\d{{4}})|"
+    rf"{_WRITTEN_DAY}|{_WEEKDAY}|\d{{4}}[-./]\d{{1,2}}[-./]\d{{1,2}}|"
+    rf"\d{{1,2}}/\d{{1,2}}|\d{{1,2}}:\d\d|\d{{1,2}}\s*{_MERIDIEM}|"
+    r"today|tomorrow|tonight|noon|midnight)\b",
+    re.I,
+)
 
 
 def _clock_text(text: str) -> str:
@@ -1953,18 +1966,37 @@ def _same_clock_text(a: str, b: str) -> bool:
 
 def _scheduled_event(text: str) -> str | None:
     """Keep the first amount with its statement and compare the rest as a whole."""
-    # Normalizing a clock must not invent a second statement.
+    # Split the original statements before normalizing clock spellings.
     if not _SENTENCE_GAP.search(text):
         return None
-    text = _clock_text(text)
     reading = _VALUE_RE.search(text)
     if not reading or not (gap := _SENTENCE_GAP.search(text, reading.end())):
         return None
+    # “At 8 a.m. in production.” can place a site after the clock's
+    # last stop. Keep a full clause like “In billing, we stop” separate.
+    if (
+        _IN_CLOCK.search(text, 0, gap.start())
+        and not _EVENT_TIME.match(text, gap.start())
+        and (following := _SENTENCE_GAP.search(text, gap.end()))
+    ):
+        site = text[gap.start() : following.start() - 1]
+        if _LEADING_SITE.fullmatch(site.strip()) or _FOR_TARGET.fullmatch(site):
+            gap = following
+    # The current amount in “It is now 40ms until midnight” finishes
+    # a change that starts in the previous sentence.
+    history = _WAS_NOW.search(text) if _NOW.match(text, gap.start() - 1) else None
+    if history and history.start() < gap.start() < history.end():
+        if not (gap := _SENTENCE_GAP.search(text, history.end())):
+            return None
     # A service restriction belongs to the measurement above it.
     while applies := _APPLIES.match(text, gap.start()):
         if not (gap := _SENTENCE_GAP.search(text, applies.end())):
             return None
-    event = text[gap.start() :]
+    # “It was 4 pm” can finish the previous change.
+    if past := _HISTORY_END.match(text, gap.start() - 1):
+        if _previous_value(text[: past.start()], past):
+            return None
+    event = _clock_text(text[gap.start() :])
     body, count = _EVENT_TIME.subn("", event)
     if not count or not _UNIT_WORD.search(body):
         return None
@@ -1974,7 +2006,9 @@ def _scheduled_event(text: str) -> str | None:
 def _schedule_changed(left: str, right: str) -> bool:
     """A shared measurement cannot decide when a later event happens."""
     a, b = _scheduled_event(left), _scheduled_event(right)
-    if not a or not b or a == b:
+    if a is None or b is None:
+        return a != b
+    if a == b:
         return False
     return _compare_amounts(*_after_intro(a, b), allow_history=False) != "same_current_value"
 
@@ -2172,22 +2206,32 @@ def first_statement(text: str) -> str:
 
 
 _SCHEDULE = re.compile(
-    rf"\b(?:is|are)\s+(?:(?:on\s+)?{_CALENDAR_DAY}\s+at\s+(?P<time>{_CLOCK})"
-    rf"|{_CLOCK}\s+on\s+(?P<day>{_CALENDAR_DAY}))$",
+    rf"\b(?:is|are)\s+(?:now\s+)?(?:(?:on\s+)?(?P<day>{_CALENDAR_DAY})\s+at\s+(?P<time>{_CLOCK})"
+    rf"|(?:at\s+)?(?P<start>{_CLOCK})\s+on\s+(?P<date>{_CALENDAR_DAY}))$",
     re.I,
 )
 
 
-def _same_schedule(a: str, b: str) -> bool:
-    """A meeting may keep its start time on a different day or change time on the same day."""
-    left, right = _SCHEDULE.search(a), _SCHEDULE.search(b)
-    return bool(
-        left
-        and right
-        and left.start()
-        and a[: left.start()] == b[: right.start()]
-        and left.groups() == right.groups()
-    )
+def _schedule_fields(text: str) -> tuple[str, str, str] | None:
+    """Both orders of day and time identify the same meeting."""
+    match = _SCHEDULE.search(text)
+    if not match or not match.start():
+        return None
+    return text[: match.start()], match["day"] or match["date"], match["time"] or match["start"]
+
+
+def _quoted_schedule(a: str, b: str, left: str, right: str) -> bool:
+    """Keep one field fixed and require the other field's previous value in full."""
+    x, y = _schedule_fields(a), _schedule_fields(b)
+    if not x or not y or x[0] != y[0]:
+        return False
+    if x[1] == y[1] and x[2] != y[2]:
+        old, new = x[2], y[2]
+    elif x[2] == y[2] and x[1] != y[1]:
+        old, new = x[1], y[1]
+    else:
+        return False
+    return new in _stated_values(left, b)[1] or old in _stated_values(right, a)[1]
 
 
 def _first_with_history(text: str) -> str:
@@ -2223,14 +2267,14 @@ def explicit_replacement(
         a, left = first_statement(a), _first_with_history(left)
     if b != first_statement(b):
         b, right = first_statement(b), _first_with_history(right)
-    return (
+    if _keys_name_their_values(a, b, old_key, new_key):
+        return False
+    return _quoted_schedule(a, b, left, right) or (
         (quotes_old_value(left, a, b) or quotes_old_value(right, b, a))
         and (
             object_substitution(_MINUS.sub("minus", a), _MINUS.sub("minus", b)) is not None
-            or _same_schedule(a, b)
             or _different_amounts(a, b)
         )
-        and not _keys_name_their_values(a, b, old_key, new_key)
     )
 
 
