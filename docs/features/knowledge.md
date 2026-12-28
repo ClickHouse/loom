@@ -3479,11 +3479,16 @@ fetch's documents and their links, a query's or a live call's rows. `--json` pri
   and `result`, its op's answer. A search part's coverage is its op's; a `live` part's
   result is its call's entry less `id`, `status`, `reason` and `receipt`. The
   `live.query` reply's coverage leg of the call counts the items its parts answered as
-  its `hits`, so a call whose parts found some is no empty result. When the audience cut
-  a `live` part and every other part answered or was skipped, that leg reads `partial`
-  with reason `audience`, or `skipped` with it when no part answered, so `asker_note` on
-  the reply tells the asker. With a part that failed, the leg keeps the call's status,
-  which the summary names under any audience. The call keeps its own status.
+  its `hits`, so a call whose parts found some is no empty result. Each `live` part the
+  audience cut counts one in the reply's `coverage.withheld.audience`, so `asker_note` on
+  the reply tells the asker. The leg reads `partial` with reason `audience`, or `skipped`
+  with it when no part answered, only when the cut alone kept the call from `ok`: every
+  other part answered whole, was read partly for the audience, was narrowed away, or was
+  skipped `input_unavailable` only because a part it reads from was held back for the
+  audience. With a part that failed on its own, such as a search part read partly for a
+  timeout or a part skipped for a column that a part that answered does not have, the leg
+  keeps the call's status, which the summary names under any audience. The call keeps its
+  own status.
 - **The reply budget.** Each part runs under an equal share of the call's reply budget,
   at least 2,000 characters. The entry then fits the call's share: while it is longer,
   the result of the last part that still holds one is left out (`result` null,
