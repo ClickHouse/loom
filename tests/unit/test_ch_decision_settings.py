@@ -1601,9 +1601,9 @@ async def _hold_change_waiting_erasures(client: _SettingsRecorder) -> None:
 
 async def _hold_change_source_rows(client: _SettingsRecorder) -> None:
     """The row of the source a group of those records names, read from ClickHouse as
-    under the ClickHouse authority: one statement for two groups of one source, at the
-    consistency every read of a source row has. With no row the group stays, its cause
-    having an evaluator for every kind."""
+    under the ClickHouse authority: one statement for two groups of one source, sent with
+    no consistency setting, `latest_source` and `_runnable` adding none. With no row the
+    group stays, its cause having an evaluator for every kind."""
     group = ("plans", "retention", "restorable", 1, 0)
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(source_store.pg, "enabled", lambda: False)
