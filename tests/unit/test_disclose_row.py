@@ -234,6 +234,9 @@ def test_a_kept_rows_copy_is_a_write_of_its_key_into_the_target(
     assert (copy.memory_key, copy.value, copy.tags) == ("deploy-day", "Ship Friday.", ["plan"])
     # The copy carries the row's label without its kept entry, and the items it discloses.
     assert (copy._label.entries, copy._disclosed) == (("kb",), (P,))
+    # The namespace alone is named over the row's own: any other field of the row is not.
+    with pytest.raises(TypeError):
+        disclose_row.set_input_from_row(row, namespace="t", memory_key="other")
 
 
 # Fails when a disclosure through a request binds another target than the request's the
