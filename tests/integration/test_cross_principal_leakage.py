@@ -126,6 +126,7 @@ from tests.integration.test_private_notes import team as team  # the fixture
 from tests.integration.test_private_reads import READS as PRIVATE_NOTE_READS
 from tests.integration.test_private_reads import _noted as _private_note_landed
 from tests.integration.test_private_reads import unhurried as unhurried  # the fixture
+from tests.integration.test_search_fanout_limit import lowered as lowered  # the fixture
 from tests.unit.delegation_tokens import delegation_token
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -22213,8 +22214,23 @@ async def test_a_parked_page_names_only_the_namespaces_its_caller_reads_when_it_
     assert kept and staged._keys(page) == kept
 
 
+# The `memory_search_fanout_max_namespaces` the case below runs under.
+_FANOUT_NAMESPACES = 2
+
+
+@pytest.fixture
+def fanout_limit(lowered: Any) -> int:
+    """`memory_search_fanout_max_namespaces` at `_FANOUT_NAMESPACES` for the length of the
+    test, set for the whole deployment and cleared afterwards (`lowered`), each change
+    waited out for one override refresh before the test runs on. A case that sizes its
+    namespaces by this value does not depend on the limit the deployment was started
+    with."""
+    lowered("memory_search_fanout_max_namespaces", _FANOUT_NAMESPACES)
+    return _FANOUT_NAMESPACES
+
+
 async def test_a_page_ordered_by_date_names_only_the_namespaces_its_caller_reads_when_it_is_served(
-    control_plane_url: str, mint_test_token: Any
+    control_plane_url: str, mint_test_token: Any, fanout_limit: int
 ) -> None:
     """A page of a search ordered by date names only namespaces its caller reads when the
     page is served. The first answer's conversations leg names the namespaces its limit
@@ -22222,15 +22238,14 @@ async def test_a_page_ordered_by_date_names_only_the_namespaces_its_caller_reads
     next documents is read. Fails when that page names the namespace, in a leg or in its
     summary; or when it lists the leg with another state or reason, drops a name the
     caller still reads, reads complete, or lists no document."""
-    from server.settings import settings
     from tests.integration import test_parked_pages as pages
     from tests.integration import test_search_page_coverage as staged
 
     org, tag = unique_org("leak-listed-names"), uuid.uuid4().hex[:6]
     first, later, reader = f"first-{tag}", f"later-{tag}", f"reader-{tag}"
-    # As many names as the conversations leg reads beside the first, so its limit leaves
-    # the last one unread.
-    between = [f"fill-{tag}-{i:02d}" for i in range(settings.memory_search_fanout_max_namespaces)]
+    # As many names as the conversations leg reads beside the first under the limit the
+    # deployment holds for the test, so that limit leaves the last one unread.
+    between = [f"fill-{tag}-{i:02d}" for i in range(fanout_limit)]
     admin = mint_test_token(
         org=org, namespaces=[first, later], roles=["admin", "writer"], subject="owner@loom.test"
     )
