@@ -403,8 +403,8 @@ _COMPLETE = (
     f"WHERE {_HELD} RETURNING 1"
 )
 # A held job its writer ended, deleted: no run but the writer's ever held it (one attempt,
-# its token unmoved), so once the writer's committed inserts returned nothing of it can
-# still land, and no fence need wait it out, as a done row would have it do.
+# its token unmoved), so once the server answered every insert the writer sent (`end_held`)
+# nothing of it can still land, and no fence need wait it out, as a done row would have it do.
 _FINISH_HELD = f"DELETE FROM loom.jobs j WHERE {_HELD} AND j.attempts = 1 RETURNING 1"
 # A retry: the run's failed send started before now, so an erasure waits out the insert
 # bound from now (`fenced_until`); `lease_until` becomes the job's next due time.
@@ -1519,6 +1519,14 @@ async def finish_held(job: Job) -> None:
     moved its token: it then ends as any run's job does."""
     with governance_journal.not_journalled("store.settled"):
         await _fenced(_FINISH_HELD, (job.org, job.id, job.token), None)
+
+
+async def end_held(job: Job, unanswered: Collection[str]) -> None:
+    """The end of a held job once its writer's send returned: deleted (`finish_held`), or
+    left done (`complete`) while an insert of the send may still run on the server
+    (`unanswered`, from `rmt_carry.claim_writes` with `keep_resent`), which a fence then
+    waits out."""
+    await (complete(job) if unanswered else finish_held(job))
 
 
 async def fail(

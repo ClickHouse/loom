@@ -125,9 +125,13 @@ async def _hand_over(request: Request) -> JSONResponse:
     if not _authorized(request):
         return _refused(401, "AUTH_INVALID", "the writer listener's secret is required")
     body = await request.json()
-    token = await content_writer.hand_over(
-        str(body["name"]), str(body["holder"]), uuid.UUID(body["nonce"]), str(body["pod_address"])
-    )
+    name, holder = str(body["name"]), str(body["holder"])
+    nonce, address = uuid.UUID(body["nonce"]), str(body["pod_address"])
+    try:
+        token = await content_writer.hand_over(name, holder, nonce, address)
+    except Exception as e:  # noqa: BLE001 — the operation reads an error as no token
+        log.warning("the writer listener could not hand a lease over: %s", type(e).__name__)
+        return _refused(500, "INTERNAL_ERROR", "the bucket's writer could not stop")
     return JSONResponse({"token": token})
 
 

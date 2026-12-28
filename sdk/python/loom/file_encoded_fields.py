@@ -38,10 +38,17 @@ class Field(Enum):
         )
 
 
+_ARTICLE = r"(?i:the|my|our|a)"
+_INPUT = r"(?:list|sequence) of ([a-z]+)"
+_FORM_NAME = rf"{_ARTICLE} (?:url-?encoded )?form(?: submission| body| data| request)?"
+_WIRE = r"([a-zA-Z0-9=&-]+)"
 _FORM = re.compile(
-    r"(?:[Tt]he|[Mm]y|[Oo]ur|[Aa]) (?:url-?encoded )?form(?: submission| body| data| request)? "
-    r"(?:contains|sends|includes|produces|encodes|shows) "
-    r"(?:a (?:list|sequence) of ([a-z]+) as )?([a-zA-Z0-9=&-]+)"
+    rf"{_FORM_NAME} (?:contains|sends|includes|produces|encodes|shows) "
+    rf"(?:{_ARTICLE} {_INPUT} as )?{_WIRE}"
+)
+_SUBMITTED = re.compile(
+    rf"(?:When|After) (?:I|we) (?:submit|send|encode) {_FORM_NAME},? "
+    rf"{_ARTICLE} {_INPUT} (?:comes out|appears|is encoded|is sent) as {_WIRE}"
 )
 _TYPES = r"(?:booleans? and nulls?|nulls? and booleans?)"
 _TEXT = re.compile(
@@ -49,11 +56,13 @@ _TEXT = re.compile(
     rf"are {_TYPES} (?:converted|rendered|turned|mapped) (?:in)?to (?:text|strings?)|"
     rf"does (?:the )?(?:helper|encoder) (?:convert|render) {_TYPES} (?:in)?to (?:text|strings?))"
 )
+_RESULT = r"(?:them|those values|the result|those strings)"
 _REPEAT = re.compile(
     r"(?:[Ww]here|[Hh]ow) does (?:the )?(?:url-?encoded )?form encoder "
-    r"(?:use (?:them|those values|the result|those strings) to )?"
-    r"(?:repeat|reuse|duplicate) (?:the |a )?(?:same )?(?:field )?key"
-    r"(?: (?:for each|for every|per) (?:list )?(?:item|value|element))?"
+    rf"(?:(?:use {_RESULT} to )?(?:repeat|reuse|duplicate) (?:the |a )?(?:same )?(?:field )?key"
+    r"(?: (?:for each|for every|per) (?:list )?(?:item|value|element))?|"
+    rf"(?:turn|convert|map) {_RESULT} into (?:multiple|several|repeated) "
+    r"(?:occurrences|copies) of (?:one|a single|the same) (?:field )?key)"
 )
 _FILENAME = re.compile(
     r"(?:[Tt]he|[Mm]y|[Oo]ur|[Aa]) multipart (?:upload|request|receiver|part|field) "
@@ -61,14 +70,19 @@ _FILENAME = re.compile(
     r"(?:file ?name|basename)"
 )
 _PATH = r"(?:has|contains|includes) (?:a path|a directory|directories|a full path)"
-_OBJECT = re.compile(rf"(?:[Tt]he |[Aa] )?file object(?: {_PATH} in its name|'s name {_PATH})")
+_OBJECT = re.compile(
+    rf"(?:(?:{_ARTICLE} )?file object(?: {_PATH} in its name|'s name {_PATH})"
+    rf"|{_ARTICLE} name (?:on|of) {_ARTICLE} file object {_PATH})"
+)
 _INFER = re.compile(
-    r"(?:[Ww]here|[Hh]ow) is (?:the )?(?:file ?name|name|basename) "
+    r"(?:[Ww]here|[Hh]ow) is (?:the |a )?(?:file ?name|name|basename) "
     r"(?:inferred|derived|guessed|extracted|determined) from (?:the |that |a )?(?:file )?object"
 )
+_OWNER = r"(?:multipart )?(?:part|field)"
 _PART = re.compile(
     r"(?:[Ww]here|[Hh]ow) (?:does (?:it|that name) become|is (?:it|that name) "
-    r"(?:passed|used|set) as) (?:the |a )?(?:multipart )?(?:part|field)'s file ?name"
+    r"(?:passed|used|set) as) (?:the |a )?"
+    rf"(?:{_OWNER}'s file ?name|file ?name (?:of|for) (?:the|that|this) {_OWNER})"
 )
 
 
@@ -76,7 +90,7 @@ def request(pair: LocationPair) -> Field | None:
     if _TEXT.fullmatch(pair.first) and _REPEAT.fullmatch(pair.second):
         if not pair.report:
             return Field.REPEATED
-        if form := _FORM.fullmatch(pair.report):
+        if form := _FORM.fullmatch(pair.report) or _SUBMITTED.fullmatch(pair.report):
             # Repetition is a property of the wire example, not of a particular key.
             entries = [item.partition("=") for item in form[2].split("&")]
             key = entries[0][0]

@@ -32,7 +32,7 @@ def _approval(source_id: str, generation: str, *, org: str = "org") -> tuple[str
         creator="original-creator",
     )
     # The claims a sealed approval holds, kept as `capture` keeps them: any other set is
-    # refused before the reseal reads the envelope.
+    # refused by `check_scope` before the envelope is resealed.
     sealed = {
         name: value
         for name, value in dataclasses.asdict(claims).items()

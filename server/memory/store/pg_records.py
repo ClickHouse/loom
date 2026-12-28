@@ -9,9 +9,10 @@ before them, and its job is deleted, scrubbed or fenced with the rest, or after 
 finds no head of the removed records to fold.
 
 A record write holds its job from the commit that inserts it (`jobs.enqueue_held`), sends
-it before it answers and then deletes it (`server.memory.app.record_publish.send_held`); a
-send that fails leaves the job to the publish loop. The first boot's copy of the heads and
-their reconcile after a restore are in `records_copy`.
+it before it answers and then deletes it, or leaves it done when an insert may have been
+sent twice (`jobs.end_held`, called by `server.memory.app.record_publish.send_held`); a send
+that fails leaves the job to the publish loop. The first boot's copy of the heads and their
+reconcile after a restore are in `records_copy`.
 """
 
 from __future__ import annotations

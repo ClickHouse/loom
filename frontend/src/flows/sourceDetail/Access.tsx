@@ -17,6 +17,7 @@ import {
   NO_IDENTITY_SOURCE_LINE,
   noIdentitySource,
   NONE_EXCLUDED,
+  observedLines,
   OPEN_THE_RULE,
   OPEN_THE_SETTING,
   optoutRow,
@@ -205,6 +206,15 @@ export function Access({
             <div key={line}>{line}</div>
           ))}
         </MetaRow>
+        {/* Answered to a namespace admin alone, for an observed source: counts, never a
+            person. */}
+        {detail.observed && (
+          <MetaRow label="Presenters">
+            {observedLines(detail.observed).map((line) => (
+              <div key={line}>{line}</div>
+            ))}
+          </MetaRow>
+        )}
         {/* Answered to a namespace admin alone: a person target, or one that could not be
             checked, admits no bot. */}
         {mapped.length > 0 && (

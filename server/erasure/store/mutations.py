@@ -521,6 +521,8 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         "loom.knowledge_catalog_index",  # each line's vector; no projection
         "loom.chunks",
         "loom.chunk_terms",  # narrow but the plane's largest: one row a term of a chunk
+        # a namespace's term statistics sit in every part of the table
+        "loom.content_term_stats",
         # The coded copy of the chunks' vectors: a rewrite would rewrite every vector of
         # each part one user's rows sit in.
         "loom.chunk_ivf",
@@ -598,6 +600,10 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         # Answer records and labels: one user's rows sit in every monthly part, and the
         # table has no projection.
         "loom.answer_feedback",
+        # A presenter's listings and the presenter sets that name a person: one person's
+        # rows sit among every presenter's of each source, and neither has a projection.
+        "loom.knowledge_presenter_listing",
+        "loom.knowledge_presenter_sets",
         # Decision stratum tasks and their labels: one user's rows sit in every task's
         # part, and the table has no projection.
         "loom.decision_strata",

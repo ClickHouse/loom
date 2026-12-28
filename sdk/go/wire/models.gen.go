@@ -15100,6 +15100,7 @@ type KnowledgeSourceInspectOutput struct {
 	Covered                 Optional[int64]                             `json:"covered,omitempty"`
 	Overlaps                Optional[[]KnowledgeSourceOverlap]          `json:"overlaps,omitempty"`
 	DuplicateReason         *string                                     `json:"duplicate_reason,omitempty"`
+	Observed                Optional[KnowledgeSourceObserved]           `json:"observed,omitempty"`
 	PermissionEvidence      *string                                     `json:"permission_evidence,omitempty"`
 	WorkerSubject           *string                                     `json:"worker_subject,omitempty"`
 	Reader                  *string                                     `json:"reader,omitempty"`
@@ -15198,6 +15199,8 @@ type KnowledgeSourceKindOptions struct {
 	PrivateRepositoriesAttested Optional[bool]                            `json:"private_repositories_attested,omitempty"`
 	BoardRules                  Optional[[]string]                        `json:"board_rules,omitempty"`
 	UnshareBoundS               Optional[int64]                           `json:"unshare_bound_s,omitempty"`
+	ListingCadenceS             Optional[int64]                           `json:"listing_cadence_s,omitempty"`
+	SinglePresenterOffer        Optional[bool]                            `json:"single_presenter_offer,omitempty"`
 	Archived                    Optional[string]                          `json:"archived,omitempty"`
 	PrivateTeams                Optional[KnowledgeSourcePrivateAccess]    `json:"private_teams,omitempty"`
 	PrivateTeamsAttested        Optional[bool]                            `json:"private_teams_attested,omitempty"`
@@ -15440,6 +15443,17 @@ type KnowledgeSourceMissingScope struct {
 	Scope   string `json:"scope"`
 }
 
+// KnowledgeSourceObserved is a model used by Loom operations.
+type KnowledgeSourceObserved struct {
+	Presenters            int64 `json:"presenters"`
+	Stale                 int64 `json:"stale"`
+	Waiting               int64 `json:"waiting"`
+	InProgress            int64 `json:"in_progress"`
+	CadenceS              int64 `json:"cadence_s"`
+	SmallestCadenceS      int64 `json:"smallest_cadence_s"`
+	ListingRequestsPerDay int64 `json:"listing_requests_per_day"`
+}
+
 // KnowledgeSourceOverlap is a model used by Loom operations.
 type KnowledgeSourceOverlap struct {
 	Namespace *string `json:"namespace,omitempty"`
@@ -15493,12 +15507,18 @@ type KnowledgeSourcePass struct {
 
 // KnowledgeSourcePresentable is a model used by Loom operations.
 type KnowledgeSourcePresentable struct {
-	ID             string `json:"id"`
-	Name           string `json:"name"`
-	Kind           string `json:"kind"`
-	Namespace      string `json:"namespace"`
-	PresenterState string `json:"presenter_state"`
-	NoticeVersion  int64  `json:"notice_version"`
+	ID                     string           `json:"id"`
+	Name                   string           `json:"name"`
+	Kind                   string           `json:"kind"`
+	Namespace              string           `json:"namespace"`
+	PresenterState         string           `json:"presenter_state"`
+	NoticeVersion          int64            `json:"notice_version"`
+	FirstListingState      *string          `json:"first_listing_state,omitempty"`
+	ReadableFrom           Optional[string] `json:"readable_from,omitempty"`
+	ReadableCount          *int64           `json:"readable_count,omitempty"`
+	HeldBackCount          *int64           `json:"held_back_count,omitempty"`
+	SinglePresenterOptIn   *bool            `json:"single_presenter_opt_in,omitempty"`
+	SinglePresenterOffered *bool            `json:"single_presenter_offered,omitempty"`
 }
 
 // KnowledgeSourcePresenterSetInput is the request to knowledge.source.presenter_set.

@@ -139,6 +139,10 @@ LINK_NODES_MAX_SETTING = "knowledge_links_traverse_max_nodes"
 # (`server.knowledge.app.link_filters`).
 RELATION_ATTRIBUTES_MAX_SETTING = "knowledge_relation_attributes_max"
 
+# The capacity class a deployment was admitted to, which `loom doctor --capacity` judges
+# from the stored overrides (`server.cli.doctor_capacity`).
+CAPACITY_CLASS_SETTING = "capacity_class"
+
 # The settings that name a destination a checked sender calls: while
 # `outbound_hosts_implicit` is true the outbound host check lists the host of every URL
 # in them (`server.core.hosts.configured_hosts`). A URL in any other setting (a browser
@@ -625,6 +629,7 @@ __all__ = [
     "AUDIT_READS_REQUIRED_SETTING",
     "BUILTIN_COHERE",
     "BUILTIN_LOCAL",
+    "CAPACITY_CLASS_SETTING",
     "COPY_MAX_AGE_SETTING",
     "COPY_WITHHOLD_SETTING",
     "DEV_JWT_SECRET",

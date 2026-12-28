@@ -5,14 +5,13 @@ namespace or an operation's audience, checked at serve time for every leg.
 no live code assembles a digest of its own, so a later cache entry or stored page bound
 to it never crosses principals. A grant is never folded into it; `admits` reads the
 caller's role on each namespace through `authz.row_reach`, once per namespace and role
-for the request. Under a request cut to an audience (`narrowed`), a namespace the audience
-does not read is refused as one the caller cannot read; `row_reach` applies the same rule
-in the gate, a bot's working namespace aside, and the audience's set is read first only to
-skip the grant read. `cut_for_audience` tells such a namespace the caller reads, by the
-whole gate asked for the caller alone, from one it does not, so a call there answers
-`skipped: audience` instead of `not_found`. An operation that names an audience of its own
-is refused there too (`audience_admits`), so every call, close match, handle page and
-search leg of such a request reads only what the audience reads: what lets the gate serve
+for the request. Under a request cut to an audience (`narrowed`), `admits` refuses a
+namespace the audience does not read with no grant read, a bot's working namespace too,
+which the gate admits. `cut_for_audience` asks the whole gate for the caller alone whether
+the caller reads such a namespace, and a call there answers `skipped: audience` when it
+does and `not_found` when it does not. Such a request also refuses an operation that names
+an audience of its own (`audience_admits`), so every call, close match, handle page and
+search leg of it reads only what the audience reads, which lets the gate serve
 `live.query` for an audience (`read_scope.AUDIENCE_SCOPED_OPS`).
 
 `mode`, `person`, `acting_bot` and `delegation_id` are the bound request's
@@ -101,9 +100,9 @@ class LiveReach:
 
     async def _read(self, namespace: str, role: Role) -> bool | None:
         try:
-            # Outside the audience the namespace is refused with no grant read, from the
-            # request's set of the audience's namespaces: a bot's working namespace too,
-            # which the gate admits, so `cut_for_audience` answers it cut for the audience.
+            # Outside the audience the namespace is refused with no grant read, a bot's
+            # working namespace too, which the gate admits: `cut_for_audience` tells a
+            # namespace the caller reads from one it does not.
             if self.narrowed and not await self._audience_reads(namespace):
                 return False
             return await authz.row_reach(self.org, namespace, role)
@@ -113,15 +112,11 @@ class LiveReach:
 
     async def cut_for_audience(self, namespace: str) -> bool:
         """Whether the request's audience, and not the caller, keeps `namespace` from the
-        read: under an audience that narrows it, `admits` refused a namespace the whole gate
-        (`authz.row_reach`) admits for the caller alone (`reach.caller_only`), its default
-        label and a bot's working namespace included: the narrowed gate notes a namespace
-        withheld for the audience before its label step, so its note does not show that the
-        caller reads it. Such a namespace is noted withheld for the audience
-        (`reach.note_withheld`), one noted for its label kept as it is. False under no
-        narrowing, for a namespace `admits` did not refuse, and when the caller does not
-        read it or that could not be read. Read once per namespace for the request, as
-        `admits` is."""
+        read: `admits` refused it under a narrowing audience, and the whole gate
+        (`authz.row_reach`) admits it for the caller alone (`reach.caller_only`). Such a
+        namespace is noted withheld (`reach.note_withheld`), so the request's
+        `loom.read.audience` tick reads `withheld`, not `served`. Read once per namespace
+        for the request, as `admits` is; a check that raises answers False."""
         if not self.narrowed or await self.admits(namespace) is not False:
             return False
         read = self._cuts.get(namespace)
@@ -138,6 +133,7 @@ class LiveReach:
             return False
         if not reads:
             return False
+        # One the narrowed gate noted for its default label keeps that reason.
         if namespace not in auth_reach.withheld_namespaces():
             auth_reach.note_withheld(namespace)
         return True

@@ -3964,8 +3964,12 @@ The To decide tabs, in order:
   in the intended namespace and check the ID before deciding.
   **Swap A and B** changes which memory the decision applies to.
   When both entries are loaded and flag each other, **Keep A** retires B and
-  **Allow both** keeps both claims. A new conflict that arrives while you
-  review the pair stays open. The suggested decision covers the same pair.
+  **Allow both** keeps both claims. A kept memory stays in the queue if it
+  disagrees with another memory. For example, allowing A and B leaves both
+  disagreements with C open. A suggestion covers only its pair.
+  Select **Apply to all open conflicts involving A** for a wider decision.
+  Retiring B removes it from every comparison. Swap the two memories to
+  check the other links from B first.
   You can see B's text before its entry loads. Choose **Check next page**
   to look for it. Until Loom finds the pair, it asks before applying a
   decision to every open conflict involving A.
@@ -3975,8 +3979,8 @@ The To decide tabs, in order:
   conflicts that have already been settled and proposals still on trial.
   Those proposals stay on trial. This also applies to **Keep this
   restatement** when a memory repeats a replaced value. Keeping the repeated
-  claim does not restore a deleted memory. Removing the repeated claim also
-  makes any memories still flagged against it active. Only pairs with two
+  claim does not restore a deleted memory. Removing the repeated claim
+  leaves disagreements between other memories open. Only pairs with two
   different, nonempty keys can have a saved exception.
   **Drop A** deletes A after confirmation. **Memories** → **Recently deleted**
   can restore A for 14 days. A restored memory returns to the queue if a live
@@ -4177,7 +4181,31 @@ that hold more than what waits, while nothing waits in them.
   row, in a dialog that shows the whole content and records only the hash of the text
   shown; for a document, the dialog says what the review covers and what the extraction
   did not read, and for a correction request it asks what is wrong and files it as a
-  report on the content read before it records the review. An admin chooses
+  report on the content read before it records the review.
+
+  For a memory with a start or end date, check the period above the text. If the writer
+  supplied a start date (`valid_at`), you can see when the memory began to apply.
+  Current searches skip a memory once its end date (`valid_to`) passes. Scheduled
+  reviews continue until an admin stops them. Choose
+  **Accurate for that period** if the historical record is correct. A review leaves the end date
+  in place. When a correction covers the rest of the period, the stored version
+  has the same start and end time. Choose **Confirm stored text** to verify
+  the text alone. Check memory history to see what applied on earlier dates.
+  If the end precedes the start, request a correction to the dates.
+  Even when these dates cover no time, a current search may still show
+  the memory until its end date.
+  If the guidance still applies, choose **Needs a correction** and
+  explain what should change. An agent can read `valid_to` with `memory.get`
+  for the listed key and writer before asking a person to review it.
+  The dashboard checks the displayed period again before sending your choice.
+  If it changed, read the new dates and choose again. The server checks the
+  content hash, which can stay the same after a change to the dates. On the
+  command line, run `loom stewardship show` again after a date correction.
+  The review history shows who reviewed each version of a memory or revision
+  of a document. For a memory, the version includes the review's change to
+  verification.
+
+  An admin chooses
   **Add for review**, finds a shared memory or document, then picks an owner and a
   review interval. For matching memory keys, check the writing agent. The picker
   skips keys starting with `chunk:`, which open passages, and the writer `*`, which
@@ -4191,6 +4219,7 @@ that hold more than what waits, while nothing waits in them.
   reminder](../architecture/stewardship.md#reminders) is posted to, and whoever may
   change the namespace's settings picks one of the namespace's inboxes or turns the
   reminder off.
+
 - **Schema checks** flags saved instructions that rely on a table or column that
   changed. From a shared memory or document, an admin chooses **Attach check**
   and declares what the instructions need in a registered ClickHouse source.

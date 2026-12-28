@@ -453,7 +453,10 @@ An answer names the call that reads more in a `next`, which a client makes as it
   nothing the first answer left unread: every leg that answer did not search whole, such as a memory leg searched partly
   past a namespace limit or a tier stop, is listed with the same state and reason on every page, with the namespaces it
   names that the caller reads at that time, whichever section the page's hits are of, and a page that lists one is not
-  `complete` ([parked continuation](../reference/read-envelope.md#parked-continuation)).
+  `complete`. A page is not `complete` either when a source that was not current, a source left to connect or withheld
+  by an admin, or a withheld count kept its first answer from `complete`: every page of that answer counts them, in
+  `coverage.sources_more`, `coverage.source_notes_more` and `coverage.withheld`, and names no such source
+  ([parked continuation](../reference/read-envelope.md#parked-continuation)).
 - `cut.next_live`: the cut left out hits of the `live` section, which are served after every other section. They are
   never parked: one live handle holds them, each under the namespace of its source, and `cut.next_live` is the
   `live.query` call that pages it (`loom_query` on a `context` connection, through `loom_op` where that routes it). Live
@@ -477,7 +480,10 @@ An answer names the call that reads more in a `next`, which a client makes as it
   scope among them, or the sources and namespaces it reads changed, since the first page: the pages may then miss or
   repeat a document. Write times hold whole seconds, so a write in the second the first page was read counts. A source
   removed since the first page is no longer listed, and its name is not refused. A page whose search past the last document listed fails names no next page, and its
-  coverage names the documents unavailable: run the search again.
+  coverage names the documents unavailable: run the search again. The pages of a search ordered by date list what its
+  first answer did not search whole, and count what else kept it from `complete`, as a `cut.next` page does, the
+  `links_expand` leg of its [linked items](#linked-items) among the legs, with the namespaces that answer's coverage
+  view listed ([parked continuation](../reference/read-envelope.md#parked-continuation)).
 
 A page is readable for `LOOM_SEARCH_PAGE_TTL_S` seconds (1,800 by default), and only by the caller who made it. A page
 that is unknown, expired or made by another caller answers no hits with `abstain_code: "page_expired"` and runs no
@@ -540,9 +546,11 @@ count line (`loom_search 'when can we deploy?': 1 memory, 0 profile, 0 knowledge
 sections with hits, then a clause for anything held back. The count line counts only the sections that served a search:
 one the request left out, or one skipped, cut off or failed, gets no zero, and the summary names it. Nor does a section
 read partly of which a page ([paging](#paging)) serves no hit and its reply budget cut none: the page may only restate
-the first answer's leg, having searched nothing there, and its summary names the leg. At another time it counts the
-sections that read then. A `Not read: <names> (+N more); name one to search it.` line names the namespaces a limit left
-unread; when legs that left different names unread had some cut to a count, the count is `at least N more`. A
+the first answer's leg, having searched nothing there, and a page that searched the section itself and found nothing
+answers the leg in the same state, so it prints no zero either. Its summary names the leg, except a leg read partly for
+the request's `audience`, which no summary names: such a page prints neither a count nor the leg. At another time it
+counts the sections that read then. A `Not read: <names> (+N more); name one to search it.` line names the namespaces a
+limit left unread; when legs that left different names unread had some cut to a count, the count is `at least N more`. A
 `The vector search of the question ended before: <names>; name one to search it if this answer falls short.` line names,
 the same way, the namespaces that vector search ended before at a tier of a scoped token's order
 ([tiers](../concepts/identities-and-namespaces.md#reading-several-namespaces)): those of a memory leg whose reason is

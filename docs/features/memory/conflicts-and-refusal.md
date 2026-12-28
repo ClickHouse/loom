@@ -707,10 +707,17 @@ rows is settled as before.
 
 | Decision   | Effect                                                                                                                                                                    |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `revise`   | The chosen row wins: it returns to `active` and its peers are superseded behind it (`superseded_by`), as the conflict resolver retires a row.                             |
-| `contract` | The chosen row is wrong: it is tombstoned and its peers return to `active`.                                                                                               |
-| `allow`    | Both are distinct: every row returns to `active` and each key pair goes on the allowlist (`loom.conflict_allowlist`).                                                     |
+| `revise`   | Keep the chosen memory and supersede its disputed peers. Each retired memory links to it through `superseded_by`.                                                         |
+| `contract` | Delete the chosen memory and keep its peers.                                                                                                                              |
+| `allow`    | Keep both sides and save an exception for each eligible key pair in `loom.conflict_allowlist`.                                                                            |
 | `confirm`  | Two definitions of one name disagree: the pair `memory_id` and `peer_id` name is recorded so, and no row changes ([a confirmed disagreement](#a-confirmed-disagreement)). |
+
+Each kept memory returns to `active` when it has no other open pair.
+Suppose A and B disagree with each other and each also disagrees with C.
+Deciding **Allow both** for A and B leaves two comparisons open, A with C
+and B with C. **Keep A** for that pair retires B and leaves A with C.
+Deleting A leaves B with C. An agent can send `peer_id` to name the pair.
+Without it the decision covers every open conflict with the chosen memory.
 
 `reason` goes to the audit trail, with `resolved_by` on a `revise` and a `contract`. An
 `allow` and a `confirm` are recorded under the caller's token: the pair's `allowed_by` is
@@ -735,8 +742,13 @@ pair.
 A resolve decides a row that `conflicts.list` shows. On a row that is not flagged, or on
 a proposal awaiting review, it answers `resolved: false` and changes nothing. A resolve
 writes the row and the peers flagged against it: those that await a decision and name
-the row back in their own `conflict_with`. A row keeps its `conflict_with` once its
-conflict is settled, so a peer settled earlier, revised since or still a proposal is
+the row back in their own `conflict_with`. The links can include earlier decisions.
+Loom removes the link between two memories it allows so that a later flag
+against a third memory cannot reopen their pair. For two sessions of the same key,
+the resolver checks the decision in the version history. An edit to either
+statement can put the pair back in review. Other sessions and keys are
+unaffected.
+A peer settled earlier, revised since or still a proposal is
 neither tombstoned nor returned to `active`, and neither is a peer flagged only against
 other rows. A restatement of a replaced value is decided alone, since the row that
 replaced the value does not name it ([a replaced value's
@@ -753,8 +765,11 @@ as the insert is committed. A refused resolve changes no memory and allowlists n
 and a 503 can be retried as it is.
 
 `allow` writes its pairs once that insert is accepted. When the allowlist write fails,
-the call answers the error with the rows `active` and no pair: a retry answers
-`resolved: false`, and the next write that conflicts flags the rows again.
+the call reports the error. The memories stay live and a later write can
+flag them again. Refresh the queue before retrying. Without `peer_id`, a
+retry can now decide a different pair. With `peer_id`, the removed link
+means a new `allow` follows the rule for definitions below. An administrator
+who repeats the request for two ordinary memories receives a validation error.
 
 An `allow` whose `peer_id` names a memory the row does not list in `conflict_with`
 settles no conflict. It is a decision that two definitions of one name both apply
@@ -1004,7 +1019,10 @@ architecture](../../architecture/memory-architecture.md#the-conflict-resolver).
 ### The Review queue
 
 The dashboard's Review queue (`<server>/admin/review_queue`, `g r`) lists conflicted pairs and
-applies `conflicts.resolve`. Open **Conflicts** to compare the memories or view
+applies `conflicts.resolve`. When both entries flag each other, a decision starts with that pair.
+Select **Apply to all open conflicts involving A** to include its other
+disagreements. If the queue cannot verify the pair, check the other records
+before deciding. Open **Conflicts** to compare the memories or view
 **Exceptions**, where you can check which pairs may coexist. **Auto-resolved** (below)
 lists automatic retirements. The [dashboard guide](../dashboard.md#the-review-queue)
 also covers [Learnings](./procedures-and-learnings.md#learnings-review-queue).
