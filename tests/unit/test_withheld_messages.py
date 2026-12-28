@@ -46,8 +46,9 @@ def test_a_change_route_names_its_setting_and_a_link_route_its_page() -> None:
     kept = Resolved(
         "kept", person="p1@example.com", reason="derived_from_mirror", kept_in=("team", "p1")
     )
-    link = labels._way("publish_in_dashboard", kept)
-    assert (link.change, link.link) == (None, "/memories?namespace=team")
+    for route in ("publish_in_dashboard", "request_publication"):
+        link = labels._way(route, kept)
+        assert (link.route, link.change, link.link) == (route, None, "/memories?namespace=team")
     for route in ("isolates_contexts", "label_person_writes"):
         way = labels._way(route, kept)
         assert (way.change, way.link) == (f"{route}=true", None)

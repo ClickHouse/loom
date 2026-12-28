@@ -98,15 +98,16 @@ def _revision_copy(
     hidden: str,
     pick: str,
     addresses: str,
+    set_id: str,
     labels: str = "k.label_set_id, k.reach_removed",
 ) -> str:
     """The copy rows of the chunk rows of `{ns:String}` that `pick` selects, their vectors
     read from their own copy rows at `addresses` (`vector_copy.keyed_copy_sql`). A stub
-    (`embedding_dim` 0) holds no vector and gets none. `namespace`, `version`, `hidden`
-    and `labels` are the SQL expressions of the copied row's own; `set_id`, `cid` and
+    (`embedding_dim` 0) holds no vector and gets none. `namespace`, `version`, `hidden`,
+    `set_id` and `labels` are the SQL expressions of the copied row's own; `cid` and
     `band` are 0."""
     return _INSERT + keyed_copy_sql(
-        f"k.org, {namespace}, k.embedding_model, 0, 0, 0, k.source_uri, k.chunk_idx, "
+        f"k.org, {namespace}, k.embedding_model, {set_id}, 0, 0, k.source_uri, k.chunk_idx, "
         f"{version}, k.flag, k.agent, k.user_id, k.session_id, {labels}, "
         f"c.embed_input_sha256, c.embedding, {_STAMPS}",
         f"SELECT {_PICKED}, {hidden} AS flag FROM loom.chunks "
@@ -118,12 +119,15 @@ def _revision_copy(
 
 # The copy rows of the chunks `chunks.copy_revision` copies into `{to_ns:String}` at
 # `{to_v:UInt64}`, of a re-flag's, whose hidden flag is its flags' (`FLAGGED_HIDDEN`),
-# and of a relabel's, whose label columns are the bound label's.
+# and of a relabel's, whose label columns are the bound label's. A copy within its
+# namespace keeps its access set; one into another namespace takes set 0, which a
+# mirror's audit stamps.
 _REVISION = {
     "namespace": "{to_ns:String}",
     "version": "{to_v:UInt64}",
     "pick": f"source_uri = {{uri:String}} AND {REVISION_PICK}",
     "addresses": "c.source_uri = {uri:String}",
+    "set_id": "if({to_ns:String} = {ns:String}, c.set_id, 0)",
 }
 COPY_REVISION: Final = _revision_copy(**_REVISION, hidden="hidden")
 COPY_REVISION_FLAGGED: Final = _revision_copy(**_REVISION, hidden=FLAGGED_HIDDEN)
@@ -132,13 +136,14 @@ COPY_REVISION_RELABELLED: Final = _revision_copy(
 )
 
 # The copy rows of the chunks `chunks.copy_revisions` copies, in place, each at its
-# document's new version.
+# document's new version and in its access set.
 COPY_REVISIONS: Final = _revision_copy(
     namespace="{ns:String}",
     version="{to_vs:Array(UInt64)}[indexOf({uris:Array(String)}, k.source_uri)]",
     hidden="hidden",
     pick=f"namespace = {{ns:String}} AND {MOVED_SQL}",
     addresses="c.source_uri IN {uris:Array(String)}",
+    set_id="c.set_id",
 )
 
 
@@ -1054,6 +1059,44 @@ async def candidates(
     )
     with statement_timeout(seconds):
         return await (ch or _default_client()).query_all(sql, params=params)
+
+
+# A mirror search's read of the reader's access sets (`access_sets.reader_sets`): the
+# (mirror, set id) key ranges, which a typed tuple parameter keeps a key condition, and
+# the copies of the sources the search reads, by the source id each mirrored address ends
+# with (`sources.mirror_uri`).
+_SET_RANGES = "(namespace, set_id) IN {set_ranges:Array(Tuple(String, UInt64))}"
+_OF_SOURCES = "splitByChar('#', source_uri)[-1] IN {source_ids:Array(String)}"
+
+
+async def set_candidates(
+    where: list[str],
+    params: dict[str, Any],
+    *,
+    ranges: Sequence[tuple[str, int]],
+    source_ids: Sequence[str],
+    count: int,
+    ch: _Reads | None = None,
+) -> list[dict[str, Any]]:
+    """The `count` copy rows of a mirror search's scope `where` nearest the query, of the
+    access set key `ranges` and of the sources `source_ids`, codes first, each with its
+    key and distance. `where` is the search's scope over the copy rows
+    (`search._common_where`), the label condition among its terms, and `params` binds it
+    and the query's vector `q`. The ranges only prune: the per-row check decides."""
+    terms = [*where, _SET_RANGES, _OF_SOURCES]
+    sql = (
+        "SELECT namespace, source_uri, chunk_idx, doc_version, "
+        f"cosineDistance(embedding, {{q:Array(Float32)}}) AS distance FROM {COPY_TABLE} "
+        f"WHERE {' AND '.join(terms)} ORDER BY distance ASC LIMIT {{n:UInt32}} "
+        f"{vector_search_settings(limit=count, table=COPY_TABLE)}"
+    )
+    bound = {
+        **params,
+        "set_ranges": [(ns, int(s)) for ns, s in ranges],
+        "source_ids": sorted(set(source_ids)),
+        "n": count,
+    }
+    return await (ch or _default_client()).query_all(sql, params=bound)
 
 
 # --- The upkeep of a clustered copy: an erasure's re-centre and a split ---

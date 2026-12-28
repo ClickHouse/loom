@@ -25,9 +25,16 @@ row's target, never the shadow (`present`, `present_answer`).
 A label can also carry per-item entries, an interned item set (`ItemRef`, `item_set_id`):
 the loader admits such a set only when every item's current list admits the request
 (`install_item_check`), and a read's `per_item` mode, never wider than its block's
-`per_item_ceiling`, says whether it lets those rows in. A set an item's collection limit
-refuses the request, and every list admits, is read on the reader's own rows alone
-(`LabelScope.own_only`).
+`per_item_ceiling` or the rows its request serves (`per_item_scope.rows_served`), says
+whether it lets those rows in. A set an item's collection limit refuses the request, and
+every list admits, is read on the reader's own rows alone (`LabelScope.own_only`), as is
+every set whose lists admit a request that serves its own per-item rows and no per-item
+document. Such rows are read on a table that names its writer (`OWN_ACTOR_COLUMNS`), and
+on a memory row's search documents through the `loom.memory` row each is of, matched by
+its key (`OWN_ACTOR_KEYS`): a chunk in either spelling of an anonymous user or session,
+and a key's point-write chunk by its agent, user and key (`DocumentKey.loose`).
+An open publication request admits the people it names to one version of one kept
+row (`RequestedRow`, `LabelScope.requested`), and to no other row of its label set.
 
 Whether a removal lapsed is one pure rule (`lapsed`) over the facts of its target
 (`grant_facts`), built from the org's grants, collection tree and label state
@@ -46,11 +53,12 @@ from dataclasses import dataclass, field, fields, replace
 from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Final, Literal, NamedTuple, cast, get_args
+from uuid import UUID
 
 from pydantic import BaseModel
 
-from server.core import ch_params, collection_tree, naming, readiness, set_ids
-from server.core.hashing import sha256_value
+from server.core import ch_params, collection_tree, naming, per_item_scope, readiness, set_ids
+from server.core.hashing import hash_text, sha256_value
 from server.core.per_item_scope import Rows
 from server.core.principals import EVERYONE, PUBLIC
 from server.core.set_ids import pg_int64
@@ -105,6 +113,12 @@ QUESTION_READERS_MIGRATION: Final = 468
 # it reads a person's kept version beside a shared one as its key's other version and
 # removes it with its next write or delete of the shared one.
 KEPT_SIDES_MIGRATION: Final = 477
+# The first build whose conversation plane holds a turn in its target's derived shadow
+# (schemas/migrations/499_turn_per_item_gate.sql, no statement): it numbers, dedupes,
+# saves and erases such a turn with its thread's, and never compacts it into a summary. A
+# turn drawn from per-item reads is stored with its items only once every live build runs
+# it.
+TURN_PER_ITEM_MIGRATION: Final = 499
 # What every reader but its holder reads in place of a kept task or run line's text.
 KEPT_PRIVATE_TEXT: Final = "kept private by its author"
 # The tables whose rows carry a task or run line (`item_set_id`, `kept_person`): what the
@@ -245,6 +259,33 @@ DEPENDENT_COLUMNS_DDL: Final = (
 # revises or deletes a row (never a read) passes its writer as `own_actor`, so the writer
 # of a shadow row it can no longer read may still revise or delete it.
 OWN_ACTOR_COLUMNS: Final[Mapping[str, str]] = MappingProxyType({"loom.memory": "actor"})
+
+
+class DocumentKey(NamedTuple):
+    """How a row of a table of a memory row's search documents names that row: its columns
+    of the row's `loom.memory` key (agent, user, session, key), and whether it may spell an
+    anonymous user or session as '' or '-' and holds a key's point-write documents under
+    the key's own session (`SET_CHUNK_SESSION_PREFIX`), whatever session the row has
+    (`loose`)."""
+
+    columns: tuple[str, str, str, str]
+    loose: bool = False
+
+
+# The tables of a memory row's search documents, which name no writer, by how each row
+# names the row it is a document of: a read's own-row term finds the writer on that row
+# (`_own_sql`). An embedding row carries its memory row's key as the row does.
+OWN_ACTOR_KEYS: Final[Mapping[str, DocumentKey]] = MappingProxyType(
+    {
+        "loom.memory_embeddings": DocumentKey(("agent", "user_id", "session_id", "memory_key")),
+        "loom.memory_chunks": DocumentKey(
+            ("agent", "user_id", "session_id", "parent_memory_key"), loose=True
+        ),
+    }
+)
+# The session a key's point-write chunks are stored under, followed by the key
+# (`server.memory.domain.set_chunk_session`).
+SET_CHUNK_SESSION_PREFIX: Final = "memory.set:"
 # What starts a person entry of a label, as against a namespace entry.
 PERSON_ENTRY_PREFIX: Final = "user:"
 # What ends a kept person entry, `user:<P>#kept`: a write kept for its person, which reads
@@ -287,6 +328,13 @@ def holds_kept(entries: Iterable[str]) -> bool:
     writer identity's. A row of such a label is its person's own version of its key,
     beside the version every other reader reads."""
     return any(is_kept_entry(e) for e in entries)
+
+
+def holds_audience_entry(entries: Iterable[str]) -> bool:
+    """Whether a label of `entries` holds a person entry that is not a kept one: one an
+    audience read put there (`user:<P>` or `user:<P>/<bot>`), which neither a share nor a
+    disclosure removes."""
+    return any(is_person_entry(e) and not is_kept_entry(e) for e in entries)
 
 
 # The writer identities a kept entry names in place of a person, for a write whose writer
@@ -860,6 +908,46 @@ def refuse_misnamed_set(label_set_id: int, entries: Sequence[str], item_set: int
         )
 
 
+# A requested version of a row: its memory id, label set and content hash.
+Version = tuple[str, int, str]
+
+
+@dataclass(frozen=True, slots=True)
+class RequestedRow:
+    """One open publication request a read admits its holder to: the version of the row
+    `memory_id` stored under the label set `label_set_id` with the content
+    `content_sha256`, which the request asks to publish to `target`. A read admits that
+    version (`version`), never the id alone, which every version of the row shares, nor the
+    label set, which other rows share; the content hash keeps out a version stored under the
+    same label set with other content, whichever path wrote it."""
+
+    memory_id: str
+    label_set_id: int
+    content_sha256: str
+    target: str
+
+    @property
+    def version(self) -> Version:
+        return (self.memory_id, self.label_set_id, self.content_sha256)
+
+
+def row_version(row: object) -> Version:
+    """The (memory id, label set, content hash) of a fetched row, as `RequestedRow.version`
+    names one: a row read without one of them matches no request."""
+    get = _getter(row)
+    return (
+        str(get("memory_id", "") or ""),
+        int(get("label_set_id", 0) or 0),
+        hash_text(get("content_sha256", "")),
+    )
+
+
+# The table a requested row is read from: the live heads, where its memory id, label set and
+# content hash name one version of one row. A history read serves none: an older version
+# under the same label set is not the one the request asks about.
+REQUESTED_TABLES: Final = frozenset({"loom.memory"})
+
+
 # Which per-item rows a read lets in: `admitted`, those whose every item's list admits the
 # request; `none`, no row whose label carries items; `own`, of those, only the rows the
 # reader wrote (`own_actor` on a table that names its writer, else as `none`).
@@ -875,11 +963,11 @@ def _stricter(a: Rows, b: Rows) -> Rows:
 class ItemsChecked(NamedTuple):
     """What a check of items answers a request: the items whose current list admits it,
     and of the rest, those whose list admits it but whose collection sets a limit the
-    request's clamp refuses (`per_item_scope.refusing`), which only the reader's own rows
-    are read with."""
+    request's clamp refuses (`per_item_scope.refusing`), each with that limit's name,
+    which only the reader's own rows are read with."""
 
     admitted: frozenset[ItemRef]
-    clamped: frozenset[ItemRef] = frozenset()
+    clamped: Mapping[ItemRef, str] = MappingProxyType({})
 
 
 # The check of a request's reader against each item's current list (`ItemsChecked`), or
@@ -899,9 +987,37 @@ def item_check() -> ItemCheck | None:
     return _item_check
 
 
-# The item rows one request loads, and so the items it checks: a set counts its
-# `item_count` once. Past it the request's remaining per-item label sets are refused, and
-# no reply says so.
+# Set inside `counting_items`: the check then answers for a count that serves no item.
+_counting_items: ContextVar[bool] = ContextVar("loom_counting_items", default=False)
+
+
+@contextmanager
+def counting_items() -> Iterator[None]:
+    """Check each item inside the block for a count that serves none (`counts_items`)."""
+    token = _counting_items.set(True)
+    try:
+        yield
+    finally:
+        _counting_items.reset(token)
+
+
+def counts_items() -> bool:
+    """Whether the installed check answers for a count that serves no item: it reads each
+    item's list as a read that counts what it leaves out reads it, so the request is not
+    marked as one that read a mirror, and asks no source live. No read serves a row by
+    such an answer."""
+    return _counting_items.get()
+
+
+# The item rows one request loads for the rows it serves: a set counts its `item_count`
+# once. Past it the request's remaining per-item label sets are refused, and a refused set
+# marks the request's per-item count incomplete (`left_out: null`). Its loads for a count
+# alone charge a bound of their own of this size (`namespace_labels.ItemMemo.counted`), so
+# a count never refuses a read's own rows and a request loads at most twice this many item
+# rows. A set either kind loaded costs neither again: a read checks the items of a set a
+# count loaded without charging this bound.
+# A count whose scope is read apart from the request (`namespace_labels.scope_apart`)
+# has bounds of its own beside these.
 # not a setting: a bound on the work one request does, far above what a reader holds
 LABEL_ITEM_ROWS_LOADED_MAX: Final = 20_000
 # The most per-item rows the reads of a block let in (`per_item_ceiling`).
@@ -922,9 +1038,23 @@ def per_item_ceiling(mode: Rows) -> Iterator[None]:
         _ceiling.reset(token)
 
 
+def request_mode() -> Rows:
+    """The mode a read here that asks for every row renders under: the stricter of the
+    block's ceiling and the rows the request serves (`per_item_scope.rows_served`)."""
+    return _stricter(_ceiling.get(), per_item_scope.rows_served())
+
+
+def _mode(per_item: Rows) -> Rows:
+    """The mode a read asking `per_item` renders under: never wider than `request_mode`."""
+    return _stricter(per_item, request_mode())
+
+
 def lets_in_per_item() -> bool:
-    """Whether a read here may let in a row whose label carries items: not under a `none`
-    ceiling, where the loader checks no item."""
+    """Whether the block lets a read in it serve a row whose label carries items: not
+    under a `none` ceiling, where the loader checks no item. The rows the request serves
+    bound each render apart (`request_mode`). Under the request's `none` items the loader
+    checks items to serve them only for a request that serves its own per-item rows, and
+    to count them for one that counts what it leaves out."""
     return _ceiling.get() != Rows.NONE
 
 
@@ -946,28 +1076,56 @@ class LabelScope:
     may read there, and `capped` names the shadows whose sets the loader could not read
     whole. `per_item` maps a shadow to those of its readable sets that carry items, each
     item's list having admitted the request: a read under another mode (`Rows`) leaves them
-    out. `own_only` maps a shadow to its sets whose items' lists admit the request but a
-    collection limit of its clamp refuses (`ItemsChecked.clamped`): they are read on the
-    rows `own_actor`, the request's writer, wrote, by a statement over a table that names
-    its writer (`OWN_ACTOR_COLUMNS`), and are no part of `shadows`, so a reader of the
-    readable sets alone never serves them. `loaded` maps each shadow the loader read to the
-    id of every set it loaded, and `kept` to those whose entries hold a kept entry, readable
-    by the request or not: a keyed write never removes a version of one of them in passing
-    (`server.memory.domain.labels.pair_of`), and a set a shadow's `loaded` lacks is read by
-    its id before a pair is split. `org` and `admit` (what the request holds) let the term
-    of a shadow past `SHADOW_IDS_BOUND_MAX` ids, or of a capped one, apply the same rule in
-    SQL over `loom.label_sets`; without `admit` (the sets are not stored in ClickHouse) a
-    term binds the ids the scope holds, and a capped shadow serves only those.
-    `shadows_unread` says the label sets, or the grant of a namespace one names, could not
-    be read, so `shadows` may lack a set the request reads: a read serves fewer rows, while
-    a caller that keeps the readable sets past the request (an erasure's plan) refuses
-    instead. `uncounted` says the request's audience cut label sets of a shadow whose rows
-    no read counts, so each read that takes the scope reads partial for the audience. The
-    condition reads none of `shadows_unread`, `uncounted`, `loaded` and `kept`, so
-    `cache_key` leaves them out. `kept_person_entries` maps a shadow to the kept person
-    entries its readable sets carry, those read on the reader's own rows alone included,
-    which those sets' ids fix: a read takes the caller's own kept rows only from a shadow
-    whose sets hold its entry, or a capped one (`memory.store.sql.own_kept_read`)."""
+    out, and one under `own` reads them on the rows `own_actor`, the request's writer, wrote.
+    `own_only` maps a shadow to the sets read on those rows alone: those whose items' lists
+    admit the request but a collection limit of its clamp refuses
+    (`ItemsChecked.clamped`), and, for a request that serves its own per-item rows and no
+    per-item document (items `none`, rows `own`), every set whose items' lists admit it.
+    They are read by a statement over a table that names its writer (`OWN_ACTOR_COLUMNS`),
+    or over a memory row's search documents, whose term finds the writer on the memory row
+    each document is of by its key (`OWN_ACTOR_KEYS`, `_own_sql`), and are no part of
+    `shadows`, so a reader of the readable sets alone never serves them. `loaded` maps each
+    shadow the loader read to the id of every set it loaded, and `kept` to those whose
+    entries hold a kept entry, readable by the request or not: a keyed write never removes
+    a version of one of them in passing (`server.memory.domain.labels.pair_of`), and a set
+    a shadow's `loaded` lacks is read by its id before a pair is split. `org` and `admit`
+    (what the request holds) let the term of a shadow past `SHADOW_IDS_BOUND_MAX` ids, or
+    of a capped one, apply the same rule in SQL over `loom.label_sets`; without `admit`
+    (the sets are not stored in ClickHouse) a term binds the ids the scope holds, and a
+    capped shadow serves only those. `requested` maps a shadow to the open publication
+    requests naming the request that it still passes the check of (`RequestedRow`): under
+    `admitted`, a read of the live heads (`REQUESTED_TABLES`) lets in the version each one
+    names, and no other row of its set. `shadows_unread` says the label sets, or the grant
+    of a namespace one names, could not be read, so `shadows` may lack a set the request
+    reads: a read serves fewer rows, while a caller that keeps the readable sets past the
+    request (an erasure's plan) refuses instead. `items_unchecked` says a set that carries
+    items was refused without a check of every item because it was unread or an item's check
+    unverified, and `items_past_bound` because it was past a bound (the request's item rows,
+    a shadow's ids), which refuses it again. Either way a read serves fewer rows, while a
+    count that must be whole (the kept count) refuses. `withhold` maps a shadow to the label
+    sets of no items its caller reads and the request's audience does not: a search whose
+    answer counts reads their rows apart (`withheld_scope`) and counts them under `label`,
+    and each read that takes the scope marks its count partial for the audience until one
+    has (`namespace_labels._note_taken`). `uncounted` says the audience cut rows no read
+    counts: those of a set that carries items, of a capped shadow, or of a shadow with more
+    such sets than one term binds (`SHADOW_IDS_BOUND_MAX`), so each read that takes the
+    scope reads partial for the audience. `shadows_only` says the condition reads the
+    targets' readable shadows alone, none of a target's own rows (`withheld_scope`).
+    `left_out` holds the documents, each admitted by the caller's check, of the rows the
+    scope leaves out, by the key a left-out document is counted by
+    (`per_item_scope.left_out_key`): the items of the `own_only` sets that a limit refuses;
+    under `own` (`request_mode`) for a request that serves items, the items of the
+    `per_item` sets, whose other writers' rows it leaves out; and under `own` and `none` for
+    a request that serves no item and counts what it leaves out, the items of every set that
+    carries items the check admits, whose other writers' rows, or every row, it leaves out.
+    `clamped` names the limits that refuse the first. Each read that takes the scope counts
+    them all (`namespace_labels._note_taken`). The condition reads none of `shadows_unread`,
+    `items_unchecked`, `items_past_bound`, `withhold`, `uncounted`, `loaded`, `kept`,
+    `left_out` and `clamped`, so `cache_key` leaves them out. `kept_person_entries` maps a
+    shadow to the kept person entries its readable sets carry, those read on the reader's
+    own rows alone included, which those sets' ids fix: a read takes the caller's own kept
+    rows only from a shadow whose sets hold its entry, or a capped one
+    (`memory.store.sql.own_kept_read`)."""
 
     targets: tuple[str, ...] | None
     unheld: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
@@ -979,32 +1137,39 @@ class LabelScope:
     admit: AdmitContext | None = None
     shadows_unread: bool = False
     per_item: Mapping[str, frozenset[int]] = field(default_factory=dict)
+    items_unchecked: bool = False
+    items_past_bound: bool = False
     uncounted: bool = False
     own_only: Mapping[str, frozenset[int]] = field(default_factory=dict)
     own_actor: str = ""
     kept_person_entries: Mapping[str, frozenset[str]] = field(default_factory=dict)
     loaded: Mapping[str, frozenset[int]] = field(default_factory=dict)
     kept: Mapping[str, frozenset[int]] = field(default_factory=dict)
+    left_out: frozenset[tuple[str, str]] = frozenset()
+    clamped: frozenset[str] = frozenset()
+    requested: Mapping[str, tuple[RequestedRow, ...]] = field(default_factory=dict)
+    withhold: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
+    shadows_only: bool = False
 
     @property
     def narrows(self) -> bool:
         """Whether the condition leaves out rows of the targets themselves, beyond their
         names: a read that ranks from a copy without the label columns (postings) applies
         it to the rows it ranks."""
-        return bool(self.unheld) or self.summary_unread
+        return bool(self.unheld) or self.summary_unread or self.shadows_only
 
     @property
     def plain(self) -> bool:
         """Whether the condition is the plain namespace filter, so every reader of the
         targets reads the same rows: only then may what one reader was served be kept for
         another."""
-        return not (self.narrows or self.shadows or self.capped or self.own_only)
+        return not (self.narrows or self.shadows or self.capped or self.own_only or self.requested)
 
     def leaves_out(self, target: str) -> bool:
         """Whether the condition leaves out rows of `target` itself, beyond its name: a
         read through a namespace's clusters, whose probed clusters are the query's nearest
         whatever the reader may see in them, scans it."""
-        return self.summary_unread or bool(self.unheld.get(target))
+        return self.summary_unread or self.shadows_only or bool(self.unheld.get(target))
 
     @property
     def reads_labels(self) -> bool:
@@ -1017,6 +1182,7 @@ class LabelScope:
         return (
             self.narrows
             or bool(self.own_only)
+            or bool(self.requested)
             or bool(_readable_shadows(self, self.targets or (), Rows.ADMITTED))
         )
 
@@ -1043,12 +1209,21 @@ class LabelScope:
         binds the org and what the request holds (`admit`, its person entries and its writer
         identity's kept entry too), so both are part of it, and a read under a mode other
         than `admitted` leaves out the sets of `per_item`, so they are part of it too, as
-        are the sets read on the reader's own rows and the writer they bind (`own_only`,
-        `own_actor`). The mode itself is not: a caller that caches by the key and reads
-        under another mode than `admitted`, by its `per_item` or a block's ceiling, keys on
-        that mode as well. It holds no set, only tuples, strings, numbers, booleans and
-        None, so its JSON is the same in every process."""
-        return (
+        are the sets read on the reader's own rows (`own_only`) and the requested versions
+        (`requested`). So is the mode a read that asks for every row renders under, the
+        stricter of the block's ceiling and the rows the request serves (`request_mode`),
+        when the scope holds sets of either kind or requested versions, the only rows it
+        decides: two requests of one principal can read under different modes. The writer
+        an own-row term binds (`own_actor`) is part of it only where a term can bind it,
+        beside `own_only` sets or `per_item` sets under `own`, so readers who hold the same
+        sets under `admitted` share a key. A caller that caches by the key and reads under a
+        narrower `per_item` keys on that as well, and under `own` on `own_actor` too. A
+        scope that reads the shadows alone (`shadows_only`) ends in a marker, so it never
+        shares a key with the scope of the same sets that reads the targets too. It holds no
+        set, only tuples, strings, numbers, booleans and None, so its JSON is the same in
+        every process."""
+        mode = request_mode() if self.per_item or self.own_only or self.requested else None
+        key: tuple[Any, ...] = (
             self.targets,
             tuple(sorted(self.unheld.items())),
             self.summary_unread,
@@ -1059,8 +1234,18 @@ class LabelScope:
             None if self.admit is None else _admit_key(self.admit),
             tuple((s, tuple(sorted(ids))) for s, ids in sorted(self.per_item.items())),
             tuple((s, tuple(sorted(ids))) for s, ids in sorted(self.own_only.items())),
-            self.own_actor,
+            self.own_actor if self.own_only or mode is Rows.OWN else "",
+            mode,
         )
+        if self.requested:
+            key = (
+                *key,
+                tuple(
+                    (s, tuple(sorted({r.version for r in rows})))
+                    for s, rows in sorted(self.requested.items())
+                ),
+            )
+        return (*key, "shadows_only") if self.shadows_only else key
 
     @property
     def digest(self) -> str:
@@ -1097,19 +1282,45 @@ def without_shadows(scope: LabelScope) -> LabelScope:
     return beside_write(scope, 0)
 
 
+def withheld_scope(scope: LabelScope) -> LabelScope:
+    """What the request's audience withheld for their label under `scope`: the rows of the
+    sets its caller reads and the audience does not (`LabelScope.withhold`), under the same
+    removals, and none of a target's own rows, so `namespaces_sql` renders `(namespace =
+    <shadow> AND label_set_id IN [...]) OR ...` with the removal term, or `(0)` for none.
+    It binds the ids alone: the sets are those the loader read, at most
+    `SHADOW_IDS_BOUND_MAX` a shadow. A count reads it and serves none of its rows. An
+    org-wide scope (`targets` None) withholds nothing: its withheld scope names no target,
+    so it reads no row rather than every namespace."""
+    return LabelScope(
+        targets=scope.targets or (),
+        unheld=scope.unheld,
+        summary_unread=scope.summary_unread,
+        shadows=scope.withhold,
+        allowed=scope.allowed,
+        org=scope.org,
+        shadows_only=True,
+    )
+
+
 def beside_write(scope: LabelScope, label_set_id: int) -> LabelScope:
     """`scope` over the rows a write of the label set `label_set_id` (0: unlabelled) is
     judged beside: its targets' own rows and, for a labelled write, the shadow rows of its
     own set where the request reads them. A write is never folded into, marked against or
     refused by a row whose readers differ from its own: an unlabelled one reads no shadow
-    row, and a labelled one no row of another set."""
+    row, and a labelled one no row of another set, nor a row a publication request lets
+    in."""
     shadows = {
         shadow: (label_set_id,)
         for shadow, ids in scope.shadows.items()
         if label_set_id and label_set_id in ids
     }
     own_only = _only(scope.own_only, label_set_id)
-    if shadows == scope.shadows and not scope.capped and own_only == scope.own_only:
+    if (
+        shadows == scope.shadows
+        and not scope.capped
+        and own_only == scope.own_only
+        and not scope.requested
+    ):
         return scope
     return replace(
         scope,
@@ -1117,6 +1328,7 @@ def beside_write(scope: LabelScope, label_set_id: int) -> LabelScope:
         capped=frozenset(),
         per_item=_only(scope.per_item, label_set_id),
         own_only=own_only,
+        requested={},
     )
 
 
@@ -1142,47 +1354,60 @@ def sql_admitted(scope: LabelScope) -> dict[str, frozenset[str]]:
 class _Render(NamedTuple):
     """How one render treats rows of a target's shadow: the per-item mode it applies, the
     writer column of the table ('' when it names none or no writer is known), the writer
-    its own-row terms bind, and whether a write's own-writer clause lets in every shadow
-    row that writer wrote."""
+    its own-row terms bind, whether a write's own-writer clause lets in every shadow row
+    that writer wrote, and for a table of search documents how its rows name the memory
+    row its own-row terms find the writer on (`OWN_ACTOR_KEYS`)."""
 
     mode: Rows
     writer: str
     actor: str
     write: bool
+    keys: DocumentKey | None = None
+
+    @property
+    def owns(self) -> bool:
+        """Whether the render tells the reader's own rows from the rest."""
+        return bool(self.writer or self.keys)
 
 
 def _render(scope: LabelScope, per_item: Rows, own_actor: str, table: str) -> _Render:
-    """The mode a render applies, the stricter of `per_item` and the block's ceiling;
-    `own` without a writer column renders as `none`. An own-row term binds `own_actor`, or
-    for a read that passes none the request's writer the scope holds for its sets read on
-    the reader's own rows (`LabelScope.own_actor`). An `own` read binds it to its own
+    """The mode a render applies (`_mode`); `own` on a table that names no writer, by a
+    column or by the memory row its documents are of, renders as `none`. An own-row term
+    binds `own_actor`, or for a read that passes none the request's writer the scope holds
+    beside its per-item sets (`LabelScope.own_actor`). An `own` read binds it to its own
     per-item rows alone: the clause that lets a write that revises or deletes rows reach
     every shadow row of its writer is a write's, under the other modes, and only a writer
     passed as `own_actor` takes it."""
     actor = own_actor or scope.own_actor
     writer = OWN_ACTOR_COLUMNS.get(table, "") if actor else ""
-    mode = _stricter(per_item, _ceiling.get())
-    if mode == Rows.OWN and not writer:
+    keys = OWN_ACTOR_KEYS.get(table) if actor else None
+    mode = _mode(per_item)
+    if mode == Rows.OWN and not (writer or keys):
         mode = Rows.NONE
-    return _Render(mode, writer, actor, bool(own_actor and writer) and per_item != Rows.OWN)
+    write = bool(own_actor and writer) and per_item != Rows.OWN
+    return _Render(mode, writer, actor, write, keys)
 
 
 class _Shadow(NamedTuple):
-    """One readable shadow under a render: the label sets any row of it is read by, and
-    the per-item sets read only on the reader's own rows (`own`)."""
+    """One readable shadow under a render: the label sets any row of it is read by, the
+    per-item sets read only on the reader's own rows (`own`), and the versions open
+    publication requests let in (`versions`)."""
 
     name: str
     ids: list[int]
     own: list[int]
+    versions: tuple[Version, ...] = ()
 
 
 def _readable_shadows(
-    scope: LabelScope, targets: Iterable[str], mode: Rows, writer: str = ""
+    scope: LabelScope, targets: Iterable[str], mode: Rows, owns: bool = False, table: str = ""
 ) -> list[_Shadow]:
     """Each shadow of `targets` holding a label set the request may read under `mode`,
     with those sets, and each capped one a statement can judge in SQL (`_shadow_term`).
-    With the `writer` column of a render that names one, the sets read on the reader's own
-    rows alone (`LabelScope.own_only`) join `own` under any mode but `none`."""
+    For a render that `owns` the reader's rows (`_Render.owns`), the sets read on the
+    reader's own rows alone (`LabelScope.own_only`) join `own` under any mode but `none`. Under
+    `admitted`, a render of the live heads (`REQUESTED_TABLES`) reads the requested
+    versions (`requested_versions`)."""
     out = []
     for target in targets:
         shadow = naming.shadow_of(target)
@@ -1190,11 +1415,66 @@ def _readable_shadows(
         items = scope.per_item.get(shadow, frozenset()) if mode != Rows.ADMITTED else frozenset()
         plain = [i for i in ids if i not in items]
         own = set(items) if mode == Rows.OWN else set()
-        if writer and mode != Rows.NONE:
+        if owns and mode != Rows.NONE:
             own |= scope.own_only.get(shadow, frozenset())
-        if plain or own or (shadow in scope.capped and scope.admit is not None):
-            out.append(_Shadow(shadow, plain, sorted(own)))
+        versions = requested_versions(scope, shadow) if reads_requested(mode, table) else ()
+        if plain or own or versions or (shadow in scope.capped and scope.admit is not None):
+            out.append(_Shadow(shadow, plain, sorted(own), versions))
     return out
+
+
+def _own_sql(
+    scope: LabelScope,
+    params: dict[str, Any],
+    render: _Render,
+    a: str,
+    prefix: str,
+    names: tuple[str, str],
+) -> str:
+    """The reader's own rows of the shadow term whose name and ids `names` binds
+    (`_shadow_term`), the writer bound under `{prefix}_o`: those whose writer column holds
+    it, or on a table of search documents, those whose memory row of the shadow, at its
+    current version, the reader wrote under one of the term's own sets (`OWN_ACTOR_KEYS`).
+    The memory row is read by its key, so the subquery reads the shadow's rows of those
+    sets alone. A loose table's row matches in either spelling of an anonymous user or
+    session, and a key's point-write chunk the key's every row of that writer."""
+    if render.writer:
+        return f"{a}{render.writer} = {{{prefix}_o:String}}"
+    assert render.keys is not None  # a render that owns rows names a writer or a key
+    shadow, ids = names
+    params[f"{prefix}_oo"] = scope.org
+    agent, user, session, key = (f"{a}{column}" for column in render.keys.columns)
+    row = "agent, user_id, session_id, memory_key"
+    if render.keys.loose:
+        params[f"{prefix}_op"] = SET_CHUNK_SESSION_PREFIX
+        user, session = _dashed(user), _dashed(session)
+        row = (
+            f"agent, {_dashed('user_id')}, arrayJoin([{_dashed('session_id')},"
+            f" concat({{{prefix}_op:String}}, memory_key)]), memory_key"
+        )
+    return (
+        f"({agent}, {user}, {session}, {key}) IN (SELECT {row} FROM loom.memory FINAL"
+        f" WHERE org = {{{prefix}_oo:String}} AND namespace = {{{shadow}:String}}"
+        f" AND label_set_id IN {{{ids}_k:Array(UInt64)}} AND actor = {{{prefix}_o:String}}"
+        " AND tombstoned_at IS NULL)"
+    )
+
+
+def _dashed(column: str) -> str:
+    """`column` with '' read as '-', the spelling of an anonymous user or session."""
+    return f"if({column} = '', '-', {column})"
+
+
+def reads_requested(mode: Rows, table: str) -> bool:
+    """Whether a render under `mode` of `table` lets in the rows open publication requests
+    name: only under `admitted`, so a read that leaves per-item rows out (`none`, `own`)
+    or a dry run's conflict check never reaches one, and only on the live heads."""
+    return mode == Rows.ADMITTED and table in REQUESTED_TABLES
+
+
+def requested_versions(scope: LabelScope, shadow: str) -> tuple[Version, ...]:
+    """The versions of `shadow`'s requested rows, sorted, once each."""
+    return tuple(sorted({r.version for r in scope.requested.get(shadow, ())}))
 
 
 def namespaces_sql(
@@ -1221,10 +1501,14 @@ def namespaces_sql(
     none is readable, `reads_shadows`). A write that revises or deletes rows of `table`
     passes its writer as `own_actor`: each target's shadow rows that writer wrote are let
     in too (`OWN_ACTOR_COLUMNS`). `per_item` says which rows whose label carries items are
-    let in (`per_item_scope.Rows`). On such a table, a row of a set the scope reads on the
-    reader's own rows alone (`LabelScope.own_only`) is let in when the request wrote it."""
+    let in (`per_item_scope.Rows`). On such a table, and on a table of a memory row's search
+    documents (`OWN_ACTOR_KEYS`), a row of a set the scope reads on the reader's own rows
+    alone (`LabelScope.own_only`), or under `own` of a set that carries items, is let in
+    when the request wrote it, or wrote that memory row (`_own_sql`). A scope that reads
+    the shadows alone (`LabelScope.shadows_only`) renders as `shadows_only` does."""
     col, a = _column(column, alias)
     render = _render(scope, per_item, own_actor, table)
+    shadows_only = shadows_only or scope.shadows_only
     if scope.targets is None:
         params[f"{prefix}_r"] = naming.RESERVED_NAME_PATTERN
         condition = f"NOT match({col}, {{{prefix}_r:String}})"
@@ -1248,12 +1532,12 @@ def namespaces_sql(
                 else:
                     params[f"{prefix}_g{i}"] = members
                     names.append(f"{col} IN {{{prefix}_g{i}:Array(String)}}")
-            for shadow in _readable_shadows(scope, members, render.mode, render.writer):
+            for shadow in _readable_shadows(scope, members, render.mode, render.owns, table):
                 term = (f"{prefix}_s{slot}", f"{prefix}_l{slot}")
                 own = ""
                 if shadow.own:
                     params[f"{prefix}_o"] = render.actor
-                    own = f"{a}{render.writer} = {{{prefix}_o:String}}"
+                    own = _own_sql(scope, params, render, a, prefix, term)
                 names.append(_shadow_term(scope, params, col, a, term, shadow, own=own))
                 slot += 1
             if not names:
@@ -1296,6 +1580,48 @@ def removals_and(
     return "".join(f" AND {t}" for t in terms)
 
 
+def removals_admit(scope: LabelScope, target: str, removed: Collection[str]) -> bool:
+    """Whether `scope` keeps a row of `target` or its shadow that carries the removal
+    entries `removed`, as `removals_and` judges it in SQL: for a fetched row (`admits`), or
+    rows read by another key and judged after the read."""
+    unheld = scope.unheld.get(target, ())
+    return _held_while_unread(scope, removed) and not any(e in unheld for e in removed)
+
+
+def _held_while_unread(scope: LabelScope, removed: Collection[str]) -> bool:
+    """While the removals are unread, whether every entry of `removed` is one the request
+    holds (`allowed`), as `_unread_sql` judges it."""
+    return not scope.summary_unread or all(removal_holder(e) in scope.allowed for e in removed)
+
+
+def shadow_removals_and(
+    scope: LabelScope, shadows: Iterable[str], params: dict[str, Any], *, prefix: str = "lr"
+) -> str:
+    """`removals_and` for a read of several shadows of `scope`'s targets in one statement,
+    which tells their rows apart by `namespace`: it leaves out each shadow's rows that
+    carry a removal entry of its target the request does not hold, and while the removals
+    are unread, as `removals_and` does, every row that carries one it does not hold. The
+    entries are looked up by the row's shadow in one term, whatever the number of shadows:
+    a term for each shadow costs every row a test of each."""
+    unheld = {
+        shadow: list(entries)
+        for shadow in sorted(set(shadows))
+        if (entries := scope.unheld.get(naming.target_of(shadow)))
+    }
+    terms = []
+    if unheld:
+        # A shadow with no unheld entries is not in the shadows' array: `indexOf` answers
+        # 0, and `arrayElement` answers an empty array for an index out of range.
+        params[f"{prefix}_s"], params[f"{prefix}_u"] = list(unheld), list(unheld.values())
+        terms.append(
+            f"NOT hasAny(reach_removed, arrayElement({{{prefix}_u:Array(Array(String))}},"
+            f" indexOf({{{prefix}_s:Array(String)}}, namespace)))"
+        )
+    if scope.summary_unread:
+        terms.append(_unread_sql(scope, params, "", prefix))
+    return "".join(f" AND {t}" for t in terms)
+
+
 def _unread_sql(scope: LabelScope, params: dict[str, Any], a: str, prefix: str) -> str:
     """While the removals are unread, a row is kept only when every entry it carries is
     one the request holds (`allowed`)."""
@@ -1325,7 +1651,8 @@ def _shadow_term(
     entry of which the request holds (`admit`), which also admits the sets the loader could
     not read, and its checked per-item sets bound beside it, since no statement can run an
     item's check. With `own` (the reader's writer term), the shadow's own-only per-item
-    sets are read on the rows that writer wrote. The statement needs no decision settings
+    sets are read on the rows that writer wrote. The requested rows are read by their
+    (memory id, label set, content hash). The statement needs no decision settings
     for the subquery: the query condition cache only skips granules it found without a
     match, so an entry made before the sets changed can hide a row of a set admitted since,
     never serve one of a set the request may not read."""
@@ -1354,6 +1681,12 @@ def _shadow_term(
     if own:
         params[f"{ids_name}_k"] = shadow.own
         terms.append(f"({a}label_set_id IN {{{ids_name}_k:Array(UInt64)}} AND {own})")
+    if shadow.versions:
+        params[f"{ids_name}_q"] = list(shadow.versions)
+        terms.append(
+            f"({a}memory_id, {a}label_set_id, {a}content_sha256)"
+            f" IN {{{ids_name}_q:Array(Tuple(UUID, UInt64, FixedString(64)))}}"
+        )
     sets = terms[0] if len(terms) == 1 else f"({' OR '.join(terms)})"
     return f"({col} = {{{shadow_name}:String}} AND {sets})"
 
@@ -1412,14 +1745,16 @@ def key_sql(
 
 def _key_names(scope: LabelScope, own_actor: str, table: str, per_item: Rows) -> list[str]:
     """The names `key_sql` and `pg_key` bind for a scope of named targets: the targets
-    and their readable shadows under `per_item` (`read_names`), or every target's shadow
-    for a write's own-writer clause."""
+    (none for a scope of the shadows alone, `LabelScope.shadows_only`) and their readable
+    shadows under `per_item` (`read_names`), or every target's shadow for a write's
+    own-writer clause."""
     render = _render(scope, per_item, own_actor, table)
     targets = scope.targets or ()
+    names = [] if scope.shadows_only else list(targets)
     if render.write:
-        return [*targets, *map(naming.shadow_of, targets)]
-    shadows = _readable_shadows(scope, targets, render.mode, render.writer)
-    return [*targets, *(shadow.name for shadow in shadows)]
+        return [*names, *map(naming.shadow_of, targets)]
+    shadows = _readable_shadows(scope, targets, render.mode, render.owns, table)
+    return [*names, *(shadow.name for shadow in shadows)]
 
 
 def names_param(prefix: str = "lk") -> str:
@@ -1441,24 +1776,27 @@ def _key_width(target: str) -> tuple[int]:
     return (ch_params.rendered_width(target) + ch_params.rendered_width(naming.shadow_of(target)),)
 
 
-def read_names(scope: LabelScope, per_item: Rows = Rows.ADMITTED) -> list[str]:
+def read_names(scope: LabelScope, per_item: Rows = Rows.ADMITTED, *, table: str = "") -> list[str]:
     """The namespaces a read under a scope of named targets reads rows of: the targets
-    and their readable shadows under `per_item`. What a statement beside the rows binds
-    (their retirements), which carries no label column and so only narrows what the rows'
-    condition already admits."""
+    (none for a scope of the shadows alone, `LabelScope.shadows_only`) and their readable
+    shadows under `per_item`, on `table` as `reads_shadows` reads them. What a statement
+    beside the rows binds (their retirements), which carries no label column and so only
+    narrows what the rows' condition already admits."""
     targets = scope.targets or ()
-    return [*targets, *reads_shadows(scope, targets, per_item)]
+    names = [] if scope.shadows_only else list(targets)
+    return [*names, *reads_shadows(scope, targets, per_item, table=table)]
 
 
 def reads_shadows(
     scope: LabelScope, targets: Iterable[str], per_item: Rows = Rows.ADMITTED, *, table: str = ""
 ) -> list[str]:
     """The shadows of `targets` the request may read a row of under `per_item`, never
-    wider than the block's ceiling; on a `table` that names its writer, those whose sets
-    it reads on the reader's own rows alone too (`LabelScope.own_only`)."""
-    mode = _stricter(per_item, _ceiling.get())
-    writer = _render(scope, per_item, "", table).writer
-    return [shadow.name for shadow in _readable_shadows(scope, targets, mode, writer)]
+    wider than the block's ceiling or the rows the request serves (`_mode`); on a `table`
+    that names its writer, or a table of search documents (`OWN_ACTOR_KEYS`), those whose
+    sets it reads on the reader's own rows alone too (`LabelScope.own_only`)."""
+    render = _render(scope, per_item, "", table)
+    shadows = _readable_shadows(scope, targets, render.mode, render.owns, table)
+    return [shadow.name for shadow in shadows]
 
 
 def kept_read(scope: LabelScope, target: str) -> frozenset[int] | None:
@@ -1537,7 +1875,8 @@ def pg_namespaces(
     `label_set_id bigint` holding the id signed, `set_ids.pg_int64`): `bind` binds each
     value and returns its placeholder. A row with no removal field reads as one that
     carries none. `own_actor`, `table` and `per_item` render as `namespaces_sql` renders
-    them."""
+    them, and so does a scope of the shadows alone (`LabelScope.shadows_only`); a
+    requested version binds its memory id as `uuid`, the column's type."""
     col, a = _column(column, alias)
     render = _render(scope, per_item, own_actor, table)
     writer = render.writer
@@ -1561,6 +1900,21 @@ def pg_namespaces(
             return f"({field('label_set_id')})::numeric = ANY({bind(ids)}::numeric[])"
         return f"{field('label_set_id')} = ANY({bind([pg_int64(i) for i in ids])}::bigint[])"
 
+    def in_versions(versions: Sequence[Version]) -> str:
+        ids = bind([UUID(m) for m, _, _ in versions])
+        shas = bind([c for _, _, c in versions])
+        if row:
+            sets = bind([i for _, i, _ in versions])
+            return (
+                f"({a}memory_id, ({field('label_set_id')})::numeric, {a}content_sha256) IN"
+                f" (SELECT * FROM unnest({ids}::uuid[], {sets}::numeric[], {shas}::text[]))"
+            )
+        sets = bind([pg_int64(i) for _, i, _ in versions])
+        return (
+            f"({a}memory_id, {field('label_set_id')}, {a}content_sha256) IN"
+            f" (SELECT * FROM unnest({ids}::uuid[], {sets}::bigint[], {shas}::text[]))"
+        )
+
     if scope.targets is None:
         condition = f"{col} !~ {bind(naming.RESERVED_NAME_PATTERN)}::text"
         hidden = [
@@ -1572,15 +1926,22 @@ def pg_namespaces(
     else:
         alternatives = []
         for entries, members in _groups(scope).items():
-            names = [f"{col} = ANY({bind(members)}::text[])"]
-            for shadow in _readable_shadows(scope, members, render.mode, writer):
+            names = [] if scope.shadows_only else [f"{col} = ANY({bind(members)}::text[])"]
+            for shadow in _readable_shadows(scope, members, render.mode, bool(writer), table):
                 if shadow.ids:
                     names.append(f"({col} = {bind(shadow.name)}::text AND {in_sets(shadow.ids)})")
-                if shadow.own:
+                if shadow.versions:
+                    names.append(
+                        f"({col} = {bind(shadow.name)}::text AND {in_versions(shadow.versions)})"
+                    )
+                # A table that names no writer column serves none of the reader's own rows.
+                if shadow.own and writer:
                     names.append(
                         f"({col} = {bind(shadow.name)}::text AND {in_sets(shadow.own)}"
                         f" AND {field(writer)} = {bind(render.actor)}::text)"
                     )
+            if not names:
+                continue
             part = " OR ".join(names)
             if entries:
                 part = f"(({part}) AND NOT {carries(entries)})"
@@ -1591,17 +1952,41 @@ def pg_namespaces(
                 f"({col} = ANY({bind(shadows)}::text[])"
                 f" AND {field(writer)} = {bind(own_actor)}::text)"
             )
-        condition = " OR ".join(alternatives)
+        condition = " OR ".join(alternatives) or "FALSE"
     if scope.summary_unread:
-        unread = f"coalesce({count}, 0) = 0"
-        if scope.allowed:
-            unread = (
-                f"({unread} OR NOT EXISTS (SELECT 1 FROM {elements}"
-                f" AS e(v) WHERE NOT (regexp_replace(e.v, '{_RULE_TAIL}', '')"
-                f" = ANY({bind(sorted(scope.allowed))}::text[]))))"
-            )
-        condition = f"({condition}) AND {unread}"
+        condition = f"({condition}) AND {_pg_unread(scope, bind, count, elements)}"
     return f"({condition})"
+
+
+def pg_shadow_removals_and(
+    scope: LabelScope, shadows: Iterable[str], bind: Callable[[Any], str]
+) -> str:
+    """`shadow_removals_and` for Postgres, over heads whose label fields sit in the `jsonb`
+    column `row`: `bind` binds each value and returns its placeholder."""
+    removed = "(row->'reach_removed')"
+    terms = [
+        f"NOT (namespace = {bind(shadow)}::text"
+        f" AND coalesce({removed} ?| {bind(list(entries))}::text[], false))"
+        for shadow in sorted(set(shadows))
+        if (entries := scope.unheld.get(naming.target_of(shadow)))
+    ]
+    if scope.summary_unread:
+        count, elements = f"jsonb_array_length({removed})", f"jsonb_array_elements_text({removed})"
+        terms.append(_pg_unread(scope, bind, count, elements))
+    return "".join(f" AND {t}" for t in terms)
+
+
+def _pg_unread(scope: LabelScope, bind: Callable[[Any], str], count: str, elements: str) -> str:
+    """`_unread_sql` for Postgres, over a row's removal entries as their `count` and their
+    `elements`."""
+    unread = f"coalesce({count}, 0) = 0"
+    if scope.allowed:
+        unread = (
+            f"({unread} OR NOT EXISTS (SELECT 1 FROM {elements}"
+            f" AS e(v) WHERE NOT (regexp_replace(e.v, '{_RULE_TAIL}', '')"
+            f" = ANY({bind(sorted(scope.allowed))}::text[]))))"
+        )
+    return unread
 
 
 def pg_key(
@@ -1640,15 +2025,18 @@ def admits(
     carries no items; a row that carries no entries there (a dependent row) needs its set
     held. With `own_actor` and `table`, a target's shadow row that writer wrote is kept
     too, and `per_item` keeps the rows whose label carries items, as `namespaces_sql`
-    keeps them, a row of a set read on the reader's own rows alone included."""
+    keeps them, a row of a set read on the reader's own rows alone included, and a
+    requested row by its version (`row_version`). A scope of the shadows alone
+    (`LabelScope.shadows_only`) keeps no row of a target itself."""
     get = _getter(row)
     namespace = str(get("namespace", "") or "")
     target = naming.target_of(namespace)
     removed = [str(e) for e in get("reach_removed", ()) or ()]
-    held = not scope.summary_unread or all(removal_holder(e) in scope.allowed for e in removed)
     if scope.targets is None:
         if naming.is_reserved_name(namespace):
             return False
+    elif scope.shadows_only and namespace in scope.targets:
+        return False
     elif namespace not in scope.targets:
         # Past the targets only a target's shadow: any other name is its own target.
         if target not in scope.targets:
@@ -1656,16 +2044,20 @@ def admits(
         render = _render(scope, per_item, own_actor, table)
         mine = bool(render.writer) and str(get(render.writer, "") or "") == render.actor
         if render.write and mine:
-            return held  # the writer's own row, whatever label set it carries
+            # The writer's own row, whatever label set it carries: as in the statement's
+            # own-row term, only the unread removals' part applies to it.
+            return _held_while_unread(scope, removed)
         label = int(get("label_set_id", 0) or 0)
         own_only = render.mode != Rows.NONE and label in scope.own_only.get(namespace, ())
-        if not ((mine and own_only) or _shadow_admits(get, namespace, scope)):
+        requested = reads_requested(render.mode, table) and row_version(row) in requested_versions(
+            scope, namespace
+        )
+        if not ((mine and own_only) or requested or _shadow_admits(get, namespace, scope)):
             return False
         if render.mode != Rows.ADMITTED and label in scope.per_item.get(namespace, ()):
             if not (render.mode == Rows.OWN and mine):
                 return False
-    unheld = scope.unheld.get(target, ())
-    return held and not any(e in unheld for e in removed)
+    return removals_admit(scope, target, removed)
 
 
 def _shadow_admits(get: Callable[..., Any], shadow: str, scope: LabelScope) -> bool:
@@ -1921,17 +2313,19 @@ async def terms(
     targets: Iterable[str] | None,
     column: str = "namespace",
     alias: str = "",
+    table: str = "",
     per_item: Rows = Rows.ADMITTED,
 ) -> tuple[str, str]:
     """The whole condition and the names alone of the current request's `scope(org,
     targets)`, as `fill` renders them at `/*label*/` and `/*key*/`: the first
     (`namespaces_sql`) for the labelled rows a statement reads where versions are resolved,
     the second (`key_sql`) for a step before version resolution or a table beside them that
-    holds no label column (a ledger, a projection, a link table)."""
+    holds no label column (a ledger, a projection, a link table). `table` renders both as
+    `namespaces_sql` does."""
     current = await scope(org, targets)
     return (
-        namespaces_sql(current, params, column=column, alias=alias, per_item=per_item),
-        key_sql(current, params, column=column, alias=alias, per_item=per_item),
+        namespaces_sql(current, params, column=column, alias=alias, table=table, per_item=per_item),
+        key_sql(current, params, column=column, alias=alias, table=table, per_item=per_item),
     )
 
 
@@ -1942,9 +2336,10 @@ async def filled(
     org: str,
     targets: Iterable[str] | None,
     per_item: Rows = Rows.ADMITTED,
+    table: str = "",
 ) -> str:
     """`fill` of the current request's `scope(org, targets)`."""
-    return fill(sql, await scope(org, targets), params, per_item=per_item)
+    return fill(sql, await scope(org, targets), params, per_item=per_item, table=table)
 
 
 async def where_pg(
@@ -2020,6 +2415,14 @@ _PIPELINE = (
     "derived by Loom's own pipelines (extraction, consolidation, the entity graph, word "
     "statistics) from rows of its own namespace, and read in that namespace"
 )
+_OWN_CORRECTIONS = (
+    "a person's corrections of their own sessions, recorded by the session capture: one "
+    "line each of what was wrong and what to do instead, the turn they typed, and the key "
+    "and hash of a memory the session was served; an offer is served to its author alone, "
+    "at every include_per_item value and after the author leaves an item's list, as the "
+    "capture records no item it drew on and stores its own rows for every reader, and an "
+    "event to its author and the namespace's admins"
+)
 _DOCUMENT_PART = (
     "part of a document's stored form (bytes, parses, anchors, links, marks, drafts, held "
     "values, tables), written with the document and read through it"
@@ -2050,6 +2453,11 @@ _LABEL_STATE = (
     "the label entries of the label sets, their item sets and the removal records: "
     "namespace names, subjects, item addresses and rules, read only to decide a label"
 )
+_PUBLICATION_REQUESTS = (
+    "the version of a kept row a publication request names (its id, label set and content "
+    "hash), its target and the people it names: no content, read only to admit those people "
+    "to that version"
+)
 _RUN_READS = (
     "the namespaces each run read and the people it read as or for: names and subjects, "
     "no content, read only to label the run's writes"
@@ -2060,9 +2468,22 @@ _ANSWER_FEEDBACK = (
     "and a namespace erasure deletes every row that names the namespace"
 )
 _DECISION_SAMPLE = (
-    "a namespace admin's decision sample: its rule, and items named by address, revision "
-    "and memory key, no text; a reply lists an item only when the reader's label condition "
-    "admits its document or the reader's access list admits its copy at its exact address"
+    "a namespace's decision sample tasks: each task's rule, its items named by address, "
+    "revision and memory key, its labellers' claims, labels and adjudications (spans, "
+    "pointers and dates) and its report's figures, never an item's text; a reply names an "
+    "item only when the reader's label condition admits its document or the reader's "
+    "access list admits its copy at its exact address"
+)
+_MINING_STATE = (
+    "a document's mining state: its address, the revision to mine and where its mining "
+    "stands, never its text or its writer; only the mining worker fetches a row, and a "
+    "reply carries counts (a source's by state, a pass's held for a channel's notice), a "
+    "source's last mining time and newest reason code, and the namespace of a namespace's "
+    "uploads its reader's scope admits, never a row or an address"
+)
+_CAPTURE_WAITING = (
+    "a capture waiting to land in loom.memory, its row and that row's label columns kept "
+    "whole; no search or fetch serves it, only its landing reads it"
 )
 
 _CONTENT_THROUGH_HEAD = (
@@ -2079,6 +2500,9 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         "loom.shared": _PROMOTED,
         "loom.shared_versions": _PROMOTED,
         "loom.chunk_vectors": _INDEX_COPY,
+        "loom.chunk_vectors_2": _INDEX_COPY,
+        "loom.chunk_vectors_3": _INDEX_COPY,
+        "loom.chunk_vectors_4": _INDEX_COPY,
         "loom.memory_vectors": _INDEX_COPY,
         # A build's copies before it moves them into the index table; no search reads them.
         "loom.chunk_vectors_staging": _INDEX_COPY,
@@ -2107,6 +2531,12 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
             "the cluster centres a vector read routes a query by, each the mean of a cluster "
             "of one namespace's coded copy (`loom.chunk_ivf`): a read takes cluster ids from "
             "them and serves none"
+        ),
+        "loom.vector_access_sets": (
+            "each distinct access list among an access mirror's documents, the hashes of "
+            "its access keys and its copy rows: a mirror's read takes set ids from them to "
+            "narrow its key ranges, serves none, and the per-row access check decides every "
+            "row"
         ),
         **dict.fromkeys(
             (
@@ -2159,6 +2589,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         ),
         **dict.fromkeys(
             (
+                "loom.decision_rederivations",
                 "loom.memory_code_link_queue",
                 "loom.memory_event_refs",
                 "loom.memory_instruction_refs",
@@ -2213,6 +2644,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
             _LEDGER,
         ),
         "loom.tasks": _TASKS,
+        "loom.capture_inbox": _CAPTURE_WAITING,
         **dict.fromkeys(
             (
                 "loom.instance_transfers",
@@ -2252,13 +2684,13 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.memory_suggestion_rejections",
                 "loom.memory_suggestions",
                 "loom.memory_term_freq",
-                "loom.memory_user_corrections",
                 "loom.query_nodes",
                 "loom.session_brief_marks",
                 "loom.session_term_freq",
             ),
             _PIPELINE,
         ),
+        "loom.memory_user_corrections": _OWN_CORRECTIONS,
         **dict.fromkeys(
             (
                 "loom.blob_uploads",
@@ -2353,14 +2785,21 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         "loom.label_sets": _LABEL_STATE,
         "loom.label_item_sets": _LABEL_STATE,
         "loom.label_removals": _LABEL_STATE,
+        "loom.publication_requests": _PUBLICATION_REQUESTS,
+        "loom.label_items_gone": (
+            "the label sets of a shadow whose items left Loom: namespace names and set ids, "
+            "no content, read only to list them for the people who may delete their rows"
+        ),
         "loom.run_reads": _RUN_READS,
         "loom.answer_feedback": _ANSWER_FEEDBACK,
         "loom.decision_strata": _DECISION_SAMPLE,
+        "loom.decision_mining": _MINING_STATE,
         **dict.fromkeys(
             (
                 "content.segments",
                 "content.document_blobs",
                 "content.postings",
+                "content.chunk_terms",
                 "content.vectors",
                 "content.vector_codes",
                 "content.access_groups",

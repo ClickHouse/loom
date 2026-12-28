@@ -94,6 +94,21 @@ ANSWER_REPORT = "answer_report"
 # a run and target. Its target kind is `labelled_rows` or `declared_complete`, its target
 # key the target and its ref the run.
 LABELLED_OUTPUT = "labelled_output"
+# The kinds of the publication requests of kept rows, listed by
+# `server.memory.app.publish_requests`: one entry a request, its target kind
+# `publication_request`, its target key the row's memory id and its ref the request. A
+# holder's open requests to the namespace (`publication_requested`), and a person's
+# declined requests of rows kept in it (`publication_declined`).
+PUBLICATION_REQUESTED = "publication_requested"
+PUBLICATION_DECLINED = "publication_declined"
+# The kinds of the rows that read for nobody, listed by `server.memory.app.items_gone` to
+# the people who may delete them, each settled by `memory.delete_unreadable`: a row whose
+# label carries an item that left Loom (`label_item_gone`), one entry a row, its target
+# kind `memory` and its target key and ref the row's id; and a row kept for a person who
+# left (`kept_person_inactive`), one entry a row named the same way, the person's first
+# entry counting the person's rows in `open_count`.
+LABEL_ITEM_GONE = "label_item_gone"
+KEPT_PERSON_INACTIVE = "kept_person_inactive"
 
 # Who else settles a kind whose settling op the owner rule lists (`agents.OWNER_OPS`):
 # the agent is admitted by that rule, not by a role, so `settle_role` does not name it.
@@ -519,6 +534,61 @@ KINDS: tuple[Kind, ...] = (
         listing_role="viewer",
     ),
     Kind(
+        kind=PUBLICATION_REQUESTED,
+        reason=(
+            "A person whose memory was kept for them asks you to publish it to this "
+            "namespace, which you could. Open the memory to preview and publish it, or "
+            "decline the request."
+        ),
+        settle_op="memory.publish_decline",
+        settle_role="viewer",
+        row=False,
+        listing_role="viewer",
+    ),
+    Kind(
+        kind=PUBLICATION_DECLINED,
+        reason=(
+            "A request to publish a memory kept for you was declined. Ask again, to the same "
+            "namespace or another, from the memory's drawer."
+        ),
+        settle_op="memory.publish_request",
+        settle_role="viewer",
+        row=False,
+        listing_role="viewer",
+    ),
+    Kind(
+        kind=LABEL_ITEM_GONE,
+        reason=(
+            "A memory whose label carries an item that left Loom: its document was deleted, "
+            "or its source or mirror removed, so no list admits it and nobody reads the "
+            "memory. A memory kept for you is listed to you; a labelled memory, one kept for "
+            "a writer that names no person, and one kept for a person who left, to the "
+            "namespace's admins. Delete it with "
+            "memory.delete_unreadable, which reads none of its content; it reads again once "
+            "the item is shared again with a list that admits its readers."
+        ),
+        settle_op="memory.delete_unreadable",
+        settle_role="viewer",
+        row=False,
+        listing_role="viewer",
+    ),
+    Kind(
+        kind=KEPT_PERSON_INACTIVE,
+        reason=(
+            "A memory kept in this namespace for a person whose account was deactivated or "
+            "removed, which nobody else reads: one entry per memory, named by its id, the "
+            "person's first entry with the count of the person's memories. An admin of the "
+            "namespace deletes each with memory.delete_unreadable, reading none of its "
+            "content."
+        ),
+        settle_op="memory.delete_unreadable",
+        # Above the op's viewer role: only an admin deletes another person's kept memory.
+        settle_role="admin",
+        row=False,
+        # Listed to the role that settles it: a reader below it is not shown who left.
+        listing_role="admin",
+    ),
+    Kind(
         kind=NAMES_REPLACED,
         reason=(
             "The memory names something a replaced or set-aside decision was about. Read the "
@@ -533,10 +603,11 @@ KINDS: tuple[Kind, ...] = (
 
 # The kinds that count a caller below admin less than an admin: only its own corrections
 # and questions, no drafted definition among the learnings, as `learnings.list` shows
-# none below admin, and only the labelled outputs whose declassify role it holds. A stored
+# none below admin, only the labelled outputs whose declassify role it holds, and only the
+# memories kept for it among those whose items left. A stored
 # count is an admin's read, so `finding_history.shown_worklist` shows it to an admin alone.
 NARROWED_BELOW_ADMIN: frozenset[str] = frozenset(
-    {"correction", LABELLED_OUTPUT, LEARNING, "question"}
+    {"correction", LABEL_ITEM_GONE, LABELLED_OUTPUT, LEARNING, "question"}
 )
 
 # What the served count holds, said once on every answer.
@@ -735,7 +806,9 @@ class Entry:
     # with the marks publishing it clears; None to another reader and on other kinds.
     open_drafts: tuple[OpenDraft, ...] | None = None
     # Under `ENTITY_SUGGESTION`, the kind's open suggestions; under
-    # `DECISION_OWNER_INACTIVE`, the person's open decisions; None under every other kind.
+    # `DECISION_OWNER_INACTIVE`, the person's open decisions; under `KEPT_PERSON_INACTIVE`,
+    # on the person's first entry, the rows kept for the person; None under every other
+    # kind and on the person's other entries.
     open_count: int | None = None
 
 

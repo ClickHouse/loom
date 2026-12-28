@@ -37,6 +37,7 @@ from server.knowledge.domain.discussion import DiscussionItem, ItemMeta
 from server.knowledge.domain.item_links import WriteCounts
 from server.knowledge.domain.source_fields import ITEM_TYPE_KEY
 from server.knowledge.domain.source_worker_observations import clean_title
+from server.knowledge.domain.thread_records import RecordInvalid
 from server.memory.app import labels as write_labels
 from server.observability import metrics
 from server.observability.budget_shape import note_costlier_budget_shape
@@ -85,7 +86,7 @@ async def _admitted(
     text, _size = inflated
     try:
         thread = await composed(text)
-    except issue_thread.RecordInvalid as e:
+    except RecordInvalid as e:
         return Answer(status="invalid_format", reason=e.location)
     filled = upload_of(checked, thread, input.document_id)
     copy = await worker_originals.copy_of(

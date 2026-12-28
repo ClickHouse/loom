@@ -115,6 +115,7 @@ const OWN_LABELS: Record<string, string> = {
   ...ONTOLOGY_LABELS,
   ...DOCUMENT_LABELS,
   "governance.declassified": "Declassified",
+  "memory.disclosed": "Disclosed",
 };
 
 /** A plain label for an event type: a row's own label, else "memory.restore" reads "Memory

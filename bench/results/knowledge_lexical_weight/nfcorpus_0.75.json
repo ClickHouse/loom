@@ -1,0 +1,3586 @@
+{
+ "instrument": {
+  "embedding_model": "text-embedding-3-large",
+  "embedding_dim": 3072,
+  "llm_model": "",
+  "llm_provider": "none",
+  "build_commit": "61520a66655",
+  "dataset": "nfcorpus",
+  "corpus": "beir:28dd59913c30",
+  "queries": "b4edd8d69a61",
+  "qrels": "82500aebbeae",
+  "op": "knowledge.search",
+  "chunks": 5578
+ },
+ "settings": {},
+ "params": {
+  "search_mode": "hybrid",
+  "lexical_weight": 0.75,
+  "rerank": "none"
+ },
+ "metrics": {
+  "ndcg@10": 0.4037,
+  "recall@10": 0.2027,
+  "recall@100": 0.3603,
+  "mrr@10": 0.6325,
+  "depth": 75.9845
+ },
+ "reranked": 0,
+ "lexical_fired": 297,
+ "literal_ran": 0,
+ "queries": [
+  {
+   "id": "PLAIN-2",
+   "cluster": "PLAIN-2",
+   "metrics": {
+    "ndcg@10": 0.7843594190977617,
+    "recall@10": 0.3333333333333333,
+    "recall@100": 0.6666666666666666,
+    "mrr@10": 1.0,
+    "depth": 72.0
+   }
+  },
+  {
+   "id": "PLAIN-12",
+   "cluster": "PLAIN-12",
+   "metrics": {
+    "ndcg@10": 0.07711607962658214,
+    "recall@10": 0.03333333333333333,
+    "recall@100": 0.2,
+    "mrr@10": 0.125,
+    "depth": 82.0
+   }
+  },
+  {
+   "id": "PLAIN-23",
+   "cluster": "PLAIN-23",
+   "metrics": {
+    "ndcg@10": 0.5755608387077905,
+    "recall@10": 0.06666666666666667,
+    "recall@100": 0.17777777777777778,
+    "mrr@10": 1.0,
+    "depth": 84.0
+   }
+  },
+  {
+   "id": "PLAIN-33",
+   "cluster": "PLAIN-33",
+   "metrics": {
+    "ndcg@10": 0.35258479253087843,
+    "recall@10": 0.09375,
+    "recall@100": 0.1875,
+    "mrr@10": 1.0,
+    "depth": 80.0
+   }
+  },
+  {
+   "id": "PLAIN-44",
+   "cluster": "PLAIN-44",
+   "metrics": {
+    "ndcg@10": 0.1711653294272351,
+    "recall@10": 0.034482758620689655,
+    "recall@100": 0.22413793103448276,
+    "mrr@10": 0.5,
+    "depth": 72.0
+   }
+  },
+  {
+   "id": "PLAIN-56",
+   "cluster": "PLAIN-56",
+   "metrics": {
+    "ndcg@10": 0.686702593223284,
+    "recall@10": 0.1,
+    "recall@100": 0.28,
+    "mrr@10": 1.0,
+    "depth": 78.0
+   }
+  },
+  {
+   "id": "PLAIN-68",
+   "cluster": "PLAIN-68",
+   "metrics": {
+    "ndcg@10": 0.48486588470890596,
+    "recall@10": 0.05454545454545454,
+    "recall@100": 0.32727272727272727,
+    "mrr@10": 1.0,
+    "depth": 78.0
+   }
+  },
+  {
+   "id": "PLAIN-78",
+   "cluster": "PLAIN-78",
+   "metrics": {
+    "ndcg@10": 0.11874782804428277,
+    "recall@10": 0.03225806451612903,
+    "recall@100": 0.08064516129032258,
+    "mrr@10": 0.5,
+    "depth": 78.0
+   }
+  },
+  {
+   "id": "PLAIN-91",
+   "cluster": "PLAIN-91",
+   "metrics": {
+    "ndcg@10": 0.42089253061486376,
+    "recall@10": 0.078125,
+    "recall@100": 0.3125,
+    "mrr@10": 1.0,
+    "depth": 78.0
+   }
+  },
+  {
+   "id": "PLAIN-102",
+   "cluster": "PLAIN-102",
+   "metrics": {
+    "ndcg@10": 0.20436662668128655,
+    "recall@10": 0.041666666666666664,
+    "recall@100": 0.16666666666666666,
+    "mrr@10": 0.5,
+    "depth": 73.0
+   }
+  },
+  {
+   "id": "PLAIN-112",
+   "cluster": "PLAIN-112",
+   "metrics": {
+    "ndcg@10": 0.5059970474595832,
+    "recall@10": 0.05357142857142857,
+    "recall@100": 0.17857142857142858,
+    "mrr@10": 1.0,
+    "depth": 77.0
+   }
+  },
+  {
+   "id": "PLAIN-123",
+   "cluster": "PLAIN-123",
+   "metrics": {
+    "ndcg@10": 0.20799719938450228,
+    "recall@10": 0.058823529411764705,
+    "recall@100": 0.17647058823529413,
+    "mrr@10": 0.5,
+    "depth": 82.0
+   }
+  },
+  {
+   "id": "PLAIN-133",
+   "cluster": "PLAIN-133",
+   "metrics": {
+    "ndcg@10": 0.03858303713187618,
+    "recall@10": 0.027777777777777776,
+    "recall@100": 0.19444444444444445,
+    "mrr@10": 0.1,
+    "depth": 80.0
+   }
+  },
+  {
+   "id": "PLAIN-143",
+   "cluster": "PLAIN-143",
+   "metrics": {
+    "ndcg@10": 0.5556211221925038,
+    "recall@10": 0.058823529411764705,
+    "recall@100": 0.2549019607843137,
+    "mrr@10": 1.0,
+    "depth": 77.0
+   }
+  },
+  {
+   "id": "PLAIN-153",
+   "cluster": "PLAIN-153",
+   "metrics": {
+    "ndcg@10": 0.8275960561262556,
+    "recall@10": 0.19148936170212766,
+    "recall@100": 0.40425531914893614,
+    "mrr@10": 1.0,
+    "depth": 77.0
+   }
+  },
+  {
+   "id": "PLAIN-165",
+   "cluster": "PLAIN-165",
+   "metrics": {
+    "ndcg@10": 0.5221296376936344,
+    "recall@10": 0.19444444444444445,
+    "recall@100": 0.3611111111111111,
+    "mrr@10": 0.5,
+    "depth": 76.0
+   }
+  },
+  {
+   "id": "PLAIN-175",
+   "cluster": "PLAIN-175",
+   "metrics": {
+    "ndcg@10": 0.4283304191839969,
+    "recall@10": 0.10810810810810811,
+    "recall@100": 0.16216216216216217,
+    "mrr@10": 1.0,
+    "depth": 80.0
+   }
+  },
+  {
+   "id": "PLAIN-186",
+   "cluster": "PLAIN-186",
+   "metrics": {
+    "ndcg@10": 0.22009176629808017,
+    "recall@10": 0.041666666666666664,
+    "recall@100": 0.08333333333333333,
+    "mrr@10": 1.0,
+    "depth": 70.0
+   }
+  },
+  {
+   "id": "PLAIN-196",
+   "cluster": "PLAIN-196",
+   "metrics": {
+    "ndcg@10": 0.7058075148678525,
+    "recall@10": 0.08695652173913043,
+    "recall@100": 0.15942028985507245,
+    "mrr@10": 1.0,
+    "depth": 79.0
+   }
+  },
+  {
+   "id": "PLAIN-207",
+   "cluster": "PLAIN-207",
+   "metrics": {
+    "ndcg@10": 0.5606114592078373,
+    "recall@10": 0.09090909090909091,
+    "recall@100": 0.36363636363636365,
+    "mrr@10": 1.0,
+    "depth": 77.0
+   }
+  },
+  {
+   "id": "PLAIN-217",
+   "cluster": "PLAIN-217",
+   "metrics": {
+    "ndcg@10": 0.12987501165334076,
+    "recall@10": 0.05555555555555555,
+    "recall@100": 0.3888888888888889,
+    "mrr@10": 0.1111111111111111,
+    "depth": 83.0
+   }
+  },
+  {
+   "id": "PLAIN-227",
+   "cluster": "PLAIN-227",
+   "metrics": {
+    "ndcg@10": 0.22009176629808017,
+    "recall@10": 0.025,
+    "recall@100": 0.025,
+    "mrr@10": 1.0,
+    "depth": 81.0
+   }
+  },
+  {
+   "id": "PLAIN-238",
+   "cluster": "PLAIN-238",
+   "metrics": {
+    "ndcg@10": 0.22009176629808017,
+    "recall@10": 0.018518518518518517,
+    "recall@100": 0.09259259259259259,
+    "mrr@10": 1.0,
+    "depth": 86.0
+   }
+  },
+  {
+   "id": "PLAIN-248",
+   "cluster": "PLAIN-248",
+   "metrics": {
+    "ndcg@10": 0.2848142012137644,
+    "recall@10": 0.12903225806451613,
+    "recall@100": 0.3548387096774194,
+    "mrr@10": 0.16666666666666666,
+    "depth": 67.0
+   }
+  },
+  {
+   "id": "PLAIN-259",
+   "cluster": "PLAIN-259",
+   "metrics": {
+    "ndcg@10": 0.3589542101716347,
+    "recall@10": 0.14285714285714285,
+    "recall@100": 0.35714285714285715,
+    "mrr@10": 1.0,
+    "depth": 81.0
+   }
+  },
+  {
+   "id": "PLAIN-270",
+   "cluster": "PLAIN-270",
+   "metrics": {
+    "ndcg@10": 0.22009176629808017,
+    "recall@10": 0.019230769230769232,
+    "recall@100": 0.23076923076923078,
+    "mrr@10": 1.0,
+    "depth": 78.0
+   }
+  },
+  {
+   "id": "PLAIN-280",
+   "cluster": "PLAIN-280",
+   "metrics": {
+    "ndcg@10": 0.5483327772244702,
+    "recall@10": 0.25,
+    "recall@100": 0.45,
+    "mrr@10": 1.0,
+    "depth": 69.0
+   }
+  },
+  {
+   "id": "PLAIN-291",
+   "cluster": "PLAIN-291",
+   "metrics": {
+    "ndcg@10": 0.42257499837058643,
+    "recall@10": 0.23076923076923078,
+    "recall@100": 0.46153846153846156,
+    "mrr@10": 1.0,
+    "depth": 77.0
+   }
+  },
+  {
+   "id": "PLAIN-307",
+   "cluster": "PLAIN-307",
+   "metrics": {
+    "ndcg@10": 0.6508205185601091,
+    "recall@10": 0.6666666666666666,
+    "recall@100": 1.0,
+    "mrr@10": 1.0,
+    "depth": 73.0
+   }
+  },
+  {
+   "id": "PLAIN-320",
+   "cluster": "PLAIN-320",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.19047619047619047,
+    "mrr@10": 0.0,
+    "depth": 71.0
+   }
+  },
+  {
+   "id": "PLAIN-332",
+   "cluster": "PLAIN-332",
+   "metrics": {
+    "ndcg@10": 0.6131471927654584,
+    "recall@10": 0.5,
+    "recall@100": 0.5,
+    "mrr@10": 1.0,
+    "depth": 72.0
+   }
+  },
+  {
+   "id": "PLAIN-344",
+   "cluster": "PLAIN-344",
+   "metrics": {
+    "ndcg@10": 0.13347537859706932,
+    "recall@10": 0.01639344262295082,
+    "recall@100": 0.18032786885245902,
+    "mrr@10": 1.0,
+    "depth": 75.0
+   }
+  },
+  {
+   "id": "PLAIN-358",
+   "cluster": "PLAIN-358",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.0,
+    "mrr@10": 0.0,
+    "depth": 85.0
+   }
+  },
+  {
+   "id": "PLAIN-371",
+   "cluster": "PLAIN-371",
+   "metrics": {
+    "ndcg@10": 0.6199062332840657,
+    "recall@10": 1.0,
+    "recall@100": 1.0,
+    "mrr@10": 1.0,
+    "depth": 85.0
+   }
+  },
+  {
+   "id": "PLAIN-383",
+   "cluster": "PLAIN-383",
+   "metrics": {
+    "ndcg@10": 0.14606834984270645,
+    "recall@10": 0.2,
+    "recall@100": 0.6,
+    "mrr@10": 0.25,
+    "depth": 86.0
+   }
+  },
+  {
+   "id": "PLAIN-395",
+   "cluster": "PLAIN-395",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.3333333333333333,
+    "mrr@10": 0.0,
+    "depth": 75.0
+   }
+  },
+  {
+   "id": "PLAIN-407",
+   "cluster": "PLAIN-407",
+   "metrics": {
+    "ndcg@10": 0.6387878864795979,
+    "recall@10": 0.3333333333333333,
+    "recall@100": 0.6666666666666666,
+    "mrr@10": 1.0,
+    "depth": 78.0
+   }
+  },
+  {
+   "id": "PLAIN-418",
+   "cluster": "PLAIN-418",
+   "metrics": {
+    "ndcg@10": 0.8670870086853021,
+    "recall@10": 0.6666666666666666,
+    "recall@100": 0.6666666666666666,
+    "mrr@10": 1.0,
+    "depth": 77.0
+   }
+  },
+  {
+   "id": "PLAIN-430",
+   "cluster": "PLAIN-430",
+   "metrics": {
+    "ndcg@10": 0.6174886499090687,
+    "recall@10": 0.375,
+    "recall@100": 0.625,
+    "mrr@10": 1.0,
+    "depth": 73.0
+   }
+  },
+  {
+   "id": "PLAIN-441",
+   "cluster": "PLAIN-441",
+   "metrics": {
+    "ndcg@10": 0.777747077360283,
+    "recall@10": 0.8,
+    "recall@100": 1.0,
+    "mrr@10": 1.0,
+    "depth": 81.0
+   }
+  },
+  {
+   "id": "PLAIN-457",
+   "cluster": "PLAIN-457",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.0,
+    "mrr@10": 0.0,
+    "depth": 90.0
+   }
+  },
+  {
+   "id": "PLAIN-468",
+   "cluster": "PLAIN-468",
+   "metrics": {
+    "ndcg@10": 0.2090122774036517,
+    "recall@10": 0.2,
+    "recall@100": 0.6,
+    "mrr@10": 0.16666666666666666,
+    "depth": 65.0
+   }
+  },
+  {
+   "id": "PLAIN-478",
+   "cluster": "PLAIN-478",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.0,
+    "mrr@10": 0.0,
+    "depth": 76.0
+   }
+  },
+  {
+   "id": "PLAIN-488",
+   "cluster": "PLAIN-488",
+   "metrics": {
+    "ndcg@10": 1.0,
+    "recall@10": 0.6666666666666666,
+    "recall@100": 0.8,
+    "mrr@10": 1.0,
+    "depth": 74.0
+   }
+  },
+  {
+   "id": "PLAIN-499",
+   "cluster": "PLAIN-499",
+   "metrics": {
+    "ndcg@10": 0.47479014188018454,
+    "recall@10": 0.11764705882352941,
+    "recall@100": 0.14705882352941177,
+    "mrr@10": 1.0,
+    "depth": 74.0
+   }
+  },
+  {
+   "id": "PLAIN-510",
+   "cluster": "PLAIN-510",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.5,
+    "mrr@10": 0.0,
+    "depth": 76.0
+   }
+  },
+  {
+   "id": "PLAIN-520",
+   "cluster": "PLAIN-520",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.0,
+    "mrr@10": 0.0,
+    "depth": 69.0
+   }
+  },
+  {
+   "id": "PLAIN-531",
+   "cluster": "PLAIN-531",
+   "metrics": {
+    "ndcg@10": 0.5606114592078373,
+    "recall@10": 0.016233766233766232,
+    "recall@100": 0.10714285714285714,
+    "mrr@10": 1.0,
+    "depth": 83.0
+   }
+  },
+  {
+   "id": "PLAIN-541",
+   "cluster": "PLAIN-541",
+   "metrics": {
+    "ndcg@10": 0.38941412718428836,
+    "recall@10": 0.5,
+    "recall@100": 0.5,
+    "mrr@10": 0.3333333333333333,
+    "depth": 77.0
+   }
+  },
+  {
+   "id": "PLAIN-551",
+   "cluster": "PLAIN-551",
+   "metrics": {
+    "ndcg@10": 0.7977228895450266,
+    "recall@10": 1.0,
+    "recall@100": 1.0,
+    "mrr@10": 1.0,
+    "depth": 75.0
+   }
+  },
+  {
+   "id": "PLAIN-561",
+   "cluster": "PLAIN-561",
+   "metrics": {
+    "ndcg@10": 0.3589542101716347,
+    "recall@10": 0.08,
+    "recall@100": 0.24,
+    "mrr@10": 1.0,
+    "depth": 77.0
+   }
+  },
+  {
+   "id": "PLAIN-571",
+   "cluster": "PLAIN-571",
+   "metrics": {
+    "ndcg@10": 0.2247194739855928,
+    "recall@10": 0.2857142857142857,
+    "recall@100": 0.42857142857142855,
+    "mrr@10": 0.25,
+    "depth": 81.0
+   }
+  },
+  {
+   "id": "PLAIN-583",
+   "cluster": "PLAIN-583",
+   "metrics": {
+    "ndcg@10": 0.576323354912681,
+    "recall@10": 0.11363636363636363,
+    "recall@100": 0.4090909090909091,
+    "mrr@10": 1.0,
+    "depth": 83.0
+   }
+  },
+  {
+   "id": "PLAIN-593",
+   "cluster": "PLAIN-593",
+   "metrics": {
+    "ndcg@10": 0.46927872602275644,
+    "recall@10": 0.3333333333333333,
+    "recall@100": 0.3333333333333333,
+    "mrr@10": 1.0,
+    "depth": 75.0
+   }
+  },
+  {
+   "id": "PLAIN-603",
+   "cluster": "PLAIN-603",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.0,
+    "mrr@10": 0.0,
+    "depth": 76.0
+   }
+  },
+  {
+   "id": "PLAIN-613",
+   "cluster": "PLAIN-613",
+   "metrics": {
+    "ndcg@10": 0.09478836436955078,
+    "recall@10": 0.1,
+    "recall@100": 0.1,
+    "mrr@10": 0.25,
+    "depth": 79.0
+   }
+  },
+  {
+   "id": "PLAIN-623",
+   "cluster": "PLAIN-623",
+   "metrics": {
+    "ndcg@10": 0.43231813227099475,
+    "recall@10": 0.07317073170731707,
+    "recall@100": 0.2682926829268293,
+    "mrr@10": 1.0,
+    "depth": 71.0
+   }
+  },
+  {
+   "id": "PLAIN-634",
+   "cluster": "PLAIN-634",
+   "metrics": {
+    "ndcg@10": 0.5271064966405454,
+    "recall@10": 0.19047619047619047,
+    "recall@100": 0.23809523809523808,
+    "mrr@10": 1.0,
+    "depth": 82.0
+   }
+  },
+  {
+   "id": "PLAIN-645",
+   "cluster": "PLAIN-645",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.06896551724137931,
+    "mrr@10": 0.0,
+    "depth": 73.0
+   }
+  },
+  {
+   "id": "PLAIN-660",
+   "cluster": "PLAIN-660",
+   "metrics": {
+    "ndcg@10": 1.0,
+    "recall@10": 0.021052631578947368,
+    "recall@100": 0.08842105263157894,
+    "mrr@10": 1.0,
+    "depth": 76.0
+   }
+  },
+  {
+   "id": "PLAIN-671",
+   "cluster": "PLAIN-671",
+   "metrics": {
+    "ndcg@10": 1.0,
+    "recall@10": 1.0,
+    "recall@100": 1.0,
+    "mrr@10": 1.0,
+    "depth": 79.0
+   }
+  },
+  {
+   "id": "PLAIN-681",
+   "cluster": "PLAIN-681",
+   "metrics": {
+    "ndcg@10": 1.0,
+    "recall@10": 1.0,
+    "recall@100": 1.0,
+    "mrr@10": 1.0,
+    "depth": 74.0
+   }
+  },
+  {
+   "id": "PLAIN-691",
+   "cluster": "PLAIN-691",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.14285714285714285,
+    "mrr@10": 0.0,
+    "depth": 77.0
+   }
+  },
+  {
+   "id": "PLAIN-701",
+   "cluster": "PLAIN-701",
+   "metrics": {
+    "ndcg@10": 0.42446344902248395,
+    "recall@10": 0.5,
+    "recall@100": 0.625,
+    "mrr@10": 0.5,
+    "depth": 71.0
+   }
+  },
+  {
+   "id": "PLAIN-711",
+   "cluster": "PLAIN-711",
+   "metrics": {
+    "ndcg@10": 0.7827392871477701,
+    "recall@10": 0.14035087719298245,
+    "recall@100": 0.2807017543859649,
+    "mrr@10": 1.0,
+    "depth": 75.0
+   }
+  },
+  {
+   "id": "PLAIN-721",
+   "cluster": "PLAIN-721",
+   "metrics": {
+    "ndcg@10": 1.0,
+    "recall@10": 0.4,
+    "recall@100": 0.84,
+    "mrr@10": 1.0,
+    "depth": 77.0
+   }
+  },
+  {
+   "id": "PLAIN-731",
+   "cluster": "PLAIN-731",
+   "metrics": {
+    "ndcg@10": 0.5111707781750244,
+    "recall@10": 0.1111111111111111,
+    "recall@100": 0.4074074074074074,
+    "mrr@10": 0.3333333333333333,
+    "depth": 70.0
+   }
+  },
+  {
+   "id": "PLAIN-741",
+   "cluster": "PLAIN-741",
+   "metrics": {
+    "ndcg@10": 0.8364586133797036,
+    "recall@10": 0.42105263157894735,
+    "recall@100": 0.6842105263157895,
+    "mrr@10": 1.0,
+    "depth": 69.0
+   }
+  },
+  {
+   "id": "PLAIN-751",
+   "cluster": "PLAIN-751",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.0,
+    "mrr@10": 0.0,
+    "depth": 78.0
+   }
+  },
+  {
+   "id": "PLAIN-761",
+   "cluster": "PLAIN-761",
+   "metrics": {
+    "ndcg@10": 0.13032376591037065,
+    "recall@10": 0.16666666666666666,
+    "recall@100": 0.5,
+    "mrr@10": 0.25,
+    "depth": 76.0
+   }
+  },
+  {
+   "id": "PLAIN-771",
+   "cluster": "PLAIN-771",
+   "metrics": {
+    "ndcg@10": 1.0,
+    "recall@10": 1.0,
+    "recall@100": 1.0,
+    "mrr@10": 1.0,
+    "depth": 74.0
+   }
+  },
+  {
+   "id": "PLAIN-782",
+   "cluster": "PLAIN-782",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.0,
+    "mrr@10": 0.0,
+    "depth": 82.0
+   }
+  },
+  {
+   "id": "PLAIN-792",
+   "cluster": "PLAIN-792",
+   "metrics": {
+    "ndcg@10": 0.644824486427155,
+    "recall@10": 0.5,
+    "recall@100": 0.5,
+    "mrr@10": 1.0,
+    "depth": 77.0
+   }
+  },
+  {
+   "id": "PLAIN-806",
+   "cluster": "PLAIN-806",
+   "metrics": {
+    "ndcg@10": 1.0,
+    "recall@10": 0.10416666666666667,
+    "recall@100": 0.3020833333333333,
+    "mrr@10": 1.0,
+    "depth": 81.0
+   }
+  },
+  {
+   "id": "PLAIN-817",
+   "cluster": "PLAIN-817",
+   "metrics": {
+    "ndcg@10": 1.0,
+    "recall@10": 1.0,
+    "recall@100": 1.0,
+    "mrr@10": 1.0,
+    "depth": 75.0
+   }
+  },
+  {
+   "id": "PLAIN-827",
+   "cluster": "PLAIN-827",
+   "metrics": {
+    "ndcg@10": 0.914856882358379,
+    "recall@10": 0.036885245901639344,
+    "recall@100": 0.19672131147540983,
+    "mrr@10": 1.0,
+    "depth": 73.0
+   }
+  },
+  {
+   "id": "PLAIN-838",
+   "cluster": "PLAIN-838",
+   "metrics": {
+    "ndcg@10": 0.7767471075223498,
+    "recall@10": 0.6666666666666666,
+    "recall@100": 0.8888888888888888,
+    "mrr@10": 1.0,
+    "depth": 73.0
+   }
+  },
+  {
+   "id": "PLAIN-850",
+   "cluster": "PLAIN-850",
+   "metrics": {
+    "ndcg@10": 0.9216017310213246,
+    "recall@10": 0.15789473684210525,
+    "recall@100": 0.3157894736842105,
+    "mrr@10": 1.0,
+    "depth": 74.0
+   }
+  },
+  {
+   "id": "PLAIN-872",
+   "cluster": "PLAIN-872",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.0,
+    "mrr@10": 0.0,
+    "depth": 77.0
+   }
+  },
+  {
+   "id": "PLAIN-882",
+   "cluster": "PLAIN-882",
+   "metrics": {
+    "ndcg@10": 0.7967610662472991,
+    "recall@10": 0.4666666666666667,
+    "recall@100": 0.8,
+    "mrr@10": 1.0,
+    "depth": 80.0
+   }
+  },
+  {
+   "id": "PLAIN-892",
+   "cluster": "PLAIN-892",
+   "metrics": {
+    "ndcg@10": 0.933745776545611,
+    "recall@10": 0.09782608695652174,
+    "recall@100": 0.2717391304347826,
+    "mrr@10": 1.0,
+    "depth": 71.0
+   }
+  },
+  {
+   "id": "PLAIN-902",
+   "cluster": "PLAIN-902",
+   "metrics": {
+    "ndcg@10": 0.6366824387328317,
+    "recall@10": 0.5,
+    "recall@100": 0.5,
+    "mrr@10": 1.0,
+    "depth": 77.0
+   }
+  },
+  {
+   "id": "PLAIN-913",
+   "cluster": "PLAIN-913",
+   "metrics": {
+    "ndcg@10": 0.8579809428223729,
+    "recall@10": 0.23529411764705882,
+    "recall@100": 0.35294117647058826,
+    "mrr@10": 1.0,
+    "depth": 72.0
+   }
+  },
+  {
+   "id": "PLAIN-924",
+   "cluster": "PLAIN-924",
+   "metrics": {
+    "ndcg@10": 0.22009176629808017,
+    "recall@10": 0.03125,
+    "recall@100": 0.1875,
+    "mrr@10": 1.0,
+    "depth": 73.0
+   }
+  },
+  {
+   "id": "PLAIN-934",
+   "cluster": "PLAIN-934",
+   "metrics": {
+    "ndcg@10": 0.65554760692766,
+    "recall@10": 0.0594059405940594,
+    "recall@100": 0.33663366336633666,
+    "mrr@10": 1.0,
+    "depth": 71.0
+   }
+  },
+  {
+   "id": "PLAIN-946",
+   "cluster": "PLAIN-946",
+   "metrics": {
+    "ndcg@10": 0.13886244387355454,
+    "recall@10": 0.03225806451612903,
+    "recall@100": 0.12903225806451613,
+    "mrr@10": 0.5,
+    "depth": 67.0
+   }
+  },
+  {
+   "id": "PLAIN-956",
+   "cluster": "PLAIN-956",
+   "metrics": {
+    "ndcg@10": 0.6036081270984907,
+    "recall@10": 0.03398058252427184,
+    "recall@100": 0.1796116504854369,
+    "mrr@10": 0.5,
+    "depth": 75.0
+   }
+  },
+  {
+   "id": "PLAIN-966",
+   "cluster": "PLAIN-966",
+   "metrics": {
+    "ndcg@10": 0.13565197343244778,
+    "recall@10": 0.3333333333333333,
+    "recall@100": 0.3333333333333333,
+    "mrr@10": 0.1,
+    "depth": 73.0
+   }
+  },
+  {
+   "id": "PLAIN-977",
+   "cluster": "PLAIN-977",
+   "metrics": {
+    "ndcg@10": 0.2960819109658652,
+    "recall@10": 0.3333333333333333,
+    "recall@100": 0.6666666666666666,
+    "mrr@10": 0.5,
+    "depth": 75.0
+   }
+  },
+  {
+   "id": "PLAIN-987",
+   "cluster": "PLAIN-987",
+   "metrics": {
+    "ndcg@10": 0.2960819109658652,
+    "recall@10": 0.3333333333333333,
+    "recall@100": 0.6666666666666666,
+    "mrr@10": 0.5,
+    "depth": 74.0
+   }
+  },
+  {
+   "id": "PLAIN-997",
+   "cluster": "PLAIN-997",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.0,
+    "mrr@10": 0.0,
+    "depth": 85.0
+   }
+  },
+  {
+   "id": "PLAIN-1008",
+   "cluster": "PLAIN-1008",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.0,
+    "mrr@10": 0.0,
+    "depth": 84.0
+   }
+  },
+  {
+   "id": "PLAIN-1018",
+   "cluster": "PLAIN-1018",
+   "metrics": {
+    "ndcg@10": 0.6175852859163219,
+    "recall@10": 0.1,
+    "recall@100": 0.35,
+    "mrr@10": 1.0,
+    "depth": 67.0
+   }
+  },
+  {
+   "id": "PLAIN-1028",
+   "cluster": "PLAIN-1028",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 1.0,
+    "mrr@10": 0.0,
+    "depth": 71.0
+   }
+  },
+  {
+   "id": "PLAIN-1039",
+   "cluster": "PLAIN-1039",
+   "metrics": {
+    "ndcg@10": 1.0,
+    "recall@10": 1.0,
+    "recall@100": 1.0,
+    "mrr@10": 1.0,
+    "depth": 81.0
+   }
+  },
+  {
+   "id": "PLAIN-1050",
+   "cluster": "PLAIN-1050",
+   "metrics": {
+    "ndcg@10": 0.5658245193320781,
+    "recall@10": 0.06382978723404255,
+    "recall@100": 0.2127659574468085,
+    "mrr@10": 0.5,
+    "depth": 71.0
+   }
+  },
+  {
+   "id": "PLAIN-1066",
+   "cluster": "PLAIN-1066",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.1111111111111111,
+    "mrr@10": 0.0,
+    "depth": 80.0
+   }
+  },
+  {
+   "id": "PLAIN-1088",
+   "cluster": "PLAIN-1088",
+   "metrics": {
+    "ndcg@10": 0.5531464700081437,
+    "recall@10": 0.4,
+    "recall@100": 0.4,
+    "mrr@10": 1.0,
+    "depth": 75.0
+   }
+  },
+  {
+   "id": "PLAIN-1098",
+   "cluster": "PLAIN-1098",
+   "metrics": {
+    "ndcg@10": 0.3391602052736161,
+    "recall@10": 0.2,
+    "recall@100": 0.4,
+    "mrr@10": 1.0,
+    "depth": 75.0
+   }
+  },
+  {
+   "id": "PLAIN-1109",
+   "cluster": "PLAIN-1109",
+   "metrics": {
+    "ndcg@10": 0.6601585067762745,
+    "recall@10": 0.061224489795918366,
+    "recall@100": 0.25510204081632654,
+    "mrr@10": 1.0,
+    "depth": 72.0
+   }
+  },
+  {
+   "id": "PLAIN-1119",
+   "cluster": "PLAIN-1119",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.0,
+    "mrr@10": 0.0,
+    "depth": 71.0
+   }
+  },
+  {
+   "id": "PLAIN-1130",
+   "cluster": "PLAIN-1130",
+   "metrics": {
+    "ndcg@10": 1.0,
+    "recall@10": 1.0,
+    "recall@100": 1.0,
+    "mrr@10": 1.0,
+    "depth": 76.0
+   }
+  },
+  {
+   "id": "PLAIN-1141",
+   "cluster": "PLAIN-1141",
+   "metrics": {
+    "ndcg@10": 0.22009176629808017,
+    "recall@10": 0.0625,
+    "recall@100": 0.1875,
+    "mrr@10": 1.0,
+    "depth": 81.0
+   }
+  },
+  {
+   "id": "PLAIN-1151",
+   "cluster": "PLAIN-1151",
+   "metrics": {
+    "ndcg@10": 0.42049964660493067,
+    "recall@10": 0.032679738562091505,
+    "recall@100": 0.23529411764705882,
+    "mrr@10": 0.5,
+    "depth": 75.0
+   }
+  },
+  {
+   "id": "PLAIN-1161",
+   "cluster": "PLAIN-1161",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.0,
+    "mrr@10": 0.0,
+    "depth": 74.0
+   }
+  },
+  {
+   "id": "PLAIN-1172",
+   "cluster": "PLAIN-1172",
+   "metrics": {
+    "ndcg@10": 0.22009176629808017,
+    "recall@10": 0.05263157894736842,
+    "recall@100": 0.05263157894736842,
+    "mrr@10": 1.0,
+    "depth": 70.0
+   }
+  },
+  {
+   "id": "PLAIN-1183",
+   "cluster": "PLAIN-1183",
+   "metrics": {
+    "ndcg@10": 0.2051166673279436,
+    "recall@10": 0.08,
+    "recall@100": 0.12,
+    "mrr@10": 0.5,
+    "depth": 75.0
+   }
+  },
+  {
+   "id": "PLAIN-1193",
+   "cluster": "PLAIN-1193",
+   "metrics": {
+    "ndcg@10": 0.06362078819895171,
+    "recall@10": 0.05555555555555555,
+    "recall@100": 0.5,
+    "mrr@10": 0.1,
+    "depth": 66.0
+   }
+  },
+  {
+   "id": "PLAIN-1203",
+   "cluster": "PLAIN-1203",
+   "metrics": {
+    "ndcg@10": 0.3589542101716347,
+    "recall@10": 0.16666666666666666,
+    "recall@100": 0.4166666666666667,
+    "mrr@10": 1.0,
+    "depth": 71.0
+   }
+  },
+  {
+   "id": "PLAIN-1214",
+   "cluster": "PLAIN-1214",
+   "metrics": {
+    "ndcg@10": 0.6136525857537392,
+    "recall@10": 0.29411764705882354,
+    "recall@100": 0.35294117647058826,
+    "mrr@10": 1.0,
+    "depth": 67.0
+   }
+  },
+  {
+   "id": "PLAIN-1225",
+   "cluster": "PLAIN-1225",
+   "metrics": {
+    "ndcg@10": 0.6505132600483446,
+    "recall@10": 0.2222222222222222,
+    "recall@100": 0.6296296296296297,
+    "mrr@10": 1.0,
+    "depth": 72.0
+   }
+  },
+  {
+   "id": "PLAIN-1236",
+   "cluster": "PLAIN-1236",
+   "metrics": {
+    "ndcg@10": 0.3391602052736161,
+    "recall@10": 0.2,
+    "recall@100": 0.2,
+    "mrr@10": 1.0,
+    "depth": 72.0
+   }
+  },
+  {
+   "id": "PLAIN-1249",
+   "cluster": "PLAIN-1249",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.0,
+    "mrr@10": 0.0,
+    "depth": 85.0
+   }
+  },
+  {
+   "id": "PLAIN-1262",
+   "cluster": "PLAIN-1262",
+   "metrics": {
+    "ndcg@10": 0.4690000933206748,
+    "recall@10": 0.3,
+    "recall@100": 0.3,
+    "mrr@10": 1.0,
+    "depth": 61.0
+   }
+  },
+  {
+   "id": "PLAIN-1275",
+   "cluster": "PLAIN-1275",
+   "metrics": {
+    "ndcg@10": 0.5957616317188125,
+    "recall@10": 0.09090909090909091,
+    "recall@100": 0.2545454545454545,
+    "mrr@10": 1.0,
+    "depth": 69.0
+   }
+  },
+  {
+   "id": "PLAIN-1288",
+   "cluster": "PLAIN-1288",
+   "metrics": {
+    "ndcg@10": 0.6651928536555898,
+    "recall@10": 0.030612244897959183,
+    "recall@100": 0.09183673469387756,
+    "mrr@10": 1.0,
+    "depth": 68.0
+   }
+  },
+  {
+   "id": "PLAIN-1299",
+   "cluster": "PLAIN-1299",
+   "metrics": {
+    "ndcg@10": 0.2863459897524692,
+    "recall@10": 0.03278688524590164,
+    "recall@100": 0.16393442622950818,
+    "mrr@10": 1.0,
+    "depth": 78.0
+   }
+  },
+  {
+   "id": "PLAIN-1309",
+   "cluster": "PLAIN-1309",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.0,
+    "mrr@10": 0.0,
+    "depth": 80.0
+   }
+  },
+  {
+   "id": "PLAIN-1320",
+   "cluster": "PLAIN-1320",
+   "metrics": {
+    "ndcg@10": 0.4290337866138163,
+    "recall@10": 0.5,
+    "recall@100": 0.5,
+    "mrr@10": 0.5,
+    "depth": 78.0
+   }
+  },
+  {
+   "id": "PLAIN-1331",
+   "cluster": "PLAIN-1331",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.0,
+    "mrr@10": 0.0,
+    "depth": 77.0
+   }
+  },
+  {
+   "id": "PLAIN-1342",
+   "cluster": "PLAIN-1342",
+   "metrics": {
+    "ndcg@10": 0.5428183923453893,
+    "recall@10": 0.3125,
+    "recall@100": 0.3125,
+    "mrr@10": 1.0,
+    "depth": 75.0
+   }
+  },
+  {
+   "id": "PLAIN-1353",
+   "cluster": "PLAIN-1353",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.25,
+    "mrr@10": 0.0,
+    "depth": 72.0
+   }
+  },
+  {
+   "id": "PLAIN-1363",
+   "cluster": "PLAIN-1363",
+   "metrics": {
+    "ndcg@10": 0.22009176629808017,
+    "recall@10": 0.09090909090909091,
+    "recall@100": 0.45454545454545453,
+    "mrr@10": 1.0,
+    "depth": 76.0
+   }
+  },
+  {
+   "id": "PLAIN-1374",
+   "cluster": "PLAIN-1374",
+   "metrics": {
+    "ndcg@10": 0.14279514403613733,
+    "recall@10": 0.07692307692307693,
+    "recall@100": 0.19230769230769232,
+    "mrr@10": 0.14285714285714285,
+    "depth": 75.0
+   }
+  },
+  {
+   "id": "PLAIN-1387",
+   "cluster": "PLAIN-1387",
+   "metrics": {
+    "ndcg@10": 0.7573821447149965,
+    "recall@10": 0.5833333333333334,
+    "recall@100": 0.75,
+    "mrr@10": 1.0,
+    "depth": 73.0
+   }
+  },
+  {
+   "id": "PLAIN-1398",
+   "cluster": "PLAIN-1398",
+   "metrics": {
+    "ndcg@10": 1.0,
+    "recall@10": 0.0970873786407767,
+    "recall@100": 0.3106796116504854,
+    "mrr@10": 1.0,
+    "depth": 72.0
+   }
+  },
+  {
+   "id": "PLAIN-1409",
+   "cluster": "PLAIN-1409",
+   "metrics": {
+    "ndcg@10": 0.39375843764607193,
+    "recall@10": 0.011857707509881422,
+    "recall@100": 0.12648221343873517,
+    "mrr@10": 1.0,
+    "depth": 82.0
+   }
+  },
+  {
+   "id": "PLAIN-1419",
+   "cluster": "PLAIN-1419",
+   "metrics": {
+    "ndcg@10": 0.6437684113853991,
+    "recall@10": 0.09230769230769231,
+    "recall@100": 0.23076923076923078,
+    "mrr@10": 1.0,
+    "depth": 75.0
+   }
+  },
+  {
+   "id": "PLAIN-1429",
+   "cluster": "PLAIN-1429",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.3333333333333333,
+    "mrr@10": 0.0,
+    "depth": 78.0
+   }
+  },
+  {
+   "id": "PLAIN-1441",
+   "cluster": "PLAIN-1441",
+   "metrics": {
+    "ndcg@10": 0.5541432109622958,
+    "recall@10": 0.021505376344086023,
+    "recall@100": 0.16666666666666666,
+    "mrr@10": 1.0,
+    "depth": 82.0
+   }
+  },
+  {
+   "id": "PLAIN-1453",
+   "cluster": "PLAIN-1453",
+   "metrics": {
+    "ndcg@10": 0.8364586133797036,
+    "recall@10": 0.0326530612244898,
+    "recall@100": 0.12244897959183673,
+    "mrr@10": 1.0,
+    "depth": 76.0
+   }
+  },
+  {
+   "id": "PLAIN-1463",
+   "cluster": "PLAIN-1463",
+   "metrics": {
+    "ndcg@10": 0.4505655760587972,
+    "recall@10": 0.16666666666666666,
+    "recall@100": 0.375,
+    "mrr@10": 1.0,
+    "depth": 72.0
+   }
+  },
+  {
+   "id": "PLAIN-1473",
+   "cluster": "PLAIN-1473",
+   "metrics": {
+    "ndcg@10": 1.0,
+    "recall@10": 1.0,
+    "recall@100": 1.0,
+    "mrr@10": 1.0,
+    "depth": 72.0
+   }
+  },
+  {
+   "id": "PLAIN-1485",
+   "cluster": "PLAIN-1485",
+   "metrics": {
+    "ndcg@10": 0.33013764944712026,
+    "recall@10": 0.037037037037037035,
+    "recall@100": 0.09259259259259259,
+    "mrr@10": 1.0,
+    "depth": 76.0
+   }
+  },
+  {
+   "id": "PLAIN-1496",
+   "cluster": "PLAIN-1496",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.0,
+    "mrr@10": 0.0,
+    "depth": 74.0
+   }
+  },
+  {
+   "id": "PLAIN-1506",
+   "cluster": "PLAIN-1506",
+   "metrics": {
+    "ndcg@10": 0.30523488393970116,
+    "recall@10": 0.13333333333333333,
+    "recall@100": 0.2,
+    "mrr@10": 1.0,
+    "depth": 75.0
+   }
+  },
+  {
+   "id": "PLAIN-1516",
+   "cluster": "PLAIN-1516",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.0,
+    "mrr@10": 0.0,
+    "depth": 78.0
+   }
+  },
+  {
+   "id": "PLAIN-1527",
+   "cluster": "PLAIN-1527",
+   "metrics": {
+    "ndcg@10": 0.9216017310213246,
+    "recall@10": 0.04455445544554455,
+    "recall@100": 0.1782178217821782,
+    "mrr@10": 1.0,
+    "depth": 79.0
+   }
+  },
+  {
+   "id": "PLAIN-1537",
+   "cluster": "PLAIN-1537",
+   "metrics": {
+    "ndcg@10": 0.40995091484653445,
+    "recall@10": 0.08888888888888889,
+    "recall@100": 0.24444444444444444,
+    "mrr@10": 0.5,
+    "depth": 66.0
+   }
+  },
+  {
+   "id": "PLAIN-1547",
+   "cluster": "PLAIN-1547",
+   "metrics": {
+    "ndcg@10": 0.08747171410140821,
+    "recall@10": 0.16666666666666666,
+    "recall@100": 0.16666666666666666,
+    "mrr@10": 0.1,
+    "depth": 86.0
+   }
+  },
+  {
+   "id": "PLAIN-1557",
+   "cluster": "PLAIN-1557",
+   "metrics": {
+    "ndcg@10": 0.2489083270225946,
+    "recall@10": 0.07692307692307693,
+    "recall@100": 0.15384615384615385,
+    "mrr@10": 0.5,
+    "depth": 77.0
+   }
+  },
+  {
+   "id": "PLAIN-1568",
+   "cluster": "PLAIN-1568",
+   "metrics": {
+    "ndcg@10": 1.0,
+    "recall@10": 1.0,
+    "recall@100": 1.0,
+    "mrr@10": 1.0,
+    "depth": 80.0
+   }
+  },
+  {
+   "id": "PLAIN-1579",
+   "cluster": "PLAIN-1579",
+   "metrics": {
+    "ndcg@10": 0.3391602052736161,
+    "recall@10": 0.2,
+    "recall@100": 0.4,
+    "mrr@10": 1.0,
+    "depth": 68.0
+   }
+  },
+  {
+   "id": "PLAIN-1590",
+   "cluster": "PLAIN-1590",
+   "metrics": {
+    "ndcg@10": 0.21726071285222986,
+    "recall@10": 0.1111111111111111,
+    "recall@100": 0.2777777777777778,
+    "mrr@10": 0.5,
+    "depth": 82.0
+   }
+  },
+  {
+   "id": "PLAIN-1601",
+   "cluster": "PLAIN-1601",
+   "metrics": {
+    "ndcg@10": 0.7778721720600672,
+    "recall@10": 0.0945945945945946,
+    "recall@100": 0.28378378378378377,
+    "mrr@10": 1.0,
+    "depth": 75.0
+   }
+  },
+  {
+   "id": "PLAIN-1611",
+   "cluster": "PLAIN-1611",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.16666666666666666,
+    "mrr@10": 0.0,
+    "depth": 76.0
+   }
+  },
+  {
+   "id": "PLAIN-1621",
+   "cluster": "PLAIN-1621",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.75,
+    "mrr@10": 0.0,
+    "depth": 67.0
+   }
+  },
+  {
+   "id": "PLAIN-1635",
+   "cluster": "PLAIN-1635",
+   "metrics": {
+    "ndcg@10": 0.8643145546088337,
+    "recall@10": 0.018561484918793503,
+    "recall@100": 0.11600928074245939,
+    "mrr@10": 1.0,
+    "depth": 72.0
+   }
+  },
+  {
+   "id": "PLAIN-1645",
+   "cluster": "PLAIN-1645",
+   "metrics": {
+    "ndcg@10": 0.3026024134988135,
+    "recall@10": 0.16666666666666666,
+    "recall@100": 0.3333333333333333,
+    "mrr@10": 1.0,
+    "depth": 76.0
+   }
+  },
+  {
+   "id": "PLAIN-1656",
+   "cluster": "PLAIN-1656",
+   "metrics": {
+    "ndcg@10": 0.13886244387355454,
+    "recall@10": 0.03571428571428571,
+    "recall@100": 0.10714285714285714,
+    "mrr@10": 0.5,
+    "depth": 81.0
+   }
+  },
+  {
+   "id": "PLAIN-1667",
+   "cluster": "PLAIN-1667",
+   "metrics": {
+    "ndcg@10": 0.7753366239771083,
+    "recall@10": 0.0440251572327044,
+    "recall@100": 0.22641509433962265,
+    "mrr@10": 1.0,
+    "depth": 81.0
+   }
+  },
+  {
+   "id": "PLAIN-1679",
+   "cluster": "PLAIN-1679",
+   "metrics": {
+    "ndcg@10": 1.0,
+    "recall@10": 1.0,
+    "recall@100": 1.0,
+    "mrr@10": 1.0,
+    "depth": 74.0
+   }
+  },
+  {
+   "id": "PLAIN-1690",
+   "cluster": "PLAIN-1690",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.0,
+    "mrr@10": 0.0,
+    "depth": 85.0
+   }
+  },
+  {
+   "id": "PLAIN-1700",
+   "cluster": "PLAIN-1700",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.0,
+    "mrr@10": 0.0,
+    "depth": 77.0
+   }
+  },
+  {
+   "id": "PLAIN-1710",
+   "cluster": "PLAIN-1710",
+   "metrics": {
+    "ndcg@10": 1.0,
+    "recall@10": 0.625,
+    "recall@100": 0.9375,
+    "mrr@10": 1.0,
+    "depth": 75.0
+   }
+  },
+  {
+   "id": "PLAIN-1721",
+   "cluster": "PLAIN-1721",
+   "metrics": {
+    "ndcg@10": 0.4269620754585236,
+    "recall@10": 0.16129032258064516,
+    "recall@100": 0.1935483870967742,
+    "mrr@10": 0.3333333333333333,
+    "depth": 83.0
+   }
+  },
+  {
+   "id": "PLAIN-1731",
+   "cluster": "PLAIN-1731",
+   "metrics": {
+    "ndcg@10": 0.7653606369886217,
+    "recall@10": 0.6666666666666666,
+    "recall@100": 1.0,
+    "mrr@10": 1.0,
+    "depth": 81.0
+   }
+  },
+  {
+   "id": "PLAIN-1741",
+   "cluster": "PLAIN-1741",
+   "metrics": {
+    "ndcg@10": 1.0,
+    "recall@10": 0.023809523809523808,
+    "recall@100": 0.13333333333333333,
+    "mrr@10": 1.0,
+    "depth": 71.0
+   }
+  },
+  {
+   "id": "PLAIN-1752",
+   "cluster": "PLAIN-1752",
+   "metrics": {
+    "ndcg@10": 1.0,
+    "recall@10": 1.0,
+    "recall@100": 1.0,
+    "mrr@10": 1.0,
+    "depth": 78.0
+   }
+  },
+  {
+   "id": "PLAIN-1762",
+   "cluster": "PLAIN-1762",
+   "metrics": {
+    "ndcg@10": 0.550382487230556,
+    "recall@10": 0.5,
+    "recall@100": 0.625,
+    "mrr@10": 1.0,
+    "depth": 79.0
+   }
+  },
+  {
+   "id": "PLAIN-1772",
+   "cluster": "PLAIN-1772",
+   "metrics": {
+    "ndcg@10": 1.0,
+    "recall@10": 1.0,
+    "recall@100": 1.0,
+    "mrr@10": 1.0,
+    "depth": 75.0
+   }
+  },
+  {
+   "id": "PLAIN-1784",
+   "cluster": "PLAIN-1784",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.0,
+    "mrr@10": 0.0,
+    "depth": 74.0
+   }
+  },
+  {
+   "id": "PLAIN-1794",
+   "cluster": "PLAIN-1794",
+   "metrics": {
+    "ndcg@10": 1.0,
+    "recall@10": 1.0,
+    "recall@100": 1.0,
+    "mrr@10": 1.0,
+    "depth": 80.0
+   }
+  },
+  {
+   "id": "PLAIN-1805",
+   "cluster": "PLAIN-1805",
+   "metrics": {
+    "ndcg@10": 0.905211635630449,
+    "recall@10": 0.07758620689655173,
+    "recall@100": 0.31896551724137934,
+    "mrr@10": 1.0,
+    "depth": 82.0
+   }
+  },
+  {
+   "id": "PLAIN-1817",
+   "cluster": "PLAIN-1817",
+   "metrics": {
+    "ndcg@10": 0.5473983622993501,
+    "recall@10": 0.14814814814814814,
+    "recall@100": 0.37037037037037035,
+    "mrr@10": 1.0,
+    "depth": 73.0
+   }
+  },
+  {
+   "id": "PLAIN-1827",
+   "cluster": "PLAIN-1827",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.0,
+    "mrr@10": 0.0,
+    "depth": 79.0
+   }
+  },
+  {
+   "id": "PLAIN-1837",
+   "cluster": "PLAIN-1837",
+   "metrics": {
+    "ndcg@10": 1.0,
+    "recall@10": 0.05102040816326531,
+    "recall@100": 0.3010204081632653,
+    "mrr@10": 1.0,
+    "depth": 71.0
+   }
+  },
+  {
+   "id": "PLAIN-1847",
+   "cluster": "PLAIN-1847",
+   "metrics": {
+    "ndcg@10": 0.2489083270225946,
+    "recall@10": 0.18181818181818182,
+    "recall@100": 0.2727272727272727,
+    "mrr@10": 0.5,
+    "depth": 79.0
+   }
+  },
+  {
+   "id": "PLAIN-1857",
+   "cluster": "PLAIN-1857",
+   "metrics": {
+    "ndcg@10": 0.6275071330616558,
+    "recall@10": 0.15151515151515152,
+    "recall@100": 0.5454545454545454,
+    "mrr@10": 1.0,
+    "depth": 77.0
+   }
+  },
+  {
+   "id": "PLAIN-1867",
+   "cluster": "PLAIN-1867",
+   "metrics": {
+    "ndcg@10": 0.27487633291429087,
+    "recall@10": 0.14285714285714285,
+    "recall@100": 0.2857142857142857,
+    "mrr@10": 1.0,
+    "depth": 78.0
+   }
+  },
+  {
+   "id": "PLAIN-1877",
+   "cluster": "PLAIN-1877",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.0,
+    "mrr@10": 0.0,
+    "depth": 75.0
+   }
+  },
+  {
+   "id": "PLAIN-1887",
+   "cluster": "PLAIN-1887",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.0,
+    "mrr@10": 0.0,
+    "depth": 88.0
+   }
+  },
+  {
+   "id": "PLAIN-1897",
+   "cluster": "PLAIN-1897",
+   "metrics": {
+    "ndcg@10": 0.2640681225725909,
+    "recall@10": 0.5,
+    "recall@100": 0.5,
+    "mrr@10": 0.25,
+    "depth": 77.0
+   }
+  },
+  {
+   "id": "PLAIN-1909",
+   "cluster": "PLAIN-1909",
+   "metrics": {
+    "ndcg@10": 0.7720617383222417,
+    "recall@10": 0.01511879049676026,
+    "recall@100": 0.09935205183585313,
+    "mrr@10": 1.0,
+    "depth": 76.0
+   }
+  },
+  {
+   "id": "PLAIN-1919",
+   "cluster": "PLAIN-1919",
+   "metrics": {
+    "ndcg@10": 1.0,
+    "recall@10": 0.37037037037037035,
+    "recall@100": 0.6296296296296297,
+    "mrr@10": 1.0,
+    "depth": 71.0
+   }
+  },
+  {
+   "id": "PLAIN-1929",
+   "cluster": "PLAIN-1929",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.5,
+    "mrr@10": 0.0,
+    "depth": 73.0
+   }
+  },
+  {
+   "id": "PLAIN-1940",
+   "cluster": "PLAIN-1940",
+   "metrics": {
+    "ndcg@10": 0.3589542101716347,
+    "recall@10": 0.16666666666666666,
+    "recall@100": 0.25,
+    "mrr@10": 1.0,
+    "depth": 78.0
+   }
+  },
+  {
+   "id": "PLAIN-1950",
+   "cluster": "PLAIN-1950",
+   "metrics": {
+    "ndcg@10": 0.4818998405251556,
+    "recall@10": 0.3076923076923077,
+    "recall@100": 0.6153846153846154,
+    "mrr@10": 1.0,
+    "depth": 70.0
+   }
+  },
+  {
+   "id": "PLAIN-1962",
+   "cluster": "PLAIN-1962",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.0,
+    "mrr@10": 0.0,
+    "depth": 79.0
+   }
+  },
+  {
+   "id": "PLAIN-1972",
+   "cluster": "PLAIN-1972",
+   "metrics": {
+    "ndcg@10": 0.06943122193677727,
+    "recall@10": 0.09090909090909091,
+    "recall@100": 0.2727272727272727,
+    "mrr@10": 0.125,
+    "depth": 80.0
+   }
+  },
+  {
+   "id": "PLAIN-1983",
+   "cluster": "PLAIN-1983",
+   "metrics": {
+    "ndcg@10": 1.0,
+    "recall@10": 0.3125,
+    "recall@100": 0.71875,
+    "mrr@10": 1.0,
+    "depth": 74.0
+   }
+  },
+  {
+   "id": "PLAIN-1995",
+   "cluster": "PLAIN-1995",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.2727272727272727,
+    "mrr@10": 0.0,
+    "depth": 71.0
+   }
+  },
+  {
+   "id": "PLAIN-2009",
+   "cluster": "PLAIN-2009",
+   "metrics": {
+    "ndcg@10": 0.28335073552600926,
+    "recall@10": 0.375,
+    "recall@100": 0.5,
+    "mrr@10": 0.25,
+    "depth": 81.0
+   }
+  },
+  {
+   "id": "PLAIN-2019",
+   "cluster": "PLAIN-2019",
+   "metrics": {
+    "ndcg@10": 0.6508205185601091,
+    "recall@10": 0.6666666666666666,
+    "recall@100": 1.0,
+    "mrr@10": 1.0,
+    "depth": 77.0
+   }
+  },
+  {
+   "id": "PLAIN-2030",
+   "cluster": "PLAIN-2030",
+   "metrics": {
+    "ndcg@10": 0.3026024134988135,
+    "recall@10": 0.16666666666666666,
+    "recall@100": 0.16666666666666666,
+    "mrr@10": 1.0,
+    "depth": 71.0
+   }
+  },
+  {
+   "id": "PLAIN-2040",
+   "cluster": "PLAIN-2040",
+   "metrics": {
+    "ndcg@10": 0.7791714369672127,
+    "recall@10": 0.05303030303030303,
+    "recall@100": 0.16666666666666666,
+    "mrr@10": 1.0,
+    "depth": 82.0
+   }
+  },
+  {
+   "id": "PLAIN-2051",
+   "cluster": "PLAIN-2051",
+   "metrics": {
+    "ndcg@10": 0.6520881886359191,
+    "recall@10": 0.016901408450704224,
+    "recall@100": 0.10704225352112676,
+    "mrr@10": 1.0,
+    "depth": 73.0
+   }
+  },
+  {
+   "id": "PLAIN-2061",
+   "cluster": "PLAIN-2061",
+   "metrics": {
+    "ndcg@10": 0.9216017310213246,
+    "recall@10": 0.02195121951219512,
+    "recall@100": 0.14146341463414633,
+    "mrr@10": 1.0,
+    "depth": 79.0
+   }
+  },
+  {
+   "id": "PLAIN-2071",
+   "cluster": "PLAIN-2071",
+   "metrics": {
+    "ndcg@10": 0.5519699720241614,
+    "recall@10": 0.13333333333333333,
+    "recall@100": 0.37777777777777777,
+    "mrr@10": 0.5,
+    "depth": 69.0
+   }
+  },
+  {
+   "id": "PLAIN-2081",
+   "cluster": "PLAIN-2081",
+   "metrics": {
+    "ndcg@10": 1.0,
+    "recall@10": 1.0,
+    "recall@100": 1.0,
+    "mrr@10": 1.0,
+    "depth": 81.0
+   }
+  },
+  {
+   "id": "PLAIN-2092",
+   "cluster": "PLAIN-2092",
+   "metrics": {
+    "ndcg@10": 0.6489315753318465,
+    "recall@10": 0.5,
+    "recall@100": 0.6,
+    "mrr@10": 1.0,
+    "depth": 75.0
+   }
+  },
+  {
+   "id": "PLAIN-2102",
+   "cluster": "PLAIN-2102",
+   "metrics": {
+    "ndcg@10": 0.7542686714597936,
+    "recall@10": 0.0166270783847981,
+    "recall@100": 0.1021377672209026,
+    "mrr@10": 1.0,
+    "depth": 75.0
+   }
+  },
+  {
+   "id": "PLAIN-2113",
+   "cluster": "PLAIN-2113",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.0,
+    "mrr@10": 0.0,
+    "depth": 78.0
+   }
+  },
+  {
+   "id": "PLAIN-2124",
+   "cluster": "PLAIN-2124",
+   "metrics": {
+    "ndcg@10": 0.8701249883466592,
+    "recall@10": 0.47058823529411764,
+    "recall@100": 0.7058823529411765,
+    "mrr@10": 1.0,
+    "depth": 79.0
+   }
+  },
+  {
+   "id": "PLAIN-2134",
+   "cluster": "PLAIN-2134",
+   "metrics": {
+    "ndcg@10": 0.1610425878239398,
+    "recall@10": 0.16666666666666666,
+    "recall@100": 0.25,
+    "mrr@10": 0.25,
+    "depth": 73.0
+   }
+  },
+  {
+   "id": "PLAIN-2145",
+   "cluster": "PLAIN-2145",
+   "metrics": {
+    "ndcg@10": 0.14829723057014912,
+    "recall@10": 0.1111111111111111,
+    "recall@100": 0.3333333333333333,
+    "mrr@10": 0.5,
+    "depth": 77.0
+   }
+  },
+  {
+   "id": "PLAIN-2156",
+   "cluster": "PLAIN-2156",
+   "metrics": {
+    "ndcg@10": 0.644824486427155,
+    "recall@10": 0.5,
+    "recall@100": 0.8333333333333334,
+    "mrr@10": 1.0,
+    "depth": 72.0
+   }
+  },
+  {
+   "id": "PLAIN-2167",
+   "cluster": "PLAIN-2167",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.0,
+    "mrr@10": 0.0,
+    "depth": 82.0
+   }
+  },
+  {
+   "id": "PLAIN-2177",
+   "cluster": "PLAIN-2177",
+   "metrics": {
+    "ndcg@10": 0.44821456061271264,
+    "recall@10": 0.20833333333333334,
+    "recall@100": 0.2916666666666667,
+    "mrr@10": 0.5,
+    "depth": 71.0
+   }
+  },
+  {
+   "id": "PLAIN-2187",
+   "cluster": "PLAIN-2187",
+   "metrics": {
+    "ndcg@10": 0.3833427799846345,
+    "recall@10": 0.2222222222222222,
+    "recall@100": 0.3333333333333333,
+    "mrr@10": 1.0,
+    "depth": 68.0
+   }
+  },
+  {
+   "id": "PLAIN-2197",
+   "cluster": "PLAIN-2197",
+   "metrics": {
+    "ndcg@10": 0.933745776545611,
+    "recall@10": 0.15517241379310345,
+    "recall@100": 0.3793103448275862,
+    "mrr@10": 1.0,
+    "depth": 72.0
+   }
+  },
+  {
+   "id": "PLAIN-2209",
+   "cluster": "PLAIN-2209",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.0,
+    "mrr@10": 0.0,
+    "depth": 77.0
+   }
+  },
+  {
+   "id": "PLAIN-2220",
+   "cluster": "PLAIN-2220",
+   "metrics": {
+    "ndcg@10": 0.5525147891152254,
+    "recall@10": 0.4444444444444444,
+    "recall@100": 0.5555555555555556,
+    "mrr@10": 1.0,
+    "depth": 72.0
+   }
+  },
+  {
+   "id": "PLAIN-2230",
+   "cluster": "PLAIN-2230",
+   "metrics": {
+    "ndcg@10": 0.09162544430476362,
+    "recall@10": 0.14285714285714285,
+    "recall@100": 0.14285714285714285,
+    "mrr@10": 0.14285714285714285,
+    "depth": 79.0
+   }
+  },
+  {
+   "id": "PLAIN-2240",
+   "cluster": "PLAIN-2240",
+   "metrics": {
+    "ndcg@10": 0.5834330535576521,
+    "recall@10": 0.45454545454545453,
+    "recall@100": 0.6363636363636364,
+    "mrr@10": 1.0,
+    "depth": 74.0
+   }
+  },
+  {
+   "id": "PLAIN-2250",
+   "cluster": "PLAIN-2250",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.5,
+    "mrr@10": 0.0,
+    "depth": 83.0
+   }
+  },
+  {
+   "id": "PLAIN-2261",
+   "cluster": "PLAIN-2261",
+   "metrics": {
+    "ndcg@10": 0.7222954974312066,
+    "recall@10": 0.1,
+    "recall@100": 0.18333333333333332,
+    "mrr@10": 1.0,
+    "depth": 77.0
+   }
+  },
+  {
+   "id": "PLAIN-2271",
+   "cluster": "PLAIN-2271",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.1,
+    "mrr@10": 0.0,
+    "depth": 77.0
+   }
+  },
+  {
+   "id": "PLAIN-2281",
+   "cluster": "PLAIN-2281",
+   "metrics": {
+    "ndcg@10": 0.3562071871080222,
+    "recall@10": 1.0,
+    "recall@100": 1.0,
+    "mrr@10": 0.16666666666666666,
+    "depth": 70.0
+   }
+  },
+  {
+   "id": "PLAIN-2291",
+   "cluster": "PLAIN-2291",
+   "metrics": {
+    "ndcg@10": 0.5531464700081437,
+    "recall@10": 0.4,
+    "recall@100": 0.6,
+    "mrr@10": 1.0,
+    "depth": 78.0
+   }
+  },
+  {
+   "id": "PLAIN-2301",
+   "cluster": "PLAIN-2301",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.38461538461538464,
+    "mrr@10": 0.0,
+    "depth": 78.0
+   }
+  },
+  {
+   "id": "PLAIN-2311",
+   "cluster": "PLAIN-2311",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.0,
+    "mrr@10": 0.0,
+    "depth": 83.0
+   }
+  },
+  {
+   "id": "PLAIN-2321",
+   "cluster": "PLAIN-2321",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.0,
+    "mrr@10": 0.0,
+    "depth": 77.0
+   }
+  },
+  {
+   "id": "PLAIN-2332",
+   "cluster": "PLAIN-2332",
+   "metrics": {
+    "ndcg@10": 0.4447551423209717,
+    "recall@10": 0.041237113402061855,
+    "recall@100": 0.26804123711340205,
+    "mrr@10": 1.0,
+    "depth": 78.0
+   }
+  },
+  {
+   "id": "PLAIN-2343",
+   "cluster": "PLAIN-2343",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.0,
+    "mrr@10": 0.0,
+    "depth": 68.0
+   }
+  },
+  {
+   "id": "PLAIN-2354",
+   "cluster": "PLAIN-2354",
+   "metrics": {
+    "ndcg@10": 0.48522855511632257,
+    "recall@10": 0.4,
+    "recall@100": 0.4,
+    "mrr@10": 1.0,
+    "depth": 73.0
+   }
+  },
+  {
+   "id": "PLAIN-2364",
+   "cluster": "PLAIN-2364",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.0,
+    "mrr@10": 0.0,
+    "depth": 70.0
+   }
+  },
+  {
+   "id": "PLAIN-2375",
+   "cluster": "PLAIN-2375",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.0,
+    "mrr@10": 0.0,
+    "depth": 75.0
+   }
+  },
+  {
+   "id": "PLAIN-2386",
+   "cluster": "PLAIN-2386",
+   "metrics": {
+    "ndcg@10": 0.14201905717762703,
+    "recall@10": 0.10526315789473684,
+    "recall@100": 0.3684210526315789,
+    "mrr@10": 0.16666666666666666,
+    "depth": 80.0
+   }
+  },
+  {
+   "id": "PLAIN-2396",
+   "cluster": "PLAIN-2396",
+   "metrics": {
+    "ndcg@10": 0.06943122193677727,
+    "recall@10": 0.05555555555555555,
+    "recall@100": 0.05555555555555555,
+    "mrr@10": 0.125,
+    "depth": 69.0
+   }
+  },
+  {
+   "id": "PLAIN-2408",
+   "cluster": "PLAIN-2408",
+   "metrics": {
+    "ndcg@10": 0.4703652827859579,
+    "recall@10": 0.4,
+    "recall@100": 0.6,
+    "mrr@10": 1.0,
+    "depth": 61.0
+   }
+  },
+  {
+   "id": "PLAIN-2430",
+   "cluster": "PLAIN-2430",
+   "metrics": {
+    "ndcg@10": 0.6515606601518428,
+    "recall@10": 0.13043478260869565,
+    "recall@100": 0.3695652173913043,
+    "mrr@10": 1.0,
+    "depth": 79.0
+   }
+  },
+  {
+   "id": "PLAIN-2440",
+   "cluster": "PLAIN-2440",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.0,
+    "mrr@10": 0.0,
+    "depth": 81.0
+   }
+  },
+  {
+   "id": "PLAIN-2450",
+   "cluster": "PLAIN-2450",
+   "metrics": {
+    "ndcg@10": 0.28371255449703187,
+    "recall@10": 0.05263157894736842,
+    "recall@100": 0.23684210526315788,
+    "mrr@10": 1.0,
+    "depth": 76.0
+   }
+  },
+  {
+   "id": "PLAIN-2460",
+   "cluster": "PLAIN-2460",
+   "metrics": {
+    "ndcg@10": 0.52436151837773,
+    "recall@10": 0.0967741935483871,
+    "recall@100": 0.2903225806451613,
+    "mrr@10": 1.0,
+    "depth": 76.0
+   }
+  },
+  {
+   "id": "PLAIN-2470",
+   "cluster": "PLAIN-2470",
+   "metrics": {
+    "ndcg@10": 0.6169493171758816,
+    "recall@10": 0.0684931506849315,
+    "recall@100": 0.2876712328767123,
+    "mrr@10": 1.0,
+    "depth": 73.0
+   }
+  },
+  {
+   "id": "PLAIN-2480",
+   "cluster": "PLAIN-2480",
+   "metrics": {
+    "ndcg@10": 0.3141615110086062,
+    "recall@10": 0.16666666666666666,
+    "recall@100": 0.7222222222222222,
+    "mrr@10": 1.0,
+    "depth": 81.0
+   }
+  },
+  {
+   "id": "PLAIN-2490",
+   "cluster": "PLAIN-2490",
+   "metrics": {
+    "ndcg@10": 0.5253709329318594,
+    "recall@10": 0.17391304347826086,
+    "recall@100": 0.391304347826087,
+    "mrr@10": 1.0,
+    "depth": 72.0
+   }
+  },
+  {
+   "id": "PLAIN-2500",
+   "cluster": "PLAIN-2500",
+   "metrics": {
+    "ndcg@10": 0.34921499655334903,
+    "recall@10": 0.2857142857142857,
+    "recall@100": 0.7142857142857143,
+    "mrr@10": 0.5,
+    "depth": 81.0
+   }
+  },
+  {
+   "id": "PLAIN-2510",
+   "cluster": "PLAIN-2510",
+   "metrics": {
+    "ndcg@10": 0.8611375561264454,
+    "recall@10": 0.1956521739130435,
+    "recall@100": 0.5434782608695652,
+    "mrr@10": 1.0,
+    "depth": 67.0
+   }
+  },
+  {
+   "id": "PLAIN-2520",
+   "cluster": "PLAIN-2520",
+   "metrics": {
+    "ndcg@10": 0.2727508618893099,
+    "recall@10": 0.0821917808219178,
+    "recall@100": 0.2191780821917808,
+    "mrr@10": 0.5,
+    "depth": 77.0
+   }
+  },
+  {
+   "id": "PLAIN-2530",
+   "cluster": "PLAIN-2530",
+   "metrics": {
+    "ndcg@10": 0.968189605900524,
+    "recall@10": 0.1388888888888889,
+    "recall@100": 0.3055555555555556,
+    "mrr@10": 1.0,
+    "depth": 79.0
+   }
+  },
+  {
+   "id": "PLAIN-2540",
+   "cluster": "PLAIN-2540",
+   "metrics": {
+    "ndcg@10": 0.6669666999919894,
+    "recall@10": 0.2857142857142857,
+    "recall@100": 0.6666666666666666,
+    "mrr@10": 1.0,
+    "depth": 75.0
+   }
+  },
+  {
+   "id": "PLAIN-2550",
+   "cluster": "PLAIN-2550",
+   "metrics": {
+    "ndcg@10": 0.3012043238404192,
+    "recall@10": 0.12,
+    "recall@100": 0.28,
+    "mrr@10": 0.5,
+    "depth": 71.0
+   }
+  },
+  {
+   "id": "PLAIN-2560",
+   "cluster": "PLAIN-2560",
+   "metrics": {
+    "ndcg@10": 0.9216017310213246,
+    "recall@10": 0.42857142857142855,
+    "recall@100": 0.7142857142857143,
+    "mrr@10": 1.0,
+    "depth": 75.0
+   }
+  },
+  {
+   "id": "PLAIN-2570",
+   "cluster": "PLAIN-2570",
+   "metrics": {
+    "ndcg@10": 0.37857616540960454,
+    "recall@10": 0.075,
+    "recall@100": 0.175,
+    "mrr@10": 1.0,
+    "depth": 76.0
+   }
+  },
+  {
+   "id": "PLAIN-2580",
+   "cluster": "PLAIN-2580",
+   "metrics": {
+    "ndcg@10": 0.44411835066279837,
+    "recall@10": 0.13043478260869565,
+    "recall@100": 0.2608695652173913,
+    "mrr@10": 1.0,
+    "depth": 80.0
+   }
+  },
+  {
+   "id": "PLAIN-2590",
+   "cluster": "PLAIN-2590",
+   "metrics": {
+    "ndcg@10": 0.20177016932346975,
+    "recall@10": 0.047619047619047616,
+    "recall@100": 0.09523809523809523,
+    "mrr@10": 0.2,
+    "depth": 71.0
+   }
+  },
+  {
+   "id": "PLAIN-2600",
+   "cluster": "PLAIN-2600",
+   "metrics": {
+    "ndcg@10": 0.531121412293996,
+    "recall@10": 0.3,
+    "recall@100": 0.4,
+    "mrr@10": 1.0,
+    "depth": 66.0
+   }
+  },
+  {
+   "id": "PLAIN-2610",
+   "cluster": "PLAIN-2610",
+   "metrics": {
+    "ndcg@10": 0.34621386483180305,
+    "recall@10": 0.06557377049180328,
+    "recall@100": 0.16393442622950818,
+    "mrr@10": 0.5,
+    "depth": 73.0
+   }
+  },
+  {
+   "id": "PLAIN-2620",
+   "cluster": "PLAIN-2620",
+   "metrics": {
+    "ndcg@10": 0.5399108128142819,
+    "recall@10": 0.09090909090909091,
+    "recall@100": 0.38181818181818183,
+    "mrr@10": 1.0,
+    "depth": 80.0
+   }
+  },
+  {
+   "id": "PLAIN-2630",
+   "cluster": "PLAIN-2630",
+   "metrics": {
+    "ndcg@10": 0.7791714369672127,
+    "recall@10": 0.14583333333333334,
+    "recall@100": 0.4583333333333333,
+    "mrr@10": 1.0,
+    "depth": 75.0
+   }
+  },
+  {
+   "id": "PLAIN-2640",
+   "cluster": "PLAIN-2640",
+   "metrics": {
+    "ndcg@10": 0.5210691305045271,
+    "recall@10": 0.16666666666666666,
+    "recall@100": 0.5416666666666666,
+    "mrr@10": 1.0,
+    "depth": 77.0
+   }
+  },
+  {
+   "id": "PLAIN-2650",
+   "cluster": "PLAIN-2650",
+   "metrics": {
+    "ndcg@10": 0.601572065456638,
+    "recall@10": 0.1724137931034483,
+    "recall@100": 0.3448275862068966,
+    "mrr@10": 1.0,
+    "depth": 72.0
+   }
+  },
+  {
+   "id": "PLAIN-2660",
+   "cluster": "PLAIN-2660",
+   "metrics": {
+    "ndcg@10": 0.37850091886658266,
+    "recall@10": 0.1111111111111111,
+    "recall@100": 0.4074074074074074,
+    "mrr@10": 1.0,
+    "depth": 71.0
+   }
+  },
+  {
+   "id": "PLAIN-2670",
+   "cluster": "PLAIN-2670",
+   "metrics": {
+    "ndcg@10": 0.4887054967576193,
+    "recall@10": 0.05714285714285714,
+    "recall@100": 0.11428571428571428,
+    "mrr@10": 1.0,
+    "depth": 83.0
+   }
+  },
+  {
+   "id": "PLAIN-2680",
+   "cluster": "PLAIN-2680",
+   "metrics": {
+    "ndcg@10": 0.2705340951674102,
+    "recall@10": 0.14285714285714285,
+    "recall@100": 0.5714285714285714,
+    "mrr@10": 0.5,
+    "depth": 80.0
+   }
+  },
+  {
+   "id": "PLAIN-2690",
+   "cluster": "PLAIN-2690",
+   "metrics": {
+    "ndcg@10": 0.48471198902551854,
+    "recall@10": 0.09302325581395349,
+    "recall@100": 0.5581395348837209,
+    "mrr@10": 1.0,
+    "depth": 79.0
+   }
+  },
+  {
+   "id": "PLAIN-2700",
+   "cluster": "PLAIN-2700",
+   "metrics": {
+    "ndcg@10": 0.36417417493582804,
+    "recall@10": 0.2,
+    "recall@100": 0.7,
+    "mrr@10": 1.0,
+    "depth": 79.0
+   }
+  },
+  {
+   "id": "PLAIN-2710",
+   "cluster": "PLAIN-2710",
+   "metrics": {
+    "ndcg@10": 0.6204886361503894,
+    "recall@10": 0.19047619047619047,
+    "recall@100": 0.38095238095238093,
+    "mrr@10": 1.0,
+    "depth": 81.0
+   }
+  },
+  {
+   "id": "PLAIN-2720",
+   "cluster": "PLAIN-2720",
+   "metrics": {
+    "ndcg@10": 0.3125291152215463,
+    "recall@10": 0.08333333333333333,
+    "recall@100": 0.2777777777777778,
+    "mrr@10": 1.0,
+    "depth": 79.0
+   }
+  },
+  {
+   "id": "PLAIN-2730",
+   "cluster": "PLAIN-2730",
+   "metrics": {
+    "ndcg@10": 0.5712740148282482,
+    "recall@10": 0.20689655172413793,
+    "recall@100": 0.3448275862068966,
+    "mrr@10": 0.5,
+    "depth": 80.0
+   }
+  },
+  {
+   "id": "PLAIN-2740",
+   "cluster": "PLAIN-2740",
+   "metrics": {
+    "ndcg@10": 0.5914217674037114,
+    "recall@10": 0.1,
+    "recall@100": 0.18,
+    "mrr@10": 1.0,
+    "depth": 76.0
+   }
+  },
+  {
+   "id": "PLAIN-2750",
+   "cluster": "PLAIN-2750",
+   "metrics": {
+    "ndcg@10": 0.581707504031811,
+    "recall@10": 0.11864406779661017,
+    "recall@100": 0.3559322033898305,
+    "mrr@10": 1.0,
+    "depth": 73.0
+   }
+  },
+  {
+   "id": "PLAIN-2760",
+   "cluster": "PLAIN-2760",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.25,
+    "mrr@10": 0.0,
+    "depth": 79.0
+   }
+  },
+  {
+   "id": "PLAIN-2770",
+   "cluster": "PLAIN-2770",
+   "metrics": {
+    "ndcg@10": 0.5126208031332546,
+    "recall@10": 0.12195121951219512,
+    "recall@100": 0.4878048780487805,
+    "mrr@10": 1.0,
+    "depth": 68.0
+   }
+  },
+  {
+   "id": "PLAIN-2780",
+   "cluster": "PLAIN-2780",
+   "metrics": {
+    "ndcg@10": 0.3904342770169031,
+    "recall@10": 0.18181818181818182,
+    "recall@100": 0.5454545454545454,
+    "mrr@10": 1.0,
+    "depth": 68.0
+   }
+  },
+  {
+   "id": "PLAIN-2790",
+   "cluster": "PLAIN-2790",
+   "metrics": {
+    "ndcg@10": 0.7514899089958184,
+    "recall@10": 0.11864406779661017,
+    "recall@100": 0.23728813559322035,
+    "mrr@10": 1.0,
+    "depth": 71.0
+   }
+  },
+  {
+   "id": "PLAIN-2800",
+   "cluster": "PLAIN-2800",
+   "metrics": {
+    "ndcg@10": 0.07491210085649577,
+    "recall@10": 0.041666666666666664,
+    "recall@100": 0.125,
+    "mrr@10": 0.3333333333333333,
+    "depth": 76.0
+   }
+  },
+  {
+   "id": "PLAIN-2810",
+   "cluster": "PLAIN-2810",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.375,
+    "mrr@10": 0.0,
+    "depth": 81.0
+   }
+  },
+  {
+   "id": "PLAIN-2820",
+   "cluster": "PLAIN-2820",
+   "metrics": {
+    "ndcg@10": 0.14382143485626836,
+    "recall@10": 0.125,
+    "recall@100": 0.25,
+    "mrr@10": 0.16666666666666666,
+    "depth": 75.0
+   }
+  },
+  {
+   "id": "PLAIN-2830",
+   "cluster": "PLAIN-2830",
+   "metrics": {
+    "ndcg@10": 0.6387878864795979,
+    "recall@10": 0.3333333333333333,
+    "recall@100": 0.6666666666666666,
+    "mrr@10": 1.0,
+    "depth": 79.0
+   }
+  },
+  {
+   "id": "PLAIN-2840",
+   "cluster": "PLAIN-2840",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.058823529411764705,
+    "mrr@10": 0.0,
+    "depth": 75.0
+   }
+  },
+  {
+   "id": "PLAIN-2850",
+   "cluster": "PLAIN-2850",
+   "metrics": {
+    "ndcg@10": 0.43046186499504036,
+    "recall@10": 0.2222222222222222,
+    "recall@100": 0.3333333333333333,
+    "mrr@10": 1.0,
+    "depth": 77.0
+   }
+  },
+  {
+   "id": "PLAIN-2860",
+   "cluster": "PLAIN-2860",
+   "metrics": {
+    "ndcg@10": 1.0,
+    "recall@10": 1.0,
+    "recall@100": 1.0,
+    "mrr@10": 1.0,
+    "depth": 76.0
+   }
+  },
+  {
+   "id": "PLAIN-2870",
+   "cluster": "PLAIN-2870",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.2,
+    "mrr@10": 0.0,
+    "depth": 80.0
+   }
+  },
+  {
+   "id": "PLAIN-2880",
+   "cluster": "PLAIN-2880",
+   "metrics": {
+    "ndcg@10": 0.0945285466658181,
+    "recall@10": 0.058823529411764705,
+    "recall@100": 0.11764705882352941,
+    "mrr@10": 0.5,
+    "depth": 85.0
+   }
+  },
+  {
+   "id": "PLAIN-2890",
+   "cluster": "PLAIN-2890",
+   "metrics": {
+    "ndcg@10": 0.1285120859663631,
+    "recall@10": 0.034482758620689655,
+    "recall@100": 0.034482758620689655,
+    "mrr@10": 0.16666666666666666,
+    "depth": 80.0
+   }
+  },
+  {
+   "id": "PLAIN-2900",
+   "cluster": "PLAIN-2900",
+   "metrics": {
+    "ndcg@10": 0.14074267220463052,
+    "recall@10": 0.08333333333333333,
+    "recall@100": 0.25,
+    "mrr@10": 0.3333333333333333,
+    "depth": 74.0
+   }
+  },
+  {
+   "id": "PLAIN-2910",
+   "cluster": "PLAIN-2910",
+   "metrics": {
+    "ndcg@10": 0.20436662668128655,
+    "recall@10": 0.06666666666666667,
+    "recall@100": 0.3333333333333333,
+    "mrr@10": 0.5,
+    "depth": 80.0
+   }
+  },
+  {
+   "id": "PLAIN-2920",
+   "cluster": "PLAIN-2920",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.14285714285714285,
+    "mrr@10": 0.0,
+    "depth": 82.0
+   }
+  },
+  {
+   "id": "PLAIN-2930",
+   "cluster": "PLAIN-2930",
+   "metrics": {
+    "ndcg@10": 0.36077903708155934,
+    "recall@10": 0.07142857142857142,
+    "recall@100": 0.42857142857142855,
+    "mrr@10": 1.0,
+    "depth": 69.0
+   }
+  },
+  {
+   "id": "PLAIN-2940",
+   "cluster": "PLAIN-2940",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.22727272727272727,
+    "mrr@10": 0.0,
+    "depth": 77.0
+   }
+  },
+  {
+   "id": "PLAIN-2950",
+   "cluster": "PLAIN-2950",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.0,
+    "mrr@10": 0.0,
+    "depth": 79.0
+   }
+  },
+  {
+   "id": "PLAIN-2960",
+   "cluster": "PLAIN-2960",
+   "metrics": {
+    "ndcg@10": 0.3273949503887395,
+    "recall@10": 0.5,
+    "recall@100": 0.5,
+    "mrr@10": 0.25,
+    "depth": 83.0
+   }
+  },
+  {
+   "id": "PLAIN-2970",
+   "cluster": "PLAIN-2970",
+   "metrics": {
+    "ndcg@10": 0.1472464406872869,
+    "recall@10": 0.1111111111111111,
+    "recall@100": 0.5555555555555556,
+    "mrr@10": 0.2,
+    "depth": 82.0
+   }
+  },
+  {
+   "id": "PLAIN-2981",
+   "cluster": "PLAIN-2981",
+   "metrics": {
+    "ndcg@10": 0.508022287697525,
+    "recall@10": 0.2857142857142857,
+    "recall@100": 0.2857142857142857,
+    "mrr@10": 1.0,
+    "depth": 78.0
+   }
+  },
+  {
+   "id": "PLAIN-2991",
+   "cluster": "PLAIN-2991",
+   "metrics": {
+    "ndcg@10": 0.38685280723454163,
+    "recall@10": 0.5,
+    "recall@100": 0.5,
+    "mrr@10": 0.5,
+    "depth": 75.0
+   }
+  },
+  {
+   "id": "PLAIN-3001",
+   "cluster": "PLAIN-3001",
+   "metrics": {
+    "ndcg@10": 0.3065735963827292,
+    "recall@10": 0.5,
+    "recall@100": 0.5,
+    "mrr@10": 0.3333333333333333,
+    "depth": 72.0
+   }
+  },
+  {
+   "id": "PLAIN-3014",
+   "cluster": "PLAIN-3014",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.0,
+    "mrr@10": 0.0,
+    "depth": 86.0
+   }
+  },
+  {
+   "id": "PLAIN-3026",
+   "cluster": "PLAIN-3026",
+   "metrics": {
+    "ndcg@10": 0.3010299956639812,
+    "recall@10": 1.0,
+    "recall@100": 1.0,
+    "mrr@10": 0.1111111111111111,
+    "depth": 74.0
+   }
+  },
+  {
+   "id": "PLAIN-3037",
+   "cluster": "PLAIN-3037",
+   "metrics": {
+    "ndcg@10": 0.3071837157818931,
+    "recall@10": 0.5,
+    "recall@100": 0.75,
+    "mrr@10": 0.25,
+    "depth": 82.0
+   }
+  },
+  {
+   "id": "PLAIN-3053",
+   "cluster": "PLAIN-3053",
+   "metrics": {
+    "ndcg@10": 0.9066276098484507,
+    "recall@10": 1.0,
+    "recall@100": 1.0,
+    "mrr@10": 1.0,
+    "depth": 75.0
+   }
+  },
+  {
+   "id": "PLAIN-3063",
+   "cluster": "PLAIN-3063",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.5,
+    "mrr@10": 0.0,
+    "depth": 69.0
+   }
+  },
+  {
+   "id": "PLAIN-3074",
+   "cluster": "PLAIN-3074",
+   "metrics": {
+    "ndcg@10": 1.0,
+    "recall@10": 1.0,
+    "recall@100": 1.0,
+    "mrr@10": 1.0,
+    "depth": 76.0
+   }
+  },
+  {
+   "id": "PLAIN-3085",
+   "cluster": "PLAIN-3085",
+   "metrics": {
+    "ndcg@10": 0.6131471927654584,
+    "recall@10": 0.5,
+    "recall@100": 1.0,
+    "mrr@10": 1.0,
+    "depth": 72.0
+   }
+  },
+  {
+   "id": "PLAIN-3097",
+   "cluster": "PLAIN-3097",
+   "metrics": {
+    "ndcg@10": 0.4770382338730848,
+    "recall@10": 0.25,
+    "recall@100": 0.5,
+    "mrr@10": 1.0,
+    "depth": 76.0
+   }
+  },
+  {
+   "id": "PLAIN-3116",
+   "cluster": "PLAIN-3116",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.0,
+    "mrr@10": 0.0,
+    "depth": 73.0
+   }
+  },
+  {
+   "id": "PLAIN-3131",
+   "cluster": "PLAIN-3131",
+   "metrics": {
+    "ndcg@10": 0.5371985975216707,
+    "recall@10": 0.5,
+    "recall@100": 0.6666666666666666,
+    "mrr@10": 1.0,
+    "depth": 83.0
+   }
+  },
+  {
+   "id": "PLAIN-3141",
+   "cluster": "PLAIN-3141",
+   "metrics": {
+    "ndcg@10": 0.2996484034259831,
+    "recall@10": 0.029411764705882353,
+    "recall@100": 0.17647058823529413,
+    "mrr@10": 1.0,
+    "depth": 79.0
+   }
+  },
+  {
+   "id": "PLAIN-3151",
+   "cluster": "PLAIN-3151",
+   "metrics": {
+    "ndcg@10": 0.786071617127969,
+    "recall@10": 0.3888888888888889,
+    "recall@100": 0.7222222222222222,
+    "mrr@10": 1.0,
+    "depth": 85.0
+   }
+  },
+  {
+   "id": "PLAIN-3161",
+   "cluster": "PLAIN-3161",
+   "metrics": {
+    "ndcg@10": 0.4874697859646514,
+    "recall@10": 0.06976744186046512,
+    "recall@100": 0.3488372093023256,
+    "mrr@10": 1.0,
+    "depth": 73.0
+   }
+  },
+  {
+   "id": "PLAIN-3171",
+   "cluster": "PLAIN-3171",
+   "metrics": {
+    "ndcg@10": 0.16788429622804937,
+    "recall@10": 0.058823529411764705,
+    "recall@100": 0.11764705882352941,
+    "mrr@10": 0.3333333333333333,
+    "depth": 85.0
+   }
+  },
+  {
+   "id": "PLAIN-3181",
+   "cluster": "PLAIN-3181",
+   "metrics": {
+    "ndcg@10": 0.08514311764162098,
+    "recall@10": 0.037037037037037035,
+    "recall@100": 0.1111111111111111,
+    "mrr@10": 0.2,
+    "depth": 77.0
+   }
+  },
+  {
+   "id": "PLAIN-3191",
+   "cluster": "PLAIN-3191",
+   "metrics": {
+    "ndcg@10": 0.31892127444944457,
+    "recall@10": 0.1875,
+    "recall@100": 0.5625,
+    "mrr@10": 0.5,
+    "depth": 72.0
+   }
+  },
+  {
+   "id": "PLAIN-3201",
+   "cluster": "PLAIN-3201",
+   "metrics": {
+    "ndcg@10": 0.27977049380617386,
+    "recall@10": 0.0625,
+    "recall@100": 0.09375,
+    "mrr@10": 0.5,
+    "depth": 81.0
+   }
+  },
+  {
+   "id": "PLAIN-3211",
+   "cluster": "PLAIN-3211",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.0,
+    "mrr@10": 0.0,
+    "depth": 80.0
+   }
+  },
+  {
+   "id": "PLAIN-3221",
+   "cluster": "PLAIN-3221",
+   "metrics": {
+    "ndcg@10": 0.06425604298318155,
+    "recall@10": 0.041666666666666664,
+    "recall@100": 0.125,
+    "mrr@10": 0.16666666666666666,
+    "depth": 75.0
+   }
+  },
+  {
+   "id": "PLAIN-3231",
+   "cluster": "PLAIN-3231",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.625,
+    "mrr@10": 0.0,
+    "depth": 72.0
+   }
+  },
+  {
+   "id": "PLAIN-3241",
+   "cluster": "PLAIN-3241",
+   "metrics": {
+    "ndcg@10": 0.20382442626955757,
+    "recall@10": 0.06896551724137931,
+    "recall@100": 0.1724137931034483,
+    "mrr@10": 0.2,
+    "depth": 75.0
+   }
+  },
+  {
+   "id": "PLAIN-3251",
+   "cluster": "PLAIN-3251",
+   "metrics": {
+    "ndcg@10": 0.13956838328637602,
+    "recall@10": 0.047619047619047616,
+    "recall@100": 0.09523809523809523,
+    "mrr@10": 0.2,
+    "depth": 69.0
+   }
+  },
+  {
+   "id": "PLAIN-3261",
+   "cluster": "PLAIN-3261",
+   "metrics": {
+    "ndcg@10": 0.10673691490577927,
+    "recall@10": 0.07692307692307693,
+    "recall@100": 0.15384615384615385,
+    "mrr@10": 0.16666666666666666,
+    "depth": 72.0
+   }
+  },
+  {
+   "id": "PLAIN-3271",
+   "cluster": "PLAIN-3271",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.10204081632653061,
+    "mrr@10": 0.0,
+    "depth": 72.0
+   }
+  },
+  {
+   "id": "PLAIN-3281",
+   "cluster": "PLAIN-3281",
+   "metrics": {
+    "ndcg@10": 0.3239134396887189,
+    "recall@10": 0.038461538461538464,
+    "recall@100": 0.23076923076923078,
+    "mrr@10": 1.0,
+    "depth": 73.0
+   }
+  },
+  {
+   "id": "PLAIN-3292",
+   "cluster": "PLAIN-3292",
+   "metrics": {
+    "ndcg@10": 0.7197613398925816,
+    "recall@10": 0.7142857142857143,
+    "recall@100": 0.8571428571428571,
+    "mrr@10": 1.0,
+    "depth": 77.0
+   }
+  },
+  {
+   "id": "PLAIN-3302",
+   "cluster": "PLAIN-3302",
+   "metrics": {
+    "ndcg@10": 0.10644692083071647,
+    "recall@10": 0.05405405405405406,
+    "recall@100": 0.24324324324324326,
+    "mrr@10": 0.1111111111111111,
+    "depth": 77.0
+   }
+  },
+  {
+   "id": "PLAIN-3312",
+   "cluster": "PLAIN-3312",
+   "metrics": {
+    "ndcg@10": 0.2929764535241992,
+    "recall@10": 0.38461538461538464,
+    "recall@100": 0.8461538461538461,
+    "mrr@10": 0.3333333333333333,
+    "depth": 76.0
+   }
+  },
+  {
+   "id": "PLAIN-3322",
+   "cluster": "PLAIN-3322",
+   "metrics": {
+    "ndcg@10": 0.11004588314904008,
+    "recall@10": 0.012658227848101266,
+    "recall@100": 0.12658227848101267,
+    "mrr@10": 0.3333333333333333,
+    "depth": 80.0
+   }
+  },
+  {
+   "id": "PLAIN-3332",
+   "cluster": "PLAIN-3332",
+   "metrics": {
+    "ndcg@10": 0.6290429538149387,
+    "recall@10": 0.2857142857142857,
+    "recall@100": 0.7142857142857143,
+    "mrr@10": 1.0,
+    "depth": 68.0
+   }
+  },
+  {
+   "id": "PLAIN-3342",
+   "cluster": "PLAIN-3342",
+   "metrics": {
+    "ndcg@10": 0.7039180890341347,
+    "recall@10": 0.6666666666666666,
+    "recall@100": 1.0,
+    "mrr@10": 1.0,
+    "depth": 76.0
+   }
+  },
+  {
+   "id": "PLAIN-3352",
+   "cluster": "PLAIN-3352",
+   "metrics": {
+    "ndcg@10": 0.2130483765146811,
+    "recall@10": 0.05128205128205128,
+    "recall@100": 0.05128205128205128,
+    "mrr@10": 0.3333333333333333,
+    "depth": 79.0
+   }
+  },
+  {
+   "id": "PLAIN-3362",
+   "cluster": "PLAIN-3362",
+   "metrics": {
+    "ndcg@10": 0.57509605746283,
+    "recall@10": 0.2727272727272727,
+    "recall@100": 0.2727272727272727,
+    "mrr@10": 1.0,
+    "depth": 77.0
+   }
+  },
+  {
+   "id": "PLAIN-3372",
+   "cluster": "PLAIN-3372",
+   "metrics": {
+    "ndcg@10": 0.10860531196831713,
+    "recall@10": 0.07142857142857142,
+    "recall@100": 0.14285714285714285,
+    "mrr@10": 0.1111111111111111,
+    "depth": 83.0
+   }
+  },
+  {
+   "id": "PLAIN-3382",
+   "cluster": "PLAIN-3382",
+   "metrics": {
+    "ndcg@10": 0.4418621424073345,
+    "recall@10": 0.2857142857142857,
+    "recall@100": 0.7142857142857143,
+    "mrr@10": 1.0,
+    "depth": 84.0
+   }
+  },
+  {
+   "id": "PLAIN-3392",
+   "cluster": "PLAIN-3392",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.21739130434782608,
+    "mrr@10": 0.0,
+    "depth": 79.0
+   }
+  },
+  {
+   "id": "PLAIN-3402",
+   "cluster": "PLAIN-3402",
+   "metrics": {
+    "ndcg@10": 0.06625422345438903,
+    "recall@10": 0.07142857142857142,
+    "recall@100": 0.07142857142857142,
+    "mrr@10": 0.1111111111111111,
+    "depth": 74.0
+   }
+  },
+  {
+   "id": "PLAIN-3412",
+   "cluster": "PLAIN-3412",
+   "metrics": {
+    "ndcg@10": 0.35668014815914945,
+    "recall@10": 0.08163265306122448,
+    "recall@100": 0.1836734693877551,
+    "mrr@10": 1.0,
+    "depth": 73.0
+   }
+  },
+  {
+   "id": "PLAIN-3422",
+   "cluster": "PLAIN-3422",
+   "metrics": {
+    "ndcg@10": 0.03712651420061504,
+    "recall@10": 0.03225806451612903,
+    "recall@100": 0.45161290322580644,
+    "mrr@10": 0.125,
+    "depth": 71.0
+   }
+  },
+  {
+   "id": "PLAIN-3432",
+   "cluster": "PLAIN-3432",
+   "metrics": {
+    "ndcg@10": 0.5017289690294563,
+    "recall@10": 0.11904761904761904,
+    "recall@100": 0.19047619047619047,
+    "mrr@10": 1.0,
+    "depth": 74.0
+   }
+  },
+  {
+   "id": "PLAIN-3442",
+   "cluster": "PLAIN-3442",
+   "metrics": {
+    "ndcg@10": 0.04691422406821018,
+    "recall@10": 0.034482758620689655,
+    "recall@100": 0.06896551724137931,
+    "mrr@10": 0.14285714285714285,
+    "depth": 75.0
+   }
+  },
+  {
+   "id": "PLAIN-3452",
+   "cluster": "PLAIN-3452",
+   "metrics": {
+    "ndcg@10": 0.5535378632977889,
+    "recall@10": 0.23529411764705882,
+    "recall@100": 0.47058823529411764,
+    "mrr@10": 1.0,
+    "depth": 72.0
+   }
+  },
+  {
+   "id": "PLAIN-3462",
+   "cluster": "PLAIN-3462",
+   "metrics": {
+    "ndcg@10": 0.72891152902702,
+    "recall@10": 0.109375,
+    "recall@100": 0.484375,
+    "mrr@10": 1.0,
+    "depth": 68.0
+   }
+  },
+  {
+   "id": "PLAIN-3472",
+   "cluster": "PLAIN-3472",
+   "metrics": {
+    "ndcg@10": 0.0,
+    "recall@10": 0.0,
+    "recall@100": 0.35294117647058826,
+    "mrr@10": 0.0,
+    "depth": 71.0
+   }
+  }
+ ]
+}

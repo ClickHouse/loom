@@ -143,7 +143,8 @@ that generation and answers the new one. When another change landed first it ans
 profiles** dialog calls both operations for a collection administrator: it sends the
 generation it read as text, asks before each change and adds no check of its own.
 Approving is a person's decision, so `worker_approve` is served over HTTP, to the
-dashboard, the SDKs and the CLI, never over MCP.
+dashboard, the SDKs and the CLI, never over MCP, whose refusal names that dialog and
+`loom knowledge source worker-approve`.
 
 Both answer one `status`. `denied` covers every refusal of the caller, an unprovisioned
 mode or team access, and a collection that an unfinished namespace erasure may reach, so
@@ -400,9 +401,11 @@ the profile's own origin.
 
 A profile with a `credential` block names OAuth client credentials instead
 (`client_credentials.py`): the token endpoint's URL, the client's id and the absolute
-path of its secret file or of the private key it signs an assertion with. The block holds
-no secret, so the digest Loom stores covers paths and identifiers only, and a secret
-written in it is refused when the profile loads. The worker mints the token itself and
+path of its secret file or of the private key it signs an assertion with; or a GitHub
+App's installation token URL, the app's client id and its private key, whose signed
+assertion is the mint's bearer token, its grant refused when it holds any permission
+beyond read. The block holds no secret, so the digest Loom stores covers paths and
+identifiers only, and a secret written in it is refused when the profile loads. The worker mints the token itself and
 holds it in the process's memory alone, in one `TokenSource` per profile that every turn
 shares, until five minutes, or a fifth of its life when that is shorter, before it
 expires; the files are read again at each mint, so a rotation needs no restart. The mint
@@ -673,8 +676,9 @@ must be authorized again; `overloaded` for a full read slot; `timeout` for the d
 
 The worker keeps, indexes and logs nothing of it: the parameters, rows and credential
 leave only in the reply, and the live operation service writes no log record at any
-level. The channel holds the grant and the reply in memory for the call alone. The
-worker's credential backend keeps the audit trail it is configured to keep for the
+level. A token the worker mints from a live profile's `credential` block stays in its
+memory alone until it is minted again. The channel holds the grant and the reply in
+memory for the call alone. The worker's credential backend keeps the audit trail it is configured to keep for the
 record a `service`, `connected` or `obo` operation reads, and the upstream keeps
 whatever request logs it keeps for the one request or tool call.
 
@@ -687,6 +691,7 @@ whatever request logs it keeps for the one request or tool call.
 | Every request stays on the profile's origin, one encoded segment a value | `source_worker/tests/test_live_op_route.py::test_a_parameter_is_one_encoded_segment_on_the_profiles_host`                      |
 | No redirect is followed                                                  | `source_worker/tests/test_live_op_route.py::test_a_redirect_is_not_followed`                                                   |
 | A service record serves only its own worker, organization and profile    | `source_worker/tests/test_live_op_route.py::test_a_service_record_for_anything_else_is_denied`                                 |
+| A credential block's token is minted again past its life                 | `source_worker/tests/test_live_op_route.py::test_a_minted_token_past_its_life_is_minted_again_and_not_answered_reconnect`      |
 | A call leaves no log record and no file                                  | `source_worker/tests/test_live_op_route.py::test_a_call_leaves_no_log_record_and_no_file`                                      |
 | Loom and the worker approve an operation by one digest                   | `tests/unit/test_mcp_worker_live_op.py::test_the_digest_loom_approves_an_operation_by_is_the_workers`                          |
 | The grant signs the body's digest, the operation and its mode            | `tests/unit/test_mcp_worker_live_op.py::test_the_grant_signs_the_bodys_digest_the_operation_and_its_mode`                      |

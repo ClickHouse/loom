@@ -843,3 +843,50 @@ def test_a_general_error_location_can_follow_a_guard_or_logging(prior):
     q = "Where does AddManifest delegate manifest validation? Which function propagates the decoding error?"
     local = catalog.with_sources(sources, expected_commit=_SHA)
     assert local and local.shortlist(q, expected_commit=_SHA) == tuple(sources)
+
+
+_CONDITION_FIRST = (
+    "Which function propagates the decoding failure when a corrupt manifest in AddBundle "
+    "puts my archive into a failed state? "
+    "Locate where import delegates the task of validating that manifest, too."
+)
+
+
+@pytest.mark.parametrize(
+    "old,new,ok",
+    [
+        ("task", "work", True),
+        ("the task of ", "", True),
+        ("when", "if", True),
+        ("when", "unless", False),
+        ("manifest in", "certificate in", False),
+        ("in AddBundle", "from AddBundle", False),
+        ("puts", "never puts", False),
+        ("my archive", "my queue", False),
+        ("decoding", "encoding", False),
+        ("import", "export", False),
+        ("delegates", "never delegates", False),
+        ("validating", "decoding", False),
+        ("that manifest", "that certificate", False),
+    ],
+)
+def test_an_error_condition_binds_the_following_handoff(old, new, ok):
+    catalog, sources = _catalog()
+    query = _CONDITION_FIRST.replace(old, new)
+    assert old in _CONDITION_FIRST
+    for local in (
+        catalog.with_sources(sources, expected_commit=_SHA),
+        catalog.defer_sources(lambda *_: sources, expected_commit=_SHA),
+    ):
+        assert local and local.shortlist(query, expected_commit=_SHA) == (
+            tuple(sources) if ok else ()
+        )
+
+
+@pytest.mark.parametrize("sink", ["a.err", "other.err"])
+def test_the_embedded_input_needs_the_same_forwarded_error(sink):
+    catalog, sources = _catalog(_CALLER.replace("a.err", sink))
+    local = catalog.with_sources(sources, expected_commit=_SHA)
+    assert local and local.shortlist(_CONDITION_FIRST, expected_commit=_SHA) == (
+        tuple(sources) if sink == "a.err" else ()
+    )

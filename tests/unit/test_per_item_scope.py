@@ -12,7 +12,7 @@ from typing import Literal
 import pytest
 
 from server.core import per_item_scope
-from server.core.client_build import EARLIER_AUTOMATIC_READS, parse
+from server.core.client_build import EARLIER_AUTOMATIC_READS, PER_ITEM_RELEASE, parse
 from server.core.per_item_scope import (
     BULK_LIMIT,
     RECALL_LIMIT,
@@ -177,17 +177,21 @@ def _own_kept(cls: CensusClass | None, sent: per_item_scope.Sent, **facts: objec
     return resolve(cls, sent, RequestFacts(**{**base, **facts})).own_kept  # type: ignore[arg-type]
 
 
-def test_an_automatic_read_that_checks_items_by_a_person_carries_its_kept_rows() -> None:
+def test_an_automatic_read_that_serves_its_own_per_item_rows_carries_its_kept_rows() -> None:
     ana = ANA
     assert _own_kept(READ, True) == ana
     assert _own_kept(BULK, True) == ana
     assert _own_kept(RECALL, True) == ana
-    # A kept row's label carries items: a read that checks none could serve no such row,
-    # so it does not pay for the term.
-    assert _own_kept(BULK, "own") is None
-    assert _own_kept(READ, "own") is None
-    assert _own_kept(BULK, None) is None
+    # A kept row is a per-item row the caller's writer wrote: a read that serves its own
+    # such rows serves it.
+    assert _own_kept(BULK, "own") == ana
+    assert _own_kept(READ, "own") == ana
+    assert _own_kept(RECALL, "own") == ana
+    assert _own_kept(BULK, None) == ana
+    # A read that serves no per-item row could serve no such row, so it does not pay for the
+    # term.
     assert _own_kept(READ, False) is None
+    assert _own_kept(BULK, False) is None
     assert _own_kept(RECALL, None) is None
     assert _own_kept(RENDERED, True) is None
     # Nor does a read the client did not make on its own, or one by a caller whose writes
@@ -195,6 +199,33 @@ def test_an_automatic_read_that_checks_items_by_a_person_carries_its_kept_rows()
     assert _own_kept(READ, True, automatic=False) is None
     assert _own_kept(READ, True, transport="mcp", automatic=False) is None
     assert _own_kept(READ, True, own_kept=None) is None
+
+
+def test_an_earlier_client_s_read_that_sends_no_field_carries_its_kept_rows() -> None:
+    """An earlier release's store marks no read and sends no field: its reads of its own rows
+    read its kept saves back as this release's automatic reads do. Fails when a read of this
+    release's build, an MCP tool call, a read that sends the field, one that serves no
+    per-item row, a deliberate read of another op or a dashboard session's read takes the
+    term."""
+    earlier = {"automatic": False, "build": parse("loom-py/1.4.2")}
+    assert _own_kept(BULK, None, **earlier) == ANA
+    assert _own_kept(BULK, None, op="memory.bulk_get", **earlier) == ANA
+    assert _own_kept(READ, None, op="memory.get", **earlier) == ANA
+    # No build, as the Java SDK sends.
+    assert _own_kept(BULK, None, automatic=False) == ANA
+    # A read built on the store's reads is one the caller chose to make.
+    assert _own_kept(READ, None, op="procedure.list", **earlier) is None
+    assert _own_kept(BULK, None, op="memory.keys", **earlier) is None
+    current = parse(f"loom-py/{PER_ITEM_RELEASE['loom-py']}")
+    assert _own_kept(BULK, None, automatic=False, build=current) is None
+    assert _own_kept(READ, None, op="memory.get", automatic=False, transport="mcp") is None
+    assert _own_kept(BULK, "own", **earlier) is None
+    assert _own_kept(READ, True, **earlier) is None
+    assert _own_kept(RECALL, None, **earlier) is None
+    # No store reads through a dashboard session, which names no build: the previous
+    # release's dashboard sends no field.
+    assert _own_kept(BULK, None, automatic=False, caller_kind="dashboard") is None
+    assert _own_kept(READ, None, op="memory.get", automatic=False, caller_kind="dashboard") is None
 
 
 def test_nothing_bound_serves_nothing_and_counts_nothing(unbound: None) -> None:
@@ -239,31 +270,52 @@ def test_the_entry_names_the_callers_own_sections_it_served(unbound: None) -> No
 
 
 @pytest.mark.parametrize(
-    ("scope", "checks_rows"),
+    ("scope", "serves", "checks_rows"),
     [
-        (resolve(RECALL, "own", PACK), True),
-        (resolve(RECALL, False, PACK), True),
-        (resolve(BULK, True, LIST), False),
+        (resolve(RECALL, "own", PACK), True, True),
+        (resolve(RECALL, False, PACK), True, True),
+        (resolve(BULK, True, LIST), True, False),
+        (resolve(BULK, True, LIST), False, True),
     ],
-    ids=["own", "false", "true, clamped"],
+    ids=["own", "false", "true, clamped", "true, a count"],
 )
 def test_a_read_that_checks_its_rows_items_checks_rows_alone_where_none_is_served(
-    scope: PerItemScope, checks_rows: bool, unbound: None
+    scope: PerItemScope, serves: bool, checks_rows: bool, unbound: None
 ) -> None:
-    """Every item its check admits, under no collection limit and counting nothing; a
-    request that serves documents still reads as one that serves them, and marks."""
+    """Every item its check admits and every row it admits, so a label scope render reads
+    them whatever rows the request serves (`rows_served`), under no collection limit and
+    counting nothing; a request that serves documents still reads as one that serves them,
+    and marks, unless the read serves none of the rows it checks (a count), which carries
+    nothing it notes to the request's answer."""
     sets = frozenset({("team~derived", 7)})
     per_item_scope.bind(scope)
-    with per_item_scope.checking_rows(sets):
+    with per_item_scope.checking_rows(sets, serves=serves):
         held = per_item_scope.current()
+        assert per_item_scope.rows_served() is Rows.ADMITTED
+        per_item_scope.note_uncounted()
+    assert per_item_scope.uncounted() is serves
     assert (held.items, held.rows, held.clamp, held.counts) == (
         Items.ADMITTED,
-        scope.rows,
+        Rows.ADMITTED,
         frozenset(),
         False,
     )
     assert (held.checks_rows, held.checked_sets) == (checks_rows, sets)
     assert per_item_scope.current() == scope
+
+
+def test_a_listings_rows_count_beside_the_items_left_out(unbound: None) -> None:
+    """Fails when the rows a listing's total leaves out are not counted beside the items
+    the request's other reads left out, or are dropped with the block that counted them."""
+    per_item_scope.bind(resolve(BULK, "own", LIST))
+    per_item_scope.note_left_out([("acl-1", "doc://a")])
+    with per_item_scope.bound(resolve(BULK, "own", LIST)):
+        per_item_scope.note_left_out(rows=2)
+    entry = per_item_scope.applied_entry()
+    assert entry is not None and (entry.served, entry.left_out) == (
+        {"items": "none", "rows": "own"},
+        3,
+    )
 
 
 def test_a_failed_count_names_no_number(unbound: None) -> None:
@@ -326,6 +378,57 @@ def test_a_block_binding_ends_with_the_block(unbound: None) -> None:
     with per_item_scope.bound(scope):
         assert per_item_scope.current() is scope
     assert per_item_scope.current() == per_item_scope.UNBOUND
+
+
+def test_what_a_block_counts_is_the_requests(unbound: None) -> None:
+    """Fails when a read the request makes under a scope of its own (a profile's sections,
+    a snapshot) drops what it counted, the limit it named or a count that failed with its
+    block: the answer would read as exact, or as left alone by a limit."""
+    clamped = resolve(BULK, True, LIST)
+    per_item_scope.bind(clamped)
+    with per_item_scope.bound(clamped):
+        per_item_scope.note_left_out([("acl-1", "doc://a")])
+        per_item_scope.note_clamped(BULK_LIMIT)
+    assert per_item_scope.applied_entry() == Applied(
+        field="include_per_item",
+        requested=True,
+        served={"items": "admitted", "rows": "admitted"},
+        setting=BULK_LIMIT,
+        reason="clamped",
+        left_out=1,
+    )
+    # A block whose scope counts nothing still fails the request's count.
+    with per_item_scope.bound(PerItemScope(Items.ADMITTED, ADMITTED)):
+        per_item_scope.note_uncounted()
+    entry = per_item_scope.applied_entry()
+    assert entry is not None and entry.left_out is None
+
+
+async def test_a_block_reads_the_collection_limits_of_its_request(unbound: None) -> None:
+    """Fails when a block bound inside a request reads a collection's limits again: a limit
+    changed between the two reads would clamp one answer by both values."""
+    loop = asyncio.get_running_loop()
+    per_item_scope.bind(resolve(RECALL, True, PACK))
+    per_item_scope.limits_read()[("acme", "c")] = read = loop.create_future()
+    with per_item_scope.bound(resolve(RECALL, True, PACK)):
+        assert per_item_scope.limits_read()[("acme", "c")] is read
+        per_item_scope.limits_read()[("acme", "d")] = loop.create_future()
+    assert set(per_item_scope.limits_read()) == {("acme", "c"), ("acme", "d")}
+
+
+def test_a_set_of_rows_left_out_counts_once_and_marks_each_read_that_counts_rows(
+    unbound: None,
+) -> None:
+    """Fails when a scope taken again by a read that counts rows (`counting_rows`) after a
+    read that does not leaves the request uncounted, or when its documents count twice."""
+    per_item_scope.bind(resolve(BULK, True, LIST))
+    documents = frozenset({("acl-1", "doc://a"), ("acl-1", "doc://b")})
+    per_item_scope.note_rows_left_out(documents)
+    assert per_item_scope.applied_entry() is None
+    with per_item_scope.counting_rows():
+        per_item_scope.note_rows_left_out(documents)
+    entry = per_item_scope.applied_entry()
+    assert entry is not None and entry.left_out == 2
 
 
 @pytest.mark.parametrize(

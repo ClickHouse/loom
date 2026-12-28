@@ -1408,9 +1408,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
     the opt-outs by file and function, and whether each is unconditional, of
     `row_in_scope` and its wrappers and of `CachedGate` and the helpers that
     build one (`hides_answer=False`, or `unverified=`, the `degraded` entry a gate
-    over namespaces Loom finds notes instead of marking). A
-    direct `row_reach`, `restricted_verdict` or `readable_among` call outside `authz`,
-    or a `CachedGate.verdict` or `verdict_without_reach` call in a module that names
+    over namespaces Loom finds notes instead of marking). A direct `row_reach`,
+    `reach_among`, `restricted_verdict` or `readable_among` call outside `authz`, or a
+    `CachedGate.verdict` or `verdict_without_reach` call in a module that names
     `CachedGate`, marks nothing unless its function calls `note_answered_unverified`, on
     some path."""
     import ast
@@ -1425,7 +1425,7 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         text = path.read_text()
         tree = ast.parse(text)
         rel = str(path.relative_to(REPO_ROOT))
-        three_way = {"row_reach", "restricted_verdict", "readable_among"}
+        three_way = {"row_reach", "reach_among", "restricted_verdict", "readable_among"}
         if "CachedGate" in text:  # the gate's own: other modules name a `verdict` of theirs
             three_way |= {"verdict", "verdict_without_reach"}
         for fn in ast.walk(tree):
@@ -1454,6 +1454,7 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
                     "private_candidates_visible_in",
                     "reach",
                     "reviews_for",
+                    "writes_target",
                 }:
                     continue  # fmt: skip
                 for kw in call.keywords:
@@ -1490,6 +1491,12 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # admitted by the call's own namespace check first: a card whose grant cannot be read
         # is left out, `identity: composite_reach_unverified`)
         ("server/knowledge/app/composites.py", "cards", never),
+        # (the other registrations of a source's upstream, which an add's `already_registered`
+        # warning and a source's overlaps name where the caller reads their namespace and only
+        # count elsewhere: `identity: source_registrations_unverified` and
+        # `identity: source_overlaps_unverified`)
+        ("server/knowledge/app/source_covering.py", "warning_for", never),
+        ("server/knowledge/app/overlap.py", "shown", never),
         # (the namespaces a coding session's rows lie in, that a listing names or else the
         # caller's runs', or the one a lookup of a request's receipts names:
         # `identity: session_reach_unverified`; a receipt, listing or lookup an unverified
@@ -1514,11 +1521,15 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/memory/app/decision_trust.py", "_reads", never),
         # (the session start's out-of-date slot: none, and every memory stays in the pack)
         ("server/memory/app/event_ref_reads.py", "out_of_date_slot", never),
+        # (the session start's count of the person's kept rows: a target whose grant cannot
+        # be read leaves no `kept`, `context.pack: kept_dropped`, and the pack whole)
+        ("server/memory/app/kept_count.py", "kept_count", never),
         # The memory is readable without guidance about its supporting source.
         ("server/memory/app/use_guidance.py", "_readable_documents", never),
         # A label set that names a namespace whose grant cannot be read hides the derived
-        # shadow rows that carry the set, and marks the request the server's.
-        ("server/auth/namespace_labels.py", "_admission", cond),
+        # shadow rows that carry the set; the check's one caller, `_admission`, marks the
+        # request the server's.
+        ("server/auth/namespace_labels.py", "_gate_check", never),
         # (the targets a lapse dry run lists and its confirm hashes, which Loom finds itself:
         # one whose grant cannot be read leaves no trace in the reply and marks the request
         # the server's)
@@ -1566,6 +1577,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # An id's holder, an in-use name or a soft-deleted namespace a caller registers
         # again: an unverified verdict marks.
         ("server/memory/app/id_namespace.py", "_verdicts", cond),
+        # (a row read by id that only an open publication request may let the caller read:
+        # an unverified verdict with no request admitting the row answers as for a missing
+        # row and marks)
+        ("server/memory/app/id_namespace.py", "requested_only", cond),
         # (the namespaces of rows a person erasure's requester added: an unverified verdict
         # marks, and `degraded` names it: `erasure: added_rows_unchecked`)
         ("server/erasure/app/speaker_added.py", "_reads", cond),
@@ -1589,6 +1604,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # The admin check of a live operation draft's approval, which answers as for a
         # missing draft: an unverified verdict marks.
         ("server/live/app/proven.py", "approve_draft", cond),
+        # The admin check of a delete of a row that reads for nobody, which answers as for a
+        # missing row: an unverified verdict marks.
+        ("server/memory/app/items_gone.py", "_may_delete", cond),
         # The admin check of the read receipts of a namespace an `audit.reads` call names:
         # an unverified verdict refuses and marks.
         ("server/insights/app/reads.py", "_admin_on", cond),
@@ -1654,6 +1672,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A read's label view lists the lapsed removals Loom finds itself: one whose
         # namespace's reach cannot be read is left out, and the row is served whole.
         ("server/memory/app/labels.py", "view_of", never),
+        # A read's label view is served either way; the writer check of a row's target picks
+        # whether it offers Publish and Share, which a check that cannot be read leaves off.
+        ("server/memory/app/disclosure.py", "row_facts", never),
         # A declassify's role checks, a dropped namespace, the readers of a target's
         # Declared complete writes and the namespaces a list names: a refusal or a hidden
         # name an unread grant decided marks the request the server's.

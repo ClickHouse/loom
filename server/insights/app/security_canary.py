@@ -301,8 +301,8 @@ class _Tokens:
     # Viewer on `mirror_ns`, a fresh mirror name: only the mirror rule refuses its search.
     mirror: str
     mirror_ns: str
-    # The jtis `_retire` revokes when the round ends: the probe, setup, document and
-    # mirror tokens' (the revoked token's already is).
+    # The jtis `_retire` revokes when the round ends: every token's. The revoked token's
+    # is among them, since its revocation as the round starts can fail.
     minted: tuple[str, ...]
     expires_at: datetime
 
@@ -336,7 +336,7 @@ def _mint(
         revoked_jti=revoked,
         mirror=one({mirror_ns: "viewer"}, mirror, bot_flags=flags),
         mirror_ns=mirror_ns,
-        minted=(probe, setup, document, mirror),
+        minted=(probe, setup, document, revoked, mirror),
         expires_at=utc_now() + timedelta(seconds=ttl),
     )
 

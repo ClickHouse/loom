@@ -462,6 +462,11 @@ hub, ranked entity or community, no memory by a shared entity, and no graph-mode
 boost of a search. Its identity answers each name as written, and `entity.decide` answers 503 `identity_unavailable`
 ([labels](../architecture/labels.md#derived-rows)).
 
+A row whose label carries a per-item item and a row kept for a person because it drew on one are such labelled rows
+([per-item entries](../architecture/labels.md#per-item-entries)). Neither adds a name, alias, pair or relation to the
+graph, so `loom entity-export`, which reads the store under no reader's check and writes a file anyone it is handed to
+reads, holds nothing drawn from either, with `--all` and `--no-identity` too.
+
 The `entity_communities` worker, `loom entity-export` and `memory.consolidate` read the namespace's whole identity:
 every join of the alias map and every decision in force, the decisions read with sequential consistency in the
 read-your-writes window after a decision. The communities pass reads each pair between the display names of its two

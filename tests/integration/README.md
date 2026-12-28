@@ -24,13 +24,14 @@ LOOM_BASE_URL=http://localhost:7777 pytest tests/integration -q \
   --ignore=tests/integration/test_per_item_reads.py \
   --ignore=tests/integration/test_collection_per_item_limits.py \
   --ignore=tests/integration/test_sdk_per_item_recall.py \
+  --ignore=tests/integration/test_per_item_census.py \
   --ignore=tests/integration/test_cross_principal_leakage.py \
   --ignore=tests/integration/test_read_scope_isolation.py
 ```
 
 The CI job (`.github/workflows/ci.yml`, job `integration`) sets these
 variables. Use it as the reference environment. The signed mirror search and list
-HTTP modules, the per-item read and limit modules and the SDK's per-item recall module
+HTTP modules, the per-item read, census and limit modules and the SDK's per-item recall module
 require the authenticated profile and assert that prerequisite. CI runs them in its
 auth-on isolation steps under both storage authorities; the ordinary profile above
 excludes them rather than weakening their permission assertions. The two

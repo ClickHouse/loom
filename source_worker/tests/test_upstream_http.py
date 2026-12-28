@@ -1,6 +1,7 @@
 """The pinned HTTP call to an upstream origin: the class an answer keeps, what a
-request carries, the headers it sets over a caller's, the deadline that bounds the
-whole call, and when each request of a mapped reader starts and ends (`Spacing`)."""
+request carries, the headers it sets over a caller's, its credential headers among them,
+the deadline that bounds the whole call, and when each request of a mapped reader starts
+and ends (`Spacing`)."""
 
 from __future__ import annotations
 
@@ -117,6 +118,25 @@ async def test_a_header_the_call_sets_replaces_a_callers_in_any_spelling() -> No
     assert ("authorization", f"Bearer {TOKEN}") in sent
     assert ("content-type", "application/json") in sent
     assert len(sent) == len({name for name, _ in sent})
+
+
+async def test_credential_headers_replace_a_callers_and_are_not_sent_again() -> None:
+    """Fails when a credential header is sent beside a caller's header of its name in
+    another spelling, a bearer token goes with them, or a 401 to them is asked again."""
+    site = Origin(lambda request: json_answer({}, 401))
+    answer = await _origin(site).request(
+        "GET",
+        "/v1/pages",
+        limit=100,
+        deadline=_soon(),
+        headers={"x-api-key": "acme-fixed", "accept": "application/json"},
+        credential_headers={"X-Api-Key": TOKEN},
+    )
+    assert answer.status == 401
+    (request,) = site.requests
+    assert request.headers.get_list("x-api-key") == [TOKEN]
+    assert request.headers["accept"] == "application/json"
+    assert "authorization" not in request.headers
 
 
 async def test_each_wait_of_a_call_ends_by_its_bound_or_the_deadline() -> None:

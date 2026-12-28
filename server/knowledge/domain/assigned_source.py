@@ -80,13 +80,13 @@ OWNER_WEBHOOK_MIGRATION: Final = 418
 
 
 # The start of every assigned source's addresses.
-_COPY_ADDRESSES = "source-doc:"
+COPY_ADDRESSES = "source-doc:"
 
 
 def assigned_prefix(source_id: str) -> str:
     """The start of every address one assigned source's copies live at: one key range of
     `loom.documents`, so what the source owns is found by its id, never by its name."""
-    return f"{_COPY_ADDRESSES}{source_id}:"
+    return f"{COPY_ADDRESSES}{source_id}:"
 
 
 def is_copy_address(source_uri: str) -> bool:
@@ -94,13 +94,13 @@ def is_copy_address(source_uri: str) -> bool:
     whichever source's. A worker's copy is written there and never moved, so a document
     at any other address is no worker's copy; one a member wrote may be at such an
     address, so the row's actor still decides."""
-    return source_uri.startswith(_COPY_ADDRESSES)
+    return source_uri.startswith(COPY_ADDRESSES)
 
 
 def _copies_sql(params: dict[str, Any]) -> str:
     """`is_copy_address` as a term over the column `source_uri`, its one value set in
     `params` under `wh_prefix`, the name every withheld term binds it to."""
-    params["wh_prefix"] = _COPY_ADDRESSES
+    params["wh_prefix"] = COPY_ADDRESSES
     return "startsWith(source_uri, {wh_prefix:String})"
 
 
@@ -117,19 +117,21 @@ def copy_source_id(source_uri: str) -> str:
     """The source id a copy address names: the 36 characters after the start every
     assigned source's addresses share; '' for any other address and for one too short
     to hold an id."""
-    start = len(_COPY_ADDRESSES)
+    start = len(COPY_ADDRESSES)
     if not is_copy_address(source_uri) or len(source_uri) < start + _SOURCE_ID_LENGTH:
         return ""
     return source_uri[start : start + _SOURCE_ID_LENGTH]
 
 
-def copy_source_sql(params: dict[str, Any], *, start: str = "copy_start") -> str:
-    """`copy_source_id` as an expression over the column `source_uri`, with its one
+def copy_source_sql(
+    params: dict[str, Any], *, start: str = "copy_start", column: str = "source_uri"
+) -> str:
+    """`copy_source_id` as an expression over the address column `column`, with its one
     value set in `params` under the name `start`. An address that is no copy address
-    gives other characters, so a statement that uses it also holds `source_uri` to the
+    gives other characters, so a statement that uses it also holds the column to the
     copy addresses."""
-    params[start] = len(_COPY_ADDRESSES) + 1
-    return f"substring(source_uri, {{{start}:UInt8}}, {_SOURCE_ID_LENGTH})"
+    params[start] = len(COPY_ADDRESSES) + 1
+    return f"substring({column}, {{{start}:UInt8}}, {_SOURCE_ID_LENGTH})"
 
 
 _Pairs = list[tuple[str, str]]
@@ -528,6 +530,7 @@ def _with_option(row: KnowledgeSource, key: str, value: Any) -> KnowledgeSource:
 
 __all__ = [
     "ASSIGNMENT",
+    "COPY_ADDRESSES",
     "DEFAULT_MAX_DOCUMENTS",
     "MAX_ASSIGNED_DOCUMENTS",
     "MAX_ASSIGNED_ITEMS",

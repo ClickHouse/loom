@@ -163,6 +163,7 @@ async def test_a_batch_copy_writes_each_moves_chunks_and_index_rows_at_its_new_v
         dim=WIDTH,
         stamp=(30, 90, 7),
         created_at=AT,
+        table="loom.chunk_vectors",
         ch=ch,  # type: ignore[arg-type]
     )
     assert await chunks.copy_revisions("o", "ns", MOVES, stamp=(30, 90, 7), created_at=AT, ch=ch)  # type: ignore[arg-type]

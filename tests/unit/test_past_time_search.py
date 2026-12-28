@@ -18,6 +18,8 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import past_time as reads
 from server.memory.app.search import past_time
+from server.memory.domain.search_sql import _build_where
+from server.memory.domain.search_types import SearchQuery
 from server.memory.store import past_time_search as store
 from server.memory.store.past_time import KeyId, ScopeQuery
 from server.memory.store.past_time_search import Candidate, SearchSet
@@ -449,6 +451,29 @@ _SHADOW = naming.shadow_of("n")
 _SHADOWED = LabelScope(targets=("n",), unheld={"n": ("gone",)}, shadows={_SHADOW: (7,)})
 
 
+def test_the_vector_leg_ranks_none_of_the_readers_own_per_item_rows() -> None:
+    """Fails when a search at another time ranks the vector of a row the caller wrote
+    under a set it reads on its own rows alone: the as-of set and the leg's other
+    statements serve none of them, so such a row would take a candidate's place, be
+    dropped, and cost a read of the shadow's memory rows."""
+    own = LabelScope(targets=("n",), own_only={_SHADOW: frozenset({8})}, own_actor="sa:x")
+    sql, params = store.vector_leg(_as_of(), "o", "n", "m", [0.1, 0.2], 60, label=own)
+    assert "FROM loom.memory FINAL" not in sql and _SHADOW not in params.values()
+    # Today's fact leg lets the same rows in, by their memory row.
+    today = SearchQuery(
+        org="o",
+        namespace="n",
+        scope="private",
+        agent="*",
+        embedding_model="m",
+        query_vec=[0.1],
+        top_k=10,
+        label=own,
+    )
+    where, _ = _build_where(today)
+    assert any("FROM loom.memory FINAL" in term for term in where)
+
+
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_the_stored_vectors_read_answers_a_text_asked_for_that_has_its_vector() -> None:
     """On clickhouse-local against `loom.memory_embeddings`: of the versions asked for,
@@ -795,6 +820,34 @@ def _sessions_held(
     monkeypatch.setattr(reads.store, "version_rows", _version_rows)
     monkeypatch.setattr(store, "candidates", _candidates)
     return read
+
+
+async def test_historical_snippets_share_the_whole_value_scan_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    value = "Preamble. " * 7_000 + "Use retry_delay."
+    kept = [
+        (key, row.model_copy(update={"value": value, "tags": ["kind:summary"]}))
+        for key, row in _session_rows(_days(2))
+    ]
+    _sessions_held(monkeypatch, kept)
+    asked = MemorySearchInput(
+        org="o",
+        namespace="ns",
+        agent="a",
+        query="retry_delay",
+        top_k=2,
+        known_as_of=NOW,
+        snippet_chars=80,
+        short_summaries=True,
+    )
+    with degradations.unit():
+        out = await past_time.search_at(asked, INSTANTS)
+    first, second = out.results
+    assert "Use retry_delay." in first.content_excerpt
+    assert second.content_excerpt == value[:79] + "…"
+    assert all(hit.body_truncated and hit.next.startswith("memory.get(") for hit in out.results)
+    assert all(f'version="{hit.version}"' in hit.next for hit in out.results)
 
 
 async def test_a_row_the_cap_leaves_out_is_not_read_and_leaves_no_record(

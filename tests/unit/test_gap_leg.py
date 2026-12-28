@@ -242,7 +242,9 @@ async def test_the_gap_leg_merges_into_the_graphs_keys_as_into_the_scan(
 
     async def plan() -> memory_vector_leg.MemoryLegPlan:
         leg = LegPlan("n", "hnsw", count=vi.CANDIDATE_FLOOR)
-        return memory_vector_leg.MemoryLegPlan(leg, "codes_first", (("a", "u", "-", "k"),), True)
+        return memory_vector_leg.MemoryLegPlan(
+            leg, "codes_first", (("a", "u", "-", "k"),), True, scope="shared"
+        )
 
     async def keyed_sql() -> str:
         return "graph"

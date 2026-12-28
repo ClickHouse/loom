@@ -1120,10 +1120,14 @@ async def downgrade_consolidated_dependents(
     A source survives while any version of it is live under either name, whoever
     deletes: what a delete removes never depends on what its caller reads. `served`, a
     request's label condition of one stored row (`label_scope.admits`), picks the
-    summaries counted: those it keeps. With `leave_served` those are left as they are,
-    for a delete that answered as for a missing key and so may change no row its caller
-    reads. Returns (tombstoned, downgraded), the rows written (with `served`, those it
-    keeps). Best effort; the caller never fails on it."""
+    summaries counted: those it keeps. With `leave_served` those are left as they are, so
+    removing versions its caller is not served changes no row the caller reads: for a
+    delete that answered as for a missing key, for a delete of the caller's own kept row,
+    which answers `tombstoned: true`, that took such versions first while a version of the
+    key stays live, and for a delete that took such versions first and whose removal of
+    the kept row then raised, whatever stays live.
+    Returns (tombstoned, downgraded), the rows written (with `served`, those it keeps).
+    Best effort; the caller never fails on it."""
     ch = ch or _default_client()
     written: set[IdentityKey] = set()
     tombstoned = downgraded = 0

@@ -6,8 +6,8 @@ one document. Loom reads a shared, group, list or resource mailbox and refuses a
 that is or was a person's. Each mailbox is decided again at registration, at every change
 of the source's mail fields and at every pass. At a pass the claim names each mailbox the
 guard does not admit as withheld and counts each refused one, such as the mailbox of a
-person found after the source was registered. The worker's mapped reader reads no thread by
-mailbox, so withholding a mailbox does not change which threads a pass reads.
+person found after the source was registered, and no thread of it is stored: the mailbox
+stops syncing and keeps the threads it holds ([Threads](#threads)).
 
 ## Register a mail source
 
@@ -80,8 +80,9 @@ A pending mailbox is stored, and every claim names it withheld until its evidenc
 it. A refused one stops the call: the answer is 422 `VALIDATION_FAILED` with the first
 refused mailbox's `reason`, and `mailboxes` names each refused mailbox's address, rule and
 text, never whose address matched. At a pass a mailbox refused since its registration is
-named withheld, and the copies already kept stay as they are; which threads the pass reads
-does not change ([Evidence from the worker](#evidence-from-the-worker)).
+named withheld: the worker sends none of its threads, a put of one is refused, and the
+threads already kept stay as they are until an admin removes them. The card shows the
+mailbox with its rule's line.
 
 ## Evidence from the worker
 
@@ -113,11 +114,17 @@ A claim names each mailbox with why it is withheld (`withheld`: `""` for one the
 reads, `mailbox_pending`, `mailbox_unmapped` or `mailbox_refused:<rule>`), once the server
 lists `mail_sources` among its `server_features`. The worker reads the evidence of every
 mailbox the mapping names at every pass, withheld or not, so a pending mailbox's evidence
-arrives; its mapped reader reads no thread by mailbox, so `withheld` does not change which
-documents the mapping's listing reads. The turn's last commit reports the evidence
+arrives, and sends no thread from a mailbox the claim withholds. The turn's last commit
+reports the evidence
 (`mailbox_evidence`). A mapped reader whose mapping has no `mailboxes` block reports none
-of them, so each is `mailbox_unmapped`; a reader that reads no mailbox evidence, such as a
-table or push profile, sends none, and each mailbox stays `mailbox_pending`. An evidence
+of them, so each is `mailbox_unmapped`. A table profile and a push session read no
+directory: each reports every mailbox the claim names with no type and no credential
+reach, so the guard admits one only once a person holding admin on the namespace
+acknowledges the credential and attests the mailbox
+([Attestations and the acknowledgement](#attestations-and-the-acknowledgement)); until
+then it is withheld `mailbox_refused:credential_too_wide`, then
+`mailbox_refused:mailbox_evidence_missing`. A push session reports them on its last
+commit, so its threads are taken from the session after. An evidence
 read that fails for every mailbox at once (a timeout, a rate limit, a tool whose
 definition changed) ends the turn with its error before any document is read, and the
 server keeps the evidence it holds. A turn that ends `access_revoked` stores no evidence:
@@ -127,6 +134,42 @@ A mailbox's evidence and verdict are kept in the source's sync state, never a pe
 address. When that commit could not read every person store, the state says so, and list
 and inspect show each mailbox not checked (`person_stores_unread`) until a commit reads
 them all.
+
+## Threads
+
+A thread is one document, sent as an email thread's record: the mailbox it was read from,
+the conversation id and the messages ([the record](document-worker-as-a-service.md#an-email-threads-record)).
+A mapped worker reads it through its mapping's `fetch.thread` block, a table profile from
+a row whose body column holds the messages, and a push session takes it as
+`shape="email_thread"`. Loom composes each thread with the mail composer: a turn per
+message, quoted history and signatures left out, automated mail left out and counted, and
+a long thread continued in parts, each citing the part before it.
+
+Each sender and visible recipient is a participant of the thread's turn map by email, so a
+person erasure by address takes their messages' words, their name and address on the
+thread's head line, and, when the mailbox turns out to be theirs, the copy's `mailbox`
+([speaker erasure](../architecture/speaker-erasure.md)). A copy holds the `mailbox` only
+when a participant has that address, and a later part of a long thread is by the sender
+of its own first message, so no copy names a person its turn map does not. A thread that
+reached the mailbox only by Bcc, a redirect, or a group or alias that includes it holds no
+`mailbox` on any part.
+
+Each put checks the thread's mailbox before anything of it is composed, as the claim
+decides it, on the evidence the source holds and on the person stores read again: a
+thread from a mailbox the source does not name answers `mailbox_refused` with the rule
+`mailbox_unnamed`, and one from a pending or refused mailbox with that mailbox's rule.
+Nothing of it is written or logged, and the turn counts it `mailbox_refused`, which the
+source's pass history adds to the pass's withheld documents. So a put that races the pass
+that refuses its mailbox is refused too. A thread is taken only once
+every live process composes email threads: until then the claim does not list
+`email_thread_put`, the worker counts each thread `withheld_n1`, and a put of one answers
+503 `OVERLOADED` (`rollout_incomplete`).
+
+The metric `loom.knowledge.mail_threads` counts each thread put, and each `put_batch`
+entry of one, by `outcome`: `written`, `unchanged`, `mailbox_refused`, `invalid_format`
+or another put status. A put answered with an error, such as the 503 before every live
+process composes email threads, counts none, nor does an entry that answers `failed` or
+`not_attempted`. It names no mailbox, org or namespace.
 
 ## Attestations and the acknowledgement
 

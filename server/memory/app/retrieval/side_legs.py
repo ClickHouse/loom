@@ -152,6 +152,7 @@ async def _lexical_recall_fallback(
                 session_id=str(r.get("session_id") or ""),
                 identity=row_identity(r),
                 row_namespace=row_namespace(r),
+                status=str(r.get("status") or ""),
                 version=int(r.get("version") or 0),
                 content_sha256=hash_text(r.get("content_sha256")),
                 # The row's tags ride so the post-fusion belt
@@ -267,7 +268,7 @@ async def _search_memory_records(
     # is not served.
     where = [
         "r.org = {org:String}",
-        names_sql(q, params, alias="r"),
+        names_sql(q, params, alias="r", table=""),
         "r.status = 'active'",
         "r.tombstoned_at IS NULL",
     ]
@@ -588,6 +589,7 @@ async def _fetch_unmatched_candidates(
                 session_id=str(r.get("session_id") or ""),
                 identity=row_identity(r),
                 row_namespace=row_namespace(r),
+                status=str(r.get("status") or ""),
                 version=int(r.get("version") or 0),
                 content_sha256=hash_text(r.get("content_sha256")),
                 tags=[str(t) for t in (r.get("tags") or []) if t],

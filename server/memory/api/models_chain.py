@@ -75,8 +75,9 @@ class ChainNode(BaseModel):
     hop: int
     # seed, why or impact: the side of the seed the node was reached on.
     direction: Literal["seed", "why", "impact"]
-    # The node's live rows you can read, at most 5, newest first; for a version of a
-    # decision, one row: the decision's row with that version's outcome as its text.
+    # The node's live rows you can read, at most 5, newest first, the extractor's mined
+    # decision among them when the key holds one; for a version of a decision, one row:
+    # the decision's row with that version's outcome as its text.
     rows: list[ChainRow]
     # The namespace that holds a decision of another scope than the request's; left out
     # for a node of the request's namespace.

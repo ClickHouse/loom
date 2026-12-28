@@ -422,11 +422,13 @@ async def test_an_indexed_namespace_holds_its_live_chunks_in_the_copy_and_the_in
     """In a namespace whose method is `hnsw`, the copy holds the live chunks the op wrote
     before the index is built and once the build reports it ready, when the index holds
     them too. A user's erasure removes the user's rows from the copy and the index: the
-    copy keeps the other user's rows, the index of a namespace the user never wrote keeps
-    its rows, and the index built again holds the other user's live chunks."""
+    copy keeps the other user's rows, the index of a namespace the user never wrote, whose
+    build began before its writes, keeps the rows they copied into it, and the index built
+    again holds the other user's live chunks."""
     org = unique_org("ivf-graph")
     for namespace in ("graph", "bobs"):
         await _vector_index.set_method(org, namespace)
+    await _vector_index.begin_build(org, "bobs")
     await _upsert(org, "graph", "doc://a.md", "alice")
     await _upsert(org, "graph", "doc://b.md", "alice")
     await _upsert(org, "graph", "doc://c.md", "bob")

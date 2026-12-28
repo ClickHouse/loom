@@ -328,7 +328,7 @@ class CitationDecision(BaseModel):
         ge=0,
         description=(
             "The recording file `offset_ms` counts from, 1-based, when there are several; "
-            "0 for one file or none, for file 1 of a search hit, and for a history source."
+            "0 for one file or none, and for file 1 of a search hit or a history source."
         ),
     )
     decision_maker: Annotated[str, CONTENT] = Field(
@@ -394,7 +394,11 @@ class HistoryVersion(BaseModel):
     namespace: str = Field(default="", description="The namespace the version was read in.")
     version: str = Field(default="", description="The memory version cited, as a decimal string.")
     said_at: str = Field(
-        default="", description="When the version's quote was said, ISO UTC; '' when unknown."
+        default="",
+        description=(
+            "When the version's quote was said, else when the version was, else when the "
+            "decision was made, ISO UTC; '' when unknown."
+        ),
     )
     state: VersionState = Field(
         default="", description="current or superseded, as its read gave it; '' when it did not."

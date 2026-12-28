@@ -4,11 +4,13 @@ decided, who owns it").
 
 `identify_sent` keys a value a caller sent only when it names a person verifiably: an email
 an account holds verified (`person_identity.identify_principal`), or a person address whose
-record the caller reads (`person_identity.keys_of_address`). Any other text, an email no
-account holds verified included, stays a name with no keys, so no caller links a decision
-to a person by typing their name. A mined person takes the `person_keys` of the
-conversation's participant the quote names (`from_turn`, `from_display_name`), which the
-conversation's writer identified; a name is never looked up anywhere else.
+record the caller reads (`person_identity.keys_of_address`). The value sent stays the
+name, the writer's own text: no person record's name is copied into the decision, whose
+readers need not read that record. Any other text, an email no account holds verified
+included, stays a name with no keys, so no caller links a decision to a person by typing
+their name. A mined person takes the `person_keys` of the conversation's participant the
+quote names (`from_turn`, `from_display_name`), which the conversation's writer
+identified; a name is never looked up anywhere else.
 `served_addresses` gives each keyed person the address the reader's own reach resolves
 (`person_identity.addresses`), one lookup for a page.
 """

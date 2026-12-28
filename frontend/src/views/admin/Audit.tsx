@@ -146,6 +146,10 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
       const named = [dropped.join(", "), unseen].filter(Boolean).join(" and ");
       return `Declassified ${s("count") || "0"} rows in ${s("target")} (dropped ${named || "none"})`;
     }
+    case "memory.disclosed": {
+      const count = Number(subject["item_count"]) || 0;
+      return `Disclosed ${count} ${count === 1 ? "item" : "items"} to ${s("target")}`;
+    }
     case "namespace.cancel_request": {
       const ns = s("namespace");
       const cleared = s("cleared_role");

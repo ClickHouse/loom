@@ -570,9 +570,9 @@ GB = 1e9
 # A bound on a chunk row's bytes at their peak: in loom.chunks its 1.6 KB of text and their
 # text index, with no vector of its own; in loom.chunk_ivf its copy row, which holds the
 # vector, 3,072 BFloat16 values (6.1 KB), and their RaBitQ codes (384 bytes) where the
-# column is coded; the vector again in loom.chunk_vectors once an hnsw graph is built;
-# and a table's row again while its final merge rewrites it. And a document's, in both
-# stores, also while they are rewritten.
+# column is coded; the vector again in its document graph table once an hnsw graph is
+# built; and a table's row again while its final merge rewrites it. And a document's, in
+# both stores, also while they are rewritten.
 CHUNK_PEAK_BYTES = 30_000
 DOC_PEAK_BYTES = 3_000
 DISK_STOP_GB = 35.0
@@ -1227,6 +1227,16 @@ def _landed(
         time.sleep(1)
 
 
+def knowledge_tables() -> tuple[str, ...]:
+    """The ClickHouse tables of the documents and their chunks, without the database: the
+    documents, the chunks, the coded copy and every document graph table, any of which
+    may hold a namespace's index."""
+    from server.core.vectors.index.classes import graph_tables
+
+    graphs = tuple(t.removeprefix("loom.") for t in graph_tables("documents"))
+    return ("documents", "chunks", "chunk_ivf", *graphs)
+
+
 def store_bytes(stores: Stores, namespace: str, *, final: bool) -> dict[str, Any]:
     """The stores' bytes, read while they hold `namespace` alone (`postgres-bytes` runs with
     `namespace-erasure`): Postgres's document heads (heap, TOAST and indexes) a head, with
@@ -1237,7 +1247,7 @@ def store_bytes(stores: Stores, namespace: str, *, final: bool) -> dict[str, Any
     them, which are the earlier point's."""
     db = stores.loom_db
     out: dict[str, Any] = {}
-    tables = ("documents", "chunks", "chunk_ivf", "chunk_vectors")
+    tables = knowledge_tables()
     if final:
         for table in tables:
             stores.ch.command(f"OPTIMIZE TABLE {db}.{table} FINAL", settings={"alter_sync": 2})
@@ -1266,7 +1276,7 @@ def store_bytes(stores: Stores, namespace: str, *, final: bool) -> dict[str, Any
         )
         for table in ("documents", "chunks")
     }
-    chunk_bytes = sum(int(parts.get(t, 0)) for t in ("chunks", "chunk_ivf", "chunk_vectors"))
+    chunk_bytes = sum(int(parts.get(t, 0)) for t in tables if t != "documents")
     out["clickhouse_bytes"] = {t: int(v) for t, v in parts.items()}
     out["clickhouse_bytes_per_doc"] = round(
         int(parts.get("documents", 0)) / max(1, counts["documents"])
@@ -1371,7 +1381,7 @@ def own_residue(stores: Stores, namespace: str | None) -> dict[str, int]:
     db = stores.loom_db
     scope = "org = {org:String}" + (" AND namespace = {ns:String}" if namespace else "")
     out: dict[str, int] = {}
-    for table in ("documents", "chunks", "chunk_ivf", "chunk_vectors"):
+    for table in knowledge_tables():
         out[table] = int(
             stores.ch.query(
                 f"SELECT count() FROM {db}.{table} WHERE {scope}",

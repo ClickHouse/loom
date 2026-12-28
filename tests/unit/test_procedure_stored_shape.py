@@ -15,18 +15,23 @@ refusal. `procedure.record_run` answers it for `ledger_folded_through` alone, be
 inserts its run, and no read refuses such a row. A graph that holds a node's run count or
 an edge's weight that is no finite number from -9223372036854775807 to
 9223372036854775807 is read as one the graph's model refuses, and `procedure.add` and
-`procedure.revise` refuse one a caller sends. A run count that is no integer from 0 to the
+`procedure.revise` refuse one a caller sends. A graph of more nodes than a write accepts,
+or of more edges than a write accepts beside one for each ordered pair of those nodes, is
+none a procedure write and its folds leave: it is read as one the model refuses, as the revision under test's is,
+and so are the steps of a row with no graph that are more than a graph holds nodes. A
+graph within those bounds is read and written whole, one a fold with no bound on its edges
+grew past what a write accepts included. A run count that is no integer from 0 to the
 largest a 64-bit integer holds is read as 0 on every op, and a write goes on. A count or a
 revision a write stores is one the reads serve: a fold keeps a count at the largest, and a
 revision opened, withdrawn or reverted keeps the largest number. A never-run row stays a
 candidate where its `tags` name `mined` in a string or an object. `procedure.locate` lists
-no more entry ids than a graph Loom accepts holds nodes, and no more transitions than it
-holds edges."""
+no more transitions than a graph a write accepts holds edges."""
 
 from __future__ import annotations
 
 import asyncio
 import copy
+import itertools
 from collections.abc import Callable
 from typing import Any
 
@@ -43,13 +48,16 @@ from server.memory.api.models_procedure import (
     ProcedureRecordRunInput,
     ProcedureReviseInput,
 )
-from server.memory.app import procedure_ledger
+from server.memory.app import procedure, procedure_ledger
 from server.memory.app.procedure import (
+    _walked_graph,
     handle_procedure_add,
     handle_procedure_list,
     handle_procedure_locate,
     handle_procedure_match,
     handle_procedure_record_run,
+    refuse_unreadable,
+    served_graph,
 )
 from server.memory.app.procedure_evolve import (
     MAX_REVISIONS_KEPT,
@@ -57,7 +65,14 @@ from server.memory.app.procedure_evolve import (
     handle_procedure_fork,
     handle_procedure_revise,
 )
-from server.memory.domain.procedure_graph import COUNT_MAX, MAX_EDGES, MAX_NODES, MAX_RUNS_KEPT
+from server.memory.domain.procedure_graph import (
+    COUNT_MAX,
+    MAX_EDGES,
+    MAX_NODES,
+    MAX_RUNS_KEPT,
+    MAX_STORED_EDGES,
+    ProcedureGraph,
+)
 from tests.unit.test_procedure_fork import _auth, _wire
 from tests.unit.test_procedure_reads_name_their_class import (
     _REVISED,
@@ -65,6 +80,7 @@ from tests.unit.test_procedure_reads_name_their_class import (
     SAID,
     _listed,
     _no_unfolded_runs,
+    _procedure,
     _stub_row,
     _stub_rows,
 )
@@ -75,6 +91,17 @@ _PAST = 10**400
 _LAST_REVISION = 2**32 - 1
 # A transition whose weight is no finite number, as a stored `1e999` is read.
 _NOT_FINITE = {"src": "t", "dst": "t", "weight": float("inf")}
+# A graph of one node more than a stored graph holds, and one of one edge more: the graph's
+# model takes both and no procedure write and its folds leave either. The edges are one
+# object listed over again.
+_PAST_NODES = {"nodes": [{"id": f"n{i}"} for i in range(MAX_NODES + 1)]}
+_PAST_EDGES = {
+    "nodes": [{"id": "s"}, {"id": "d"}],
+    "edges": [{"src": "s", "dst": "d"}] * (MAX_STORED_EDGES + 1),
+}
+# As many steps as a stored graph holds nodes, and one more.
+_MOST_STEPS = [f"step {i}" for i in range(MAX_NODES)]
+_PAST_STEPS = [*_MOST_STEPS, "one more"]
 # Each field a row can hold in another shape than Loom writes: the field, what the row
 # holds there, and what a match serves in its place. A list reads `tags` alone and a
 # locate the `graph` alone, so for the other rows their cases pin that the read still
@@ -94,6 +121,8 @@ _SHAPES = pytest.mark.parametrize(
         ("graph", "start, then done", None),
         ("graph", {"nodes": [{"id": "t", "stats": {"runs": _PAST}}]}, None),
         ("graph", {"nodes": [{"id": "t"}], "edges": [_NOT_FINITE]}, None),
+        ("graph", _PAST_NODES, None),
+        ("graph", _PAST_EDGES, None),
     ],
     ids=[
         "revision_string",
@@ -108,6 +137,8 @@ _SHAPES = pytest.mark.parametrize(
         "graph_string",
         "graph_count_past_64_bits",
         "graph_weight_not_finite",
+        "graph_past_the_stored_nodes",
+        "graph_past_the_stored_edges",
     ],
 )
 _WRITES = pytest.mark.parametrize("write", ["evolve", "revise", "fork"])
@@ -220,14 +251,20 @@ def test_a_locate_serves_a_row_that_holds_a_field_in_another_shape(
 
 @pytest.mark.parametrize(
     ("steps", "entry"),
-    [(["start", "done"], ["n1"]), (["x" * 3000, "done"], [])],
-    ids=["ok", "long"],
+    [
+        (["start", "done"], ["n1"]),
+        (["x" * 3000, "done"], []),
+        (_MOST_STEPS, ["n1"]),
+        (_PAST_STEPS, []),
+    ],
+    ids=["ok", "long", "as_many_as_a_graph_holds_nodes", "more_than_a_graph_holds_nodes"],
 )
 def test_a_locate_of_a_row_with_no_graph_walks_its_steps_where_the_model_takes_them(
     monkeypatch: pytest.MonkeyPatch, steps: list[str], entry: list[str]
 ) -> None:
     """A row that holds no graph is located in the linear graph of its steps; steps the
-    graph's model refuses (one longer than a node's text) are read as an empty graph."""
+    graph's model refuses (one longer than a node's text), and more steps than a stored
+    graph holds nodes, are read as an empty graph."""
     _stub_row(monkeypatch, "asserted", graph=None, steps=steps)
     out = _locate(at="nowhere")
     assert (out.matched, out.entry_nodes) == (False, entry)
@@ -243,33 +280,45 @@ def test_a_locate_reads_a_run_count_no_64_bit_integer_holds_as_0(
     assert out.status == "authored"
 
 
-def test_an_unmatched_locate_lists_no_more_entry_ids_than_a_graph_loom_accepts_holds_nodes(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("held", "listed"),
+    [(MAX_NODES, MAX_NODES), (MAX_NODES + 1, 0)],
+    ids=["as_many_nodes_as_a_write_accepts", "one_node_more"],
+)
+def test_an_unmatched_locate_lists_the_entry_ids_of_a_graph_of_no_more_nodes_than_a_write_accepts(
+    monkeypatch: pytest.MonkeyPatch, held: int, listed: int
 ) -> None:
-    """A stored graph of more nodes than a write through Loom accepts, none of them with
-    an incoming edge: an `at` that names no node is answered the first `MAX_NODES` entry
-    ids, in `entry_nodes` and in the `rendered` text alike."""
-    nodes = [{"id": f"e{i}"} for i in range(MAX_NODES + 5)]
+    """A stored graph of as many nodes as a write accepts, none of them with an incoming
+    edge: an `at` that names no node is answered every entry id, in `entry_nodes` and in
+    the `rendered` text alike. A graph of one node more is none a procedure write and its
+    folds leave, and is located as an empty one: no entry id."""
+    nodes = [{"id": f"e{i}"} for i in range(held)]
     _stub_row(monkeypatch, "imported", graph={"nodes": nodes})
     out = _locate(at="nowhere")
     assert out.matched is False
-    assert out.entry_nodes == [f"e{i}" for i in range(MAX_NODES)]
-    assert out.rendered.count("[") == MAX_NODES and "[e0], [e1]" in out.rendered
+    assert out.entry_nodes == [f"e{i}" for i in range(listed)]
+    assert out.rendered.count("[") == listed and ("[e0], [e1]" in out.rendered) is bool(listed)
 
 
 def test_a_locate_lists_no_more_transitions_than_a_graph_loom_accepts_holds_edges(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A stored graph of more edges than a write through Loom accepts, all of them out of
-    the node the agent is at, which it visits again: `hops` holds the first `MAX_EDGES`
-    transitions, and `exits` and the `rendered` text no more."""
-    fan = MAX_EDGES + 9
+    """A stored graph of as many nodes as a write accepts and more edges, as a fold with
+    no bound on its edges grew it: the node the agent is at, which it visits again, leads
+    to every other node, and each of those to four more. `hops` holds the first
+    `MAX_EDGES` transitions over its two layers, the second cut there, and `exits` and
+    the `rendered` text no more."""
+    fan = MAX_NODES - 1
     nodes = [{"id": "hub"}, *({"id": f"n{i}"} for i in range(fan))]
     edges = [{"src": "hub", "dst": f"n{i}"} for i in range(fan)]
+    edges += [
+        {"src": f"n{i}", "dst": f"n{(i + step) % fan}"} for i in range(fan) for step in range(1, 5)
+    ]
+    assert len(edges) > MAX_EDGES
     _stub_row(monkeypatch, "imported", graph={"nodes": nodes, "edges": edges})
     out = _locate(at="hub", recent_path=["hub", "hub"])
-    assert out.matched and [len(layer) for layer in out.hops] == [MAX_EDGES]
-    assert out.looping and len(out.exits) == MAX_EDGES
+    assert out.matched and [len(layer) for layer in out.hops] == [fan, MAX_EDGES - fan]
+    assert out.looping and len(out.exits) == fan
     assert out.rendered.count("\n- [") == MAX_EDGES
 
 
@@ -390,21 +439,52 @@ def test_a_write_over_a_row_that_holds_a_field_in_another_shape_is_refused(
 
 @_WRITES
 @pytest.mark.parametrize(
-    "steps", [["x" * 3000, "done"], [7, "x" * 3000]], ids=["long", "long_beside_a_number"]
+    "steps",
+    [["x" * 3000, "done"], [7, "x" * 3000], _PAST_STEPS],
+    ids=["long", "long_beside_a_number", "more_than_a_graph_holds_nodes"],
 )
 def test_a_write_over_a_row_with_no_graph_whose_steps_make_none_names_the_steps(
     monkeypatch: pytest.MonkeyPatch, write: str, steps: list[Any]
 ) -> None:
     """A row that holds no graph is walked in the linear graph of its steps: where the
-    graph's model refuses a step (one longer than a node's text) the refusal names
-    `steps`, and nothing is written. It names `steps` once where the list holds a
-    non-string too, which the read of the steps leaves out."""
+    graph's model refuses a step (one longer than a node's text), or the steps are more
+    than a stored graph holds nodes, the refusal names `steps`, and nothing is written.
+    It names `steps` once where the list holds a non-string too, which the read of the
+    steps leaves out."""
     run, sets = _a_write(monkeypatch, write, {"graph": None, "steps": steps})
     with pytest.raises(ValidationError) as refused:
         run()
     assert refused.value.extra == {"reason": "procedure_unreadable", "fields": ["steps"]}
     assert str(refused.value).count("`steps`") == 1
     assert sets == []
+
+
+@_WRITES
+def test_a_write_walks_a_row_with_no_graph_and_as_many_steps_as_a_graph_holds_nodes(
+    monkeypatch: pytest.MonkeyPatch, write: str
+) -> None:
+    """The linear graph of as many steps as a stored graph holds nodes is one a write
+    walks: no write over the row is refused, and an evolve and a fork store that graph,
+    where a revise stores the caller's."""
+    run, sets = _a_write(monkeypatch, write, {"graph": None, "steps": _MOST_STEPS})
+    run()
+    (written,) = sets
+    if write != "revise":
+        assert len(written.value["graph"]["nodes"]) == MAX_NODES
+
+
+def test_a_match_and_a_list_serve_a_row_with_no_graph_and_more_steps_than_a_graph_holds_nodes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A match serves such a row with no graph, as it serves every row that holds none,
+    and the strings of its steps, and a list lists it: neither read walks the steps."""
+    _stub_rows(monkeypatch, "asserted", graph=None, steps=_PAST_STEPS)
+    _listed(monkeypatch, "asserted")
+    asked = ProcedureMatchInput(org="o", namespace="ns", situation="x")
+    (match,) = asyncio.run(handle_procedure_match(asked)).matches
+    assert (match.name, match.graph, match.steps) == ("ship", None, _PAST_STEPS)
+    listed = asyncio.run(handle_procedure_list(ProcedureListInput(org="o", namespace="ns")))
+    assert [row.memory_key for row in listed.procedures] == [KEY]
 
 
 @pytest.mark.parametrize("write", ["add", "revise"])
@@ -546,6 +626,8 @@ _HELD: list[tuple[str, Any, str]] = [
     ("pending_revision", _UNDER_TEST | {"graph": SAID}, "graph_string"),
     ("pending_revision", _UNDER_TEST | {"graph": {"nodes": [{"text": SAID}]}}, "graph_refused"),
     ("pending_revision", _UNDER_TEST | {"graph": _COUNT_PAST}, "graph_count_past_64_bits"),
+    ("pending_revision", _UNDER_TEST | {"graph": _PAST_NODES}, "graph_past_the_stored_nodes"),
+    ("pending_revision", _UNDER_TEST | {"graph": _PAST_EDGES}, "graph_past_the_stored_edges"),
     ("pending_revision", _UNDER_TEST | {"steps": SAID}, "steps_string"),
     ("pending_revision", _UNDER_TEST | {"steps": [7, "start"]}, "steps_hold_a_number"),
     ("revisions", 7, "number"),
@@ -835,6 +917,147 @@ def test_a_write_over_a_row_that_holds_each_record_as_loom_writes_it_stores_its_
         assert stored["revision"] == 10 and "pending_revision" not in stored
         assert stored["baseline_revision"] == {"serving": 10, "revisions": [7, 5, 3]}
         assert stored["steps"] == ["start", SAID]
+
+
+# Every ordered pair of as many nodes as a stored graph holds: the transitions the edges a
+# fold adds are taken from.
+_IDS = [f"n{i}" for i in range(MAX_NODES)]
+_PAIRS = [(a, b) for a in _IDS for b in _IDS if a != b]
+# How many edges a graph within the stored bound holds: one more than a write accepts,
+# several thousand, and as many as the bound.
+_GROWN = [MAX_EDGES + 1, 5 * MAX_EDGES, MAX_STORED_EDGES]
+_GROWN_IDS = ["one_more_than_a_write_accepts", "several_thousand", "as_many_as_the_bound"]
+_WITHIN = pytest.mark.parametrize("edges", _GROWN, ids=_GROWN_IDS)
+
+
+def _grown(edges: int) -> dict[str, Any]:
+    """A graph within the stored bound: as many nodes as a write accepts and `edges`
+    transitions, each between another ordered pair of them and, past the last pair, from
+    the first again. Up to one for each pair it is what a fold with no bound on its edges
+    leaves of a graph a write accepted."""
+    held = itertools.islice(itertools.cycle(_PAIRS), edges)
+    return {
+        "nodes": [{"id": i, "text": i} for i in _IDS],
+        "edges": [{"src": a, "dst": b} for a, b in held],
+    }
+
+
+@_WITHIN
+def test_the_reads_serve_a_graph_within_the_stored_bound(
+    monkeypatch: pytest.MonkeyPatch, edges: int
+) -> None:
+    """A graph of as many nodes as a write accepts and more edges, up to the stored bound,
+    is in Loom's shape: a match serves it whole, a list lists its row, and a locate finds
+    the node the agent is at and lists `MAX_EDGES` transitions ahead."""
+    grown = _grown(edges)
+    _stub_rows(monkeypatch, "asserted", graph=grown)
+    _listed(monkeypatch, "asserted")
+    asked = ProcedureMatchInput(org="o", namespace="ns", situation="x")
+    (match,) = asyncio.run(handle_procedure_match(asked)).matches
+    assert (len(match.graph["nodes"]), len(match.graph["edges"])) == (MAX_NODES, edges)
+    listed = asyncio.run(handle_procedure_list(ProcedureListInput(org="o", namespace="ns")))
+    assert [row.memory_key for row in listed.procedures] == [KEY]
+    _stub_row(monkeypatch, "asserted", graph=grown)
+    out = _locate(at="n0")
+    assert out.matched and out.active["id"] == "n0"
+    assert sum(len(layer) for layer in out.hops) == MAX_EDGES
+
+
+@_WITHIN
+@_WRITES
+def test_a_write_over_a_graph_within_the_stored_bound_stores_its_version(
+    monkeypatch: pytest.MonkeyPatch, write: str, edges: int
+) -> None:
+    """No write over such a row refuses it as a row in another shape: the version an
+    evolve and a fork hand to the memory write holds the graph with every edge it holds,
+    and a revise keeps it whole as the accepted graph. The memory write is a stub here:
+    what it refuses of a row is its own to check."""
+    run, sets = _a_write(monkeypatch, write, {"graph": _grown(edges)})
+    run()
+    (written,) = sets
+    stored = written.value["pending_revision"] if write == "revise" else written.value
+    assert (len(stored["graph"]["nodes"]), len(stored["graph"]["edges"])) == (MAX_NODES, edges)
+
+
+def test_an_evolve_folds_a_run_into_a_graph_of_more_edges_than_a_write_accepts_and_adds_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run folded into such a graph counts on its nodes and on the transitions the graph
+    holds, and adds no edge for one it lacks: the version stored holds the edges the row
+    held."""
+    edges = 5 * MAX_EDGES
+    sets = _stub_row(monkeypatch, "asserted", graph=_grown(edges))
+
+    async def _one_run(**_k: Any) -> list[dict[str, Any]]:
+        run = {"path": ["n0", "n1", "n200", "n201"], "ok": True, "note": "", "agent": "coder"}
+        return [run | {"ts": _FOLDED_THROUGH}]
+
+    monkeypatch.setattr(procedure_ledger, "unfolded", _one_run)
+    asked = ProcedureEvolveInput(org="o", namespace="ns", memory_key=KEY)
+    out = asyncio.run(handle_procedure_evolve(asked))
+    (written,) = sets
+    stored = written.value["graph"]
+    taken = {(e["src"], e["dst"]): e["weight"] for e in stored["edges"]}
+    assert out.folded_runs == 1 and len(stored["edges"]) == edges == len(taken)
+    assert (taken["n0", "n1"], taken["n1", "n200"]) == (1.0, 1.0)
+    assert ("n200", "n201") not in taken
+    assert [n["stats"]["runs"] for n in stored["nodes"][:2]] == [1, 1]
+
+
+@pytest.mark.parametrize("edges", _GROWN[:2], ids=_GROWN_IDS[:2])
+@pytest.mark.parametrize("write", ["evolve", "revise", "fork", "revert"])
+def test_a_write_over_a_revision_under_test_whose_accepted_graph_a_fold_grew_stores_its_version(
+    monkeypatch: pytest.MonkeyPatch, write: str, edges: int
+) -> None:
+    """The accepted graph a revision under test keeps is the one that served before it,
+    with every edge a fold added to that one: no write over the row is refused, an evolve
+    that leaves the revision undecided and a revise that supersedes it keep the graph
+    whole, and a revert serves it again with every edge."""
+    under_test = _UNDER_TEST | {"graph": _grown(edges)}
+    run, sets = _a_write(monkeypatch, write, {"revision": 9, "pending_revision": under_test})
+    run()
+    (written,) = sets
+    if write == "revert":
+        assert len(written.value["graph"]["edges"]) == edges
+    if write in ("evolve", "revise"):
+        assert len(written.value["pending_revision"]["graph"]["edges"]) == edges
+
+
+def test_the_graph_a_revision_under_test_keeps_has_the_bound_of_a_serving_one() -> None:
+    """The bound of the graph a revision under test keeps is the bound of a serving one:
+    a row whose record holds a graph of as many edges as a stored graph holds
+    (`MAX_STORED_EDGES`) is one a write walks. Fails when the record's bound is lower than
+    the serving graph's."""
+    under_test = _UNDER_TEST | {"graph": _grown(MAX_STORED_EDGES)}
+    walked = refuse_unreadable(_procedure() | {"revision": 9, "pending_revision": under_test})
+    assert [node.id for node in walked.nodes] == ["s", "t", "x", "d"]
+
+
+def test_a_graph_past_the_stored_bound_is_answered_none_before_its_model_reads_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The lengths are read first: a graph past the stored bound, and the steps of a row
+    with no graph that are more than a graph holds nodes, are answered none before the
+    graph's model reads a node or an edge and before the linear graph of the steps is
+    built. Fails when the size check runs after either, which walks a graph of any size
+    before the row is refused."""
+
+    class _Read(Exception):
+        """The graph's model, or the linear graph of the steps, was reached."""
+
+    def _reached(*_a: Any, **_k: Any) -> None:
+        raise _Read
+
+    monkeypatch.setattr(ProcedureGraph, "model_validate", _reached)
+    monkeypatch.setattr(procedure, "steps_to_graph", _reached)
+    assert served_graph({"graph": _PAST_NODES}) is None
+    assert served_graph({"graph": _PAST_EDGES}) is None
+    assert _walked_graph({"graph": None, "steps": _PAST_STEPS}) is None
+    # Within the bound both are reached, so the answers above come from the lengths alone.
+    with pytest.raises(_Read):
+        served_graph({"graph": {"nodes": [{"id": "s"}]}})
+    with pytest.raises(_Read):
+        _walked_graph({"graph": None, "steps": _MOST_STEPS})
 
 
 @_RECORDS

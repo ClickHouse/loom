@@ -434,11 +434,10 @@ and [tool design guidance](https://www.anthropic.com/research/writing-tools-for-
    `AUTH_INSUFFICIENT` when the read check could not run, are `isError` results; a read
    the check needs that does not answer is a JSON-RPC error. A token's call is resolved
    before these phases, by the screen (`_screen_tool_call`, `mcp_auth.py`), which answers
-   the same except for a call of one of the two knowledge ops whose read check could not
-   run: it is refused `NAMESPACE_NOT_ACCESSIBLE`. Then the misspelled-argument refusal,
-   then validation. A failure is an `isError` result with the field errors, the likely
-   intended field for each unknown key, the op's arguments and an example call
-   (`arg_feedback.py`), in which a credential argument's string, array or object reads `…`
+   the same. Then the misspelled-argument refusal, then validation. A failure is an
+   `isError` result with the field errors, the likely intended field for each unknown key,
+   the op's arguments and an example call (`arg_feedback.py`), in which a credential
+   argument's string, array or object reads `…`
    ([wrong arguments](../reference/mcp.md#errors)).
 10. **Audience** (`_call_reach`). The shared gate resolves the call's `audience` argument,
     else the token's claim

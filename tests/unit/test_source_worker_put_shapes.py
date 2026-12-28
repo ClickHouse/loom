@@ -28,7 +28,7 @@ from server.knowledge.app import discussion_writes, ingest_lane, worker_threads
 from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.app import unfurl as unfurl_app
 from server.knowledge.app.removal_audit import address_sha256
-from server.knowledge.domain import access_list, issue_thread
+from server.knowledge.domain import access_list, email_thread, issue_thread
 from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.discussion import TurnMap
 from server.knowledge.domain.sources import mirror_uri_suffix
@@ -528,15 +528,16 @@ def test_a_batch_s_unfurl_deadline_starts_at_its_first_fetch(
     assert unfurls.PAGE in lane.docs[assigned_uri(src.source_id, "page-2")]["content"]
 
 
-def test_the_put_s_media_type_pattern_is_the_record_s_and_a_json_schema_pattern() -> None:
-    """Fails when the put's `mime_type` pattern takes another type than the record's, such
+def test_the_put_s_media_type_pattern_is_the_records_and_a_json_schema_pattern() -> None:
+    """Fails when the put's `mime_type` pattern takes another type than the records', such
     as one an unescaped `.` or `+` lets through, or holds an escape a JSON Schema reader's
     unicode pattern refuses (`\\-`)."""
     schema = KnowledgeSourceWorkerPutInput.model_json_schema()
     pattern = schema["properties"]["mime_type"]["pattern"]
-    assert re.fullmatch(pattern, issue_thread.MEDIA_TYPE)
-    for near in ("application/vndxloom.issue-thread+json", "application/vnd.loom.issue-threadjson"):
-        assert not re.fullmatch(pattern, near)
+    for media_type in (issue_thread.MEDIA_TYPE, email_thread.MEDIA_TYPE):
+        assert re.fullmatch(pattern, media_type)
+        for near in (media_type.replace("vnd.", "vndx"), media_type.replace("+", "")):
+            assert not re.fullmatch(pattern, near)
     assert "\\-" not in pattern
 
 
@@ -597,7 +598,7 @@ def test_a_batch_carries_at_most_its_bound_of_threads() -> None:
     entries = [_thread(document_id=f"page-{n}") for n in range(THREAD_ENTRIES_MAX + 1)]
     with pytest.raises(pydantic.ValidationError) as refused:
         KnowledgeSourceWorkerPutBatchInput(**batches._body("claim", *entries))
-    assert f"at most {THREAD_ENTRIES_MAX} issue threads" in str(refused.value)
+    assert f"at most {THREAD_ENTRIES_MAX} threads" in str(refused.value)
     KnowledgeSourceWorkerPutBatchInput(**batches._body("claim", *entries[1:]))
 
 

@@ -1,6 +1,6 @@
-"""The knowledge, code, tracker, password-link, namespace.get and cost-cap reads of the
-namespace registry under the Postgres authority, on a database of the test's own
-(LOOM_PG_DSN) and no ClickHouse: each answers from the registry's Postgres head as its
+"""The knowledge, code, tracker, password-link, namespace.get, cost-cap and upload-mining
+reads of the namespace registry under the Postgres authority, on a database of the test's
+own (LOOM_PG_DSN) and no ClickHouse: each answers from the registry's Postgres head as its
 ClickHouse statement answers from the mirror. What they read from ClickHouse beside the head
 (the cost caps' spend) is a stub; the org's default retention days are read in the head's
 statement."""
@@ -19,6 +19,7 @@ from server.code.app.index import ingest_pass
 from server.code.domain.index import repos as configured
 from server.core import pg, pg_mirrors, pg_org_retention, pg_registry
 from server.identity.app import namespace, password_link
+from server.identity.store import namespaces
 from server.knowledge.store import conversations, legal_holds, sources
 from server.knowledge.store.sources import DirectoryRow
 from server.observability import budget
@@ -48,13 +49,14 @@ ROWS: list[dict[str, Any]] = [
         "daily_user_cost_cap_usd": 2.0,
         "budget_alert_inbox": "ops",
     },
-    {"org": ORG, "namespace": "signup", "owner_email": "signup"},
+    {"org": ORG, "namespace": "signup", "owner_email": "signup", "mine_uploads": True},
     {
         "org": ORG,
         "namespace": "retired",
         "owner_email": "agent-2",
         "tags": ["agent:two", "trust:abc"],
         "active": False,
+        "mine_uploads": True,
     },
     {"org": ORG, "namespace": "sso", "contact_email": "pat@example.com"},
     {
@@ -63,7 +65,7 @@ ROWS: list[dict[str, Any]] = [
         "contact_email": "pat@example.com",
         "password_hash": "stored-hash",
     },
-    {"org": OTHER, "namespace": "sso", "contact_email": "pat@example.com"},
+    {"org": OTHER, "namespace": "sso", "contact_email": "pat@example.com", "mine_uploads": True},
     # Named as an active row of ORG: a read of keys pairs org and name by position.
     {"org": OTHER, "namespace": "home", "active": False},
 ]
@@ -166,6 +168,10 @@ async def test_the_sso_accounts_are_the_passwordless_active_ones(dsn: str) -> No
     assert await accounts("Pat@example.com") == [(ORG, "sso"), (OTHER, "sso")]
     assert await accounts("pat@example.com", ORG) == [(ORG, "sso")]
     assert await accounts("nobody@example.com") == []
+
+
+async def test_the_namespaces_that_mine_uploads_are_the_active_ones_switched_on(dsn: str) -> None:
+    assert await namespaces.mining_uploads() == [(ORG, "signup"), (OTHER, "sso")]
 
 
 async def test_the_reads_beside_org_retention_take_the_rows_from_the_head(dsn: str) -> None:

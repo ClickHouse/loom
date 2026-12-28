@@ -60,6 +60,31 @@ who reviews one and writes it again with `memory.set` under their own token stor
 their own (`asserted`), and the next plan judges it as any other memory; `memory.update_by_id`
 keeps a memory's class.
 
+An instruction file reaches every reader of the repository, whom no item's list was checked
+for, so the plan never reads a memory whose label carries items only some readers may open,
+whoever calls. It names the repository's rules left out so in `restricted`, at most 20, with
+their id, key and namespace, only to a caller every item's list admits; it counts them
+nowhere, and a caller any item's list leaves out, a namespace token included, gets none. The
+rules are read first, key-only, so a plan for a repository with no such rule checks no
+item's list. The lists are checked as a count checks them, which reads no item and asks no
+source live: the answer is never marked `mirrored: true` for it, and an item past its
+source's recheck age admits no caller. A rule is judged by its current version, and one that
+carries a removal the caller does not hold is not named, as the caller's own reads leave it
+out. Nor is a key the plan finds live in a row it may add, or one it was named: a kept
+memory's disclosure copies it into the namespace and keeps the kept version as it was. The
+names are advisory: a read of those rules that passes
+`memory_instructions_locate_max_rows_to_read` names none and notes `restricted_too_broad`,
+and one that fails names none and notes `restricted_unread`, both only to a caller every
+item's list of one of the first 20 label sets with items, by namespace and set id, admits.
+
+A memory revised under a label that names other namespaces or carries items is stored in
+the namespace's derived shadow, and a line Loom wrote earlier from it follows that version:
+the plan judges the line by it when the caller reads it, and rewrites the line when it
+changed. A version whose label carries items is never read, so its line stays as the file
+holds it, for every caller, as does one the caller cannot read. A disclosure stores such a
+memory again without its items, under its namespaces' label alone, and the next plan of a
+caller who reads them rewrites the line as for any rule.
+
 ## The marker
 
 Every line Loom writes ends with a marker:
@@ -72,7 +97,9 @@ The marker holds the first 12 hex digits of the memory's id and the first 8 of i
 hash. `memory.instructions_sync` reads the markers of the default branch and records which
 memories the repository's files carry (`memory.get` shows them as `instruction_refs`). A
 line keeps its marker when a person rewords it: the file wins on wording. To find where a
-rule came from, paste its marker into the search on the dashboard's Memories page.
+rule came from, paste its marker into the search on the dashboard's Memories page. To
+shorten the file, or to drop a line and still keep that link, follow
+[Trim a rules file](../../guides/prune-agents-md-without-losing-rules.md).
 
 Added lines go in a learned section at the end of the file, before a trailing Loom setup
 block. Where the file holds a
@@ -144,6 +171,7 @@ looks at that memory:
 | No longer one line of text                                                             | remove, `no longer one line of text`              |
 | [Out of date](#out-of-date-memories)                                                   | remove, `out of date: PR #812 merged 2026-12-09`  |
 | Changed since the line was written, active, and its text copied from outside Loom      | leave the line, and list the memory in `copied`   |
+| Revised under a label that carries items, or one the caller cannot read                | leave the line                                    |
 | Changed since the line was written, and active (not waiting for review or in conflict) | rewrite, `that memory changed since it was added` |
 | Otherwise                                                                              | leave the line                                    |
 
@@ -218,7 +246,8 @@ Ask the agent to put Loom's rules for the repository into its instruction file. 
 - numbers each line it added, rewrote, removed or skipped, and warns with a `!` line about a
   rule from your private namespace, which anyone who reads the repository will see;
 - prints an `x Left out <key> (<id>): <reason>` line for each memory in `copied`, so you
-  can review it and write it again with `memory.set` to make it a rule.
+  can review it and write it again with `memory.set` to make it a rule, and one for each
+  rule in `restricted`, whose text the plan never reads.
 
 Then say, in the same session or a later one:
 
@@ -355,6 +384,8 @@ that user's memories alone.
 
 ## Related
 
+- [Trim a rules file](../../guides/prune-agents-md-without-losing-rules.md): audit a line
+  by its marker, and record a removal with `decline N` or `keep N`.
 - [Instruction-file refs](../../architecture/memory-architecture.md#instruction-file-refs):
   how the refs are stored, synced and used to hide memories.
 - [Agent instruction files](../integrations/agent-instructions.md): the Loom setup block.

@@ -797,7 +797,7 @@ class KnowledgeClient:
         `audience` the answer was served for. An unknown name is refused
         (`ValidationError`, reason `unknown_field`); without `content` the answer covers
         the whole span. A server a release behind names `fields` in `ignored_args` and
-        answers every field.
+        answers every field, which this method raises as `NotAppliedError`.
 
         `fresh=True` also reads the document from its source now, through the source's
         own credential: the answer's `fresh` holds what the source holds now (`read_at`,
@@ -943,8 +943,8 @@ class KnowledgeClient:
         `truncated: True` with that answer's `cut`. The answer's `degraded` and
         `ignored_args` gather those of every answer the server sent. `reply_chars` bounds
         each answer the server sends; without it an answer over HTTP holds every item
-        whole. `fields` keeps only those fields of each item, as `get` does, and
-        `include_hidden` and `include_superseded` apply to every item.
+        whole. `fields` keeps only those fields of each item, beside `deferred` and what
+        `get` keeps, and `include_hidden` and `include_superseded` apply to every item.
 
         `links` (as `get` takes it) also returns one `graph` walked from every item you
         may read. A server that does not walk from several items names `links` in

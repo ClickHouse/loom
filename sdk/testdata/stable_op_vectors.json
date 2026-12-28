@@ -263,7 +263,8 @@
               "mode": "x",
               "state": "current",
               "last_synced_at": "2001-02-03T04:05:06Z",
-              "lag_bound_s": 1
+              "lag_bound_s": 1,
+              "mining_queued": 1
             }
           ],
           "sources_current": 1,
@@ -626,7 +627,8 @@
               "mode": "x",
               "state": "current",
               "last_synced_at": "2001-02-03T04:05:06Z",
-              "lag_bound_s": 1
+              "lag_bound_s": 1,
+              "mining_queued": 1
             }
           ],
           "sources_current": 1,
@@ -871,7 +873,8 @@
               "mode": "x",
               "state": "current",
               "last_synced_at": "2001-02-03T04:05:06Z",
-              "lag_bound_s": 1
+              "lag_bound_s": 1,
+              "mining_queued": 1
             }
           ],
           "sources_current": 1,
@@ -1058,7 +1061,8 @@
               "mode": "x",
               "state": "current",
               "last_synced_at": "2001-02-03T04:05:06Z",
-              "lag_bound_s": 1
+              "lag_bound_s": 1,
+              "mining_queued": 1
             }
           ],
           "sources_current": 1,
@@ -1302,7 +1306,8 @@
               "mode": "x",
               "state": "current",
               "last_synced_at": "2001-02-03T04:05:06Z",
-              "lag_bound_s": 1
+              "lag_bound_s": 1,
+              "mining_queued": 1
             }
           ],
           "sources_current": 1,
@@ -2062,7 +2067,8 @@
               "mode": "x",
               "state": "current",
               "last_synced_at": "2001-02-03T04:05:06Z",
-              "lag_bound_s": 1
+              "lag_bound_s": 1,
+              "mining_queued": 1
             }
           ],
           "sources_current": 1,
@@ -3229,7 +3235,11 @@
               "namespace": "x",
               "reason": "namespace_erased"
             }
-          ]
+          ],
+          "can_disclose": true,
+          "disclosure_target": "x",
+          "can_share": true,
+          "can_request_publication": true
         },
         "format": "x",
         "parser": "x",
@@ -3832,7 +3842,8 @@
               "mode": "x",
               "state": "current",
               "last_synced_at": "2001-02-03T04:05:06Z",
-              "lag_bound_s": 1
+              "lag_bound_s": 1,
+              "mining_queued": 1
             }
           ],
           "sources_current": 1,
@@ -4128,7 +4139,11 @@
                   "namespace": "x",
                   "reason": "namespace_erased"
                 }
-              ]
+              ],
+              "can_disclose": true,
+              "disclosure_target": "x",
+              "can_share": true,
+              "can_request_publication": true
             },
             "format": "x",
             "parser": "x",
@@ -4731,7 +4746,8 @@
                   "mode": "x",
                   "state": "current",
                   "last_synced_at": "2001-02-03T04:05:06Z",
-                  "lag_bound_s": 1
+                  "lag_bound_s": 1,
+                  "mining_queued": 1
                 }
               ],
               "sources_current": 1,
@@ -5378,7 +5394,8 @@
               "mode": "x",
               "state": "current",
               "last_synced_at": "2001-02-03T04:05:06Z",
-              "lag_bound_s": 1
+              "lag_bound_s": 1,
+              "mining_queued": 1
             }
           ],
           "sources_current": 1,
@@ -5806,7 +5823,8 @@
               "mode": "x",
               "state": "current",
               "last_synced_at": "2001-02-03T04:05:06Z",
-              "lag_bound_s": 1
+              "lag_bound_s": 1,
+              "mining_queued": 1
             }
           ],
           "sources_current": 1,
@@ -6052,7 +6070,8 @@
                   "mode": "x",
                   "state": "current",
                   "last_synced_at": "2001-02-03T04:05:06Z",
-                  "lag_bound_s": 1
+                  "lag_bound_s": 1,
+                  "mining_queued": 1
                 }
               ],
               "sources_current": 1,
@@ -6174,7 +6193,8 @@
                       "mode": "x",
                       "state": "current",
                       "last_synced_at": "2001-02-03T04:05:06Z",
-                      "lag_bound_s": 1
+                      "lag_bound_s": 1,
+                      "mining_queued": 1
                     }
                   ],
                   "sources_current": 1,
@@ -6940,6 +6960,21 @@
           }
         },
         {
+          "field": "disclosure",
+          "body": {
+            "memory_key": "x",
+            "value": {
+              "k": "x"
+            },
+            "disclosure": {
+              "target": "x",
+              "disclose_items": [
+                "x"
+              ]
+            }
+          }
+        },
+        {
           "field": "dry_run",
           "body": {
             "memory_key": "x",
@@ -7097,6 +7132,16 @@
           }
         },
         {
+          "field": "preview_sha256",
+          "body": {
+            "memory_key": "x",
+            "value": {
+              "k": "x"
+            },
+            "preview_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        },
+        {
           "field": "private",
           "body": {
             "memory_key": "x",
@@ -7245,6 +7290,16 @@
         }
       ],
       "response": {
+        "disclosure_preview": {
+          "items": [
+            "x"
+          ],
+          "item_count": 1,
+          "target_readers": 1,
+          "newly_reading": 1,
+          "readers_over": 1,
+          "preview_sha256": "x"
+        },
         "applied": [
           {
             "field": "x",
@@ -7390,6 +7445,13 @@
           "body": {
             "query": "x",
             "brute_force": true
+          }
+        },
+        {
+          "field": "citation_prior",
+          "body": {
+            "query": "x",
+            "citation_prior": 1.0
           }
         },
         {
@@ -7904,7 +7966,8 @@
               "mode": "x",
               "state": "current",
               "last_synced_at": "2001-02-03T04:05:06Z",
-              "lag_bound_s": 1
+              "lag_bound_s": 1,
+              "mining_queued": 1
             }
           ],
           "sources_current": 1,
@@ -8690,7 +8753,8 @@
               "mode": "x",
               "state": "current",
               "last_synced_at": "2001-02-03T04:05:06Z",
-              "lag_bound_s": 1
+              "lag_bound_s": 1,
+              "mining_queued": 1
             }
           ],
           "sources_current": 1,
