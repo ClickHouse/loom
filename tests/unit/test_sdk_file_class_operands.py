@@ -76,6 +76,7 @@ def _select(query: str, first: str, second: str) -> tuple[str, ...]:
         ),
         (_PREFIX, _MATCH, "Our route maps to None. ", _PREFIX_ASK, _MATCH_ASK),
         (_CASE, _FALLBACK, _AVAILABLE, _PASSIVE, _SWITCH),
+        (_CASE, _FALLBACK, _AVAILABLE.replace("Several mirrors", "Mirrors"), _PASSIVE, _SWITCH),
         (
             _CASE.replace("upper", "lower"),
             _FALLBACK.replace("local_copy", "sdist"),
@@ -421,3 +422,25 @@ def test_constructor_checks_share_a_one_mib_source_budget(extra: int) -> None:
     local = catalog.with_sources(sources, expected_commit=_COMMIT)
     assert local
     assert local.shortlist(query, expected_commit=_COMMIT) == (() if extra else _PAIR)
+
+
+def test_a_mixed_catalog_keeps_declaration_matches_without_reading() -> None:
+    sources = {
+        _PAIR[0]: _CASE.replace("Label", "CityLabel"),
+        _PAIR[1]: _FALLBACK.replace("Resolver", "MirrorResolver"),
+        "src/index.js": "",
+    }
+    catalog = _catalog(_listing(sources))
+    reader = Mock(side_effect=AssertionError)
+    eager = catalog.with_sources(sources, expected_commit=_COMMIT)
+    lazy = catalog.defer_sources(reader, expected_commit=_COMMIT)
+    assert eager and lazy
+    for first, second in ((_CASE_ASK, _FALLBACK_ASK), (_PASSIVE, _SWITCH)):
+        question = _pair(
+            first.replace("Label", "CityLabel"), second.replace("Resolver", "MirrorResolver")
+        )
+        assert catalog.shortlist(question, expected_commit=_COMMIT) == _PAIR
+        assert not catalog.source_paths_for(question, expected_commit=_COMMIT)
+        assert eager.shortlist(question, expected_commit=_COMMIT) == _PAIR
+        assert lazy.shortlist(question, expected_commit=_COMMIT) == _PAIR
+    reader.assert_not_called()

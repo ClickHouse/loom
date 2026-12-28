@@ -346,10 +346,8 @@ class FileCatalog:
         if file_path_builders.needs_join(self, query):
             return ()
         paths = self.shortlist(query, expected_commit=self.commit)
-        if (
-            paths
-            and all(path.endswith(".py") for path in paths)
-            and file_class_operands.questions(source_command(query, self._owners))
+        if paths and file_class_operands.needs_verification(
+            self, source_command(query, self._owners)
         ):
             return ()
         return paths

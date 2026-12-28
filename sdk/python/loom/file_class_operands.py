@@ -124,7 +124,7 @@ _PICK = (
     rf"{_SUBJECT} (?:used|picked|selected|chose|uses|selects|went with) (?:the|an?) "
     r"(?P<value>[a-z]+(?: [a-z]+)?)"
 )
-_ITEMS = r"(?:(?i:multiple|several|many|some|the) )?(?P<items>[a-z]+)"
+_ITEMS = r"(?:(?i:multiple|several|many|some|the) )?(?P<items>[A-Za-z][a-z]*)"
 _STATE = r"(?:available|present|listed)"
 _SELECTED = re.compile(rf"{_PICK} (?:despite|with) {_ITEMS}(?: (?:being |still )?{_STATE})?")
 _AVAILABLE = re.compile(rf"{_ITEMS} (?:are|were) {_STATE},? (?:but|yet) {_PICK}")
@@ -143,7 +143,7 @@ def _observation(report: str, init: _Action, selection: _Action) -> bool:
         return False
     if picked := _SELECTED.fullmatch(report) or _AVAILABLE.fullmatch(report):
         return (
-            picked["items"] in (selection.guard, selection.guard + "s")
+            picked["items"].lower() in (selection.guard, selection.guard + "s")
             and _key("fallback", picked["value"].replace(" ", "_"), selection.guard)
             == selection.key
         )
@@ -158,7 +158,7 @@ def _eligible(catalog: FileCatalog) -> bool:
     )
 
 
-def questions(query: str) -> _Questions | None:
+def _questions(query: str) -> _Questions | None:
     """Recognize the two operations even if the report contradicts one of them."""
     pair = paired_locations(query)
     if not pair or _OTHER_INTENT.search(pair.first + " " + pair.second):
@@ -169,8 +169,13 @@ def questions(query: str) -> _Questions | None:
     return None
 
 
+def needs_verification(catalog: FileCatalog, query: str) -> bool:
+    """Defer a name match only where the source checker can run."""
+    return _questions(query) is not None and _eligible(catalog)
+
+
 def request(catalog: FileCatalog, query: str) -> Request | None:
-    if not (pair := questions(query)) or _OTHER_OWNER.search(query) or _EXCLUSION.search(query):
+    if not (pair := _questions(query)) or _OTHER_OWNER.search(query) or _EXCLUSION.search(query):
         return None
     init, selection, report, init_first = pair
     if (
