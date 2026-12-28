@@ -24986,24 +24986,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       an error (`bounded_error`) replaces each quoted span of the error's first line
       with `'…'`. N-1 pairs the line's marks of one kind in order. N reads the
       apostrophe of a contraction or possessive (`can't`, `namespace's`) as part of its
-      word where two ASCII letters, or the word `I`, stand before it, and opens a span
-      at a single mark only where no word character stands before it. Where that leaves
-      a mark outside the spans, where a span's closing mark stands directly before a
-      word character (`'it's …'`), or where an odd number of backslashes stands before a
-      mark, N writes one `'…'` in place of everything from the line's first `'` or `"`,
-      a word's apostrophe included, to the line's end; a line whose only `'` or `"`
-      stands after a word character and before none stays as it is. For a line whose
-      marks pair in order with none left over, no odd number of backslashes before a
-      mark, no single mark opening a span after a word character and no span closing
-      directly before a word character, both builds write the same text; for any other
-      line the two texts can differ. `error_class`, `error_code` and the row's
-      `status_class` are the same on both builds. Each build writes the rows of the
-      calls and passes it serves and no build rewrites one, so the rows of a rollout
-      hold both texts for one error. No server, dashboard, CLI or SDK reader parses the
-      text; a history rule whose leaf names `error` in `args_equal` compares the text of
-      the build that wrote the row. No operator step is needed and a rollback needs no
-      step. `tests/unit/test_ledger_invariants.py` checks N's side; the mixed-version
-      gate does not check this rule.
+      word where two word characters, or the word `I`, stand before it and a lower-case
+      `s`, `t`, `d`, `m`, `re`, `ve` or `ll` that no word character follows stands after
+      it, and opens a span at a single mark only where no word character stands before
+      it. Where that leaves a mark outside the spans, where a span's closing mark stands
+      directly before a word character (`'it's …'`), or where an odd number of
+      backslashes stands before a mark, N writes one `'…'` in place of everything from
+      the line's first `'` or `"`, a word's apostrophe included, to the line's end; a
+      line whose only mark is a `'` after two word characters or a `"` after a digit,
+      with no word character after it, stays as it is. For a line whose marks pair in
+      order with none left over, no odd number of backslashes before a mark, no single
+      mark opening a span after a word character and no span closing directly before a
+      word character, both builds write the same text; for any other line the two texts
+      can differ. `error_class`, `error_code` and the row's `status_class` are the same
+      on both builds. Each build writes the rows of the calls and passes it serves and
+      no build rewrites one, so the rows of a rollout hold both texts for one error. No
+      server, dashboard, CLI or SDK reader parses the text; a history rule whose leaf
+      names `error` in `args_equal` compares the text of the build that wrote the row.
+      No operator step is needed and a rollback needs no step.
+      `tests/unit/test_ledger_invariants.py` checks N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 

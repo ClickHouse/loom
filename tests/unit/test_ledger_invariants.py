@@ -286,6 +286,7 @@ def test_error_message_is_first_line_redacted_and_bounded() -> None:
         ("names " + repr("x'y'z\" secret") + " twice", "names '…'"),
         ('bad value "a \\"quoted\\" secret" here', "bad value '…'"),
         ("refuses 'a\\' and 'secret' here", "refuses '…'"),
+        ("refuses 'a\\\\\\' and 'secret' here", "refuses '…'"),
         ("cannot open 'C:\\Users\\secret\\' today", "cannot open '…'"),
         ("refuses 'it's the secret of users' here", "refuses '…'"),
         ("refuses 'it's secret.' for the caller's group", "refuses '…'"),
@@ -314,8 +315,8 @@ def test_error_message_is_first_line_redacted_and_bounded() -> None:
         ("principal b's secret's grants cover it", "principal b'…'"),
         ("bad [b't secret', b's other']", "bad [b'…'"),
         ("refuses b'x secret", "refuses b'…'"),
-        ("v2's key 'secret' fails", "v2'…'"),
-        ("café's key 'secret' fails", "café'…'"),
+        ("refuses b'/etc/secret", "refuses b'…'"),
+        ("x's key 'secret' fails", "x'…'"),
         ("caller's ''secret ' isn't valid", "caller'…'"),
         ('caller\'s ""secret"" isn\'t valid', "caller'…'"),
     ],
@@ -324,6 +325,7 @@ def test_error_message_is_first_line_redacted_and_bounded() -> None:
         "escaped_twice",
         "escaped_double",
         "raw_backslash",
+        "three_raw_backslashes",
         "value_ending_in_a_raw_backslash",
         "apostrophe_in_the_value",
         "apostrophe_in_the_value_then_a_possessive",
@@ -352,8 +354,8 @@ def test_error_message_is_first_line_redacted_and_bounded() -> None:
         "bytes_then_a_possessive",
         "list_of_bytes",
         "unclosed_bytes",
-        "possessive_after_a_digit",
-        "possessive_after_a_letter_outside_ascii",
+        "unclosed_bytes_of_a_path",
+        "possessive_after_one_character",
         "empty_pair_before_a_value",
         "empty_double_pair_before_a_value",
     ],
@@ -397,6 +399,7 @@ def test_error_message_keeps_no_bytes_value_an_exception_echoes() -> None:
     )
     assert raised(lambda: ipaddress.ip_address(b"s secret")) == ("ValueError", "b'…'")
     assert raised(lambda: {}[b"d secret"]) == ("KeyError", "b'…'")
+    assert raised(lambda: {}[b"s"]) == ("KeyError", "b'…'")
     assert raised(lambda: open(b"s secret/ll")) == (
         "FileNotFoundError",
         "[Errno 2] No such file or directory: b'…'",
@@ -413,16 +416,32 @@ def test_error_message_keeps_no_bytes_value_an_exception_echoes() -> None:
         ("caller's 'secret-value' isn't valid", "caller's '…' isn't valid"),
         ("can't open 'secret'; they've moved 'other'", "can't open '…'; they've moved '…'"),
         ("I'm refusing 'secret' here", "I'm refusing '…' here"),
+        (
+            "they'd open 'secret'; we're past 'other'; it'll fail",
+            "they'd open '…'; we're past '…'; it'll fail",
+        ),
+        ("v2's key 'secret' fails", "v2's key '…' fails"),
+        ("café's key 'secret' fails", "café's key '…' fails"),
         ("'a/b/' doesn't exist", "'…' doesn't exist"),
         ('{"a": "it\'s"} and \'b\'', "{'…': '…'} and '…'"),
     ],
-    ids=["before", "around", "two_values", "first_person", "after_a_value", "inside_a_span"],
+    ids=[
+        "before",
+        "around",
+        "two_values",
+        "first_person",
+        "other_endings",
+        "after_a_digit",
+        "after_a_letter_outside_ascii",
+        "after_a_value",
+        "inside_a_span",
+    ],
 )
 def test_error_message_reads_a_words_apostrophe_as_part_of_the_word(text: str, kept: str) -> None:
-    """The apostrophe of a contraction or possessive, after two letters or the word "I",
-    opens no span and is no mark left over: the spans beside it are replaced one by one
-    and the words between them stay. Fails when a line that holds one loses the words
-    that say what was refused."""
+    """The apostrophe of a contraction or possessive, after two word characters or the
+    word "I", opens no span and is no mark left over: the spans beside it are replaced
+    one by one and the words between them stay. Fails when a line that holds one loses
+    the words that say what was refused."""
     from server.observability.event_args import bounded_error
 
     assert bounded_error(ValueError(text)) == ("ValueError", kept)
@@ -430,8 +449,8 @@ def test_error_message_reads_a_words_apostrophe_as_part_of_the_word(text: str, k
 
 def test_error_message_with_marks_it_can_pair_keeps_the_words_between_them() -> None:
     """Spans whose marks pair are replaced one by one, an empty one too; a line whose only
-    mark stands after a word character and before none quotes nothing; a value that ends
-    in a backslash, written with two, escapes no mark."""
+    mark is a word's apostrophe, or ends a word, stays as it is; a value that ends in a
+    backslash, written with two, escapes no mark."""
     from server.observability.event_args import bounded_error
 
     paired = bounded_error(ValueError("edge 'a' -> 'b' names no node"))[1]
@@ -440,6 +459,7 @@ def test_error_message_with_marks_it_can_pair_keeps_the_words_between_them() -> 
     assert bounded_error(ValueError("WHERE k = 'it''s' fails"))[1] == "WHERE k = '…''…' fails"
     for alone in (
         "the row can't be read",
+        "Part p1's request is longer than 4096 characters as JSON.",
         "the repositories' grants could not be read",
         'a 5" disk is refused',
     ):
@@ -448,14 +468,30 @@ def test_error_message_with_marks_it_can_pair_keeps_the_words_between_them() -> 
     assert doubled == "'…' cannot read '…'; cannot fork from it"
 
 
+def test_a_validation_message_it_cannot_pair_ends_the_text_of_the_errors_after_it() -> None:
+    """The bound reads the joined text of a request's validation errors as one line. Fails
+    when the row keeps an error that stands after a message whose marks do not pair."""
+    from server.observability.event_args import bounded_error, validation_error_text
+
+    text = validation_error_text(
+        [
+            {"loc": ("body", "name"), "msg": "Value error, cannot read 'secret or the rest"},
+            {"loc": ("body", "limit"), "msg": "Input should be greater than 0"},
+        ]
+    )
+    assert "limit: Input should be greater than 0" in text
+    assert bounded_error(text) == ("str", text[: text.index("'")] + "'…'")
+    paired = text.replace("'secret", "'secret'")
+    assert bounded_error(paired) == ("str", paired.replace("'secret'", "'…'"))
+
+
 def test_an_identifier_error_keeps_no_identifier_of_a_line_it_cannot_pair() -> None:
     """Fails when the identifier rule keeps a span of a line whose marks do not pair: the
-    span may be a part of a value. A bytes key is replaced whatever it starts with."""
+    span may be a part of a value, as after the prefix of a bytes value."""
     from server.observability.event_args import bounded_error
 
     unpaired = AttributeError("'Lisbon' object has no attribute 'it's'")
     assert bounded_error(unpaired) == ("AttributeError", "'…'")
-    assert bounded_error(KeyError(b"s")) == ("KeyError", "b'…'")
     assert bounded_error(ImportError("cannot import name b's-secret' from 'pkg'"))[1] == (
         "cannot import name b'…'"
     )

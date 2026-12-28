@@ -181,9 +181,10 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
   200 characters, then the count. The dashboard's line names the first four and counts
   the others the same way. The call ledger row of the refusal, and the trace row of a
   code operation, keep 200 characters: `<field>: <message>` of the first error, then the
-  later errors in order while each fits whole, and `; …` when one does not. On the client
-  line and the rows, a key or name segment that would take a field past 100 characters
-  ends the field at its parent, and on a row so does one that holds a quote mark or white
+  later errors in order while each fits whole, and `; …` when one does not. A message
+  whose quote marks do not pair ends the row's text at its first mark. On the client line
+  and the rows, a key or name segment that would take a field past 100 characters ends
+  the field at its parent, and on a row so does one that holds a quote mark or white
   space other than single spaces between words. An index never ends the field, so the
   indexes after the last name it shows can take it past 100 characters (`filter`, a key
   of 93 characters and the index `0` write a field of 102). A field that ended at its

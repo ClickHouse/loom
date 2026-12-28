@@ -1055,10 +1055,10 @@ RESULT_PREFIX = "out_"
 
 _MAX_ERROR_CHARS = 200
 # What stands around the apostrophe of a word's contraction or possessive ("can't",
-# "namespace's", "I'm"), read from behind the mark: such a mark is part of the word, and
-# no quote mark. Two letters stand before it, or the word "I", so the mark after a string
-# prefix (b'…') is not one.
-_IN_A_WORD = r"(?:(?<=[A-Za-z]{2}')|(?<=\bI'))(?=(?:s|t|d|m|re|ve|ll)\b)"
+# "namespace's", "p1's", "I'm"), read from behind the mark: such a mark is part of the
+# word, and no quote mark. Two word characters stand before it, or the word "I", so the
+# mark after a one-letter string prefix (b'…') is not one.
+_IN_A_WORD = r"(?:(?<=\w{2}')|(?<=\bI'))(?=(?:s|t|d|m|re|ve|ll)\b)"
 # A quoted span: two marks of one kind, read left to right. A single mark opens a span
 # only where no word character stands before it, so neither a word's apostrophe nor the
 # mark that ends "holders'" opens one.
@@ -1068,14 +1068,14 @@ _QUOTED_RE = re.compile(r"(?<!\w)'[^']*'|\"[^\"]*\"")
 # character ('it's …', "say "no" now") may end inside a value, and a mark outside the
 # spans may open a value the line does not close.
 _PAIRED_RE = re.compile(rf"(?:[^'\"]+|'{_IN_A_WORD}|(?:{_QUOTED_RE.pattern})(?!\w))*+")
-# A mark an odd number of backslashes escapes, as `repr` writes a value that holds both
-# kinds of mark: the pairing ends a span at it, inside the value. A value that ends in a
-# backslash is written with two, which escape no mark. The pattern starts at a backslash,
-# which the search of a long line looks for before anything else.
-_ESCAPED_QUOTE_RE = re.compile(r"\\(?<!\\\\)(?:\\\\)*['\"]")
-# A line whose only mark stands after a word character and before none ("holders'",
-# `5"`): it quotes nothing.
-_LONE_MARK_RE = re.compile(r"[^'\"]*\w['\"](?!\w)[^'\"]*")
+# A mark an odd number of backslashes stands before: an escaped mark, which is part of
+# a value and ends no span. An even number escapes no mark (a value that ends in a
+# backslash is written with two). The pattern starts at a backslash, which the search of
+# a long line looks for before anything else, and reads a run of them once.
+_ESCAPED_QUOTE_RE = re.compile(r"\\(?<!\\\\)(?:\\\\)*+['\"]")
+# A line whose only mark ends a word: a `'` after two word characters ("holders'") or a
+# `"` after a digit (`5"`), with no word character after it.
+_LONE_MARK_RE = re.compile(r"[^'\"]*(?:\w{2}'|\d\")(?!\w)[^'\"]*")
 _FROM_FIRST_MARK_RE = re.compile(r"['\"].*")
 # Exceptions whose quoted span is a Python identifier or dotted module path,
 # never caller text: NameError("name 'x' is not defined"),
@@ -1091,11 +1091,12 @@ _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
 
 def _without_quoted(line: str, *, identifiers: bool) -> str:
     """`line` with each quoted span (`_QUOTED_RE`) replaced by `'…'`, a span shaped like an
-    identifier kept when `identifiers`. Where the spans do not account for the line
-    (`_PAIRED_RE`) or a mark is escaped, a span may have ended inside a value and the
-    line may hold a value it does not close: there one `'…'` stands for everything from
-    the line's first `'` or `"`, a word's apostrophe included, to its end, kept by no
-    rule."""
+    identifier kept when `identifiers`. A line with no mark, or whose only mark ends a
+    word (`_LONE_MARK_RE`), is returned as it is. Where the spans do not account for the
+    line (`_PAIRED_RE`) or a mark is escaped, a span may have ended inside a value and
+    the line may hold a value it does not close: there one `'…'` stands for everything
+    from the line's first `'` or `"`, a word's apostrophe included, to its end, kept by
+    no rule."""
     if ("'" not in line and '"' not in line) or _LONE_MARK_RE.fullmatch(line):
         return line
     if not _PAIRED_RE.fullmatch(line) or _ESCAPED_QUOTE_RE.search(line):
@@ -1110,8 +1111,8 @@ def bounded_error(error: BaseException | str) -> tuple[str, str]:
 
     The class is the exception type's name (`str` for a plain
     message). The message is the FIRST line only, quoted spans replaced by
-    `'…'` (`_without_quoted`) so a value the caller sent never lands on the row
-    through an exception that echoed it, whitespace collapsed, cut at 200 characters.
+    `'…'` (`_without_quoted`) because an exception often echoes a value the caller
+    sent between quote marks, whitespace collapsed, cut at 200 characters.
     Never raises.
     """
     try:
@@ -1152,7 +1153,9 @@ def validation_error_text(errors: Sequence[Mapping[str, Any]]) -> str:
     as does the note a listed message ends with (`line_place`); the bound then cuts only
     the message. The errors after the first follow in order while each fits the bound
     whole: the text ends at the first that does not, and `; …` ends a text that leaves
-    errors out. Takes the JSON-safe list `validation_errors()` builds for the 422 body, so
+    errors out. The bound reads the joined text as one line, so a message whose quote
+    marks do not pair ends the row's text at that message's first mark, the errors after
+    it included. Takes the JSON-safe list `validation_errors()` builds for the 422 body, so
     the response and the two ledgers describe the failure in the same words, or a
     pydantic error's own `errors()`."""
     parts: list[str] = []
