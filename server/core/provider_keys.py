@@ -15,6 +15,9 @@ KEY_NAMES: dict[str, tuple[str, ...]] = {
 }
 # Hosted rerankers' keys: environment only, the dashboard does not save them.
 RERANK_KEY_NAMES: dict[str, tuple[str, ...]] = {"cohere": ("COHERE_API_KEY",)}
+# The content embedding endpoint's key (content_embedding_provider compatible): environment
+# only, so only Loom's own processes hold it.
+CONTENT_EMBEDDING_KEY_NAME = "LOOM_CONTENT_EMBEDDING_API_KEY"
 _keys: dict[str, str] = {}
 
 
@@ -36,6 +39,11 @@ def rerank_key(provider: str) -> str:
         (os.environ[name] for name in RERANK_KEY_NAMES.get(provider, ()) if os.environ.get(name)),
         "",
     )
+
+
+def content_embedding_key() -> str:
+    """The content embedding endpoint's key; "" when none is set, and none is sent."""
+    return os.environ.get(CONTENT_EMBEDDING_KEY_NAME, "")
 
 
 def install_provider_keys(keys: Mapping[str, str]) -> None:

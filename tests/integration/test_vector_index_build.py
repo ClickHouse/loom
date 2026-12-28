@@ -220,10 +220,12 @@ class _Namespace:
         this ClickHouse. `other_graphs` is the loaded bytes of the graphs the pass read
         for another namespace's ready index."""
         graphs = {("loom.chunk_vectors", self.org, "another"): other_graphs} if other_graphs else {}
+        width, quantization = await index_state.declared_index(DOCUMENT_INDEX)
         env = engine.Pass(
             plane=build.DOCUMENTS,
             model=MODEL,
-            width=await index_state.declared_width(DOCUMENT_INDEX),
+            width=width,
+            quantization=quantization,
             fleet=await engine.read_fleet(DOCUMENT_INDEX),
             ready_graphs=graphs,
             limit=await budget.limit_bytes(),

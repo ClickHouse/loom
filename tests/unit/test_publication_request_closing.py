@@ -40,11 +40,13 @@ from server.core.errors import (
 )
 from server.core.label_scope import LabelScope
 from server.memory.api.models_publish import MemoryPublishDeclineInput, MemoryPublishRequestInput
-from server.memory.app import disclosure, publish_requests, set_commit, update
+from server.memory.app import disclosure, labels, publish_requests, set_commit, update
 from server.memory.store import publication_requests as store
 from server.memory.store.pg_memory import ContendedBeforeCommitError
 from server.observability import degradations
+from server.operations.base import Role
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.principals import acting_as, principal
 from tests.unit.schema_ddl import column_names, columns
 
 X = "x@acme.example"
@@ -230,6 +232,36 @@ async def test_only_the_holders_own_call_declines(
     monkeypatch.setattr(publish_requests.reviewers, "own_call", lambda: True)
     assert (await publish_requests.handle_publish_decline(sent)).declined
     assert read == ["acme"] and requests["closed"] == [{"r1": store.DECLINED}]
+
+
+# Fails when a request naming the caller is declined though the caller holds no writer on its
+# target: when `requested` admits a request its check refuses, when the server installs
+# another check than `still_holds`, or when `still_holds` does not ask for writer there.
+async def test_a_holder_without_writer_on_the_target_declines_nothing(
+    monkeypatch: pytest.MonkeyPatch, requests: dict[str, Any]
+) -> None:
+    asked: list[tuple[str, Role]] = []
+
+    async def row_in_scope(org: str, namespace: str, role: Role, **_: Any) -> bool:
+        asked.append((namespace, role))
+        return False
+
+    async def open_requests_for(org: str, subject: str) -> list[OpenRequest]:
+        return [_open("r1", "t")]
+
+    async def by_id(org: str, request_id: str) -> store.Request:
+        return _request(request_id, "t")
+
+    monkeypatch.setattr(disclosure.authz, "row_in_scope", row_in_scope)
+    monkeypatch.setattr(namespace_labels, "open_requests_for", open_requests_for)
+    # As the suite's conftest installed it, through the `wire()` every server start calls.
+    assert namespace_labels._request_check is publish_requests.still_holds
+    monkeypatch.setattr(publish_requests.store, "by_id", by_id)
+    monkeypatch.setattr(publish_requests, "_own_call", lambda: True)
+    sent = MemoryPublishDeclineInput(org="acme", request_id="r1")
+    with acting_as(principal(Role.WRITER, org="acme", subject=X, service_account=False)):
+        assert not (await publish_requests.handle_publish_decline(sent)).declined
+    assert asked == [("t", Role.WRITER)] and requests["closed"] == []
 
 
 # Fails when a decline of a request its store cannot read is answered as for a missing one,
@@ -851,3 +883,33 @@ async def test_a_request_check_that_cannot_be_made_admits_no_one_as_the_server_s
     request_work.begin()
     assert not await publish_requests.still_holds("acme", _open("r1", "t"))
     assert fail_closed.answered_unverified()
+
+
+@pytest.mark.parametrize(("rights", "unverified"), [(None, True), (False, False)])
+async def test_a_holder_whose_disclosure_rights_cannot_be_read_is_refused_as_the_server_s(
+    monkeypatch: pytest.MonkeyPatch, rights: bool | None, unverified: bool
+) -> None:
+    """Fails when a holder check whose rights read fails (`disclosure.may_disclose`
+    answers None) refuses the holder as though it had lost the right, so a row read
+    through the request answers as the caller's miss, or when a right not held marks the
+    reply the server's."""
+
+    async def writes(org: str, target: str) -> bool:
+        return True
+
+    async def entries(org: str, shadow: str, label_set_id: int) -> tuple[str, ...]:
+        return tuple(KEPT)
+
+    async def items(org: str, shadow: str, label_set: int) -> tuple[int, tuple[Any, ...]]:
+        return 3, ()
+
+    async def may_disclose(org: str, items: Any) -> bool | None:
+        return rights
+
+    monkeypatch.setattr(disclosure, "writes_target", writes)
+    monkeypatch.setattr(publish_requests, "_entries", entries)
+    monkeypatch.setattr(labels, "items_of_set", items)
+    monkeypatch.setattr(disclosure, "may_disclose", may_disclose)
+    request_work.begin()
+    assert not await publish_requests.still_holds("acme", _open("r1", "t"))
+    assert fail_closed.answered_unverified() is unverified

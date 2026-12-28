@@ -56,7 +56,10 @@ async def test_a_stateless_read_under_a_declared_run_labels_a_write_that_cites_i
     w = world
     bot = mint_test_token(org=w.org, namespaces=[NS, RESTRICTED], roles=["writer"], subject="sa:x")
     secret = {"namespace": RESTRICTED, "agent": "a", "memory_key": "audit"}
-    await w.ok(bot, "memory.set", {**secret, "value": "The audit closes on the ninth."})
+    # Content from outside Loom: a bot's write that declares nothing after reading nothing
+    # is refused.
+    stated = {**secret, "value": "The audit closes on the ninth.", "labels": []}
+    await w.ok(bot, "memory.set", stated)
     await run_reads.begin(w.org, "m1", X)
     read = await _call(w, bot, "loom_memory_get", secret, run="m1")
     assert read["isError"] is False and read["structuredContent"]["found"], read

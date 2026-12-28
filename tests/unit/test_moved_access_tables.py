@@ -281,6 +281,7 @@ SITES = {
     "server/identity/store/namespaces.py::is_active": "ch_only: the head's writer or reader under Postgres",
     "server/identity/store/namespaces.py::labels": "ch_only: the head's writer or reader under Postgres",
     "server/identity/store/namespaces.py::login_emails": "ch_only: _PG_LOGIN_EMAILS joins the heads under Postgres",
+    "server/identity/store/namespaces.py::mining_uploads": "ch_only: walks the head under Postgres",
     "server/identity/store/namespaces.py::owners": "ch_only: the head's writer or reader under Postgres",
     "server/identity/store/namespaces.py::unclaimed_rows": "ch_only: agent_claim._proven reads the head under Postgres",
     "server/identity/store/namespaces.py::switch": "ch_only: the head's writer or reader under Postgres",
@@ -307,11 +308,12 @@ SITES = {
     "server/knowledge/store/entity_catalog_state.py::held_catalogues": "orgs: ops.incidents names sources_unread; beside code_index_state",
     "server/knowledge/store/item_derive.py::directory_orgs": "ch_only: pg_registry.orgs reads the head under Postgres",
     "server/knowledge/store/legal_holds.py::namespace_retention_days": "ch_only: the head's writer or reader under Postgres",
-    "server/knowledge/store/pg_sources.py::_served": "pg: failing_sources' and notice_waiting_sources' join of the head",
+    "server/knowledge/store/pg_sources.py::_served": "pg: failing_sources', notice_waiting_sources' and held_partition_sources' join of the head",
     "server/knowledge/store/pg_sources.py::org_page": "pg: org_sources_page's read of the head",
     "server/knowledge/store/pg_sources.py::org_totals": "pg: org_sources_totals' read of the head",
     "server/knowledge/store/sources.py::_failing_sources_sql": "ch_only: _pg_failing_sources under Postgres",
     "server/knowledge/store/sources.py::_notice_waiting_sql": "ch_only: pg_sources.notice_waiting_sources under Postgres",
+    "server/knowledge/store/sources.py::_held_partitions_sql": "ch_only: pg_sources.held_partition_sources under Postgres",
     "server/knowledge/store/sources.py::_org_page_sql": "ch_only: pg_sources.org_page under Postgres",
     "server/knowledge/store/sources.py::_org_totals_sql": "ch_only: pg_sources.org_totals under Postgres",
     "server/knowledge/store/sources.py::directory_row": "ch_only: the head's writer or reader under Postgres",
@@ -648,6 +650,9 @@ BRANCHED_BY: dict[str, tuple[str, ...]] = {
     ),
     "server/knowledge/store/sources.py::_org_totals_sql": (
         "server/knowledge/store/sources.py::org_sources_totals",
+    ),
+    "server/knowledge/store/sources.py::_held_partitions_sql": (
+        "server/knowledge/store/sources.py::held_partition_sources",
     ),
     "server/observability/budget.py::spend_sql": ("server/observability/budget.py::_read",),
     "server/erasure/store/steps_principals.py::retire_personal_collection_by_user": (

@@ -769,12 +769,6 @@ textarea[aria-invalid="true"]:focus-visible {
 tr[data-row]:focus-visible {
   outline-offset: -2px;
 }
-/* Click UI's split button clips its halves (overflow: hidden), so its focus ring is drawn
-   inside each half; on any split button, wherever it sits (ui/SplitButton). */
-.split-button button:focus-visible,
-.split-button [data-testid="split-button-dropdown"]:focus-visible {
-  outline-offset: -2px;
-}
 /* A list row's body is one stretched button (`data-row-open`): the ring goes round the
    row, meta slot included, and the button draws none of its own. */
 .list-row [data-row-open]:focus-visible {
@@ -1900,12 +1894,11 @@ tr[data-row]:focus-visible {
       display: flex;
       width: 100%;
     }
-    .repo-action .split-button > div > button {
+    .repo-action .split-button > div > button:first-child {
       flex: 1;
     }
   }
-  /* Under a coarse pointer the split button's menu half (a div that ui/SplitButton makes a
-     button) is a 44 px target like every other button. */
+  /* Keep the menu trigger at the touch target size. The primary action fills the rest. */
   @media (pointer: coarse) {
     .repo-action [data-testid="split-button-dropdown"] {
       display: grid;

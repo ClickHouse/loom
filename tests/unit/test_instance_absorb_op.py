@@ -4,9 +4,11 @@ in-memory ledger of `test_instance_transfers`."""
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import contextlib
 import dataclasses
+import importlib
 import json
 import re
 import threading
@@ -2360,3 +2362,43 @@ def test_a_pass_refuses_while_a_process_of_the_source_beats_in_its_postgres(
     request = ia.Request(clickhouse="http://source:8123", dry_run=True)
     with pytest.raises(ia.AbsorbRefused, match=r"the source still serves \(h1 \(blue\)\)"):
         ia._preflight(request, _checked(Side()), ["acme"], {}, False, lambda line: None, own="")
+
+
+def _cached_kinds() -> set[str]:
+    """Every grant cache kind the server reads: the grants, and each `org_value` asks for."""
+    from server.core import grant_cache
+
+    kinds = {grant_cache.GRANTS}
+    for path in sorted((REPO_ROOT / "server").rglob("*.py")):
+        source = path.read_text()
+        if "org_value(" not in source or path.name == "grant_cache.py":
+            continue
+        module = importlib.import_module(
+            ".".join(path.relative_to(REPO_ROOT).with_suffix("").parts)
+        )
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.Call) and ast.unparse(node.func).endswith("org_value"):
+                value: Any = module
+                for name in ast.unparse(node.args[0]).split("."):
+                    value = getattr(value, name)
+                kinds.add(value)
+    return kinds
+
+
+async def test_an_absorb_announces_every_cached_kind(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when `announce` leaves out a kind the server caches: a process here would
+    answer from what it cached before the absorb until the TTL, a copied publication request
+    missing for its holder."""
+    from server.core import grant_cache, pg
+
+    told: list[tuple[str, str]] = []
+
+    async def _changed(org: str, *, kind: str) -> None:
+        told.append((org, kind))
+
+    monkeypatch.setattr(grant_cache, "changed", _changed)
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    await ia.announce(["acme", "globex"])
+    kinds = _cached_kinds()
+    assert {grant_cache.PUBLICATION_REQUESTS, grant_cache.GROUPS} < kinds
+    assert sorted(told) == sorted((org, kind) for org in ("acme", "globex") for kind in kinds)

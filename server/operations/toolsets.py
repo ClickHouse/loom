@@ -681,7 +681,8 @@ MCP_ASSISTANT_OPS: frozenset[str] = frozenset(
 # namespace does not change what it ranks. An assistant call's result is the op's full
 # output, as HTTP returns it; a search leaves out its per-hit score breakdown, and a
 # worklist answer that lists rows carries every other kind as its counts and drops listed
-# rows to fit the tool result bound.
+# rows to fit the tool result bound, where one that lists no rows leaves out each kind's
+# null counts and, over the bound, carries kinds as their counts until it fits.
 ASSISTANT_FORCED_ARGS: dict[str, dict[str, object]] = {
     "memory.search": {"auto_touch": False, "explain": False},
     # `precedents: false` also keeps an answer from being stored for reuse.
@@ -1009,6 +1010,15 @@ def curated_roster(
     return None
 
 
+def analysis_disabled(name: str) -> bool:
+    """A disabled SQL operation is absent from every roster, including the assistant's."""
+    if name != "insights.query":
+        return False
+    from server.settings import settings
+
+    return not settings.analysis_runs()
+
+
 def hidden_from_mcp(name: str, *, code_upload_tools: bool) -> bool:
     """Whether MCP neither lists nor calls the op named ``name``: a hidden op, less the
     compiler-tier upload ops on a deployment that serves them (``code_upload_tools``)."""
@@ -1025,7 +1035,7 @@ def listed_under_all(op: Operation, *, code_upload_tools: bool = False) -> bool:
     The `code.*` ops also need the code tools flag; the listing applies it.
     ``code_upload_tools`` is the deployment's switch for the compiler-tier upload
     ops, which the listing passes; the catalogue describes the default, off."""
-    if hidden_from_mcp(op.name, code_upload_tools=code_upload_tools):
+    if analysis_disabled(op.name) or hidden_from_mcp(op.name, code_upload_tools=code_upload_tools):
         return False
     if op.name in SYNTHETIC_TOOL_OPS or op.maturity == "stable":
         return True
@@ -1041,7 +1051,7 @@ def op_toolsets(name: str) -> list[str]:
     from server.operations.registry import OPERATIONS_BY_NAME
 
     op = OPERATIONS_BY_NAME.get(name)
-    if op is None:
+    if op is None or analysis_disabled(name):
         return []
     if name in _MCP_HIDDEN_OPS:
         return [ASSISTANT_TOOLSET] if name in MCP_ASSISTANT_OPS else []

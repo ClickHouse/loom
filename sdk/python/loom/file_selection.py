@@ -15,6 +15,7 @@ from loom.file_annotations import names_annotation
 from loom.file_intent import (
     _COMMAND,
     _SEPARATOR,
+    cached_filter,
     class_roles,
     class_subject,
     command_text,
@@ -236,6 +237,11 @@ def _needs_context(query: str) -> bool:
 _LOCATE = re.compile(
     r"(?:^|,\s+)(?:please\s+)?(?:find|locate|identify|show|list|point(?: me)? to)\s+", re.I
 )
+_LIST_REPORT = re.compile(
+    r"list [a-z]+ing(?: (?:for|of|in|on|with) (?:the )?[a-z]+)? "
+    r"(?:fails|failed|breaks|crashes|crashed|hangs|stalls)",
+    re.I,
+)
 _SECOND_ROLE = re.compile(
     r"\band\s+(?:the|an?|its)\s+(?:[a-z_-]+\s+){0,3}"
     r"(?:helper|method|function|class|constructor|manager|handler|caller|callback|definition"
@@ -349,30 +355,21 @@ def _incidental_file(query: str, stem: str, names: set[str] | frozenset[str] = f
 
 
 _CONNECTIVES = _COMMON_WORDS | frozenset("and the for per but via are has was its not nor".split())
+_REFERENCE_WORD = re.compile(
+    r"\b(?:it|its|they|their|them|this|that|those|these|there|such)\b", re.I
+)
 _ROLE_NOUN = r"(?:function|method|helper|check|guard|handler|code|file|module)"
 _OPERATION = re.compile(
     rf"(?:(?:which|what) {_ROLE_NOUN} |"
-    rf"(?:(?:where )?is (?:there )?)?(?:the|an?) {_ROLE_NOUN} (?:that|which|to) |"
+    rf"(?:(?:where )?is (?:there )?)?(?:(?:the|an?) )?{_ROLE_NOUN} (?:that|which|to) |"
     r"(?:where|how) (?:does|did) (?:the|an?) (?:service|server|app|client|system|program) )"
     r"([a-z]{3,}) (.+)",
     re.I,
 )
 
 
-def _reported_operation(action: str, stem: str, names: set[str] | frozenset[str]) -> str:
+def _reported_operation(match: re.Match[str], names: set[str] | frozenset[str]) -> str:
     """Compare an explicit verb, excluding the actor and the name of the file."""
-    action = re.sub(
-        r"^(?:(?:me|us) (?:to )?|to )", "", " ".join(action.split()), count=1, flags=re.I
-    )
-    match = _OPERATION.fullmatch(action)
-    if (
-        not match
-        or _mentions_stem(action, stem)
-        or re.search(
-            r"\b(?:it|its|they|their|them|this|that|those|these|there|such)\b", match[2], re.I
-        )
-    ):
-        return ""
     verb = match[1].lower()
     if len(verb) > 4 and verb.endswith("ies"):
         verb = verb[:-3] + "y"
@@ -391,25 +388,64 @@ def _competing_declaration(
 ) -> bool:
     """A filename can name the subject while a different declaration names the action."""
     parts = sentences(query)
+    # "List" can name the subject of an opening report. A cache question
+    # still needs to rule out a second request before using that report.
+    cache_question = len(parts) > 1 and cached_filter(parts[-1].action) is not None
     requests = [
         part.action
         for part in parts
-        if part.asked or _QUESTION_START.match(part.action) or _COMMAND.match(part.action)
+        if part.asked
+        or _QUESTION_START.match(part.action)
+        or _COMMAND.match(part.action)
+        or (
+            _LOCATE.match(part.action)
+            and (part is parts[-1] or (cache_question and not _LIST_REPORT.fullmatch(part.text)))
+        )
     ]
+    if len(requests) > 1 and cache_question:
+        return True
     if len(requests) != 1 or _DEFINITION_QUESTION.fullmatch(requests[0]):
         return False
     action = requests[0]
-    if command := _COMMAND.match(action):
+    if command := _LOCATE.match(action) or _COMMAND.match(action):
         action = action[command.end() :]
     words = set(re.findall("[a-z]{4,}", action.lower())) - _COMMON_WORDS
     details = {_root(w) for w in words if not (len(stem) >= 4 and w.startswith(stem))}
     details.discard(_root(stem))
     compound = len(details) >= 2 and details.isdisjoint(names)
     verb = ""
-    if len(parts) == 2 and parts[1].action == requests[0] and _mentions_stem(parts[0].text, stem):
-        # A filename from the report can compete with the requested verb
-        # itself. A single shared noun is insufficient.
-        verb = _reported_operation(action, stem, names)
+    if (
+        len(parts) == 2
+        and parts[1].action == requests[0]
+        and _mentions_stem(parts[0].text, stem)
+        and not _mentions_stem(action, stem)
+    ):
+        # A filename from the report cannot establish an order between
+        # actions. Require declaration evidence on both sides of the event.
+        action = re.sub(
+            r"^(?:(?:me|us) (?:to )?|to )", "", " ".join(action.split()), count=1, flags=re.I
+        )
+        # Shared nouns do not prove that the complete collection
+        # was cached before the filter ran.
+        if cache_question or (action != requests[0] and cached_filter(action)):
+            return True
+        # The relative pronoun in "the function that" refers to the
+        # requested function. Only its arguments can refer to the report.
+        operation = _OPERATION.fullmatch(action)
+        if not _REFERENCE_WORD.search(operation[2] if operation else action):
+            evidence = " ".join(operation.groups()) if operation else action
+            steps = re.split(r"\b(?:before|after)\b", evidence, flags=re.I)
+            if len(steps) == 2 and any(
+                names.isdisjoint(
+                    _root(w) for w in re.findall("[a-z]{3,}", step.lower()) if w not in _CONNECTIVES
+                )
+                for step in steps
+            ):
+                return True
+            # A filename from the report can compete with the requested verb
+            # itself. A single shared noun is insufficient.
+            if operation:
+                verb = _reported_operation(operation, names)
     return bool(compound or verb) and any(
         (compound and len(details.intersection(name)) >= 2) or (verb and name == (verb,))
         for name in others
@@ -616,16 +652,23 @@ _OTHER_OWNER = re.compile(
 )
 
 
+def class_request(text: str) -> bool:
+    """Catch a second request, including a passive one in the report."""
+    return bool(
+        re.search(
+            r"\b(?:i|we|should|could|must|shall|ought|require[ds]?|requested|"
+            r"necessary|needed|needs|wanted|desired|expected|mandatory|to|"
+            r"code|sources?|definitions?|declarations?|implementations?|locations?|requirements?|"
+            r"first|second|last|included|shown|listed|provided)\b",
+            text,
+            re.I,
+        )
+    )
+
+
 def class_report(text: str) -> bool:
     """A first-person or passive request can name an additional location."""
-    if re.search(
-        r"\b(?:i|we|should|could|must|shall|ought|require[ds]?|requested|"
-        r"necessary|needed|needs|wanted|desired|expected|mandatory|to|"
-        r"code|sources?|definitions?|declarations?|implementations?|locations?|requirements?|"
-        r"first|second|last|included|shown|listed|provided)\b",
-        text,
-        re.I,
-    ):
+    if class_request(text):
         return False
     # Keep digit and underscore checks on the prose, outside identifiers.
     anchors = _ordered_anchors(text)
@@ -777,8 +820,6 @@ def _contract_only(query: str, row: Mapping[str, Any], *, named: bool) -> bool:
 def _preview_conflict(
     query: str, rows: list[Any], files: dict[str, str], path: str, *, prose: bool = False
 ) -> bool:
-    if len(files) < 2:
-        return False
     stem = PurePosixPath(path).stem.strip("_").lower()
     # A prose match can come from the owner alone. Check it as a
     # filename only if the report actually names that file.

@@ -19,7 +19,7 @@ import pytest
 from server.code.domain import units
 from server.core import request_work
 from server.core.errors import ValidationError
-from server.core.field_classes import Masking
+from server.core.field_classes import MASKED, Declaration, Masking
 from server.core.fresh import Fresh
 from server.core.read_envelope import LegCoverage, ReplyBudget, bind_budget
 from server.knowledge.api.models_knowledge import (
@@ -48,6 +48,7 @@ from server.memory.domain.prompt_fence import fence_untrusted
 from server.observability import metrics
 from server.operations import read_projection
 from tests.fixtures.links.link_world import ORG, LinkWorld
+from tests.unit._field_class_world import classed_world
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.test_entity_read import _record as _stored
 
@@ -622,6 +623,38 @@ async def test_a_graph_page_reads_no_record_it_does_not_serve(
 
     assert records.described == [] and out.get("entity_record") is None
     assert {n["address"] for n in out["graph"]["nodes"]} >= {ADDRESS, "docs/a.md"}
+
+
+async def test_the_graph_of_a_record_masks_an_edge_and_a_node_under_a_hidden_field_class(
+    world: LinkWorld, records: Records, ch: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`pub` hides `customer` from the request. A document that mentions the record holds
+    a value under it, and a second document that asserts the same mention holds another:
+    in the record's graph the edge's note reads `masked` in the place of each, and the
+    title of the node in the place of its own item's, each counted once, with one values
+    read that names the `pub` items of the nodes and of the edge. Fails when the graph
+    of an entity record is served without its masking."""
+    classed = classed_world(
+        monkeypatch, [Declaration("pub", "customer", "customer_id", "facet:plans/customer")]
+    )
+    world.doc("docs/d.md", title="Call with ACME-8")
+    classed.value("docs/d.md", "ACME-8", ns="pub")
+    classed.value("docs/b.md", "ACME-9", ns="pub")
+    note = {"note": "ACME-8 with ACME-9"}
+    for owner in ("docs/d.md", "docs/b.md"):
+        world.link(
+            owner, "docs/d.md", ADDRESS, relation="mentions", authority="lead", attributes=note
+        )
+
+    graph = (await _get())["graph"]
+
+    [edge] = [e for e in graph["edges"] if e["from"] == "docs/d.md"]
+    assert edge["attributes"] == {"note": f"{MASKED} with {MASKED}"}
+    [node] = [n for n in graph["nodes"] if n["address"] == "docs/d.md"]
+    assert node["title"] == f"Call with {MASKED}"
+    items = [("pub", "docs/a.md"), ("pub", "docs/b.md"), ("pub", "docs/d.md")]
+    assert [sorted(named) for named, _, _ in classed.reads] == [items]
+    assert classed.counted == [("customer_id", "fetch", 2)]
 
 
 class Masked:

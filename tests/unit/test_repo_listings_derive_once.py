@@ -350,7 +350,7 @@ async def _unlinked(monkeypatch: pytest.MonkeyPatch) -> tuple[dict[str, list[str
     async def served(org: str, namespace: str, keys: Any = None, *, limit: int) -> list[Any]:
         return memories
 
-    async def link_states(org: str, namespace: str, ids: list[str]) -> list[Any]:
+    async def link_states(org: str, namespaces: list[str], ids: list[str]) -> list[Any]:
         asked.extend(ids)
         return []
 

@@ -618,6 +618,27 @@ async def test_a_rule_files_for_the_resolved_agent_and_nothing_without_one(queue
 
 
 @pytest.mark.asyncio
+async def test_a_capture_per_item_reads_attribute_files_no_rule(queue: _Queue) -> None:
+    """Fails when a capture whose facts per-item reads store apart files the rules its
+    assistant stated as candidates: a candidate carries no label and no user, the
+    namespace's admins review it and a promoted rule reaches every user of the bot, so text
+    drawn from items their lists leave out would reach them. The call says it skipped
+    them."""
+    from server.observability import degradations
+
+    degradations.begin()
+    assert await _file(_state("alice", "s1", attributed=True)) == 0
+    assert queue.rows == {} and queue.support(_cid()) == []
+    assert degradations.current() == [
+        "learning_candidates: projection_skipped (capture stored apart for its label)"
+    ]
+    # With no agent to file under, nothing would have been filed: nothing was skipped.
+    degradations.begin()
+    assert await _file(_state("bob", "s2", attributed=True, rule_agent="")) == 0
+    assert degradations.current() == []
+
+
+@pytest.mark.asyncio
 async def test_a_supporter_row_names_the_principal_that_wrote_it(queue: _Queue) -> None:
     # One writer sending two user_ids: the rows say both came from it.
     with pipeline_actor("user:svc"):

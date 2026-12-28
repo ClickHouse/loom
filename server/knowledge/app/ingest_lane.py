@@ -1,9 +1,9 @@
 """knowledge.source.worker.put_batch: up to 500 documents of a claimed source's turn
 uploaded in one call, each decided as `knowledge.source.worker.put` decides one and
 written through one bulk write (`writes.store_source_batch`). Where a put rewrites a
-copy's row alone, for a new revision of the same text or a list due a refresh, and
-answers `unchanged`, the batch writes the copy whole and answers `stored`: a row write
-per entry is the per-entry cost a batch exists to remove.
+copy's row alone, for a new revision or partition of the same text or a list due a
+refresh, and answers `unchanged`, the batch writes the copy whole and answers `stored`:
+a row write per entry is the per-entry cost a batch exists to remove.
 
 The entries are taken in order and the call stops at the first one that fails: that
 entry answers `failed` with the code a put of it alone would be refused with, every
@@ -49,8 +49,8 @@ thread whose timeout does not fit before it answers not_attempted with every lat
 
 A document type the deployment's extractor converts (a PDF, an office file) is sent as
 base64 of its bytes. A copy that holds the same bytes (`source_bytes_sha256`), revision,
-list and title, as the screen masks it, answers `unchanged` without an extraction, so a
-batch sent again costs the extractor nothing.
+partition, list and title, as the screen masks it, answers `unchanged` without an
+extraction, so a batch sent again costs the extractor nothing.
 
 A claim that does not hold before any entry is answered refuses the call (409
 CLAIM_LOST); after that it is the status of the entry it stopped. The transport keeps
@@ -127,7 +127,7 @@ from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import assigned_uri, copy_uri
 from server.knowledge.domain.document_gate import DocumentAdmission, HeldDocument
 from server.knowledge.domain.item_links import WriteCounts
-from server.knowledge.domain.source_fields import BYTES_KEY
+from server.knowledge.domain.source_fields import BYTES_KEY, PARTITION_KEY
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, AccessRefused
 from server.knowledge.domain.thread_records import RecordInvalid
 from server.knowledge.domain.unfurl import Sections, UnfurlConfig
@@ -672,15 +672,22 @@ async def _holds_bytes(
     permissions: access_list.AccessList | None,
 ) -> bool:
     """Whether the copy `held` of a document type is the sync's, can be searched, and
-    holds the bytes it was extracted from, the entry's revision, its list and its `title`
-    as the screen stores it, masked under the source's policy (`screening.masked`): the
-    entry is left as it is, and not extracted."""
+    holds the bytes it was extracted from, the entry's revision, partition and list and
+    its `title` as the screen stores it, masked under the source's policy
+    (`screening.masked`): the entry is left as it is, and not extracted."""
     if not (
         held is not None
         and held["actor"] == SYNC_WORKER_ACTOR
         and held["searchable"]
         and held["bytes_sha256"] == entry.text_sha256
-        and turns.same_copy(lane.turn.bound_s, held, entry.revision, permissions, lane.now)
+        and turns.same_copy(
+            lane.turn.bound_s,
+            held,
+            entry.revision,
+            permissions,
+            lane.now,
+            partition=entry.partition,
+        )
     ):
         return False
     policy = await turns.screen_policy(lane.turn)
@@ -777,7 +784,14 @@ async def _decided(
                 if (
                     held is not None
                     and turns.same_content(held, seen)
-                    and turns.same_copy(turn.bound_s, held, p.revision, p.permissions, lane.now)
+                    and turns.same_copy(
+                        turn.bound_s,
+                        held,
+                        p.revision,
+                        p.permissions,
+                        lane.now,
+                        partition=p.metadata.get(PARTITION_KEY, ""),
+                    )
                     and held["bytes_sha256"] == p.metadata.get(BYTES_KEY, "")
                 ):
                     lane.results[p.place] = Result(status="unchanged", source_uri=p.uri)

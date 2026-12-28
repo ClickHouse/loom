@@ -515,6 +515,7 @@ ROUTES: tuple[Route, ...] = (
             "memory.dedup_collapse",
             "memory.dedup_resolve",
             "memory.delete",
+            "memory.delete_unreadable",
             "memory.delete_version",
             "memory.demote",
             "memory.instructions_sync",

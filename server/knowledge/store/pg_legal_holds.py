@@ -4,8 +4,9 @@ names (schemas/pg_migrations/147_legal_holds.sql). Every hold write records its 
 its ClickHouse insert (`server/knowledge/store/legal_holds.py`), each pass of the release
 leg records the hold of a write whose record write failed, and `loom reconcile` reads the
 record to bring the store that was restored up to the other
-(`server/knowledge/app/legal_holds_boot.py`). No request reads it: every hold read stays on
-ClickHouse.
+(`server/knowledge/app/legal_holds_boot.py`). A content namespace's writer reads its
+namespace's active holds here, in its batch's key statement
+(`source_keys.batch_keys`); every other hold read stays on ClickHouse.
 
 An upsert replaces a row only with a newer version, compared by Postgres, so a write that
 repeats or arrives late changes nothing. It records nothing for an org whose deletion has
@@ -24,7 +25,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
-from datetime import UTC
+from datetime import UTC, datetime
 from typing import Any
 
 from server.core import pg
@@ -115,6 +116,20 @@ def _row(record: Any) -> dict[str, Any]:
         if out[c] is not None:
             out[c] = out[c].astimezone(UTC).replace(tzinfo=None)
     out |= {c: json.loads(record[c]) for c in _JSON}
+    out["targets"] = [tuple(t) for t in out["targets"]]
+    return out
+
+
+def row_from_json(text: str) -> dict[str, Any]:
+    """A recorded row read as one JSON object (`row_to_json`), as the ClickHouse row it was
+    written from, as `_row` gives it: a content writer's batch reads its namespace's holds
+    beside its keys in one statement."""
+    found = json.loads(text)
+    out: dict[str, Any] = {c: found[c] for c in COLUMNS}
+    for c in _TIMES:
+        if out[c] is not None:
+            out[c] = as_aware_utc(datetime.fromisoformat(out[c])).replace(tzinfo=None)
+    out |= {c: json.loads(out[c]) for c in _JSON}
     out["targets"] = [tuple(t) for t in out["targets"]]
     return out
 

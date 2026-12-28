@@ -645,12 +645,13 @@ was said, without the quoted words. It holds the quoted document's `source_title
 serve them ([a decision's origin](./tasks-and-decisions.md#where-a-decision-came-from)), and `next`, the
 `knowledge.get` that reads the quoted document whole. A hit has no `quote` key when the caller cannot read the quoted
 document, for a decision recorded through `decision.record`, when the document's details were not read within the
-search's guidance bound, on a later page, and in an answer for another time (`known_as_of`, `as_of`). Its absence
-counts nothing, and `memory.get` of the hit reads the decision with its quote on any page. Over MCP the block leaves
-out its default values and the `offset_start_ms` its `offset_text` says, and its `next` names the connection's tool
-for `knowledge.get` or `loom_op`. The hit leaves out its `source_resource_id` when that citation names the document
-the quote's `next` reads and its section heading is empty or the quote has an `offset_text`; a document's heading, or
-the time window of a meeting quote with no turn, stays. `memory.search` serves no `quote`.
+search's guidance bound, when the document's field classes could not be read, on a later page, and in an answer for
+another time (`known_as_of`, `as_of`). Its absence counts nothing, and `memory.get` of the hit reads the decision
+with its quote on any page. Over MCP the block leaves out its default values and the `offset_start_ms` its
+`offset_text` says, and its `next` names the connection's tool for `knowledge.get` or `loom_op`. The hit leaves out
+its `source_resource_id` when that citation names the document the quote's `next` reads and its section heading is
+empty or the quote has an `offset_text`; a document's heading, or the time window of a meeting quote with no turn,
+stays. `memory.search` serves no `quote`.
 
 When the fan-out namespaces cannot be resolved, `all_mine` narrows to `namespace`; it never widens. Which namespaces
 count as the caller's, and the cap on how many are read, are in
@@ -1049,9 +1050,10 @@ curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
 
 ### Link filters
 
-`linked_to` keeps the documents a link reaches from one item, and `not_linked` leaves out
-the documents that hold a link of the relations it names, as they filter
-`knowledge.search` ([link filters](./knowledge.md#link-filters)). The knowledge section
+`linked_to` keeps the documents a link reaches from one item or board, only by the links
+whose attributes hold the values its `attributes` names when it names any, and
+`not_linked` leaves out the documents that hold a link of the relations it names, as they
+filter `knowledge.search` ([link filters](./knowledge.md#link-filters)). The knowledge section
 applies them before it ranks; memory, profile, conversations, tracker, catalogue cards
 and live sources hold no links a filter reads, so each is `skipped` with `filtered_out`,
 which leaves the answer `complete`. The filters are compiled before any section runs:

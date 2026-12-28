@@ -17,6 +17,7 @@ import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 
 from server.core import ch, leases, pg, pg_lease, pg_mirrors
+from server.core.tenant_pool import TenantPool
 from server.memory.app import pg_lanes
 from server.settings import settings
 
@@ -879,7 +880,7 @@ async def test_every_client_entry_sends_the_settings_the_guard_returns(
     monkeypatch.setattr(client, "_with_retry", passthrough, raising=False)
     monkeypatch.setattr(client, "_retry_ladder", passthrough, raising=False)
     monkeypatch.setattr(client, "_ensure_state", lambda: None, raising=False)
-    monkeypatch.setattr(client, "_stream_slots", asyncio.Semaphore(1), raising=False)
+    monkeypatch.setattr(client, "_stream_slots", TenantPool(lambda: 1), raising=False)
     monkeypatch.setattr(client, "_generation", 0, raising=False)
     monkeypatch.setattr(client, "_insert_batch", record_batch, raising=False)
     sql = "SELECT 1 FROM loom.test_grants"

@@ -2128,9 +2128,17 @@ _UNNOTED_CALLERS = {
         "decides which places a lapse preview lists, not a namespace the call acts on, and "
         "keeps none of its checks (`handler_checks_unnoted`); it admits nobody"
     ),
+    ("server/auth/namespace_labels.py", "_spellings"): (
+        "reads the spellings the caller may be named by in an open publication request; it "
+        "admits nobody (`requested` checks each request)"
+    ),
     ("server/auth/reach.py", "_person_reach"): (
         "reads what the person a request's audience names reads, which narrows the request "
         "(`authz._audience_step`); it admits nobody"
+    ),
+    ("server/auth/sharing.py", "person_role"): (
+        "reads the grants of a person who is not calling, a connected source's owner, for a "
+        "sync pass (`source_covering._owner_reads`); it admits no caller"
     ),
     ("server/auth/sharing.py", "_claim_limits"): (
         "reads the token's claim alone (`authz.names_namespace`) for the limits it sets"

@@ -405,17 +405,30 @@ opt-out list: a new namespace's dry run hashes the admin grant the call stores, 
 retry reads back. MCP refuses every label field at field level with `OP_NOT_ON_MCP`, a
 dry run's too: the dashboard's Governance tab and `loom namespace set` carry them.
 
-`audit.list`, `erasure.export` and a snapshot's audit tail answer that audit row as the
-settings are read back: each `default_label` list, before and after, holds the namespaces
-the caller reads, in stored order, and `default_label_hidden` beside it counts the others
-(`label_settings_audit.scoped_label_subject`, with one viewer check for each name of an
-answer). The preview hash covers every name of the label, so a row that leaves a name out
+`audit.list`, `erasure.export` and a snapshot's audit tail answer the
+`namespace.label_settings` row as the settings are read back: each `default_label` list,
+before and after, holds the namespaces the caller reads, in stored order, and
+`default_label_hidden` beside it counts the others
+(`label_settings_audit.scoped_label_subject`, with one viewer check for each name of a
+read). The preview hash covers every name of the label, so a row that leaves a name out
 carries it as its length alone, `{"chars": 64}`, the form an op's audit row keeps a field
 named for a SHA-256 in, and `audit.list` answers the row's `row_hash`, which covers the
 stored subject, as `''`. A caller who reads every name gets the row as stored, with its
 hash. The call's own audit row (`namespace.register`, `collection.settings_set`) keeps
 `default_label` as how many namespaces it names, and its ledger row and that row's digest
 are built without it ([ledger arguments](security.md#secrets)).
+
+The counts of the `namespace.label_settings` row name the admins who lose the namespace
+(`admins_losing`, at most 20), as the dry run named them to the org admin who made the
+change. A group's grant, or for a collection a grant on a collection above, can make a
+person one of them, and `grants.list` names the group, or nothing, to a member. So
+`audit.list` and `erasure.export` name them only to a caller who administers the row's
+namespace (`restricted_access.administered_namespaces`, one admin check for each
+namespace of a read whose rows name an admin). Any other caller gets `admins_losing` as
+`[]` beside `admins_losing_total`, which still counts them, and no `row_hash` from
+`audit.list`. A snapshot's audit tail names them to no caller, the namespace's admin
+included: the tail leaves the server in a file. The preview hash covers no count, so it
+stays whole beside the empty list.
 
 ### Reading a labelled namespace
 
@@ -1970,15 +1983,24 @@ namespaces it reads and of those the audience cut: the first pass of an `all_min
 of the documents leg ranks them in one scan beside its page, each over those rows alone
 (`label_scope.withheld_scope`: the withheld set ids under the removals the request leaves
 out, and no row of a target itself). Those ranked at or above the page's last row are
-counted under `withheld.label`. The count reads only sets the caller's own entries admit,
-so it never counts a row its caller could not read. Each read that takes the scope notes
-the shadow on the count open around it (`reach.note_label_withheld`), and the leg reads
-partial for the audience until a count of that shadow ran (`coverage_tally.labels_counted`).
-A list, a context pack section other than its knowledge section, a keyword-only search, a
-search of one memory namespace, and a count that fails, runs past its wait or finds no free
-pool slot leave the leg partial, never a zero. A withheld set that carries items, whose
-lists were checked for no one, a shadow with more withheld sets than
-`SHADOW_IDS_BOUND_MAX`, and a capped shadow cost rows no count reads
+counted under `withheld.label`, in a count apart from that of the namespaces the audience
+cut, so either stands when the other fails. `memory.record.query` and
+`memory.record.history` count them too, with one statement beside their read that repeats
+its conditions over those rows and over the records of one user, which a read for an
+audience never serves (`record_query.build_audience_cost`, `history_audience_cost`): the
+query counts the records updated no earlier than the last row of a full page, or every one
+of its first `limit` when the page is shorter, and the history every version of the
+record. A record of one user among them leaves the leg partial, as does a request whose
+scope leaves out rows by their removals: it judges a record by its writer's memory row
+too, which no count reads, so no count is sent. The count reads only sets the caller's own
+entries admit, so it never counts a row its caller could not read. Each read that takes
+the scope notes the shadow on the count open around it (`reach.note_label_withheld`), and
+the leg reads partial for the audience until a count of that shadow ran
+(`coverage_tally.labels_counted`). A list, a context pack section other than its knowledge
+section, a keyword-only search, a search of one memory namespace, and a count that fails,
+runs past its wait or finds no free pool slot leave the leg partial, never a zero. A
+withheld set that carries items, whose lists were checked for no one, a shadow with more
+withheld sets than `SHADOW_IDS_BOUND_MAX`, and a capped shadow cost rows no count reads
 (`LabelScope.uncounted`), so every leg whose read takes the scope reads partial. A facet
 count counts none of the withheld rows, and the summary of a narrowed read states no
 `label` count, as it states no `audience` count.
@@ -2711,14 +2733,74 @@ ontology notes; its `next` names each such field the fact set off its default, a
 call's identity, or serve it to every reader, leave it out: it is linked to its evidence
 by the memory id its result names, under the derived shadow it is stored in, where a user
 erasure (`user_key_pairs`), its census and search's evidence count key its links, and it
-is no raw-turn chunk's parent, no source of the session digest and, for a typed record, no
-`memory_records` row. A failed link is recorded for the projection repair under that
-shadow and under the user the fact is stored under, naming its memory id, so the retry
-links that row alone and the user's erasure finds the record
-(`extract.evidence._link_apart`). What the call stores from its turns themselves takes no
-outcome: their evidence rows and raw-turn chunks, the user corrections they hold and the
-assistant rules filed from them as learning candidates are stored as for a call no item
-read attributes.
+is no source of the session digest and, for a typed record, no `memory_records` row. A
+failed link is recorded for the projection repair under that shadow and under the user the
+fact is stored under, naming its memory id, so the retry links that row alone and the
+user's erasure finds the record (`extract.evidence._link_apart`).
+
+What the call stores from its turns takes its facts' outcome (`extract.handler._turns`).
+It stores them apart only once every live process runs migration 507
+(`label_scope.CAPTURE_TURNS_MIGRATION`, `instances.fleet_at_cached`), whose session and
+person erasures reach them there; until then it stores none of them and names
+`memory_evidence: projection_skipped` in `degraded`, since an older build's erasure would
+leave them behind and pass its census. Before any turn is stored, the call stores the
+facts' label set (`labels.record_write`; a 503 there is `retryable`). Once a fact is
+stored apart, it stores the turns' evidence rows in the target's derived shadow, so the
+evidence ids it hands the facts' links name rows beside them, under the call's user
+(`labels.attribution_of`: the person's for a call label kept for a person, else the
+request's), which a fact whose own label settles otherwise, such as one that revises its
+person's kept row, is not stored under; a call that stores no fact apart stores none of
+its turns, since no link would reach them, and names `memory_evidence: projection_skipped`
+in `degraded` with the reason `no fact stored apart` (`extract.handler._EvidenceWrite`).
+`loom.memory_evidence` has no label column: `memory.evidence` reads the turns of a row's
+links under the namespace the row is stored in and its target, and search's source
+passages under each hit's, so a turn stored apart is served only through a fact its reader
+is served. Every other read that serves a session's turns reads the target alone, the
+session read that tells whether a session holds evidence turns among them
+(`session_lexical.session_source`), so such a turn never shows. Who may delete a session
+counts such a turn only for its writer and an admin of the namespace (`session_writers`,
+`session_reach.delete_verdict`): another reader's turn neither refuses a delete nor
+confirms the session, a session of the caller's turns there alone stays theirs to delete,
+and the session's erasure deletes them. The raw-turn chunks are stored in the shadow
+beside the evidence rows, under the same user, carrying the label
+(`label_scope.DEPENDENT_COLUMNS`), so the chunk leg serves them under the label scope, and
+name the first fact stored apart as their parent, so the redaction of that fact purges
+them (`redaction.key_derivative_scrubs`). A chunk is keyed by its session, its place in
+the call and its text's hash, so captures that chunk the same text in one session store
+rows of one key, and a merge keeps the last written: a reader whom the earlier capture's
+label admits and the later one's does not then finds no chunk of that text, while the
+earlier capture's evidence rows stay. Their links to the turns they copy
+(`loom.memory_chunk_sources`), through which a person erasure finds them, are committed
+before them, and a failed link write stores no chunk
+(`chunk_projection.write_memory_chunks`). A failed write of either is recorded as
+`memory_chunks_apart` under the shadow and that user, its payload holding the label
+columns and the call's evidence ids: the shadow holds every attributed capture's turns of
+the session, each under its own label, so the retry chunks and links the call's turns
+alone, and a failure that names no id stays active. None is recorded as
+`memory_chunk_sources`, whose repair links every chunk of the session to every turn of the
+source, another capture's included. The user corrections the turns hold and the assistant
+rules filed from them as learning candidates are not stored: neither table carries a
+label, the namespace's admins read every author's correction events and review the
+candidates, and an accepted offer or a promoted rule is stored for every reader. The call
+names `user_corrections: projection_skipped` and `learning_candidates: projection_skipped`
+in `degraded` (`user_corrections.should_ask`, `assistant_learnings.file_assistant_rules`).
+A user erasure reaches the evidence rows and chunks by their user, a namespace erasure
+through the shadow its scope names, and a session erasure counts and deletes the session's
+evidence rows in the target's shadow beside the target's (`scopes.SESSION_SHADOW_TABLES`)
+and, before them, the raw-turn chunks a capture stored in the shadow
+(`scopes.SESSION_SHADOW_ONLY_TABLES`, by their `memory.set_from_messages` source, so a
+long value's chunks stay): a person erasure finds a chunk's user only through its turn's
+evidence row, so no chunk outlives the rows it copies. A person erasure that erases a fact
+stored apart deletes the turns its links name and the chunks that copy them under the user
+of each turn's evidence row, whichever fact a chunk names as its parent and whichever user
+the fact is stored under, so another person's capture of the same text in the session
+keeps its chunk; the chunks of a turn whose evidence row is gone, as once the purge
+deleted it, are bound to the fact's user. Its residue census counts what is left of them
+(`derived_erasure.purge_turns`, [speaker erasure](speaker-erasure.md#derived-rows)). A
+turn goes whether or not it quotes the person, since the fact was judged on what it took
+from the turns, and with every fact of the capture that links it: the extractor often
+links each fact to the whole window, so a fact of the capture the erasure keeps loses
+those turns and keeps its links, and `memory.evidence` serves it with no turn text.
 
 With auth on, a capture no item read attributes reads its keys' live versions
 (`labels.key_pairs`, one read). When one of them holds a version in the derived shadow, or
@@ -3050,7 +3132,9 @@ offer reaches the fewest readers: two lines, shown to the author alone, who read
 sessions while the list admitted them, until they accept or decline it. A memory an
 offer or an event names is named by key and hash alone. An event holds the same fields
 and the turn's excerpt and is served to its author and the namespace's admins, as wide
-as the capture it came from.
+as the capture it came from. A capture that per-item reads attribute records neither: it
+stores its facts and turns apart, and an event would serve text drawn from its items to
+the namespace's admins ([outcomes](#outcomes)).
 
 ## A conversation turn drawn from per-item reads
 
@@ -3132,8 +3216,8 @@ live vector rows under a turn's key, in a namespace a retired row too, which a t
 compaction removed keeps, and it passes over a turn whose rows carry a removal stamp.
 
 A session delete, its census and its Postgres heads cover both names
-(`predicates.SESSION_THREAD`); a namespace erasure reaches the shadow with its target, and
-a user erasure reaches the turn by its user. Who may delete a session counts, of the
+(`scopes.SESSION_SHADOW_TABLES`); a namespace erasure reaches the shadow with its target,
+and a user erasure reaches the turn by its user. Who may delete a session counts, of the
 shadow's turns, the writers of those the caller reads (`session_lexical.session_writers`):
 a turn another reader holds there neither refuses a caller who wrote every other turn nor
 clears the session's `deletable`, so the answer tells the caller nothing of it, and it is
@@ -3965,7 +4049,10 @@ holds a requested row. The triple is bound as `Array(Tuple(UUID, UInt64,
 FixedString(64)))` in ClickHouse and as `unnest(uuid[], bigint[], text[])` in Postgres. No
 other version of the row, no older version a rollback brings back under the same label set
 with other content, no other row of its label set, no history read, no search and no read
-that leaves per-item rows out serves it. The triples are read once per request
+that leaves per-item rows out serves it. A read that reports on a namespace's rows or reads
+beside a code answer (`namespace.validate`'s checks, a finding's evidence, a code answer's
+lessons) reads no requested version either (`label_scope.without_requested`). The triples
+are read once per request
 (`namespace_labels.requested_rows`), and each open request is checked again against the
 holder's grants, lists and sources before it admits anyone (`publish_requests.
 still_holds`), so a holder who loses one of them stops reading the row while the request
@@ -3998,6 +4085,13 @@ acting for them is refused 403 `person_only` before anything is read. A decline 
 request before the requests naming the caller, which read as none while their store does not
 answer: one whose request cannot be read fails, 503 `POSTGRES_UNAVAILABLE` under the Postgres
 authority, and is not answered `declined: false`.
+
+Neither op keeps a stored answer (`replays=False`): each admits only a person's own call,
+which its handler alone checks, so a call sent again with its idempotency key is decided
+again. A request sent again answers the request its first call opened, with
+`requested: false`, while that request is open and names the same holders; once it is closed
+or its holders changed the call opens a request, and once the row is gone it answers
+`found: false`. A decline sent again answers `declined: false`, as for any closed request.
 
 A disclosure of a kept row is bound to the target of an open request naming the caller that
 the call names, else to the row's own target, else to the newest such request's: a holder
@@ -4390,6 +4484,15 @@ whose per-item reads attribute it is refused 503 `OVERLOADED`, reason
 `rollout_incomplete`, until every live process runs it, and nothing is stored.
 `loom doctor --rollback-to` refuses a rollback below it while a turn carries a label set
 (`rollback_conversation_turns`).
+
+A build before `label_scope.CAPTURE_TURNS_MIGRATION` (migration 507) erases a session's
+evidence rows in its target alone and none of its chunks, and its person erasure leaves the
+turns stored beside a fact it erases, so either would leave the turns a capture stores
+apart behind and pass its census: a capture that per-item reads attribute stores its turns
+in the derived shadow only once every live process runs it, and stores none of them before
+([outcomes](#outcomes)). `loom doctor --rollback-to` refuses a rollback below it while
+`loom.memory_evidence` holds a row in a derived shadow, or `loom.memory_chunks` a
+capture's raw-turn chunk there (`rollback_capture_turns`).
 
 `ops.capabilities` and `GET /v1/whoami` answer `write_labels: "enforced"` once every
 live build labels each write that computes a label, that is once each runs the

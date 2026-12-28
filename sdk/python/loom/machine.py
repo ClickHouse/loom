@@ -270,7 +270,7 @@ class MachineLogin(httpx.Auth):
     def _request_token(self, request: httpx.Request, refused: str = "") -> str:
         if _origin(str(request.url)) != _origin(self.server):
             raise AuthInvalid(
-                f"refusing to send bot {self.profile!r}'s token to {request.url.host}"
+                f"refusing to send the token of bot {self.profile!r} to {request.url.host}"
             )
         return self.token(refused)
 

@@ -10,7 +10,8 @@ import { useStore } from "./state";
  *  the store's rows, else, when `enabled`, one shared list_mine of this page's own. `loading`
  *  until either answers; null rows after a failed read. */
 export function useGrantRows(org: string, enabled: boolean): { rows: MyNamespaceEntry[] | null; loading: boolean } {
-  const myNamespaces = useStore((s) => s.myNamespaces);
+  // A repository card can belong to another org. The shell's grants are for the open org only.
+  const myNamespaces = useStore((s) => (s.identity && s.identity.org !== org ? null : s.myNamespaces));
   const [read, setRead] = useState<{ org: string; rows: MyNamespaceEntry[] | null } | null>(null);
   useEffect(() => {
     if (!enabled || myNamespaces !== null) return;

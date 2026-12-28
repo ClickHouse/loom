@@ -5,11 +5,12 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
 
-from server.cli import _client
+from server.cli import _client, knowledge_source
 from server.cli import knowledge_source_sync as sync
 from server.cli._client import NOT_APPLIED_LINE
 from server.cli.knowledge_source import UNSERVED_LINE
@@ -18,6 +19,7 @@ from server.knowledge.api.models_sources import FailedCountsOut, KnowledgeSource
 from tests.unit.cli_notes import NOTED, NOTES, REQUEUED, server_answers
 from tests.unit.clock_fake import ManualClock
 from tests.unit.knowledge_source_cli import run_source
+from tests.unit.login_session import empty_home
 
 Reply = tuple[int, dict[str, Any]]
 INSPECT, SYNC, LIST = (f"knowledge.source.{op}" for op in ("inspect", "sync_now", "list"))
@@ -296,6 +298,24 @@ def test_qualify_a_refused_read_stops_waiting_and_keeps_the_request(
         }
 
 
+@pytest.mark.parametrize("token", ["", "refused"])
+def test_qualify_a_401_mid_wait_says_to_sign_in_only_without_a_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], token: str
+) -> None:
+    """Fails when the wait's refused read leaves a person who has no token with the refusal
+    alone, or tells one whose token is refused to sign in."""
+    empty_home(monkeypatch, tmp_path)
+    _clock(monkeypatch)
+    held = _inspected(_contract("2026-11-01T00:00:00Z"))
+    refusal = {"detail": {"code": "AUTH_REQUIRED", "message": "a token is required"}}
+    _serve(monkeypatch, {INSPECT: [held, held, (401, refusal)], SYNC: [(200, RECORDED)]})
+    monkeypatch.setattr(knowledge_source, "_principal", lambda _args: (token, "acme"))
+    assert run_source(QUALIFY) == 1
+    told = capsys.readouterr().err.splitlines()
+    assert "knowledge.source.inspect → HTTP 401 AUTH_REQUIRED: a token is required" in told
+    assert any(line.startswith("not signed in") for line in told) is not bool(token)
+
+
 def test_qualify_prints_the_notes_of_the_report_it_words(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -517,9 +537,10 @@ def test_qualify_a_revision_prints_its_words_and_whether_it_can_be_approved(
         "qualification: live at 2026-12-01 09:30 UTC (API version 2024-06)",
         "listing: proven 2026-12-01",
         "link_pattern https://wiki.example.com/p/{id}: proven 2026-12-01",
-        "approvable: yes; approve it with loom knowledge source assign, the source's "
-        f"assignment and --profile-digest {REVISION}, sent by the account that assigned the "
-        "source (--dry-run previews it)",
+        "approvable: yes; approve it with `loom knowledge source assign --namespace docs "
+        f"--name decks --profile-digest {REVISION} --server-url http://x --org acme` and the "
+        "rest of the source's assignment, sent by the account that assigned the source "
+        "(--dry-run previews it)",
     ]
     # A finished report that fails its link pattern is a result too: exit 0.
     failed = _revision(
@@ -844,6 +865,34 @@ def test_list_prints_contract_and_health_lines_only_when_served(
     ]
 
 
+def test_the_health_line_names_the_container_behind_longest(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    health = {
+        "last_synced_at": "2026-12-13T15:05:00Z",
+        "health": "behind",
+        "last_success_age_s": 11100,
+        "lag_bound_s": 7200,
+    }
+    served = {
+        "sources": [
+            _entry("chat", kind="slack", sync={**health, "lagging_container": "design"}),
+            _entry("tracker", kind="linear", sync={**health, "lagging_container": "0b6d7a52"}),
+            _entry("drive", sync={**health, "lagging_container": ""}),
+        ]
+    }
+    _serve(monkeypatch, {LIST: [(200, served)]})
+    assert run_source(["list", "--namespace", "docs", "--org", "acme"]) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == served
+    line = "health behind; last synced 2026-12-13 15:05 UTC; success age 3 h 5 min (bound 2 h)"
+    assert captured.err.splitlines() == [
+        f"chat: {line}, behind in design",
+        f"tracker: {line}, behind in project 0b6d7a52",
+        f"drive: {line}",
+    ]
+
+
 def test_an_op_the_server_does_not_route_names_itself_and_exits_1(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -894,3 +943,37 @@ def test_a_word_with_control_characters_is_printed_escaped(
     assert run_source(QUALIFY) == 0
     out = capsys.readouterr().out
     assert "\x1b" not in out and "listing: failed: \\x1b[2Jcleared" in out
+
+
+@pytest.mark.parametrize(
+    ("flag", "line", "group"),
+    [
+        (True, "proven 2026-12-01 · enumeration complete", "2026-12-01, enumeration complete"),
+        (False, "proven 2026-12-01 · enumeration incomplete", "2026-12-01, enumeration incomplete"),
+        (None, "proven 2026-12-01", "2026-12-01"),
+    ],
+)
+def test_a_proven_person_listing_says_whether_enumeration_is_complete(
+    flag: bool | None, line: str, group: str
+) -> None:
+    """Fails when the word lines of `sync-now --qualify` and `list` leave out the flag of
+    a proven `person_listing`, or print one the answer did not carry."""
+    proven = _word(proven=True, at="2026-12-01T09:30:00Z")
+    words = {"person_listing": proven | {"enumeration_complete": flag}, "listing": proven}
+    assert sync._word_lines(words) == ["listing: proven 2026-12-01", f"person_listing: {line}"]
+    listed = {"sources": [_entry("wiki", contract=_contract(words=words))]}
+    assert sync.contract_lines(listed) == [
+        f"wiki: contract: proven listing (2026-12-01), person_listing ({group})"
+    ]
+
+
+def test_only_a_proven_person_listing_prints_the_flag() -> None:
+    flagged = {"enumeration_complete": True}
+    words = {
+        "listing": _word(proven=True, at="2026-12-01T09:30:00Z") | flagged,
+        "person_listing": _word(reason="failed:soundness:listed_denied") | flagged,
+    }
+    assert sync._word_lines(words) == [
+        "listing: proven 2026-12-01",
+        "person_listing: failed: soundness:listed_denied",
+    ]

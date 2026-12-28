@@ -482,6 +482,20 @@
       }
     },
     {
+      "name": "a memory.list that ignored kept_only",
+      "op": "memory.list",
+      "read_only": true,
+      "applied": null,
+      "payload": { "kept_only": true },
+      "headers": {},
+      "answer": { "entries": [], "ignored_args": ["kept_only"] },
+      "raises": {
+        "fields": ["kept_only"],
+        "stored": false,
+        "message": "memory.list: this server does not support kept_only; it answered without it"
+      }
+    },
+    {
       "name": "a memory.search that ignored entity_type",
       "op": "memory.search",
       "read_only": true,

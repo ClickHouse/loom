@@ -111,6 +111,7 @@ import { claudeEndpoint } from "../lib/mcp-endpoint.mjs";
 import { ensureCredential, renderFirstSessionNotice } from "../lib/first-session.mjs";
 import { duplicateNotice } from "../lib/mcp-duplicate.mjs";
 import { localFirstOn } from "../lib/code-shunt.mjs";
+import { caseKey } from "../lib/case-recall.mjs";
 import { blockItems } from "../lib/prompt-recall.mjs";
 import { startConnectionRun } from "../lib/run-citation.mjs";
 import { promptHookWired, runLedgerEnabled, sessionRunId } from "../lib/run-hook.mjs";
@@ -405,7 +406,8 @@ async function main() {
   const endpoint = claudeEntryInUse() ? claudeEndpoint() : null;
   const memory = planeEnabled("memory");
   // Whether the start reads stored text: its other memory lines are counts and names.
-  const recall = mayRecall({ payload, kind: "start", view }).ok;
+  // A case session waits for its own prompt. No recent or pinned rows before it.
+  const recall = !caseKey() && mayRecall({ payload, kind: "start", view }).ok;
   const code = planeEnabled("code");
   const client = hookClient();
   const switches = promptHookWired(client);

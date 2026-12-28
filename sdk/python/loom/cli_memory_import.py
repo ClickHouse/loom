@@ -30,11 +30,11 @@ writes nothing, then prints the rows, the duplicates (repeats in the file, and i
 memory already holds), the secret holds with their lines, and the rows that would be
 written, left as stored and refused, by reason; then, when there are any, the rows to be
 written that would also be cut into chunks (a row whose stored JSON, each non-ASCII
-character a six-character escape, runs past the excerpt it is embedded by), and those of
-them past the chunk cap, whose tail no search finds. It writes no checkpoint. A real
-import prints no chunk count, since a checkpoint keeps none: a row whose chunks failed to
-embed is counted written, and only the `chunked` count of memory.import's own answer
-leaves it out.
+character a six-character escape, runs past the 1,200 characters of the excerpt it is
+embedded by), and those of them past the chunk cap, whose tail no search finds. It
+writes no checkpoint. A real import prints no chunk count, since a checkpoint keeps
+none: a row whose chunks failed to embed is counted written, and only the `chunked`
+count of memory.import's own answer leaves it out.
 
 The import sends the rows in file order, in batches of at most 200 rows and 240,000
 characters of text, each with an idempotency key drawn from the run, the file and the
@@ -169,9 +169,9 @@ ERRORS_SHOWN: Final = 20
 # How long one batch may take: the server embeds and conflict-checks each entry.
 BATCH_TIMEOUT_S: Final = 120.0
 # The most characters of text one batch carries, the text of 200 rows the server's
-# 1,200-character excerpt holds whole: the server also embeds a chunk for about every 700
-# characters of a text whose stored JSON runs past it before it answers, and this keeps
-# those to a few hundred a batch, within `BATCH_TIMEOUT_S`.
+# 1,200-character excerpt holds whole. Before it answers, the server also embeds a chunk
+# for about every 700 characters of a text whose stored JSON runs past those 1,200
+# characters, and this keeps those to a few hundred a batch, within `BATCH_TIMEOUT_S`.
 BATCH_CHARS: Final = 240_000
 OUTCOMES: Final = ("written", "held", "skipped", "refused")
 # The words of the progress lines and the summary for the rows written, left as stored

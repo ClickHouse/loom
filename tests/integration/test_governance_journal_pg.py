@@ -115,7 +115,7 @@ async def test_drained_rows_verify_and_export_for_a_standard_verifier(
     # A row that shows up behind the hold-back after the watermark passed it.
     late = _rows(1)
     await outbox.insert_pg(late, conn=None)
-    hold = await drainer._hold(None)
+    hold = await drainer.hold_back(None)
     await db.execute(
         "UPDATE loom.governance_outbox SET committed_at = $1 WHERE record_id = $2::uuid",
         drainer.state().watermark - 3 * hold,
@@ -271,7 +271,7 @@ async def test_doctor_names_the_owner_and_a_privilege_the_server_role_lacks(
             f'GRANT USAGE ON SCHEMA loom TO "{server}"',
             f'GRANT SELECT ON ALL TABLES IN SCHEMA loom TO "{server}"',
             f'GRANT UPDATE ON loom.governance_journal_head TO "{server}"',
-            f'GRANT INSERT, UPDATE ON loom.governance_journal_keys TO "{server}"',
+            f'GRANT INSERT, UPDATE, DELETE ON loom.governance_journal_keys TO "{server}"',
         ):
             await db.execute(grant)
         await pg.close_pool()

@@ -211,8 +211,11 @@ class TrackedSDKSource(unittest.TestCase):
             self.exercise(_PER_FILE_BOUND + 1)
 
     def test_the_generated_rust_wire_models_fit_the_per_file_bound(self) -> None:
-        size = (_ROOT / "sdk/rust/src/wire_models.rs").stat().st_size
-        self.assertLess(size, _PER_FILE_BOUND)
+        for name in ("wire_models.rs", "wire_defaults.rs"):
+            with self.subTest(name=name):
+                size = (_ROOT / "sdk/rust/src" / name).stat().st_size
+                self.assertGreater(size, 0)
+                self.assertLess(size, _PER_FILE_BOUND)
 
 
 class ExtractedSDKSource(unittest.TestCase):

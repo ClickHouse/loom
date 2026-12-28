@@ -34,12 +34,13 @@ copies and, where the set builds the namespace's chunk graph again beside it (ne
 memory scope asks for a graph yet), the chunk graph's too, and a graph of another class
 by the live rows of its base tables a build copies; the pass weighs them so, and reads
 them only for a scope it would tell `hnsw`. Each scope's method rows and graph figures
-are read from its own index (`Scope.spec`), and its width from its class's. A scope whose
-configured method serves nothing yet, and for which a set of that method would queue no
-build (`methods.plan`), names its phase in `pending_build` and is told nothing else: a
-graph or clusters still to build, a graph that waits for its copy's clusters, or a move
-whose recall check has not passed. A failed build or move, or a class default's graph
-or clusters that no build reads yet, is told the method: a set starts its build.
+are read from its own index (`Scope.spec`), and its width and quantization from its
+class's. A scope whose configured method serves nothing yet, and for which a set of that
+method would queue no build (`methods.plan`), names its phase in `pending_build` and is
+told nothing else: a graph or clusters still to build, a graph that waits for its copy's
+clusters, or a move whose recall check has not passed. A failed build or move, or a class
+default's graph or clusters that no build reads yet, is told the method: a set starts its
+build.
 
 A scope's slots are written while they say something a reader acts on
 (`Judgement.kept`): it is listed, or a dry run of `hnsw` warns that it is rarely served.
@@ -125,6 +126,7 @@ _PENDING: Final[Mapping[methods.MethodPhase, report.PendingBuild]] = {
 ScopeKey = tuple[VectorClass, str, str, str]  # (class, org, namespace, scope)
 # (class, org, namespace, `generation` slot): the clusters an `ivf` scope reads.
 Route = tuple[VectorClass, str, str, str]
+_GraphIndex = tuple[int, str]  # (vector width, quantization) of a class's graphs
 _CLASS_OF: Final[Mapping[str, VectorClass]] = {c: c for c in VECTOR_CLASSES}
 
 
@@ -262,13 +264,13 @@ async def _graph_rows(units: Sequence[GraphUnit]) -> list[int]:
 async def _budget_refusals(
     graphs: Collection[GraphUnit],
     routers: Mapping[GraphUnit, int],
-    widths: Mapping[IndexSpec, int],
+    indexes: Mapping[IndexSpec, _GraphIndex],
 ) -> tuple[set[GraphUnit], set[GraphUnit]]:
     """The build units whose graph (`graphs`), and those whose `ivf` router of the loaded
     bytes `routers` names, `knowledge.vector_search_set` refuses for the memory budget or
-    the org's share of it: a graph of its rows (`_graph_rows`) at its class's width
-    (`widths`), or the router, beside the graphs already held (`_weigh`). One weigh of a
-    unit serves both."""
+    the org's share of it: a graph of its rows (`_graph_rows`) at its class's width and
+    quantization (`indexes`), or the router, beside the graphs already held (`_weigh`).
+    One weigh of a unit serves both."""
     units = sorted({*graphs, *routers})
     if not units:
         return set(), set()
@@ -279,7 +281,7 @@ async def _budget_refusals(
     no_graph = {
         u
         for u, n in zip(told, rows, strict=True)
-        if weights[u].passed(budget.graph_model_bytes([n], widths[state_spec(u.cls)]))
+        if weights[u].passed(budget.graph_model_bytes([n], *indexes[state_spec(u.cls)]))
     }
     return no_graph, {u for u, need in routers.items() if weights[u].passed(need)}
 
@@ -470,26 +472,30 @@ async def _routes(served: Iterable[_Served]) -> dict[Route, tuple[int, int]]:
     return out
 
 
-async def _widths() -> dict[IndexSpec, int]:
-    """The vector width of each index that holds a class's graph: the declared one, else
-    the embedder's."""
-    found = await asyncio.gather(*(index_state.declared_width(spec) for spec in store.STATE_SPECS))
+async def _indexes() -> dict[IndexSpec, _GraphIndex]:
+    """The vector width and the quantization of each index that holds a class's graph:
+    those its table declares, else the embedder's width and the quantization a table
+    created now declares for it."""
+    found = await asyncio.gather(*(index_state.declared_index(spec) for spec in store.STATE_SPECS))
+    dim = settings.embedding_dim
     return {
-        spec: width or settings.embedding_dim
-        for spec, width in zip(store.STATE_SPECS, found, strict=True)
+        spec: (width, q) if width else (dim, vector_index_ddl.quantization(dim, spec.vector_class))
+        for spec, (width, q) in zip(store.STATE_SPECS, found, strict=True)
     }
 
 
-def _dry_run(method: Method, cls: VectorClass, rows: int, dims: int) -> reference.DryRun:
-    """What a set of `method` costs a scope of `rows` vectors of `dims` dimensions with
-    no graph or clusters yet, as the method op's dry run figures it (`reference.dry_run`)."""
+def _dry_run(method: Method, cls: VectorClass, rows: int, index: _GraphIndex) -> reference.DryRun:
+    """What a set of `method` costs a scope of `rows` vectors at the width and the
+    quantization `index` with no graph or clusters yet, as the method op's dry run
+    figures it (`reference.dry_run`)."""
+    dims, quantization = index
     scope = reference.Scope(
         cls=cls,
         scope="",
         rows=rows,
         written_7d=0,
         dim=dims,
-        quantization=vector_index_ddl.quantization(dims),
+        quantization=quantization,
         connections=vector_index_ddl.MAX_CONNECTIONS,
         own_parts=0,
         table_parts=0,
@@ -522,7 +528,7 @@ def _estimate(dry: reference.DryRun) -> report.BuildEstimate:
 def _ivf_estimate(j: _Judged) -> report.BuildEstimate:
     """What a set of `ivf` builds for the scope: the clusters of the rows its copy holds
     (`_Judged.copy_rows`), whose router's loaded bytes the budget weighs."""
-    return _estimate(_dry_run("ivf", j.facts.cls, j.copy_rows, j.width))
+    return _estimate(_dry_run("ivf", j.facts.cls, j.copy_rows, j.graph))
 
 
 def _cost(j: _Judged) -> dict[str, int] | None:
@@ -601,8 +607,8 @@ class _Judged(NamedTuple):
     judgement: report.Judgement
     # The graph a set of `hnsw` builds for the scope, as a dry run of `hnsw` figures it.
     estimate: report.BuildEstimate
-    # The vector width of the scope's plane.
-    width: int
+    # The vector width and the quantization of the scope's plane.
+    graph: _GraphIndex
     # The graph build unit a set of `hnsw` builds for the scope (`_told_graph`).
     unit: GraphUnit
     # The rows a set of `ivf` clusters: a memory namespace's private and shared scopes'
@@ -635,7 +641,7 @@ async def _pass() -> dict[str, int]:
         slots[r.org, r.namespace][r.slot] = r
     values = await _values({(s.org, s.spec) for s in scopes})
     no_graph = await _refused_graphs()
-    widths = await _widths()
+    indexes = await _indexes()
     served = await _served(scopes, values, graphs)
     graphed = {(v.scope.org, v.scope.spec) for v in served if v.graph is not None}
     loaded = await _loaded_by(graphed)
@@ -648,13 +654,13 @@ async def _pass() -> dict[str, int]:
         s, at, graph = v.scope, v.scope.at, v.graph
         rows = graph.rows if graph is not None else s.rows
         n, filtered = reads.get((s.cls, s.org, at.slot_namespace, at.slot_scope), (0, 0))
-        width = widths[state_spec(s.cls)]
+        index = indexes[state_spec(s.cls)]
         unit = GraphUnit(
             s.cls, s.org, s.namespace, _unit_scope(s), (s.org, s.namespace, s.scope) in rebuilt
         )
         # A graph a set builds beside the chunk graph is priced with it, as the set prices it.
         priced = rows + chunk_rows.get((s.org, s.namespace), 0) if unit.chunks else rows
-        est = _estimate(_dry_run("hnsw", s.cls, priced, width))
+        est = _estimate(_dry_run("hnsw", s.cls, priced, index))
         loaded_bytes = 0
         if graph is not None:
             held = loaded[s.org, s.spec].get((s.namespace, _unit_scope(s)))
@@ -694,14 +700,14 @@ async def _pass() -> dict[str, int]:
             clusters=clusters,
             probes=probes,
             ivf_build_clusters=(
-                _ivf_build_clusters(s.cls, copy_rows, width, t) if ivf_settable else 0
+                _ivf_build_clusters(s.cls, copy_rows, index[0], t) if ivf_settable else 0
             ),
             rate_source="ledger" if n >= report.MIN_READS else "default",
         )
         prev = _prev(slots.get((s.org, at.slot_namespace), {}), s.cls, at.slot_scope, now)
         verdict = report.judge(f, t, prev)
-        judged.append(_Judged(s, f, prev, verdict, est, width, unit, copy_rows))
-    judged = await _withhold_refused(judged, t, widths)
+        judged.append(_Judged(s, f, prev, verdict, est, index, unit, copy_rows))
+    judged = await _withhold_refused(judged, t, indexes)
     shares = report.scan_cpu_shares(
         {
             i: j.judgement.cpu_ms_per_search * report.reads_per_hour(j.facts, WINDOW_S)
@@ -850,7 +856,7 @@ def _told_router(j: _Judged) -> GraphUnit | None:
 async def _withhold_refused(
     judged: list[_Judged],
     t: report.Thresholds,
-    widths: Mapping[IndexSpec, int],
+    indexes: Mapping[IndexSpec, _GraphIndex],
 ) -> list[_Judged]:
     """`judged`, with each scope told `hnsw` or `ivf` judged again where the set refuses
     its graph for the part budget (`_part_refusals`), or its graph or its router for the
@@ -863,7 +869,7 @@ async def _withhold_refused(
     routers = {
         k: _ivf_estimate(j).memory_bytes for j in judged if (k := _told_router(j)) is not None
     }
-    no_graph, no_router = await _budget_refusals(graphs - no_parts, routers, widths)
+    no_graph, no_router = await _budget_refusals(graphs - no_parts, routers, indexes)
     out: list[_Judged] = []
     for j in judged:
         f = j.facts

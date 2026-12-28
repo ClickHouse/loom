@@ -17,12 +17,9 @@ import pytest
 
 from tests.fixtures.live.registrations import reach
 from tests.integration._resources import unique_org
+from tests.integration.fixtures_live import CREDENTIAL, PAGES_ADMIN
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
-
-# The subject of the admin, the owner of the namespace it registers.
-ADMIN = "pages-admin"
-CREDENTIAL = "read-only-source-credential"
 
 
 def _rows(ch_client: Any, sql: str, **params: Any) -> list[tuple[Any, ...]]:
@@ -71,7 +68,7 @@ async def test_a_trashed_page_reads_gone_and_asks_its_sync(
 
     monkeypatch.setattr(notion, "page", page)
     token = mint_test_token(
-        org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"], subject=ADMIN
+        org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"], subject=PAGES_ADMIN
     )
     headers = {"Authorization": f"Bearer {token}"}
     async with app.router.lifespan_context(app):
@@ -79,7 +76,7 @@ async def test_a_trashed_page_reads_gone_and_asks_its_sync(
             transport=httpx.ASGITransport(app=app), base_url="http://test", timeout=30
         ) as client:
             for op, body in (
-                ("namespace.register", {"owner_email": ADMIN}),
+                ("namespace.register", {"owner_email": PAGES_ADMIN}),
                 (
                     "knowledge.source.add",
                     {

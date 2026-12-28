@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Collection, Iterable, Mapping
+from dataclasses import replace
 from datetime import datetime, timedelta
 from types import MappingProxyType
 from typing import Any, Final, Literal
@@ -59,15 +60,21 @@ from server.knowledge.api.models_source_worker import (
 from server.knowledge.domain import kinds
 from server.knowledge.domain.assigned_source import AssignedSourceRefused, assigned_config
 from server.knowledge.domain.contract_choice import DEFAULT_DATA_SET, ChoiceRefused
-from server.knowledge.domain.native_proof import NATIVE_PROVEN, native_digest
+from server.knowledge.domain.native_proof import (
+    NATIVE_PERSON_LISTING,
+    NATIVE_PROVEN,
+    native_digest,
+)
 from server.knowledge.domain.source_contract import (
     NATIVE_WORDS,
     PARTIAL_WORDS,
+    PERSON_LISTING,
     WORDS,
     Capabilities,
     Contract,
     DataSet,
     LagBounds,
+    PersonListingProof,
     QualificationReport,
     Terms,
     Word,
@@ -75,6 +82,8 @@ from server.knowledge.domain.source_contract import (
     WordState,
     capabilities_from,
     parse_report,
+    person_listing_from,
+    person_listing_of,
     tighter_bounds,
 )
 from server.knowledge.domain.source_worker_schedule import QUALIFY_REQUESTED_KEY, parsed_time
@@ -87,6 +96,11 @@ log = logging.getLogger(__name__)
 CONTRACT_V2: Final = "contract_v2"
 # The word that says the server stores the contract a done commit declares.
 CONTRACT_DECLARED: Final = "contract_declared"
+# A claim lists the word `person_listing` among its `server_features`, and a worker sends
+# that word only then, once every live process runs this migration: an older build's
+# report parser reads a report that names the word as unreadable, and its commit model
+# refuses the word.
+PERSON_LISTING_MIGRATION: Final = 503
 REPORT_KEY: Final = "qualification"  # the stored report, in the sync detail
 # {digest, contract}: the contract the last done commit declared, and the digest it was
 # stored for.
@@ -96,7 +110,8 @@ CONTRACT_KEY: Final = "declared_contract"
 # reports in a row ran out of time.
 TRIED_KEY: Final = "qualify_tried"
 # not a setting: the most a stored report takes as JSON, which the commit model's bounds
-# keep every report under (a unit test holds it), so the state row stays small.
+# keep every report of the fourteen words under (a unit test holds it), so the state row
+# stays small.
 MAX_REPORT_BYTES: Final = 8192
 # not a setting: a digest a turn reported on is not asked for again sooner, so a report
 # that was not stored, or failed on what a later run may not meet, costs one run a day.
@@ -307,14 +322,18 @@ def proves_permissions(report: KnowledgeSourceWorkerQualification) -> bool:
     return any(r.word == PERMISSIONS and r.outcome == "proven" for r in report.results)
 
 
-def _held(result: KnowledgeSourceWorkerWordResult, probe: WordResult | None) -> dict[str, str]:
+def _held(result: KnowledgeSourceWorkerWordResult, probe: WordResult | None) -> dict[str, Any]:
     """The stored form of a result; a `document_permissions` pass is the leak probe's
-    outcome, held as failed while no probe ran."""
+    outcome, held as failed while no probe ran, and a proven `person_listing` keeps its
+    flag."""
     if result.word == PERMISSIONS and result.outcome == "proven":
         if probe is None:
             return {"word": result.word, "outcome": "failed", "reason": LEAK_PROBE_PENDING}
         return {"word": result.word, "outcome": probe.outcome, "reason": probe.reason}
-    return {"word": result.word, "outcome": result.outcome, "reason": result.reason}
+    held: dict[str, Any] = {"word": result.word, "outcome": result.outcome, "reason": result.reason}
+    if result.enumeration_complete is not None:
+        held["enumeration_complete"] = result.enumeration_complete
+    return held
 
 
 def report_json(
@@ -357,18 +376,25 @@ def requalify_of(detail: Mapping[str, Any], profile_digest: str) -> Mapping[str,
     return None
 
 
-def _unjudged(stored: Mapping[str, Any]) -> frozenset[str]:
-    """The words the stored report holds failed by a run that could not judge them: a
-    reader's transient error, such as an upstream rate limit, or a credential a person
-    must reconnect, the deadline, a harness that could not run or fixtures it could not
-    read (`_unjudged_failure`), and a `document_permissions` pass no leak probe judged,
-    none having run, as for a source read namespace-wide or a turn whose claim a build
-    without the probe answered, or its own reads having failed. None says anything of the
-    upstream, so the word is stored unproven and owes nothing."""
+def _unjudged(stored: Mapping[str, Any], words: frozenset[str]) -> frozenset[str]:
+    """The words of `words` the stored report does not judge: one it holds no result for,
+    as a worker leaves out `person_listing` for a claim that did not list the word, and
+    one failed by a run that could not judge it: a reader's transient error, such as an
+    upstream rate limit, or a credential a person must reconnect, the deadline, a harness
+    that could not run or fixtures it could not read (`_unjudged_failure`), and a
+    `document_permissions` pass no leak probe judged, none having run, as for a source
+    read namespace-wide or a turn whose claim a build without the probe answered, or its
+    own reads having failed. None says anything of the upstream, so the word is stored
+    unproven and owes nothing."""
+    results = {r["word"]: r for r in stored["results"]}
     return frozenset(
-        r["word"]
-        for r in stored["results"]
-        if r["outcome"] == "failed" and (r["reason"] in _UNPROBED or _unjudged_failure(r["reason"]))
+        word
+        for word in words
+        if (r := results.get(word)) is None
+        or (
+            r["outcome"] == "failed"
+            and (r["reason"] in _UNPROBED or _unjudged_failure(r["reason"]))
+        )
     )
 
 
@@ -404,12 +430,13 @@ def _requalified(
     held = requalify_of(before, profile_digest)
     owed = set(held.get("words") or ()) if held is not None else set()
     proven = proven_words(after[REPORT_KEY], profile_digest)
-    last, unjudged = _last_proven(before, profile_digest), _unjudged(after[REPORT_KEY])
+    last = _last_proven(before, profile_digest)
+    unjudged = _unjudged(after[REPORT_KEY], last)
     owed |= last - unjudged
     owed -= proven
     if not mirrored:
         owed.discard(PERMISSIONS)
-    after[PROVEN_KEY] = {"digest": profile_digest, "words": sorted(proven | (last & unjudged))}
+    after[PROVEN_KEY] = {"digest": profile_digest, "words": sorted(proven | unjudged)}
     if not owed:
         after.pop(REQUALIFY_KEY, None)
         return
@@ -532,17 +559,26 @@ def spec_digest(src: KnowledgeSource) -> str:
 
 def _native(kind: str, digest: str) -> Capabilities:
     """A native kind's words under its release `digest`: proven by the release as
-    `NATIVE_PROVEN` says, with no run time; a declared word without that proof is
-    unproven, `no_release_proof`."""
+    `NATIVE_PROVEN` says, and `person_listing` as its proven live verdict says with its
+    flag, with no run time; a declared word without that proof is unproven,
+    `no_release_proof`."""
     declared = NATIVE_WORDS.get(kind, frozenset())
     proven, partial = NATIVE_PROVEN.get(kind, frozenset()), PARTIAL_WORDS.get(kind, frozenset())
+    complete: bool | None = None
+    if (listing := NATIVE_PERSON_LISTING.get(kind)) is not None and listing.proven:
+        proven, complete = proven | {PERSON_LISTING}, listing.enumeration_complete
     states: dict[Word, WordState] = {}
     for word in WORDS:
         if word not in declared:
             states[word] = WordState(declared=False, proven=False, proven_at=None)
         elif word in proven:
-            reason = "partial" if word in partial else ""
-            states[word] = WordState(declared=True, proven=True, proven_at=None, reason=reason)
+            states[word] = WordState(
+                declared=True,
+                proven=True,
+                proven_at=None,
+                reason="partial" if word in partial else "",
+                enumeration_complete=complete if word == PERSON_LISTING else None,
+            )
         else:
             states[word] = WordState(
                 declared=True, proven=False, proven_at=None, reason="no_release_proof"
@@ -564,11 +600,9 @@ def _pending(caps: Capabilities, claimed: Iterable[Word]) -> Capabilities:
 
 
 def shown(caps: Capabilities) -> Capabilities:
-    """`caps` without its reasons, for a reader who is no admin."""
-    states = {
-        word: WordState(state.declared, state.proven, state.proven_at)
-        for word, state in caps.words.items()
-    }
+    """`caps` without its reasons, for a reader who is no admin. Whether enumeration is
+    complete is a fact of the proof, not of the report, so every reader sees it."""
+    states = {word: replace(state, reason="") for word, state in caps.words.items()}
     return Capabilities(MappingProxyType(states), caps.spec_digest)
 
 
@@ -585,15 +619,50 @@ def qualified(
     digest = spec_digest(src) if digest is None else digest
     if not is_worker_source(src):
         return _native(src.kind, digest), None
+    caps, report, _ = _worker_read(detail, digest)
+    return caps, report
+
+
+def _worker_read(
+    detail: Mapping[str, Any], digest: str
+) -> tuple[Capabilities, QualificationReport | None, str]:
+    """A worker source's words and report for the spec `digest`, as `qualified` answers
+    them, and '' or why no report was read: `no_report` when its sync state holds none,
+    `unreadable` when it holds one this build cannot parse. The one read of the report,
+    for the card and for the proof of `person_listing` alike."""
     raw = detail.get(REPORT_KEY)
     report = parse_report(raw)
     if report is None:
-        return capabilities_from((), None, digest, unreadable=raw is not None), None
+        unread = "no_report" if raw is None else "unreadable"
+        return capabilities_from((), None, digest, unreadable=raw is not None), None, unread
     claimed = [r.word for r in report.results if r.outcome != "not_claimed"]
     caps = capabilities_from(claimed, report, digest)
     if not digest or report.spec_digest != digest:
-        return caps, None
-    return (caps if report.stage == "live" else _pending(caps, claimed)), report
+        return caps, None, ""
+    return (caps if report.stage == "live" else _pending(caps, claimed)), report, ""
+
+
+def kind_person_listing(kind: str) -> PersonListingProof:
+    """Whether a native kind proves `person_listing`, before any source of it exists: as
+    its committed live verdict says (`NATIVE_PERSON_LISTING`), a failed one naming its
+    probe; `no_release_proof` for a kind with no live set."""
+    listing = NATIVE_PERSON_LISTING.get(kind)
+    if listing is None:
+        return person_listing_from(False, "no_release_proof", None)
+    return person_listing_from(listing.proven, listing.reason, listing.enumeration_complete)
+
+
+def person_listing_proof(src: KnowledgeSource, detail: Mapping[str, Any]) -> PersonListingProof:
+    """Whether `src` proves `person_listing`, with the reason and probe for an admin's
+    refusal. A native source answers for its kind (`kind_person_listing`), so a failed
+    verdict, which leaves the word undeclared, still names its probe; a worker source
+    answers from the words its card reads (`_worker_read`), with `no_report` when
+    its sync state holds no report and `unreadable` when it holds one this build cannot
+    parse, since only a report says which words the spec declares."""
+    if not is_worker_source(src):
+        return kind_person_listing(src.kind)
+    caps, _, unread = _worker_read(detail, spec_digest(src))
+    return person_listing_from(False, unread, None) if unread else person_listing_of(caps)
 
 
 def contract_recorded(

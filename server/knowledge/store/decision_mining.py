@@ -28,7 +28,7 @@ OPEN_STATES: Final = ("pending", "queued", "waiting")
 _COLUMNS = (
     "namespace, source_id, doc_namespace, source_uri, revision, "
     "origin, said_at, ripe_at, state, reason, tries, waits, mined_revision, mined_at, "
-    "spent_usd, version"
+    "spent_usd, version, compare_keys"
 )
 _OPEN = "state IN ('pending', 'queued', 'waiting')"
 # A chat document waiting for its channel's notice, or for the channel's entry: not counted
@@ -60,6 +60,11 @@ class MiningRow:
     mined_at: datetime | None = None
     spent_usd: float = 0.0
     version: int = 0
+    # Keys of decisions mined from the document that a mining of another link scope asked
+    # to compare with the link scopes again (`ask_compare`): an open row that holds keys is
+    # mined again at its revision, and a mined row keeps only the keys its last mining did
+    # not compare, for the document's next mining.
+    compare_keys: tuple[str, ...] = ()
 
     @property
     def key(self) -> tuple[str, str, str]:
@@ -84,6 +89,7 @@ def _row(r: dict[str, Any]) -> MiningRow:
         mined_at=as_aware_utc(r["mined_at"]) if r.get("mined_at") is not None else None,
         spent_usd=float(r["spent_usd"]),
         version=int(r["version"]),
+        compare_keys=tuple(str(k) for k in r.get("compare_keys") or ()),
     )
 
 
@@ -292,6 +298,42 @@ async def reopen(
     )
 
 
+async def ask_compare(
+    org: str,
+    namespace: str,
+    asks: Sequence[tuple[str, str, str]],
+    version: int,
+    *,
+    ch: _CHClient | None = None,
+) -> None:
+    """Add to the row of each document of `asks` (document namespace, address, decision
+    key) that a source of `namespace` holds, mined or open, the key its next mining
+    compares with the link scopes again (`compare_keys`), and make a mined row pending, one
+    that already holds the key too: one statement that writes each such row again whole,
+    its version past the stored one. A row skipped or given up is left as it is. No ask, no
+    statement. Sent with no deduplication token: a retry adds no key twice."""
+    if not asks:
+        return
+    await (ch or _default_client()).execute(
+        f"INSERT INTO {TABLE} SELECT * REPLACE (if(state = 'mined', 'pending', state) AS state, "
+        "arraySort(arrayDistinct(arrayConcat(compare_keys, arrayMap(a -> a.3, arrayFilter("
+        "a -> a.1 = doc_namespace AND a.2 = source_uri, "
+        "{asks:Array(Tuple(String, String, String))}))))) AS compare_keys, "
+        f"{_NEXT_VERSION}) FROM (SELECT * FROM {TABLE} FINAL WHERE org = {{org:String}} "
+        "AND namespace = {ns:String} "
+        "AND (doc_namespace, source_uri) IN {docs:Array(Tuple(String, String))} "
+        "AND state IN ('mined', 'pending', 'queued', 'waiting'))",
+        params={
+            "org": org,
+            "ns": namespace,
+            "asks": sorted(set(asks)),
+            "docs": sorted({(d, u) for d, u, _key in asks}),
+            "v": version,
+        },
+        dedup=False,
+    )
+
+
 async def forget(
     org: str, doc_namespace: str, uris: Sequence[str], *, ch: _CHClient | None = None
 ) -> None:
@@ -313,6 +355,7 @@ __all__ = [
     "TABLE",
     "Counts",
     "MiningRow",
+    "ask_compare",
     "counts",
     "forget",
     "held_counts",

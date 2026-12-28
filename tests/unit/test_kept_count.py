@@ -1,7 +1,10 @@
 """`kept_count` on context.pack: the live rows kept in the caller's person's own scope that
-the caller still reads, counted to 10,000, with the dashboard page that lists them; nothing
-read for a pack that does not send the field, and nothing of the count's scope recorded
-as the request's reads."""
+the caller still reads, counted to 10,000, with how many namespaces hold them and the
+dashboard page that lists them; nothing read for a pack that does not send the field, and
+nothing of the count's scope recorded as the request's reads. memory.list `kept_only`, the
+list that page reads: the person's kept rows of one namespace's shadow, under the request's
+own scope checking the items of the person's sets alone, or no list where it would be
+short."""
 
 from __future__ import annotations
 
@@ -9,31 +12,43 @@ import asyncio
 import logging
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import pytest
 
 from server.auth import authz, fail_closed, namespace_labels, reach
 from server.core import ch, grant_cache, label_scope, per_item_scope, pg, request_work
+from server.core.errors import PastTimeUnsupportedError
 from server.core.per_item_scope import Items, PerItemScope, Rows
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.memory import store as memory_repo
 from server.memory.api.models_context import ContextPackInput, KeptCount
-from server.memory.app import context_pack, kept_count, labels
+from server.memory.api.models_crud import MemoryListInput
+from server.memory.app import context_pack, kept_count, labels, past_time_list, query
 from server.memory.app.context_pack import handle_context_pack
+from server.memory.app.search import pg_validation
+from server.memory.app.served_superseded import ServedFlags
 from server.memory.store import reads as memory_reads
 from server.observability import degradations
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 ORG = "acme"
 ORIGIN = "https://loom.example.com"
+# The Memories page on its Kept status, in no namespace and in `eng`.
+KEPT_PAGE = f"{ORIGIN}/memories?status=kept"
+KEPT_IN_ENG = f"{ORIGIN}/memories?namespace=eng&status=kept"
 
 
 class _Reads:
     """The reads one count makes, faked: the label sets holding the person's kept entry,
     the targets the caller reads (or whose grant is `unverified`), the sets the request's
-    scope admits, with the shadows it could not read whole and whether it left a set's
-    items unchecked or past its bound, and each shadow's live rows under the sets it is
-    asked for, which the scope's removal entries leave out none of."""
+    scope admits, those it reads on the reader's own rows alone (`own_only`) and those
+    that hold a kept entry (`kept`), with the shadows it could not read whole and whether
+    it left a set's items unchecked or past its bound, and each shadow's live rows under
+    the sets it is asked for, which the scope's removal entries leave out none of."""
 
     def __init__(
         self,
@@ -41,6 +56,8 @@ class _Reads:
         *,
         sets: Mapping[str, frozenset[int]],
         admitted: Mapping[str, tuple[int, ...]] | None = None,
+        own_only: Mapping[str, frozenset[int]] | None = None,
+        kept: Mapping[str, frozenset[int]] | None = None,
         readable: Iterable[str] | None = None,
         unverified: Iterable[str] = (),
         capped: Iterable[str] = (),
@@ -52,6 +69,8 @@ class _Reads:
     ) -> None:
         self.sets = dict(sets)
         self.admitted = dict(admitted if admitted is not None else {})
+        self.own_only = dict(own_only or {})
+        self.kept = dict(kept or {})
         self.readable = None if readable is None else set(readable)
         self.unverified = set(unverified)
         self.capped = frozenset(capped)
@@ -94,6 +113,8 @@ class _Reads:
         return label_scope.LabelScope(
             targets=key,
             shadows=self.admitted,
+            own_only=self.own_only,
+            kept=self.kept,
             capped=self.capped,
             shadows_unread=self.shadows_unread,
             items_unchecked=self.items_unchecked,
@@ -118,7 +139,7 @@ async def test_a_person_with_no_kept_rows_counts_zero_and_reads_no_scope(
 ) -> None:
     reads = _Reads(monkeypatch, sets={})
 
-    assert await kept_count.kept_count(ORG) == KeptCount(link=f"{ORIGIN}/memories")
+    assert await kept_count.kept_count(ORG) == KeptCount(link=KEPT_PAGE)
     assert reads.kept_sets == [(ORG, "ana")]
     assert (reads.scopes, reads.counted) == ([], [])
 
@@ -141,7 +162,7 @@ async def test_only_the_sets_the_scope_admits_in_targets_the_caller_reads_are_co
 
     out = await kept_count.kept_count(ORG)
 
-    assert out == KeptCount(count=2, capped=False, link=f"{ORIGIN}/memories?namespace=eng")
+    assert out == KeptCount(count=2, capped=False, namespaces=1, link=KEPT_IN_ENG)
     assert reads.scopes == [(ORG, ("eng", "ops"))]
     # one count over every shadow, of the sets the scope admits alone, less the rows its
     # removal entries leave out
@@ -151,17 +172,44 @@ async def test_only_the_sets_the_scope_admits_in_targets_the_caller_reads_are_co
     assert [label.targets for label in reads.labels] == [("eng", "ops")]
 
 
-async def test_rows_in_several_namespaces_link_the_memories_page_of_none(
+@pytest.mark.parametrize(
+    ("live", "home"),
+    [
+        ({"eng~derived": 1, "ops~derived": 4}, "ops"),
+        ({"eng~derived": 4, "ops~derived": 1}, "eng"),
+        # a tie goes to the first by name
+        ({"eng~derived": 2, "ops~derived": 2}, "eng"),
+    ],
+    ids=["ops-most", "eng-most", "tie"],
+)
+async def test_rows_in_several_namespaces_link_the_one_that_holds_the_most(
+    monkeypatch: pytest.MonkeyPatch, live: dict[str, int], home: str
+) -> None:
+    """The page lists one namespace's kept rows: the link opens the one that holds the
+    most of them, and the answer says how many hold any."""
+    _Reads(
+        monkeypatch,
+        sets={"eng~derived": frozenset({3}), "ops~derived": frozenset({5})},
+        admitted={"eng~derived": (3,), "ops~derived": (5,)},
+        live=live,
+    )
+
+    link = f"{ORIGIN}/memories?namespace={home}&status=kept"
+    count = sum(live.values())
+    assert await kept_count.kept_count(ORG) == KeptCount(count=count, namespaces=2, link=link)
+
+
+async def test_a_namespace_whose_sets_hold_no_live_row_is_not_one_that_holds_them(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _Reads(
         monkeypatch,
         sets={"eng~derived": frozenset({3}), "ops~derived": frozenset({5})},
         admitted={"eng~derived": (3,), "ops~derived": (5,)},
-        live={"eng~derived": 1, "ops~derived": 4},
+        live={"eng~derived": 2},
     )
 
-    assert await kept_count.kept_count(ORG) == KeptCount(count=5, link=f"{ORIGIN}/memories")
+    assert await kept_count.kept_count(ORG) == KeptCount(count=2, namespaces=1, link=KEPT_IN_ENG)
 
 
 async def test_the_count_stops_at_ten_thousand_and_says_so(
@@ -176,7 +224,8 @@ async def test_the_count_stops_at_ten_thousand_and_says_so(
 
     out = await kept_count.kept_count(ORG)
 
-    assert out == KeptCount(count=10_000, capped=True, link=f"{ORIGIN}/memories")
+    link = f"{ORIGIN}/memories?namespace=a&status=kept"
+    assert out == KeptCount(count=10_000, capped=True, namespaces=3, link=link)
     assert [cap for _, cap in reads.counted] == [10_001]
 
 
@@ -188,22 +237,22 @@ async def test_exactly_ten_thousand_is_not_capped(monkeypatch: pytest.MonkeyPatc
         live={"a~derived": 9_000, "b~derived": 1_000},
     )
 
-    assert await kept_count.kept_count(ORG) == KeptCount(count=10_000, link=f"{ORIGIN}/memories")
+    link = f"{ORIGIN}/memories?namespace=a&status=kept"
+    out = await kept_count.kept_count(ORG)
+    assert out == KeptCount(count=10_000, namespaces=2, link=link)
 
 
 @pytest.mark.parametrize(
-    ("live", "link"),
-    [
-        ({"eng~derived": 12_000, "ops~derived": 3}, f"{ORIGIN}/memories"),
-        ({"eng~derived": 12_000}, f"{ORIGIN}/memories?namespace=eng"),
-    ],
+    ("live", "namespaces"),
+    [({"eng~derived": 12_000, "ops~derived": 3}, 2), ({"eng~derived": 12_000}, 1)],
     ids=["two-namespaces", "one-namespace"],
 )
-async def test_a_capped_count_links_every_namespace_its_sets_are_in(
-    monkeypatch: pytest.MonkeyPatch, live: dict[str, int], link: str
+async def test_a_capped_count_names_every_namespace_its_sets_are_in(
+    monkeypatch: pytest.MonkeyPatch, live: dict[str, int], namespaces: int
 ) -> None:
-    """A count stopped at its cap in one shadow links no one namespace while another holds
-    a set it admits, whatever that shadow's rows."""
+    """A count stopped at its cap in one shadow says that every namespace holding a set it
+    admits may hold them, whatever that shadow's rows, and links the one it counted most
+    in."""
     shadows = sorted(live)
     reads = _Reads(
         monkeypatch,
@@ -214,7 +263,12 @@ async def test_a_capped_count_links_every_namespace_its_sets_are_in(
 
     out = await kept_count.kept_count(ORG)
 
-    assert (out.count, out.capped, out.link) == (10_000, True, link)
+    assert (out.count, out.capped, out.namespaces, out.link) == (
+        10_000,
+        True,
+        namespaces,
+        KEPT_IN_ENG,
+    )
     assert [len(asked) for asked, _ in reads.counted] == [len(shadows)]
 
 
@@ -241,7 +295,7 @@ async def test_no_readable_target_counts_zero_without_a_scope(
 ) -> None:
     reads = _Reads(monkeypatch, sets={"eng~derived": frozenset({3})}, readable=())
 
-    assert await kept_count.kept_count(ORG) == KeptCount(link=f"{ORIGIN}/memories")
+    assert await kept_count.kept_count(ORG) == KeptCount(link=KEPT_PAGE)
     assert (reads.scopes, reads.counted) == ([], [])
 
 
@@ -358,8 +412,9 @@ async def test_no_person_or_an_audience_counts_none(
     )
     monkeypatch.setattr(reach, "narrowed", lambda: narrowed)
 
-    assert await kept_count.kept_count(ORG) == KeptCount(link=f"{ORIGIN}/memories")
-    assert (reads.kept_sets, reads.counted) == ([], [])
+    assert await kept_count.kept_count(ORG) == KeptCount(link=KEPT_PAGE)
+    assert await kept_count.kept_ids(ORG, "eng") == frozenset()
+    assert (reads.kept_sets, reads.scopes, reads.counted) == ([], [], [])
 
 
 @pytest.mark.parametrize(
@@ -450,7 +505,7 @@ async def test_a_pack_counts_kept_rows_only_when_it_sends_kept_count(
     assert (reads.kept_sets, reads.counted) == ([], [])
 
     out = await handle_context_pack(_pack(kept_count=True))
-    assert out.kept == KeptCount(count=1, link=f"{ORIGIN}/memories?namespace=eng")
+    assert out.kept == KeptCount(count=1, namespaces=1, link=KEPT_IN_ENG)
     assert "kept" not in out.sections and out.partial is False
 
 
@@ -639,6 +694,161 @@ async def test_a_drop_of_one_orgs_kept_sets_keeps_what_another_org_reads_meanwhi
     assert reads == ["globex", ORG, ORG]
 
 
+# --- memory.list kept_only ----------------------------------------------------------------
+
+
+async def test_the_kept_list_reads_the_persons_sets_of_one_shadow_its_own_scope_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The person's sets of the namespace's shadow alone, cut to those the request's own
+    scope of the namespace reads, the sets it reads on the reader's own rows alone
+    included: the list serves its rows, so its scope is the one its reads take, under the
+    request's per-item rules, checking the items of those sets alone."""
+    reads = _Reads(
+        monkeypatch,
+        sets={"eng~derived": frozenset({3, 4, 5}), "ops~derived": frozenset({6})},
+        # an item's list no longer admits ana in set 5; a limit leaves set 4 to her own rows
+        admitted={"eng~derived": (1, 3)},
+        own_only={"eng~derived": frozenset({4})},
+    )
+    served = PerItemScope(Items.ADMITTED, Rows.ADMITTED)
+
+    with per_item_scope.bound(served):
+        ids = await _kept_list_ids()
+
+    assert ids is not None and ids["kept_sets"] == (3, 4)
+    assert reads.scopes == [(ORG, ("eng",))]
+    mine = frozenset({("eng~derived", 3), ("eng~derived", 4), ("eng~derived", 5)})
+    assert reads.bound == [replace(served, checked_sets=mine)]
+    assert reads.counted == []
+
+
+async def test_the_kept_list_and_its_reads_check_the_items_of_the_persons_sets_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The shadow's other label sets, other people's kept ones among them, carry more item
+    rows than one read checks: the kept list's scope and the scopes of its page and its
+    count check the items of the person's sets alone, so the list answers."""
+    reads = _Reads(
+        monkeypatch,
+        sets={"eng~derived": frozenset({3, 4}), "ops~derived": frozenset({6})},
+        admitted={"eng~derived": (1, 3, 4)},
+    )
+    mine = frozenset({("eng~derived", 3), ("eng~derived", 4)})
+    loaded = label_scope.scope
+
+    async def bounded(org: str, targets: Any) -> label_scope.LabelScope:
+        scope = await loaded(org, targets)
+        # a scope that checks every set of the shadow is past the item rows it loads
+        return replace(scope, items_past_bound=per_item_scope.current().checked_sets != mine)
+
+    listed: list[tuple[str, tuple[int, ...], Any]] = []
+
+    def store_read(name: str, answer: Any) -> Any:
+        async def read(identity: Any, **kw: Any) -> Any:
+            listed.append((name, kw["kept_sets"], per_item_scope.current().checked_sets))
+            return answer
+
+        return read
+
+    async def version(org: str, namespace: str, **kw: Any) -> int:
+        return 7
+
+    async def admit(*args: Any, **kw: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(label_scope, "scope", bounded)
+    monkeypatch.setattr(memory_repo, "namespace_version", version)
+    monkeypatch.setattr(memory_repo, "list_by_namespace", store_read("page", []))
+    monkeypatch.setattr(memory_repo, "count_by_namespace", store_read("count", 0))
+    monkeypatch.setattr(pg_validation, "admit", admit)
+    query.reset_list_counts_cache()
+
+    with per_item_scope.bound(PerItemScope(Items.ADMITTED, Rows.ADMITTED)):
+        out = await query.handle_memory_list(_kept_list())
+        assert per_item_scope.current().checked_sets is None
+
+    assert out.entries == [] and out.namespace_version == "7"
+    assert {s.checked_sets for s in reads.bound} == {mine}
+    assert listed == [("page", (3, 4), mine), ("count", (3, 4), mine), ("count", (3, 4), mine)]
+
+
+async def test_a_namespace_whose_shadow_holds_none_of_the_persons_sets_lists_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reads = _Reads(monkeypatch, sets={"ops~derived": frozenset({6})})
+
+    assert await kept_count.kept_ids(ORG, "eng") == frozenset()
+    # and memory.list reads no scope and no row: no memory is in the asked state
+    assert await _kept_list_ids() is None
+    assert reads.scopes == []
+
+
+@pytest.mark.parametrize(
+    "short",
+    [
+        {"shadows_unread": True},
+        {"capped": ["eng~derived"]},
+        {"items_unchecked": True},
+        {"items_past_bound": True},
+        {"sets": {"eng~derived": frozenset(range(1, label_scope.SHADOW_IDS_BOUND_MAX + 2))}},
+    ],
+    ids=["sets-unread", "shadow-capped", "items-unchecked", "items-past-bound", "past-the-ids"],
+)
+async def test_a_kept_list_that_would_be_short_raises(
+    monkeypatch: pytest.MonkeyPatch, short: dict[str, Any]
+) -> None:
+    """Label sets the scope could not read or were past the sets one read loads, a kept
+    set whose items were not all checked or were past the item rows the scope loads, and
+    more of the person's sets in the shadow than one item check takes: no list, as no
+    count, rather than a partial one. The three bounds refuse again while the sets stay
+    past them."""
+    world: dict[str, Any] = {
+        "sets": {"eng~derived": frozenset({3})},
+        "admitted": {"eng~derived": (3,)},
+    }
+    _Reads(monkeypatch, **(world | short))
+
+    with pytest.raises(namespace_labels.LabelStateUnavailable) as raised:
+        await _kept_list_ids()
+    past = not short.keys().isdisjoint({"sets", "capped", "items_past_bound"})
+    assert isinstance(raised.value, namespace_labels.LabelSetsPastBound) is past
+
+
+async def test_a_capped_shadow_of_another_namespace_leaves_the_kept_list_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _Reads(
+        monkeypatch,
+        sets={"eng~derived": frozenset({3})},
+        admitted={"eng~derived": (3,)},
+        capped=["ops~derived"],
+    )
+
+    ids = await _kept_list_ids()
+    assert ids is not None and ids["kept_sets"] == (3,)
+
+
+def test_a_kept_list_at_another_time_is_refused() -> None:
+    """The kept rows are those of the label sets the scope reads today."""
+    with pytest.raises(PastTimeUnsupportedError, match="kept_only"):
+        past_time_list.asked(_kept_list(as_of=datetime(2026, 1, 5, tzinfo=UTC)))
+
+
+def _kept_list(**kw: Any) -> MemoryListInput:
+    return MemoryListInput(
+        org=ORG, namespace="eng", agent="*", user_id="*", session_id="*", kept_only=True, **kw
+    )
+
+
+async def _kept_list_ids(**kw: Any) -> query.MemoryIdFilter | None:
+    """The id filters of a kept list of `eng`, read as `memory.list` reads them: the
+    person's kept sets of its shadow, then its scope checking those alone."""
+    kept = await kept_count.kept_ids(ORG, "eng")
+    with kept_count.checking_only("eng", kept):
+        return await query._memory_id_filter(_kept_list(**kw))
+
+
 # --- the statements on clickhouse-local ------------------------------------------------
 
 
@@ -687,9 +897,10 @@ async def _put_row(
     gone: bool = False,
     removed: Iterable[str] = (),
     status: str = "active",
+    memory_id: str | None = None,
 ) -> None:
     """A version of `key` in `ns` under label set `label` at `status`, tombstoned when
-    `gone`, carrying the removal entries `removed`."""
+    `gone`, carrying the removal entries `removed`, with the id `memory_id` when given."""
     row: dict[str, Any] = {
         "org": org,
         "namespace": ns,
@@ -703,6 +914,8 @@ async def _put_row(
     }
     if gone:
         row["tombstoned_at"] = "2026-01-02 00:00:00"
+    if memory_id is not None:
+        row["memory_id"] = memory_id
     await kept.insert("loom.memory", [row])
 
 
@@ -768,3 +981,77 @@ async def test_a_kept_row_a_removal_hides_from_the_person_is_not_counted(
     assert await count(unread) == {"eng~derived": 1}
     held = replace(unread, allowed=frozenset({"team#0"}))
     assert await count(held) == {"eng~derived": 2, "ops~derived": 1}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_kept_list_holds_the_persons_kept_rows_of_the_shadow_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The list, its count and its order by score hold ana's live kept rows of `eng`'s
+    shadow, the kept version of a key whose shared version is newer included: not her kept
+    rows under a set the scope no longer reads, nor bo's, nor a labelled row she reads that
+    is no one's kept row, nor a plain row, nor her kept row of another shadow, nor a deleted
+    one."""
+    kept = KeptCH(tmp_path, ddl("memory"), ddl("memory_reinforcement"))
+    monkeypatch.setattr(ch, "get_client", lambda: kept)
+    monkeypatch.setattr(query, "get_client", lambda: kept)
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    # ana's kept sets are 3 and 5 in eng's shadow and 3 in ops's; bo's is 4; 6 is a label
+    # set she reads; her scope of eng reads 3 and 6, an item's list no longer admits her in 5
+    _Reads(
+        monkeypatch,
+        sets={"eng~derived": frozenset({3, 5}), "ops~derived": frozenset({3})},
+        admitted={"eng~derived": (3, 6)},
+        kept={"eng~derived": frozenset({3, 4, 5})},
+    )
+    rows = [
+        ("eng~derived", "kept", 3, 1, False),
+        ("eng~derived", "both", 3, 1, False),
+        ("eng", "both", 0, 2, False),
+        ("eng~derived", "gone", 3, 1, True),
+        ("eng~derived", "refused", 5, 1, False),
+        ("eng~derived", "bos", 4, 1, False),
+        ("eng~derived", "labelled", 6, 1, False),
+        ("eng", "plain", 0, 1, False),
+        ("ops~derived", "elsewhere", 3, 1, False),
+    ]
+    for ns, key, label, version, gone in rows:
+        await _put_row(kept, ORG, ns, key, label, version, gone=gone, memory_id=str(uuid4()))
+    every = memory_reads.Identity(org=ORG, namespace="eng", agent="*", user_id="*", session_id="*")
+
+    ids = await _kept_list_ids()
+    assert ids is not None and ids["kept_sets"] == (3,)
+    listed = await memory_reads.list_by_namespace(every, scope=WHOLE_NAMESPACE, preview=True, **ids)
+    mine = [("eng~derived", "both"), ("eng~derived", "kept")]
+    assert sorted((r.namespace, r.memory_key) for r in listed) == mine
+    assert await memory_reads.count_by_namespace(every, scope=WHOLE_NAMESPACE, **ids) == 2
+    scored: list[tuple[str, str]] = []
+
+    async def entries(input: Any, rows: list[dict[str, Any]], *a: Any, **kw: Any) -> list[Any]:
+        scored.extend((r["namespace"], r["memory_key"]) for r in rows)
+        return []
+
+    async def as_read(input: Any, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return rows
+
+    async def no_refs(*a: Any) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(query, "_counted_page", as_read)
+    monkeypatch.setattr(query, "_score_entries", entries)
+    monkeypatch.setattr(query, "_instruction_refs", no_refs)
+    served: ServedFlags = {
+        "include_duplicates": False,
+        "include_superseded": False,
+        "include_proposed": False,
+    }
+    out = await query._list_by_score(_kept_list(sort_by="score"), None, served, ids, None)
+    assert (sorted(scored), out.total) == (mine, 2)
+    # the list of every row serves one version of `both`: the newer, shared one
+    plain = await memory_reads.list_by_namespace(every, scope=WHOLE_NAMESPACE, preview=True)
+    assert sorted((r.namespace, r.memory_key) for r in plain) == [
+        ("eng", "both"),
+        ("eng", "plain"),
+        ("eng~derived", "kept"),
+        ("eng~derived", "labelled"),
+    ]

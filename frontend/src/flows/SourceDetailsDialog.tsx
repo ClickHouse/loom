@@ -17,9 +17,11 @@ import {
   waitingChannels,
   type ExtractorListing,
   type KnowledgeSourceChannel,
+  type KnowledgeSource,
   type KnowledgeSourceDetail,
   type PlaceNoun,
   type SourceCaller,
+  type WorkerKind,
 } from "../lib/knowledgeSources";
 import { humanizeError } from "../lib/errorWords";
 import { useAbortableEffect } from "../lib/hooks";
@@ -36,7 +38,7 @@ import { Coverage } from "./sourceDetail/Coverage";
 import { Jobs } from "./sourceDetail/Jobs";
 import { Overview } from "./sourceDetail/Overview";
 import { SECTION_ORDER, SECTION_TITLE, sectionShown, type SourceSection } from "./sourceDetail/sections";
-import { detailView } from "./sourceDetail/view";
+import { detailView, type RowAction } from "./sourceDetail/view";
 import { MINING_GROUP_ID } from "./sourceDetail/WaitingChannels";
 
 const ReadAgainDialog = lazy(() => import("./ReadAgainDialog").then((m) => ({ default: m.ReadAgainDialog })));
@@ -45,6 +47,27 @@ const SourcePrivacyDialog = lazy(() =>
 );
 const SourceCardDialog = lazy(() => import("./SourceCardDialog").then((m) => ({ default: m.SourceCardDialog })));
 const UnfurlLinksDialog = lazy(() => import("./UnfurlLinksDialog").then((m) => ({ default: m.UnfurlLinksDialog })));
+const EditSourceItemsDialog = lazy(() =>
+  import("./EditSourceItemsDialog").then((m) => ({ default: m.EditSourceItemsDialog })),
+);
+const SyncNowDialog = lazy(() => import("./KnowledgeSourceDialog").then((m) => ({ default: m.SyncNowDialog })));
+
+/** Edit items as the row menu opens it: the source as the list answered it, which the
+ *  edit diffs against, and whether the caller manages it. */
+type EditTarget = { source: KnowledgeSource; canManage: boolean };
+
+/** What the source's row menu offers this caller, which the details offer too, over
+ *  themselves: Edit items and Sync now. A caller the menu offers neither is given neither. */
+export interface SourceRowActions {
+  edit: (RowAction & EditTarget) | null;
+  sync: (RowAction & { worker: WorkerKind | null }) | null;
+  /** An edit closed: the list reads its rows again before Edit items opens once more. */
+  onEditClosed: () => void;
+  /** An edit was saved. */
+  onUpdated: () => void;
+  /** A sync was requested: the list reads the source's row again. */
+  onSynced: () => void;
+}
 
 /** A button's key among the dialog's exclusion buttons: what it does and to which address. */
 function buttonKey(action: ExclusionAction, uri: string): string {
@@ -89,6 +112,7 @@ export function SourceDetailsDialog({
   focusChannels = false,
   siblings = [],
   listed,
+  actions,
 }: {
   org: string;
   namespace: string;
@@ -114,6 +138,8 @@ export function SourceDetailsDialog({
   /** Lists an assigned source's documents where the dialog was opened; absent where no
    *  list of them is on the page. */
   onShowDocuments?: (source: string) => void;
+  /** The row menu's Edit items and Sync now; absent where the page offers no row menu. */
+  actions?: SourceRowActions;
   onClose: () => void;
 }) {
   const [detail, setDetail] = useState<KnowledgeSourceDetail | null>(null);
@@ -128,6 +154,12 @@ export function SourceDetailsDialog({
   const [privacyOpen, setPrivacyOpen] = useState(false);
   const [cardOpen, setCardOpen] = useState(false);
   const [unfurlOpen, setUnfurlOpen] = useState(false);
+  // Edit items and Sync now hold what the row menu offered when pressed, so a list read
+  // while their dialog is open neither remounts it nor closes it.
+  const [editing, setEditing] = useState<EditTarget | null>(null);
+  const [syncing, setSyncing] = useState<{ worker: WorkerKind | null } | null>(null);
+  const edit = actions?.edit;
+  const sync = actions?.sync;
   // Open the rule: Privacy and retention… opens at that rule's Remove…; Open the setting
   // at a Slack source's opt-out reaction.
   const [privacyAt, setPrivacyAt] = useState<{ rule: string } | { setting: "optout_reaction" } | undefined>(undefined);
@@ -328,6 +360,7 @@ export function SourceDetailsDialog({
                     exclusions && caller.admin ? (uri, title) => changeButton("exclude", uri, title) : undefined
                   }
                   onEditCard={caller.admin ? () => setCardOpen(true) : undefined}
+                  syncNow={sync ? { ...sync, onPress: () => setSyncing({ worker: sync.worker }) } : undefined}
                   onEditUnfurl={caller.admin && takesUnfurl(detail) ? () => setUnfurlOpen(true) : undefined}
                   onShowDocuments={
                     onShowDocuments
@@ -416,6 +449,11 @@ export function SourceDetailsDialog({
                     onChanged();
                   }}
                   onShowWaiting={showWaiting}
+                  editItems={
+                    edit
+                      ? { ...edit, onPress: () => setEditing({ source: edit.source, canManage: edit.canManage }) }
+                      : undefined
+                  }
                 />
               )}
               {section === "jobs" && (
@@ -485,6 +523,40 @@ export function SourceDetailsDialog({
               onChanged();
             }}
             onClose={() => setUnfurlOpen(false)}
+          />
+        </Suspense>
+      )}
+      {editing && (
+        <Suspense fallback={null}>
+          <EditSourceItemsDialog
+            org={org}
+            namespace={namespace}
+            source={editing.source}
+            canManage={editing.canManage}
+            layer="confirm"
+            onUpdated={() => actions?.onUpdated()}
+            onClose={() => {
+              setEditing(null);
+              setNonce((n) => n + 1);
+              actions?.onEditClosed();
+            }}
+          />
+        </Suspense>
+      )}
+      {syncing && (
+        <Suspense fallback={null}>
+          <SyncNowDialog
+            open
+            org={org}
+            namespace={namespace}
+            name={name}
+            worker={syncing.worker}
+            layer="confirm"
+            onOpenChange={(v) => !v && setSyncing(null)}
+            onRequested={() => {
+              setNonce((n) => n + 1);
+              actions?.onSynced();
+            }}
           />
         </Suspense>
       )}

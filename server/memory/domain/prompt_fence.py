@@ -565,6 +565,18 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     # it, and its steps; a row's `value` is of `UNTRUSTED_TEXT_FIELDS`
     "existing": frozenset({"graph", "steps"}),
 }
+# The worklist kinds whose entry (`WorklistEntry`) quotes text of the row it names in its
+# `label`: `worklist.DECISION_OWNER_INACTIVE`, the owner's name as the oldest decision's
+# record gives it. The entry names the class that name is read by, the decision's copied
+# class or `imported` for an owner a source named (`decision_owners.QuotedOwner`), and on
+# an entry that names one the label is fenced, as the names a `names_replaced` entry's
+# mark quotes are. No other kind's entry names a class its label is read by, and the
+# `label` a list entry holds is its row's reader label, so the field is named by the
+# entry's kind and under no key of `UNTRUSTED_FIELDS_UNDER`. The kind is spelled as the
+# wire sends it, as `names_replaced` is above, so the fence imports nothing of the
+# worklist, whose module imports other planes' domains.
+QUOTED_LABEL_KINDS: Final = frozenset({"decision_owner_inactive"})
+_QUOTED_LABEL: Final = frozenset({"label"})
 # A decision's people fields, each by the field beside it that says how it is known
 # (`DecisionPeopleFields`, `DecisionTrustOptional` and the decision schema's record): its
 # decision maker and owner, each with the JSON of its person keys a record holds
@@ -682,15 +694,16 @@ def fence_untrusted(value: Any, nonce: str) -> tuple[Any, int]:
     too. A decision's people field whose basis is no writer's, or that names no basis on
     a decision's record, is fenced whatever the class (`WRITER_BASES`), and so is one
     beside any basis on a record that names no class of its decision
-    (`UNCLASSED_PEOPLE_UNDER`). A list of records under a field of `RECORD_LIST_FIELDS`
-    is fenced record by record. A table of items is fenced as the items its rows stand
-    for (`_fenced_table`). The fields of `UNTRUSTED_ANY_CLASS_FIELDS`, on a record
-    under a key of `UNTRUSTED_ANY_CLASS_FIELDS_UNDER` its fields there, and on a record
-    under a pair of keys of `UNTRUSTED_ANY_CLASS_FIELDS_HELD_UNDER` its fields there, are
-    fenced on a mapping of any class, but not below a field of `UNTRUSTED_KEYED_FIELDS` of
-    a trusted one, whose writer chose its keys (a memory's JSON value naming a
-    `decision`). Pure: a part that fences nothing is the same object, and only the
-    containers above a fenced field are copied."""
+    (`UNCLASSED_PEOPLE_UNDER`). The `label` of an untrusted worklist entry whose kind
+    quotes text there is fenced (`QUOTED_LABEL_KINDS`). A list of records under a field
+    of `RECORD_LIST_FIELDS` is fenced record by record. A table of items is fenced as the
+    items its rows stand for (`_fenced_table`). The fields of `UNTRUSTED_ANY_CLASS_FIELDS`,
+    on a record under a key of `UNTRUSTED_ANY_CLASS_FIELDS_UNDER` its fields there, and on
+    a record under a pair of keys of `UNTRUSTED_ANY_CLASS_FIELDS_HELD_UNDER` its fields
+    there, are fenced on a mapping of any class, but not below a field of
+    `UNTRUSTED_KEYED_FIELDS` of a trusted one, whose writer chose its keys (a memory's JSON
+    value naming a `decision`). Pure: a part that fences nothing is the same object, and
+    only the containers above a fenced field are copied."""
     return _fence(value, nonce, False, "")
 
 
@@ -728,6 +741,9 @@ def _fence(
         scoped = UNTRUSTED_FIELDS_UNDER.get(under, frozenset())
         if names_class(value.get("source_class")):
             scoped |= UNTRUSTED_FIELDS_UNDER.get("", frozenset())
+        kind = value.get("kind")
+        if isinstance(kind, str) and kind in QUOTED_LABEL_KINDS:
+            scoped |= _QUOTED_LABEL
         any_class = frozenset() if own else _any_class_under(under, above)
         unfenced = UNFENCED_FIELDS_UNDER.get(under, frozenset())
         columns = None if own else _table_columns(value)
