@@ -104,6 +104,8 @@ def _rollout(call: Any) -> tuple[Any, ...]:
 
 
 def _added(items: list[dict[str, Any]], **kw: Any) -> Any:
+    # Its permission path: an acknowledgement no person sends stores the source due.
+    kw.setdefault("collection_wide_ack", "0" * 64)
     body = _add(kind="notion", name="wiki", config=None, items=items, credential=TOKEN, **kw)
     return app.handle_knowledge_source_add(body)
 

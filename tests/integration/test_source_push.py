@@ -136,6 +136,7 @@ async def test_a_proven_delivery_of_a_denied_type_requests_no_sync(
             kind="notion",
             items=[{"type": "page", "id": str(uuid.uuid4())}],
             credential="read-only-source-credential",
+            collection_wide_ack="0" * 64,  # its path: stored due for a service token
         )
         prepared = await post("knowledge.source.push_configure", name="pages")
         path = httpx.URL(prepared["callback_url"]).raw_path.decode()
@@ -285,6 +286,7 @@ async def test_push_setup_provider_proofs_source_lifecycle_and_erasure(
             kind="notion",
             items=[{"type": "page", "id": str(uuid.uuid4())}],
             credential="read-only-source-credential",
+            collection_wide_ack="0" * 64,  # its path: stored due for a service token
         )
         prepared = await post("knowledge.source.push_configure", name="pages")
         assert prepared["status"] == "pending" and prepared["callback_url"]

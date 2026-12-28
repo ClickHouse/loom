@@ -48,6 +48,8 @@ from tests.unit.test_knowledge_sources import fake as fake  # the fixture
 
 SETTING = "knowledge_mine_decisions_default_origins"
 PAGES = {"page_ids": ["01234567-89ab-cdef-0123-456789abcdef"]}
+# A page store add's permission path: an acknowledgement no person sends stores it due.
+ACK = "0" * 64
 
 
 @pytest.mark.parametrize(
@@ -161,7 +163,9 @@ def test_an_add_without_the_switch_takes_its_origin_s_default_and_says_why(
     fake: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     written = _controls_written(monkeypatch)
-    out = asyncio.run(app.handle_knowledge_source_add(_add(kind="notion", config=PAGES)))
+    out = asyncio.run(
+        app.handle_knowledge_source_add(_add(kind="notion", config=PAGES, collection_wide_ack=ACK))
+    )
     assert fake.rows[(ORG, NS, "design-decks")].mine_decisions is False
     [taken] = out.applied
     assert (taken.field, taken.requested, taken.served) == ("mine_decisions", None, False)
@@ -180,10 +184,14 @@ def test_an_add_of_a_listed_origin_mines_and_a_sent_switch_is_no_default(
 ) -> None:
     written = _controls_written(monkeypatch)
     monkeypatch.setattr(settings, SETTING, "document")
-    out = asyncio.run(app.handle_knowledge_source_add(_add(kind="notion", config=PAGES)))
+    out = asyncio.run(
+        app.handle_knowledge_source_add(_add(kind="notion", config=PAGES, collection_wide_ack=ACK))
+    )
     assert fake.rows[(ORG, NS, "design-decks")].mine_decisions is True
     assert [a.served for a in out.applied] == [True]
-    added = _add(name="wiki", kind="notion", config=PAGES, mine_decisions=False)
+    added = _add(
+        name="wiki", kind="notion", config=PAGES, mine_decisions=False, collection_wide_ack=ACK
+    )
     out = asyncio.run(app.handle_knowledge_source_add(added))
     assert fake.rows[(ORG, NS, "wiki")].mine_decisions is False and out.applied == []
     assert [json.loads(c.mining_json) for c in written] == [
@@ -202,7 +210,9 @@ def test_an_add_before_the_fleet_keeps_the_reason_stores_the_switch_without_it(
         return False
 
     monkeypatch.setattr(app.instances, "fleet_at_cached", behind)
-    out = asyncio.run(app.handle_knowledge_source_add(_add(kind="notion", config=PAGES)))
+    out = asyncio.run(
+        app.handle_knowledge_source_add(_add(kind="notion", config=PAGES, collection_wide_ack=ACK))
+    )
     assert [a.served for a in out.applied] == [False] and written == []
     assert fake.rows[(ORG, NS, "design-decks")].mine_decisions is False
 
@@ -223,7 +233,7 @@ def test_an_add_stores_its_mining_options_beside_the_reason(
     written = _controls_written(monkeypatch)
     _fleet_runs(monkeypatch)
     options = {"daily_budget_usd": 5, "quiet_period_s": 600, "reset": ["exclude"]}
-    added = _add(kind="notion", config=PAGES, mining=options)
+    added = _add(kind="notion", config=PAGES, mining=options, collection_wide_ack=ACK)
     out = asyncio.run(app.handle_knowledge_source_add(added))
     assert [a.served for a in out.applied] == [False]
     [controls] = written
@@ -242,7 +252,9 @@ def test_an_add_s_options_wait_for_every_process_to_mine_within_them_before_any_
     stores nothing, waits."""
     written = _controls_written(monkeypatch)
     _fleet_runs(monkeypatch, spend=False)
-    added = _add(kind="notion", config=PAGES, mining={"daily_budget_usd": 5})
+    added = _add(
+        kind="notion", config=PAGES, mining={"daily_budget_usd": 5}, collection_wide_ack=ACK
+    )
     with pytest.raises(OverloadedError) as refused:
         asyncio.run(app.handle_knowledge_source_add(added))
     assert refused.value.status_code == 503
@@ -268,7 +280,9 @@ def test_options_the_source_cannot_take_are_refused_before_any_probe(
 ) -> None:
     """Fails when an add spends an upstream probe, a dry run's included, before refusing
     an option both sent and reset or a selection field its kind does not record."""
-    added = _add(kind="notion", config=PAGES, mining=options, dry_run=dry_run)
+    added = _add(
+        kind="notion", config=PAGES, mining=options, dry_run=dry_run, collection_wide_ack=ACK
+    )
     with pytest.raises(LoomServerError) as refused:
         asyncio.run(app.handle_knowledge_source_add(added))
     assert refused.value.to_detail()["reason"] == reason

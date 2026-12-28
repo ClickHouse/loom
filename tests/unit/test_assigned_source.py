@@ -900,6 +900,7 @@ def test_every_source_op_but_list_inspect_remove_and_sync_now_refuses_an_assigne
         kind="notion",
         credential="secret",
         items=[{"type": "page", "id": "a" * 32}],
+        collection_wide_ack="0" * 64,  # its permission path
     )
     assert code(source_ops.handle_knowledge_source_add, add) == "SOURCE_EXISTS"
     with pytest.raises(LoomServerError) as taken:

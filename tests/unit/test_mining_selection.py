@@ -420,8 +420,13 @@ def test_an_assigned_source_sets_its_switch_and_options_together(
 # --- knowledge.source.add ---
 
 
-# A page store source: never rolling, so it may mine.
-PAGES = {"kind": "notion", "config": {"page_ids": ["01234567-89ab-cdef-0123-456789abcdef"]}}
+# A page store source: never rolling, so it may mine. Its permission path is an
+# acknowledgement, which a call no person sends stores due.
+PAGES = {
+    "kind": "notion",
+    "config": {"page_ids": ["01234567-89ab-cdef-0123-456789abcdef"]},
+    "collection_wide_ack": "0" * 64,
+}
 
 
 def _add(**kw: Any) -> Any:

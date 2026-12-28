@@ -177,7 +177,7 @@ def test_a_kind_that_takes_no_attestation_refuses_the_key_as_unknown(
     fake: _Store, fleet: dict[str, Any], no_grant_reads: None, auth: AuthInfo
 ) -> None:
     config = {"page_ids": ["0123456789abcdef0123456789abcdef"]}
-    src = _added(fake, kind="notion", config=config)
+    src = _added(fake, kind="notion", config=config, collection_wide_ack="0" * 64)
     detail = _refusal(app.handle_knowledge_source_update(_attest()), auth)
     assert (detail["code"], detail["reason"]) == ("BAD_CONFIG", "kind_options")
     assert "not an option of a notion source" in detail["message"]

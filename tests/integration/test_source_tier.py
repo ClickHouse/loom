@@ -95,6 +95,8 @@ def _add(org: str, ns: str, **tier: str) -> dict[str, Any]:
         "kind": "notion",
         "items": [{"type": "page", "id": str(uuid.uuid4())}],
         "credential": "read-only-source-credential",
+        # Its path: a service token's acknowledgement stores it due.
+        "collection_wide_ack": "0" * 64,
         **tier,
     }
 
@@ -314,6 +316,7 @@ async def test_the_cli_add_of_another_tier_says_how_to_add_it_and_adds_it_with_a
     page = json.dumps({"type": "page", "id": str(uuid.uuid4())})
     argv = ["knowledge", "source", "add", "--namespace", ns, "--org", org, "--name", NAME]
     argv += ["--kind", "notion", "--item-json", page, "--credential-file", str(key)]
+    argv += ["--collection-wide-ack", "0" * 64]
     argv += ["--tier", "staging", "--server-url", "http://loom.invalid", "--token", admin]
 
     code, _, err = await _loom(argv, capsys)

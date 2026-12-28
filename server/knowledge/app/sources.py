@@ -194,6 +194,7 @@ from server.knowledge.app import (
     source_items_view,
     source_notices,
     source_passes,
+    source_paths,
     source_probes,
     source_profile,
     source_publication,
@@ -3706,8 +3707,7 @@ async def _add_shared(
     private = domain.private_access(kind, options)
     attendees = _recording_attendees(input, kind)
     members = private == "members" or attendees
-    observed_add = await _observed_add(input, kind)
-    per_item = _per_item_add(input, kind, members=members)
+    observed_add, per_item = await _added_path(input, kind, name, source_id, members=members)
     # Per-item access keeps each copy in the namespace's mirror for the readers its
     # upstream list admits, member access for the channel's or the team's current
     # members, and a participants audience each meeting's for its attendees.
@@ -3911,6 +3911,25 @@ def _added_access(*, observed_add: bool, per_item: bool) -> str:
     if observed_add:
         return domain.OBSERVED_ACCESS
     return domain.MIRRORED_ACCESS if per_item else domain.NAMESPACE_ACCESS
+
+
+async def _added_path(
+    input: KnowledgeSourceAddInput, kind: str, name: str, source_id: str, *, members: bool
+) -> tuple[bool, bool]:
+    """Whether a shared add is observed (`_observed_add`) and read per item
+    (`_per_item_add`), each checked for what it needs; then, unless a dry run, that the
+    add names a permission path its kind offers (`source_paths.require_path`). All run
+    before the probe."""
+    observed_add = await _observed_add(input, kind)
+    per_item = _per_item_add(input, kind, members=members)
+    if not input.dry_run:
+        # A dry run answers the offers and the hash an acknowledgement sends.
+        await source_paths.require_path(
+            KnowledgeSource(input.org, input.namespace, name, kind, source_id),
+            access=input.access,
+            collection_wide_ack=input.collection_wide_ack,
+        )
+    return observed_add, per_item
 
 
 async def _observed_add(input: KnowledgeSourceAddInput, kind: str) -> bool:
