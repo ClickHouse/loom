@@ -5,8 +5,9 @@ while the new space lacks a live chunk the serving one holds, a chunk is queued 
 and writes between steps do not keep a switch open, the flip names the new model alone and
 deletes the old model's space of that namespace only, a step follows the row and never this
 process's content model, a boot points every switching row at the configured model, each
-step that frees a switch starts the next, a `metering` count that drifted neither holds a
-switch open nor stays wrong, and a deployment with no content namespace reads nothing.
+step that frees a switch starts the next, a `metering` count that drifted holds no switch
+open, two steps at once write the flip's count once, and a deployment with no content
+namespace reads nothing.
 tests/integration/test_content_vectors_shard.py runs the statements on Postgres and a
 shard."""
 
@@ -85,7 +86,7 @@ class _Shard:
     ) -> list[dict[str, Any]]:
         self.statements.append((sql, params, settings))
         rows = self._answer(sql, params)
-        # The answer's way back: a step run beside another interleaves with it here.
+        # Yield, so two steps run under gather interleave between statements.
         await asyncio.sleep(0)
         return rows
 
@@ -425,72 +426,82 @@ async def test_a_flip_takes_the_old_models_count_back_so_a_switch_back_to_it_fli
     assert (await model_switch.advance(team)).models == (OLD,)
 
 
+async def _flip_under_writes(shard: _Shard, team: Entry, *, together: int = 1) -> tuple[Entry, int]:
+    """Rounds of a writer batch that queues a new chunk of team under both models and counts
+    it under both, then `together` steps at once, then both drains, until the switch flips:
+    the row and the rounds run."""
+    rounds = 0
+    while team.models == (OLD, NEW) and rounds < 20:
+        shard.write((1, 10 + rounds, 1, 0), OLD, NEW)
+        rows = await asyncio.gather(*(model_switch.advance(team) for _ in range(together)))
+        shard.embed(OLD)
+        shard.embed(NEW)
+        team = next((r for r in rows if r != team), team)
+        rounds += 1
+    return team, rounds
+
+
 async def test_writes_between_every_two_steps_do_not_keep_a_switch_open(
     directory: _Directory, shard: _Shard
 ) -> None:
-    """Before each step a writer batch queues a new chunk under both models and counts it
-    under both, and after it the drain embeds both: each step sees the batch's chunk counted
-    and queued under NEW, and the switch still flips once the backfill is done, which starts
-    the next."""
+    """Each step sees the batch's chunk counted and queued under NEW, and the switch still
+    flips once the backfill is done, which starts the next."""
     directory.place("team", 1, OLD)
     directory.place("wiki", 2, OLD)
     shard.put(1, 2, OLD)
     shard.put(2, 1, OLD)
     (team,) = await model_switch.start_at_boot()
-    steps = 0
-    while team.models == (OLD, NEW) and steps < 20:
-        shard.write((1, 10 + steps, 1, 0), OLD, NEW)
-        team = await model_switch.advance(team)
-        shard.embed(OLD)
-        shard.embed(NEW)
-        steps += 1
+    team, rounds = await _flip_under_writes(shard, team)
     # The first step queues the backfill, the second flips.
-    assert (team.models, steps) == ((NEW,), 2)
+    assert (team.models, rounds) == ((NEW,), 2)
     assert {r for r in shard.vectors[NEW] if r[0] == 1} == {r for r in shard.live if r[0] == 1}
     assert directory.models("wiki") == (OLD, NEW)
 
 
-@pytest.mark.parametrize("drift", ["two steps at once", "a drain inside a step"])
-async def test_a_count_the_first_step_drifted_does_not_keep_a_switch_open(
-    directory: _Directory, shard: _Shard, configured: pytest.MonkeyPatch, drift: str
+async def test_two_steps_at_once_leave_the_new_models_count_right_after_the_flip(
+    directory: _Directory, shard: _Shard
 ) -> None:
-    """The first step drifts a count: two steps run at once each count the backfill under
-    NEW, or the OLD drain embeds the batch's chunk between the step's queue read and its
-    exact read. With a writer batch queued under both models before every step and both
-    drains after it, the next step still flips, which starts wiki, and NEW's count is
-    right."""
+    """Two steps run at once in every round under steady writes. In the first both count
+    the three chunks they queue, so NEW's count is three too high after the drains. In the
+    second both find the space complete and the one whose compare-and-set flips the row
+    alone writes its delta, so NEW's count ends right and the flip starts wiki."""
     directory.place("team", 1, OLD)
     directory.place("wiki", 2, OLD)
     shard.put(1, 3, OLD)
     shard.put(2, 1, OLD)
     (team,) = await model_switch.start_at_boot()
-    shard.write((1, 10, 1, 0), OLD, NEW)
-    if drift == "two steps at once":
-        await asyncio.gather(model_switch.advance(team), model_switch.advance(team))
-        # Each counted the same three chunks.
-        assert shard.counted(1, NEW) == 1 + 3 + 3
-    else:
-        backfill = store.backfill
+    team, rounds = await _flip_under_writes(shard, team, together=2)
+    assert (team.models, rounds) == ((NEW,), 2)
+    assert shard.counted(1, NEW) == 0
+    assert directory.models("wiki") == (OLD, NEW)
 
-        async def drained_first(*args: Any) -> store.Backfill:
-            shard.embed(OLD)
-            return await backfill(*args)
 
-        configured.setattr(store, "backfill", drained_first)
-        await model_switch.advance(team)
-        configured.setattr(store, "backfill", backfill)
-        # The exact read takes the counts in its own statement: the drain's -1 stands.
-        assert (shard.counted(1, OLD), shard.counted(1, NEW)) == (0, 4)
-    shard.embed(OLD)
-    shard.embed(NEW)
-    steps = 1
-    while team.models == (OLD, NEW) and steps < 30:
-        shard.write((1, 10 + steps, 1, 0), OLD, NEW)
-        team = await model_switch.advance(team)
+async def test_a_drain_that_ends_before_the_exact_read_leaves_both_counts_right(
+    directory: _Directory, shard: _Shard
+) -> None:
+    """The OLD drain embeds the batch's chunk between a step's queue read and its exact
+    read. Its vector and its -1 both land before the exact read starts, which sees them
+    together, so the drain's -1 stands; under steady writes the next step flips, which
+    starts wiki, and NEW's count is right."""
+    directory.place("team", 1, OLD)
+    directory.place("wiki", 2, OLD)
+    shard.put(1, 3, OLD)
+    shard.put(2, 1, OLD)
+    (team,) = await model_switch.start_at_boot()
+    shard.write((1, 9, 1, 0), OLD, NEW)
+    backfill = store.backfill
+
+    async def drained_first(*args: Any) -> store.Backfill:
         shard.embed(OLD)
-        shard.embed(NEW)
-        steps += 1
-    assert (team.models, steps) == ((NEW,), 2)
+        return await backfill(*args)
+
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(store, "backfill", drained_first)
+        assert await model_switch.advance(team) == team
+    assert (shard.counted(1, OLD), shard.counted(1, NEW)) == (0, 4)
+    shard.embed(NEW)
+    team, rounds = await _flip_under_writes(shard, team)
+    assert (team.models, rounds) == ((NEW,), 1)
     assert directory.models("wiki") == (OLD, NEW)
     assert shard.counted(1, NEW) == 0
 

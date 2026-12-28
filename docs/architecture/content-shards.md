@@ -670,14 +670,18 @@ A step (`advance`) takes the next of these, and is safe to repeat or to run twic
    version's own time, so they drain behind the namespace's new writes. The same statement
    reads both models' counts of chunks without a vector in `metering`, under
    `unembedded_chunks:<model>`, a signed delta the writer adds and its embedding takes back,
-   and the step writes the deltas that move them to what it found. No step decides on a
-   count, so one that drifted, as when two steps queue the same chunks at once, holds
-   nothing back and is put right by the next exact read.
+   and the step writes the deltas that move them to what it found. The counts are
+   approximate, and no step decides on one: the statement does not read its tables at one
+   instant, and a drain's vectors and its delta are two inserts, so a drain that lands
+   during the read leaves a count off by the chunks it embeds, and two steps that read at
+   once write the same delta twice. The next exact read narrows the drift.
 3. Once no live chunk has a serving vector and no new one, so the new space holds every
    chunk the serving one does, one compare-and-set names the new model alone and retires the
-   old one, and the step deletes it as in 1. A chunk written meanwhile is queued under both,
-   so it holds the flip back only from its serving vector's landing to its new one's, and
-   writes between steps do not keep a switch open.
+   old one, and the step deletes it as in 1. Only the step whose compare-and-set wins writes
+   its read's delta of the new model's count, which no later step reads exactly; the old
+   model's count goes with its space. A chunk written meanwhile is queued under both, so it
+   holds the flip back only from its serving vector's landing to its new one's, and writes
+   between steps do not keep a switch open.
 
 The deletes run under the `knowledge.model_switch` path of the governance journal, a
 housekeeping path: no search embeds with the space they remove. A namespace that is not

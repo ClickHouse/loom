@@ -22,15 +22,17 @@ not switching start, while at most `content_model_switches` rows switch. A step 
 leaves a row serving one model and retiring none starts the next row, toward the model
 that row now serves, which is the one the last boot configured. Each directory write
 compares the row it read and the queue and the deletes are idempotent, so a step is safe
-to repeat or to run twice at once. ClickHouse-only and Lite have no content namespace and
-read nothing here.
+to repeat or to run twice at once. The `metering` counts of chunks without a vector it
+writes are approximate: the next exact read narrows a drift, and at the flip only the step
+whose compare-and-set wins writes one. ClickHouse-only and Lite have no content namespace
+and read nothing here.
 """
 
 from __future__ import annotations
 
 import logging
 
-from server.core import content_directory, governance_journal, pg
+from server.core import ch, content_directory, governance_journal, pg
 from server.core.content_directory import Entry, NamespaceNotPlaced
 from server.knowledge.store import content_vectors as store
 from server.settings import settings
@@ -76,36 +78,47 @@ async def start_at_boot() -> list[Entry]:
     return written
 
 
-async def _covered(entry: Entry) -> bool:
+# A shard's client, a model and the delta that moves its `metering` count to what an exact
+# read found.
+_Delta = tuple[ch.ContentShardClient, str, int]
+
+
+async def _covered(entry: Entry) -> tuple[bool, list[_Delta]]:
     """Whether the space of the model `entry` switches to holds every live chunk the serving
-    space holds: reads each shard's queue first, then each shard exactly
+    space holds, and the deltas that move both models' counts to what the exact read found:
+    reads each shard's queue first, then each shard exactly
     (docs/architecture/content-shards.md#a-change-of-model)."""
     serving, model = entry.models
     clients = [await content_directory.client(s) for s in entry.shard_ids()]
     for client in clients:
         if await store.queued_alone(client, entry.org_id, entry.ns_id, serving, model):
-            return False
-    covered = True
+            return False, []
+    covered, deltas = True, []
     for client in clients:
         found = await store.backfill(client, entry.org_id, entry.ns_id, serving, model)
         if found.unqueued:
             await store.requeue(client, entry.org_id, entry.ns_id, model)
-        for m, now, was in (
-            (serving, found.unserved, found.counted_unserved),
-            (model, found.unembedded, found.counted_unembedded),
-        ):
-            if now != was:
-                await store.count_unembedded(
-                    client,
-                    entry.org_id,
-                    entry.ns_id,
-                    m,
-                    now - was,
-                    org=entry.org,
-                    namespace=entry.namespace,
-                )
+        deltas += [
+            (client, serving, found.unserved - found.counted_unserved),
+            (client, model, found.unembedded - found.counted_unembedded),
+        ]
         covered = covered and not found.behind
-    return covered
+    return covered, deltas
+
+
+async def _count(entry: Entry, deltas: list[_Delta]) -> None:
+    """Add each delta to its shard's `metering` count of its model."""
+    for client, model, delta in deltas:
+        if delta:
+            await store.count_unembedded(
+                client,
+                entry.org_id,
+                entry.ns_id,
+                model,
+                delta,
+                org=entry.org,
+                namespace=entry.namespace,
+            )
 
 
 async def _retire(entry: Entry) -> Entry:
@@ -146,12 +159,18 @@ async def advance(entry: Entry) -> Entry:
         return entry
     if entry.retired:
         return await _retire(entry)
-    if not await _covered(entry):
+    covered, deltas = await _covered(entry)
+    if not covered:
+        await _count(entry, deltas)
         return entry
     serving, model = entry.models
     async with content_directory.writing() as w:
         flipped = await content_directory.set_models(w, entry, (model,), (serving,))
     if flipped is None:
         return entry
+    # Only the step that flipped writes the new model's delta: no later step reads that
+    # count exactly, and two steps that read at once would both write it. The old model's
+    # count goes with its space.
+    await _count(entry, [(c, m, n) for c, m, n in deltas if m == model])
     log.info("content model switch: a namespace now serves its new model")
     return await _retire(flipped)
