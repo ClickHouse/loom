@@ -174,7 +174,6 @@ SITES = {
     "server/insights/store/sql_surface_pg.py::replicas": "system.server_settings",
     "server/insights/store/sql_surface_pg.py::source_counts": "views over Postgres",
     "server/insights/store/sql_surface_pg.py::view_counts": "the probe user's own client",
-    "server/knowledge/store/batch_logs.py::_newest_below": "the content writers' batch log",
     "server/memory/store/code_links.py::sweep_page": "the code-link and event-ref tables",
     "server/memory/store/code_links.py::_drop_unlinkable": "the code-link and event-ref tables",
     "server/memory/store/code_links.py::_drop_unlinkable_pg": "the code-link and event-ref tables",
