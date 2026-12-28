@@ -84,7 +84,10 @@ async def test_a_new_version_withdraws_the_request_and_a_pin_of_the_same_value_d
     assert (await d.state(memory_id))["state"] == "open"
     assert (await d.read("ld", memory_id))["found"]
 
-    revised = await d.writes.ok("kept-plan", "The list price rises five percent next quarter.")
+    # x's pin guards the key from a write that does not pin: the new value is pinned.
+    revised = await d.writes.ok(
+        "kept-plan", "The list price rises five percent next quarter.", pinned=True
+    )
     assert revised["memory_id"] == memory_id, revised
     assert (await d.state(memory_id))["state"] == "withdrawn"
     assert not (await d.read("ld", memory_id))["found"]
