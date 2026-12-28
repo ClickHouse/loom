@@ -3628,7 +3628,12 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "knowledge.ingest",
-        &[("recheck_hidden", ""), ("transcription", "")],
+        &[
+            ("mail_source", ""),
+            ("mailbox", ""),
+            ("recheck_hidden", ""),
+            ("transcription", ""),
+        ],
     ),
     (
         "knowledge.outline",

@@ -9607,7 +9607,12 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "stale": "",
         "audience": "audience",
     },
-    "knowledge.ingest": {"recheck_hidden": "", "transcription": ""},
+    "knowledge.ingest": {
+        "mail_source": "",
+        "mailbox": "",
+        "recheck_hidden": "",
+        "transcription": "",
+    },
     "knowledge.outline": {"include_hidden": "", "reply_offset": "", "audience": "audience"},
     "knowledge.search": {
         "citation_prior": "",

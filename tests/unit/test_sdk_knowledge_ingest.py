@@ -331,6 +331,20 @@ async def test_ingest_file_leaves_a_json_transcripts_title_to_the_file_unless_gi
     assert [json.loads(r.content)["title"] for r in ingests] == ["", "Q4 pricing"]
 
 
+async def test_ingest_file_sends_no_title_for_a_mail_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    server = _Server(monkeypatch)
+    async with _agent() as a:
+        for name in ("help.mbox", "Note.EML"):
+            doc = tmp_path / name
+            doc.write_bytes(b"From: ana@example.com\n\nHello.\n")
+            await a.knowledge.ingest_file(doc, wait=False)
+    ingests = [r for r in server.requests if r.url.path == "/v1/knowledge.ingest"]
+    # Each thread takes its subject, so a title would only be named in ignored_args.
+    assert [json.loads(r.content)["title"] for r in ingests] == ["", ""]
+
+
 async def test_ingest_file_sends_the_transcription_options_of_an_audio_file(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

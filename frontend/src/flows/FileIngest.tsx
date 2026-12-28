@@ -120,7 +120,7 @@ export function IngestProgress({ step }: { step: string }) {
 /** The format the server threads a `.eml` or `.mbox` file as. */
 export const MAIL_FORMAT = "mail";
 
-export const MAIL_WORDS = {
+export const MAIL_UPLOAD_WORDS = {
   group: "Who the threads are for",
   forMailbox: "For mailbox",
   mailbox: "Mailbox",
@@ -196,7 +196,7 @@ const keyOf = (t: MailTarget) => `${t.mail_source}\u0000${t.mailbox}`;
  *  none. Unsaid while the role is not known. */
 function noTargetLine(role: HeldRole | null): string | undefined {
   if (role === null) return undefined;
-  return role === "admin" ? MAIL_WORDS.noSource : MAIL_WORDS.adminOnly;
+  return role === "admin" ? MAIL_UPLOAD_WORDS.noSource : MAIL_UPLOAD_WORDS.adminOnly;
 }
 
 /** Who a mail file's threads are for: "For mailbox", with the namespace's mail sources'
@@ -217,13 +217,13 @@ export function MailTargetPicker({
   disabled?: boolean;
 }) {
   const options = [
-    ...(targets.length ? [{ value: "mailbox" as const, label: MAIL_WORDS.forMailbox }] : []),
-    { value: "own" as const, label: MAIL_WORDS.own, hint: MAIL_WORDS.ownHelp },
+    ...(targets.length ? [{ value: "mailbox" as const, label: MAIL_UPLOAD_WORDS.forMailbox }] : []),
+    { value: "own" as const, label: MAIL_UPLOAD_WORDS.own, hint: MAIL_UPLOAD_WORDS.ownHelp },
   ];
   return (
     <div className="space-y-2">
       <ChoiceGroup
-        label={MAIL_WORDS.group}
+        label={MAIL_UPLOAD_WORDS.group}
         value={value ? "mailbox" : "own"}
         onChange={(v) => onChange(v === "mailbox" && targets.length ? (value ?? targets[0]) : null)}
         options={options}
@@ -232,7 +232,7 @@ export function MailTargetPicker({
       />
       {value && targets.length > 0 && (
         <Select
-          label={MAIL_WORDS.mailbox}
+          label={MAIL_UPLOAD_WORDS.mailbox}
           value={keyOf(value)}
           onSelect={(k) => onChange(targets.find((t) => keyOf(t) === k) ?? null)}
           options={targets.map((t) => ({ value: keyOf(t), label: `${t.mailbox} (${t.mail_source})` }))}

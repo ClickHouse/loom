@@ -1508,12 +1508,8 @@ async def current(
             # tier rewrites the row, ended above): the turn ends here, and the lease with it.
             await _release(lease_name, holder)
             raise source_tiers.claim_lost()
-        stored = await source_ops._read_state(src)
-        home = await mirrors.assigned_home(src)
-    if src.access == MIRRORED_ACCESS and home:
-        src = dataclasses.replace(src, mirror=home)  # `domain.home` reads it
-    bound = copy_bound_s(src, config)
-    detail = domain.json_object(stored.get("detail", ""))
+    turn = await turn_at(src, config, holder, claimed)
+    detail = turn.detail
     if claimed == IDENTITIES:
         identities = schedule.identity_state(detail)
         ended = identities.turn == _turn_id(version, holder) and identities.done
@@ -1525,7 +1521,7 @@ async def current(
         # until it lapses, and a turn that ended lists and uploads nothing.
         if ended_ok:
             source_context.note(src.source_id)
-            return Turn(src, config, holder, None, stored, detail, home, bound, claimed)
+            return turn
         raise _lost()
     try:
         row = await store.turn_holder(lease_name)
@@ -1536,7 +1532,23 @@ async def current(
         raise _lost()
     # The call's ledger row books to the source whose turn it proved.
     source_context.note(src.source_id)
-    return Turn(src, config, holder, row.acquired_at, stored, detail, home, bound, claimed)
+    return turn._replace(claimed_at=row.acquired_at)
+
+
+async def turn_at(
+    src: KnowledgeSource, config: AssignedSourceConfig, holder: str, kind: TurnKind = DOCUMENTS
+) -> Turn:
+    """A turn of `src` under its assignment `config`, held as `holder` and recorded as no
+    lease's (`claimed_at` None): its sync state and where its copies live read at
+    sequential consistency, a mirrored source's mirror set from that home (`domain.home`
+    reads it), and its bound on a list."""
+    with sequential_reads():
+        stored = await source_ops._read_state(src)
+        home = await mirrors.assigned_home(src)
+    if src.access == MIRRORED_ACCESS and home:
+        src = dataclasses.replace(src, mirror=home)
+    detail = domain.json_object(stored.get("detail", ""))
+    return Turn(src, config, holder, None, stored, detail, home, copy_bound_s(src, config), kind)
 
 
 async def _release(lease_name: str, holder: str) -> None:

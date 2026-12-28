@@ -19,7 +19,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from server.auth import machines
+from server.auth import authz, machines
 from server.core import instances, org_quota, pg
 from server.core.ch import get_client
 from server.core.datetimes import as_aware_utc, utc_now
@@ -78,6 +78,7 @@ from server.knowledge.domain.sources import (
 )
 from server.knowledge.store import ingestions, pg_uploads
 from server.knowledge.store import sources as sources_store
+from server.operations.base import Role
 from server.settings import settings
 
 
@@ -389,10 +390,12 @@ def _mailbox_unnamed_text(namespace: str, name: str, mailbox: str) -> str:
 
 async def _mail_options(input: KnowledgeIngestInput) -> mail_rules.MailOptions:
     """What a mail upload's job is written for: the mailbox and the mail source it names,
-    checked now (422 when `mailbox` and `mail_source` are not sent together, when the
-    namespace has no mail source of that name, and when that source does not name the
-    mailbox, whatever another mail source names), or else the caller's person, whose own
-    threads it writes. The guard and the mailbox's list are read again when the job runs."""
+    checked now, or else the caller's person, whose own threads it writes. 422 when
+    `mailbox` and `mail_source` are not sent together; for a mailbox, 403 for a caller who
+    is no admin of the namespace, before any source is read, as the source list shows a
+    source's mailboxes to an admin alone; then 422 when the namespace has no mail source
+    of that name, and when that source does not name the mailbox, whatever another mail
+    source names. The guard and the mailbox's list are read again when the job runs."""
     from server.auth.context import current_auth
     from server.auth.own_namespace import person_behind
 
@@ -404,10 +407,18 @@ async def _mail_options(input: KnowledgeIngestInput) -> mail_rules.MailOptions:
         )
     if not input.mailbox:
         return mail_rules.MailOptions(person=person_behind(current_auth()).lower())
+    # The threads become the source's copies, which every member of the mailbox reads.
+    if not await authz.row_in_scope(input.org, input.namespace, Role.ADMIN):
+        raise await authz.scope_refusal(
+            "a namespace administrator uploads mail for a mailbox",
+            Role.ADMIN,
+            input.org,
+            input.namespace,
+        )
     # Each thread's copy is addressed by an id the source's own ids are bounded by.
-    if len(input.source_uri.encode()) + mail_rules.ADDRESS_SUFFIX_BYTES > MAX_ITEM_ID_BYTES:
+    if len(input.source_uri.encode()) + mail_rules.MAILBOX_SUFFIX_BYTES > MAX_ITEM_ID_BYTES:
         raise ValidationError(
-            f"source_uri: at most {MAX_ITEM_ID_BYTES - mail_rules.ADDRESS_SUFFIX_BYTES} "
+            f"source_uri: at most {MAX_ITEM_ID_BYTES - mail_rules.MAILBOX_SUFFIX_BYTES} "
             "bytes for an upload for a mailbox",
             field="source_uri",
         )

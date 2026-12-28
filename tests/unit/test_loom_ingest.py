@@ -197,8 +197,15 @@ def test_a_local_file_is_uploaded_as_its_bytes_and_ingested(
 
 @pytest.mark.parametrize(
     ("name", "title"),
-    # A JSON transcript is left to the server, which takes the file's own title.
-    [("Pricing.Transcript.JSON", ""), ("call.vtt", "call"), ("a.json", "a")],
+    # A JSON transcript is left to the server, which takes the file's own title, and so is
+    # a mail file, each of whose threads takes its subject.
+    [
+        ("Pricing.Transcript.JSON", ""),
+        ("help.MBOX", ""),
+        ("note.eml", ""),
+        ("call.vtt", "call"),
+        ("a.json", "a"),
+    ],
 )
 def test_a_file_is_titled_by_its_name_less_its_extension(name: str, title: str) -> None:
     assert loom_ingest._default_title(name) == title

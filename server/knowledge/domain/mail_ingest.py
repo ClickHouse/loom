@@ -37,9 +37,10 @@ MAIL_UPLOAD_KEY: Final = "mail_upload_mailbox"
 # wrote copies for, set before the first copy is written: a turn's end renews the lists of
 # those mailboxes' uploaded copies and reads nothing for a source that names none.
 UPLOADED_MAILBOXES_KEY: Final = "mail_uploaded_mailboxes"
-# The longest suffix a thread's address adds to the upload's `source_uri`: the own form's
-# `#own-<12 hex>-thread-<16 hex>`, then a later part's `#part-<n>` within MAX_PARTS.
-ADDRESS_SUFFIX_BYTES: Final = 49
+# The longest suffix the id of a mailbox's thread adds to the upload's `source_uri`:
+# `#thread-<16 hex>`, then a later part's `#part-<n>` within MAX_PARTS. The id is the
+# source's item id, which MAX_ITEM_ID_BYTES bounds.
+MAILBOX_SUFFIX_BYTES: Final = len(f"#thread-{'0' * 16}#part-{MAX_PARTS - 1}")
 # What a person's own thread keeps of each message: every sender's body, attachment names,
 # and no automated mail. A person's own mail has no source, so no source's terms apply.
 OWN_SENDERS: Final = SenderRules(
@@ -107,11 +108,13 @@ class MailOptions(BaseModel):
 
 
 class UploadThread(NamedTuple):
-    """One thread of an upload: its key (`c:<conversation id>` or `r:<root message id>`)
-    and its messages, oldest first."""
+    """One thread of an upload: its key (`c:<conversation id>` or `r:<root message id>`),
+    its messages, oldest first, and its place among the file's threads (1-based), which a
+    refusal names it by."""
 
     key: str
     messages: tuple[EmailMessage, ...]
+    place: int
 
 
 def threads_of(messages: Iterable[EmailMessage], *, window_days: int) -> list[UploadThread]:
@@ -124,7 +127,7 @@ def threads_of(messages: Iterable[EmailMessage], *, window_days: int) -> list[Up
     found: dict[str, list[EmailMessage]] = {}
     for record in records:
         found.setdefault(record.thread_key, []).extend(record.messages)
-    return [UploadThread(key, tuple(kept)) for key, kept in found.items()]
+    return [UploadThread(key, tuple(kept), n) for n, (key, kept) in enumerate(found.items(), 1)]
 
 
 def thread_hex(key: str) -> str:
@@ -243,14 +246,14 @@ class Counts:
         return not self.refused and not self.past_bound
 
 
-def refusal(n: int, reason: str) -> Failure:
-    """A thread the job did not write, by its place in the file (1-based) and why."""
-    return Failure(unit=f"thread {n}", reason=reason)
+def refusal(thread: UploadThread, reason: str) -> Failure:
+    """`thread`, which the job did not write, by its place in the file and why."""
+    return Failure(unit=f"thread {thread.place}", reason=reason)
 
 
 __all__ = [
-    "ADDRESS_SUFFIX_BYTES",
     "INVALID",
+    "MAILBOX_SUFFIX_BYTES",
     "MAIL_UPLOAD_KEY",
     "MAIL_UPLOAD_MIGRATION",
     "MAX_MBOX_THREADS",

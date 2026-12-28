@@ -222,14 +222,15 @@ MEDIA_WAIT_FALLBACK_S = 7_200.0
 
 
 # The name of a transcript upload in Loom's JSON form, whose file carries its own title.
-_TRANSCRIPT_JSON = ".transcript.json"
+# The ends of the names of the files the server titles itself: a JSON transcript by its
+# own `title`, else by its name, and each thread of a mail file by its subject.
+_SERVER_TITLED = (".transcript.json", ".eml", ".mbox")
 
 
 def _default_title(name: str) -> str:
     """The title `ingest_file` gives a file when its caller gives none: its name less the
-    extension; '' for a `.transcript.json` file, which the server titles by the file's
-    own `title`, else by its name."""
-    return "" if name.casefold().endswith(_TRANSCRIPT_JSON) else Path(name).stem
+    extension; '' for a file the server titles itself (`_SERVER_TITLED`)."""
+    return "" if name.casefold().endswith(_SERVER_TITLED) else Path(name).stem
 
 
 def _source_fields(source_link: str | None, source_modified_at: str | None) -> dict[str, str]:
@@ -1215,7 +1216,8 @@ class KnowledgeClient:
         """Upload a local file and ingest it, named as the ingest CLI names it:
         `source_uri` defaults to its `file://` path and `title` to its name less
         the extension, or for a `.transcript.json` file to the file's own `title`,
-        else its name. With `wait`, returns the job's final `ingest_status`;
+        else its name; a `.eml` or `.mbox` file is sent with none, since each of its
+        threads takes its subject. With `wait`, returns the job's final `ingest_status`;
         without, the `ingest` answer. `ingest_args` are `ingest`'s keywords,
         `source_link`, `source_modified_at` and `source_class` among them.
 

@@ -11,7 +11,7 @@ import { cleanup, render, screen } from "../test/rtl";
 import { axeViolations } from "../test/axe";
 import type { HeldRole } from "../lib/namespaceRole";
 import {
-  MAIL_WORDS,
+  MAIL_UPLOAD_WORDS,
   type MailChoice,
   type MailTarget,
   MailTargetPicker,
@@ -55,13 +55,13 @@ describe("MailTargetPicker", () => {
     const seen: MailChoice[] = [];
     render(<Picker targets={[HELP, SALES]} seen={seen} />);
     const user = userEvent.setup();
-    expect(screen.getByRole("radio", { name: MAIL_WORDS.own })).toBeChecked();
+    expect(screen.getByRole("radio", { name: MAIL_UPLOAD_WORDS.own })).toBeChecked();
     expect(screen.getByText("Only you can read a thread uploaded as your own")).toBeInTheDocument();
-    await user.click(screen.getByRole("radio", { name: MAIL_WORDS.forMailbox }));
+    await user.click(screen.getByRole("radio", { name: MAIL_UPLOAD_WORDS.forMailbox }));
     expect(seen.at(-1)).toEqual(HELP);
     expect(screen.getAllByText("help@example.com (help-mail)").length).toBeGreaterThan(0);
     expect(await axeViolations(document.body)).toEqual([]);
-    await user.click(screen.getByRole("radio", { name: MAIL_WORDS.own }));
+    await user.click(screen.getByRole("radio", { name: MAIL_UPLOAD_WORDS.own }));
     expect(seen.at(-1)).toBeNull();
     expect(mailFields(HELP)).toEqual({ mailbox: "help@example.com", mail_source: "help-mail" });
     expect(mailFields(null)).toEqual({});
@@ -69,7 +69,7 @@ describe("MailTargetPicker", () => {
 
   it("offers an admin with no mail source their own thread and how to add a mail source", async () => {
     render(<Picker targets={[]} seen={[]} />);
-    expect(screen.queryByRole("radio", { name: MAIL_WORDS.forMailbox })).not.toBeInTheDocument();
+    expect(screen.queryByRole("radio", { name: MAIL_UPLOAD_WORDS.forMailbox })).not.toBeInTheDocument();
     expect(
       screen.getByText(
         "To upload a team mailbox's mail, add its mail source first: Add a source, then Mailbox or list archive",
@@ -84,14 +84,14 @@ describe("MailTargetPicker", () => {
       expect(
         screen.getByText("Only an admin of this place picks a team mailbox to upload its mail for"),
       ).toBeInTheDocument();
-      expect(screen.queryByText(MAIL_WORDS.noSource)).toBeNull();
+      expect(screen.queryByText(MAIL_UPLOAD_WORDS.noSource)).toBeNull();
       expect(await axeViolations(document.body)).toEqual([]);
       cleanup();
     }
     render(<Picker targets={[]} seen={[]} role={null} />);
-    expect(screen.getByRole("radio", { name: MAIL_WORDS.own })).toBeChecked();
-    expect(screen.queryByText(MAIL_WORDS.noSource)).toBeNull();
-    expect(screen.queryByText(MAIL_WORDS.adminOnly)).toBeNull();
+    expect(screen.getByRole("radio", { name: MAIL_UPLOAD_WORDS.own })).toBeChecked();
+    expect(screen.queryByText(MAIL_UPLOAD_WORDS.noSource)).toBeNull();
+    expect(screen.queryByText(MAIL_UPLOAD_WORDS.adminOnly)).toBeNull();
   });
 });
 

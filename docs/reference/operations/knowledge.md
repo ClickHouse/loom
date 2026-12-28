@@ -899,7 +899,7 @@ Extract an uploaded file (the extractor service parses it, the server checks wha
 | `agent` | `str` | `''` | The agent writing the document; an end-user token's signed agent takes its place. |
 | `session_id` | `str` | `''` | The session the document was written in. |
 | `source_class` | `str \| None` | `None` | `derived`, `external` or `imported` when the content is not the writer's own. |
-| `mailbox` | `str` | `''` | For a `.eml` or `.mbox` upload: the mailbox the mail came from, written as the threads of the mail source `mail_source`, which must name it. |
+| `mailbox` | `str` | `''` | For a `.eml` or `.mbox` upload by a namespace admin: the mailbox the mail came from, written as the threads of the mail source `mail_source`, which must name it. |
 | `mail_source` | `str` | `''` | The name of the mail source that names `mailbox`; required with `mailbox`. |
 | `recheck_hidden` | `bool` | `False` | Re-extract this live document from its stored original to check it for hidden text, in place of an upload: nothing is published when the extracted text differs from the live revision (the job fails `text_changed`). |
 

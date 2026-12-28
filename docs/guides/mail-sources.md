@@ -398,8 +398,8 @@ purpose, owner and time, never who gave it.
 An exported `.eml` or `.mbox` file becomes one document per thread in two steps:
 `POST /v1/knowledge.upload`, or the SDK's `knowledge.upload`, stores the file, and
 `knowledge.ingest` with its `upload_id` threads it ([mail
-uploads](../features/knowledge.md#mail-uploads)). For a mailbox of a mail source, send the
-mailbox and the source's name:
+uploads](../features/knowledge.md#mail-uploads)). For a mailbox of a mail source, a
+namespace admin sends the mailbox and the source's name:
 
 ```bash
 loom call knowledge.ingest --namespace support upload_id=<upload_id> \
@@ -410,21 +410,25 @@ loom call knowledge.ingest --namespace support upload_id=<upload_id> \
   again under the same `source_uri` rewrites the same threads, and a thread that did not
   change answers `unchanged`.
 - An upload for a mailbox writes the threads as the source's own copies, under the
-  mailbox's rules ([The rules](#the-rules), [Senders](#senders), [Terms](#terms)). On a
-  mirrored source each thread takes the list of the mailbox's newest copy, and each
-  turn of the source renews it from that mailbox's list, so the upload waits for the
-  source's next sync of the mailbox when its members changed or nothing of it is synced
-  yet: the job fails `mailbox_members_unknown` and writes nothing. A mailbox the guard no
-  longer admits fails it `mailbox_refused`.
+  mailbox's rules ([The rules](#the-rules), [Senders](#senders), [Terms](#terms)), so
+  only a namespace admin sends one: anyone else is refused 403. On a mirrored source each
+  thread takes the list of the mailbox's newest copy, and each turn of the source renews
+  it from that mailbox's list, so the upload waits for the source's next sync of the
+  mailbox when its members changed or nothing of it is synced yet: the job fails
+  `mailbox_members_unknown` and writes nothing. A mailbox the guard no longer admits
+  fails it `mailbox_refused`. A thread the source's exclusion list names is not written
+  (`excluded` in the job's coverage), nor one its retention or first-run window keeps
+  out (`retention`). Each copy carries the source's actor, as the threads its worker
+  sends do; the audit log names the admin who uploaded it, one row a copy.
 - With neither `mailbox` nor `mail_source`, the file is the uploader's own: each thread
   keeps the messages one of their verified addresses sent or received, and it is read
   only by its uploader. A file with no thread of theirs fails `mail_not_own`.
 
 In the dashboard, **Add document** shows **Who the threads are for** when the file, or
 a file of a folder or batch, is mail: **For mailbox**, with a mailbox of the namespace's
-mail sources, or **Your own thread**. Only a namespace admin is offered the mailboxes, so
-every other writer uploads their own threads and is told so; an admin with no mail
-source is told to add one first. A mail file asks for no title, description or partial
+mail sources, or **Your own thread**. Only a namespace admin uploads for a mailbox and is
+offered the mailboxes, so every other writer uploads their own threads and is told so;
+an admin with no mail source is told to add one first. A mail file asks for no title, description or partial
 box: each thread takes its subject. In **Add a source**, **Mailbox or list archive**
 offers **Upload .eml or .mbox files**, which opens **Add document** on the namespace's
 first mailbox. The job's coverage counts the threads written, the threads with no

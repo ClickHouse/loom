@@ -81,7 +81,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument(
         "--title",
         help="Document title (default: the file name less its extension; a .transcript.json "
-        "file's own title, else its name)",
+        "file's own title, else its name; for a .eml or .mbox file, each thread's subject)",
     )
     p.add_argument("--tags", default="", help="Comma-separated tag list (default: none)")
     p.add_argument("--source-uri", help="Source identifier (default: file://<absolute-path>)")
@@ -275,11 +275,15 @@ def _plan(args: argparse.Namespace) -> list[str]:
     return [str(path)]
 
 
+# The ends of the names of the files the server titles itself: a JSON transcript by its
+# own `title`, else by its name, and each thread of a mail file by its subject.
+_SERVER_TITLED = (".transcript.json", ".eml", ".mbox")
+
+
 def _default_title(name: str) -> str:
     """The title a file is given when --title gives none: its name less the extension;
-    '' for a `.transcript.json` file, which the server titles by the file's own `title`,
-    else by its name."""
-    return "" if name.casefold().endswith(".transcript.json") else Path(name).stem
+    '' for a file the server titles itself (`_SERVER_TITLED`)."""
+    return "" if name.casefold().endswith(_SERVER_TITLED) else Path(name).stem
 
 
 def _ingest_args(args: argparse.Namespace, file: _File) -> dict[str, Any]:

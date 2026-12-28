@@ -4174,8 +4174,9 @@ async def uploaded_threads(
     (`assigned_copies`) that a mail upload wrote for the mailbox whose hash is
     `mailbox_sha256` (`MAIL_UPLOAD_KEY`) and whose list is not `access_json`: each one's
     address, title, tags and metadata, at most `limit`, in address order. One statement;
-    a copy already at the list is not read."""
-    with sequential_reads():  # read after the turn's own writes of the mailbox's threads
+    a copy already at the list is not read. A decision read, after the turn's own writes
+    of the mailbox's threads: its answer decides which copies take the mailbox's list."""
+    with sequential_reads(), decision_reads():
         rows = await (ch or _default_client()).query_all(
             f"SELECT source_uri, title, tags, metadata {_ASSIGNED_COPIES} "
             "AND JSONExtractString(metadata, {upload_key:String}) = {mailbox:String} "

@@ -13141,14 +13141,18 @@ whose every message is automated mail or from a sender the rules leave out) and
 thread keeps it, and one the extractor cannot read is kept with no body and named in a
 warning.
 
-- **For a mailbox.** With `mailbox` and `mail_source`, sent together, the threads become
-  the copies of that mail source, read as its own threads are: by the mailbox's list on a
-  mirrored source, by every reader of the namespace otherwise. The submit refuses a
-  namespace with no mail source of that name (422 `no_mail_source`) and a source that does
-  not name the mailbox (422 `mailbox_unnamed`). The job asks the guard again when it runs:
-  a mailbox it no longer admits fails the job `mailbox_refused` before any thread is
-  written. The copies carry none of the upload's `metadata`, `source_link` or
-  `source_modified_at`, which the answer names in `ignored_args`.
+- **For a mailbox.** With `mailbox` and `mail_source`, sent together by a namespace admin,
+  the threads become the copies of that mail source, read as its own threads are: by the
+  mailbox's list on a mirrored source, by every reader of the namespace otherwise. The
+  submit refuses any other caller (403) before it reads a source, then a namespace with no
+  mail source of that name (422 `no_mail_source`) and a source that does not name the
+  mailbox (422 `mailbox_unnamed`). The job asks the guard again when it runs: a mailbox it
+  no longer admits fails the job `mailbox_refused` before any thread is written. A thread
+  the source's exclusion list names, or that its retention or first-run window keeps out,
+  is not written, and its coverage names it `excluded` or `retention`. The copies carry
+  the source's actor and none of the upload's `metadata`, `source_link` or
+  `source_modified_at`, which the answer names in `ignored_args`; one `knowledge.ingest`
+  audit row for each copy written names the uploader.
 - **The uploader's own.** With neither, each thread keeps the messages one of the
   uploader's verified addresses sent or received in `To` or `Cc`, and the others are
   left out. A thread left with none is counted `not_own`; a file with no thread of theirs

@@ -3260,10 +3260,10 @@ class KnowledgeIngestInput(BaseModel):
     session_id: str = Field(default="", max_length=256)
     # `derived`, `external` or `imported` when the content is not the writer's own.
     source_class: str | None = None
-    # For a `.eml` or `.mbox` upload: the mailbox the mail came from, written as the
-    # threads of the mail source `mail_source`, which must name it. Without it, each
-    # thread one of the caller's verified addresses sent or received is written as the
-    # caller's own, which only the caller reads.
+    # For a `.eml` or `.mbox` upload by a namespace admin: the mailbox the mail came from,
+    # written as the threads of the mail source `mail_source`, which must name it. Without
+    # it, each thread one of the caller's verified addresses sent or received is written
+    # as the caller's own, which only the caller reads.
     mailbox: str = Field(default="", max_length=320)
     # The name of the mail source that names `mailbox`; required with `mailbox`.
     mail_source: str = Field(default="", max_length=200)
