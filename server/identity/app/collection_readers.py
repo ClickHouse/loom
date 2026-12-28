@@ -132,6 +132,12 @@ async def widened_in(
     return widened
 
 
+async def grants_on(org: str, places: Sequence[str]) -> list[tuple[str, str, int]]:
+    """Each live grant on `places` as (namespace, subject, rank), as `widened_in` reads
+    them, past every write a replica acknowledged."""
+    return await grants_repo.lineage_grants(org, sorted(set(places)))
+
+
 async def opened_publicly(org: str, namespace: str) -> bool:
     """Whether a live `public` grant on `namespace` itself opens it past any count of its
     readers: one on a collection above it opens only that collection."""
@@ -143,6 +149,7 @@ __all__ = [
     "Readers",
     "Widened",
     "below",
+    "grants_on",
     "lineage",
     "opened_publicly",
     "readers",

@@ -44,6 +44,7 @@ import type { RuleInput } from "../lib/sourceRules";
 import type { TierCheck } from "../lib/environmentTiers";
 import type { RungView, SourceCardSummary } from "./catalog";
 import type { LocateAnswer } from "../lib/sourceLocate";
+import type { GrantRenewalPreview } from "./grants";
 import { sourceAddBody } from "../lib/knowledgeSources";
 import { requireApplied } from "../lib/notApplied";
 import type { ProfileAnswer, ProfilePreview, SourceProfile } from "../lib/sourceProfile";
@@ -392,9 +393,29 @@ export interface OrgLiveRow {
   org_cap: number;
 }
 
+/** A registration of an upstream tenant the org registers more than once, as Health →
+ *  Sources → Duplicates lists it (`rows: "duplicates"`). */
+export interface OrgDuplicateRow {
+  namespace: string;
+  name: string;
+  kind: string;
+  /** The upstream tenant, `<kind>:<tenant id>`. */
+  tenant: string;
+  /** How its copies are read: `namespace` (collection-wide), `mirrored` or `observed`. */
+  access: string;
+  /** Why it is kept beside the others; "" when no reason is recorded. */
+  duplicate_reason: string;
+  /** The other registrations of the tenant in namespaces the caller reads. */
+  others: { namespace: string; name: string }[];
+  /** The other registrations of the tenant the caller does not see. */
+  hidden: number;
+}
+
 export interface OrgSourcePage {
   sources: OrgSourceRow[];
   live: OrgLiveRow[];
+  /** `rows: "duplicates"` alone; absent from an older server. */
+  duplicates?: OrgDuplicateRow[];
   /** The call that reads the next page, with the filters and the next cursor; null on the
    *  last. */
   next: { op: string; arguments: OrgSourcesRequest } | null;
@@ -413,7 +434,7 @@ export interface OrgSourcePage {
  *  a page may hold fewer rows than `page_size`, or none, and still carry `next`. */
 export interface OrgSourcesRequest {
   org: string;
-  rows: "synced" | "live";
+  rows: "synced" | "live" | "duplicates";
   page_size: number;
   cursor?: string;
   states?: string[];
@@ -425,6 +446,70 @@ export interface OrgSourcesRequest {
  *  `next.arguments`. */
 export function listOrgSources(body: OrgSourcesRequest, opts: RequestOpts = {}): Promise<OrgSourcePage> {
   return post<OrgSourcePage>("/v1/knowledge.source.list_org", body, opts.signal);
+}
+
+/** A registration a consolidation names. */
+export interface SourceAt {
+  namespace: string;
+  name: string;
+}
+
+/** A `knowledge.source.consolidate` request: a dry run unless `dry_run` is false, which
+ *  sends the dry run's `preview_sha256`. */
+export interface ConsolidateRequest {
+  org: string;
+  survivor: SourceAt;
+  retiring: SourceAt[];
+  dry_run: boolean;
+  preview_sha256?: string;
+  extend?: boolean;
+  keep_reason?: string;
+}
+
+/** A grant that keeps readers of a retiring copy reading, on the survivor's namespace. */
+export interface ConsolidateOffer {
+  namespace: string;
+  subject: string;
+  role: "viewer";
+  keeps: number;
+  opens: { namespace: string; name: string; items: number }[];
+  opens_truncated: boolean;
+  renewal: GrantRenewalPreview;
+}
+
+/** One retiring registration in a consolidation's answer. */
+export interface ConsolidateRetiring {
+  namespace: string;
+  name: string;
+  items: number;
+  shared: number;
+  only_here: number;
+  only_here_named: string[];
+  only_here_named_truncated: boolean;
+  labelled_rows: number;
+  labelled_rows_truncated: boolean;
+  decisions: number;
+  decisions_kept: number;
+  extendable: boolean;
+  outcome: "retire" | "extend" | "keep";
+  done: boolean;
+}
+
+export interface ConsolidateAnswer {
+  org: string;
+  survivor: SourceAt;
+  dry_run: boolean;
+  retiring: ConsolidateRetiring[];
+  losing_reach: string[];
+  losing_reach_truncated: boolean;
+  offers: ConsolidateOffer[];
+  preview_sha256: string;
+}
+
+/** Consolidate registrations of one upstream into `survivor`: an org admin's act, a dry run
+ *  first, then its confirm with the dry run's hash. */
+export function consolidateSources(body: ConsolidateRequest, opts: RequestOpts = {}): Promise<ConsolidateAnswer> {
+  return post<ConsolidateAnswer>("/v1/knowledge.source.consolidate", body, opts.signal);
 }
 
 export async function inspectKnowledgeSource(

@@ -2420,6 +2420,7 @@
 4941ef5b8a9f	SELECT count() AS n FROM loom.chunk_ivf WHERE (org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String} AND namespace IN {erased_ns:Array(String)}) AND (cityHash64(namespace
 4945d167648a	SELECT count() AS n FROM loom.chunk_vectors_staging WHERE org = {org:String} AND namespace IN {ns:Array(String)}
 4949ff5540e2	SELECT memory_key, toString(memory_id) AS mid, version, content_sha256, agent, user_id, session_id, actor, memory_type, sensitivity, tags, toString(created_at) AS created, conflict_with, cross_promote
+4957025ce678	SELECT address FROM (SELECT DISTINCT if(endsWith(source_uri, {own_suffix:String}), substring(source_uri, ?, length(source_uri) - length({own_suffix:String})), source_uri) AS address FROM loom.document
 495c956c20f1	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 49602e28d136	SELECT count() AS n FROM loom.memory_vectors WHERE org = {org:String} AND user_id = {uid:String}
 4967ddddb4bf	ALTER TABLE loom.learnings_supporters DELETE WHERE (org = {org:String} AND namespace IN {ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sync
@@ -2730,6 +2731,7 @@
 52fcb3e91ee0	SELECT memory_type, toString(status) AS status, source_class, count() AS rows, min(updated_at) AS first_at, max(updated_at) AS last_at FROM loom.memory FINAL WHERE org = {org:String} AND (namespace =
 52fd51e5fcf6	WITH ( SELECT groupArray((subject, relation, object, co_occur, last_seen, provenance_tier, facet_only, open_rows, ended_rows, swapped)) FROM ( SELECT subject, relation, object, sum(co_occur) AS co_occ
 530235678fee	SELECT DISTINCT team_id FROM (SELECT JSONExtractString(config_json, ?) AS team_id FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace = {ns:String} UNION ALL SELECT JSONExtractStr
+5314f79d46bf	SELECT count(DISTINCT source_uri) AS n FROM loom.documents FINAL WHERE org = {org:String} AND namespace = {ns:String} AND superseded_at IS NULL AND has(tags, {tag:String})
 53155fe201ae	SELECT memory_type, toString(status) AS status, source_class, count() AS rows, min(updated_at) AS first_at, max(updated_at) AS last_at FROM loom.memory FINAL WHERE org = {org:String} AND (namespace =
 53172a6a2d4c	SELECT org, namespace, scope, argMaxIf(value, preferred, kind = ?) AS method, argMaxIf(age_ms, preferred, kind = ?) AS method_age_ms, maxIf(toUnixTimestamp64Milli(written_at), kind = ?) AS reset, maxI
 532939b04d60	SELECT toDate(coalesce(temporal_anchor, valid_at)) AS event_date, cosineDistance(embedding, {q:Array(Float32)}) AS distance, substring(content_excerpt, ?, ?) AS excerpt, namespace, memory_key, version
@@ -6688,6 +6690,7 @@ cc8e99680969	SELECT memory_key, toString(memory_id) AS memory_id, own_key, memor
 cc90e7a5a7d1	INSERT INTO loom.chunk_vector_state (org, namespace, slot, value, detail, actor, written_at) SELECT {org:String}, {ns:String}, ?, {value:String}, JSONMergePatch(toJSONString(mapFilter((k, v) -> v != ?
 cca5aae3c65b	SELECT count() AS n FROM loom.code_answers WHERE org = {org:String} AND hasAny(memory_keys, {keys:Array(String)})
 cca77084f041	SELECT session_id AS sid, argMax(client_v, ts_v) AS session_client, argMax(actor_v, ts_v) AS session_actor, min(ts_v) AS first_seen, max(ts_v) AS last_seen, arraySlice(arraySort(groupUniqArray(namespa
+cca8db824dbd	SELECT address FROM (SELECT DISTINCT if(endsWith(source_uri, {own_suffix:String}), substring(source_uri, ?, length(source_uri) - length({own_suffix:String})), source_uri) AS address FROM loom.document
 ccabfeeb72bf	WITH (SELECT (toFloat64(count()), sumMap(arrayFilter(s -> has({stems:Array(String)}, s), arrayDistinct(arrayMap( t -> stem(t, ?), splitByChar(?, translate(lower(memory_key), ?, ?))))) AS ks, arrayResi
 ccb65410da65	SELECT count() AS n FROM loom.memory_ivf WHERE org = {org:String} AND namespace IN {ns:Array(String)}
 ccb7e2e443b4	SELECT toUInt64(count()) AS n, sumForEach( arrayMap(t -> toUInt64(position(concat(?, lexemes, ?), concat(?, t, ?)) > ?), {tokens:Array(String)}) ) AS dfs FROM loom.code_pr_history FINAL WHERE org = {o

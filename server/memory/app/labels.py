@@ -2917,6 +2917,26 @@ async def sets_carrying(
     return {(shadow, label_set_id): held[set_id] for shadow, label_set_id, set_id in carried}
 
 
+async def rows_carrying_items(
+    org: str, items: Collection[label_scope.ItemRef], limit: int
+) -> tuple[int, bool]:
+    """How many live rows carry a label whose item set holds one of `items`, at most
+    `limit`, and whether more do: what a retirement of the items leaves served to nobody.
+    No label scope: the caller is told counts alone."""
+    from server.memory.store import label_item_upkeep
+
+    by_shadow: dict[str, list[int]] = {}
+    for shadow, set_id in sorted(await sets_carrying(org, items)):
+        by_shadow.setdefault(shadow, []).append(set_id)
+    counted = 0
+    for shadow, set_ids in by_shadow.items():
+        rows = await label_item_upkeep.rows_carrying(org, shadow, set_ids, limit - counted + 1)
+        counted += len(rows)
+        if counted > limit:
+            return limit, True
+    return counted, False
+
+
 # A re-point's label sets name no principal: `worker:` is a kind no token's actor takes, and
 # `process:items-repoint` would read as a service account of that name (`trust.subject_of`).
 REPOINT_ACTOR: Final = "worker:items-repoint"

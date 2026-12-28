@@ -1494,6 +1494,64 @@ async def shared_items(
     return int(row["n"]) if row else 0
 
 
+async def held_items(org: str, held: CopySet, *, ch: _CHClient | None = None) -> int:
+    """How many item addresses the copy set holds a live copy of; no text is read."""
+    row = await (ch or _default_client()).query_one(
+        "SELECT count(DISTINCT source_uri) AS n FROM loom.documents FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND superseded_at IS NULL AND has(tags, {tag:String})",
+        params={"org": org, "ns": held.namespace, "tag": held.tag},
+    )
+    return int(row["n"]) if row else 0
+
+
+# The item addresses one copy set holds past a bound, in address order, whose copy the
+# other set holds (`IN`) or does not (`NOT IN`): the other's addresses are read once.
+_ADDRESSES = (
+    "SELECT address FROM (SELECT DISTINCT if(endsWith(source_uri, {own_suffix:String}), "
+    "substring(source_uri, 1, length(source_uri) - length({own_suffix:String})), "
+    "source_uri) AS address FROM loom.documents FINAL "
+    "WHERE org = {org:String} AND namespace = {own_ns:String} "
+    "AND superseded_at IS NULL AND has(tags, {own_tag:String})) "
+    "WHERE address > {after:String} AND concat(address, {other_suffix:String}) {held} ("
+    "SELECT source_uri FROM loom.documents FINAL "
+    "WHERE org = {org:String} AND namespace = {other_ns:String} "
+    "AND superseded_at IS NULL AND has(tags, {other_tag:String})) "
+    "ORDER BY address LIMIT {limit:UInt32}"
+)
+
+
+async def item_addresses(
+    org: str,
+    own: CopySet,
+    other: CopySet,
+    *,
+    shared: bool,
+    after: str,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[str]:
+    """One page of the item addresses `own` holds a live copy of, past `after` in address
+    order and at most `limit`: those `other` holds a live copy of too (`shared`), or
+    those it does not. An address is the stored address less `own`'s suffix, so
+    `address + suffix` is where either set stores it; no text is read."""
+    rows = await (ch or _default_client()).query_all(
+        _ADDRESSES.replace("{held}", "IN" if shared else "NOT IN"),
+        params={
+            "org": org,
+            "own_ns": own.namespace,
+            "own_tag": own.tag,
+            "own_suffix": own.suffix,
+            "other_ns": other.namespace,
+            "other_tag": other.tag,
+            "other_suffix": other.suffix,
+            "after": after,
+            "limit": limit,
+        },
+    )
+    return [str(r["address"]) for r in rows]
+
+
 class StoredFields(NamedTuple):
     """What a writer that rebuilds whole documents compares of one live document under
     an address prefix, besides its text: its address, who wrote it, the title,

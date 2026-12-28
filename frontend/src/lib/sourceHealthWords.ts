@@ -24,6 +24,24 @@ export const SYNCED_COLUMNS = [
 ] as const;
 /** The live sources' columns, in order. No in-flight count: each process holds its own. */
 export const LIVE_COLUMNS = ["Namespace", "Name", "Engine", "Breaker", "Outcomes (24 h)"] as const;
+/** The duplicate registrations' columns, in order; the last holds Consolidate…. */
+export const DUPLICATE_COLUMNS = ["Namespace", "Name", "Kind", "Read", "Also registered", "Kept because", ""] as const;
+
+/** How a registration's copies are read, as the Duplicates table words it. */
+export function accessWords(access: string): string {
+  if (access === "namespace") return "Collection-wide";
+  if (access === "mirrored") return "Per item";
+  if (access === "observed") return "Observed";
+  return access;
+}
+
+/** The other registrations of a duplicate's tenant: those the caller sees by path, then how
+ *  many more it does not. */
+export function othersWords(others: { namespace: string; name: string }[], hidden: number): string {
+  const named = others.map((o) => `${o.namespace}/${o.name}`);
+  if (hidden) named.push(`${fmtInt(hidden)} more (an org admin of their namespace can see where)`);
+  return named.join(", ");
+}
 
 /** How current a source's copies are, as a read's coverage and the catalogue card judge it;
  *  `failed` only on a live registration's card. */

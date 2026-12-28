@@ -3316,6 +3316,73 @@ storage, never wider reads, since a connected copy reads for its owner alone
 row drops `tenant_key` and `duplicate_reason`. The tenant is learned again after the next
 turn that ends ok, and a dropped reason is set again with an update.
 
+#### Consolidating duplicate registrations
+
+`knowledge.source.list_org` `rows: "duplicates"` lists each active central registration
+whose tenant another one shares (`source_covering.duplicates`, one read of the org's
+sources holding their own credential), chat kinds left out, in (namespace, name) order
+under the org-wide scope and the cursor binding of the other rows. Each row names the
+other registrations of its tenant whose namespace the scope admits and counts the rest.
+
+`knowledge.source.consolidate` (`server/knowledge/app/consolidate.py`) keeps one
+registration, the survivor, and retires the others into it. The handler admits an org
+admin's own authority in the org and, for each namespace named, its admin; a namespace
+the caller does not administer answers `SOURCE_NOT_FOUND`, as for a missing source. Every
+registration named must be an active central registration of the survivor's tenant.
+
+The dry run reads, and the confirm reads again under the lease:
+
+- who loses reach: the people `collection_readers` counts on each retiring namespace and
+  not on the survivor's, and, while `everyone` reads a retiring copy and not the
+  survivor, `everyone`;
+- the grants it offers: each subject granted read on a retiring copy's lineage whose
+  people include someone losing reach, offered at viewer on the survivor's own
+  namespace, a group's, an agent's or `everyone`'s only when that is a collection, with
+  the other active sources at and under it and their item counts, and the renewal dry
+  run `grants.create` takes for it (`collection_wide_ack.renew_for_grant`). The grants
+  are separate widenings, confirmed through `grants.create`;
+- per retiring registration, the item addresses it holds, those the survivor holds too
+  (`documents.shared_items`) and a page of those only it holds
+  (`documents.item_addresses`): named to the caller where the item's list admits them
+  (`item_check.check`) for a per-item copy, and to its namespace's admin for a
+  collection-wide one, with the labelled and kept rows carrying them
+  (`labels.rows_carrying_items`), and the decisions mined from its copies.
+
+`preview_sha256` covers the registrations by id, `extend`, `keep_reason` and the live
+grants on every lineage named, never a count. The confirm is a person's act over HTTP
+(`document_rules.require_person("consolidation")`); it runs under the cluster lease of
+the org and tenant, checks the survivor's readiness and the hash, then for each retiring
+registration journals each step as a `source_consolidation` record before running it,
+with a record id every attempt at the same confirm shares
+(`governance_journal.stable_record_id`):
+
+- `keep`: the registration stays, with `keep_reason` as its `duplicate_reason`;
+- `extend`: the registration's items the survivor's do not hold are added to the
+  survivor's (`knowledge.source.update` `add_items`), and the registration stays until a
+  later consolidation, after the survivor's next listing, finds nothing only it holds;
+- `repoint`, then `retire`: each item both hold, in pages of 1,000 addresses, gains an
+  edge at the survivor's copy for every decision citing the retiring copy, its pass
+  naming the consolidation (`decision_lineage.repoint_edges`), and where both copies are
+  read per item, each per-item label entry naming the retiring copy names the survivor's
+  (`labels.repoint_items`). The registration is then removed with its documents
+  (`knowledge.source.remove` with `delete_documents`), whose cascade keeps each decision
+  citing a live document elsewhere and applies the derived-record rule to the rest.
+
+A confirm sent again after a failure skips a registration already retired, writes no
+edge or label entry twice and no second journal record. A per-item label entry naming a
+retiring item that the survivor holds collection-wide, or that no survivor holds, is
+served to nobody once the retiring copy goes, and listed `label_item_gone`. Links name an
+item's upstream address, which the survivor's copy shares, so none is rewritten.
+
+The survivor's readiness refuses `consolidation_blocked` (409) with its `measure`: its
+items stored more than `COPIES_PER_ITEM_MAX` (1.05) times per item across the tenant's
+other central registrations kept without a reason, at most 20 counted
+(`copies_per_item`), or its permission clock, as its newest catalogue clocks row holds
+it, more than `LAG_MISSED_S` (7 days) past its bound (`permission_lag`). Nothing new is
+stored about people. An N-1 replica answers the op `UNKNOWN_OP` and refuses
+`rows: "duplicates"` as an unknown value, and the dashboard shows no Duplicates table
+then.
+
 ### Org-wide crawl
 
 A `crawl` source's credential is a service-account key whose client id the org's workspace

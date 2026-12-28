@@ -638,6 +638,11 @@ operation.
   dashboard, a source's details → Coverage → **Unresolved references**;
   `loom knowledge source list --unresolved` ([unresolved references](#unresolved-references),
   [the link check](../architecture/links.md#coverage-unresolved-references)).
+- `knowledge.source.consolidate` ([reference](../reference/operations/knowledge.md#knowledgesourceconsolidate)):
+  in the dashboard, Health → Sources → Duplicates → **Consolidate…**, for an org admin;
+  `loom call knowledge.source.consolidate`, a dry run, then the same call with
+  `dry_run:=false` and its `preview_sha256`. Not served over MCP: a person decides who
+  loses reach ([duplicate registrations](#duplicate-registrations)).
 - `knowledge.source.list_org` ([reference](../reference/operations/knowledge.md#knowledgesourcelist_org)):
   in the dashboard, Health → Sources; `loom call knowledge.source.list_org`. Not served over
   MCP: an agent reads one namespace's sources with `knowledge.source.list`
@@ -1734,12 +1739,23 @@ every process runs the build that switches sources, a switch answers `OVERLOADED
 - **To `mirrored` (narrowing)** applies at once: the namespace copies are no longer
   shown to every reader, on the replica that took the call at once and on every other
   within 30 seconds, even if the source is removed before they are retired. A copy
-  the switch retired is not restored (`not_restorable`).
+  the switch retired is not restored (`not_restorable`). Its preview changes nothing
+  and answers `switch: narrow`, the `copies`, `readers` (the people who read the copies
+  now, through grants on the namespace and on each collection above it), `losing_reach`
+  and `decisions`. `losing_reach` lists the subjects of the live grants on the namespace
+  and on each collection above it that you hold a role on, sorted, at most 200: each
+  reads after the switch only the items whose list, sent by the worker's next full turn,
+  names them. A token's namespace claim reads a plain namespace without a grant and is
+  not listed. `losing_reach_truncated` is true past 200, or when a collection above that
+  you cannot see grants someone not listed. `decisions.move` counts the decisions mined
+  from the copies that a person confirmed or pinned, or whose outcome was recorded: the
+  switch keeps them.
 - **To `namespace` (widening)** lets every reader of the namespace read the copies, so
   it needs a confirmed preview. The preview answers `switch: widen`, the `copies` the
-  source holds, of those the `access_stale` ones, the live grants made on the namespace
-  itself (`readers`) whose holders then read them, and a `preview_sha256`. The
-  assignment sent with that hash confirms it. Without it, the call answers
+  source holds, of those the `access_stale` ones, the people who then read them through
+  grants on the namespace and on each collection above it (`readers`), and a
+  `preview_sha256` over the live grants made on the namespace itself. The assignment
+  sent with that hash confirms it. Without it, the call answers
   `PRECONDITION_FAILED` (409, `reason: preview_required`). If a grant on the namespace
   or the source changed since the preview, the call answers `PRECONDITION_FAILED` (409,
   `reason: preview_changed`): preview again. The counts are not part of the hash, so
@@ -4467,6 +4483,8 @@ the next pass retires it again while the shared source still covers the item.
 handled every item counted it, which the source's Coverage section and Settings →
 Connected accounts show as Covered when it is above 0.
 
+#### Duplicate registrations
+
 Adding a shared page store or tracker source of a workspace another active shared source
 already reads stores the source and answers a warning, a dry run's too:
 
@@ -4494,6 +4512,57 @@ read per item, such as those of a chat source that reads private channels for th
 members, goes only to a platform admin, as a mirrored source's other counts do. A chat
 source's add does not warn, since sources of one chat workspace each read the channels
 they name, but its overlaps are counted all the same.
+
+An org admin finds every such registration in the dashboard, Health → Sources →
+**Duplicates**, read with `knowledge.source.list_org` `rows: "duplicates"`: one row per
+active central registration of an upstream the org registers more than once, its kind,
+tenant, how its copies are read, its `duplicate_reason`, and the other registrations of
+the tenant, named where the caller reads their namespace and counted in `hidden`
+otherwise. A chat workspace's sources are never listed. The list takes the same cursor,
+org-admin gate and org-wide scope as the synced and live rows.
+
+**Consolidate…** keeps the row's registration (the survivor) and retires the others into
+it with `knowledge.source.consolidate`, an org admin's act over HTTP who administers each
+namespace named; a namespace the caller does not administer answers as a missing
+source. Its dry run, the default, changes nothing and answers:
+
+- `losing_reach`: the people who read a retiring copy through grants on its namespace and
+  the collections above it and would not read the survivor, at most 200;
+- `offers`: for each subject granted on a retiring copy's lineage that holds someone in
+  `losing_reach`, a reader grant on the survivor's own namespace, never a child of it,
+  with the other sources and item counts that grant opens and the acknowledgement
+  renewal `grants.create` takes with it (`renewal`). Each is confirmed on its own, with
+  **Grant** in the dialog or `grants.create`, and a dry run after it lists no one;
+- `retiring`: per registration, the items it holds, those the survivor holds too and
+  those only it holds (`only_here`, each named in `only_here_named` only where its list
+  admits you), the labelled and kept rows carrying such an item, which are served to
+  nobody once it retires (`labelled_rows`), the decisions mined from its copies and
+  those a person confirmed or pinned, which stay (`decisions_kept`), and what the confirm
+  does with it (`outcome`);
+- `preview_sha256`: the confirm sends it back with `dry_run: false`. It covers the
+  registrations, `extend`, `keep_reason` and the live grants on every lineage named, so
+  a grant confirmed since asks for a new dry run (`preview_changed`).
+
+A registration that holds items the survivor does not is retired with them unless the
+call sends `extend: true`, which adds its items to the survivor's and leaves it until a
+later consolidation finds the survivor holding them, or `keep_reason`, which keeps it
+with that reason as its `duplicate_reason`. The confirm journals each step, so one sent
+again after a failure redoes nothing a step finished. It answers `done` per registration.
+
+```bash
+loom call knowledge.source.consolidate --org acme \
+  'survivor:={"namespace": "col-company", "name": "wiki"}' \
+  'retiring:=[{"namespace": "col-team", "name": "wiki"}]'
+loom call knowledge.source.consolidate --org acme dry_run:=false preview_sha256=<hash> \
+  'survivor:={"namespace": "col-company", "name": "wiki"}' \
+  'retiring:=[{"namespace": "col-team", "name": "wiki"}]'
+```
+
+The op answers `PRECONDITION_FAILED` (409, `reason: consolidation_blocked`, with the
+failing `measure`) while the survivor is not ready to take the tenant's copies: its items
+are stored more than 1.05 times per item across the tenant's other registrations kept
+without a reason (`copies_per_item`), or its permission clock has been past its bound for
+more than 7 days (`permission_lag`).
 
 ```bash
 loom knowledge source add --namespace team --name wiki --kind notion \

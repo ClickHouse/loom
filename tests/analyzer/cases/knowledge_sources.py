@@ -364,6 +364,12 @@ async def _overlap(ch: RecordingCH, _c: dict[str, Any]) -> None:
         documents.CopySet(NS, "source:handbook", ""),
         ch=ch,
     )
+    # A consolidation's counts and pages of the items both copy sets hold, or one alone.
+    own = documents.CopySet(NS, "source:handbook", "")
+    other = documents.CopySet(_MIRROR, "source-id:" + _SOURCE, "#" + _SOURCE)
+    await documents.held_items(ORG, own, ch=ch)
+    for shared in (True, False):
+        await documents.item_addresses(ORG, own, other, shared=shared, after="", limit=1000, ch=ch)
 
 
 async def _acknowledged(ch: RecordingCH, _c: dict[str, Any]) -> None:

@@ -3,9 +3,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MyNamespaceEntry } from "../../api";
 import {
+  consolidateSources,
   listKnowledgeSources,
   listOrgSources,
   syncKnowledgeSourceNow,
+  type OrgDuplicateRow,
   type OrgLiveRow,
   type OrgSourcePage,
   type OrgSourceRow,
@@ -23,7 +25,14 @@ import type {
 } from "../../lib/knowledgeSources";
 import { listTime, listTimeTitle } from "../../lib/format";
 import { sourceColumns } from "../../lib/sourceColumns";
-import { LIVE_COLUMNS, outcomeSummary, outcomeWord, STATE_WORDS, SYNCED_COLUMNS } from "../../lib/sourceHealthWords";
+import {
+  DUPLICATE_COLUMNS,
+  LIVE_COLUMNS,
+  outcomeSummary,
+  outcomeWord,
+  STATE_WORDS,
+  SYNCED_COLUMNS,
+} from "../../lib/sourceHealthWords";
 import { useStore } from "../../lib/state";
 import { administered } from "./administered";
 import { HealthSources, NS_PAGE } from "./HealthSources";
@@ -31,6 +40,7 @@ import { HealthSources, NS_PAGE } from "./HealthSources";
 vi.mock("../../api/knowledgeSources", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/knowledgeSources")>()),
   listOrgSources: vi.fn(),
+  consolidateSources: vi.fn(),
   listKnowledgeSources: vi.fn(),
   syncKnowledgeSourceNow: vi.fn(),
 }));
@@ -84,16 +94,17 @@ const live = (over: Partial<OrgLiveRow> = {}): OrgLiveRow => ({
 
 const page = (over: Partial<OrgSourcePage> = {}): OrgSourcePage => ({ sources: [], live: [], next: null, ...over });
 
+type Read = (body: Parameters<typeof listOrgSources>[0]) => OrgSourcePage | Promise<OrgSourcePage>;
+
 /** Answers each table's read from its own function of the request. */
-function answer(
-  sources: (body: Parameters<typeof listOrgSources>[0]) => OrgSourcePage | Promise<OrgSourcePage>,
-  lives: (body: Parameters<typeof listOrgSources>[0]) => OrgSourcePage | Promise<OrgSourcePage> = () =>
-    page({ live: [live()] }),
-) {
-  vi.mocked(listOrgSources).mockImplementation(async (body) => (body.rows === "live" ? lives(body) : sources(body)));
+function answer(sources: Read, lives: Read = () => page({ live: [live()] }), dupes: Read = () => page()) {
+  vi.mocked(listOrgSources).mockImplementation(async (body) =>
+    body.rows === "live" ? lives(body) : body.rows === "duplicates" ? dupes(body) : sources(body),
+  );
 }
 
-const orgCalls = (rows: "synced" | "live") => vi.mocked(listOrgSources).mock.calls.filter(([b]) => b.rows === rows);
+const orgCalls = (rows: "synced" | "live" | "duplicates") =>
+  vi.mocked(listOrgSources).mock.calls.filter(([b]) => b.rows === rows);
 const syncedTable = () => screen.findByRole("table", { name: "Synced sources" });
 const liveTable = () => screen.findByRole("table", { name: "Live sources" });
 const headers = (table: HTMLElement) =>
@@ -1395,5 +1406,114 @@ describe("Retry failed on a source row", () => {
         ["item"],
       ),
     );
+  });
+});
+
+const duplicate = (over: Partial<OrgDuplicateRow> = {}): OrgDuplicateRow => ({
+  namespace: "col-company",
+  name: "wiki",
+  kind: "notion",
+  tenant: "notion:ws1",
+  access: "namespace",
+  duplicate_reason: "",
+  others: [{ namespace: "col-team", name: "wiki" }],
+  hidden: 1,
+  ...over,
+});
+
+describe("Health → Sources → Duplicates", () => {
+  beforeEach(() => {
+    vi.mocked(listOrgSources).mockReset();
+    vi.mocked(listKnowledgeSources).mockReset();
+    vi.mocked(listLiveSources).mockReset();
+    vi.mocked(consolidateSources).mockReset();
+  });
+  afterEach(() => cleanup());
+
+  it("lists an org admin's duplicate registrations with Consolidate…", async () => {
+    asOrgAdmin();
+    answer(
+      () => page({ sources: [synced()] }),
+      undefined,
+      () =>
+        page({
+          duplicates: [
+            duplicate(),
+            duplicate({ namespace: "col-team", others: [], hidden: 0, duplicate_reason: "segmentation" }),
+          ],
+        }),
+    );
+    render(<HealthSources />);
+    const table = await screen.findByRole("table", { name: "Duplicates" });
+    expect(headers(table)).toEqual([...DUPLICATE_COLUMNS]);
+    const row = within(table).getByText("col-company").closest("tr") as HTMLElement;
+    expect(cells(row).slice(0, 6)).toEqual([
+      "col-company",
+      "wiki",
+      "Notion",
+      "Collection-wide",
+      "col-team/wiki, 1 more (an org admin of their namespace can see where)",
+      "—",
+    ]);
+    expect(within(row).getByRole("button", { name: "Consolidate…" })).toBeTruthy();
+    const kept = within(table).getByText("segmentation").closest("tr") as HTMLElement;
+    expect(within(kept).queryByRole("button", { name: "Consolidate…" })).toBeNull();
+    expect(orgCalls("duplicates")[0][0]).toMatchObject({ org: "acme", rows: "duplicates" });
+  });
+
+  it("runs the dry run when Consolidate… opens", async () => {
+    asOrgAdmin();
+    answer(
+      () => page(),
+      undefined,
+      () => page({ duplicates: [duplicate()] }),
+    );
+    vi.mocked(consolidateSources).mockResolvedValue({
+      org: "acme",
+      survivor: { namespace: "col-company", name: "wiki" },
+      dry_run: true,
+      retiring: [],
+      losing_reach: ["person:bo"],
+      losing_reach_truncated: false,
+      offers: [],
+      preview_sha256: "a".repeat(64),
+    });
+    render(<HealthSources />);
+    const table = await screen.findByRole("table", { name: "Duplicates" });
+    await userEvent.click(within(table).getByRole("button", { name: "Consolidate…" }));
+    expect(await screen.findByText(/1 people would lose reach: person:bo/)).toBeTruthy();
+    expect(vi.mocked(consolidateSources).mock.calls[0][0]).toEqual({
+      org: "acme",
+      survivor: { namespace: "col-company", name: "wiki" },
+      retiring: [{ namespace: "col-team", name: "wiki" }],
+      dry_run: true,
+    });
+  });
+
+  it("shows no Duplicates table on a server that does not list them", async () => {
+    asOrgAdmin();
+    answer(
+      () => page({ sources: [synced()] }),
+      undefined,
+      () => {
+        throw new ApiError({ status: 422, code: "VALIDATION_FAILED", message: "rows: unknown value" });
+      },
+    );
+    render(<HealthSources />);
+    await syncedTable();
+    await liveTable();
+    await waitFor(() => expect(orgCalls("duplicates")).toHaveLength(1));
+    expect(screen.queryByRole("table", { name: "Duplicates" })).toBeNull();
+    expect(screen.queryByText("Duplicates")).toBeNull();
+  });
+
+  it("shows a collection admin no Duplicates table", async () => {
+    asNamespaceAdmin(["col-team"]);
+    vi.mocked(listKnowledgeSources).mockResolvedValue({ sources: [entry("handbook", {})], enabled: true });
+    vi.mocked(listLiveSources).mockResolvedValue({ sources: [] });
+    render(<HealthSources />);
+    await syncedTable();
+    expect(screen.queryByRole("table", { name: "Duplicates" })).toBeNull();
+    expect(listOrgSources).not.toHaveBeenCalled();
   });
 });
