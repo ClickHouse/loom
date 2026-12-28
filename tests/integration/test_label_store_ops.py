@@ -252,7 +252,8 @@ async def test_an_unreadable_run_record_refuses_the_whole_call(
         raise run_reads.RunReadsUnavailable("down")
 
     sent = await _run_read_r1(w, "store-unreadable")
-    monkeypatch.setattr(run_reads, "reads_of", unreadable)
+    # The read of a run's record that every label read makes (`marked_reads` through it).
+    monkeypatch.setattr(run_reads, "label_reads", unreadable)
     entries = [{"memory_key": "first", "value": TEXT}, {"memory_key": "second", "value": TEXT}]
     r = await w.op(
         w.x, "memory.bulk_set", {"namespace": NS, "agent": AGENT, "entries": entries}, **sent
