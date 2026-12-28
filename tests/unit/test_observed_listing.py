@@ -26,7 +26,8 @@ of the phase, leaving storing no time to fetch or retire; an item counted stored
 copy is; a copy written without what its fetch left out, or a turn that does not count
 it; the wait of an item no current listing holds kept; a pass that lists while not every
 process can erase what it writes; a source's record that leaves the gauges while its own
-pass runs, or takes its uncounted requests with it.
+pass runs, or takes its uncounted requests with it; a record that stays in them once this
+process no longer turns its source.
 """
 
 from __future__ import annotations
@@ -42,11 +43,13 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
 from server.clients import notion as notion_client
 from server.clients import upstream_draw
+from server.code.app.index import repo_registry
 from server.code.app.index.pass_budget import PassBudget
 from server.core import instances
 from server.core.errors import ValidationError
@@ -60,9 +63,10 @@ from server.knowledge.domain import sources as domain
 from server.knowledge.domain.kinds import ListedItem, NativeDocument
 from server.knowledge.domain.kinds.base import SINGLE_PRESENTER_OFFER
 from server.knowledge.store import presenters as store
+from server.knowledge.store import sources as source_store
 from server.observability import metrics, metrics_gauges
 from server.settings import settings
-from server.workers import pass_context
+from server.workers import leader, pass_context
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 # The sync's own item step, before a fixture fakes it.
@@ -1569,3 +1573,52 @@ def test_a_record_ages_out_after_a_few_whole_passes_and_its_requests_count_first
     assert published.counted == [("notion", 3), ("notion", 4), ("notion", 5)]
     assert published.gauges == [({("notion", "presenting"): 2}, {"notion": 0.5})]
     assert list(recorded) == [WIKI.source_id]
+
+
+def _sync_pass(
+    monkeypatch: pytest.MonkeyPatch, src: domain.KnowledgeSource, *, lease: bool
+) -> None:
+    """One sync pass over every source, `src` alone, that turns none of them, on a process
+    that holds the deployment lease or not."""
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(leader, "runs_deployment_part", lambda: lease)
+    monkeypatch.setattr(source_store, "all_active_sources", AsyncMock(return_value=[src]))
+    monkeypatch.setattr(source_store, "pending_delete_sources", AsyncMock(return_value=[]))
+    monkeypatch.setattr(source_store, "inactive_namespaces", AsyncMock(return_value=set()))
+    monkeypatch.setattr(source_store, "read_states_across", AsyncMock(return_value={}))
+    monkeypatch.setattr(repo_registry, "refresh_db_repos", AsyncMock())
+    monkeypatch.setattr(sync, "_sync_mirrored", AsyncMock())
+    asyncio.run(sync.run_sync())
+
+
+@pytest.mark.parametrize(
+    ("src", "lease"),
+    [(dataclasses.replace(WIKI, paused=True), True), (WIKI, False)],
+    ids=["paused", "without_the_deployment_lease"],
+)
+def test_a_record_drops_at_the_next_pass_once_this_process_stops_turning_its_source(
+    published: Published,
+    monkeypatch: pytest.MonkeyPatch,
+    src: domain.KnowledgeSource,
+    lease: bool,
+) -> None:
+    """Fails when a paused source's record, or one on a process that lost the deployment
+    lease, stays in the gauges for its window, or drops out with its uncounted requests."""
+    recorded = {SID: listing._Recorded("notion", {"presenting": 2}, 0.5, 3, time.time())}
+    monkeypatch.setattr(listing, "_recorded", recorded)
+    _sync_pass(monkeypatch, src, lease=lease)
+    assert published.counted == [("notion", 3)]
+    assert published.gauges == [({}, {})] and recorded == {}
+
+
+def test_a_running_source_s_record_stays_through_a_pass_that_did_not_turn_it(
+    published: Published, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a source this process still turns leaves the gauges after a pass that
+    did not turn it, or its requests are counted again at the next publication."""
+    recorded = {SID: listing._Recorded("notion", {"presenting": 2}, 0.5, 3, time.time())}
+    monkeypatch.setattr(listing, "_recorded", recorded)
+    _sync_pass(monkeypatch, WIKI, lease=True)
+    _sync_pass(monkeypatch, WIKI, lease=True)
+    assert published.counted == [("notion", 3)]
+    assert published.gauges == [({("notion", "presenting"): 2}, {"notion": 0.5})] * 2

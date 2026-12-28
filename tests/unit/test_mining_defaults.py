@@ -334,7 +334,7 @@ def test_a_rolling_source_takes_no_default_and_no_reason(
     monkeypatch.setattr(settings, SETTING, "document")
     out = asyncio.run(app.handle_knowledge_source_add(_add()))
     assert fake.rows[(ORG, NS, "design-decks")].mine_decisions is False
-    assert out.applied == [] and out.mining_origin == "" and written == []
+    assert _mining(out) == [] and out.mining_origin == "" and written == []
 
 
 def _assigned_controls(monkeypatch: pytest.MonkeyPatch, registry: Any) -> dict[str, Any]:
@@ -370,7 +370,7 @@ def test_a_first_assignment_takes_its_shape_s_default_and_a_later_one_keeps_it(
     kept = _assigned_controls(monkeypatch, registry)
     out = _assign()
     assert out.created is True and out.mining_origin == "document"
-    [taken] = out.applied
+    [taken] = _mining(out)
     assert (taken.field, taken.served, taken.setting) == ("mine_decisions", False, SETTING)
     [row] = kept["inserted"]
     assert json.loads(row.mining_json) == {
@@ -379,7 +379,7 @@ def test_a_first_assignment_takes_its_shape_s_default_and_a_later_one_keeps_it(
     }
     # A later call with none sent keeps the switch, and answers no default.
     out = _assign(generation=2)
-    assert out.applied == [] and kept["written"] == []
+    assert _mining(out) == [] and kept["written"] == []
     # One that sends it sets it, with the reason that an admin did: turned back off, the
     # card never reads the admin's choice as the default.
     _assign(generation=3, mine_decisions=True)
@@ -427,7 +427,7 @@ def test_a_first_assignment_of_a_listed_origin_mines(
     kept = _assigned_controls(monkeypatch, registry)
     monkeypatch.setattr(settings, SETTING, "document")
     out = _assign()
-    assert [a.served for a in out.applied] == [True]
+    assert [a.served for a in _mining(out)] == [True]
     assert json.loads(kept["inserted"][0].mining_json)["mine_decisions"] is True
 
 
@@ -443,7 +443,7 @@ def test_a_first_assignment_before_the_fleet_stores_no_switch(
     )
     registry.fleet_behind.add(mining.DECISION_MINING_MIGRATION)
     out = _assign()
-    assert out.created is True and out.applied == [] and kept["inserted"] == []
+    assert out.created is True and _mining(out) == [] and kept["inserted"] == []
     assert noted == [("knowledge.source.worker_assign", "mining_default_unset")]
     # A sent switch waits for the fleet instead.
     registry.rows.clear()

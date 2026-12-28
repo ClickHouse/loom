@@ -8588,6 +8588,11 @@ fn knowledge_source_worker_assign_preview() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["audience"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.worker_assign_preview:audience"
+    );
+    assert_eq!(
         encoded["source_id"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.worker_assign_preview:source_id"

@@ -3098,12 +3098,12 @@ name holds codes of the source's listing, so for a connected source, whose codes
 owner's, and for a worker's source, a namespace admin sees what any reader sees. So does
 every caller on a deployment that does not require sign-in.
 
-| Clock             | Its evidence                                                                                                                                                                                                                                                                              | Past its bound                                                                                  |
-| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `content`         | the last complete turn, else the last sync; a worker's last verified turn; for a source with channels, projects or repositories, the last ok turn, or its earliest live container's time when earlier ([a source's containers](../architecture/document-sources.md#a-sources-containers)) | `behind`, after `knowledge_source_age_objective_factor` sync intervals (3 by default)           |
-| `permissions`     | a mirrored source's last complete access listing                                                                                                                                                                                                                                          | `withheld`, after `knowledge_source_acl_stale_seconds`: its copies are served to no one         |
-| `discoverability` | none yet                                                                                                                                                                                                                                                                                  | `not_applicable`                                                                                |
-| `deletion`        | the last complete listing; a worker's last verified turn                                                                                                                                                                                                                                  | `behind`, or `withheld` for mirrored and worker copies, which are held back by their own bounds |
+| Clock             | Its evidence                                                                                                                                                                                                                                                                                      | Past its bound                                                                                  |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `content`         | the last complete turn, else the last sync; a worker's last verified turn; for a source with channels, projects, repositories or boards, the last ok turn, or its earliest live container's time when earlier ([a source's containers](../architecture/document-sources.md#a-sources-containers)) | `behind`, after `knowledge_source_age_objective_factor` sync intervals (3 by default)           |
+| `permissions`     | a mirrored source's last complete access listing                                                                                                                                                                                                                                                  | `withheld`, after `knowledge_source_acl_stale_seconds`: its copies are served to no one         |
+| `discoverability` | none yet                                                                                                                                                                                                                                                                                          | `not_applicable`                                                                                |
+| `deletion`        | the last complete listing; a worker's last verified turn                                                                                                                                                                                                                                          | `behind`, or `withheld` for mirrored and worker copies, which are held back by their own bounds |
 
 The deletion bound is `knowledge_source_deletion_lag_max_seconds` (3 days by default), or
 a worker source's copy withhold bound when that is lower. A source shown to every reader
@@ -3111,8 +3111,8 @@ of its namespace, not a worker's, with no complete listing within twice its dele
 is an `ops.incidents` incident of kind `source_contract` with reason `deletion_lag`; a new
 source is judged from when it was added. A mirrored source's clocks go to its admins as
 codes, with their times to a platform admin alone; anyone else sees its content clock,
-from the last sync its entry shows, or, for a source with channels, projects or
-repositories, its earliest live container's time when earlier
+from the last sync its entry shows, or, for a source with channels, projects,
+repositories or boards, its earliest live container's time when earlier
 ([a source's containers](../architecture/document-sources.md#a-sources-containers)).
 
 The counts and clocks come from the governance worker's catalogue leg, which refreshes a
@@ -4004,6 +4004,14 @@ states it in `access_rule`, as codes:
   `selected_groups_only` (a share to a group admits its members only when the crawl
   selects that group) and `link_shares_not_read` (a share to anyone with the link admits
   nobody).
+- A `recording` source's `config.audience` decides who reads its copies, and an add's
+  `access` only echoes it: none or `namespace` for a `namespace` audience, none or
+  `mirrored` for `participants`. Another is refused 422 `BAD_CONFIG`,
+  `reason: access_audience_mismatch`, before the meeting store is asked. A `namespace`
+  audience answers `collection_wide` and needs no
+  [acknowledgement](#acknowledging-a-collection-wide-source): its readers are the add's
+  own choice, the meetings it names by id or the namespace the participants' notice names
+  as reader, and a meeting has no sharing list for the namespace to read past.
 - A `recording` source whose `config.audience` is `participants` answers
   `source_permission_checked`, with the limit `groups_not_expanded` when it names
   `audience_groups`: each copy's list names the meeting's host, its participants with an
@@ -4014,6 +4022,15 @@ states it in `access_rule`, as codes:
   `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` turned off after its add leaves it
   `source_permission_checked`: its copies are still read through their lists and its
   turns run, as a shared chat or tracker source's are.
+- A `recording` source never changes path: its audience is fixed at add, and an update
+  whose `config.audience` differs answers 422 `BAD_CONFIG`
+  `reason: audience_change`, and an update's `access` is named in `ignored_args`. To
+  change it, remove the source and add it again with the other audience. The new source
+  writes again only the meetings within its `backfill_days` that the meeting store still
+  holds, and the removed source's copies retire with it. Decisions a person confirmed,
+  pinned or edited from those copies stay where they are
+  ([the frozen rule](../architecture/decision-lineage.md#the-frozen-rule)), so after a
+  narrowing a writer deletes any the namespace should no longer read.
 - `stores_copy`: whether the source stores copies of what it reads; `null` when the
   policy is `not_stated`. It stays `true` on an `unavailable` connected, crawl or
   shared mirrored source, whose copies are kept and not served. A connected source's
@@ -4125,7 +4142,8 @@ counts, the count of the rest, and whether the read was complete; the acknowledg
 stores a summary of the first 20), `reader_count` (the people the collection's live grants
 admit, groups expanded and a grant to `everyone` counted as every person granted in the
 org) and `ack_hash`. The hash binds both and no path, so one Check serves a later pick of
-any offer. A connected or crawl add answers no `paths`, since its account sets its access.
+any offer. A connected or crawl add answers no `paths`, since its account sets its access,
+and neither does a `recording` add, whose `config.audience` is its pick.
 
 A person's add that stores such a source collection-wide sends `collection_wide_ack`, the
 dry run's `ack_hash`; without it the add is refused 422 `acknowledgement_required`, or
@@ -4203,7 +4221,9 @@ worker-subject form, and Edit the assignment on a switch to everyone in the name
 for the upstream's rights, and after the review for the acknowledgement when the
 declaration or the source's mail needs one. A member add, a grant or an approval that
 needs a renewal asks for it in its own confirm (**Renew and add**, **Renew and grant**,
-**Renew and approve**).
+**Renew and approve**). A recording source's Who reads is in its form and sets its
+audience: Per item reads "Only attendees" and sets `participants`, Collection-wide sets
+`namespace`.
 
 ### A shared source read per item
 
@@ -4212,15 +4232,17 @@ its add asks otherwise. `access: "mirrored"` on `knowledge.source.add` (`loom kn
 source add --access mirrored`) keeps each copy in the namespace's mirror, read through the
 permission list the provider gives that item, and the source answers
 `source_permission_checked`. Only a kind whose release proves it keeps each item's
-permission list takes it, which is `gdrive`; another kind answers 422 `BAD_CONFIG`,
+permission list takes it, which is `gdrive`, and `recording` through its
+`config.audience`; another kind answers 422 `BAD_CONFIG`,
 `reason: capability_missing`, and a tracker source reads its private teams per member
 through its `private_teams` option instead. It needs sign-in and mirrored sources on
 (`mirrored_sources_off` otherwise), and until every Loom process runs the build that takes
 it the add answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s` 30);
 a dry run is answered. A connected or crawl source is always mirrored, and so is a
-source whose options read a private container's members or whose recording audience is
-`participants`: `access: "namespace"` on any of them is refused (422 `BAD_CONFIG`,
-`reason: access`).
+source whose options read a private container's members: `access: "namespace"` on any of
+them is refused (422 `BAD_CONFIG`, `reason: access`). A `recording` source's access is
+its audience's, and another is refused `reason: access_audience_mismatch`
+([who reads a source's copies](#who-reads-a-sources-copies)).
 
 Drive tells only an account that may share a file who it is shared with, so the service
 account of a source read per item needs a role that may share the files it reads, such as
@@ -4803,7 +4825,8 @@ from the source's registration when no turn has succeeded yet. The health line a
 `paused until <time>` while the upstream budget holds the source back, the failures
 when the entry counts them, and ends `, behind in <channel>` when one of a Slack
 source's channels is past the bound (`, behind in project <id>` for a Linear source, the
-repository's name for a GitHub source): the container behind longest
+repository's `owner/name` or the board's `<owner>/projects/<number>`, its id until a
+turn first records it, for a GitHub source): the container behind longest
 ([a source's containers](../architecture/document-sources.md#a-sources-containers)).
 
 A turn lists the source's files. Its first turn, a turn `sync_now(full=true)` or an
@@ -6087,9 +6110,9 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 | `purged_unrederived`               | `gdrive`, a shared source in its namespace only, 0 for every other: the live copies the governance pass removed at their window less 24 hours, none derived again, since the source began rolling ([rolling Drive sources](#rolling-drive-sources)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `checks_held`                      | Files a [required regression suite](regression-suites.md#a-document) holds, the first 20: each `source_uri` with the suite, its revision, what its results say and the `content_sha256` to record results for. A held file is not fetched again until the suite passes that hash or stops covering the address, or the file changes. A token narrowed to a user or session reads no state and no counts. Empty when none is held.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `checks_held_total`                | How many files a required suite holds, those past the first 20 included.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `containers`                       | Slack, Linear projects and GitHub: each channel, project or repository, at most 50, failing ones first, then the one synced longest ago, stopped ones last, with its `id`, `name`, `health` (`ok`, `failing`, `rate_limited`, `no_access` or `stopped`), `synced_through`, `error` code, `failures` and documents given up on (`failing_items`, `failing_item_ids`). One that could not be read holds only itself: the turn ends `ok` with a note in `error`, and fails only when every one failed ([a source's containers](../architecture/document-sources.md#a-sources-containers)). Empty for a source whose copies are in a mirror, and for a Linear source of team or workspace items.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `containers_total`                 | How many channels, projects or repositories the source has, those past the first 50 included.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `lagging_container`                | The channel, project or repository past the source's freshness bound longest, a Linear project by its id; empty when none is, and for a source whose copies are in a mirror ([a source's containers](../architecture/document-sources.md#a-sources-containers)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `containers`                       | Slack, Linear projects and GitHub: each channel, project, repository or GitHub board, at most 50, failing ones first, then the one synced longest ago, stopped ones last, with its `id`, `name`, `health` (`ok`, `failing`, `rate_limited`, `no_access` or `stopped`), `synced_through`, `error` code, `failures` and documents given up on (`failing_items`, `failing_item_ids`). One that could not be read holds only itself: the turn ends `ok` with a note in `error`, and fails only when every one failed. A GitHub board whose listing failed adds nothing to `error` and fails no turn, a board without the projects permission adds the note `boards: organization projects read missing`, and a rate limit on a board's listing ends the turn `rate_limited` ([a source's containers](../architecture/document-sources.md#a-sources-containers)). Empty for a source whose copies are in a mirror, and for a Linear source of team or workspace items.                                                                                                                                                                                                                                                                                                                                 |
+| `containers_total`                 | How many channels, projects, repositories or boards the source has, those past the first 50 included.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `lagging_container`                | The channel, project, repository or board past the source's freshness bound longest, a Linear project by its id and a GitHub board by `<owner>/projects/<number>` (by its id until a turn first records it); empty when none is, and for a source whose copies are in a mirror ([a source's containers](../architecture/document-sources.md#a-sources-containers)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `error`                            | What failed and its HTTP status (`listing: http_500`), never the store's response text; for a turn that did not fail, what it noted: why it is incomplete (`pass bound reached`, `listing: incomplete search`, `listing: an item listed nothing`, `listing: a container could not be read`), an item or file it could not read (`item 2: http_404`), or the new files it held back at the bound (`too_many_documents: 3 new files past 500000`). The dashboard reads a turn that ended `ok` with a note here and no `cut_reason` as "Synced with a note".                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `cut_reason`                       | Which bound cut the last turn short: `documents` (the turn's document bound), `time` (the pass's time bound), `rate_limited` (the store's rate limit), `reader_bound` (a listing its reader ended at a cap) or `absence_check` (an assigned source's turn ran out of time while it checked which copies its full listing no longer names); empty when the turn ran to its end, and for a source whose copies are in a mirror. The dashboard reads a turn that ended `ok` with a reason as "Incomplete", and its tip says what stopped the turn and when it goes on ([which bound cut a turn](../architecture/document-sources.md#which-bound-cut-a-turn)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `pending_extract`                  | Documents not mined at their revision yet, as the decision mining worker's last pass over the org counted them, those queued for the daily budget included; a chat document held for its channel's notice is not counted.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
@@ -6382,10 +6405,11 @@ A document source's row holds:
   answers `progress` scope `admitted` to anyone but a platform admin whose request is not
   narrowed to an audience. A page reads the pass records of the rows it keeps, once for
   each of their namespaces.
-- `lagging_container`: the channel, project or repository past `lag_bound_s` longest, as
-  the source's `knowledge.source.list` entry names it in `sync.lagging_container` (a
-  Linear project by its id); empty when none is, and for a source whose containers not
-  every reader of its namespace is shown
+- `lagging_container`: the channel, project, repository or board past `lag_bound_s`
+  longest, as the source's `knowledge.source.list` entry names it in
+  `sync.lagging_container` (a Linear project by its id, a GitHub board by
+  `<owner>/projects/<number>` or, until a turn first records it, its id); empty when
+  none is, and for a source whose containers not every reader of its namespace is shown
   ([a source's containers](../architecture/document-sources.md#a-sources-containers)).
 
 Each page also carries `sync_concurrency`, the sync turns each process that runs them
@@ -6428,7 +6452,7 @@ at a time, and reads the page shown again every 30 seconds. Each row shows its l
 under its state, the first 120 characters with the rest behind **Show all**, its success
 age against its bound ("2h 0m / 3h 0m"), its failed items by class, its last probe with
 why it failed and when, `Behind: <container>` as the last line of its **State** cell
-when one of its channels, projects or repositories is past its bound, **First
+when one of its channels, projects, repositories or boards is past its bound, **First
 complete**, when its first complete listing ended ("—"
 until its first complete listing, and for a source whose sync you are not shown), and
 **Progress**, its current listing in the words the Library's Progress column gives a
@@ -6568,10 +6592,13 @@ reads its copies in `config.audience`, or the add answers `BAD_CONFIG` reason
   page after page, which for a large account can pass the probe's bound and answer "the
   source did not answer within" it. Each turn reads every page of the account's users
   (300 a page), then one listing per user and window, as a users scope does.
-- **The audience.** `namespace` lets every reader of the namespace read every copy.
-  `participants` keeps each meeting's copy for its attendees alone: its host and each
-  participant the store gives an email for. Any scope takes an audience, `namespace` by
-  default; only an account scope must name one. A participants audience needs the
+- **The audience.** `namespace` lets every reader of the namespace read every copy, the
+  Collection-wide path, with no acknowledgement. `participants` keeps each meeting's copy
+  for its attendees alone, the Per item path: its host and each participant the store
+  gives an email for. Any scope takes an audience, `namespace` by default; only an
+  account scope must name one. The audience is the one choice of who reads: an add's
+  `access` may only repeat it (`access_audience_mismatch` otherwise), and the dashboard's
+  Who reads sets it. A participants audience needs the
   `meeting:read:list_past_participants:admin` scope (`participants_scope_required`
   otherwise, at add, at an update of its config and at a rotation of its credential) and
   mirrored sources on and ready with sign-in required (`mirrored_sources_off`
@@ -6593,10 +6620,16 @@ reads its copies in `config.audience`, or the add answers `BAD_CONFIG` reason
   emails, which go on each copy's list; a change to them reaches every stored copy at
   the next turn that opens the meeting store. Loom cannot tell a group's email from a
   person's, so the groups are shown and audited as the people are. The meeting store
-  reports no group membership and Loom reads none for the source, so a group admits
-  nobody: `access_rule` answers the limit `groups_not_expanded` for a source that names
-  groups, and the notice says the groups' members read a copy only once Loom holds their
+  reports no group membership, so a group admits its members only once the source takes
+  its group evidence from the [org identity source](#org-identity-source)
+  (`group_evidence: org`), which holds the group; until then it admits nobody.
+  `access_rule` answers the limit `groups_not_expanded` for a source that names groups,
+  and the notice says the groups' members read a copy only once Loom holds their
   membership.
+- **One account, one source.** A second recording source on a store account another
+  active one reads, whatever app its credential belongs to, is added with the
+  `already_registered` warning, and `duplicate_reason` records why both are kept
+  ([items a shared source already gives you](#items-a-shared-source-already-gives-you)).
 - **The listing.** A copy's emails are its meeting's attendees, read when the copy is
   written, and its groups are the source's: every turn that opens the meeting store on
   the source's credential first brings each stored copy's groups to the source's, so a
@@ -6615,7 +6648,9 @@ reads its copies in `config.audience`, or the add answers `BAD_CONFIG` reason
   included), are refused `not_governable` with the sentence the add form shows.
   Its copies are never mined for decisions. The audience cannot change once the source
   is added (`audience_change`): remove the source and add it again with the other
-  audience, and the new source writes every meeting again.
+  audience. The new source writes again only the meetings within its `backfill_days`
+  that the meeting store still holds, and decisions a person stood behind stay
+  ([who reads a source's copies](#who-reads-a-sources-copies)).
 - `knowledge.source.list` and `inspect` show every reader of the namespace a
   participants-audience source's progress (`window_phase`, `days_listed`, the users
   walked and when a window last advanced), never its counts of copies or its errors.
@@ -7316,15 +7351,34 @@ either. For a stored source whose installation lost it, `knowledge.source.check`
 board `no_permission`; it removes nothing but the links of a board no item selects any
 more.
 
-A sync turn lists each selected board whole every 15 minutes at most, whether or not its
-last listing ended, the board whose last listing started longest ago first, and the
-owners' boards for proposals every hour at most and at the first turn after the rules
-change; an owner whose board list fails keeps the boards it proposed. Each board item the
-source stores as a document gets one strong `member_of` link from the item to the board,
-`github://<owner>/projects/<n>`, whose attributes are the board's status (`status`, the
-value of its Status field) and each other set value of a single select, number, date or
-iteration field, keyed by the field's id (`field.<id>`), so a renamed field keeps its
-key; a text field is never carried. A board's fields beyond
+A sync turn lists each selected board whole, the board whose last listing started longest
+ago first, so one a pass ran out of time before is listed first at the next turn. A pass's
+turn lists every board as it reads the source's repositories, so a change of a board's
+status or fields reaches Loom at the source's next pass turn, and a board whose listings
+end `ok` lags no more than the source's repositories. A turn a hint or a sync request
+starts between passes lists only the boards whose last listing started a sync interval
+(`LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`) before or longer. So a board is listed once
+at each pass turn of its source, as its repositories are read, plus at most once a sync
+interval by request turns. Where one process syncs, its passes reach a source a sync
+interval apart; with several workers pods, each pod's pass can turn a source, so its pass
+turns can come every half interval, and at every pod's pass while hints keep starting
+turns, as a pass never leaves a source to the pod that ran its last turn when that turn
+was a request turn ([where turns run](../architecture/document-sources.md#any-namespace)).
+Board listings share the installation's GraphQL budget (5,000 queries an hour) with the
+source's comment, issue event and pull request reads: a listing costs one query per 100 of
+the board's items, so a turn that lists 50 boards of 500 items sends 250 queries, 3,000 an
+hour at one such turn every 300 seconds and 15,000 at one every 60 seconds. A query past
+the budget is not sent: the listing it stops ends the turn `rate_limited`, its board's
+container reads `rate_limited`, and the source's turns wait until the budget's pause ends
+([upstream budgets](../architecture/upstream-budgets.md)). Under a short sync interval or
+with several workers pods, select fewer boards or lengthen the interval to stay within the
+budget. The owners' boards for proposals are listed every hour at most and at the first
+turn after the rules change; an owner whose board list fails keeps the boards it
+proposed. Each board item the source stores as a document gets one strong `member_of` link
+from the item to the board, `github://<owner>/projects/<n>`, whose attributes are the
+board's status (`status`, the value of its Status field) and each other set value of a
+single select, number, date or iteration field, keyed by the field's id (`field.<id>`), so
+a renamed field keeps its key; a text field is never carried. A board's fields beyond
 `LOOM_KNOWLEDGE_RELATION_ATTRIBUTES_MAX` attributes are left off. A move rewrites the
 link's attributes, and an item gone from the board has its link removed, but only after
 a complete listing: a listing that fails, stops at a rate limit, runs past 10,000 items
@@ -7370,13 +7424,32 @@ or aliases) is served as registered, without the seed's attributes, so it must d
 `status` and `field.*` as well for board links to be written under it: one registered
 with endpoint types alone fails every board with `attribute_unknown`.
 
+Each selected board is a container of its source beside its repositories, with the id
+`board:<owner>/<number>` and the name `<owner>/projects/<number>`, shown by its id until
+a turn first records it
+([a source's containers](../architecture/document-sources.md#a-sources-containers)). A
+listing that ends `ok` is synced through its start, less the stamp's margin; one that
+ends `failed` or `too_large` is `failing`, and a `no_access` or `no_permission` board is
+`no_access`, each with its status as the code; a listing a rate limit stopped is
+`rate_limited`, with that code. Each but an `ok` one keeps its time. A board the turn did
+not list, or left `pending`, keeps its entry. So a board whose listing keeps failing
+holds its source `behind` once it passes the freshness bound and is named in
+`sync.lagging_container`. A board's listing writes links and never a document, so a
+failed one holds nothing of the repositories' reads: the turn still ends `ok` and
+complete, and its `sync.error` says nothing of the board. Two endings do show on the
+turn: without the projects permission the turn's `sync.error` notes
+`boards: organization projects read missing`, and a rate limit on a listing ends the turn
+`rate_limited`, as one on a repository's read does. A board no item selects any more
+leaves the containers at the next turn.
+
 In the dashboard, Edit items shows a **Boards** field on each repository: its selected
 boards with their titles and statuses, the boards proposed for its owner, and **Another
 board number** for a board neither lists. It also takes the **Board rules**, and lists
 the **Proposed boards** with their owner, number and rule, each with **Approve**, which
 adds the board to the first repository of its owner. A board of an owner with no
 repository in the source cannot be approved until one is added. The source's details
-show each selected board's status and counts under Coverage.
+show each selected board's status and counts under Coverage, and its health beside the
+repositories' in the **Repository and board health** table.
 
 ### Syncing a project's documents
 

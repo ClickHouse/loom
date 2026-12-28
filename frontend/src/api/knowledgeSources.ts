@@ -364,7 +364,7 @@ export interface OrgSourceRow {
   /** How far its current listing has come, as `knowledge.source.list` shows it to the
    *  caller; null or absent from a server that does not report it. */
   progress?: KnowledgeSourceProgress | null;
-  /** The channel, project or repository past the row's bound longest, as the source's
+  /** The channel, project, repository or board past the row's bound longest, as the source's
    *  `sync.lagging_container` names it (a Linear project by its id); "" when none is, and
    *  absent from an older server. */
   lagging_container?: string;

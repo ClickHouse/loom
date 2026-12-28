@@ -27,7 +27,7 @@ def boundary(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def lease(src: Any, worker: str = "") -> Any:
         yield None
 
-    async def start(src: Any, *, prompt: bool = False, wait_s: float) -> tuple[Any, dict[str, str]]:
+    async def start(src: Any, run: Any, *, wait_s: float) -> tuple[Any, dict[str, str]]:
         return src, {}
 
     async def state(src: Any, prior: Any, turn: Any, *, wait_s: float) -> None:

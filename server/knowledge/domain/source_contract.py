@@ -379,9 +379,12 @@ class Contract:
 
 # The words each native kind declares, a partially held word among them (PARTIAL_WORDS).
 # `slack` declares what its private channels need; a public channel's items are
-# namespace-wide and need no `document_permissions`. `recording` declares none. A kind
-# declares `person_listing` exactly when its committed live verdict proves it
-# (`native_proof.NATIVE_PERSON_LISTING`).
+# namespace-wide and need no `document_permissions`. `recording` declares what its
+# participants audience needs: each copy's list is its meeting's host, its participants
+# with an email and the source's groups. Its namespace audience is read by the namespace
+# the admin chose and needs no word, and no other word of the kind is declared, so its
+# card shows only what CI proves. A kind declares `person_listing` exactly when its
+# committed live verdict proves it (`native_proof.NATIVE_PERSON_LISTING`).
 NATIVE_WORDS: Mapping[str, frozenset[Word]] = MappingProxyType(
     {
         "slack": frozenset(
@@ -448,7 +451,7 @@ NATIVE_WORDS: Mapping[str, frozenset[Word]] = MappingProxyType(
                 "subscriptions",
             }
         ),
-        "recording": frozenset(),
+        "recording": frozenset({"document_permissions"}),
         "repository": frozenset(
             {
                 "listing",

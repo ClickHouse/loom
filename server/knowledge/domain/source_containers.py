@@ -1,6 +1,6 @@
-"""Each container of a source (a chat channel, a tracker project, a code host repository)
-keeps its own health and synced-through time in the source's sync state, so one
-container's failure holds that container alone. Pure: no I/O.
+"""Each container of a source (a chat channel, a tracker project, a code host repository
+or board) keeps its own health and synced-through time in the source's sync state, so
+one container's failure holds that container alone. Pure: no I/O.
 
 The entries live under the detail key `containers`, by container id: `{name,
 synced_through, health, error, health_since, first_seen, failures, failing_items,

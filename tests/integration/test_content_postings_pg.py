@@ -3,15 +3,17 @@ under the Postgres authority (docs/architecture/content-shards.md#postings-and-t
 a retried delta adds nothing; the marked namespace's recount corrects a delta counted twice,
 in one term range or several and with heavy terms read in document slices, finds nothing in
 exact counts, and repeats a pass killed before it clears the mark; a pass whose lease went
-stale after its reads writes nothing; a batch in flight at a read holds back only the keys
-its document holds; the statistics leave out what a reader of the namespace may not see; and
-the lexical leg, planned from the cell's term statistics, reads a bounded range of a term at
-any number of parts, a stale posting count changes only what it reads, and a narrow reader's
-leg finds its best rows."""
+stale after its reads writes nothing; a pass's reads are bounded by half of its time, not
+the read class's deadline; a batch in flight at a read holds back only the keys its document
+holds; the statistics leave out what a reader of the namespace may not see; and the lexical
+leg, planned from the cell's term statistics, reads a bounded range of a term at any number
+of parts, a stale posting count changes only what it reads, and a narrow reader's leg finds
+its best rows."""
 
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from typing import Any
@@ -271,6 +273,62 @@ async def test_a_runner_whose_lease_went_stale_after_its_reads_writes_nothing(
     assert next_result.recounted == 1 and next_result.corrections == len(twice)
     assert await documents.term_df(c, ns) == documents.expected((plain, True))
     assert not await _marked(c, ns)
+
+
+# A marker of each of the recount's reads, as the query log shows its text.
+_RECOUNT_READS = {
+    "plan": "AS heavy",
+    "now_ms": "now64(3)) AS ms",
+    "range": "FROM postings AS p",
+    "written_since": "SELECT 1 AS written FROM heads",
+    "touched": "SELECT DISTINCT term, level FROM postings",
+}
+
+
+async def test_the_recounts_reads_get_half_the_pass_not_the_read_deadline(
+    shards: Shards, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In a pass with an hour left, the plan, the shard's clock, the range read and the
+    check's reads reach the shard bounded by at most half of the pass's time, not by the
+    read class's 30 s: a head lands after the read, so the check also asks which keys a
+    written document holds."""
+    monkeypatch.setattr(settings, "ch_timeout_read_s", 30.0)
+    shard = shards.pooled[0]
+    c, ns = await _namespace(shard, "tp-bounds")
+    plain = await documents.write(c, ns, "plain", ["alpha beta"])
+    twice = postings.term_counts(plain, chunk_sign=1, posting_sign=1)
+    await store.insert_term_counts(c, twice, f"{ns.org}:retried")
+    await _mark(c, ns)
+    recount = store.recount
+
+    async def head_lands_after_the_read(*args: Any) -> list[postings.TermCount]:
+        found = await recount(*args)
+        await documents.head(c, ns, documents.doc_key("other"), 1)
+        return found
+
+    monkeypatch.setattr(store, "recount", head_lands_after_the_read)
+    tag = f"recount-bounds-{ns.org}"
+    ctx = pass_context.begin("content_recount")
+    ctx.deadline_at = time.monotonic() + 3600
+    try:
+        with ch.query_tag(tag):
+            result = await content_recount.recount([shard])
+    finally:
+        pass_context.clear()
+    assert result.held_steps == 1
+    ch_client.command("SYSTEM FLUSH LOGS query_log")
+    sent = ch_client.query(
+        "SELECT query, Settings['max_execution_time'] FROM system.query_log "
+        "WHERE type = 'QueryFinish' AND event_date >= yesterday() "
+        "AND startsWith(log_comment, {tag:String})",
+        parameters={"tag": tag},
+    ).result_rows
+    bounds = {
+        read: [float(bound) for query, bound in sent if marker in query]
+        for read, marker in _RECOUNT_READS.items()
+    }
+    assert all(bounds.values()), bounds
+    assert all(30 < b <= 1800 for found in bounds.values() for b in found), bounds
 
 
 async def test_a_batch_in_flight_at_a_read_holds_back_the_keys_its_document_holds(
