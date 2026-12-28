@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { codeIndexStatus, type CodeRepoSettings, updateCodeRepo } from "../../api/code";
+import { ApiError, MAY_HAVE_SAVED } from "../../lib/errors";
 import { axeViolations } from "../../test/axe";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import { SettingsTab } from "./SettingsTab";
@@ -226,6 +227,17 @@ describe("a branch's settings", () => {
     await waitFor(() => expect(control).not.toHaveAttribute("aria-disabled"));
     expect(control).toHaveFocus();
     expect(row("This branch settings", "Readable by the whole org")).toHaveTextContent("Yes");
+  });
+
+  it("does not suggest repeating a token rotation after an unreadable success", async () => {
+    vi.mocked(updateCodeRepo).mockRejectedValueOnce(
+      new ApiError({ status: 200, code: "ANSWER_UNREADABLE", message: "sensitive detail" }),
+    );
+    render(<SettingsTab id={id} canEdit />);
+    const editor = await change("Access token");
+    fireEvent.change(editor.getByLabelText("New access token"), { target: { value: "replacement" } });
+    fireEvent.click(editor.getByRole("button", { name: "Save" }));
+    expect((await editor.findByRole("alert")).textContent).toBe(MAY_HAVE_SAVED);
   });
 
   it("clears a refused token, never shows the remote error and lets the maintainer retry", async () => {

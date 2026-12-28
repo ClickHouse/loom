@@ -626,8 +626,8 @@ export interface CodeIndexStatus extends Omit<CodeRepoSummary, "indexed_at"> {
   compiler_tiers: CodeCompilerTier[];
   pr_cursor: string;
   last_refresh_detail: string;
-  /** Deployment-level read rule (LOOM_CODE_ORG_READABLE): when true, every
-   *  org principal reads this entry regardless of namespace visibility. */
+  /** The entry's org-wide read rule as of the cached status. The settings
+   *  on a full answer hold the value as of this request. */
   org_readable?: boolean;
   path_prefixes: string[];
   state: Record<string, { value: string; detail: string; updated_at: string }>;

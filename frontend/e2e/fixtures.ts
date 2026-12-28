@@ -86,7 +86,7 @@ export interface TraverseFixture {
 }
 
 /** `code.index_status`'s settings for a repository added from the page. */
-function repoSettings(row: { repo: string; branch: string }) {
+export function repoSettings(row: { repo: string; branch: string }) {
   const settings = {
     remote: `https://github.com/${row.repo}.git`,
     branch: row.branch,

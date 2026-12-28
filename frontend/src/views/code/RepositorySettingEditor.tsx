@@ -7,6 +7,7 @@ import type { CodeId } from "../../api";
 import { type CodeRepoChange, type CodeRepoSettings, updateCodeRepo } from "../../api/code";
 import { ChoiceGroup } from "../../components/ui/ChoiceGroup";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
+import { writeWarning } from "../../lib/errors";
 import { humanizeError } from "../../lib/errorWords";
 
 export type Editable = "access_token_stored" | "depends_on" | "forge" | "org_readable";
@@ -78,7 +79,7 @@ export function RepositorySettingEditor({
       // A remote's refusal could quote the credential. Never render its message.
       setError(
         field === "access_token_stored"
-          ? "Couldn’t save the token. Check that it can read this branch and enter it again."
+          ? writeWarning(e) || "Couldn’t save the token. Check that it can read this branch and enter it again."
           : humanizeError(e),
       );
       setBusy(false);

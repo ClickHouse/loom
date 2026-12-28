@@ -121,7 +121,7 @@ import {
   codeIndexStatus,
 } from "../api";
 import { joinMembership, leaveMembership, withdrawRequest } from "../lib/membership";
-import { invalidateShared, shared, sharedHealth } from "../lib/sharedReads";
+import { forgetShared, invalidateShared, shared, sharedHealth } from "../lib/sharedReads";
 import { CodeReindexDialog } from "../flows/CodeReindexDialog";
 import { joinTarget, withdrawTarget, leaveTarget, LEAVE_HELD, type JoinTarget } from "../lib/joinActions";
 import { freshness, type Fresh, lagLabel } from "../lib/codeFreshness";
@@ -202,9 +202,11 @@ const SessionTimelinePage = lazy(() => import("./code/AgentUse").then((m) => ({ 
 // helpers
 // ---------------------------------------------------------------------------
 
+const indexStatusKey = (id: CodeId) => `index_status:${id.org}/${id.namespace}`;
+
 /** One repository's index status, shared between the Health and Access tabs. */
-function sharedIndexStatus(id: { org: string; namespace: string }): Promise<CodeIndexStatus> {
-  return shared(`index_status:${id.org}/${id.namespace}`, 60_000, () => codeIndexStatus(id));
+function sharedIndexStatus(id: CodeId): Promise<CodeIndexStatus> {
+  return shared(indexStatusKey(id), 60_000, () => codeIndexStatus(id));
 }
 
 const short = (sha: string) => (sha || "").slice(0, 12);
@@ -2636,7 +2638,11 @@ function RepositorySettings({
 }) {
   const reason = useRepoActionReason(id, repo, "code.repo.update");
   const operator = useStore((s) => isAuthDisabled() || hasPlatformAdminClaim(s.whoami));
-  return <SettingsTab id={id} canEdit={selfService && reason === null} operator={operator} onChanged={onChanged} />;
+  const saved = () => {
+    forgetShared(indexStatusKey(id));
+    onChanged();
+  };
+  return <SettingsTab id={id} canEdit={selfService && reason === null} operator={operator} onChanged={saved} />;
 }
 
 export function HealthTab({ id, repo }: { id: CodeId; repo: CodeRepoSummary }) {
@@ -3901,7 +3907,8 @@ export function AccessTab({
       // Shared with the Health tab — one code.index_status per repository page.
       sharedIndexStatus(id)
         .then((s) => {
-          if (live()) setOrgReadable(!!s.org_readable);
+          // The status summary can predate the edit. Settings come from this read.
+          if (live()) setOrgReadable(s.settings?.org_readable ?? !!s.org_readable);
         })
         .catch(() => {});
       getNamespace(id, { signal })
@@ -4225,13 +4232,7 @@ export function AccessTab({
               <Alert
                 className="mt-3"
                 state="warning"
-                text={
-                  <>
-                    This deployment still lets every principal read every repository (
-                    <Mono>LOOM_CODE_ORG_READABLE</Mono>), so the rule above is not enforced until an operator turns that
-                    off.
-                  </>
-                }
+                text="Every member of the org can read this branch regardless of the join rule. On the trunk this also applies to branches that inherit its readers."
               />
             )}
           </>
