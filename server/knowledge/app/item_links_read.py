@@ -508,7 +508,7 @@ class Resolved:
     what its node shows. `copies` are the plan's admissions of the mirrored copies it
     rests on, the proof an answer that serves it retains: the copy found, the copy whose
     alias named it, and those of the end it stands in for (`_one_item_per_address`).
-    `also_found` are the other items its link found at the address, which no node shows."""
+    `also_found` are the other items its link found at the address."""
 
     address: str
     namespace: str
