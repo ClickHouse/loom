@@ -289,6 +289,27 @@ async def test_a_persons_batch_vouches_for_its_text_and_an_extraction_for_none(
     assert row["content_sha256"] == sha256_value(OTHER)
 
 
+@pytest.mark.parametrize("extracted", [False, True])
+async def test_an_extractions_row_written_alone_vouches_for_none(
+    monkeypatch: pytest.MonkeyPatch, extracted: bool
+) -> None:
+    """An extraction's row written alone by memory.set keeps the batch's rule."""
+    store = MemoryStore()
+    wire_memory_store(monkeypatch, store)
+    monkeypatch.setattr(protection_gate, "_own_call", lambda: True)
+    monkeypatch.setattr(provenance, "writer_actor", lambda: "human:bo@acme.com")
+    body = {"agent": "a", "memory_key": "refunds", "classify": False}
+    await handle_memory_set(MemorySetInput(org="acme", namespace="team", value=TEXT, **body))
+    store.versions[-1] |= VERIFIED
+    alone = MemorySetInput(org="acme", namespace="team", value=OTHER, **body)
+    alone._extracted = extracted
+    await handle_memory_set(alone)
+    row = store.head(memory_key="refunds")
+    assert row is not None and row["content_sha256"] == sha256_value(OTHER)
+    by, text = ("human:ann@acme.com", TEXT) if extracted else ("human:bo@acme.com", OTHER)
+    assert (row["verified_by"], row["verified_sha256"]) == (by, sha256_value(text))
+
+
 @pytest.fixture
 def guarded(monkeypatch: pytest.MonkeyPatch) -> None:
     """A server with sign-in, whose every namespace lets only people change what they

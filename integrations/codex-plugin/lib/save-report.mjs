@@ -12,7 +12,8 @@
 //                                           the person's own memories alone; unlisted:
 //                                           such rows the list did not return
 //   failed  {id, reason, denied?, at}       a save the server refused (denied: a 401
-//                                           or 403) or was never reached
+//                                           or a 403 other than review_required) or
+//                                           was never reached
 //   unknown {id, at}                        a save whose outcome could not be learned
 //   brief   {id, key, text, at}             a workstream the session now continues: its
 //                                           brief for the agent (lib/switch-actions.mjs)
@@ -224,7 +225,7 @@ const UNCONFIRMED_LINE =
   'Loom could not confirm what your save kept. Search for it, or type loom: save "<sentence>" to keep the key point as written.';
 export const failedLine = (reason) =>
   `Loom: the save failed (${reason}). Loom tries those turns again at this session's next capture; type loom: save to retry now.`;
-// A 401 or 403 fails again, so no retry is promised.
+// A 401, or a 403 other than review_required, fails again, so no retry is promised.
 const deniedLine = (reason) => `Loom: the save failed (${reason}); this token cannot save here, so nothing was kept.`;
 
 const DREW = "content not every reader here may see";

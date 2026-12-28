@@ -3,10 +3,11 @@ server/memory/store/pg_extraction_jobs.py), on a database of the test's own (LOO
 a request is stored as a job, claimed by the worker's claim and read back at each state;
 two claims at once never take one job; a replay whose job is taken mid-way stops and its
 group goes on; an error backs off, then fails, and its owner retries it; a hold defers its
-identity's other jobs; a request waiting too long is dropped with a record, its request
-kept, at most 500 a pass, and one past the queue's TTL is deleted; a session's, a user's and
-a namespace's erasure delete their jobs, which the residue counts, a session's waiting only
-for what a run may still send, and a claimed job they fence before its turn never starts;
+identity's other jobs; a session waits for the open jobs its caller queued; a request
+waiting too long is dropped with a record, its request kept, at most 500 a pass, and one
+past the queue's TTL is deleted; a session's, a user's and a namespace's erasure delete
+their jobs, which the residue counts, a session's waiting only for what a run may still
+send, and a claimed job they fence before its turn never starts;
 a failover reconcile counts the jobs a session enqueued after its erasure completed; the
 refusal capture refuses a scope's requests; and the first boot copies the open
 ClickHouse requests, whose two reads, and the refusal capture's twin, run against the
@@ -172,6 +173,37 @@ async def test_a_request_is_stored_as_a_job_and_reads_back_at_each_state(dsn: st
     # The user's erasure still finds the job whose request was cleared.
     users = await pg.fetch("SELECT user_id FROM loom.job_users WHERE job_id = $1", done["id"])
     assert [u["user_id"] for u in users] == ["u1"]
+
+
+@pytest.mark.parametrize(
+    ("state", "last_error", "waiting"),
+    [
+        ("ready", "", True),
+        ("ready", "held: refused", True),
+        ("running", "", True),
+        ("done", "", False),
+        ("failed", "", False),
+        ("cancelled", "", False),
+    ],
+    ids=["pending", "held", "running", "done", "failed", "cancelled"],
+)
+async def test_a_session_waits_while_a_job_its_caller_queued_is_open(
+    dsn: str, state: str, last_error: str, waiting: bool
+) -> None:
+    """A session's open job (ready, held or running) that its caller queued holds the
+    session's attributed captures; one that ended, another principal's, and one of another
+    agent, user or session does not."""
+    queue_id = await _enqueue()
+    await pg.execute(
+        "UPDATE loom.jobs SET state = $2, last_error = $3 WHERE id = $1",
+        UUID(queue_id),
+        state,
+        last_error,
+    )
+    assert await q.session_waiting(ORG, NS, "a", "u1", "s1", enqueued_by=BOT) is waiting
+    assert await q.session_waiting(ORG, NS, "a", "u1", "s1", enqueued_by="sa:other") is False
+    for other in (("b", "u1", "s1"), ("a", "u2", "s1"), ("a", "u1", "s2")):
+        assert await q.session_waiting(ORG, NS, *other, enqueued_by=BOT) is False
 
 
 async def test_a_name_postgres_cannot_store_reads_no_job(dsn: str) -> None:

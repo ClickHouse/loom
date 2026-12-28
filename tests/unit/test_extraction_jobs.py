@@ -8,6 +8,7 @@
 - the worker renews a job at its turn, drops one whose content is now refused, and leaves
   one it lost to its lease;
 - a status read shows a job as a queue row; an id that is not a queue id names none;
+  a session waits while a job its caller queued is open;
 - the first boot's step copies the open requests a bounded page at a time;
 - a session erasure deletes the session's jobs under the Postgres authority alone.
 
@@ -704,6 +705,33 @@ async def test_the_status_statements_read_no_payload(
     assert len(sql) == 3 and not [s for s in sql if "payload" in s]
 
 
+@pytest.mark.parametrize("waiting", [True, False])
+async def test_a_session_waits_while_a_job_its_caller_queued_is_open(
+    postgres: list[Any], monkeypatch: pytest.MonkeyPatch, waiting: bool
+) -> None:
+    """Fails when the Postgres queue's answer for session `s1` reads jobs that ended, or
+    drops the agent, user, session or enqueuer filter. A held job is `ready` with its
+    `held: ` label, so the ready and running jobs are the ones it waits for. Which jobs
+    count, on a database, is `test_extraction_jobs_pg.py`'s."""
+    asked: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def _fetchval(statement: str, *args: Any) -> bool:
+        asked.append((statement, args))
+        return waiting
+
+    monkeypatch.setattr(pg, "fetchval", _fetchval)
+    assert await q.session_waiting("o", "n", "a", "u1", "s1", enqueued_by="sa:x") is waiting
+    ((statement, args),) = asked
+    filters = (
+        "j.state IN ('ready', 'running')",
+        "j.agent = $3",
+        "j.user_id = $4",
+        "j.session_id = $5",
+        "j.summary->>'enqueued_by' = $6",
+    )
+    assert all(f in statement for f in filters) and args == ("o", "n", "a", "u1", "s1", "sa:x")
+
+
 @pytest.mark.parametrize("field", ["agent", "user_id", "session_id"])
 async def test_a_filter_postgres_cannot_store_reads_nothing(
     postgres: list[Any], monkeypatch: pytest.MonkeyPatch, field: str
@@ -725,6 +753,9 @@ async def test_a_filter_postgres_cannot_store_reads_nothing(
             org="o", namespace="n", scope=WHOLE_NAMESPACE, reach=everyone("n"), **named
         )
         assert waiting == []
+    session = {"agent": "a", "user_id": "u1", "session_id": "s1", field: "x\x00"}
+    assert await q.session_waiting("o", "n", **session, enqueued_by="sa:x") is False
+    assert await q.session_waiting("o", "n", "a", "u1", "s1", enqueued_by="x\x00") is False
     own = await q.list_own_status(
         org="o", namespace="n", queue_ids=[JOB_ID.hex], enqueued_by="x\x00", scope=WHOLE_NAMESPACE
     )

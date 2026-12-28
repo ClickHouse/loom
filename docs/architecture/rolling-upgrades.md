@@ -517,8 +517,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
     intent naming that user in `retired[]` stays until N erases the user again, or the
     intent is resolved and its TTL ends it. A projection repair on N-1 leaves every projection kind N adds
     (rule 3), `triples_follow_owed`, `entity_edges_drop_undeclared`,
-    `entity_edges_restore` and `sensitivity_facts_owed` among them, active
-    as `unsupported_projection`; N's repair replays them once N-1 stops serving.
+    `entity_edges_restore`, `sensitivity_facts_owed` and `memory_belief_sources_apart`
+    among them, active as `unsupported_projection`; N's repair replays them once N-1
+    stops serving.
 18. **A new revocation key** (such as SCIM's `SCIM_PREFIX`): N-1 does not read
     it, so a token it revokes still works on an N-1 replica. The feature that writes
     it is turned on only once no N-1 replica serves: SCIM provisioning
@@ -22710,7 +22711,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      as absent. After a mirror read, N-1 refuses 422 `derived_from_mirror` a bot's write
      and a person's into a target that labels people's writes, and stores a person's write
      into any other target for every reader of it, where N keeps it for that person unless
-     every reader is admitted. Until every live process runs migration 435 no read records
+     every reader is admitted. N-1 extracts a `memory.set_from_messages` call drawn from
+     per-item reads as any other, queued when it asks, and stores its facts for every
+     reader of the target, and it appends such a `memory.append_batch`, which N refuses
+     422 `per_item_append`; N extracts such a capture in the request and settles each
+     fact. A queued capture, which holds no token, is replayed by either build with every
+     fact stored for every reader of the target; N writes a fact whose key holds a version
+     in the derived shadow on its own, which supersedes that version, where N-1 leaves the
+     version live beside it. N links the evidence of a fact it stores apart under the derived shadow
+     the fact is stored in, and N-1's `memory.evidence` reads a row's links under its
+     target alone, so it shows no evidence for such a fact until the upgrade completes.
+     N records a failed link of such a fact as `memory_belief_sources_apart`, which N-1
+     leaves active (rule 3): N-1 replays `memory_belief_sources` by linking every live
+     row of the failure's keys, which under the shadow can be another user's row.
+     Until every live process runs migration 435 no read records
      an item entry (`run_reads.items_recorded`, `ItemEvidence.recorded`): N then answers 503
      `rollout_incomplete` to those writes of a bot and of a person into a target that labels
      people's writes, and stores a person's write into any other target as N-1 does. A

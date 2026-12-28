@@ -142,6 +142,11 @@ SENSITIVITY_FACTS = "sensitivity_facts_owed"
 # version, the `on_expire` action] (`replay_mirror`). A touch's or an `apply.mirror`
 # item is a demote, whose replay copies the live head's expiry, confidence and tags.
 EXPIRY_MIRROR = "memory_expiry_mirror"
+# The evidence links of rows a capture stored apart for their label, under the derived
+# shadow they are stored in: payload evidence_ids and memory_ids, the rows to link. Its own
+# name: an older build replays `memory_belief_sources` by linking every live row of the
+# failure's keys, another user's row of the same key included.
+BELIEF_SOURCES_APART = "memory_belief_sources_apart"
 # Intents written (a waited async insert) right before the commit their writer then
 # settles itself: the repair leaves one this long, so the two never settle it side by side.
 _GRACED = (FOLLOW_OWED, SENSITIVITY_FACTS)
@@ -828,7 +833,7 @@ async def _retry(failure: ProjectionFailureRow, *, ch: Any) -> ProjectionFailure
         # mid-batch. A failed read raises below and leaves the row active.
         if await under_erasure(failure.org, ch=ch):
             return _pending(failure)
-        if failure.projection == "memory_belief_sources":
+        if failure.projection in ("memory_belief_sources", BELIEF_SOURCES_APART):
             await _retry_belief_sources(failure, ch=ch)
         elif failure.projection == "memory_chunks":
             await _retry_memory_chunks(failure, ch=ch)
@@ -1013,8 +1018,17 @@ async def _retry_belief_sources(
             "keys": failure.memory_keys,
         },
     )
+    # Rows stored apart are linked by the ids their failure names: another user's row of
+    # the same key in that namespace is not theirs to link.
+    ids = (
+        {str(mid) for mid in failure.payload.get("memory_ids") or ()}
+        if failure.projection == BELIEF_SOURCES_APART
+        else None
+    )
     links = [
-        (str(row["memory_key"]), str(row["memory_id"])) for row in rows if row.get("memory_id")
+        (str(row["memory_key"]), str(row["memory_id"]))
+        for row in rows
+        if row.get("memory_id") and (ids is None or str(row["memory_id"]) in ids)
     ]
     if not links:
         raise ValueError("no live memories found for belief-source retry")

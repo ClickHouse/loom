@@ -21806,6 +21806,7 @@ type MemorySetAsideOutput struct {
 
 // MemorySetFromMessagesInput is the request to memory.set_from_messages.
 type MemorySetFromMessagesInput struct {
+	PerItemOutcome         *string                              `json:"per_item_outcome,omitempty"`
 	Audience               Optional[string]                     `json:"audience,omitempty"`
 	Org                    string                               `json:"org"`
 	Namespace              string                               `json:"namespace"`
@@ -21845,6 +21846,7 @@ type MemorySetFromMessagesOutput struct {
 	DidYouMean            *map[string]string  `json:"did_you_mean,omitempty"`
 	Mirrored              *bool               `json:"mirrored,omitempty"`
 	Degraded              *[]string           `json:"degraded,omitempty"`
+	Applied               Optional[[]Applied] `json:"applied,omitempty"`
 	Audience              Optional[string]    `json:"audience,omitempty"`
 	Written               *[]BulkSetResult    `json:"written,omitempty"`
 	Refused               *[]RefusedFact      `json:"refused,omitempty"`

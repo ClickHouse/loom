@@ -585,7 +585,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "entries[].entity_types": "types_resolved",
     },
     # The answer echoes no class: `ignored_args` alone tells.
-    "memory.set_from_messages": {"source_class": ""},
+    "memory.set_from_messages": {"source_class": "", **_PER_ITEM_FIELDS},
     # No answer field proves it was applied: `ignored_args` alone tells.
     "namespace.worklist": {"upstream_key": ""},
     # A server a release behind lists the first ops again for a continuation's `cursor`,

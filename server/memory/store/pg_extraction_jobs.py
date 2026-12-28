@@ -243,6 +243,20 @@ async def pending_count(org: str, namespace: str, *, agent: str | None, user_id:
     return int(await pg.fetchval(sql, *where.args) or 0)
 
 
+async def session_open(
+    org: str, namespace: str, agent: str, user_id: str, session_id: str, *, enqueued_by: str
+) -> bool:
+    """Whether `enqueued_by` queued a job of this identity's session not yet ended (ready,
+    held or running), by `jobs_open_identity`."""
+    if pg.unstorable((org, namespace, agent, user_id, session_id, enqueued_by)):
+        return False
+    where = _identity(org, namespace, agent, user_id)
+    where.eq("session_id", session_id)
+    where.parts.append(f"j.summary->>'enqueued_by' = {where.bind(enqueued_by)}")
+    sql = f"SELECT EXISTS (SELECT 1 FROM loom.jobs j WHERE {where.sql()})"
+    return bool(await pg.fetchval(sql, *where.args))
+
+
 async def pending_requests(
     org: str,
     namespace: str,

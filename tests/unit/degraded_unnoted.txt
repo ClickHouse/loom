@@ -711,6 +711,7 @@ server/memory/app/expiry.py::_after_expiry::1                                   
 server/memory/app/expiry.py::emit_sweep_event::1                                       telemetry
 server/memory/app/expiry.py::record_mirror_failures::1                                 write
 server/memory/app/extract/client.py::extractor_llm_cache_on::1                         settings
+server/memory/app/extract/evidence.py::_link_apart::1                                  write
 server/memory/app/extract/handler.py::_account_build::1                                telemetry
 server/memory/app/extract/handler.py::_account_build::2                                telemetry
 server/memory/app/extract/handler.py::_project_extraction._project_chunks::1           write

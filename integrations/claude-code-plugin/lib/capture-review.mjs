@@ -6,6 +6,9 @@
 // memories" write), then the Claude Code plugin option. With it on:
 //   - each session capture sends `proposed` (`captureFields`), and the server
 //     holds it where the namespace is the token's own and serves it elsewhere;
+//     it refuses one that the session's per-item reads attribute, which the
+//     flusher sends again without `proposed` (`sendCited`, lib/run-citation.mjs),
+//     so its facts are stored as the server settles them, not held;
 //   - SessionStart counts what waits and adds one "needs attention" line, never
 //     a question (`captureReviewItems`, `attentionItem`);
 //   - a Stop sends at most one line a session that ends with a trigger phrase

@@ -776,7 +776,9 @@ async def test_a_credential_source_never_enters_a_digest(monkeypatch: pytest.Mon
         user_id=source.user_id,
         session_id=source.session_id,
     )
-    state = SimpleNamespace(written=[{"memory_id": source.memory_id, "version": source.version}])
+    state = SimpleNamespace(
+        written=[{"memory_id": source.memory_id, "version": source.version}], apart=frozenset()
+    )
     await session_summary._write_session_summary(inp, state)
     vector.assert_not_awaited()
     ch.insert.assert_not_awaited()

@@ -1045,11 +1045,12 @@ where no read serves one, that is every kept save, but for Haystack, whose get b
 reads its kept documents back at every setting. At `"own"` and `True` it is a save kept
 in another namespace, or under another user than the store reads under: `Session`
 compares the session's user, since `resume()` packs a flush's memories under it, and the
-LangGraph store, the OpenAI Agents session and Agno compare the namespace alone. The
-warning names the first line outside the SDK that led to the save, which a `SyncAgent`
+LangGraph store and Agno compare the namespace alone. The warning names the first line outside the SDK that led to the save, which a `SyncAgent`
 raises in the thread that made the call once it returns, and the default `warnings`
 filter shows it once for each message and line
 ([stores, sessions and chat memories](../features/integrations/frameworks.md#stores-sessions-and-chat-memories)).
+The OpenAI Agents session warns of nothing: an addition after a read of per-item content
+in the run raises `ValidationError` (`per_item_append`) and stores nothing.
 A store of your own makes the same check with
 `loom.per_item.kept_elsewhere(answer, namespace, setting, user_id=None)`, the `withheld`
 of each row the answer kept where it does not read it back, and warns as the stores do

@@ -96,7 +96,8 @@ _LAST_DAY = TTL_DAYS - 1  # not a setting: follows the table's TTL
 _DROP_PER_PASS = 500  # not a setting: the rest are dropped on the next passes
 _SWEEP_PER_PASS = 1000  # not a setting: the rest are deleted on the next passes
 
-# Who queued a row: N-1 stores the enqueuer only in the payload; new rows use the column.
+# Who queued a row: the column, else the payload's stamp, the only one a row queued
+# before migration 073 added the column holds.
 _ENQUEUER = "if(enqueued_by != '', enqueued_by, JSONExtractString(payload, 'enqueued_by'))"
 
 # Columns of the queue table, in insert order. A new column belongs here AND in
@@ -971,6 +972,52 @@ async def pending_count(
         params=params,
     )
     return int((row or {}).get("n") or 0)
+
+
+async def session_waiting(
+    org: str,
+    namespace: str,
+    agent: str,
+    user_id: str,
+    session_id: str,
+    *,
+    enqueued_by: str,
+    ch: Any | None = None,
+) -> bool:
+    """Whether `enqueued_by` queued a batch of this identity's session not yet extracted
+    (pending, running or held): the queue extracts a session's windows oldest first, so a
+    later window extracted in its request would land before them. Another principal's
+    batches are left out, as the status reads leave them out (`list_own_status`), so the
+    answer does not say whether any exist."""
+    from server.core.ch import get_client
+
+    if pg.enabled():
+        return await pg_jobs.session_open(
+            org, namespace, agent, user_id, session_id, enqueued_by=enqueued_by
+        )
+    # The column, not `_ENQUEUER`, so no window's payload is read: this build and the one
+    # before it, the builds a rolling upgrade runs side by side, stamp the column on every
+    # row they queue; only a row queued before migration 073 lacks it.
+    row = await (ch or get_client()).query_one(
+        f"""
+        SELECT 1 AS waiting
+        FROM {TABLE} FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}} AND agent = {{agent:String}}
+          AND user_id = {{uid:String}} AND session_id = {{sid:String}}
+          AND status IN {{waiting:Array(String)}} AND enqueued_by = {{by:String}}
+        LIMIT 1
+        """,
+        params={
+            "org": org,
+            "ns": namespace,
+            "agent": agent,
+            "uid": user_id,
+            "sid": session_id,
+            "waiting": list(WAITING),
+            "by": enqueued_by,
+        },
+    )
+    return row is not None
 
 
 def named_agent(agent: str | None) -> str | None:

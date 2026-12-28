@@ -27,7 +27,7 @@ async def _digest_sources(
     rows, to the fact and character caps. A session handed off in several calls
     therefore ends with the digest one call holding all of it builds: its earliest
     facts. A call that names no session has no session's digest to keep and builds its
-    own."""
+    own. A row this call stored apart for its label (`state.apart`) is never a source."""
     import server.memory.store as memory_repo
     from server.memory.store.summary_sources import stored_session_digest
 
@@ -67,7 +67,8 @@ async def _digest_sources(
             break
         memory_id = str(written.get("memory_id") or "")
         version = int(written.get("version") or 0)
-        if not memory_id or not version:
+        # A row stored apart for its label is not every reader's, and the digest is.
+        if not memory_id or not version or written.get("memory_key") in state.apart:
             continue
         source = await memory_repo.get_by_id(
             memory_id,
