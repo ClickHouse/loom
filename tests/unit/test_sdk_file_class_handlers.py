@@ -283,3 +283,58 @@ def test_a_report_can_describe_a_code_as_input() -> None:
     query = "Our reader accepts characters after a valid code. " + _CHECKS
     _check(query, _CATCH, _PATTERN, _PAIR)
     _check("The source code must be included. " + _CHECKS, _CATCH, _PATTERN, ())
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        'value = "constant"',
+        "if value:\n            return True\n        else:\n            return False",
+        "if (True): return value",
+    ],
+)
+def test_prefix_requires_an_unchanged_input_and_reachable_check(before: str) -> None:
+    changed = _PATTERN.replace("if self.pattern", before + "\n        if self.pattern")
+    _check(_CHECKS, _CATCH, changed, ())
+
+
+def test_a_parenthesized_false_guard_cannot_supply_the_check() -> None:
+    changed = _PATTERN.replace(
+        "if self.pattern", "if (False):\n            if self.pattern"
+    ).replace("            raise", "                raise")
+    _check(_CHECKS, _CATCH, changed, ())
+
+
+@pytest.mark.parametrize("auxiliary", ["does not", "doesn't", "doesn’t", "didn't"])
+def test_a_negated_report_cannot_supply_the_handler(auxiliary: str) -> None:
+    _check(f"The reader {auxiliary} report invalid UTF-8. " + _CHECKS, _CATCH, _PATTERN, ())
+
+
+def test_no_reader_is_needed_when_a_class_has_no_indexed_method() -> None:
+    sources = {_PAIR[0]: "class Reader:\n    pass\n", _PAIR[1]: _PATTERN}
+    catalog = _catalog(_listing(sources))
+    assert not catalog.source_paths_for(_CHECKS, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize("oversized", [False, True])
+def test_unavailable_checks_preserve_compound_names(
+    oversized: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sources = {
+        _PAIR[0]: _COPY.replace("Importer", "BlobImporter"),
+        _PAIR[1]: _RETRY.replace("Record", "LogRecord"),
+    }
+    query = _READING.replace("Importer", "BlobImporter").replace("Record", "LogRecord")
+    if oversized:
+        for i in range(4):
+            sources[f"lib/auxiliary{i}.py"] = "#" * (256 * 1024)
+    else:
+        monkeypatch.setattr("loom.file_behaviors._parser", lambda _: None)
+    catalog = _catalog(_listing(sources))
+    eager = catalog.with_sources(sources, expected_commit=_COMMIT)
+    reader = Mock(side_effect=AssertionError)
+    lazy = catalog.defer_sources(reader, expected_commit=_COMMIT)
+    assert eager and lazy
+    for owner in (catalog, eager, lazy):
+        assert owner.shortlist(query, expected_commit=_COMMIT) == _PAIR
+    reader.assert_not_called()

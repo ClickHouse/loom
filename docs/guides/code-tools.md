@@ -346,7 +346,9 @@ Call `shortlist(question, expected_commit=checkout_sha)` on the result as
 above. Named declarations usually take precedence. In a Python-only catalog,
 the source index checks the operands for a default path built from a root
 and a field even when a filename matches. It also verifies supported pairs
-of constructor questions even when both class names identify files. If the
+of constructor questions even when both class names identify files.
+For a supported decoding pair, this check takes precedence when the
+optional Python parser is available and the catalog is at most 1 MiB. If the
 catalog abstains, the source index can suggest files for a question
 of up to 256 ASCII characters. It compares whole files, 48-term passages
 and declarations.

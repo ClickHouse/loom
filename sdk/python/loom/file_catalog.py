@@ -11,6 +11,7 @@ from typing import Any
 
 from loom import file_class_handlers, file_class_operands, file_encoders, file_path_builders
 from loom.file_annotations import names_annotation
+from loom.file_behaviors import _available
 from loom.file_callback_recovery import needs_recovery
 from loom.file_class_questions import request as class_question
 from loom.file_conflicts import diagnostic_names
@@ -350,9 +351,10 @@ class FileCatalog:
         paths = self.shortlist(query, expected_commit=self.commit)
         if paths:
             command = source_command(query, self._owners)
-            if file_class_operands.needs_verification(
-                self, command
-            ) or file_class_handlers.needs_verification(self, command):
+            if file_class_operands.needs_verification(self, command) or (
+                file_class_handlers.needs_verification(self, command)
+                and _available(self) is not None
+            ):
                 return ()
         return paths
 

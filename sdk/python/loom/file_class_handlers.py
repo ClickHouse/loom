@@ -2,14 +2,22 @@
 
 from __future__ import annotations
 
+import ast
 import re
 from collections import Counter
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, NamedTuple
 
+from loom.file_class_operands import _barriers
 from loom.file_intent import sentences, simple_report
-from loom.file_scoped_pairs import directories_agree, indexed_class, restricted_location
+from loom.file_scoped_pairs import (
+    directories_agree,
+    indexed_class,
+    indexed_method,
+    restricted_location,
+)
 from loom.file_selection import _EXCLUSION, _OTHER_INTENT, _OTHER_OWNER, _locations, class_request
-from loom.file_validators import _digest
+from loom.file_validators import _bindings, _digest, _name
 
 if TYPE_CHECKING:
     from tree_sitter import Node
@@ -74,6 +82,7 @@ def _report(text: str) -> bool:
     return bool(
         simple_report(text)
         and not class_request(text)
+        and not re.search(r"n't\b", text, re.I)
         and not restricted_location(text)
         and not _OTHER_INTENT.search(text)
         and not re.search(r"\b(?:never|not|no|cannot|can't|ignore[sd]?)\b", text, re.I)
@@ -151,6 +160,13 @@ def request(catalog: FileCatalog, query: str) -> Request | None:
                 or not b
                 or a.path == b.path
                 or not all(m.path.endswith(".py") for m in catalog._modules)
+                or not all(
+                    any(
+                        indexed_method(owner, label, rows)
+                        for label, rows in catalog._owners.items()
+                    )
+                    for owner in (a, b)
+                )
                 or not directories_agree(catalog, query, a.path, b.path)
                 or not _locations(locations, (a.path, b.path))
             ):
@@ -161,112 +177,96 @@ def request(catalog: FileCatalog, query: str) -> Request | None:
     return None
 
 
-# Match individual parsed statements. A literal or a nested function must never
-# establish a method's action.
-_READ = re.compile(rb"([a-zA-Z_]\w*)\.([a-z]+)\s*=\s*\1\.[a-zA-Z_]\w*\.\2")
-_TEST = re.compile(rb"self\.(?:pattern|regex|regexp|expression)\.match\(\s*\w+\s*\)\s+is\s+None")
-_DECODE = re.compile(rb"(\w+)\s*=\s*self\.([a-z]+)\.decode\(\s*['\"]([a-zA-Z0-9_-]+)['\"]\s*\)")
-_RAISE = re.compile(
-    rb"raise\s+(?:\w+\.)*\w+\(\s*['\"]invalid_([a-zA-Z0-9_-]+)['\"]\s*\)(?:\s+from\s+\w+)?"
-)
+_COPY = re.compile(rb"\b(\w+)\.([a-z]+)\s*=\s*\1\.\w+\.\2\b")
+_ERROR = re.compile(r"invalid_([a-zA-Z0-9_-]+)")
 
 
-def _single(block: Node | None) -> Node | None:
-    if not block or block.type != "block":
-        return None
-    statements = [v for v in block.named_children if v.type != "comment"]
-    return statements[0] if len(statements) == 1 else None
-
-
-def _method(node: Node) -> Node | None:
-    """Do not credit a statement after an unconditional exit in its own block."""
-    while parent := node.parent:
-        if parent.type == "function_definition":
-            return parent
-        if parent.type == "block":
-            if parent.named_child_count > 128:
-                return None
-            prior = node.prev_named_sibling
-            while prior:
-                if prior.type in {
-                    "return_statement",
-                    "raise_statement",
-                    "break_statement",
-                    "continue_statement",
-                }:
-                    return None
-                prior = prior.prev_named_sibling
-            guard = parent.parent
-            if (
-                guard
-                and guard.type == "if_statement"
-                and (test := guard.child_by_field_name("condition"))
-            ):
-                if test.type in {"false", "none", "integer"}:
-                    return None
-        node = parent
-    return None
-
-
-def _input(fn: Node, test: Node) -> bool:
-    call = test.named_child(0)
-    args = call.child_by_field_name("arguments") if call else None
-    value = args.named_child(0) if args else None
-    params = fn.child_by_field_name("parameters")
-    if not value or value.type != "identifier" or not params or value.text == b"self":
-        return False
-    for entry in params.named_children:
-        if entry.type == "typed_parameter":
-            entry = entry.named_children[0]
-        if entry.type == "identifier" and entry.text == value.text:
-            return True
+def _prefix(step: ast.If, args: set[str]) -> bool:
+    match step.test, step.body:
+        case (
+            ast.Compare(
+                ast.Call(
+                    ast.Attribute(ast.Attribute(ast.Name("self"), pattern), "match"),
+                    [ast.Name(value)],
+                    [],
+                ),
+                [ast.Is()],
+                [ast.Constant(None)],
+            ),
+            [ast.Raise()],
+        ):
+            return value in args and pattern in {"pattern", "regex", "regexp", "expression"}
     return False
 
 
-def evidence(node: Node) -> tuple[bytes, ...]:
-    if node.type == "assignment":
-        if (
-            node.end_byte - node.start_byte < 256
-            and (copy := _READ.fullmatch(node.text or b""))
-            and _method(node)
-        ):
-            return (_digest("copy:" + copy[2].decode()),)
+def _decode(step: ast.stmt) -> tuple[str, str, str] | None:
+    match step:
+        case ast.Assign(
+            [ast.Name(local)],
+            ast.Call(
+                ast.Attribute(ast.Attribute(ast.Name("self"), field), "decode"),
+                [ast.Constant(str() as codec)],
+                [],
+            ),
+        ) if re.fullmatch(_CODEC, codec):
+            return local, field, _codec(codec)
+    return None
+
+
+def _handling(step: ast.Try) -> Iterator[bytes]:
+    if step.finalbody or step.orelse or len(step.handlers) != 1 or len(step.body) != 1:
+        return
+    handler = step.handlers[0]
+    if _name(handler.type) != "UnicodeDecodeError" or len(handler.body) != 1:
+        return
+    source, result = step.body[0], handler.body[0]
+    match source, result:
+        case ast.Return(ast.Call()), ast.Raise(ast.Call(_, [ast.Constant(str() as tag)], [])):
+            if error := _ERROR.fullmatch(tag):
+                yield _digest("raise:")
+                yield _digest("raise:" + _codec(error[1]))
+            return
+    first, second = _decode(source), _decode(result)
+    if first and second and first[:2] == second[:2] and first[2] != second[2]:
+        yield _digest(f"retry:{first[1]}:{first[2]}")
+
+
+def _actions(fn: ast.FunctionDef) -> Iterator[bytes]:
+    bindings = _bindings(fn, namespace_only=True)
+    args = {a.arg for a in (*fn.args.args[1:], *fn.args.kwonlyargs) if bindings[a.arg] == 1}
+    exits = _barriers(fn.body)
+    pending = [fn.body]
+    while pending:
+        for step in pending.pop():
+            if step in exits:
+                break
+            match step:
+                case ast.If():
+                    if _prefix(step, args):
+                        yield _digest("match")
+                    pending.extend([step.body, step.orelse])
+                case ast.Assign(
+                    [ast.Attribute(ast.Name(local), field)],
+                    ast.Attribute(ast.Attribute(ast.Name(receiver), _), source),
+                ) if local == receiver and field == source:
+                    yield _digest("copy:" + field)
+                case ast.Try() if not bindings["UnicodeDecodeError"]:
+                    yield from _handling(step)
+
+
+def evidence(method: Node) -> tuple[bytes, ...]:
+    """Parse a verified direct method once, only for relevant control flow."""
+    if method.end_byte - method.start_byte > 65536:
         return ()
-    if node.type == "if_statement":
-        test = node.child_by_field_name("condition")
-        if test and test.type == "comparison_operator" and _TEST.fullmatch(test.text or b""):
-            failure = _single(node.child_by_field_name("consequence"))
-            if (
-                failure
-                and failure.type == "raise_statement"
-                and (fn := _method(node))
-                and _input(fn, test)
-            ):
-                return (_digest("match"),)
+    text = method.text or b""
+    if b"UnicodeDecodeError" not in text and b".match" not in text and not _COPY.search(text):
         return ()
-    children = [c for c in node.named_children if c.type != "comment"]
-    if len(children) != 2 or children[1].type != "except_clause":
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError, OverflowError):
         return ()
-    body, handler = children
-    exception = handler.child_by_field_name("value")
-    if not exception or not re.fullmatch(rb"UnicodeDecodeError(?: as \w+)?", exception.text or b""):
+    if len(tree.body) != 1 or not isinstance(fn := tree.body[0], ast.FunctionDef):
         return ()
-    source = _single(body)
-    result = _single(handler.named_children[-1])
-    if not source or not result or not _method(node):
+    if not fn.args.args or fn.args.args[0].arg != "self" or fn.args.posonlyargs:
         return ()
-    if result.type == "raise_statement" and (error := _RAISE.fullmatch(result.text or b"")):
-        if source.type == "return_statement" and any(
-            c.type == "call" for c in source.named_children
-        ):
-            return _digest("raise:"), _digest("raise:" + _codec(error[1].decode()))
-    initial = _DECODE.fullmatch(source.text or b"")
-    retry = _DECODE.fullmatch(result.text or b"")
-    if not initial or not retry or initial.groups()[:2] != retry.groups()[:2]:
-        return ()
-    if not all(re.fullmatch(_CODEC, item[3].decode()) for item in (initial, retry)):
-        return ()
-    codec = _codec(initial[3].decode())
-    if codec == _codec(retry[3].decode()):
-        return ()
-    return (_digest(f"retry:{initial[2].decode()}:{codec}"),)
+    return tuple(_actions(fn))

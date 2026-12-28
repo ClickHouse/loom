@@ -239,7 +239,6 @@ class _MethodActions:
         self.rejections: list[file_scoped_pairs.Rejection] = []
         self.invocations: dict[Node, tuple[_Words, tuple[_Words, ...]]] = {}
         self.reordered: list[file_scoped_pairs.MappingKey] = []
-        self.handlers: list[bytes] = []
         self.condition_operands: list[_Words] = []
 
     def observe(self, node: Node, words: Callable[[str], _Words], *, condition: bool) -> None:
@@ -249,8 +248,6 @@ class _MethodActions:
             and (not node.parent or node.parent.type != "attribute")
         ):
             self.condition_operands.append(file_class_questions.operand(node, words))
-        if node.type in {"try_statement", "assignment", "if_statement"}:
-            self.handlers.extend(file_class_handlers.evidence(node))
         if node.type == "raise_statement" and (check := file_scoped_pairs.rejection(node, words)):
             self.rejections.append(check)
         elif node.type == "assignment":
@@ -355,7 +352,7 @@ def _branch(
                     if (pair := file_class_questions.key_domain(guard, words))
                 ),
                 condition_operands=tuple(actions.condition_operands),
-                handlers=tuple(actions.handlers),
+                handlers=file_class_handlers.evidence(fn),
                 invocations=tuple(actions.invocations.values()),
                 observations=tuple(
                     call
