@@ -520,7 +520,9 @@ instance attribute. For a constructor that parses only strings, the
 suggestion applies to the string branch. Other branches may copy an
 existing value. The parser must return a `NamedTuple` defined in its
 module. When the parser reads keyword options, the constructor must
-forward them. Check the input to see which value the parser got.
+forward them. The client checks direct writes and simple comparisons
+against literal keys. Inspect the source for computed keys, changes in
+helpers and the values passed at runtime.
 
 For a Python helper that returns an argument to a second call, name
 the input and both operations. For example, “The thumbnail image looks

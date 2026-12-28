@@ -213,22 +213,29 @@ def _write(fn: ast.FunctionDef, receiver: str) -> str:
     return ""
 
 
-def _option_keys(steps: list[ast.stmt], mapping: str) -> set[str]:
-    """The constructor and the parser can both introduce additional options."""
-    return {
-        node.slice.value
-        for step in steps
-        for node in ast.walk(step)
-        if isinstance(node, ast.Subscript)
-        and isinstance(node.ctx, ast.Store)
-        and _name(node.value) == mapping
-        and isinstance(node.slice, ast.Constant)
-        and isinstance(node.slice.value, str)
-    }
+def _option_keys(
+    steps: list[ast.stmt],
+    mapping: str,
+    initial: set[str],
+) -> dict[str, int]:
+    """Record the first possible introduction of each literal key."""
+    keys = dict.fromkeys(initial, 0)
+    for step in steps:
+        for node in ast.walk(step):
+            if (
+                isinstance(node, ast.Subscript)
+                and isinstance(node.ctx, ast.Store)
+                and _name(node.value) == mapping
+                and isinstance(node.slice, ast.Constant)
+                and isinstance(node.slice.value, str)
+            ):
+                key = node.slice.value
+                keys[key] = min(keys.get(key, node.lineno), node.lineno)
+    return keys
 
 
-def _key_rejected(loop: ast.For, mapping: str, field: str) -> bool:
-    """For a literal key list, inspect the arm selected by the requested option."""
+def _key_rejected(loop: ast.For, mapping: str, keys: Mapping[str, int]) -> bool:
+    """A loop can reject any option that reaches it, including one set by the caller."""
     match loop.target, loop.iter:
         case ast.Name(key), ast.Name(receiver) if receiver == mapping:
             pass
@@ -242,6 +249,7 @@ def _key_rejected(loop: ast.For, mapping: str, field: str) -> bool:
             pass
         case _:
             return False
+    supplied = {name for name, line in keys.items() if line <= loop.lineno}
     for step in loop.body:
         if not isinstance(step, (ast.If, ast.Assert)):
             continue
@@ -255,37 +263,48 @@ def _key_rejected(loop: ast.For, mapping: str, field: str) -> bool:
                     items = list(values.elts)
                 else:
                     continue
-                present = any(isinstance(v, ast.Constant) and v.value == field for v in items)
-                matches = present == isinstance(op, ast.In)
+                literals = {
+                    v.value
+                    for v in items
+                    if isinstance(v, ast.Constant) and isinstance(v.value, str)
+                }
             case ast.Compare(
                 ast.Name(name), [ast.Eq() | ast.NotEq() as op], [ast.Constant(str() as value)]
+            ) | ast.Compare(
+                ast.Constant(str() as value), [ast.Eq() | ast.NotEq() as op], [ast.Name(name)]
             ) if name == key:
-                matches = (value == field) == isinstance(op, ast.Eq)
+                literals = {value}
             case _:
                 continue
+        yes = not supplied.isdisjoint(literals)
+        no = not supplied.issubset(literals)
+        if isinstance(op, (ast.NotEq, ast.NotIn)):
+            yes, no = no, yes
         if isinstance(step, ast.Assert):
-            if not matches:
+            if no:
                 return True
-        elif any(isinstance(n, ast.Raise) for n in (step.body if matches else step.orelse)):
+        elif (yes and any(isinstance(n, ast.Raise) for n in step.body)) or (
+            no and any(isinstance(n, ast.Raise) for n in step.orelse)
+        ):
             return True
     return False
 
 
-def _rejects_options(node: ast.AST, mapping: str, field: str) -> bool:
+def _rejects_options(node: ast.AST, mapping: str, keys: Mapping[str, int]) -> bool:
     # A direct raise rejects the mapping. A nested loop may instead check types.
     if not isinstance(node, (ast.If, ast.Assert, ast.For, ast.While)):
         return False
     term = node.iter if isinstance(node, ast.For) else node.test
     if not any(_name(n) == mapping for n in ast.walk(term)):
         return False
-    if isinstance(node, ast.For) and _key_rejected(node, mapping, field):
+    if isinstance(node, ast.For) and _key_rejected(node, mapping, keys):
         return True
     return isinstance(node, ast.Assert) or any(
         isinstance(child, ast.Raise) for child in (*node.body, *node.orelse)
     )
 
 
-def _changes(steps: list[ast.stmt], mapping: str, field: str, writes: set[str]) -> bool:
+def _changes(steps: list[ast.stmt], mapping: str, field: str, writes: Mapping[str, int]) -> bool:
     """Check the path where the component is supplied without other options."""
     pending: list[ast.AST] = list(steps)
     while pending:
@@ -300,10 +319,10 @@ def _changes(steps: list[ast.stmt], mapping: str, field: str, writes: set[str]) 
                 return True
             case ast.If(
                 ast.Compare(ast.Constant(str() as key), [ast.In()], [ast.Name(receiver)]), _, other
-            ) if receiver == mapping and key != field and key not in writes:
+            ) if receiver == mapping and (key not in writes or writes[key] > node.lineno):
                 pending.extend(other)
                 continue
-            case _ if _rejects_options(node, mapping, field):
+            case _ if _rejects_options(node, mapping, writes):
                 return True
             case ast.Subscript(ast.Name(receiver), index, ast.Store() | ast.Del()) if (
                 receiver == mapping
@@ -380,14 +399,16 @@ def _input(
         or field in {a.arg for a in (*init.args, *init.kwonlyargs)}
     ):
         return False
-    writes = _option_keys(setup, init.kwarg.arg) | _option_keys(before, fn.args.kwarg.arg)
-    if _changes(setup, init.kwarg.arg, field, writes) or _changes(
-        before, fn.args.kwarg.arg, field, writes
+    sent = _option_keys(setup, init.kwarg.arg, {field})
+    steps = _body(fn)[:-1]
+    received = _option_keys(steps, fn.args.kwarg.arg, set(sent))
+    if _changes(setup, init.kwarg.arg, field, sent) or _changes(
+        before, fn.args.kwarg.arg, field, received
     ):
         return False
     # A later guard can still reject the call, even after the slot is computed.
-    for step in _body(fn)[len(before) + 1 : -1]:
-        if any(_rejects_options(n, fn.args.kwarg.arg, field) for n in ast.walk(step)):
+    for step in steps[len(before) + 1 :]:
+        if any(_rejects_options(n, fn.args.kwarg.arg, received) for n in ast.walk(step)):
             return False
     # A mapping lookup must distinguish an empty value from a missing one.
     for step in before:

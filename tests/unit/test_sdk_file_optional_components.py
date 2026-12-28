@@ -37,6 +37,15 @@ class Destination:
             path += "#" + self.parts.fragment
         return path.encode("ascii")
 """
+_FROM_OPTIONS = _VALUES.replace(
+    "def parse_address(fragment):",
+    "def parse_address(path, **opts):\n"
+    "    defaults = {'fragment': None}\n"
+    "    fragment = opts.get('fragment', defaults['fragment'])",
+)
+_FORWARD = _RENDER.replace("self, name", "self, name, **options").replace(
+    "parse_address(name)", "parse_address(name, **options)"
+)
 _FILES = {_WRITER: _RENDER, _LOADER: _VALUES}
 _LINKS = ((0, 1, 1, 1),)
 _EXPECT = (_LOADER, _WRITER)
@@ -298,16 +307,9 @@ def test_an_early_constructor_return_can_skip_the_parser() -> None:
 
 
 def test_a_constant_mapping_cannot_supply_an_unsent_option() -> None:
-    source = _VALUES.replace(
-        "def parse_address(fragment):",
-        "def parse_address(path, **opts):\n"
-        "    defaults = {'fragment': None}\n"
-        "    fragment = opts.get('fragment', defaults['fragment'])",
-    )
+    source = _FROM_OPTIONS
     _check({**_FILES, _LOADER: source}, _QUERY, (), links=_LINKS)
-    writer = _RENDER.replace("self, name", "self, name, **options").replace(
-        "parse_address(name)", "parse_address(name, **options)"
-    )
+    writer = _FORWARD
     _check({_WRITER: writer, _LOADER: source}, _QUERY, _EXPECT, links=_LINKS)
     captured = writer.replace("name, **options):", "name, fragment=None, **options):")
     _check({_WRITER: captured, _LOADER: source}, _QUERY, (), links=_LINKS)
@@ -331,15 +333,8 @@ def test_a_constant_mapping_cannot_supply_an_unsent_option() -> None:
     ],
 )
 def test_the_call_and_the_parser_must_keep_the_supplied_option(mutation: str) -> None:
-    read = _VALUES.replace(
-        "def parse_address(fragment):",
-        "def parse_address(path, **opts):\n"
-        "    defaults = {'fragment': None}\n"
-        "    fragment = opts.get('fragment', defaults['fragment'])",
-    )
-    writer = _RENDER.replace("self, name", "self, name, **options").replace(
-        "parse_address(name)", "parse_address(name, **options)"
-    )
+    read = _FROM_OPTIONS
+    writer = _FORWARD
     changed = writer.replace("self.parts =", mutation + "\n        self.parts =")
     _check({_WRITER: changed, _LOADER: read}, _QUERY, (), links=_LINKS)
     before = read.replace(
@@ -449,9 +444,7 @@ def test_a_key_inserted_before_the_guard_can_enable_a_destructive_branch(caller:
         "    defaults = {'fragment': None}\n"
         "    fragment = opts.get('fragment', defaults['fragment'])",
     )
-    writer = _RENDER.replace("self, name", "self, name, **options").replace(
-        "parse_address(name)", "parse_address(name, **options)"
-    )
+    writer = _FORWARD
     if caller:
         writer = writer.replace("self.parts =", "options['path'] = name\n        self.parts =")
     else:
@@ -461,15 +454,8 @@ def test_a_key_inserted_before_the_guard_can_enable_a_destructive_branch(caller:
 
 @pytest.mark.parametrize("reject", ["if opts: raise TypeError()", "assert not opts"])
 def test_rejection_after_conversion_can_prevent_the_parser_from_returning(reject: str) -> None:
-    read = _VALUES.replace(
-        "def parse_address(fragment):",
-        "def parse_address(path, **opts):\n"
-        "    defaults = {'fragment': None}\n"
-        "    fragment = opts.get('fragment', defaults['fragment'])",
-    ).replace("return Fields", f"{reject}\n    return Fields")
-    writer = _RENDER.replace("self, name", "self, name, **options").replace(
-        "parse_address(name)", "parse_address(name, **options)"
-    )
+    read = _FROM_OPTIONS.replace("return Fields", f"{reject}\n    return Fields")
+    writer = _FORWARD
     _check({_WRITER: writer, _LOADER: read}, _QUERY, (), links=_LINKS)
 
 
@@ -484,18 +470,14 @@ def test_rejection_after_conversion_can_prevent_the_parser_from_returning(reject
         "assert key in {'fragment', 'path'}",
         "if key == 'query': raise TypeError(key)",
         "if key != 'fragment': raise TypeError(key)",
+        "if 'query' == key: raise TypeError(key)",
+        "if 'fragment' != key: raise TypeError(key)",
     ],
 )
 def test_key_validation_must_allow_the_supplied_component(target: str, condition: str) -> None:
-    read = _VALUES.replace(
-        "def parse_address(fragment):",
-        "def parse_address(path, **opts):\n"
-        "    defaults = {'fragment': None}\n"
-        "    fragment = opts.get('fragment', defaults['fragment'])",
-    )
-    writer = _RENDER.replace("self, name", "self, name, **options").replace(
-        "self.parts = parse_address(name)",
-        f"for {target}:\n            {condition}\n        self.parts = parse_address(name, **options)",
+    read = _FROM_OPTIONS
+    writer = _FORWARD.replace(
+        "self.parts =", f"for {target}:\n            {condition}\n        self.parts ="
     )
     _check({_WRITER: writer, _LOADER: read}, _QUERY, _EXPECT, links=_LINKS)
     rejected = (
@@ -504,3 +486,26 @@ def test_key_validation_must_allow_the_supplied_component(target: str, condition
         else condition.replace("fragment", "query")
     )
     _check({_WRITER: writer.replace(condition, rejected), _LOADER: read}, _QUERY, (), links=_LINKS)
+
+
+@pytest.mark.parametrize("post_conversion", [True, False])
+def test_a_rejected_sibling_option_can_also_stop_the_parse(post_conversion: bool) -> None:
+    read = _FROM_OPTIONS
+    writer = _FORWARD.replace("self.parts =", "options['format'] = 'ascii'\n        self.parts =")
+    guard = "if key not in ('path', 'fragment'): raise TypeError(key)"
+    if post_conversion:
+        read = read.replace(
+            "return Fields", f"for key in opts:\n        {guard}\n    return Fields"
+        )
+    else:
+        writer = writer.replace(
+            "self.parts =", f"for key in options:\n            {guard}\n        self.parts ="
+        )
+    _check({_WRITER: writer, _LOADER: read}, _QUERY, (), links=_LINKS)
+    accepted = guard.replace("'path'", "'format'")
+    _check(
+        {_WRITER: writer.replace(guard, accepted), _LOADER: read.replace(guard, accepted)},
+        _QUERY,
+        _EXPECT,
+        links=_LINKS,
+    )
