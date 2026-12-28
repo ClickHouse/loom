@@ -1983,7 +1983,7 @@ async def test_a_late_snippet_does_not_inherit_the_first_events_date(
     result = await _run(search_env, query="roll back", snippet_chars=40, bodies="excerpt")
     assert "Tomorrow we roll back." in result.results[0].content_excerpt
 
-    value = "Yesterday we deployed. " + "Details. " * 175 + "Tomorrow we roll back."
+    value = "Yesterday (on 2024-05-13) we deployed. " + "Details. " * 175 + "Tomorrow we roll back."
     hold(value)
 
     async def bodies(identity, keys, **kwargs):

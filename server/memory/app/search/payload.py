@@ -78,6 +78,8 @@ def _resolve_relative_words(hits: list[Any]) -> None:
             # facts. The write-time note carries the session-relative words.
             new = resolve_relative_phrase(text, anchor)
             if new != text:
+                if len(text) >= EXCERPT_LIMIT and isinstance(h, _MemorySearchHit):
+                    h._clipped_before_dates = True
                 h.content_excerpt = new
         except Exception as exc:  # noqa: BLE001 — a rendering nicety never breaks a search
             degradations.partial("memory.search", "relative_dates_unresolved", exc)
@@ -651,7 +653,7 @@ async def _apply_snippets(
     clipped = [
         h
         for h in eligible
-        if len(h.content_excerpt) >= EXCERPT_LIMIT
+        if (len(h.content_excerpt) >= EXCERPT_LIMIT or h._clipped_before_dates)
         and h._row_identity is not None
         and not h._row_chunk
         and not h.governed

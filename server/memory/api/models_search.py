@@ -833,6 +833,8 @@ class _MemorySearchHit(
     _scope_tags: tuple[str, ...] | None = None
     # Private, what `pg_validation` checks. The set chunk whose passage the hit shows.
     _row_chunk: ChunkRef | None = None
+    # Resolving a date can shorten the clip before a context pack selects a snippet.
+    _clipped_before_dates: bool = False
     # A record hit's memory as the record names it, private: the deep pass of memory.ask
     # and `bodies="source"` read that memory's turns. None on every other plane.
     _record_parent: RecordParent | None = None
