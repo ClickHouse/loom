@@ -3036,7 +3036,8 @@ before it starts and keeps that window:
 
    On success it prints the `compatibility` value to pin: the line of the oldest release
    the replicas run, such as `26.8`, and that release, which `loom upgrade window --from`
-   takes.
+   takes. In a roll from a line before 26.12 to 26.12 or later it also prints the
+   `join_algorithm` list to set beside it.
 
 3. Set `compatibility` to that line in the settings profile of the user Loom connects as,
    or in a profile it inherits, on every replica, before the first one restarts on the new
@@ -3044,7 +3045,7 @@ before it starts and keeps that window:
    stored profiles. In a roll from a line before 26.12 to 26.12 or later, also set
    `join_algorithm` to `direct,parallel_hash,hash` there, as the check prints: 26.12 renamed
    the algorithm `ie_join`, and under the pin a new replica sends the new name, which an
-   older one refuses. Remove it once every replica runs the new release.
+   older one refuses. Keep it as long as the pin, since a rollback mixes the releases again.
 4. Upgrade the replicas one at a time. While their releases differ, `loom upgrade window`
    fails for each replica whose profile lacks the pin. Parts written during the roll stay
    readable by both releases.
@@ -3052,7 +3053,8 @@ before it starts and keeps that window:
    `loom upgrade window --from <release rolled from>` answers
    `keep compatibility = '<line>' until <time>`, and fails if the pin was lifted, or raised
    past the line rolled from, inside the window, after which a rollback is a restore. Once
-   it answers `lift compatibility now`, remove the setting from the profile. A replica
+   it answers `lift compatibility now`, remove the setting from the profile, with the
+   `join_algorithm` list of step 3 where it was set. A replica
    restarted on the same release only moves the end of the window later. Without `--from`,
    a pin at the running line is not taken for a kept one: it keeps a downgrade within that
    line, as after a patch upgrade, and none to an older line, so the command says so
@@ -3899,7 +3901,8 @@ that pass's window ([rolling upgrades](../architecture/rolling-upgrades.md), rul
 A ClickHouse release rolls back by binary only inside its compatibility window: until 24
 hours after the last replica ran it, while the profile Loom's user reads pins
 `compatibility` to the older line (`loom upgrade window` says which). Restart each replica
-on the older release, and keep the pin until every replica runs it. Past the
+on the older release, and keep the pin, with its `join_algorithm` list where the roll set
+one, until every replica runs it. Past the
 window, or after the pin was lifted, parts may use what the older release cannot read: a
 rollback is a restore of the native backups into a ClickHouse on the older release
 ([restoring native backups](./backup-and-recovery.md#restoring-native-backups)), which

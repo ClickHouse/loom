@@ -200,9 +200,8 @@ def check_lines(
         if renames_join(oldest, target):
             lines.append(
                 f"during the roll, also set join_algorithm = '{ROLL_JOIN_ALGORITHM}' in that "
-                "profile, and remove it once every replica runs "
-                f"{target}: before {INEQUALITY_JOIN_LINE} a replica refuses the name a newer "
-                "one sends for ie_join"
+                "profile, and remove it only together with compatibility: before "
+                f"{INEQUALITY_JOIN_LINE} a replica refuses the name a newer one sends for ie_join"
             )
     return lines, int(failed)
 

@@ -204,6 +204,8 @@ def test_a_roll_across_the_join_rename_names_the_list_both_releases_read(
     assert code == 0, _failed(lines)
     listed = f"set join_algorithm = '{uc.ROLL_JOIN_ALGORITHM}' in that profile"
     assert (listed in lines[-1]) is named
+    # A rollback inside the pin's window mixes the releases again.
+    assert ("remove it only together with compatibility" in lines[-1]) is named
 
 
 def test_the_mixed_pair_pins_the_join_list_the_check_prints() -> None:
