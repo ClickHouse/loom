@@ -16,6 +16,7 @@ from loom.file_scoped_pairs import (
     directories_agree,
     indexed_class,
     indexed_method,
+    supports_class_operands,
 )
 from loom.file_selection import _EXCLUSION, _OTHER_INTENT, _OTHER_OWNER, _locations
 from loom.file_validators import _attr, _bindings, _digest, _name
@@ -151,14 +152,6 @@ def _observation(report: str, init: _Action, selection: _Action) -> bool:
     return False
 
 
-def _eligible(catalog: FileCatalog) -> bool:
-    return (
-        len(catalog._modules) >= 2
-        and all(m.path.endswith(".py") for m in catalog._modules)
-        and sum(m.size_bytes or 0 for m in catalog._modules) <= 1024 * 1024
-    )
-
-
 def _questions(query: str) -> _Questions | None:
     """Recognize the two operations even if the report contradicts one of them."""
     pair = paired_locations(query)
@@ -174,7 +167,7 @@ def needs_verification(catalog: FileCatalog, query: str) -> bool:
     """Defer a name match only where the source checker can run."""
     return (
         _questions(query) is not None or file_paired_columns.paths(catalog, query) is not None
-    ) and _eligible(catalog)
+    ) and supports_class_operands(catalog)
 
 
 def request(catalog: FileCatalog, query: str) -> Request | None:
@@ -184,7 +177,7 @@ def request(catalog: FileCatalog, query: str) -> Request | None:
     if (
         init.owner == selection.owner
         or not _observation(report, init, selection)
-        or not _eligible(catalog)
+        or not supports_class_operands(catalog)
     ):
         return None
     a, b = indexed_class(catalog, init.owner), indexed_class(catalog, selection.owner)
@@ -464,7 +457,7 @@ def sites(
     hooks: Mapping[str, tuple[str, str]],
 ) -> frozenset[tuple[str, bytes]]:
     """Keep only indexed class names and digests of the operations checked in their bodies."""
-    if not sources or not _eligible(catalog):
+    if not sources or not supports_class_operands(catalog):
         return frozenset()
     found: set[tuple[str, bytes]] = set()
     for path, text in sources.items():

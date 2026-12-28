@@ -125,7 +125,41 @@ def test_no_planned_read_outside_the_class_index_budget() -> None:
 
 def test_a_changed_method_span_cannot_supply_padding() -> None:
     sources = dict(zip(_PAIR, (_DATA, _CONTEXT), strict=True))
-    catalog = _catalog(_listing(sources))
-    changed = {**sources, _PAIR[0]: "\n" + _DATA.removesuffix("\n")}
-    local = catalog.with_sources(changed, expected_commit=_COMMIT)
+    rows = _listing(sources)
+    rows[0]["declarations"][1]["start_line"] += 1
+    catalog = _catalog(rows)
+    local = catalog.with_sources(sources, expected_commit=_COMMIT)
     assert local and not local.shortlist(_QUERY, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "setup",
+    [
+        "self.items = self.items[:2]",
+        "self.names = self.items",
+        "extra = self.items.pop()",
+        "other = yield None",
+        "zip: object",
+        "tuple: object",
+        "len: object",
+        "max: object",
+    ],
+)
+def test_setup_must_leave_the_input_fields_and_builtins_intact(setup: str) -> None:
+    _check(_QUERY, _DATA.replace("items = tuple", setup + "\n        items = tuple"), ())
+
+
+def test_a_named_context_field_does_not_supply_padding() -> None:
+    query = _QUERY.replace("Number", "NumberField")
+    for text, expected in (
+        (_DATA, (_PAIR[0],)),
+        (_DATA.replace("self.names", "self.descriptions"), ()),
+    ):
+        sources = {_PAIR[0]: text, _PAIR[1]: _CONTEXT.replace("Number", "NumberField")}
+        catalog = _catalog(_listing(sources))
+        assert set(catalog.shortlist(query, expected_commit=_COMMIT)) == set(_PAIR)
+        eager = catalog.with_sources(sources, expected_commit=_COMMIT)
+        lazy = catalog.defer_sources(Mock(return_value=sources), expected_commit=_COMMIT)
+        assert eager and lazy
+        assert eager.shortlist(query, expected_commit=_COMMIT) == expected
+        assert lazy.shortlist(query, expected_commit=_COMMIT) == expected

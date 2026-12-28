@@ -353,7 +353,8 @@ and declarations.
 Keep the live lookup for an empty tuple. Verify the source before relying
 on a suggestion, especially for questions that span files.
 
-For two fields of unequal length, name the class, counts and position.
+In a Python-only catalog of at least two files totaling at most 1 MiB,
+you can ask about fields of unequal length. Name the class, counts and position.
 For example, “When we pass five items and two names, what does RowSet
 use as the name for item four?” The client looks for a method that pads
 the shorter tuple to the length of the first and returns the paired

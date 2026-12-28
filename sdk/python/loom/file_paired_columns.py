@@ -8,7 +8,12 @@ from typing import TYPE_CHECKING
 
 from loom.file_intent import sentences
 from loom.file_lookups import _assigned, _body
-from loom.file_scoped_pairs import directories_agree, indexed_class, restricted_location
+from loom.file_scoped_pairs import (
+    directories_agree,
+    indexed_class,
+    restricted_location,
+    supports_class_operands,
+)
 from loom.file_selection import _OTHER_INTENT, _locations
 from loom.file_validators import _bindings, _digest
 
@@ -20,7 +25,7 @@ _COUNT = r"(?:0|[1-9][0-9]{0,3}|" + "|".join(_SMALL) + ")"
 _COLUMNS = rf"({_COUNT}) ([a-z]+) (?:and|but) (?:only |just )?({_COUNT}) ([a-z]+)"
 _OBJECT = (
     r"(?:the|my|our|an?) [a-z]+"
-    r"(?: (?:for|using|backed by) (?:the|an?) (?:[a-z]+ )?field)?"
+    r"(?: (?:for|backed by) (?:the|an?) (?:[a-z]+ )?field)?"
 )
 _REPORT = re.compile(rf"{_OBJECT} (?:has|contains|receives) {_COLUMNS}")
 _GIVEN = re.compile(
@@ -77,15 +82,13 @@ def paths(
     position = length if item[1] else _count(item[3])
     subject = item[1] or item[2]
     if (
-        len(catalog._modules) < 2
+        not supports_class_operands(catalog)
         or not supplied < position <= length
         or primary != subject + ("" if length == 1 else "s")
         or secondary != field + ("" if supplied == 1 else "s")
         or subject == field
         or not (owner := indexed_class(catalog, name))
         or not directories_agree(catalog, query, owner.path)
-        or not all(m.path.endswith(".py") for m in catalog._modules)
-        or sum(m.size_bytes or 0 for m in catalog._modules) > 1024 * 1024
     ):
         return ()
     key = _key(subject + "s", field + "s")
@@ -180,9 +183,23 @@ def padding(fn: ast.FunctionDef) -> bytes | None:
         or not (secondary := _field(b))
         or not _padding(value, left, right)
         or not _pairs(steps[-1], left, padded)
-        or any(not isinstance(step, (ast.Assign, ast.AnnAssign)) for step in steps[:-4])
     ):
         return None
+    # A caller may select a formatter before reading the two fields.
+    # Do not accept initialization that touches the record or suspends execution.
+    for step in steps[:-4]:
+        name, expr = _assigned(step)
+        if (
+            not name
+            or expr is None
+            or any(
+                isinstance(node, (ast.Yield, ast.YieldFrom, ast.NamedExpr))
+                or isinstance(node, ast.Name)
+                and node.id == "self"
+                for node in ast.walk(expr)
+            )
+        ):
+            return None
     writes = _bindings(fn, namespace_only=True)
     if any(writes[name] != 1 for name in (left, right, padded, "self")) or BUILTINS.intersection(
         writes
