@@ -82,7 +82,9 @@ async def write_code_draft(
     """Hold the text as a draft the caller requested and the code drafter wrote
     (`drafts.CODE_DRAFT_AGENT`, author kind `agent`), the first version too: only a person
     publishes it. `source_class` is the class it is stored with: `derived`, or the copied
-    class (`imported`, `external`) of text it quotes, which the published document keeps.
+    class (`imported`, `external`) of text it quotes. The document published from it
+    stores that class too, unless the publish leaves a live document's text as it is: that
+    document keeps its author and class (`writes._keeps_author`).
     The shared limits count it on the caller (DraftLimitError 409), and an agent's write
     on a protected address is refused (423), as for any write."""
     out = await writes.handle_knowledge_upsert(

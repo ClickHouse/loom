@@ -570,11 +570,11 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
 # record gives it. The entry names the class that name is read by, the decision's copied
 # class or `imported` for an owner a source named (`decision_owners.QuotedOwner`), and on
 # an entry that names one the label is fenced, as the names a `names_replaced` entry's
-# mark quotes are. The label of another kind's entry is a key, an address or Loom's own
-# words, and the `label` a list entry holds is its row's reader label, so the field is
-# named by the entry's kind and under no key of `UNTRUSTED_FIELDS_UNDER`. The kind is
-# spelled as the wire sends it, as `names_replaced` is above, so the fence imports nothing
-# of the worklist, whose module imports other planes' domains.
+# mark quotes are. No other kind's entry names a class its label is read by, and the
+# `label` a list entry holds is its row's reader label, so the field is named by the
+# entry's kind and under no key of `UNTRUSTED_FIELDS_UNDER`. The kind is spelled as the
+# wire sends it, as `names_replaced` is above, so the fence imports nothing of the
+# worklist, whose module imports other planes' domains.
 QUOTED_LABEL_KINDS: Final = frozenset({"decision_owner_inactive"})
 _QUOTED_LABEL: Final = frozenset({"label"})
 # A decision's people fields, each by the field beside it that says how it is known

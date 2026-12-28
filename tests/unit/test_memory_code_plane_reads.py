@@ -1630,6 +1630,23 @@ def _in_scope(limit: int = 200) -> Any:
     )
 
 
+def test_a_scope_decision_is_read_by_the_class_of_the_head_the_authority_keeps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority the current row is the head merged over the row the
+    statement read (`current_file_rows`). Fails when a listed decision names the class of
+    the statement's row where its head stores a copied one."""
+    key = "decision:00000000000000aa"
+    _scope_world(
+        monkeypatch,
+        [_decision_row(key, source_class="asserted")],
+        [_record(key)],
+        heads=lambda rows: [row | {"source_class": "external"} for row in rows],
+    )
+    (listed,) = _in_scope().listed
+    assert listed.source_class == "external"
+
+
 def test_scope_decisions_list_and_count_are_read_apart(monkeypatch: pytest.MonkeyPatch) -> None:
     keys = [f"decision:{n:016x}" for n in range(5)]
     _scope_world(

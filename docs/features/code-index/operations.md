@@ -1223,7 +1223,7 @@ that links to the trunk's Memories page, and never named. A decision
 [set aside](../../concepts/memory.md#set-aside-not-refuted) is neither listed nor counted
 until it is restored. A draft that lists a decision copied from outside Loom is stored
 with that decision's copied class (`imported` or `external`) and any other draft as
-`derived`, so a read of a draft that quotes copied text fences it
+`derived`, so a read of a draft that lists a copied decision fences it
 ([provenance](../provenance.md#copied-text-reaching-a-model)).
 
 The Purpose is the module's docstring or its README's first paragraph, cited. Without

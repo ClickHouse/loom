@@ -156,6 +156,55 @@ async def test_a_code_draft_and_the_document_published_from_it_keep_its_class(
     assert published.author["source_class"] == source_class
 
 
+async def test_a_publish_that_keeps_a_live_documents_text_keeps_its_class(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A publish that leaves a live document's text as it is keeps that document's author
+    and its class with it (`writes._keeps_author`); one that changes the text stores the
+    draft's class. Fails when the plan of either names the other's class."""
+    from server.knowledge.app import writes
+
+    _, sent = await _write(monkeypatch, _answer("draft"), "imported")
+    body = sent["body"]
+    stamp = writes.authorship_of(
+        agent=sent["drafted_by"],
+        session_id="",
+        source_class=body.source_class,
+        actor="human:it@example.com",
+    )
+    row = drafts_app._draft_row(
+        "o",
+        "ns",
+        URI,
+        None,
+        stamp,
+        writes.proposal_of(body, kind="agent"),
+        "c" * 64,
+        (),
+        Live(False, 0),
+        drafts_app._DryRun(),
+        AT,
+    )
+    held = store.decoded(store.encoded(row))
+    drafted = await drafts_app._body(held)
+    live = DocumentRow(
+        org="o",
+        namespace="ns",
+        source_uri=URI,
+        doc_id="d",
+        content=drafted.content,
+        version=1,
+        ingested_at=AT,
+        agent=drafts.CODE_DRAFT_AGENT,
+        actor="human:it@example.com",
+        source_class="derived",
+    )
+    author = drafts_app._author_stamp(held)
+    same = writes._plan(live, drafted, author, kind="agent")
+    other = writes._plan(replace(live, content="# src, as it was\n"), drafted, author, kind="agent")
+    assert (same.author["source_class"], other.author["source_class"]) == ("derived", "imported")
+
+
 def _draft(n: int, actor: str, *, state: str = "open", digest: str = "", **over: Any) -> DraftRow:
     return DraftRow(
         **{
