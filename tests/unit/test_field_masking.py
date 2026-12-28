@@ -892,6 +892,54 @@ async def test_an_edge_is_masked_once_by_the_names_and_values_of_every_item_it_r
     assert await served({"note": "nothing here names a value"}) == {"note": MASKED}
 
 
+@pytest.mark.parametrize("several", [False, True], ids=["fetch", "several_documents"])
+async def test_an_edge_is_masked_by_the_item_stored_where_it_records_beside_a_copy_shown_there(
+    world: ClassedWorld, several: bool
+) -> None:
+    """An edge records where its items are stored. An answer that serves a mirrored copy
+    shows it at the address of the namespace's own document, and an edge of the copy's
+    node that the document asserts records both: its attribute reads `masked` in the
+    place of each one's value, and the one values read names the two. Fails when an item
+    an edge records is read as the copy an answer shows at its address."""
+    mirror = "acl-0123456789abcdef01234567"
+    world.owners[(ORG, mirror)] = "support"
+    copy, own = (mirror, "t/1#src"), ("support", "t/1")
+    world.value(copy[1], VALUE, ns=mirror)
+    world.value(own[1], "ACME-9")
+    seed = GraphNode(
+        address="t/1",
+        namespace="support",
+        title=f"{VALUE} escalation",
+        kind="doc",
+        state="live",
+        hop=0,
+    )
+    seed._stored_at = copy
+    edge = GraphEdge(
+        from_="t/1",
+        to="t/2",
+        relation="mentions",
+        direction="out",
+        authority="strong",
+        basis="stated",
+        asserters=["stated:text"],
+        attributes={"note": "ACME-9 for ACME-7"},
+        hop=1,
+    )
+    edge._masked_under = (copy, own)
+    out = _fetched("Ticket text.")
+    out.namespace = "support"
+    out.graph = Graph(nodes=[seed], edges=[edge])
+    if several:
+        await field_masking.mask_graph(ORG, out)
+    else:
+        await field_masking.mask_document(ORG, out, copy)
+    assert out.graph is not None
+    assert out.graph.nodes[0].title == f"{MASKED} escalation"
+    assert out.graph.edges[0].attributes == {"note": f"{MASKED} for {MASKED}"}
+    assert [sorted(items) for items, _, _ in world.reads] == [sorted([copy, own])]
+
+
 async def _values_read(
     items: Sequence[tuple[str, str]], pairs: Sequence[tuple[str, str]]
 ) -> Statement:
