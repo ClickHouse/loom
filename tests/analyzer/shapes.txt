@@ -1252,7 +1252,6 @@
 2701fe5cc5ff	DELETE FROM loom.memory WHERE org = {org:String} AND namespace = {ns:String} AND agent = {agent:String} AND user_id = {user:String} AND session_id = {session:String} AND memory_key IN {keys:Array(Stri
 270d6066ee6e	SELECT namespace, source_uri, arrayFirst(x -> startsWith(x, ?), argMax(tags, version)) AS stag FROM loom.documents WHERE org = {org:String} AND namespace IN {held_ns:Array(String)} AND (namespace, sou
 270e5a49c245	SELECT argMax(resume_cursor, version) AS cursor FROM loom.worker_status WHERE worker = {worker:String} AND resume_cursor != ?
-271761c751fd	SELECT role, granted_by, status, pending_role, pending_since, field_classes, expires_at, reason FROM loom.namespace_grants FINAL WHERE org = {org:String} AND namespace = {ns:String} AND subject = {sub
 2725bec56c46	SELECT uniqExact(memory_id) AS filed FROM loom.memory_versions WHERE org = {org:String} AND ((namespace = {ls_t0:String}) AND empty(reach_removed)) AND status = ? AND created_at >= now() - INTERVAL ?
 2729e4a9f236	SELECT memory_id, org, namespace, agent, user_id, session_id, memory_key, memory_type, if(length(toString(value_json)) > ?, ifNull(toString(accurateCastOrNull(value, ?)), toString(value_json)), value)
 2731af56e5f5	SELECT count() AS n FROM loom.memory WHERE org = {org:String} AND user_id = {uid:String}
@@ -7931,7 +7930,6 @@ f19682bb2836	SELECT source_name, toString(source_id) AS source_id, retention_day
 f1a48bd7f91b	ALTER TABLE loom.datasets DELETE WHERE (org = {org:String} AND namespace = {ns:String}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sync = ?
 f1a87b3a984b	SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id, e.memory_key AS memory_key, arraySum(arrayMap(t -> if(positionCaseInsensitive(e.content_excerpt_lc, t) > ?, ?, ?), {words:Arr
 f1aff57be816	SELECT DISTINCT JSONExtractString(resolution_action, ?) AS erasure_id FROM loom.knowledge_reports FINAL WHERE org = {org:String} AND kind = ? AND state = ? AND JSONExtractString(resolution_action, ?)
-f1aff7e6520c	SELECT role, granted_by, status, pending_role, pending_since, field_classes, expires_at, reason FROM loom.namespace_grants FINAL WHERE org = {org:String} AND namespace = {ns:String} AND subject = {sub
 f1b929c9d656	SELECT count() AS n FROM loom.datasets WHERE (org = {org:String} AND user_id = {uid:String}) AND (cityHash64(namespace, source_uri) IN {f_d0:Array(UInt64)})
 f1bebaccebf3	DELETE FROM loom.procedure_runs WHERE org = {org:String} AND namespace = {ns:String} AND memory_key IN {keys:Array(String)} SETTINGS lightweight_deletes_sync = ?
 f1c36fedf573	SELECT count() AS n FROM loom.memory_record_fields WHERE org = {org:String} AND record_id IN {ids:Array(UUID)}

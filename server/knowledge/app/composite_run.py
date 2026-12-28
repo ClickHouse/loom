@@ -658,14 +658,11 @@ def _audience_alone(decl: dom.Declaration, done: Mapping[str, PartRun]) -> bool:
 
 
 def _held_for_audience(w: CompositePart) -> bool:
-    """Whether part `w` was skipped or read partly for the audience alone. A search part's
-    reason is only its first leg not searched's (`dom.completeness`), so its coverage
-    decides (`incomplete_for_audience_alone`)."""
-    return (
-        w.reason == "audience"
-        and w.status in ("skipped", "partial")
-        and incomplete_for_audience_alone(w.coverage)
-    )
+    """Whether part `w` was skipped or read partly for the audience alone. Its coverage
+    decides (`incomplete_for_audience_alone`), not its reason: a search part's reason is
+    only its first leg not searched's (`dom.completeness`), none when it searched every
+    leg and withheld copies for the audience."""
+    return w.status in ("skipped", "partial") and incomplete_for_audience_alone(w.coverage)
 
 
 def _held_input(b: dom.Binding, done: Mapping[str, PartRun], held: set[str]) -> bool:

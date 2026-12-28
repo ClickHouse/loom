@@ -25818,16 +25818,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       above as the cut's, and keeps the call's own state beside a part that failed in any
       other way. Neither of these two counts the cut in `withheld`, so on the second the
       reply to a composite call with a part cut and another part failed gives `asker_note`
-      nothing, where N's counts the cut. An N-1 build that counts the cut reads a search
-      part answered `partial` with `audience` as held back for the audience by that reason
-      alone, or by its legs alone, and so gives the call's leg `audience` where N keeps the
-      call's state when a source of the part is not current, is left to connect or is
-      withheld by an admin, or a copy was withheld for a reason other than the audience,
-      and, by the reason alone, also when the audience cut the first leg the part did not
-      search ahead of a leg that failed on its own. While both builds serve, the same
-      request reads either way by the replica that answers; neither runs the call or serves
-      a row of a namespace the audience does not read, and both answer a namespace the
-      caller cannot read `not_found`. Nothing is stored, so a rollback needs no step.
+      nothing, where N's counts the cut. N reads a search part as held back for the
+      audience by its coverage alone. An N-1 build that counts the cut does so only for a
+      search part whose reason is `audience`. A search part that searched every leg and
+      withheld copies only for the audience answers `partial` with no reason, so beside
+      the cut such a build keeps the call's state where N gives the call's leg `audience`.
+      The N-1 build that reads that reason alone gives the leg `audience` where N keeps
+      the call's state in three cases. A source of the part is not current, is left to
+      connect or is withheld by an admin; a copy was withheld for a reason other than the
+      audience; or the audience cut the first leg the part did not search ahead of a leg
+      that failed on its own. The N-1 build that reads the part's legs alone does so in
+      the first two cases. While both builds serve, the same request reads either way by
+      the replica that answers; neither runs the call or serves a row of a namespace the
+      audience does not read, and both answer a namespace the caller cannot read
+      `not_found`. Nothing is stored, so a rollback needs no step.
       `tests/unit/test_live_query_handler.py`, `tests/unit/test_composite_run.py` and
       `tests/unit/test_live_reach.py` check N's side; the mixed-version gate does not
       check this rule.
