@@ -407,8 +407,8 @@ keeps what a read of the binding answers, as it follows each caller's reach: a r
 brief that read it is served and not stored, a pull request's context pack leaves its
 tracker section out without reading it, and a duplicate check that read it is not
 replayed. A review brief's tracker, history and blame sections all read the binding, so a
-code namespace bound to it is served no stored brief: the ingest builds none, no call
-reads one, and each `code.review_brief` call runs the full build, whose time the answer's
+code namespace bound to it is served no stored brief: the ingest builds none, no
+`code.review_brief` call reads one, and each runs the full build, whose time the answer's
 `build_ms` reports.
 The binding keeps no copy of the documents, facets or links it reads; its registry row
 holds namespace names, kinds, facet fields, relation names, link attribute names and the
