@@ -49,7 +49,7 @@ one's URL; a port where another Loom answers is refused.
 Connect Claude Code:
 
 ```bash
-claude mcp add --transport http loom http://127.0.0.1:7777/mcp -s user
+claude mcp add --transport http loom "http://127.0.0.1:7777/mcp?toolset=coding&schema_profile=compact" -s user
 ```
 
 ## A throwaway instance for tests

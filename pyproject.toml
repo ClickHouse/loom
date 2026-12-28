@@ -97,7 +97,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # Bounded in-process HTTP schema checks; not installed by the runtime or ordinary unit jobs.
-contract = ["schemathesis==4.36.1"]
+contract = ["schemathesis==4.36.4"]
 # Lemmagen3 English lemmatizer — covers irregular morphology Snowball misses
 # (went/go, mice/mouse, children/child). Matches ClickHouse's
 # lemmatize('en', ...) byte-for-byte: deploy/lemmagen3/en.bin, which ClickHouse
@@ -162,7 +162,7 @@ extractor = [
 # holds the same list. The server never imports them.
 transcriber = [
   "av>=19.1,<20",          # decoding; the image builds it from source on a decoders-only LGPL FFmpeg
-  "httpx>=0.28,<0.29",     # the openai_compatible backend's one client, in the service process
+  "httpx>=0.28,<0.30",     # the openai_compatible backend's one client, in the service process
   "numpy>=2.5,<3",
   "onnx-asr>=0.13,<0.14",  # the transducer runtime; its feature extraction is part of what a profile runs
   "onnxruntime==1.32.0",

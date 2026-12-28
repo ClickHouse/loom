@@ -82,8 +82,9 @@ def _memory_row(agent: str, memory_type: str, version: int) -> dict[str, Any]:
 def _set_into(ch: KeptCH, monkeypatch: pytest.MonkeyPatch, before: Any = None) -> list[Any]:
     """memory.set reduced to its `if_match_sha256` precondition (the real one, over the
     version the request is served, read strongly as memory.set reads it) and its insert:
-    the row lands under the input's identity with its value, above any version written so
-    far. `before`, if given, runs first on each call. Returns the inputs."""
+    the row lands under the input's identity with its value and the class it declares,
+    above any version written so far. `before`, if given, runs first on each call. Returns
+    the inputs."""
     from server.identity.app.request_scope import request_scope
     from server.memory import store as memory_repo
     from server.memory.app import labels
@@ -103,7 +104,8 @@ def _set_into(ch: KeptCH, monkeypatch: pytest.MonkeyPatch, before: Any = None) -
             session_id=inp.session_id,
         )
         pair = await labels.key_pair(identity, inp.memory_key, scope=request_scope())
-        await _set_check_if_match(SimpleNamespace(input=inp, existing=pair.served))
+        # The write names no other user's read of the key (`_SetWrite.asked`).
+        await _set_check_if_match(SimpleNamespace(input=inp, existing=pair.served, asked=None))
         row = _memory_row(inp.agent, inp.memory_type, time.time_ns())
         row.update(
             memory_key=inp.memory_key,
@@ -111,6 +113,8 @@ def _set_into(ch: KeptCH, monkeypatch: pytest.MonkeyPatch, before: Any = None) -
             session_id=inp.session_id,
             value=json.dumps(inp.value),
             tags=list(inp.tags),
+            # As memory.set stores it: the declared downgrade, else `asserted`.
+            source_class=inp.source_class or "asserted",
         )
         await ch.insert("loom.memory", [row])
         return SimpleNamespace(
@@ -164,9 +168,11 @@ async def _write_decision_rows(
     schema: str = "decision",
     updated_at: datetime | None = None,
     run_id: str = "",
+    record_class: str = "",
 ) -> int:
     """One active record of `schema` under _KEY, written by the first agent (under `run_id`,
-    if given), and one live memory row under _KEY per agent. Returns the rows' version."""
+    if given, and storing the class `record_class`), and one live memory row under _KEY per
+    agent. Returns the rows' version."""
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
     version = time.time_ns() - 10_000_000_000
     await ch.insert(
@@ -185,6 +191,7 @@ async def _write_decision_rows(
                 "version": version,
                 "created_at": now,
                 "updated_at": updated_at or now,
+                "source_class": record_class,
             }
         ],
     )
@@ -624,6 +631,21 @@ async def test_an_outcome_with_no_live_decision_row_is_not_found(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stored", ["imported", "external", ""])
+async def test_the_live_writers_record_is_read_with_the_class_it_stores(
+    local: KeptCH, stored: str
+) -> None:
+    """Fails when the read of a live writer's record drops the class the record stores,
+    by which a rewrite stores the next version; a record that stores none reads ''."""
+    from server.memory.store import records
+
+    await _write_decision_rows(local, "claude", record_class=stored)
+    writer = await records.live_writer_record("o", "n", _KEY)
+    assert writer is not None
+    assert (writer.agent, writer.source_class) == ("claude", stored)
+
+
+@pytest.mark.asyncio
 async def test_an_outcome_revises_the_record_writers_row_while_it_is_live(
     local: KeptCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -647,6 +669,48 @@ async def test_an_outcome_revises_the_record_writers_row_while_it_is_live(
     )
     assert [json.loads(r["record_json"])["realized_outcome"] for r in rows] == ["ok"]
     assert await _history() == ["superseded", "active"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stored", "kept"),
+    [
+        ("imported", "imported"),
+        ("external", "external"),
+        ("asserted", "asserted"),
+        ("", "asserted"),
+    ],
+    ids=["imported", "external", "asserted", "unclassed"],
+)
+async def test_an_outcome_stores_the_class_its_record_is_read_by_on_the_row_and_the_record(
+    local: KeptCH, monkeypatch: pytest.MonkeyPatch, stored: str, kept: str
+) -> None:
+    """Fails when `decision.outcome` over a record that stores a copied class, under a row
+    written in Loom, stores the next version as written in Loom: the row and the active
+    record are read back, and each stores the copied class. Over a record written in
+    Loom, or one that stores no class, both store `asserted`."""
+    from server.memory.api.models_decision import DecisionOutcomeInput
+    from server.memory.app import decision as h
+
+    await ensure_kind_schema("o", "n", KINDS["decision"])
+    await _write_decision_rows(local, "claude", record_class=stored)
+    _set_into(local, monkeypatch)
+    await h.handle_decision_outcome(
+        DecisionOutcomeInput(org="o", namespace="n", memory_key=_KEY, realized_outcome="ok")
+    )
+    rows = await local.query_all(
+        "SELECT source_class FROM loom.memory FINAL WHERE memory_key = {key:String}",
+        {"key": _KEY},
+    )
+    records = await local.query_all(
+        "SELECT source_class, record_json FROM loom.memory_records FINAL "
+        "WHERE memory_key = {key:String} AND status = 'active'",
+        {"key": _KEY},
+    )
+    assert [r["source_class"] for r in rows] == [kept]
+    assert [
+        (r["source_class"], json.loads(r["record_json"])["realized_outcome"]) for r in records
+    ] == [(kept, "ok")]
 
 
 @pytest.mark.asyncio

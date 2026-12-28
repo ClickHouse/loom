@@ -12,8 +12,15 @@ a token subject is never substituted for an unattributed user. A registered sour
 turn writes one worker row in the source's namespace with what the turn spent, its
 embedding calls included, so that namespace's cap counts its sources' syncs. The row's
 operation, `worker.<name>.turn`, is its own, so the decision mining worker's share of the
-cap (`worker.decision_mining`) reads its model calls alone. A mirror's turn files its
-spend under the mirror instead (`server.knowledge.app.private_sync`). The extraction
+cap (`worker.decision_mining`) reads its model calls alone. Within that share each source
+mines within a daily budget of its own, summed per UTC day in `loom.decision_mining_spend`
+from what each document's extraction and lineage calls spent, and checked before each
+document against the day's sum, read once a turn under the source's mining lease, plus
+what the turn has spent since; a spent budget queues the source's documents for a later
+day and drops none
+([mining budget](../features/knowledge.md#a-sources-mining-budget-and-selection)). A
+mirror's turn files its spend under the mirror instead
+(`server.knowledge.app.private_sync`). The extraction
 queue is the exception: a replay's row carries the user the deferred request named, so
 its spend counts toward that user's cap and can refuse that user's paid synthesis. These
 soft controls do not reserve spend or establish a billing identity.

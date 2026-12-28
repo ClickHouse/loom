@@ -78,7 +78,6 @@ from server.operations.toolsets import (
     assistant_ops,
     capped_list_properties,
     curated_roster,
-    hidden_from_mcp,
     is_assistant,
     is_curated,
     namespace_from_connection,
@@ -130,6 +129,7 @@ from server.transport.mcp_op import DESCRIPTOR as LOOM_OP_DESCRIPTOR
 from server.transport.mcp_op import (
     LOOM_OP_TOOL_NAME,
     callable_on_listing,
+    is_hidden,
     loom_op_description,
     name_ops_for_listing,
     routes_writes,
@@ -901,7 +901,7 @@ def listed_ops(toolset: str | None, *, hook_ops: frozenset[str] = frozenset()) -
     # security boundary.
     readonly = toolset == "readonly"
     if is_assistant(toolset):
-        return assistant_ops()
+        return [op for op in assistant_ops() if not is_hidden(op.name, on_assistant=True)]
     if toolset == RECALL_TOOLSET:
         return [op for op in ALL_OPERATIONS if op.name in MCP_RECALL_OPS and op.read_only]
     code_tools = bool(settings.mcp_code_tools)
@@ -918,8 +918,7 @@ def listed_ops(toolset: str | None, *, hook_ops: frozenset[str] = frozenset()) -
     upload_tools = settings.mcp_code_upload_tools
     out: list[Operation] = []
     for op in ALL_OPERATIONS:
-        hidden = hidden_from_mcp(op.name, code_upload_tools=upload_tools)
-        if hidden or op.name in SYNTHETIC_TOOL_OPS:
+        if is_hidden(op.name) or op.name in SYNTHETIC_TOOL_OPS:
             continue  # hidden, or listed by its synthetic descriptor below
         if core_only and op.name not in core_ops:
             continue
@@ -1709,16 +1708,24 @@ _COUNTED = (
 )
 
 
-def _counted(payload: dict[str, Any], counts: tuple[int, ...]) -> list[tuple[str, str, int]]:
+def _counted(
+    payload: dict[str, Any], counts: tuple[int, ...], *, page: bool, left_out: Mapping[str, int]
+) -> list[tuple[str, str, int]]:
     """The section, word and hits (`counts`, in `_COUNTED`'s order) of each section the
     count line counts: those whose coverage leg served a search, at another time as
     now. A section the request left out, or one skipped, cut off or failed, gets no
     count, since a zero would read as "searched, nothing found": the coverage summary
-    the text starts with names it."""
-    cov = payload.get("coverage") or {}
-    served = {leg.get("leg") for leg in cov.get("legs") or () if leg.get("state") in SERVED_STATES}
+    the text starts with names it. Nor does a section read partly of which a `page`
+    serves no hit and the reply budget cut none (`left_out`): the page may only restate
+    the leg of the answer it continues, having searched nothing there, and the summary
+    names the leg."""
+    legs = (payload.get("coverage") or {}).get("legs") or ()
+    served = {leg.get("leg") for leg in legs if leg.get("state") in SERVED_STATES}
+    restated = {leg.get("leg") for leg in legs if page and leg.get("state") == "partial"}
     return [
-        (name, word, n) for (name, word), n in zip(_COUNTED, counts, strict=True) if name in served
+        (name, word, n)
+        for (name, word), n in zip(_COUNTED, counts, strict=True)
+        if name in served and (n or left_out.get(name) or name not in restated)
     ]
 
 
@@ -1841,7 +1848,7 @@ def _count_lines(
     `type_check` adds its lines (`_type_check_lines`)."""
     query = arguments.get("query", "")
     lines = tracker_text_lines(payload.get("tracker"), top_k)
-    if counted := _counted(payload, counts):
+    if counted := _counted(payload, counts, page=bool(arguments.get("page")), left_out=left_out):
         hits = sum(n for _, _, n in counted)
         each = ", ".join(
             f"{n} {word}" + (f" ({gone} more cut)" if (gone := left_out.get(name)) else "")

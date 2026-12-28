@@ -921,3 +921,142 @@ async def test_a_list_page_names_each_turns_writer(teammates_thread: list[set[st
         ConversationListInput(org="clickhouse", namespace="team", agent="*", thread_id="t-1")
     )
     assert [(r.msg_id, r.by) for r in out.rows] == TEAM_LABELS
+
+
+async def test_thread_sketch_uses_search_numbers_and_reads_no_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock, Mock
+
+    from server.embedding import embedder
+    from server.knowledge.api.models_conversations import ConversationGetInput
+    from server.knowledge.app import conversations as app
+    from server.knowledge.store import conversations as repo
+    from server.llm import client
+
+    model = Mock(side_effect=AssertionError("a sketch needs no model"))
+    monkeypatch.setattr(client, "get_llm_client", model)
+    monkeypatch.setattr(embedder, "get_embedder", model)
+    page = [
+        _msg(msg_id=str(n), role=role, content=text, ts=datetime(2026, 1, 1, 0, n))
+        for n, role, text in [
+            (9, "assistant", "outside the page"),
+            (8, "assistant", "done"),
+            (6, "assistant", "testing"),
+            (5, "tool", "output"),
+            (4, "user", "start"),
+        ]
+    ]
+    numbers = AsyncMock(
+        return_value=[
+            {"msg_id": r.msg_id, "turn_text": r.content, "n": int(r.msg_id)} for r in page
+        ]
+    )
+    monkeypatch.setattr(app.session_lexical, "conversation_turn_numbers", numbers)
+    monkeypatch.setattr(app, "token_creators", AsyncMock(return_value={}))
+    monkeypatch.setattr(repo, "fetch_thread", AsyncMock(return_value=_thread()))
+    monkeypatch.setattr(repo, "count_thread_msgs", AsyncMock(return_value=9))
+    monkeypatch.setattr(repo, "list_thread", AsyncMock(return_value=page))
+    request = ConversationGetInput(
+        org="o", namespace="n", agent="*", thread_id="t-1", order="desc", offset=1, limit=4
+    )
+    default = await app.handle_conversation_get(request)
+    assert default.found and default.turns == [] and default.messages == []
+    numbers.assert_not_called()
+    result = await app.handle_conversation_get(request.model_copy(update={"mode": "sketch"}))
+    assert result.found and result.msg_count == 9 and not result.messages
+    assert [t.ref for t in result.turns] == [f"session:t-1#{i}" for i in (4, 6, 8)]
+    assert [t.content for t in result.turns] == ["start", "testing", "done"]
+    model.assert_not_called()
+
+
+async def test_thread_sketch_orders_the_selected_page_by_its_timestamps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from server.knowledge.api.models_conversations import ConversationGetInput
+    from server.knowledge.app import conversations as app
+    from server.knowledge.store import conversations as repo
+
+    start = _msg(msg_id="start", role="user", content="start", ts=datetime(2026, 1, 1, 0, 1))
+    done = _msg(msg_id="done", role="assistant", content="done", ts=datetime(2026, 1, 1, 0, 2))
+    monkeypatch.setattr(app, "token_creators", AsyncMock(return_value={}))
+    monkeypatch.setattr(repo, "fetch_thread", AsyncMock(return_value=_thread()))
+    monkeypatch.setattr(repo, "count_thread_msgs", AsyncMock(return_value=2))
+    monkeypatch.setattr(repo, "list_thread", AsyncMock(return_value=[done, start]))
+    monkeypatch.setattr(
+        app.session_lexical,
+        "conversation_turn_numbers",
+        AsyncMock(
+            return_value=[
+                {"msg_id": "start", "turn_text": "start", "n": 8},
+                {"msg_id": "done", "turn_text": "done", "n": 3},
+            ]
+        ),
+    )
+    out = await app.handle_conversation_get(
+        ConversationGetInput(
+            org="o", namespace="n", agent="reviewer", thread_id="t-1", mode="sketch", order="desc"
+        )
+    )
+    assert [turn.ref for turn in out.turns] == ["session:t-1#8", "session:t-1#3"]
+    assert [turn.said for turn in out.turns] == ["user", "assistant"]
+    assert [turn.ts for turn in out.turns] == [start.ts, done.ts]
+
+
+@pytest.mark.parametrize(
+    ("third", "kept"),
+    [("fetch records prepare export", [1, 2, 3, 4]), ("compile test build deploy", [1, 2, 4])],
+)
+async def test_thread_sketch_compares_whole_turns_before_it_cuts_them(
+    monkeypatch: pytest.MonkeyPatch, third: str, kept: list[int]
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from server.knowledge.api.models_conversations import ConversationGetInput
+    from server.knowledge.app import conversations as app
+    from server.knowledge.store import conversations as repo
+
+    prefix = "note " * 96
+    texts = ["start", prefix + "compile test build deploy", prefix + third, "done"]
+    page = [
+        _msg(
+            msg_id=str(n),
+            role="user" if n % 2 else "assistant",
+            content=text,
+            ts=datetime(2026, 1, 1, 0, n),
+        )
+        for n, text in enumerate(texts, 1)
+    ]
+    numbers = [{"msg_id": r.msg_id, "turn_text": r.content, "n": int(r.msg_id)} for r in page]
+    monkeypatch.setattr(app, "token_creators", AsyncMock(return_value={}))
+    monkeypatch.setattr(repo, "fetch_thread", AsyncMock(return_value=_thread()))
+    monkeypatch.setattr(repo, "count_thread_msgs", AsyncMock(return_value=4))
+    monkeypatch.setattr(repo, "list_thread", AsyncMock(return_value=page))
+    monkeypatch.setattr(
+        app.session_lexical, "conversation_turn_numbers", AsyncMock(return_value=numbers)
+    )
+    out = await app.handle_conversation_get(
+        ConversationGetInput(
+            org="o", namespace="n", agent="*", thread_id="t-1", mode="sketch", max_chars=480
+        )
+    )
+    assert [turn.ref for turn in out.turns] == [f"session:t-1#{n}" for n in kept]
+    assert sum(len(turn.content) for turn in out.turns) <= 480
+    assert [turn.truncated for turn in out.turns] == [n in (2, 3) for n in kept]
+
+
+def test_sketch_returns_no_unreplayable_reference() -> None:
+    from server.core.errors import ValidationError
+    from server.knowledge.api.models_conversations import CONVERSATION_REF_MAX_LENGTH, _SessionTurn
+    from server.knowledge.app.conversations import _sketch_turns
+
+    turn = _SessionTurn(
+        ref="session:" + "a" * CONVERSATION_REF_MAX_LENGTH + "#1",
+        said="user",
+        ts=datetime(2026, 1, 1),
+        content="start",
+    )
+    with pytest.raises(ValidationError, match="sketch cannot return a replayable ref"):
+        _sketch_turns([turn], 100)

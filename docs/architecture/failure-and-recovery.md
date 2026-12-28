@@ -1319,32 +1319,45 @@ the vector scans every other org waits on. These bounds keep that cost per tenan
   assistant's tool call), a `knowledge.search`, a conversation search, a `loom_search`, a
   `memory.stack`'s procedure match and knowledge layer, and a `context.pack`'s search
   sections (memories, procedures, knowledge, conversations) counts, its side legs', nested
-  passes' and spawned tasks' included. A `loom_search`, a `memory.stack` and a
+  passes' and spawned tasks' included. A task that reads after its search answered counts
+  too. An insert counts on none, the reads it sends for itself (its column types, a quorum
+  retry's replica count) included. A load other requests join (a fill of a process-wide
+  cache or snapshot, a namespace's map of user corrections, the mentor's profile read)
+  starts without the account, through `shared_context()`, `shared_work()`, `detached_task`
+  or, for the mentor's read, a context with `scan_slots.ACCOUNT` cleared, and counts on
+  none, so one request's refusal is never every caller's answer. Two such loads count on the
+  claim of the search that starts them: a single-flight load started with no context of its
+  own (`SingleFlight.run`, `start`), which copies its starter's, and the recall-credit
+  closer read below, which puts the account back. A `loom_search`, a `memory.stack` and a
   `context.pack` each count on one claim, a pack's stack on the pack's; a `code.ask`
   enrichment counts on the asking org, and a search a worker runs outside a request counts
   too. A request keeps one claim, which its first statement sends and its concurrent
-  statements await; once its last statement ends the claim lingers
-  `LOOM_MEMORY_SEARCH_SLOT_LINGER_MS` (25), so a statement that starts within it sends no
-  claim, and then the release is sent. A model or embed call longer than the linger holds no
-  slot. The claim is one statement, `FOR UPDATE SKIP LOCKED` on the org's lowest free row,
-  else, once all the org's rows exist, the pool's, so no org within its own slots is refused
-  because others hold the pool and the pool holds only orgs past their own. A claim that
-  finds no row adds the org's rows and the pool's and claims again, also when a concurrent
-  claim added them first, so a new org, a raised `LOOM_MEMORY_SEARCH_ORG_VECTOR_SLOTS` and a
-  table a crash or failover emptied get the org's own rows before the pool. Where no row is
-  free a request's first claim answers 429 `RATE_LIMITED`; a later claim, and any claim of a
-  request admitted earlier (an assistant answer) or of a worker's search, waits behind one
-  poller a process and org, 20 ms doubling to 500 ms, for up to a statement's bound, then
-  answers 429. A poller stops once no statement of its request waits for it. A hold runs
-  40 s from before the claim or renewal that confirmed it was sent, a statement that starts
-  more than 10 s into it first renews it by token, and each statement's `max_execution_time`
-  ends a second before the hold does, so no statement outlives its slot even when its
-  process dies; a renewal that finds the row taken ends the hold, and a lost release frees
-  the row when the hold runs out. Each counted statement is sent read-only, so ClickHouse
-  stops one its search cuts (at a deadline, or when the client goes) rather than run it past
-  the slot it gave back. Each statement first takes one of
-  `LOOM_MEMORY_SEARCH_SLOT_STATEMENTS` permits of its request (0 = no limit), before its
-  ClickHouse pool slot, and runs on at most `max_threads` =
+  statements await. While the search that opened the claim runs, the claim and each renewal
+  wait for Postgres as the search does, whichever of its tasks sends them. One sent after
+  the search answered waits as background work does, unless the statement that sends it
+  answers a request: the closer read, which other searches join, keeps a request's wait
+  after the search that started it has answered. Once its last statement ends the claim
+  lingers `LOOM_MEMORY_SEARCH_SLOT_LINGER_MS` (25), so a statement that starts within it
+  sends no claim, and then the release is sent. A model or embed call longer than the linger
+  holds no slot. The claim is one statement, `FOR UPDATE SKIP LOCKED` on the org's lowest
+  free row, else, once all the org's rows exist, the pool's, so no org within its own slots
+  is refused because others hold the pool and the pool holds only orgs past their own. A
+  claim that finds no row adds the org's rows and the pool's and claims again, also when a
+  concurrent claim added them first, so a new org, a raised
+  `LOOM_MEMORY_SEARCH_ORG_VECTOR_SLOTS` and a table a crash or failover emptied get the
+  org's own rows before the pool. Where no row is free a request's first claim answers 429
+  `RATE_LIMITED`; a later claim, and any claim of a request admitted earlier (an assistant
+  answer) or of a worker's search, waits behind one poller a process and org, 20 ms doubling
+  to 500 ms, for up to a statement's bound, then answers 429. A poller stops once no
+  statement of its request waits for it. A hold runs 40 s from before the claim or renewal
+  that confirmed it was sent, a statement that starts more than 10 s into it first renews it
+  by token, and each statement's `max_execution_time` ends a second before the hold does, so
+  no statement outlives its slot even when its process dies; a renewal that finds the row
+  taken ends the hold, and a lost release frees the row when the hold runs out. Each counted
+  statement is sent read-only, so ClickHouse stops one its search cuts (at a deadline, or
+  when the client goes) rather than run it past the slot it gave back. Each statement first
+  takes one of `LOOM_MEMORY_SEARCH_SLOT_STATEMENTS` permits of its request (0 = no limit),
+  before its ClickHouse pool slot, and runs on at most `max_threads` =
   `LOOM_MEMORY_SEARCH_SCAN_MAX_THREADS` (0 = unpinned), so one org runs at most (own slots +
   pool) × permits × threads threads, whatever its namespaces' sizes. Each counted
   statement's `log_comment` ends with `scan_slot` (`scan_slots.MARK`), the whole comment
@@ -1356,7 +1369,12 @@ the vector scans every other org waits on. These bounds keep that cost per tenan
   (`loom.search.pool_slots_held`), and
   [`LoomSearchScanPoolHeld`](../operations/alerts.md#loomsearchscanpoolheld) fires while 80%
   of the pool stays held; the cell's figures are in [cell
-  administration](../operations/cell-administration.md#size-a-cells-search-scan-slots).
+  administration](../operations/cell-administration.md#size-a-cells-search-scan-slots). A
+  memory search's recall-credit closer read, though other searches join it, counts on the
+  claim of the search that starts it. Searches by the same consumer in the org that miss the
+  process's closer cache while that read runs share its answer and send no closer read or
+  claim of their own; each is served `not_credited (no_closer)`, not 429 or 503, when that
+  claim is refused or unanswered (`recall_credit.consumer_closed_loop`).
 - **Scope-size flag.** Past `LOOM_NAMESPACE_SCAN_CEILING_ROWS` vector rows in one namespace
   (default 1,000,000, the first ceiling the [scale
   measurements](../benchmarks/results.md#memory-at-scale) extrapolate for one read scope,
@@ -1779,14 +1797,14 @@ The gate passes on zero violations of these checks:
   differently is read again, up to three reads, and only a difference that stays fails.
 - **No cold scanned read** (`content` only). No search statement on a content shard reads a
   byte of a scanned table (`vector_codes`, `vector_centres`) from the object store, loads a
-  mark or a primary index, or misses the mark cache, outside the windows in which a member
-  may read a scanned part cold: the member that takes the inserts after an unplanned switch,
-  and a search-only member's new part before the writer's warm read reaches it or its merged
-  or mutated part before its warmer fetches it. A keyed table's data file may be read from
-  the object store. The gate reads each statement's source reads from the shard's filesystem
-  cache log, joined to `system.remote_data_paths` for their table and file
-  (`scripts/gates/testsupport/fault_gate/cold_reads.py`). A case that opens a window records
-  it, and a cold read inside it is reported, not gated.
+  mark or a primary index, or misses the mark cache, outside the windows in which its
+  warehouse's search service may read a scanned part cold: a part the writer service
+  inserted, merged or mutated, which the search service loads when a query first reads it
+  ([warehouse services](content-directory.md#warehouse-services)). A keyed table's data file
+  may be read from the object store. The gate reads each statement's source reads from the
+  shard's filesystem cache log, joined to `system.remote_data_paths` for their table and
+  file (`scripts/gates/testsupport/fault_gate/cold_reads.py`). A case that opens a window
+  records it, and a cold read inside it is reported, not gated.
 - A statement released under a workers-lease term that ended changes no row, and no guarded
   insert (a publication insert, or under ClickHouse-only a leased one) that started after its
   deadline writes one.
@@ -1841,6 +1859,13 @@ from before two revocations, the head check refuses the row whose list no longer
 reader, and main's check, which reads its group evidence on every call, refuses the
 mirrored row whose group membership was revoked, so nothing is admitted ([content
 shards](content-shards.md#access-groups)).
+
+The daily recount's case runs the same way
+(`scripts/gates/testsupport/fault_gate/recount_cases.py`): a namespace whose `term_df`
+counts a delta twice is marked, and a recount pass killed after it inserts its corrections
+and before it clears the mark leaves the namespace marked; the next pass inserts nothing,
+clears the mark, and leaves `term_df` equal to the recount from live postings ([the daily
+recount](content-shards.md#the-daily-recount)).
 
 The full timelines run each night and on dispatch, from about one hour on Lite and an hour
 and a half on content shards to about three under the Postgres authority. A pull request

@@ -321,7 +321,7 @@ interactive OAuth, so the bearer rides the header:
 ```bash
 cat > loom.mcp.json <<EOF
 {"mcpServers": {"loom": {"type": "http",
-  "url": "https://<loom>/mcp?toolset=coding",
+  "url": "https://<loom>/mcp?toolset=coding&schema_profile=compact",
   "headers": {"Authorization": "Bearer $LOOM_API_KEY"}}}}
 EOF
 claude -p --mcp-config loom.mcp.json --strict-mcp-config \
@@ -440,11 +440,13 @@ answers `UNKNOWN_OP` and changes nothing
 ([what the bot reads on a `context` connection](#what-the-bot-reads-on-a-context-connection)).
 The connection makes no startup recall, so the block asks for `context.pack` first.
 
-**Another listing.** Mount `?toolset=coding` for a bot that writes or mostly navigates code,
-and `?toolset=core+context` for one that writes and also reads documents. `coding+context`
-is larger than `coding`; the [footprint table](../reference/mcp.md#tool-schema-footprint) has
-each listing's size. A bot that writes takes
-[the full block](../features/integrations/agent-instructions.md#the-block) instead.
+**A bot that writes.** Keep the `X-Loom-Code-Scope` header above and use
+`?toolset=coding&schema_profile=standard` with
+[the full block](../features/integrations/agent-instructions.md#the-block).
+This keeps `loom_memory_set`, `loom_context_pack` and `loom_op` in the listing.
+With that header, `?toolset=coding&schema_profile=compact` lists only code tools.
+For a bot that writes and also reads documents, use `?toolset=core+context`.
+The [footprint table](../reference/mcp.md#tool-schema-footprint) gives each listing's size.
 
 #### Check that Loom connected
 
@@ -518,7 +520,7 @@ is `<ci-job-id>`
 ```bash
 export LOOM_API_KEY="$(cat token.txt)"
 codex exec --json \
-  -c 'mcp_servers.loom.url="https://<loom>/mcp?toolset=coding"' \
+  -c 'mcp_servers.loom.url="https://<loom>/mcp?toolset=coding&schema_profile=compact"' \
   -c 'mcp_servers.loom.bearer_token_env_var="LOOM_API_KEY"' \
   "Summarise what we decided about retries; record any decision that is missing."
 ```
@@ -544,7 +546,7 @@ primer, and section 4 covers what the bot writes.
    {
      "mcpServers": {
        "loom": {
-         "url": "https://<loom>/mcp?toolset=coding",
+         "url": "https://<loom>/mcp?toolset=coding&schema_profile=compact",
          "headers": { "Authorization": "Bearer ${LOOM_API_KEY}" }
        }
      }
@@ -789,7 +791,14 @@ bot's writes from them. For a bot:
   for apart: outside its runs, a write is then attributed only to what the bot read for the
   same delegating person and audience. Its cost, which `loom bot create` prints: writes
   are attributed only within the delegating person and audience that read, so declare it
-  only for a bot whose host keeps those contexts apart.
+  only for a bot whose host keeps those contexts apart. In the dashboard, a platform admin
+  sets it under Users → Bots, a bot's details → **Keeps contexts apart**: the confirm says
+  that cost, and that saving the bot again ends its current tokens, before it sends
+  anything. The save resends what the listing holds, and turning the flag off sends
+  `clear_flags`, which drops a flag the save leaves out. The switch is therefore off for a
+  bot that signs in with its own key, which the listing never holds, or that carries a flag
+  or setting the dashboard's release does not know; change such a bot with
+  `loom bot create --replace`.
 - A bot's own write drawn from those reads has no person to keep it for: it is stored
   for the target's readers that every item's list admits, and its answer's `withheld`
   says so and names the admin routes (`isolates_contexts`, `label_person_writes`). Past

@@ -94,6 +94,13 @@ REFUSALS: Final[tuple[Refusal, ...]] = (
         "group_not_registered", "grants_only", status=403, code="AUTH_INSUFFICIENT", next_step=""
     ),
     *_rows(
+        "audience_unsupported",
+        status=403,
+        code="AUTH_INSUFFICIENT",
+        next_step="Read through an op that keeps its answer to an audience (over MCP, the "
+        "tool call's `audience` argument), or send no audience where none is required.",
+    ),
+    *_rows(
         "audience_required",
         "audience_conflict",
         status=400,
@@ -140,14 +147,47 @@ REFUSALS: Final[tuple[Refusal, ...]] = (
         sdk_class="LabelRefused",
         carries=("namespaces",),
     ),
-    # Its body names its own step, which says how long the write's reads attribute it.
+    # Each body names the step of its `cause` (`errors.PerItemLabelOverLimitError`): a row
+    # is keyed by code and reason, so this step, for a body without one, names both remedies.
     *_rows(
         "per_item_label_over_limit",
         status=422,
         code="VALIDATION_FAILED",
-        next_step="Start a new run only for work unrelated to the restricted items read.",
+        next_step="For a write, start a new run only for work unrelated to the restricted "
+        "items read; for a share, open the memory in the dashboard and use Publish or "
+        "Request publication, and the row stays kept.",
         sdk_class="LabelRefused",
         carries=("cause", "next_step"),
+    ),
+    *_rows(
+        "audience_person_entry",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Keep the row in its person's own scope.",
+        sdk_class="LabelRefused",
+    ),
+    # The second sentence of the refusal's message, so the MCP text says it once.
+    *_rows(
+        "disclosure_incomplete",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Preview again and confirm with every item it names.",
+        sdk_class="LabelRefused",
+    ),
+    *_rows(
+        "disclosure_not_allowed",
+        status=403,
+        code="AUTH_INSUFFICIENT",
+        next_step="Publish from the dashboard where you hold the rights, else keep the row in "
+        "your own scope or use Request publication in the memory drawer.",
+    ),
+    *_rows(
+        "no_publisher",
+        status=409,
+        code="PRECONDITION_FAILED",
+        next_step="Name a target that a holder of the declassify role writes, or ask a "
+        "collection admin to give that role to someone on the items' lists who writes the "
+        "target.",
     ),
     *_rows(
         "preview_required",
@@ -206,6 +246,70 @@ REFUSALS: Final[tuple[Refusal, ...]] = (
         next_step="Grant `public` only on content cleared for readers outside the org.",
     ),
     *_rows(
+        "public_grant_admin",
+        status=403,
+        code="AUTH_INSUFFICIENT",
+        next_step="An admin of the collection who is also an org admin grants `public`.",
+    ),
+    *_rows(
+        "alias_taken",
+        status=409,
+        code="PRECONDITION_FAILED",
+        next_step="Remove the alias from the other person first.",
+    ),
+    *_rows(
+        "limit_reached",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Stay under the limit, or a platform admin raises the setting.",
+        carries=("setting",),
+    ),
+    *_rows(
+        "reads_as_person",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Read as a person only through their consented delegation; map a service "
+        "identity, shared identity or group.",
+        carries=("targets",),
+    ),
+    *_rows(
+        "personal_mailbox",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Read a shared, group, list or resource mailbox that no person holds or held.",
+        carries=("mailboxes",),
+    ),
+    *_rows(
+        "credential_too_wide",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Scope the credential to the named mailboxes, or a person admin "
+        "acknowledges one whose reach cannot be checked.",
+        carries=("mailboxes",),
+    ),
+    *_rows(
+        "mailbox_evidence_missing",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Map the mailbox's type, or a person admin attests its purpose and owner.",
+        carries=("mailboxes",),
+    ),
+    *_rows(
+        "cadence_unmeetable",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Set the cadence or bound to at least `smallest_s` seconds.",
+        carries=("smallest_s",),
+    ),
+    *_rows(
+        "bound_above_cap",
+        status=422,
+        code="BAD_CONFIG",
+        next_step="Send a bound of at most `limit` seconds, or a platform admin raises the "
+        "setting.",
+        carries=("setting", "limit"),
+    ),
+    *_rows(
         "run_label_unavailable",
         "derivation_pending",
         "rate_limiter_unavailable",
@@ -241,6 +345,14 @@ REFUSALS: Final[tuple[Refusal, ...]] = (
         code="PRECONDITION_FAILED",
         next_step="Set the value once every replica runs this version.",
         carries=("setting",),
+    ),
+    *_rows(
+        "mirror_readiness_red",
+        status=409,
+        code="PRECONDITION_FAILED",
+        next_step="Once mirror readiness is green, set LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED "
+        "and restart.",
+        carries=("setting", "red"),
     ),
     *_rows(
         "bot_flags_pending",

@@ -16,8 +16,9 @@ from typing import Any, get_args
 import pytest
 
 from server.core.hashing import sha256_text
-from server.knowledge.app import decision_mining, slack_sources
+from server.knowledge.app import decision_mining, mining_notice, slack_sources
 from server.knowledge.app import sources as app
+from server.knowledge.domain import mining
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.sources import SLACK_MINING_NOTICE_MIGRATION, KnowledgeSource
 from server.memory.app import decision_extract
@@ -38,6 +39,9 @@ from tests.unit.test_knowledge_source_slack import (
     _turn,
     _update,
     _World,
+)
+from tests.unit.test_knowledge_source_slack import (
+    _chat_mined_by_default as _chat_mined_by_default,  # the fixture
 )
 from tests.unit.test_knowledge_source_slack import fake as fake  # the fixtures
 from tests.unit.test_knowledge_source_slack import world as world
@@ -90,7 +94,7 @@ def _held(src: KnowledgeSource, docs: list[str]) -> Any:
     """How many of `docs` the decision mining worker holds back, by why, and the ones it
     mines now, from the source's sync state as the worker reads it."""
     notices = asyncio.run(decision_mining._notices(ORG, [decision_mining.Mining(src, 0)]))
-    why = [notices[src.source_id](slack_domain.channel_of(uri)) for uri in docs]
+    why = [mining.notice_hold(src, uri, notices[src.source_id]) for uri in docs]
     mined = [uri for uri, w in zip(docs, why, strict=True) if not w]
     return (why.count("notice"), why.count("no_entry")), mined
 
@@ -307,7 +311,8 @@ def test_a_waiting_channel_that_is_no_longer_read_keeps_its_copies_unmined(
     copy = _docs_of(ENG_API)
     assert _held(_stored(world), copy) == ((1, 0), [])
     meta = {"source_name": "eng-slack"}
-    found = slack_sources.copy_mining_hold(ORG, NS, copy[0], meta)
+    monkeypatch.setattr(mining_notice, "store", world.store)
+    found = mining_notice.copy_mining_hold(ORG, NS, copy[0], meta)
     assert asyncio.run(found) == "notice"
 
 
@@ -354,18 +359,19 @@ def test_decisions_extract_holds_back_the_copies_the_mining_worker_holds_back(
     the source's sync state, an untaken confirmation counting at once."""
     _unmined(world)
     _mining_on(world)
+    monkeypatch.setattr(mining_notice, "store", world.store)
 
     def hold(channel: str, metadata: dict[str, str] | None = None) -> str:
         uri = _thread_uri(channel, "1765700000.000100")
         found = metadata if metadata is not None else {"source_name": "eng-slack"}
-        return asyncio.run(slack_sources.copy_mining_hold(ORG, NS, uri, found))
+        return asyncio.run(mining_notice.copy_mining_hold(ORG, NS, uri, found))
 
     assert (hold(DESIGN), hold(LEADERSHIP)) == ("notice", "notice")
     _confirm(world, monkeypatch, DESIGN)
     assert (hold(DESIGN), hold(LEADERSHIP)) == ("", "notice")
     # A channel the source records no entry for, and a copy no source of the namespace names.
     assert hold(RANDOM) == "no_entry" and hold(DESIGN, {}) == "no_entry"
-    other = slack_sources.copy_mining_hold(ORG, NS, "https://docs.example.com/plan", {})
+    other = mining_notice.copy_mining_hold(ORG, NS, "https://docs.example.com/plan", {})
     assert asyncio.run(other) == ""
 
 

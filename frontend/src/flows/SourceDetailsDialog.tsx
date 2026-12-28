@@ -17,9 +17,11 @@ import {
   waitingChannels,
   type ExtractorListing,
   type KnowledgeSourceChannel,
+  type KnowledgeSource,
   type KnowledgeSourceDetail,
   type PlaceNoun,
   type SourceCaller,
+  type WorkerKind,
 } from "../lib/knowledgeSources";
 import { humanizeError } from "../lib/errorWords";
 import { useAbortableEffect } from "../lib/hooks";
@@ -36,7 +38,7 @@ import { Coverage } from "./sourceDetail/Coverage";
 import { Jobs } from "./sourceDetail/Jobs";
 import { Overview } from "./sourceDetail/Overview";
 import { SECTION_ORDER, SECTION_TITLE, sectionShown, type SourceSection } from "./sourceDetail/sections";
-import { detailView } from "./sourceDetail/view";
+import { detailView, type RowAction } from "./sourceDetail/view";
 import { MINING_GROUP_ID } from "./sourceDetail/WaitingChannels";
 
 const ReadAgainDialog = lazy(() => import("./ReadAgainDialog").then((m) => ({ default: m.ReadAgainDialog })));
@@ -45,6 +47,27 @@ const SourcePrivacyDialog = lazy(() =>
 );
 const SourceCardDialog = lazy(() => import("./SourceCardDialog").then((m) => ({ default: m.SourceCardDialog })));
 const UnfurlLinksDialog = lazy(() => import("./UnfurlLinksDialog").then((m) => ({ default: m.UnfurlLinksDialog })));
+const EditSourceItemsDialog = lazy(() =>
+  import("./EditSourceItemsDialog").then((m) => ({ default: m.EditSourceItemsDialog })),
+);
+const SyncNowDialog = lazy(() => import("./KnowledgeSourceDialog").then((m) => ({ default: m.SyncNowDialog })));
+
+/** Edit items as the row menu opens it: the source as the list answered it, which the
+ *  edit diffs against, and whether the caller manages it. */
+type EditTarget = { source: KnowledgeSource; canManage: boolean };
+
+/** What the source's row menu offers this caller, which the details offer too, over
+ *  themselves: Edit items and Sync now. A caller the menu offers neither is given neither. */
+export interface SourceRowActions {
+  edit: (RowAction & EditTarget) | null;
+  sync: (RowAction & { worker: WorkerKind | null }) | null;
+  /** An edit closed: the list reads its rows again before Edit items opens once more. */
+  onEditClosed: () => void;
+  /** An edit was saved. */
+  onUpdated: () => void;
+  /** A sync was requested: the list reads the source's row again. */
+  onSynced: () => void;
+}
 
 /** A button's key among the dialog's exclusion buttons: what it does and to which address. */
 function buttonKey(action: ExclusionAction, uri: string): string {
@@ -66,9 +89,9 @@ function DetailSection({ id, section, children }: { id: string; section: SourceS
  *  Every reader of its place sees Overview (its settings, last sync and the documents it
  *  wrote) and Coverage (how much of it Loom has read); the place's administrator also sees
  *  Contract, Access (who reads its copies, its retention, and what it excludes), Content
- *  (the files a required regression suite holds, with the cases of their text) and Jobs
- *  (the backfill a profile change started, which it cancels and resumes, and a chat
- *  source's history imports, which it stops and undoes).
+ *  (its decision mining, and the files a required regression suite holds, with the cases
+ *  of their text) and Jobs (the backfill a profile change started, which it cancels and
+ *  resumes, and a chat source's history imports, which it stops and undoes).
  *  Access also shows to a caller who may change an assigned source's exclusion list (the
  *  subject that assigned it, a platform administrator). A section a caller does not see is
  *  not drawn. A source assigned to a worker subject shows who syncs it, what it reads and
@@ -87,9 +110,9 @@ export function SourceDetailsDialog({
   onShowDocuments,
   onClose,
   focusChannels = false,
-  focusWaiting = false,
   siblings = [],
   listed,
+  actions,
 }: {
   org: string;
   namespace: string;
@@ -101,9 +124,6 @@ export function SourceDetailsDialog({
   siblings?: readonly string[];
   /** Opened from a row's "Read a channel again…": the Channels heading takes the focus. */
   focusChannels?: boolean;
-  /** Opened from the mining switch's answer: the waiting list's group of channels waiting
-   *  for the mining notice takes the focus, else the Channels heading. */
-  focusWaiting?: boolean;
   /** What the copy calls the place the source lives on. */
   noun: PlaceNoun;
   /** Who looks at the source: decides which sections show and which exclusion buttons
@@ -112,12 +132,14 @@ export function SourceDetailsDialog({
   /** The list's read of the namespace's holds, for the badge's tooltip. */
   holdFacts?: ReadonlyMap<string, LegalHold>;
   /** The server took a change of the source: its exclusion list, its channels, its
-   *  retention, its recording links, its card, a data set's mode, its link profile or its
-   *  backfill. */
+   *  retention, its recording links, its card, a data set's mode, its deletion action, a
+   *  qualification report, an approved revision, its link profile or its backfill. */
   onChanged: () => void;
   /** Lists an assigned source's documents where the dialog was opened; absent where no
    *  list of them is on the page. */
   onShowDocuments?: (source: string) => void;
+  /** The row menu's Edit items and Sync now; absent where the page offers no row menu. */
+  actions?: SourceRowActions;
   onClose: () => void;
 }) {
   const [detail, setDetail] = useState<KnowledgeSourceDetail | null>(null);
@@ -132,6 +154,12 @@ export function SourceDetailsDialog({
   const [privacyOpen, setPrivacyOpen] = useState(false);
   const [cardOpen, setCardOpen] = useState(false);
   const [unfurlOpen, setUnfurlOpen] = useState(false);
+  // Edit items and Sync now hold what the row menu offered when pressed, so a list read
+  // while their dialog is open neither remounts it nor closes it.
+  const [editing, setEditing] = useState<EditTarget | null>(null);
+  const [syncing, setSyncing] = useState<{ worker: WorkerKind | null } | null>(null);
+  const edit = actions?.edit;
+  const sync = actions?.sync;
   // Open the rule: Privacy and retention… opens at that rule's Remove…; Open the setting
   // at a Slack source's opt-out reaction.
   const [privacyAt, setPrivacyAt] = useState<{ rule: string } | { setting: "optout_reaction" } | undefined>(undefined);
@@ -169,9 +197,14 @@ export function SourceDetailsDialog({
   // else the Channels heading).
   const [readAgain, setReadAgain] = useState<KnowledgeSourceChannel | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
-  const [channelFocus, setChannelFocus] = useState<{ row: string | null } | null>(
-    focusChannels || focusWaiting ? { row: focusWaiting ? MINING_GROUP_ID : null } : null,
-  );
+  const [channelFocus, setChannelFocus] = useState<{ row: string | null } | null>(focusChannels ? { row: null } : null);
+  // The mining switch's answer named the channels waiting for the mining notice: each ask
+  // starts the waiting list on their page again, and their group takes the focus.
+  const [waitingAtMining, setWaitingAtMining] = useState(0);
+  const showWaiting = () => {
+    setWaitingAtMining((n) => n + 1);
+    setChannelFocus({ row: MINING_GROUP_ID });
+  };
   const channelsId = useId();
   const channelRows = useRef(new Map<string, HTMLLIElement>());
   const channelRow = (id: string, el: HTMLLIElement | null) => {
@@ -327,6 +360,7 @@ export function SourceDetailsDialog({
                     exclusions && caller.admin ? (uri, title) => changeButton("exclude", uri, title) : undefined
                   }
                   onEditCard={caller.admin ? () => setCardOpen(true) : undefined}
+                  syncNow={sync ? { ...sync, onPress: () => setSyncing({ worker: sync.worker }) } : undefined}
                   onEditUnfurl={caller.admin && takesUnfurl(detail) ? () => setUnfurlOpen(true) : undefined}
                   onShowDocuments={
                     onShowDocuments
@@ -345,7 +379,7 @@ export function SourceDetailsDialog({
                   detail={detail}
                   caller={caller}
                   hidden={view.hidden}
-                  waitingAtMining={focusWaiting}
+                  waitingAtMining={waitingAtMining}
                   onWaitingChanged={() => {
                     setNonce((n) => n + 1);
                     onChanged();
@@ -365,13 +399,14 @@ export function SourceDetailsDialog({
                   org={org}
                   namespace={namespace}
                   name={name}
-                  contract={detail.table_contract}
+                  detail={detail}
                   rolling={isRolling(detail)}
                   headingId={`${sectionsId}-contract`}
                   onChanged={() => {
                     setNonce((n) => n + 1);
                     onChanged();
                   }}
+                  onReread={() => setNonce((n) => n + 1)}
                 />
               )}
               {section === "access" && (
@@ -403,7 +438,23 @@ export function SourceDetailsDialog({
                 />
               )}
               {section === "content" && (
-                <Content org={org} namespace={namespace} detail={detail} listed={listed} onChanged={onChanged} />
+                <Content
+                  org={org}
+                  namespace={namespace}
+                  detail={detail}
+                  listed={listed}
+                  onChanged={onChanged}
+                  onMiningChanged={() => {
+                    setNonce((n) => n + 1);
+                    onChanged();
+                  }}
+                  onShowWaiting={showWaiting}
+                  editItems={
+                    edit
+                      ? { ...edit, onPress: () => setEditing({ source: edit.source, canManage: edit.canManage }) }
+                      : undefined
+                  }
+                />
               )}
               {section === "jobs" && (
                 <Jobs
@@ -472,6 +523,40 @@ export function SourceDetailsDialog({
               onChanged();
             }}
             onClose={() => setUnfurlOpen(false)}
+          />
+        </Suspense>
+      )}
+      {editing && (
+        <Suspense fallback={null}>
+          <EditSourceItemsDialog
+            org={org}
+            namespace={namespace}
+            source={editing.source}
+            canManage={editing.canManage}
+            layer="confirm"
+            onUpdated={() => actions?.onUpdated()}
+            onClose={() => {
+              setEditing(null);
+              setNonce((n) => n + 1);
+              actions?.onEditClosed();
+            }}
+          />
+        </Suspense>
+      )}
+      {syncing && (
+        <Suspense fallback={null}>
+          <SyncNowDialog
+            open
+            org={org}
+            namespace={namespace}
+            name={name}
+            worker={syncing.worker}
+            layer="confirm"
+            onOpenChange={(v) => !v && setSyncing(null)}
+            onRequested={() => {
+              setNonce((n) => n + 1);
+              actions?.onSynced();
+            }}
           />
         </Suspense>
       )}

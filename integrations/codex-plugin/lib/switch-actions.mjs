@@ -69,8 +69,6 @@ import {
 
 /** The most a switch's action takes before the hook answers. */
 export const SWITCH_ACTION_MS = 12_000;
-/** The bound of a save's post: an inline extraction, under the proxy's and the model's timeouts. */
-export const SAVE_TIMEOUT_MS = 120_000;
 /** How long a save waits for another hand-off's memory lease. */
 export const SAVE_LEASE_WAIT_MS = 2_000;
 /** A save's requests name it, so its cost and use can be counted. */
@@ -148,7 +146,6 @@ export async function saveWindow(payload, { view, env, now, deadline, deps }) {
       id,
       extraTags: [`save:${id}`],
       defer: false,
-      timeoutMs: SAVE_TIMEOUT_MS,
       headers: SAVE_HEADERS,
       leaseWaitMs: SAVE_LEASE_WAIT_MS,
     }),

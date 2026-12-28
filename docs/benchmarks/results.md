@@ -1793,6 +1793,135 @@ PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/b
 PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/scifact --namespace beir-scifact --phase search --param search_mode=hybrid --param lexical_weight=0.5 --out scifact_0.5.json
 ```
 
+### Document search at a 1,024-dimension prefix
+
+`bench/beir_knowledge.py --prefix-dims` asks whether document vectors cut to the first
+1,024 of `text-embedding-3-large`'s 3,072 dimensions, and renormalised, rank documents as
+well as the full vectors. It runs on five public BEIR sets with all their judged test
+queries: SciFact, NFCorpus, ArguAna, FiQA and SCIDOCS. Each passage is one document, cut
+into the windows a write cuts plain text into, with its title heading each window's
+embedded text. Each window and each query is embedded once at 3,072 dimensions. Each
+query then ranks every window by an exact cosine scan at three widths: the full vectors,
+and their first 1,536 and 1,024 coordinates renormalised. A document scores once, at its
+first window's rank among the first 100. The arms share the windows, the vectors and the
+scan, and nothing else ranks: no lexical leg, reranker or approximate index. There is no
+reader or judge: nDCG@10 is computed against each set's graded judgements.
+
+Each delta is the prefix minus the full width in points of nDCG@10, with its 95% paired
+bootstrap interval (each query its own cluster, 10,000 resamples, seed 7):
+
+| Set      | Queries | Windows | nDCG@10 at 3,072 | At 1,536 | 1,536 minus 3,072      | At 1,024 | 1,024 minus 3,072      |
+| -------- | ------: | ------: | ---------------: | -------: | ---------------------- | -------: | ---------------------- |
+| SciFact  |     300 |   7,335 |            0.776 |    0.771 | -0.50 (-1.20 to +0.16) |    0.768 | -0.89 (-1.80 to +0.00) |
+| NFCorpus |     323 |   5,578 |            0.422 |    0.418 | -0.36 (-0.77 to +0.05) |    0.412 | -1.04 (-1.60 to -0.52) |
+| ArguAna  |   1,406 |   9,875 |            0.597 |    0.593 | -0.39 (-0.77 to -0.03) |    0.590 | -0.75 (-1.26 to -0.26) |
+| FiQA     |     648 |  64,929 |            0.541 |    0.536 | -0.51 (-1.12 to +0.06) |    0.529 | -1.25 (-1.93 to -0.59) |
+| SCIDOCS  |   1,000 |  30,737 |            0.234 |    0.231 | -0.23 (-0.45 to -0.00) |    0.230 | -0.39 (-0.70 to -0.09) |
+
+Both prefixes pass on every set by the rule a ranking default ships on
+([the verdict](./methodology.md#the-verdict)): with at least 300 queries, the lower bound
+is above -3 points. The prefix still costs something. At 1,024 dimensions every set scores
+below the full width, by 0.39 to 1.25 points, and on four of the five the interval
+excludes zero. At 1,536 the loss is 0.23 to 0.51 points.
+
+Recall of the relevant documents in the first 10 and the first 100 moves less:
+
+| Set      | Recall@10 at 3,072 | At 1,536 | At 1,024 | Recall@100 at 3,072 | At 1,536 | At 1,024 |
+| -------- | -----------------: | -------: | -------: | ------------------: | -------: | -------: |
+| SciFact  |              0.891 |    0.894 |    0.890 |               0.973 |    0.977 |    0.970 |
+| NFCorpus |              0.210 |    0.206 |    0.203 |               0.361 |    0.358 |    0.354 |
+| ArguAna  |              0.889 |    0.887 |    0.884 |               0.996 |    0.994 |    0.994 |
+| FiQA     |              0.624 |    0.617 |    0.609 |               0.837 |    0.833 |    0.837 |
+| SCIDOCS  |              0.247 |    0.245 |    0.244 |               0.497 |    0.492 |    0.488 |
+
+**The treatment ran.** Each report names its width in `params` (`dims`), and the reports
+of one set hold one `instrument`: the model, its full width, the corpus, query and
+judgement digests and the window count. `bench/retrieval_gate.py` refuses a pair that
+differs in anything else. The prefix is cut by the same rule as the server's
+`prefix:<dims>:<model>` embedder, which `tests/unit/test_bench_prefix_dims.py` checks.
+The 3,072 report is the same file for both prefixes: the 1,536 run read the vectors the
+first run kept and embedded nothing.
+
+**What the result does not show.**
+
+- Loom's search ranks with more than this scan: hybrid search fuses a lexical leg, and an
+  approximate index adds a recall loss of its own. The run measures the width alone.
+- It measures one model, trained so that a prefix of its vector is itself an embedding.
+  Another model needs its own run.
+- The vectors are float32 at every width. A quantized vector is a separate measurement.
+- Retrieval is scored, not answers: no reader reads the windows.
+- The sets are public, and the model may have seen their text. Both arms share that.
+
+**Cost.** The run embedded 21,854,392 tokens, by the provider's count in its answers:
+$2.84 at Loom's price for this model ($0.13 a million tokens). The 1,536 arms embedded
+nothing.
+
+**Artifacts and reproduction.** `bench/results/prefix_dims_<set>.3072.json`,
+`prefix_dims_<set>.1536.json` and `prefix_dims_<set>.1024.json` for each of the five
+sets are the reports the harness writes with `--out`, unchanged. The gate reads two of
+them and asks no server or provider:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/retrieval_gate.py bench/results/prefix_dims_scifact.3072.json bench/results/prefix_dims_scifact.1024.json --arm-field dims
+```
+
+`tests/unit/test_bench_prefix_dims.py` fails when a count, mean or delta in these tables
+is not what the reports give, or when the gate's verdict or interval at 1,024 dimensions
+on SciFact or NFCorpus is not the one shown. The [run commands](./running.md#vector-width)
+are in the running page.
+
+### Vectors of record and sign codes
+
+`bench/beir_knowledge.py --sign-codes 1024` asks whether the form a content shard stores a
+document vector in keeps a search's nearest windows. It reads the windows and the
+`text-embedding-3-large` vectors of the [1,024-dimension prefix
+run](#document-search-at-a-1024-dimension-prefix) and embeds nothing. Each window's 1,024
+prefix becomes what a writer stores: its int8 vector of record with one scale, and its
+1,024-bit sign code. Each test query, cut the same way, is scored three ways:
+
+- an exact float scan of every window, the reference for the int8 scan;
+- an exact int8 scan, the query's dot product with each int8 vector times its scale, the
+  reference for the codes, since no float copy is kept;
+- the query at signed 4-bit levels scored against every sign code, its best 1,000 and its
+  best 200 windows rescored by int8.
+
+Each figure is recall@10 averaged over the set's judged test queries: the share of the
+reference's top 10 the scan returns in its top 10. The gate holds the int8 scan at 0.986
+or above, 0.005 below the 0.991-0.994 measured on other corpora, and the codes' best 1,000
+at 0.995 or above:
+
+| Set      | Queries | Windows | int8 against float | Codes' top 1,000 against int8 | Codes' top 200 against int8 |
+| -------- | ------: | ------: | -----------------: | ----------------------------: | --------------------------: |
+| SciFact  |     300 |   7,335 |             0.9953 |                        1.0000 |                      1.0000 |
+| NFCorpus |     323 |   5,578 |             0.9957 |                        1.0000 |                      0.9997 |
+| ArguAna  |   1,406 |   9,875 |             0.9964 |                        1.0000 |                      1.0000 |
+| FiQA     |     648 |  64,929 |             0.9938 |                        1.0000 |                      1.0000 |
+| SCIDOCS  |   1,000 |  30,737 |             0.9960 |                        1.0000 |                      0.9999 |
+
+Every set passes. The int8 scan misses about one window in 200 of the float top 10, and the
+codes miss nothing at 1,000 candidates and at most one window in 3,000 at 200.
+
+**The treatment ran.** Each report names its width and depths in `params` and its model,
+corpus and query digests and window count in `instrument`. The vector of record, the sign
+code, the 4-bit levels and the code score are the server's own functions
+(`server/knowledge/domain/content_vectors.py`), which `tests/unit/test_bench_sign_codes.py`
+checks against a numpy reference.
+
+**What the result does not show.**
+
+- These corpora hold 5,578 to 64,929 windows. A code's ranking ties more often as a
+  namespace grows, so a larger one needs more candidates for the same recall.
+- The scans are exhaustive: no IVF list narrows the codes a search scores.
+- Recall against the exact scans is measured, not answer quality, which the prefix run
+  measures at the float width.
+
+**Cost.** None: the run read the vectors the prefix run kept.
+
+**Artifacts and reproduction.** `bench/results/sign_codes_<set>.json` for each of the five
+sets are the reports the harness writes with `--out`, unchanged, and
+`tests/unit/test_bench_sign_codes.py` fails when a row of the table is not what they
+give. The [run commands](./running.md#vector-width) are in the running page.
+
 ### Memory at scale
 
 `bench/scale_load.py` loads synthetic memories straight into the stores and then runs the
@@ -3728,37 +3857,38 @@ which Slack limits to one history request a minute.
 ### A cell's org triggers
 
 `bench/cell_trigger_cost.py` measures what a [cell](../architecture/cells.md)'s org
-triggers add to writes of a guarded table (`loom.scope_generations`), in a database of
-its own on a local Postgres 16 in Docker on a shared host, with the cell in `enforced`
-and the written org held. It needs no provider and no server:
+triggers and the fence a move puts beside them (`tenancy_fence`) add to writes of a guarded
+table (`loom.scope_generations`), in a database of its own on a local Postgres 16 in Docker
+on a shared host, its data on `tmpfs` with `fsync` off, with the cell in `enforced` and the
+written org held. Triggers on is the org triggers `ensure` creates on the table and the
+fence as a move creates it; off is none. It needs no provider and no server:
 
 ```bash
 PYTHONPATH=$PWD LOOM_PG_DSN=postgresql://... .venv/bin/python bench/cell_trigger_cost.py
 ```
 
-| Write                                 | Triggers off      | Triggers on       |
-| ------------------------------------- | ----------------- | ----------------- |
-| marked single-row insert, p50 / p99   | 3.08 ms / 21.0 ms | 2.38 ms / 14.1 ms |
-| unmarked single-row insert, p50 / p99 | 3.26 ms / 19.1 ms | 2.56 ms / 11.7 ms |
+| Write                                 | Triggers off        | Triggers on         |
+| ------------------------------------- | ------------------- | ------------------- |
+| marked single-row insert, p50 / p99   | 0.093 ms / 0.220 ms | 0.120 ms / 0.328 ms |
+| unmarked single-row insert, p50 / p99 | 0.097 ms / 0.219 ms | 0.150 ms / 0.357 ms |
 
-| 500,000-row `COPY`, on minus off within a round | Median        | Over 6 rounds    |
-| ----------------------------------------------- | ------------- | ---------------- |
-| marked session                                  | 0.16 µs a row | −0.36 to 0.49 µs |
-| unmarked session                                | 13.4 µs a row | 12.1 to 13.9 µs  |
+| 500,000-row `COPY`, on minus off within a round | Median        | Over 6 rounds   |
+| ----------------------------------------------- | ------------- | --------------- |
+| marked session                                  | 10.4 µs a row | 10.0 to 10.7 µs |
+| unmarked session                                | 24.7 µs a row | 22.8 to 25.4 µs |
 
 Each single-row figure is the median of 5 runs of 2,000 inserts, the runs alternating
-triggers off and on; the harness checks both triggers are on, at origin, in every run
-that says so (after a bulk load an autovacuum can hold the table's lock past `ensure`'s
-100 ms, and the harness then tries again, as a later boot would). The commit and a busy
-host dominate the single-row figures, so they show no measurable cost, not a gain. Each
-`COPY` round times both sessions with the triggers off and on, in an order that rotates,
-and the cost is the difference within the round. A marked session, which every Loom
-process with `LOOM_CELL` set opens, shows no cost the rounds can tell from zero (the six
-rounds' differences range from −0.36 to 0.49 µs a row); an unmarked one pays 12 to 14 µs
-a row for the state read and the `loom.tenancy` lookup. These statement timings do not
-establish the `memory.set` p99 or delivery-throughput gates. Those require the end-to-end
-acceptance workload below. An unmarked session, including a script or older build writing
-a cell without the check, pays the measured state-read and tenancy-lookup cost.
+triggers off and on; the harness checks every trigger is on, at origin, in every run that
+says so (after a bulk load an autovacuum can hold the table's lock past `ensure`'s 100 ms,
+and the harness then tries again, as a later boot would). Each `COPY` round times both
+sessions with the triggers off and on, in an order that rotates, and the cost is the
+difference within the round. The org triggers' `WHEN` skips a marked session, which every
+Loom process with `LOOM_CELL` set opens, so a marked session's cost is the move fence's:
+about 10 µs a row for its read of the org's tenancy row, which it makes in every session. A
+cell pays it only while a move has put the fence on its tables. An unmarked session pays
+that and the org triggers' state read and `loom.tenancy` lookup, 23 to 25 µs a row. These
+statement timings do not establish the `memory.set` p99 or delivery-throughput gates. Those
+require the end-to-end acceptance workload below.
 
 A small local diagnostic on an attached first cell records 400 sequential `memory.set`
 calls per run and 1,000-row statement inserts from marked and unmarked sessions, three
@@ -3773,12 +3903,13 @@ other load. These are diagnostic figures, not the end-to-end acceptance workload
 | 1,000-row insert, marked (median)   | 11.0, 9.2, 8.5 ms      | 9.7, 11.1, 10.6 ms     |
 | 1,000-row insert, unmarked (median) | 22.1, 21.4, 21.0 ms    | 10.9, 9.6, 11.0 ms     |
 
-The marked statement medians average 9.6 ms on and 10.5 ms off. A statement insert omits
-the delivery worker's claim, embedding, publication and settlement work, so these figures
-establish no delivery-throughput gate. The API p99 differences within each round are
-+214.8, +47.0 and +24.3 ms; another small diagnostic has differences of −71.7, −10.0 and
-−42.4 ms. Their opposing signs on the loaded host leave the API gate unresolved. Neither
-end-to-end gate is established by these measurements.
+The marked statement medians average 9.6 ms on and 10.5 ms off. A statement insert omits the
+delivery worker's claim, embedding, publication and settlement work, so these figures
+establish no delivery-throughput gate. The API p99 differences within each round are +214.8,
++47.0 and +24.3 ms; another small diagnostic has differences of −71.7, −10.0 and −42.4 ms.
+Their opposing signs on the loaded host leave the API gate unresolved. Neither end-to-end
+gate is established by these measurements. Both diagnostics measured the org triggers alone,
+without the move fence.
 
 `bench/cell_trigger_gate.py` measures the acceptance workload on an independently owned,
 attached scratch fixture with explicit fake providers, enforced mode and an already held

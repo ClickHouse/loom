@@ -16,9 +16,10 @@ from typing import Any, cast
 
 import pytest
 
+from server.clients import gdrive
 from server.clients._vendor import CredentialRefused, TooLarge, Unreachable
 from server.core import instances
-from server.knowledge.app import extractors, ingest_run, media_sources
+from server.knowledge.app import connected_accounts, extractors, ingest_run, media_sources
 from server.knowledge.app import media as app_media
 from server.knowledge.domain import media
 from server.knowledge.domain.media import MediaSourceRef
@@ -341,6 +342,87 @@ def test_a_checkout_that_stays_unanswered_is_asked_ever_less_often(
         waits.append(round((job["next_attempt_at"] - job["updated_at"]).total_seconds() / 60))
     assert waits == [1, 2, 4, 8, 16, 32, 60, 60]
     assert stt.calls == []
+
+
+# Fails when readiness that turns not green after the checkout, met at the file's metadata
+# read or at the stream's open, fails the job `internal`, which leaves it to a full listing
+# a day later, or when the wait spends an attempt.
+@pytest.mark.parametrize("at", ["file_meta", "stream"])
+def test_readiness_that_turns_not_green_after_the_checkout_makes_the_media_read_wait(
+    world: World,  # noqa: F811
+    stt: Transcriber,  # noqa: F811
+    source: Source,
+    monkeypatch: pytest.MonkeyPatch,
+    at: str,
+) -> None:
+    """A connected checkout reads its source's standing, and so mirror readiness, again
+    before each request (`CheckedAccess.authorization`): readiness that turned not green
+    after `_drive_token` passed is the wait the checkout's own read is. The job waits
+    `source_busy` with its attempt refunded, and runs on once readiness is green."""
+    serving = {"now": False}
+
+    def standing(request: str) -> None:
+        if request == at and not serving["now"]:
+            raise connected_accounts.NotServing()
+
+    async def registered(job: dict[str, Any], ref: MediaSourceRef) -> KnowledgeSource:
+        return _source()
+
+    async def token(src: KnowledgeSource) -> str:
+        return "token"
+
+    async def file_meta(token: str, file_id: str, *, fields: str) -> dict[str, Any]:
+        standing("file_meta")
+        return {"id": file_id, "modifiedTime": "r1"}
+
+    @contextlib.asynccontextmanager
+    async def stream(token: str, file_id: str, *, max_bytes: int) -> AsyncIterator[Stream]:
+        standing("stream")
+        yield source.stream()
+
+    monkeypatch.setattr(media_sources, "opened", OPENED)
+    monkeypatch.setattr(media_sources, "_registered", registered)
+    monkeypatch.setattr(media_sources, "_drive_token", token)
+    monkeypatch.setattr(gdrive, "file_meta", file_meta)
+    monkeypatch.setattr(gdrive, "stream", stream)
+
+    job_id = _queued()
+    before = int(_job(world, job_id)["attempts"])
+    assert _transcribe(world, job_id) == "pending"
+    job = _job(world, job_id)
+    assert (job["state"], job["error_code"], int(job["attempts"])) == (
+        "pending",
+        "source_busy",
+        before,
+    )
+    assert stt.calls == []
+
+    serving["now"] = True
+    assert _transcribe(world, job_id) == "pending"  # handed on to the write
+    assert len(stt.calls) == 1
+
+
+# Fails when the readiness wait met by the check once a stream's body ends is taken as a
+# failed read, which is retried and spends an attempt and the download.
+def test_a_stream_that_meets_readiness_not_green_waits_without_spending_an_attempt(
+    world: World,  # noqa: F811
+    stt: Transcriber,  # noqa: F811
+    source: Source,
+) -> None:
+    """A connected stream checks its checkout again once its body ends
+    (`_vendor.CappedStream.chunks`), which the extraction raises as the source's failed read
+    (`SourceReadFailed`): a readiness wait in it waits `source_busy`, its attempt
+    refunded."""
+    source.stream = lambda: Stream(len(AUDIO), connected_accounts.NotServing())
+    job_id = _queued()
+    before = int(_job(world, job_id)["attempts"])
+    assert _transcribe(world, job_id) == "pending"
+    job = _job(world, job_id)
+    assert (job["error_code"], int(job["attempts"])) == ("source_busy", before)
+
+    source.stream = lambda: Stream(len(AUDIO))
+    assert _transcribe(world, job_id) == "pending"  # handed on to the write
+    assert _job(world, job_id)["transcript_sha256"]
 
 
 # Fails when a source whose environment tier holds it still has its media read, its

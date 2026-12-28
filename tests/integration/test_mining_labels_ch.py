@@ -18,16 +18,21 @@ that carries a removal is neither shown to the model nor linked; one that carrie
 a namespace everyone in the org reads, is compared and linked, and the candidate carries
 that namespace's removal. Between two such namespaces, two candidates on each side link
 in turn: a decision that took the other namespace's removal from one comparison is still
-compared, from either side.
+compared, from either side. Between a namespace everyone in the org reads and one only
+some read, a restatement is linked whichever side was mined first: the narrow side's
+decision mined first is asked to be compared again once the wide side's restatement is
+written, and the later-said decision owns the link, which a reader of both is shown in
+the chain and a reader of the wide namespace alone is not.
 
 A defect these fail on: a decision's own removal derived back as a string its row does not
 carry, so every document that states it again writes it anew; a decision written after a
 placement call with its document's label alone, which a reader the read decision's removal
 leaves out is then served; a history version, a current version or a proposal served
 without the decision's removal; a link scope's decision that carries a removal compared or
-linked; no link scope's decision ever compared once its namespace passes on a removal; and
-a candidate, or a decision, that took a link scope's removal from one comparison compared
-with that scope no more.
+linked; no link scope's decision ever compared once its namespace passes on a removal; a
+candidate, or a decision, that took a link scope's removal from one comparison compared
+with that scope no more; and a restatement that cannot be shown the decision it restates
+never linked to it, as the side that may be shown both had mined first.
 
 Documents, mining and reads run in-process on this process's ClickHouse with the fake
 model and every fleet gate open, and with auth on: with auth off every caller reads every
@@ -51,7 +56,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
@@ -179,10 +184,10 @@ async def _add_labelled(org: str, namespace: str, uri: str, content: str, remova
     assert out.written, out
 
 
-async def _mine(org: str, namespace: str, uri: str) -> Any:
+async def _mine(org: str, namespace: str, uri: str, **kw: Any) -> Any:
     from tests.integration import _lineage as lineage
 
-    report = await lineage.extract(org, namespace, uri)
+    report = await lineage.extract(org, namespace, uri, **kw)
     await v.edges_settled(org)
     return report
 
@@ -451,3 +456,118 @@ async def test_two_link_scopes_link_two_candidates_on_each_side(
     assert (await v.links_of(org, a, backups))["restates"] == [
         (decision_address(a, backups), decision_address(b, backups))
     ]
+
+
+def _days_ago(n: int) -> datetime:
+    return datetime.now(UTC).replace(microsecond=0) - timedelta(days=n)
+
+
+async def _mined_row(org: str, namespace: str, uri: str) -> tuple[str, str, str]:
+    """The mining state of the document as the decision mining worker leaves it once it
+    mined it, which an ask of another link scope reaches; its key."""
+    from server.knowledge.store import decision_mining as mining_store
+
+    now = datetime.now(UTC)
+    row = mining_store.MiningRow(
+        namespace,
+        str(uuid.uuid4()),
+        namespace,
+        uri,
+        "r1",
+        "document",
+        now,
+        now,
+        "mined",
+        mined_revision="r1",
+        mined_at=now,
+        version=time.time_ns(),
+    )
+    await mining_store.write(org, [row])
+    return row.key
+
+
+async def _asked(org: str, key: tuple[str, str, str]) -> tuple[str, tuple[str, ...]]:
+    """The state of the mining row `key` and the decisions it is asked to compare again."""
+    from server.knowledge.store import decision_mining as mining_store
+
+    row = (await mining_store.rows_of(org, [key]))[key]
+    return row.state, row.compare_keys
+
+
+async def _chain(
+    org: str, namespace: str, key: str, reads: list[str], direction: Literal["why", "both"]
+) -> Any:
+    """`memory.chain` from `key` in `namespace` for a person who reads `reads`."""
+    from server.auth.fanout import named_scope
+    from server.memory.api.models_chain import MemoryChainInput
+    from server.memory.app.chain import handle_memory_chain
+    from tests.integration import _lineage as lineage
+
+    with lineage.as_person(org, reads, lineage.ANA), named_scope(org, reads):
+        return await handle_memory_chain(
+            MemoryChainInput(org=org, namespace=namespace, memory_key=key, direction=direction)
+        )
+
+
+@pytest.mark.parametrize("first", ["narrow", "wide"])
+async def test_a_restatement_across_link_scopes_is_linked_whichever_side_was_mined_first(
+    org: str, model: _Model, monkeypatch: pytest.MonkeyPatch, first: str
+) -> None:
+    """Fails when a decision of a namespace only some read, mined before a link scope that
+    everyone reads restates it, is never linked to the restatement: the restatement cannot
+    be shown it, so its mining must ask the decision's document to compare it again, and
+    that comparison must give the link to the later-said decision and the narrow decision
+    the wide namespace's removal. Also when the side mined second, which is shown the
+    first, asks anything; or when a reader of the wide namespace alone is shown the
+    narrow decision or the link in the chain, or a reader of both is not."""
+    from server.knowledge.domain.addresses import decision_address
+    from server.memory.app import decision_history
+
+    wide = f"col-wide-{uuid.uuid4().hex[:6]}"
+    await _granted_to_everyone(org, wide)
+    key = v.key()
+
+    async def link_scopes(org: str, scope: Any) -> list[str]:
+        return [wide] if scope.store == NS else [NS]
+
+    monkeypatch.setattr(placing, "link_scopes", link_scopes)
+    monkeypatch.setattr(decision_history, "fleet_at_cached", _ready)
+    rows = {NS: await _mined_row(org, NS, URI), wide: await _mined_row(org, wide, URI)}
+    earlier, later = (NS, wide) if first == "narrow" else (wide, NS)
+
+    _pinned(monkeypatch, {})
+    await v.add(org, earlier, URI, v.doc(v.THREE), at=_days_ago(3))
+    assert v.action(await _mine(org, earlier, URI), key) == "written"
+    _pinned(monkeypatch, {earlier: [key]})
+    calls = len(model.shown)
+    await v.add(org, later, URI, v.doc(v.THREE), at=_days_ago(1))
+    assert v.action(await _mine(org, later, URI), key) == "written"
+    if first == "narrow":
+        # The wide side's candidate is shown nothing of the narrow side, and asks the
+        # narrow decision's document to compare it again.
+        assert model.shown[calls:] == []
+        assert await _asked(org, rows[NS]) == ("pending", (key,))
+        assert "restates" not in await v.links_of(org, wide, key)
+        _pinned(monkeypatch, {wide: [key]})
+        report = await _mine(org, NS, URI, compare_again=(key,))
+        assert v.action(report, key) == "revised", report.records
+    assert model.shown[calls:] == [["d1"]]
+    assert await _asked(org, rows[wide]) == ("mined", ())
+    if first == "wide":
+        assert await _asked(org, rows[NS]) == ("mined", ())
+    # The decision said later owns the link, from either side's mining.
+    assert (await v.links_of(org, later, key))["restates"] == [
+        (decision_address(later, key), decision_address(earlier, key))
+    ]
+    assert "restates" not in await v.links_of(org, earlier, key)
+    assert await _removals(org, NS, key) == [f"{wide}#0:everyone"]
+    assert await _removals(org, wide, key) == []
+
+    both = await _chain(org, later, key, [NS, wide], "why")
+    assert [(n.memory_key, n.namespace) for n in both.nodes] == [(key, ""), (key, earlier)]
+    (edge,) = [e for e in both.edges if e.relation == "restates"]
+    assert (edge.from_namespace, edge.to_namespace) == ("", earlier)
+    assert both.not_shown == 0
+    alone = await _chain(org, wide, key, [wide], "both")
+    assert [(n.memory_key, n.namespace) for n in alone.nodes] == [(key, "")]
+    assert alone.edges == [] and alone.not_shown == 0

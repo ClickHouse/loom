@@ -1,6 +1,6 @@
 """A definition is identified by its key: nothing judges it against a row under another
 key, and its namespace-wide row is revised only by its own write. A requirement,
-hypothesis or experiment row is judged alone the same way (`JUDGED_ALONE_TYPES`)."""
+hypothesis, experiment or proven query is judged alone the same way (`JUDGED_ALONE_TYPES`)."""
 
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ KEYS = {
     "requirement": "req:audit-log",
     "hypothesis": "hyp:ledger-latency",
     "experiment": "exp:ledger-latency",
+    "proven_query": "proven_query:events:0a1b2c3d4e5f:6a7b8c9d0e1f",
 }
 alone = pytest.mark.parametrize("judged", sorted(JUDGED_ALONE_TYPES))
 
@@ -278,6 +279,7 @@ def test_consolidation_leaves_a_member_rewritten_as_a_row_judged_alone(judged: s
         created_at=datetime(2026, 1, 1),
         expires_at=None,
     )
-    assert not _held_since(member, "sha")
+    read = {"content_sha256": "sha"}
+    assert not _held_since(member, read)
     # A type-only rewrite keeps the hash; the merge still leaves the row.
-    assert _held_since(member.model_copy(update={"memory_type": judged}), "sha")
+    assert _held_since(member.model_copy(update={"memory_type": judged}), read)

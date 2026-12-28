@@ -452,7 +452,9 @@ class ValidationError(LoomServerError):
     person's entry while the request names another `user_id`. Nothing was written.
     A copy of a row (`memory.copy_to`, a copy rule, `memory.cross_promote`) answers
     `derived_from_mirror` for a source row drawn from an access mirror or carrying per-item
-    entries, which a copy does not carry.
+    entries, which a copy does not carry, and `decision.record`, `decision.outcome` and a
+    `decision.review` correction, note or reject reason for text per-item reads attribute,
+    which a decision and its reviews, stored in the namespace itself, cannot carry.
     `knowledge.source.worker.put` answers `derivation_required` (cause `derived_source`)
     for an upload its derived source needs a declaration for, `derived_from_mirror` for a
     mirror's copy whose label names or drops a namespace, and `label_too_wide` (cause
@@ -460,7 +462,9 @@ class ValidationError(LoomServerError):
     `memory.bulk_set`, `memory.import` and `knowledge.bulk_add` answer each of these
     reasons on the entry it refuses, the others stored, and `labelled_entries_over_limit`
     on each entry past the first 200 of a `memory.bulk_set` or `knowledge.bulk_add` call to
-    be written alone for their labels, which another call writes.
+    be written alone for their labels, which another call writes. `memory.append_batch`
+    answers `per_item_label_over_limit` and `person_entry_user` for the whole batch, whose
+    entries take one outcome; nothing was appended.
     `procedure.evolve`, `procedure.revise` and `procedure.fork` answer it with `reason`
     `procedure_unreadable` and the `fields` at fault for a stored procedure that holds
     its `revision`, `steps`, `tags`, `metadata` or `graph`, or a bookkeeping record of
@@ -518,8 +522,9 @@ class DerivationUnknownError(ValidationError):
 class DerivedFromMirrorError(ValidationError):
     """422 VALIDATION_FAILED, reason `derived_from_mirror`: a copy or a source's upload
     whose label would name an access-mirrored namespace (`namespaces`), or carry per-item
-    entries, which it cannot carry. A write that stores content takes such reads into its
-    per-item entries instead (`PerItemLabelOverLimitError` past the most one row carries)."""
+    entries, which it cannot carry, and decision or review text per-item reads attribute.
+    A write that stores content takes such reads into its per-item entries instead
+    (`PerItemLabelOverLimitError` past the most one row carries)."""
 
     def __init__(self, message: str, *, namespaces: Sequence[str]) -> None:
         super().__init__(message, reason="derived_from_mirror", namespaces=list(namespaces))
@@ -560,7 +565,9 @@ PER_ITEM_SHARE_TOO_WIDE_NEXT: Final = (
     "Disclose it instead: open the memory in the dashboard and use Publish to the target, "
     "or Request publication if you cannot publish it."
 )
-_OVER_LIMIT: Final = {
+# Which bound a `per_item_label_over_limit` refusal names in `cause`.
+OverLimitCause = Literal["kept_limit", "label_limit", "share_width"]
+_OVER_LIMIT: Final[dict[OverLimitCause, tuple[str, str]]] = {
     "kept_limit": (PER_ITEM_OVER_KEPT_LIMIT_TEXT, PER_ITEM_OVER_KEPT_LIMIT_NEXT),
     "label_limit": (PER_ITEM_OVER_LABEL_LIMIT_TEXT, PER_ITEM_OVER_LABEL_LIMIT_NEXT),
     "share_width": (PER_ITEM_SHARE_TOO_WIDE_TEXT, PER_ITEM_SHARE_TOO_WIDE_NEXT),
@@ -576,7 +583,7 @@ class PerItemLabelOverLimitError(ValidationError):
     takes per-item reads names a key (a memory key, a document's address, a block, a
     question), whose current version the refusal leaves as it was."""
 
-    def __init__(self, *, cause: Literal["kept_limit", "label_limit", "share_width"]) -> None:
+    def __init__(self, *, cause: OverLimitCause) -> None:
         text, next_step = _OVER_LIMIT[cause]
         super().__init__(text, reason="per_item_label_over_limit", cause=cause, next_step=next_step)
 
@@ -606,8 +613,9 @@ class LabelTooWideError(ValidationError):
     (`write_label_max_namespaces`); `reads`, a run's record holds more namespaces than a
     label is computed from; `persons`, the label names more than one person, from the
     reads, the declared labels or the cited items (`limit` 1); `source_copy`, a source
-    worker's copy, which is stored in its namespace, names one (`limit` 0). Not
-    retryable."""
+    worker's copy, which is stored in its namespace, names one (`limit` 0); `record`, a
+    typed record, which is stored in its namespace too, names a namespace or a person, or
+    removes a namespace its writer's memory row does not (`limit` 0). Not retryable."""
 
     def __init__(self, message: str, *, namespaces: Sequence[str], limit: int, cause: str) -> None:
         super().__init__(
@@ -657,6 +665,10 @@ DISCLOSURE_NO_TARGET_TEXT: Final = (
 )
 DISCLOSURE_NOTHING_TEXT: Final = (
     "This draws on no restricted item, so there is nothing to publish: save it without disclosure."
+)
+NO_PUBLISHER_TEXT: Final = (
+    "No one can publish this to {target}: publishing needs the declassify role on the items' "
+    "collection, writer on {target}, and a place on every item's list."
 )
 DISCLOSURE_INCOMPLETE_TEXT: Final = (
     "The confirm names {n} fewer items than the preview did. Preview again and confirm with "
@@ -1533,7 +1545,10 @@ class PreconditionFailedError(LoomServerError):
     an outbound host setting that leaves `enforce` with no allowlist entry,
     `knowledge_source_max_documents` above 200,000, `erasure_keep_out_max_entries` above
     10,000, `audit_reads_required` other than `off`): set or reset it once the rollout
-    ends.
+    ends. It answers a change that turns `knowledge_mirrored_sources_enabled` on with
+    `reason: "mirror_readiness_red"`, `setting` and `red` (the readiness prerequisites that
+    are not green) while mirror readiness is not green: the switch is read at startup, so
+    once readiness is green set `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` and restart.
     A confirmed widening (`knowledge.source.worker_assign` from `mirrored` to
     `namespace`, `knowledge.source.update` with a `reads_as` mapping that adds a target)
     answers it with `reason: "preview_required"` when sent without the `preview_sha256` of
@@ -1930,17 +1945,27 @@ class TenancyRefusedError(LoomServerError):
 
 
 class WrongCellError(LoomServerError):
-    """409 — the org a verified call acts in is placed in another cell of this
-    deployment, or in none and the caller may not place it (docs/architecture/cells.md).
-    Nothing was written; the client calls the org's own cell. `detail.org` names the org
-    and `detail.cell` its cell when the router named one ('' otherwise): the SDKs carry
-    both on `WrongCell`, and `GET /cells/lookup` gives that cell's host."""
+    """409 — the org a verified call acts in is placed in another cell of this deployment,
+    or in none and the caller may not place it (docs/architecture/cells.md). Nothing was
+    written; the client calls the org's own cell. `detail.org` names the org and
+    `detail.cell` its cell when the router named one ('' otherwise); `detail.host` the host
+    to call where this cell knows it, and `detail.reason` why the org is not here: `moved`
+    (it moved to that cell) or `incoming` (it is moving here and is not served yet), ''
+    otherwise. The SDKs carry all four on `WrongCell`, and `GET /cells/lookup` gives a
+    cell's host."""
 
     code = "WRONG_CELL"
     status_code = 409
 
-    def __init__(self, org: str, *, cell: str = "") -> None:
-        if cell:
+    def __init__(self, org: str, *, cell: str = "", host: str = "", reason: str = "") -> None:
+        if reason == "moved":
+            message = f"org {quoted_name(org)} moved to cell {cell!r}: call {host or 'that cell'}."
+        elif reason == "incoming":
+            message = (
+                f"org {quoted_name(org)} is moving to this cell from cell {cell!r} and is still "
+                "served there."
+            )
+        elif cell:
             message = (
                 f"org {quoted_name(org)} is not held by this cell: it is placed in cell {cell!r}. "
                 "Call that cell."
@@ -1950,7 +1975,28 @@ class WrongCellError(LoomServerError):
                 f"org {quoted_name(org)} is not held by this cell. An org reaches a cell through a "
                 "request with a token of that org."
             )
-        super().__init__(message, org=org, cell=cell)
+        super().__init__(message, org=org, cell=cell, host=host, reason=reason)
+
+
+class OrgMovingError(LoomServerError):
+    """503 — the org a call acts in is moving between cells and this cell refuses the call
+    for now (docs/architecture/cells.md, "Moving an org"): a job, import or bulk load while
+    its writes drain, any write but a revocation while it is fenced, and every call once it
+    is sealed. The refused write was not made, though what the call wrote before it, or
+    other orgs' rows in the same insert, may have landed. Retry after `retry_after_s`: once
+    the move ends, the call is served here or answers `WRONG_CELL` naming the org's new
+    cell. `detail.state` names the move's step."""
+
+    code = "ORG_MOVING"
+    status_code = 503
+
+    def __init__(self, org: str, state: str, *, retry_after_s: int = 5) -> None:
+        super().__init__(
+            f"org {quoted_name(org)} is moving between cells ({state}): retry shortly",
+            org=org,
+            state=state,
+            retry_after_s=retry_after_s,
+        )
 
 
 class QuotaExceededError(LoomServerError):
@@ -2477,9 +2523,9 @@ class OverloadedError(LoomServerError):
     documents, a repository documents option with a collection, link rules, path facets
     or `{doc_path}` (`code.repo.set_documents`), a `namespace.register` or
     `collection.settings_set` that sets an archive field (`archived_on`,
-    `preferred_namespaces`, `archived_down_rank_factor`) or `decision_categories`, turns
-    `memory_protection` on, changes the attribution opt-out list (its dry run too), changes
-    `facet_person_grouping` or changes the default answer set, a
+    `preferred_namespaces`, `archived_down_rank_factor`), `decision_categories` or
+    `mine_uploads`, turns `memory_protection` on, changes the attribution opt-out list
+    (its dry run too), changes `facet_person_grouping` or changes the default answer set, a
     `namespace.register_ontology` that sends a relation field, a derived rule or an entity
     kind's spec, a `memory_schema.register` or `.propose` that declares a `link`,
     an archive import (`knowledge.source.import_archive`), a source's assignment to a
@@ -2555,10 +2601,14 @@ class OverloadedError(LoomServerError):
     `retry_after_s` 1, the text saying the record is stored: write it again to link it, or
     to read the refusal; a `knowledge.links.confirm` while another write of the
     finding held its lease (`reason: "finding_busy"`, `retry_after_s` 1; nothing was
-    confirmed); and a `knowledge.source.worker_assign`, its preview or a
+    confirmed); a `knowledge.source.worker_assign`, its preview or a
     `knowledge.source.update` that sends mail fields while a store of people's addresses
     the personal-mailbox guard reads cannot be read (`reason: "person_stores_unread"`,
-    `retry_after_s` 5; nothing was written).
+    `retry_after_s` 5; nothing was written); and a `memory.set_from_messages` sent to the
+    queue that per-item reads attribute, and so is extracted in the request, while an
+    earlier window its caller queued for the session still waits in the queue
+    (`reason: "windows_queued"`, `retry_after_s` the queue's cadence; nothing was
+    extracted or stored).
     Safe to resend on an idempotent op, when it came before the handler ran, or when the
     raise names `retryable` itself; `retry_after_s` is the wait."""
 
@@ -3247,7 +3297,9 @@ class AnalysisUnavailableError(LoomServerError):
     replica whose probe has no answer from ClickHouse, or a ClickHouse short
     of memory, answers OVERLOADED instead. A call with `doc_sets` answers it
     too where the analyst user reads neither form a document set takes
-    (health finding `analysis_doc_sets_unavailable`)."""
+    (health finding `analysis_doc_sets_unavailable`). When disabled the operation
+    names `LOOM_CH_ANALYSIS_ENABLED` in its refusal. A disabled
+    operation runs no probe and produces no health finding."""
 
     code = "ANALYSIS_UNAVAILABLE"
     status_code = 503

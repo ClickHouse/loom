@@ -146,7 +146,8 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // names a page), and `answer_run` the answer it is filtered to: Runs owns `run`.
   // `decisions_mode=sample` opens the Decisions tab in Sample mode, and `sample_of`
   // names the shared collection whose decision sample Sample mode reads in place of the
-  // namespace's.
+  // namespace's. `labelled_view=requests` opens the Labelled outputs tab on its Requests, as a
+  // publication request's worklist entry links them.
   "admin:review_queue": [
     "tab",
     "key",
@@ -166,13 +167,15 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
     "audit_extractor",
     "decisions_mode",
     "sample_of",
+    "labelled_view",
   ],
   "connected-accounts": ["kind"],
   // The object open on a page rides its URL, so a deep link, a reload and Back reopen it:
   // the memory in the drawer, the document in the preview, the thread and the run in
   // their replays. Memories also carries the Status a link sets (`stage=proposed` is
-  // Undecided), its tag filter (`tag`) and its Entity type (`entity_type`).
-  memories: ["memory", "stage", "tag", "entity_type"],
+  // Undecided, `status=kept` Kept for you), its tag filter (`tag`) and its Entity type
+  // (`entity_type`).
+  memories: ["memory", "stage", "status", "tag", "entity_type"],
   // The memory a worklist link opens Clean up at, by its key and its id, which the page
   // drops once it has found the row or read the whole list. Not `key`: the Review queue owns
   // that one, and a navigation keeps the keys its destination owns.
@@ -604,6 +607,9 @@ export interface AdminBadges {
   /** The labelled outputs waiting for the caller's review (`LABELLED_KIND`), read for a
    *  caller whose whoami says it reviews some; null or absent when not known. */
   labelled?: number | null;
+  /** The open publication requests naming the caller: those Labelled outputs last listed
+   *  (`requestsListed`), else `whoami.publication_requests`. */
+  publicationRequests?: number;
   overCap: boolean;
   newAgents: number;
 }
@@ -766,6 +772,11 @@ export interface AppState {
    *  `/v1/health`, which App reads at sign-in): the admin drawer and the phone's More sheet
    *  list Policies only then. */
   policiesOn: boolean;
+  /** How many publication requests the Labelled outputs page last listed for the caller;
+   *  null until it lists them, and again once whoami is read anew. The Review queue badge
+   *  counts these once known, in place of whoami's count, which counts requests the caller
+   *  no longer passes or whose row has changed since. */
+  requestsListed: number | null;
   /** How many of the viewer's own runs need them (the Runs rail badge, `useRunsBadge`); null
    *  while not known, or when the server cannot count them. */
   runsNeedYou: number | null;
@@ -882,15 +893,17 @@ export const useStore = create<AppState>((set, get) => ({
   setOrgNamespaces: (orgNamespaces) => set((s) => (hasOwnReach(s.whoami) ? { orgNamespaces } : {})),
   setReachRefused: (reachRefused) => set((s) => (readsOrg(s.whoami) ? { reachRefused } : {})),
   // What the reach found (its rows) or refused lasts only while whoami holds it;
-  // withReached put these very row objects in myNamespaces.
+  // withReached put these very row objects in myNamespaces. A whoami read counts the
+  // requests naming the caller afresh, so the count Labelled outputs listed gives way to it.
   setWhoami: (whoami) =>
     set((s) => {
       const orgNamespaces = hasOwnReach(whoami) ? s.orgNamespaces : [];
       return readsOrg(whoami)
-        ? { whoami, orgNamespaces }
+        ? { whoami, orgNamespaces, requestsListed: null }
         : {
             whoami,
             orgNamespaces,
+            requestsListed: null,
             reachRefused: null,
             reachedNamespaces: [],
             myNamespaces:
@@ -1001,6 +1014,7 @@ export const useStore = create<AppState>((set, get) => ({
   openNamespacePicker: (namespacePickerOpen) => set({ namespacePickerOpen }),
   adminBadges: null,
   policiesOn: false,
+  requestsListed: null,
   runsNeedYou: null,
   reviewDecisions: 0,
   reviewWork: {},

@@ -78,14 +78,32 @@ export function sessionRunId(sessionId, { tmp = os.tmpdir(), client = hookClient
   return typeof stored === "string" && RUN_ID_RE.test(stored) ? stored : runIdFor(sessionId, client);
 }
 
-/** The run a fork's begin continues (`parent_run`): the run of the session it was
+/** The run a session's begin continues (`parent_run`), so the reads that run
+ *  recorded are this run's too: for a resumed session, a resumed fork's
+ *  included, the run its earlier begin answered (endedRunOf), which already
+ *  continues any run before it; else, for a fork, the run of the session it was
  *  made from, as its record names it, by the id that session's begin answered,
- *  else the one derived from it; "" for a session that is no fork, and where
- *  that run is the session's own (a resume or a compaction keeps its run). */
+ *  else the one derived from it. "" for a new session, and where that run is
+ *  the id this begin asks for (a compaction keeps its run, and a resume asking
+ *  the same id opens that run again). Where the earlier begin was answered the
+ *  server's own id for the one asked, derived from the session, the resume is
+ *  answered that run again: the link names the run itself (`parent_is_self`),
+ *  and the begin goes again without it (loom-run.mjs). */
 export function parentRunOf(sessionId, { tmp = os.tmpdir(), client = hookClient(), env = process.env } = {}) {
+  const own = runIdFor(sessionId, client);
+  const ended = endedRunOf(sessionId, tmp);
+  if (ended && ended !== own) return ended;
   const parent = sessionParent(sessionId, { env });
   const run = parent ? sessionRunId(parent, { tmp, client }) : "";
-  return run && run !== runIdFor(sessionId, client) ? run : "";
+  return run && run !== own ? run : "";
+}
+
+/** The run a session's SessionEnd closed, which a resume of the session begins
+ *  after: the id kept in its run state, no longer begun (a resumed session's
+ *  first prompt keeps it beside the begin it asks); "" for none. */
+function endedRunOf(sessionId, tmp) {
+  const state = readRunState(sessionId, tmp);
+  return !state.begun && typeof state.run_id === "string" && RUN_ID_RE.test(state.run_id) ? state.run_id : "";
 }
 
 /** The subagent that made a call, as a run's report names it: its id whole,

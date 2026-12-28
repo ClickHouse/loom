@@ -51,6 +51,7 @@ from server.operations.toolsets import (
     CONTEXT_TOOLSET,
     READ_ONLY_TOOLSETS,
     RECALL_TOOLSET,
+    analysis_disabled,
     hidden_from_mcp,
     resolve_toolset,
     toolset_parts,
@@ -143,13 +144,15 @@ def routes_writes(toolset: str | None) -> bool:
     return _has_router(parts) and not _reads_only(parts)
 
 
-def is_hidden(name: str) -> bool:
-    """Whether this deployment keeps the op named ``name`` off MCP, neither listed nor
-    callable: a hidden op, less the compiler-tier upload ops where
-    `mcp_code_upload_tools` serves them."""
+def is_hidden(name: str, *, on_assistant: bool = False) -> bool:
+    """The assistant has its own read roster. Disabled SQL stays off every roster."""
     from server.settings import settings
 
-    return hidden_from_mcp(name, code_upload_tools=settings.mcp_code_upload_tools)
+    if analysis_disabled(name):
+        return True
+    return not on_assistant and hidden_from_mcp(
+        name, code_upload_tools=settings.mcp_code_upload_tools
+    )
 
 
 def reachable(op: Operation, toolset: str | None) -> bool:
@@ -249,8 +252,8 @@ _EXAMPLES: tuple[tuple[str, str], ...] = (
 def loom_op_description(listed: Set[str], *, writes: bool, read_surface: bool = False) -> str:
     """`loom_op`'s text for a listing whose tool names are ``listed`` and whose
     `routes_writes` is ``writes``. ``read_surface``: the listing has a `context` part, so
-    the text routes counts of documents matching text to `insights.query` document sets
-    and facet breakdowns to `knowledge.query`, says issues and releases are read with the
+    the text routes document counts and facet breakdowns to `knowledge.query`,
+    says issues and releases are read with the
     typed tools, names the help call and gives a catalogue read as its example, with no
     memory example and no namespace sentence; the empty-result rule follows the example.
     It names no write op on either listing."""
@@ -259,8 +262,8 @@ def loom_op_description(listed: Set[str], *, writes: bool, read_surface: bool = 
         # compact keeps about the first 280 characters: the routing, the help call and the
         # example, which a first line past 224 characters pushes out
         return (
-            f"Run a Loom {kind} by its dotted name. Count text matches with insights.query "
-            "doc_sets, facet values with knowledge.query. Read issues and releases with "
+            f"Run a Loom {kind} by its dotted name. Count text matches and facet values "
+            "with knowledge.query. Read issues and releases with "
             'loom_search and loom_fetch. Help: {"op": "help", "query": "<words>"}.\n'
             'Example: {"op": "knowledge.catalog", "arguments": {}}. Prefer a listed tool when '
             f"one fits. {EMPTY_RESULT_RULE}"
@@ -478,6 +481,19 @@ _INSTEAD: dict[str, str] = {
         "on the dashboard's Review queue → Labelled outputs → Declassify, which shows the dry "
         "run first",
         "`loom compliance declassify` with --dry-run, then --confirm with the preview's hash",
+    ),
+    "memory.publish_request": person_decision(
+        "in the dashboard's memory drawer, Request publication…",
+        "the CLI's `loom call` with this operation",
+    ),
+    "memory.publish_decline": person_decision(
+        "in the dashboard's Review queue → Labelled outputs → Requests, Decline",
+        "the CLI's `loom call` with this operation",
+    ),
+    "memory.delete_unreadable": person_decision(
+        "from the command each `label_item_gone` or `kept_person_inactive` entry of "
+        "`loom worklist` prints",
+        "the CLI's `loom call` with this operation",
     ),
     "governance.labelled_list": operator_read(
         "on the dashboard's Review queue → Labelled outputs",
@@ -765,6 +781,10 @@ _INSTEAD: dict[str, str] = {
         "on the session timeline a run opens on the dashboard's Runs page, where a person reads "
         "their own coding sessions too",
         "the CLI's `loom call` with this operation",
+    ),
+    "knowledge.vector_search_report": operator_read(
+        "on the Index methods tab of the dashboard's Health page",
+        "`loom knowledge vector-search report`",
     ),
     "session.brief_close": (
         f"{OPERATIONS_BY_NAME['session.brief_close'].refused_instead} Nothing to call."

@@ -17,7 +17,7 @@ import { ROLE_NAMESPACE, renderAsRoles, roleState } from "../../test/renderAsRol
 import { act, fireEvent, render, screen, within } from "../../test/rtl";
 import { CollectionSettingsDialog } from "../CollectionSettingsDialog";
 import { NamespaceSettingsDialog } from "../NamespaceSettingsDialog";
-import { AnswersTab } from "./AnswersTab";
+import { SettingRows } from "./SettingRows";
 import type { SettingsSubject } from "./tabs";
 
 const NAMESPACE: SettingsSubject = { kind: "namespace", org: "dev", namespace: ROLE_NAMESPACE };
@@ -81,7 +81,8 @@ async function tab(subject: SettingsSubject = NAMESPACE, info: Partial<Namespace
   stored = info;
   const reread = vi.fn(async (): Promise<NamespaceInfo | null> => stored as NamespaceInfo);
   const view = render(
-    <AnswersTab
+    <SettingRows
+      tab="answers"
       subject={subject}
       info={info as NamespaceInfo}
       admin={admin}
@@ -167,6 +168,26 @@ describe("the Answers tab", () => {
     expect(box("Handbook")).toBeChecked();
     expect(within(field()).getByRole("group", { name: "Collections" })).toHaveTextContent("Handbook");
     expect(field()).not.toHaveTextContent("not in your namespaces");
+  });
+
+  it("mounts a group's checked names and its first 100 others, and the filter reaches the rest", async () => {
+    collections = Array.from({ length: 150 }, (_, i) => ({
+      namespace: `col-${String(i).padStart(3, "0")}`,
+      parent: "",
+      personal: false,
+      role: "viewer",
+      title: "",
+    }));
+    await tab(NAMESPACE, { ...INFO, assistant_default_namespaces: ["col-149"] });
+    // 151 collections with Release notes: col-000 to col-099, and col-149, checked.
+    const group = within(field()).getByRole("group", { name: "Collections" });
+    expect(within(group).getAllByRole("checkbox")).toHaveLength(101);
+    expect(box("col-149")).toBeChecked();
+    expect(group).toHaveTextContent("50 more not shown. Filter to find them.");
+    expect(within(group).queryByRole("checkbox", { name: "col-120" })).toBeNull();
+    await userEvent.type(screen.getByRole("textbox", { name: "Filter namespaces" }), "col-120");
+    expect(box("col-120")).not.toBeChecked();
+    expect(field()).not.toHaveTextContent("more not shown");
   });
 
   it("says a list cut at the Library's bound is cut, and leaves a stored collection past it unmarked", async () => {

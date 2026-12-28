@@ -1001,7 +1001,8 @@ def _ended_past(after: str, days: str) -> str:
     """The ended tasks past the retention (`days`), from the sweep's cursor (`after`)."""
     return (
         f"ended_at IS NOT NULL AND ended_at < now() - make_interval(days => {days}) "
-        f"AND ended_at >= coalesce({after}::timestamptz, '-infinity')"
+        f"AND ended_at >= coalesce({after}::timestamptz, '-infinity') "
+        f"AND {org_registry.pg_unfenced_sql('tasks.org')}"
     )
 
 

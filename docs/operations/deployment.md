@@ -1014,6 +1014,12 @@ statement with `SETTINGS max_table_size_to_drop = 0`.
 
 ### Analyst queries apart from serving
 
+A full server enables [scoped reports](../architecture/assistant.md#the-analysis-op)
+by default. Loom builds the statement and binds the caller's organization and
+namespace. To disable `insights.query`, set `LOOM_CH_ANALYSIS_ENABLED=false` on
+every server and restart.
+The setting does not change grants made with `loom sql-access` or live source access.
+
 `insights.query` statements and SQL-surface reads scan wide and can hold ClickHouse's
 threads that memory reads and writes need. Three settings keep them apart:
 

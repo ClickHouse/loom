@@ -22,9 +22,9 @@ tail. The blocking twin is `SyncAgent.session(...)`.
 `resume()` and `history()` send the client's `automatic_per_item` with the pack and the
 transcript reads (`loom.per_item`): a memory row of the pack that carries per-item
 content, one Loom kept or labelled, comes back at `True`, and at `"own"` when the client's
-token wrote it; a transcript turn that carries it comes back only at `True`. A flush kept
-outside the namespace, or under another user than the session names, where `resume()`
-does not read it back, warns with `loom.LoomKeptWriteWarning`.
+token wrote it; a transcript turn that carries it comes back only at `True`. A flush Loom
+kept where `resume()` does not read it back, outside the namespace, under another user than
+the session names or anywhere at `False`, warns with `loom.LoomKeptWriteWarning`.
 """
 
 from __future__ import annotations
@@ -279,7 +279,8 @@ class Session:
         # `resume()`'s pack reads its memories under the session's user when it names one,
         # else every user's.
         named = (self.user_id or SENTINEL) != SENTINEL
-        warn_kept(self, out, self.agent.namespace, self.user_id if named else None)
+        setting = self.agent.transport.automatic_per_item
+        warn_kept(self, out, self.agent.namespace, setting, self.user_id if named else None)
         return out
 
     async def offload(

@@ -78,7 +78,9 @@ put with one makes the mirror. A reader of the namespace reads such a copy only 
 its list admits the reader and is younger than the source's bound
 (docs/architecture/access-lists.md). Such a source is offered, and the claim answers
 `access_lists` among its `server_features`, only once every live process stores lists,
-and `discoverability`, a list's class, once every live process reads that too.
+and `discoverability`, a list's class, once every live process reads that too. The claim
+lists `person_listing` once every live process reads a report that names the word, so a
+worker sends that result only then.
 
 A claim is `w1.<row version>.<32 random bytes>`, or `i1.` for an identity turn, which
 reads a source's users and groups (`identity_stream`) and ends with the last page of
@@ -128,6 +130,7 @@ from typing import Any, Final, Literal, NamedTuple
 from server.auth import agents, authz, machines
 from server.auth.context import current_auth, current_caller
 from server.core import ch_params, instances, leases, naming, request_work, source_context
+from server.core.background import create_deferred_task
 from server.core.ch import decision_reads, own_write_reads, sequential_reads
 from server.core.datetimes import iso_utc_ms, utc_now
 from server.core.errors import (
@@ -190,6 +193,7 @@ from server.knowledge.app import (
     leak_probe,
     legal_holds,
     mail_guard,
+    mirror_access_sets,
     mirrors,
     private_sync,
     removal_audit,
@@ -252,7 +256,12 @@ from server.knowledge.domain.mail_guard import (
     MAIL_UNREADABLE,
     MailUnreadable,
 )
-from server.knowledge.domain.source_contract import WORDS, WordResult, check_link_pattern
+from server.knowledge.domain.source_contract import (
+    PERSON_LISTING,
+    WORDS,
+    WordResult,
+    check_link_pattern,
+)
 from server.knowledge.domain.source_controls import (
     HOLDS_UNREADABLE,
     RETENTION_UNREADABLE,
@@ -613,6 +622,8 @@ async def handle_knowledge_source_worker_claim(
         features.append(issue_thread.PUT_FEATURE)
     if await instances.fleet_at_cached(email_thread.EMAIL_THREAD_SHAPE_MIGRATION):
         features.append(email_thread.PUT_FEATURE)
+    if await instances.fleet_at_cached(conformance.PERSON_LISTING_MIGRATION):
+        features.append(PERSON_LISTING)
     answer.server_features = [*WORKER_FEATURES, *features]
     return answer
 
@@ -1292,6 +1303,8 @@ def _claimed(
                 selection=config.selection,
                 changed_since=False,
                 full=True,
+                page_size_floor=settings.knowledge_page_size_floor,
+                page_retries=settings.knowledge_page_retries,
                 access="mirrored" if mirrored else "namespace",
                 permission_lag_bound_s=copy_bound_s(src, config),
                 qualify=None,
@@ -1604,7 +1617,7 @@ async def _commit(
     _check_commit(input)
     report = _reader_report(input)
     revoked = input.done and input.error == "access_revoked"
-    async with source_ops.sources_lease(input.org, input.namespace):
+    async with _SetUpkeep() as upkeep, source_ops.sources_lease(input.org, input.namespace):
         turn = await current(
             input.org,
             input.namespace,
@@ -1622,9 +1635,12 @@ async def _commit(
         if turn.claimed_at is None:
             # The turn's last commit landed and this is its retry: the release is too,
             # and the answer names the next turn as the first one did. A turn that ended
-            # revoked keeps its lease: the commit that ended it may still retire the
-            # copies under it, and releases it when it is done.
-            kept = state.status == schedule.REVOKED and state.decided_version == src.version
+            # revoked, or whose mirror's sets its end keeps, keeps its lease: the commit
+            # that ended it may still retire the copies or run the upkeep under it, and
+            # releases it when it is done; one whose process died lets it lapse.
+            kept = (
+                state.status == schedule.REVOKED and state.decided_version == src.version
+            ) or _ends_with_set_upkeep(turn)
             await _turn_ended(turn, detail, answer, interval=interval, now=now, keep_lease=kept)
             return turn, answer
         if state.turn == turn_id and input.seq <= state.turn_seq:
@@ -1747,7 +1763,16 @@ async def _commit(
         _counted(after, state.counts if same_turn else {}, turn_id=turn_id)
         if input.done:
             _verified(src)
-            await _turn_ended(turn, after, answer, interval=interval, now=now, keep_lease=revoked)
+            # A turn that ended revoked keeps its lease for the retirement that gives it
+            # up (`_past_lease`); one whose mirror's sets its end keeps, for that upkeep.
+            await _turn_ended(
+                turn,
+                after,
+                answer,
+                interval=interval,
+                now=now,
+                keep_lease=revoked or upkeep.takes(turn),
+            )
     answer.retired += await _past_lease(
         turn, input, recorded, held=held, revoked=revoked, whole=whole, observed=observed
     )
@@ -2221,6 +2246,67 @@ async def _past_lease(
     if input.done and whole:
         catalog_probe.record_fields(turn.src, read=input.counts.listed)
     return retired
+
+
+class _SetUpkeep:
+    """Around a commit's sources lease: the upkeep of the turn's mirror (`_keep_sets`),
+    which its last commit hands the turn lease it keeps (`takes`). The upkeep starts once
+    the commit leaves the sources lease, before anything else is awaited; a commit that
+    fails or is cancelled before then gives that lease up, so none is left held with no
+    upkeep to give it up."""
+
+    def __init__(self) -> None:
+        self.turn: Turn | None = None
+
+    async def __aenter__(self) -> _SetUpkeep:
+        return self
+
+    def takes(self, turn: Turn) -> bool:
+        """Whether the end of `turn` keeps its mirror's sets (`_ends_with_set_upkeep`),
+        its lease then taken for that upkeep."""
+        if _ends_with_set_upkeep(turn):
+            self.turn = turn
+        return self.turn is not None
+
+    async def __aexit__(self, failed: type[BaseException] | None, *_: object) -> None:
+        turn, self.turn = self.turn, None
+        if turn is None:
+            return
+        if failed is None:
+            create_deferred_task(_keep_sets(turn), name="knowledge.source.worker.access-sets")
+            return
+        src = turn.src
+        await shielded(
+            _release(domain.turn_lease_name(src.org, src.namespace, src.name), turn.holder),
+            name="knowledge.source.worker.commit.release",
+        )
+
+
+def _ends_with_set_upkeep(turn: Turn) -> bool:
+    """Whether the turn's end keeps the access sets of its copies' mirror under its
+    lease: a mirrored source's turn whose namespace has a mirror."""
+    return turn.src.access == MIRRORED_ACCESS and bool(turn.home)
+
+
+async def _keep_sets(turn: Turn) -> None:
+    """The access sets of the mirror the turn's copies live in kept after its last
+    commit (`mirror_access_sets.upkeep`), under the turn's own lease, so no move of
+    the source's documents runs beside those of the audit, then that lease given up,
+    to the end even when the task is cancelled. The lease is never renewed: the audit's
+    moves end before it is about to lapse."""
+    src = turn.src
+    assert turn.claimed_at is not None  # a retry of the last commit starts no upkeep
+    # The lease's TTL runs from its taking, on the lease store's clock; this process's
+    # clock is taken to stay well within `mirror_access_sets.MOVE_ROOM_S` of it.
+    age_s = (utc_now() - turn.claimed_at).total_seconds()
+    lapses_at = time.monotonic() + settings.knowledge_source_sync_max_pass_seconds - age_s
+    try:
+        await mirror_access_sets.upkeep(src.org, turn.home, src.source_id, lapses_at=lapses_at)
+    finally:
+        await shielded(
+            _release(domain.turn_lease_name(src.org, src.namespace, src.name), turn.holder),
+            name="knowledge.source.worker.commit.release",
+        )
 
 
 def _retirement(turn: Turn, reason: str) -> retirement_queue.Retirement:

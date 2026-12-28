@@ -142,27 +142,36 @@ class Live:
         )
         self.app = create_app(self.reads, live=self.service)
 
-    def service_record(self, auth: str = "anonymous", **changed: Any) -> None:
-        """Write the profile's service record for `ORG` as an operator does: `changed`
-        replaces keys of its binding, or `state`, `audience` and `expires_at`."""
+    def service_record(
+        self,
+        auth: str = "anonymous",
+        *,
+        connection: UUID | None = None,
+        token: str = SERVICE_TOKEN,
+        **changed: Any,
+    ) -> None:
+        """Write the profile's service record for `ORG` as an operator does, or the one
+        at `connection`, a `bearer` one holding `token`: `changed` replaces keys of its
+        binding, or `state`, `audience` and `expires_at`."""
+        connection = connection or self.record
         binding = {
             "worker_id": str(self.worker_id),
             "org": ORG,
             "owner": "service",
-            "connection_id": str(self.record),
-            "generation": self.mount.version(self._path(self.record)) + 1,
+            "connection_id": str(connection),
+            "generation": self.mount.version(self._path(connection)) + 1,
             "profile_digest": self.profile.digest,
         }
         record: dict[str, Any] = {"binding": binding, "state": "active", "auth": auth}
         if auth == "bearer":
             record |= {
                 "audience": self.profile.bearer_audience,
-                "token": SERVICE_TOKEN,
+                "token": token,
                 "expires_at": int(time.time()) + 600,
             }
         for key in [key for key in changed if key in binding]:
             binding[key] = changed.pop(key)
-        self.mount.seed(self._path(self.record), record | changed)
+        self.mount.seed(self._path(connection), record | changed)
 
     def connect(self, requester: str = "alice", *, versions: int = 1) -> AccountBinding:
         """A person's own account on the account profile, its record written `versions`

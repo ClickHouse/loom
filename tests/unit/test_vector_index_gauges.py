@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from server.core.vectors.index import budget as index_budget
+from server.core.vectors.index import budget
 from server.core.vectors.index.classes import SHARED_GRAPH_CLASSES
 from server.observability import otel_probes
 from server.settings import settings
@@ -349,38 +349,43 @@ def test_the_cold_and_timeout_gauges_export_each_replica_and_index() -> None:
 
 
 class _Parts:
-    """A probe client that answers the graph tables' active parts, the migrations
-    ledger's engine and every table's active parts."""
+    """A probe client that answers the graph tables' active parts and their part limits,
+    (table, engine, own, plain default, Replicated default) rows."""
 
-    def __init__(self, tables: list[tuple[str, int]], engine: str) -> None:
-        self.tables, self.engine = tables, engine
+    def __init__(
+        self, tables: list[tuple[str, int]], limits: list[tuple[str, str, str, int, int]]
+    ) -> None:
+        self.answers = {otel_probes._VECTOR_PARTS_SQL: tables, budget.MAX_PARTS_OF: limits}
         self.sent: list[tuple[str, dict[str, object]]] = []
 
     def query(self, sql: str, parameters: dict[str, object] | None = None) -> SimpleNamespace:
         self.sent.append((sql, dict(parameters or {})))
-        if sql == otel_probes._VECTOR_PARTS_SQL:
-            return SimpleNamespace(result_rows=self.tables)
-        if sql == otel_probes._LEDGER_ENGINE_SQL:
-            return SimpleNamespace(result_rows=[(self.engine,)])
-        assert sql == index_budget.SERVICE_PARTS
-        return SimpleNamespace(result_rows=[(9_000,)])
+        return SimpleNamespace(result_rows=self.answers[sql])
 
 
-def test_the_parts_probe_exports_every_graph_table_and_the_budget(
+def test_the_parts_probe_exports_every_graph_table_and_its_own_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """One series per graph table of every class, a table with no active part at 0, and
-    the part budget; the service's parts only on a managed service, read in Loom's
-    database as the build reads them."""
-    client = _Parts([("chunk_vectors", 1_900), ("chunk_vectors_3", 12)], "ReplicatedMergeTree")
+    the part budget of each table ClickHouse names, by table: the setting, or half the
+    table's own limit, else its engine's server default, where that is less. One
+    statement reads every table's parts and one every table's limit."""
+    names = otel_probes._GRAPH_TABLES
+    client = _Parts(
+        [("chunk_vectors", 1_900), ("chunk_vectors_3", 12)],
+        [
+            ("chunk_vectors", "MergeTree", "10000", 100_000, 100_000),
+            ("chunk_vectors_2", "ReplicatedMergeTree", "", 100_000, 2_400),
+            *((t, "ReplacingMergeTree", "", 100_000, 2_400) for t in names[2:]),
+        ],
+    )
     monkeypatch.setattr(otel_probes, "_probe_client", lambda: client)
     monkeypatch.setattr(settings, "vector_index_part_budget", 2_500)
 
     got = otel_probes._probe_vector_parts()
 
-    assert client.sent[0][1] == {"tables": list(otel_probes._GRAPH_TABLES)}
-    assert "currentDatabase()" not in otel_probes._LEDGER_ENGINE_SQL
-    assert [sql for sql, _ in client.sent][1:] == [otel_probes._LEDGER_ENGINE_SQL]
+    tables = {"tables": list(names)}
+    assert client.sent == [(otel_probes._VECTOR_PARTS_SQL, tables), (budget.MAX_PARTS_OF, tables)]
     assert got["vector_parts"] == [
         (1_900.0, {"table": "chunk_vectors"}),
         (0.0, {"table": "chunk_vectors_2"}),
@@ -390,11 +395,24 @@ def test_the_parts_probe_exports_every_graph_table_and_the_budget(
         (0.0, {"table": "memory_chunk_vectors"}),
         *((0.0, {"table": f"{cls}_hnsw"}) for cls in SHARED_GRAPH_CLASSES),
     ]
-    assert got["vector_part_budget"] == [(2_500.0, {})]
-    assert got["vector_service_parts"] == []
+    assert got.keys() == {"vector_parts", "vector_part_budget"}
+    assert got["vector_part_budget"] == [
+        (2_500.0, {"table": "chunk_vectors"}),
+        (1_200.0, {"table": "chunk_vectors_2"}),
+        *((2_500.0, {"table": t}) for t in names[2:]),
+    ]
 
-    client.engine = "SharedMergeTree"
-    assert otel_probes._probe_vector_parts()["vector_service_parts"] == [(9_000.0, {})]
+
+def test_the_parts_probe_exports_no_budget_for_a_table_clickhouse_does_not_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _Parts([], [("chunk_vectors", "MergeTree", "", 3_000, 3_000)])
+    monkeypatch.setattr(otel_probes, "_probe_client", lambda: client)
+    monkeypatch.setattr(settings, "vector_index_part_budget", 2_500)
+
+    got = otel_probes._probe_vector_parts()
+
+    assert got["vector_part_budget"] == [(1_500.0, {"table": "chunk_vectors"})]
 
 
 def test_the_cache_probe_reads_every_document_graph_table(monkeypatch: pytest.MonkeyPatch) -> None:

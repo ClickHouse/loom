@@ -412,7 +412,6 @@ def test_the_entry_life_bound_is_the_longest_ttl_of_a_cache_in_server() -> None:
 UNTIMED_CACHES: dict[str, str] = {
     "auth.attempts_over": "none: a time per attempt kind and key digest",
     "auth.personal_namespace": "none: the (org, subject) pairs resolved",
-    "auth.tenancy_elsewhere": "none: the cell an org is placed in",
     "code.blame_wide_locks": "none: a lock per mirror and base",
     "code.commits_since": "none: a count between two commits",
     "code.covered": "none: whether a commit is an ancestor",
@@ -513,6 +512,9 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/clients/github_issues.py::_exist_query": (
         "none: a count of issues, at most `EXIST_BATCH`"
     ),
+    "server/clients/github_issues.py::_sso_query": (
+        "none: a count of a person's emails; the query text holds no email"
+    ),
     "server/code/app/index/shards.py::_listed": "none: a setting's value",
     "server/code/app/search/priors.py::_compiled_globs": "none: a setting's value",
     "server/code/domain/declaration.py::parser_for": "none: a grammar",
@@ -554,10 +556,16 @@ UNTIMED_MEMOS: dict[str, str] = {
         "none: two tables the code declares and two flags"
     ),
     "server/core/vectors/index/pg_state.py::_write_slot_sql": "none: a slot `methods.slot` names",
+    "server/core/vectors/index/state.py::_scope_reset_sql": (
+        "none: an index spec the code declares, one of its scopes and that scope's followers"
+    ),
     "server/core/vectors/index/state.py::_write_slot_sql": (
         "none: a table and a slot the code names"
     ),
     "server/core/vectors/index/state.py::sql": "none: an index spec the code declares",
+    "server/core/vectors/index/state.py::unit_fill_wait_sql": (
+        "none: an index spec the code declares and one of its scopes"
+    ),
     "server/core/vectors/index/warm.py::_alone": "none: the cluster name a setting holds",
     "server/core/vectors/placeholders.py::_shared_placeholder": "none: a vector dimension",
     "server/help/app/docs.py::_split_shipped": "none: the path of a page this build ships",

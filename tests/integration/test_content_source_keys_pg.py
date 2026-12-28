@@ -111,19 +111,19 @@ async def _rows(org: str) -> list[tuple[str, uuid.UUID, int, int | None]]:
     return [(r["namespace"], r["source_id"], r["key_no"], r["generation"]) for r in found]
 
 
-def _sealed(key: SourceKey, org_id: int, ns_id: int) -> tuple[bytes, str]:
+def _sealed(key: SourceKey, org_id: int, ns_id: int) -> tuple[bytes, bytes]:
     """A version's wrapped document key and a segment sealed under it, as a writer stores
     them under the source key `key`."""
     wrap_key, _ = cs.subkeys(key)
     document = cs.new_document_key()
     at = cs.place("segments", "enc", org_id, ns_id, DOC, VERSION, 0)
-    return cs.wrap(wrap_key, document), cs.seal("the quarterly numbers", document, at)
+    return cs.wrap(wrap_key, document), cs.seal_bytes("the quarterly numbers", document, at)
 
 
-def _opened(key: SourceKey, org_id: int, ns_id: int, wrapped: bytes, sealed: str) -> Any:
+def _opened(key: SourceKey, org_id: int, ns_id: int, wrapped: bytes, sealed: bytes) -> Any:
     wrap_key, _ = cs.subkeys(key)
     at = cs.place("segments", "enc", org_id, ns_id, DOC, VERSION, 0)
-    return cs.unseal(sealed, cs.unwrap(wrap_key, wrapped), at)
+    return cs.unseal_bytes(sealed, cs.unwrap(wrap_key, wrapped), at)
 
 
 async def test_the_writer_makes_a_key_only_for_a_writable_namespace_and_a_live_source(
@@ -517,7 +517,7 @@ async def test_a_shards_speaker_keys_match_only_under_their_own_orgs_key(shards:
         assert key is not None
         keys[org] = key
     assert keys[a] != keys[b]
-    client = await content_directory.client(shard)
+    client = await content_directory.writer_client(shard)
     for org, e in entries.items():
         await client.execute(
             "INSERT INTO discussion_turns (org_id, ns_id, doc_key, content_version, org, "

@@ -74,9 +74,19 @@ from server.memory.api.models_decision import (
     DecisionReviewOutput,
 )
 from server.memory.api.models_trust import DecisionPeopleOut, ProposedRevisionOut
-from server.memory.app import decision_gates, decision_lineage_links, decision_people_resolve
+from server.memory.app import (
+    decision_gates,
+    decision_lineage_links,
+    decision_people_resolve,
+    labels,
+)
 from server.memory.app import decisions as svc
-from server.memory.app.decision import DecisionChangedError, NoActiveDecisionError, rewrite_decision
+from server.memory.app.decision import (
+    DecisionChangedError,
+    NoActiveDecisionError,
+    read_class,
+    rewrite_decision,
+)
 from server.memory.app.decision_people_resolve import served_addresses
 from server.memory.app.decision_trust import (
     ActiveRecord,
@@ -109,10 +119,15 @@ from server.memory.domain.decision_people import (
     unconfirmed,
 )
 from server.memory.domain.decision_schema import SCHEMA_NAME
-from server.memory.domain.lineage import LineageEdge, MemoryKey, parse_citation
+from server.memory.domain.lineage import LineageEdge, MemoryKey, is_pr_address, parse_citation
 from server.memory.domain.lock import assert_unlocked
 from server.memory.domain.protection import MemoryProtectedError
-from server.memory.domain.provenance import copied_of
+from server.memory.domain.provenance import (
+    DeclaredSourceClass,
+    copied_of,
+    fenced_class,
+    is_declarable,
+)
 from server.memory.domain.review_copy import CHANGED, ERROR_COPY, refusal_text
 from server.memory.domain.review_state import (
     ADMIN_REQUIRED,
@@ -134,6 +149,7 @@ from server.memory.domain.review_state import (
     PROPOSAL_ACTIONS,
     PROPOSED_REVISION_STALE,
     REASON,
+    REDERIVING,
     REVIEW_HISTORY_FULL,
     REVISION_ID,
     TEXT_FIELDS,
@@ -161,7 +177,12 @@ from server.memory.domain.review_state import (
     stands_at,
 )
 from server.memory.domain.sensitivity import ATTRIBUTE_TAG_PREFIX, SENSITIVITY_TAG_PREFIX
-from server.memory.store import decision_proposals, decision_sources, protection_gate
+from server.memory.store import (
+    decision_proposals,
+    decision_rederivations,
+    decision_sources,
+    protection_gate,
+)
 from server.memory.store import decision_reviews as store
 from server.memory.store.decision_proposals import Proposal
 from server.memory.store.lifecycle import reject_by_identity, reopen_by_id
@@ -727,7 +748,9 @@ async def handle_decision_review(input: DecisionReviewInput) -> DecisionReviewOu
     path. The action runs under the decision's review lease, so two reviews of one
     decision are ordered, and decides on the head read under it. Accept and decline wait
     for every live server to keep one record per mined decision (503
-    `rollout_incomplete`)."""
+    `rollout_incomplete`). While a mined decision's remaining sources state its version
+    again after a privacy removal stripped it, every action answers 409 with `reason:
+    "rederiving"`: there is no text to review until that ends."""
     if not await review_fleet_ready():
         raise OverloadedError(_ROLLOUT, retry_after_s=30)
     row = await _reviewed_row(input.org, input.memory_id)
@@ -852,11 +875,7 @@ async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> Dec
     if head is None:
         raise _not_found(input.memory_id)
     action = input.action
-    if action in HASHED_ACTIONS:
-        sha = _check_hash(head, input.if_match_sha256)
-        _check_lock(head, action)
-    else:
-        sha = served_content_sha256(head.value)
+    sha = await _checked_sha(input, head)
     facts = row_facts(head, current_sha256=sha)
     stored = _decision_records(reads.records, str(head.memory_id))
     stored = await _store_adopted(head, facts, stored)
@@ -931,6 +950,28 @@ async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> Dec
     return out
 
 
+async def _checked_sha(input: DecisionReviewInput, head: MemoryRow) -> str:
+    """The content hash the review of `head` decides on: for an action that names one,
+    the caller's, checked against the head and its lock (`_check_hash`, `_check_lock`);
+    else the head's. Then the 409 of a decision being stated again
+    (`_unless_rederiving`)."""
+    if input.action in HASHED_ACTIONS:
+        sha = _check_hash(head, input.if_match_sha256)
+        _check_lock(head, input.action)
+    else:
+        sha = served_content_sha256(head.value)
+    await _unless_rederiving(input.org, head)
+    return sha
+
+
+async def _unless_rederiving(org: str, head: MemoryRow) -> None:
+    """409 while a mined decision's remaining sources state a version of it again: there
+    is no text to review until that ends. Raised before any write, the record of an
+    attestation no record explains included."""
+    if is_mined(head) and await decision_rederivations.pending_of(org, [_key_of(head)]):
+        raise PreconditionFailedError(ERROR_COPY[REDERIVING], reason=REDERIVING)
+
+
 async def _review_reads(row: MemoryRow) -> _ReviewReads:
     """The head, the records, the edges of a mined decision's key, the cited document's
     facts, the caller's spellings and person keys and whether they may write and administer
@@ -982,6 +1023,18 @@ async def _origin(head: MemoryRow, reads: _ReviewReads) -> str:
         return "recorded"
     mid = str(head.memory_id)
     return (await fallback_origins(head.org, {mid: reads.cite})).get(mid, "document")
+
+
+async def _refuse_drawn_text(input: DecisionReviewInput, head: MemoryRow) -> None:
+    """Refuse a review that writes the caller's own text when per-item reads attribute it
+    (`labels.refuse_drawn_from_items`): a correction's fields, served to every reader of
+    the decision's namespace, and a record's note or reason, served to its writers. Run
+    by the writes a new record makes (`_dispatch`, `_accept`), once the review's existence
+    and permission checks passed and before its first write; a decline and a repeat write
+    no text."""
+    if input.action == "correct" or input.note or input.reason:
+        ctx = labels.WriteContext.current(head.org, head.namespace, "decision.review")
+        await labels.refuse_drawn_from_items(ctx)
 
 
 def _repeated(
@@ -1038,6 +1091,7 @@ async def _dispatch(
     status, a reopen's status. The record written, the head to converge (None for one gone
     since) and a correction's pending publication, raised once the head converged. `mark`:
     an agent acts for the person (`provenance.hold_mark`)."""
+    await _refuse_drawn_text(input, head)
     if input.action == "correct":
         return await _correct(input, head, records, actor, sha, participant, mark=mark)
     if input.action == "reject":
@@ -1270,10 +1324,13 @@ async def _write_reviewed(
     participant: bool,
     mark: str,
     valid_at: datetime | None = None,
+    own_class: DeclaredSourceClass | None = None,
 ) -> tuple[ReviewRecord, MemoryRow, PublicationPending | None]:
     """Write `payload` as the decision's next version by the reviewer, under its writer
     `writer`'s identity, only over the content they read (`sha`), taking effect at
-    `valid_at` (None: when the decision did); then their `correct` record naming `fields`,
+    `valid_at` (None: when the decision did), stored with the class of the source's
+    statement it writes (`own_class`, None for a correction, which writes none) beside
+    the decision's (`rewrite_decision`); then their `correct` record naming `fields`,
     marked when an agent acts for the reviewer (`mark`, `provenance.hold_mark`), which
     confirms the new content. The version comes first: its hash is what the record
     confirms."""
@@ -1282,7 +1339,13 @@ async def _write_reviewed(
     tags = [t for t in head.tags if not t.startswith(_SERVER_LABELS)]
     try:
         written = await rewrite_decision(
-            head, writer, payload, tags=tags, if_match_sha256=sha, valid_at=valid_at
+            head,
+            writer,
+            payload,
+            tags=tags,
+            if_match_sha256=sha,
+            valid_at=valid_at,
+            own_class=own_class,
         )
     except NoActiveDecisionError:
         # The writer's record was retired since it was read.
@@ -1470,6 +1533,18 @@ async def _review_revision(
     return await _answer(after or head, stored, record, changed=True, sha=sha, action=action)
 
 
+def _stated_class(p: Proposal) -> str:
+    """The class the proposal's statement declared: the one it stores, a class Loom does
+    not know read as `imported` (`fenced_class`). A proposal that stores none was written
+    by a build that kept none, or its statement declared none: one at a pull request's
+    address (`is_pr_address`, a document stored at such an address included) is then read
+    as `external`, the strictest class a pull request's statement declares
+    (`pr_source_class`), and any other adds none."""
+    if p.source_class:
+        return fenced_class(p.source_class)
+    return "external" if is_pr_address(p.source_uri) else ""
+
+
 async def _accept(
     input: DecisionReviewInput,
     head: MemoryRow,
@@ -1485,8 +1560,14 @@ async def _accept(
     identity, said when its statement was, its people fields no person confirmed turned
     `reviewed`, only over the content and record the caller read; then their `correct`
     record naming the fields it changed, which confirms the new content. The edges that
-    name no version name the version it replaces first, as a source's own version does."""
+    name no version name the version it replaces first, as a source's own version does.
+    The version is the proposal's record as stored, the words of its source, so it is
+    written with the class its statement declared (`_stated_class`) when a write may
+    declare it, as the version that statement writes directly is; the row's class and
+    the record's join it (`decision.kept_class`)."""
+    await _refuse_drawn_text(input, head)
     p = revision.proposal
+    stated = _stated_class(p)
     writer = await _live_writer(head)
     if revision.active is None:
         raise await _correction_refused(head, no_record=True)
@@ -1510,6 +1591,7 @@ async def _accept(
         participant=offer.participant,
         mark=mark,
         valid_at=p.said_at,
+        own_class=stated if is_declarable(stated) else None,
     )
 
 
@@ -1752,8 +1834,8 @@ async def _answer(
     answers the people fields its active record holds now, once every live server keeps
     them, but of a high decision, whose people are its words. The answer serves the
     decision's row, so the row is noted as the run's read with the label columns its fetch
-    selected, and names the row's class when it was copied, so the fence reads its people
-    as it reads them on the row."""
+    selected, and names the copied class of the row and, with the people, of the record
+    that holds them (`read_class`), so the fence reads them as it does on a decision row."""
     try:
         fresh, read = await _reread(head.org, head.namespace, str(head.memory_id))
     except store.RecordsTooMany:
@@ -1790,6 +1872,7 @@ async def _answer(
         active = await _active_record(now)
         if active is not None:
             (addresses,) = await served_addresses(now.org, [active.people])
+            out.source_class = read_class(active.source_class, now)
             out.stored_people = DecisionPeopleOut()
             out.stored_people.set_people(active.people, addresses)
     return out

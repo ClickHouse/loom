@@ -473,8 +473,9 @@ def ledger_arguments(op_name: str, args: dict[str, Any], *, failed: bool) -> dic
     beside its identity (`ledger_identity`): its `memory_key` column, its run and its
     `args` map. A null field is one the call did not send.
 
-    The erasure of a user selects a row by its org and its `user_id` and clears its
-    `memory_key` and the identifier entries of its `args`
+    The erasure of a user selects a row by its org and the `user_id`, `subject`,
+    `impersonated_by` or `audience` that names the user and clears its `memory_key` and
+    the identifier entries of its `args`
     (`server.erasure.store.steps_memory.scrub_events_by_user`). So a row it cannot find
     is built from no argument. That is a row filed under no org (`_tenant`), and the row
     of a call that `failed` when `row_takes` refuses an identity field the call sent, as

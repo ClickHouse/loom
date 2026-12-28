@@ -850,6 +850,7 @@ _SEARCH_FALSY_IS_A_VALUE = frozenset(
         "reinforcement_weight",
         "reinforcement_half_life_days",
         "body_budget_tokens",
+        "snippet_chars",
         "explain",
     }
 )
@@ -2991,6 +2992,7 @@ class MemoryClient:
         *,
         extra_tags: builtins.list[str] | None = None,
         max_tokens: int = 4096,
+        extract_profile: Literal["balanced", "quality", "compact"] | None = None,
         user_id: str | None = None,
         session_id: str | None = None,
         run_id: str | None = None,
@@ -3032,6 +3034,10 @@ class MemoryClient:
         `extraction_status()` shows the batch. Use on an agent's hot path.
         `defer=False` extracts inline whatever `extraction_defer_agents` says,
         and returns the written keys; unset leaves the choice to that setting.
+        A call drawn from restricted items (its run or token read items through
+        their per-item check) is extracted in the request whatever `defer`
+        says, taking the model's whole extraction time, and answers
+        `deferred: False`.
 
         Returns a dict with `written: list[{memory_key, version}]`,
         `refused: list[{memory_key, verdict}]` (the extracted facts the write
@@ -3048,6 +3054,8 @@ class MemoryClient:
         )
         payload["messages"] = list(messages)
         payload["max_tokens"] = max_tokens
+        if extract_profile is not None:
+            payload["extract_profile"] = extract_profile
         if defer is not None:
             payload["defer"] = defer
         if judge_extraction:
@@ -3200,6 +3208,7 @@ class MemoryClient:
         auto_touch: bool = True,
         namespace_scope: str | None = None,
         bodies: str | None = None,
+        snippet_chars: int | None = None,
         body_budget_tokens: int | None = None,
         recipe: str = "",
         hyde: bool | None = None,
@@ -3256,6 +3265,9 @@ class MemoryClient:
         refused); `exclude_tags` drops every row carrying one of them, and the
         window fills from the others; `demote_tags` sinks rows, it does not drop
         them; `hyde=False` forces raw vector recall on cheap hot-loop scans.
+
+        `snippet_chars` (40–4,000) limits each full or excerpt hit to a window
+        around query terms. Omit it to keep the prefix.
 
         `auto_touch=True` bumps `recall_count` / `last_recalled_at` on every
         served row; pass False on hot-loop scans. A reinforcement credit is
@@ -3352,6 +3364,7 @@ class MemoryClient:
             until=until,
             entity_type=entity_type,
             bodies=bodies,
+            snippet_chars=snippet_chars,
             body_budget_tokens=body_budget_tokens,
             include_tags=include_tags,
             include_usage=include_usage,

@@ -449,8 +449,11 @@ An answer names the call that reads more in a `next`, which a client makes as it
 - `cut.next`: the reply was cut to its [reply budget](../reference/read-envelope.md#reply-budget). The hits it left out
   are parked, a memory hit as a `memory.search` page parks it and any other by its address, and the page reads them
   again under the caller's access at that time, in the order of the first answer, without running a search. A hit that
-  changed or that the caller can no longer read is counted in `coverage.withheld.changed_since_page`
-  ([parked continuation](../reference/read-envelope.md#parked-continuation)).
+  changed or that the caller can no longer read is counted in `coverage.withheld.changed_since_page`. A page reads
+  nothing the first answer left unread: every leg that answer did not search whole, such as a memory leg searched partly
+  past a namespace limit or a tier stop, is listed with the same state and reason on every page, with the namespaces it
+  names that the caller reads at that time, whichever section the page's hits are of, and a page that lists one is not
+  `complete` ([parked continuation](../reference/read-envelope.md#parked-continuation)).
 - `cut.next_live`: the cut left out hits of the `live` section, which are served after every other section. They are
   never parked: one live handle holds them, each under the namespace of its source, and `cut.next_live` is the
   `live.query` call that pages it (`loom_query` on a `context` connection, through `loom_op` where that routes it). Live
@@ -534,16 +537,18 @@ the SDKs cannot read a projected or table answer
 
 The text block starts with the coverage summary (`Searched memory, documents, the profile, conversations.`), then a
 count line (`loom_search 'when can we deploy?': 1 memory, 0 profile, 0 knowledge, 0 conversation hit.`), then the
-sections with hits, then a clause for anything held back. The count line counts only the sections that served a
-search: one the request left out, or one skipped, cut off or failed, gets no zero, and the summary names it. At another
-time it counts the sections that read then. A `Not read: <names> (+N more); name one to search it.` line names the
-namespaces a limit left unread; when legs that left different names unread had some cut to a count, the count is
-`at least N more`. A
+sections with hits, then a clause for anything held back. The count line counts only the sections that served a search:
+one the request left out, or one skipped, cut off or failed, gets no zero, and the summary names it. Nor does a section
+read partly of which a page ([paging](#paging)) serves no hit and its reply budget cut none: the page may only restate
+the first answer's leg, having searched nothing there, and its summary names the leg. At another time it counts the
+sections that read then. A `Not read: <names> (+N more); name one to search it.` line names the namespaces a limit left
+unread; when legs that left different names unread had some cut to a count, the count is `at least N more`. A
 `The vector search of the question ended before: <names>; name one to search it if this answer falls short.` line names,
 the same way, the namespaces that vector search ended before at a tier of a scoped token's order
 ([tiers](../concepts/identities-and-namespaces.md#reading-several-namespaces)): those of a memory leg whose reason is
 `tier_stop`, and, of a memory leg that holds both groups under a limit's reason, the names the memory section lists in
-`namespaces_searched`. The other names of that leg are on the `Not read` line.
+`namespaces_searched`. The other names of that leg are on the `Not read` line. A page of a cut answer
+([paging](#paging)) lists no `namespaces_searched`, so every name of such a leg is on its `Not read` line.
 
 A knowledge hit's line names its document, so an answer can cite it:
 
@@ -632,12 +637,13 @@ was said, without the quoted words. It holds the quoted document's `source_title
 serve them ([a decision's origin](./tasks-and-decisions.md#where-a-decision-came-from)), and `next`, the
 `knowledge.get` that reads the quoted document whole. A hit has no `quote` key when the caller cannot read the quoted
 document, for a decision recorded through `decision.record`, when the document's details were not read within the
-search's guidance bound, on a later page, and in an answer for another time (`known_as_of`, `as_of`). Its absence
-counts nothing, and `memory.get` of the hit reads the decision with its quote on any page. Over MCP the block leaves
-out its default values and the `offset_start_ms` its `offset_text` says, and its `next` names the connection's tool
-for `knowledge.get` or `loom_op`. The hit leaves out its `source_resource_id` when that citation names the document
-the quote's `next` reads and its section heading is empty or the quote has an `offset_text`; a document's heading, or
-the time window of a meeting quote with no turn, stays. `memory.search` serves no `quote`.
+search's guidance bound, when the document's field classes could not be read, on a later page, and in an answer for
+another time (`known_as_of`, `as_of`). Its absence counts nothing, and `memory.get` of the hit reads the decision
+with its quote on any page. Over MCP the block leaves out its default values and the `offset_start_ms` its
+`offset_text` says, and its `next` names the connection's tool for `knowledge.get` or `loom_op`. The hit leaves out
+its `source_resource_id` when that citation names the document the quote's `next` reads and its section heading is
+empty or the quote has an `offset_text`; a document's heading, or the time window of a meeting quote with no turn,
+stays. `memory.search` serves no `quote`.
 
 When the fan-out namespaces cannot be resolved, `all_mine` narrows to `namespace`; it never widens. Which namespaces
 count as the caller's, and the cap on how many are read, are in
@@ -1227,6 +1233,11 @@ documents, line by line, is `knowledge.grep`, which an agent also calls through 
 
 `context.pack` (viewer) builds the context an agent loads near the start of a task, within a token budget. The coding
 plugins' session primer and per-prompt recall call it.
+
+For a short recall, send `{"query": "retry_delay", "only_sections": ["memories"], "top_k": 5, "token_budget": 600, "snippet_chars": 320}`.
+With a query, `snippet_chars` (40–4,000) asks for [query snippets](./memory/search-and-ask.md#query-snippets).
+The memories share the section budget, including their citations. A short line leaves
+more room for longer ones. Omit the field to keep the usual prefixes.
 
 | Field                                                                          | Default     | Meaning                                                                                                                                                                                                                                                                                                                  |
 | ------------------------------------------------------------------------------ | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

@@ -58,6 +58,7 @@ from server.core.vectors import code_tables
 from server.core.vectors.codes_state import CODED_COLUMNS_SQL
 from server.core.vectors.index import budget, methods
 from server.core.vectors.index import domain as vi
+from server.core.vectors.index.classes import CHUNKS_SCOPE
 from server.core.vectors.search_settings import shortlist_multiplier
 from server.knowledge.domain.vector_index import CANDIDATE_SPARE_KEYS
 from server.memory.domain.vector_index import MEMORY_INDEX
@@ -204,8 +205,11 @@ def _ivf_served_in(scope: str, *, routed: bool) -> str:
     It reads no `method` or `reset` row: a namespace whose method left `ivf`, or whose
     reset began a new build, counts until its `build` row changes. Nor does it read the
     memory index budget: at `vector_index_memory_budget_bytes` 0 the server sends none of
-    the three copy reads, and `Probe.copy_reads` names each `not sent`."""
-    of = methods.build_scope("memory", scope)
+    the three copy reads, and `Probe.copy_reads` names each `not sent`. Its `build` and
+    `generation` rows are those the server reads for the scope's `ivf`
+    (`methods.build_scope`): the namespace-wide ones for a memory scope, whose one copy
+    build fills both scopes' rows, and the chunk build's own for `chunks`."""
+    of = methods.build_scope("memory", scope, vi.IVF)
     build = methods.slot("build", "memory", of)
     generation = methods.slot("generation", "memory", of)
     held = [
@@ -373,8 +377,9 @@ CODED_READS: tuple[Read, ...] = (
         resolved="module constant",
         final=False,
         # the knowledge scan's rows and the keyed read's spare keys, over every namespace
-        # but a derived shadow; through clusters the same statement runs at the
-        # multiplier the `ivf` build checked on the namespace's own vectors
+        # but a derived shadow, at vector_index_memory_budget_bytes 0 too; through
+        # clusters, which no search reads at 0, the same statement runs at the multiplier
+        # the `ivf` build checked on the namespace's own vectors
         limit=55,
         multiplier=_DOCUMENTS,
         read_filter=(
@@ -442,7 +447,7 @@ CODED_READS: tuple[Read, ...] = (
         ),
         # the statement `candidates` sends, through the copy's record
         filter_from=("server/memory/store/vector_copy.py:_chunk_candidates",),
-        served_in=_ivf_served_in(methods.MEMORY_CHUNK_SCOPE, routed=False),
+        served_in=_ivf_served_in(CHUNKS_SCOPE, routed=False),
     ),
     Read(
         name="conversation_search",
@@ -586,18 +591,37 @@ BOUNDED_READS: tuple[Unprobed, ...] = (
         table="loom.memory_embeddings",
         reason="ranks only the rows whose lexical score is the page cut's (`{level:Float64}`)",
     ),
+    Unprobed(
+        name="mirror_set_copy",
+        file="server/knowledge/store/vector_copy.py",
+        function="set_candidates",
+        table="loom.chunk_ivf",
+        resolved="module constant",
+        reason="ranks only the copy rows of the reader's access sets in the leg's mirrors "
+        "(`(namespace, set_id) IN {set_ranges}`), codes first, in rounds of at least 64 rows "
+        "up to `vector_index_candidate_ceiling`, the first that fills the pool served as "
+        "ranked, and only while the sets cover at most `vector_access_set_fallback_share` of "
+        "each mirror's granules (`SetRanges.fallback`): past it the search reads the whole "
+        "mirror exact. Under that share the sets can still outgrow a first round's rescored "
+        "rows (its LIMIT times `vector_codes_first_multiplier_documents`) once the leg's "
+        "mirrors hold a few thousand copy rows. No probe reads a mirror's stamped rows; "
+        "knowledge_copy measures the same column, codec and multiplier on unstamped rows "
+        "(set 0)",
+    ),
 )
 
-# Reads that send a CODED_READS entry's statement at its LIMIT over other namespaces of
-# its table: that entry's probe of the cell's largest namespaces measures them.
+# Reads that send a CODED_READS entry's statement at its LIMIT over other namespaces or label
+# sets of its table: that entry's probe of the cell's largest namespaces measures them.
 SAME_STATEMENT_READS: tuple[Unprobed, ...] = (
     Unprobed(
         name="knowledge_audience_count",
         file="server/knowledge/app/search.py",
-        function="_cut_scan",
+        function="_nearest_keys",
         table="loom.chunks",
         reason="knowledge_scan's statement over the readable shadows of the namespaces a "
-        "request's audience cut; it ranks their chunks to count them and serves none",
+        "request's audience cut, and over the rows of readable shadows that its audience "
+        "withheld for their label; it ranks their chunks to count them under "
+        "`withheld.audience` and `withheld.label` and serves none",
     ),
     Unprobed(
         name="knowledge_scan_copy",

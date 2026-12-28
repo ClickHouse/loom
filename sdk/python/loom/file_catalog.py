@@ -10,19 +10,23 @@ from types import MappingProxyType
 from typing import Any
 
 from loom.file_annotations import names_annotation
+from loom.file_callback_recovery import needs_recovery
 from loom.file_conflicts import diagnostic_names
 from loom.file_endpoints import contextual_names
 from loom.file_headers import response_header
 from loom.file_intent import (
     _COMMAND,
     Sentence,
+    class_roles,
     inline_names,
     sentences,
 )
 from loom.file_intervals import names_boundary
+from loom.file_java_conditions import needs_condition
 from loom.file_links import Link, connected, read_links
 from loom.file_ordering import OrderSite, read_orders, reports_tie
 from loom.file_ownership import needs_copy
+from loom.file_reported_owner import request as reported_owner
 from loom.file_scopes import LocalFunction, read_scopes
 from loom.file_selection import (
     _DEFINITION_REQUEST,
@@ -144,10 +148,10 @@ class FileCatalog:
         return source_paths(self._modules) if len(self._modules) <= _FILES else ()
 
     def source_paths_for(self, query: str, *, expected_commit: str) -> tuple[str, ...]:
-        """Return the full source list only if a local-first lookup can use it.
+        """Return source paths for a possible local lookup or live preview check.
 
-        An empty tuple skips loading source for this question. Use the declaration
-        shortlist first and keep live search available for an unresolved question.
+        An empty tuple skips the local source lookup. A live preview can
+        supply more evidence and let a deferred reader check the source.
         """
         if type(query) is not str or expected_commit != self.commit:
             return ()
@@ -255,6 +259,17 @@ class FileCatalog:
             return tuple(paths) if len(paths) == 1 else ()
         return None
 
+    def _missing_class(self, query: str, paths: tuple[str, ...]) -> bool:
+        if len(paths) != 1 or not (roles := class_roles(inline_names(query, self._owners))):
+            return False
+        # Two requested classes can share a file. Only reject a single
+        # suggestion if a named class is indexed elsewhere.
+        for role in roles:
+            owners = {d.path for d in self._owners.get(role.name, ()) if d.kind == "class"}
+            if owners and paths[0] not in owners:
+                return True
+        return False
+
     def shortlist(self, query: str, *, expected_commit: str) -> tuple[str, ...]:
         """Return candidate paths or () to ask the live index. No network or model calls."""
         query = query.strip()
@@ -295,19 +310,29 @@ class FileCatalog:
         query = join_locations(query)
         if (
             response_header(query, self)
+            or needs_recovery(query, self)
             or reports_tie(query, self._owners)
             or names_boundary(query)
+            or needs_condition(self, query)
         ):
             return ()
         anchors = _ordered_anchors(query)
         if self._unresolved_definitions(parts, anchors):
             return ()
         if anchors:
-            if contextual_names(query, anchors) or diagnostic_names(query):
+            if (
+                contextual_names(query, anchors)
+                or diagnostic_names(query)
+                or string_request(self, query, named=True) is not None
+            ):
                 return ()
             named = self._linked(anchors)
+            if len(named) == 2 and reported_owner(self, query):
+                return ()
             choices = named or connected(query, anchors, self._owners, self._links)
-            return () if names_annotation(query, choices) else _locations(original, choices)
+            if names_annotation(query, choices) or self._missing_class(query, choices):
+                return ()
+            return _locations(original, choices)
         if query.isidentifier():
             matches = self._matches(query)
             if matches:
@@ -326,7 +351,9 @@ class FileCatalog:
             original, connected(query, (), self._owners, self._links)
         )
         # A lowercase request can match the filename of the contract itself.
-        if implementation and any(self._contract_at(path, name) for path in answer):
+        if self._missing_class(query, answer) or (
+            implementation and any(self._contract_at(path, name) for path in answer)
+        ):
             return ()
         return (
             () if names_annotation(query, answer) or split_matcher(query, answer, self) else answer

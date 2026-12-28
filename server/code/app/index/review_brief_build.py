@@ -1693,16 +1693,16 @@ async def build_for_merge(
     history_before: str = "",
 ) -> dict[str, Any]:
     """Build the brief of one merged PR from the mirror's diff and store it. Used by the
-    ingest step after the pack and by the op on a miss. `provenance` rides the payload
-    when given — a brief built without a ledger row says so; a ledger-backed payload
-    carries no such key. The author comes from the
-    caller or the ledger's row, when the PR backfill has written it (one point read);
-    blank otherwise. `rows_at` is the commit the index rows of the PR's files are at: the
-    ingest step passes the merge it just wrote, before it moves `git_head`; else
-    `git_head`. An empty `git_dir` is a host without the mirror, and `gap` says why
-    (`mirrors.history_dir`): no git is started, and a brief of a PR that changed files
-    is built from the caller's file list, names the gap and is not stored.
-    `history_before` bounds the history section's record (`BriefInputs`)."""
+    ingest step after the pack and by the op on a miss. `provenance` rides the payload when
+    given — a brief built without a ledger row says so; a ledger-backed payload carries no
+    such key. The author comes from the caller or the ledger's row, when the PR backfill has
+    written it (one point read); blank otherwise. `rows_at` is the commit the index rows of
+    the PR's files are at: the ingest step passes the merge it just wrote, before it moves
+    `git_head`; else `git_head`. A file whose rows another commit wrote is checked
+    (`_rows_drifted`). An empty `git_dir` is a host without the mirror, and `gap` says why
+    (`mirrors.history_dir`): no git is started, and a brief of a PR that changed files is
+    built from the caller's file list, names the gap and is not stored. `history_before`
+    bounds the history section's record (`BriefInputs`)."""
     # the brief is stored only when the reads that built it noted nothing
     with degradations.unit():
         if not author:
@@ -1769,7 +1769,8 @@ class MergedDiff:
     diff_failed: str
     # the namespace's indexed head (`git_head`); '' when unread
     head: str
-    # the changed source files that differ between the merge and the rows' commit
+    # the changed source files that differ between the merge and the rows' commit, or whose
+    # rows hold another blob than the file there (`_rows_drifted`)
     drifted: tuple[str, ...]
     # the `-U0` hunks since the merge of those of them whose lines can be placed
     since: dict[str, list[lines_since.Hunk]]
@@ -1791,30 +1792,39 @@ async def merged_diff(
     rows_at: str = "",
     tests: bool = False,
 ) -> MergedDiff:
-    """The merge's diff from its parent (`_merge_diff`), the indexed head, the changed
-    files that drifted between the merge and `rows_at`, the commit the index rows are at
-    (else the head), and the hunks since the merge of those it can place (`_hunks_since`).
-    The drift of a test file is read only with `tests`: the brief reads none as a subject.
-    Every read that fails or is not made on a host without the mirror (`git_dir` empty,
-    `gap` why) is noted, so what it built is not kept."""
+    """The merge's diff from its parent (`_merge_diff`), the indexed head, the changed files
+    that drifted and the hunks since the merge of those it can place (`_hunks_since`). A
+    file drifted when it differs between the merge and `rows_at`, the commit the index rows
+    are at (the head when blank), or when its live row holds another blob than the file at
+    that commit (`_rows_drifted`). The drift of a test file is read only with `tests`: the
+    brief reads none as a subject. Every read that fails or is not made on a host without
+    the mirror (`git_dir` empty, `gap` why) is noted, so what it built is not kept."""
     parent, diff, diff_failed = await _merge_diff(
         git_dir, merge_sha, parent_sha, changed=bool(changed_paths), gap=gap
     )
     head = await _indexed_head(repo, org, ns)
+    rows_commit = rows_at or head
+    paths = [*changed_paths, *parse_diff(diff).paths]
     drifted, drift_failed = await _drift(
-        git_dir,
-        merge_sha,
-        rows_at or head,
-        [*changed_paths, *parse_diff(diff).paths],
-        path_prefixes,
-        gap,
-        tests=tests,
+        git_dir, merge_sha, rows_commit, paths, path_prefixes, gap, tests=tests
     )
+    rows_drifted, rows_failed = await _rows_drifted(
+        repo, org, ns, git_dir, rows_commit, paths, path_prefixes, tests=tests
+    )
+    placeable = tuple(p for p in drifted if p not in rows_drifted)
     # an unread diff has no line to place
     since, since_failed = (
-        await _hunks_since(git_dir, merge_sha, rows_at or head, drifted) if diff else ({}, "")
+        await _hunks_since(git_dir, merge_sha, rows_commit, placeable) if diff else ({}, "")
     )
-    return MergedDiff(parent, diff, diff_failed, head, drifted, since, drift_failed or since_failed)
+    return MergedDiff(
+        parent_sha=parent,
+        diff=diff,
+        diff_failed=diff_failed,
+        head=head,
+        drifted=tuple(sorted({*drifted, *rows_drifted})),
+        since=since,
+        drift_failed=drift_failed or rows_failed or since_failed,
+    )
 
 
 async def _merge_diff(
@@ -1863,6 +1873,60 @@ def _drift_paths(paths: list[str], prefixes: tuple[str, ...], *, tests: bool = F
         for p in paths
         if p and (not prefixes or p.startswith(prefixes)) and (tests or not is_test_path(p))
     }
+
+
+async def _rows_drifted(
+    repo: Any,
+    org: str,
+    ns: str,
+    git_dir: str,
+    rows_at: str,
+    paths: list[str],
+    prefixes: tuple[str, ...],
+    *,
+    tests: bool = False,
+) -> tuple[set[str], str]:
+    """(the changed source files a drift read checks whose live file row holds another blob
+    than the file at `rows_at`; the read's failure, `failure_cause`), noted so what was
+    built over them is not kept. A row `rows_at` wrote, one that names no blob, a path no
+    `cat-file` line can name (`gitrepo.batch_paths`) and a file the brief does not read as
+    source (`ingest_parse.is_lane`, as in `_path_kinds`) are not checked: a file with no
+    language keeps its old row, which no later write replaces."""
+    from server.code.app.index import gitrepo
+    from server.code.app.index.ingest_parse import is_lane
+
+    src = sorted(_drift_paths(paths, prefixes, tests=tests))
+    if not (src and git_dir and rows_at):
+        return set(), ""
+    try:
+        # a heal's row written a moment ago through another replica
+        with ch.own_write_reads():
+            rows = await repo.file_rows_for_paths(org, ns, src)
+    except Exception as e:  # noqa: BLE001 — the symbols section names it; the brief is not stored
+        degradations.partial("code_index", "file_rows_unread", e)
+        return set(), failure_cause("file_rows_for_paths", e)
+    named = set(gitrepo.batch_paths(rows))
+    stored = {
+        path: row["blob_sha"]
+        for path, row in rows.items()
+        if path in named
+        and row["blob_sha"]
+        and row["indexed_commit"] != rows_at
+        and is_lane(path, row["lang"])
+    }
+    if not stored:
+        return set(), ""
+    try:
+        held = (await gitrepo.blob_ids_at(git_dir, [rows_at], set(stored)))[rows_at]
+    except (gitrepo.GitError, OSError) as e:  # named in the symbols section, as `_drift`'s
+        degradations.partial("git_mirror", "drift_unread", e)
+        return set(), failure_cause("git_cat_file", e)
+    drifted = {path for path, blob in stored.items() if held.get(path) != blob}
+    if drifted:
+        degradations.partial(
+            "code_index", "file_rows_drifted", f"{len(drifted)} not at {rows_at[:12]}"
+        )
+    return drifted, ""
 
 
 def _no_mirror(op: str, effect: str, gap: str) -> str:
@@ -2104,6 +2168,11 @@ async def build_for_open(
             if sent
             else _drift(git_dir, base_sha, head, paths, path_prefixes, gap)
         )
+        rows_drifted, rows_failed = await _rows_drifted(
+            repo, org, ns, git_dir, head, paths, path_prefixes
+        )
+        drifted = tuple(sorted({*drifted, *rows_drifted}))
+        drift_failed = drift_failed or rows_failed
         diff_unread = bool(changed_paths) and not diff
         inp = BriefInputs(
             org=org,

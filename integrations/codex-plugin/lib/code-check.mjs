@@ -12,19 +12,20 @@
 
 import { CHANGED_PATHS_CAP, LOCAL_DIFF_CAP } from "./code-contract.mjs";
 import { MAX_AGE_MS, spoolBacklog } from "./code-events.mjs";
-import { gitBefore, localChanges, repositoryOff } from "./code-policy.mjs";
-import { localFirstOn } from "./code-shunt.mjs";
+import { gitBefore, localChanges, readCheckoutTally, repositoryOff } from "./code-policy.mjs";
+import { localFirstOn, shuntLimits, skipNoticeText } from "./code-shunt.mjs";
 import { installLocalFirst } from "./plugin-options.mjs";
 import {
   decodeTokenClaims,
   envSwitch,
   gitToplevel,
+  loomConfig,
   planeEnabled,
   tokenLookup,
   tokenSourceName,
 } from "./loom-client.mjs";
 import { readCache } from "./repo-due.mjs";
-import { checkoutRemotes, lookupIndexedRepo } from "./repo-scope.mjs";
+import { checkoutRemotes, lookupIndexedRepo, missKey } from "./repo-scope.mjs";
 
 const CONSUMER = "loom-code-check";
 const SHA_RE = /^[0-9a-f]{40}$/;
@@ -112,8 +113,12 @@ export async function codeCheck({ cwd = process.cwd(), timeoutMs = 6000 } = {}) 
   const entry = await checkoutEntry(root, token, deadline);
   if (!entry) return missed("no_remote");
   if (entry.unresolved) return missed("unanswered");
-  if (!entry.indexed || !entry.namespace)
-    return missed(entry.unreadable ? "unreadable" : "not_indexed", entry.unreadable);
+  if (!entry.indexed || !entry.namespace) {
+    const refused = entry.unreadable || entry;
+    // A negative cache the hook wrote names no repository. The remote does.
+    const repo = String(refused.repo || checkoutRemotes(root)[0]?.slug || "");
+    return missed(entry.unreadable ? "unreadable" : "not_indexed", { ...refused, repo });
+  }
   const asOf = SHA_RE.test(entry.asOf || "") ? entry.asOf : "";
   const state = await localChanges(root, entry, { deadline });
   const counted = state.mode === "local" || state.mode === "server";
@@ -139,14 +144,18 @@ export async function codeCheck({ cwd = process.cwd(), timeoutMs = 6000 } = {}) 
   };
 }
 
-/** The hooks' fresh, definite entry for `root`, read before the remotes: it
- *  may have matched through a `code_repo` this process lacks. Else a lookup
- *  of this process's own that writes no cache; null when the checkout has no
- *  remote to match an index by. */
+/** The hooks' fresh, definite entry for `root`. An indexed entry stands even
+ *  when this process sees no remote: the hooks may have matched through a
+ *  `code_repo` it lacks. A negative entry does not, when the checkout has no
+ *  remote: the hook writes `{indexed: false}` after one run, and that is
+ *  `no_remote`, not `not_indexed`. Else a lookup of this process's own that
+ *  writes no cache; null when the checkout has no remote to match an index by. */
 async function checkoutEntry(root, token, deadline) {
   const cached = readCache(root);
-  if (cached && !cached.unresolved) return cached;
-  if (!checkoutRemotes(root).length) return null;
+  if (cached?.indexed) return cached;
+  const remotes = checkoutRemotes(root);
+  if (!remotes.length) return null;
+  if (cached && !cached.unresolved && (!cached.missKey || cached.missKey === missKey(remotes))) return cached;
   const timeoutMs = Math.max(500, Math.floor((deadline - Date.now()) * LOOKUP_SHARE));
   return (await lookupIndexedRepo(root, { token, cache: false, consumer: CONSUMER, timeoutMs })).entry;
 }
@@ -214,8 +223,6 @@ function lookupWords(lookup) {
   switch (lookup.reason) {
     case "no_token":
       return ["WARN", "no Loom token, so the hook looks nothing up and every call runs. Fix: the token line."];
-    case "no_remote":
-      return ["PASS", "no git remote that names a repository to match an index by: every call runs"];
     case "unanswered":
       return ["WARN", "the repository lookup got no answer, so every call runs until it does. Fix: the server line."];
     case "unreadable":
@@ -223,8 +230,11 @@ function lookupWords(lookup) {
         "WARN",
         `${lookup.repo} is indexed here as ${lookup.namespace}, which this token cannot read, so every call runs. Fix: ask for a reader grant on ${lookup.namespace}.`,
       ];
+    case "not_indexed":
+    case "no_remote":
+      return ["WARN", skipNoticeText(lookup.reason, lookup)];
     default:
-      return ["PASS", "not in this Loom's code index: every call runs"];
+      return ["PASS", "no repository lookup requested"];
   }
 }
 
@@ -334,5 +344,19 @@ export function codeCheckLines(r) {
   } else {
     add("reporting", "PASS", `on: ${waiting}${others}`);
   }
+  const limits = shuntLimits(process.env, loomConfig());
+  const ranged = limits.readWindow
+    ? `a ranged read longer than ${limits.readWindow} lines is answered from the index (${limits.readWindowFrom})`
+    : `a ranged read runs locally (read cap 0, ${limits.readWindowFrom})`;
+  add(
+    "thresholds",
+    "PASS",
+    `a whole-file read of at most ${limits.maxLines} lines runs locally (${limits.maxLinesFrom}); ${ranged}`,
+  );
+  const counts = on ? readCheckoutTally(r.checkout?.root) : {};
+  const parts = Object.entries(counts)
+    .filter(([, n]) => Number(n) > 0)
+    .map(([reason, n]) => `${reason} ${n}`);
+  if (parts.length) add("local-runs", "PASS", parts.join(", "));
   return lines;
 }

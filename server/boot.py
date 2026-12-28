@@ -430,6 +430,20 @@ async def require_session_protection(ch: Any) -> None:
     await latch_at_boot(ch)
 
 
+async def log_mirror_readiness() -> None:
+    """Log mirror readiness and each prerequisite that is not green, once. Startup decides
+    nothing: readiness is evaluated where the switch is read (`mirror_readiness.serving`),
+    as the fleet mark turns true only once the last replica of a roll starts."""
+    from server.knowledge.app import mirror_readiness
+
+    readiness = await mirror_readiness.state()
+    logging.getLogger(__name__).log(
+        logging.INFO if mirror_readiness.settled(readiness) else logging.WARNING,
+        "mirror readiness %s",
+        mirror_readiness.describe(readiness),
+    )
+
+
 async def reassert_session_protection(ch: Any) -> None:
     """Persist an on switch again on each beat. A live mirror is not read here: the boot
     set its latch, and a mirror made since set it at its creation."""
@@ -592,6 +606,17 @@ def _captures_landed(ch: Any, unfinished: Unfinished) -> Step:
 
     # Any entry refuses the boot, one an unfinished erasure reaches too.
     return capture_boot.mode_step(ch)
+
+
+async def start_model_switches() -> None:
+    """Under the Postgres authority, the content namespaces that serve another embedding
+    model than `content_embedding_model` names switch to it, a few at a time, and those
+    switching to another model switch to it instead (`model_switch.start_at_boot`). A
+    content model the settings refuse, or a namespace serving a model this process cannot
+    embed with, stops the boot. Under ClickHouse-only, nothing."""
+    from server.knowledge.app import model_switch
+
+    await model_switch.start_at_boot()
 
 
 def _carry_delete_version_checks(ch: Any, unfinished: Unfinished) -> Step:
@@ -1057,10 +1082,9 @@ def _record_fields(ch: Any, unfinished: Unfinished) -> Step:
 # client and the scopes it leaves out, or its `mode_steps.Split` for a step every booting
 # process runs in chunks, importing its plane's module itself. A CLI command that must not run
 # before the copies refuses until each has passed (`server.cli._ch.check_mode_steps`). A step
-# named `table_copied:<table>` copies the ClickHouse table <table>, which no server statement
-# but org deletion's, and the erasure reclaim pass's `APPLY DELETED MASK`, which drops rows a
-# delete already masked (such as the step's own), reads or writes once the step passed (the
-# Postgres-mode integration runs check it, tests/integration/_moved_tables.py).
+# named `table_copied:<table>` copies the ClickHouse table <table>. Once the step passed, no
+# server statement reads or writes that table but those tests/integration/_moved_tables.py
+# exempts, org deletion's among them; the Postgres-mode integration runs check it.
 MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     # First: refuses the boot while the capture inbox holds an entry, before any step has
     # copied or emptied a table.
@@ -1068,9 +1092,14 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "queue_carried:delete_version_checks": _carry_delete_version_checks,
     # The run-id claims Keeper holds, then the KeeperMap emptied.
     "run_claims_copied": _run_claims_copied,
-    # Before the task copy, which reads from this head the spellings of the users of
-    # unfinished erasures.
+    # These three before the task copy, which reads from their heads the spellings of the
+    # users of unfinished erasures: the registry, every single sign-on link, unlinked ones
+    # too, and every person's email alias, removed ones too. An open erasure deletes its
+    # person's aliases from the head when it resumes (pg_person_aliases.delete). The links'
+    # and the aliases' ClickHouse rows stay.
     COPY_NAMESPACES: _copy_namespaces,
+    "table_copied:sso_links": _copy_sso_links,
+    "table_copied:person_aliases": _copy_person_aliases,
     # The live tasks, then the lease KeeperMap emptied and the task stamps moved past
     # ClickHouse's.
     "tasks_copied": _tasks_copied,
@@ -1115,11 +1144,6 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "table_copied:oauth_state": _copy_oauth_state,
     # Every SCIM user, deactivated and deleted ones too.
     "table_copied:scim_users": _copy_scim_users,
-    # Every single sign-on link, unlinked ones too; the ClickHouse rows stay.
-    "table_copied:sso_links": _copy_sso_links,
-    # Every person's email alias, removed ones too; an open erasure deletes its person's
-    # from the head when it resumes (pg_person_aliases.delete). The ClickHouse rows stay.
-    "table_copied:person_aliases": _copy_person_aliases,
     "heads_copied:document_catalog": _document_catalog,
     "heads_copied:document_uploaders": _document_uploaders,
     # The text each document head held, kept for the restore horizon, then every head

@@ -33,13 +33,14 @@ from datetime import datetime
 from typing import Any, Final, Literal, NamedTuple
 
 from server.core import ch_params
-from server.core.ch import decision_reads, sequential_reads
+from server.core.ch import decision_reads, mutate_org, sequential_reads
 from server.core.datetimes import as_aware_utc
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import IndexSpec
 from server.memory.domain.decision_people import key_tags
+from server.memory.domain.decision_rederive import PENDING as REDERIVE_PENDING
 from server.memory.domain.decision_schema import REF_FIELDS, SCRUBBED_FIELDS
 from server.memory.domain.delete_marks import CASCADE_PRIVACY_TRACE
 from server.memory.domain.lineage import CASCADE_ACTOR, EXTRACTOR_AGENT, MemoryKey
@@ -168,6 +169,10 @@ DECISION_PURGE_TABLES: Final = {
         " residue-checked before the edges"
     ),
     "loom.decision_proposals": "every version of the keys' proposals, by identity and key",
+    "loom.decision_rederivations": (
+        "the keys' pending re-derivation rows, by identity and key; a row that ended stays,"
+        " references only, as its removal's counts, until a namespace erasure"
+    ),
     "loom.decision_reviews": (
         "review records of the purged decisions, by memory_id"
         " (decision_reviews.delete_by_memory_ids)"
@@ -347,8 +352,10 @@ _LINKS: Final = (
     "loom.memory_categories",
     "loom.derived_facts",
 )
-# The deletes after the graph: the extractor's entity vectors, by-id refs, and the caches
-# that cite a purged key.
+# The deletes after the graph: the extractor's entity vectors, by-id refs, the caches
+# that cite a purged key, the keys' proposals, and their pending re-derivation rows,
+# which would mark a later decision under the key as being stated again and name memory
+# versions of its by number. A row that ended stays: its removal's counts read it.
 _AFTER_GRAPH: Final = (
     ("loom.entity_vectors", _BY_USER),
     ("loom.memory_code_links", _IDS),
@@ -362,6 +369,7 @@ _AFTER_GRAPH: Final = (
         _NS + " AND hasAny(arrayConcat(window_keys, cited_keys), {keys:Array(String)})",
     ),
     ("loom.decision_proposals", _MINE),
+    ("loom.decision_rederivations", _MINE + f" AND state = '{REDERIVE_PENDING}'"),
 )
 # Each graph table, its key-link table and the columns of its graph key: constants, never
 # input.
@@ -700,7 +708,7 @@ async def send_mutations(
             continue
         part = ch_params.fitting(values)
         params = {"org": org, "ns": namespace, name: part, **({"tag": tag} if tag else {})}
-        await client.execute(_MUTATE[table] + tagged, params)
+        await mutate_org([org], _MUTATE[table] + tagged, params, client=client)
         sent.append(table)
     return sent
 
@@ -718,9 +726,11 @@ async def delete_embeddings(
     """The keys' embedding rows, then the request that drops their copies in the memory
     index (`request_index_purge`)."""
     client = ch or _default_client()
-    await client.execute(
+    await mutate_org(
+        [org],
         f"DELETE FROM loom.memory_embeddings WHERE {_MINE}{_SYNC}",
         _scope(org, namespace, keys, identity),
+        client=client,
     )
     await request_index_purge(
         MEMORY_INDEX, org, namespace, vectors=vectors, due_by=due_by, ch=client
@@ -776,7 +786,7 @@ async def delete_rows(
     for table, where in (_RECORD_FIELDS, *((t, of_records) for t in _RECORD_TABLES), *_DELETES):
         if _reaches_none(where, params):
             continue
-        await client.execute(f"DELETE FROM {table} WHERE {where}{_SYNC}", params)
+        await mutate_org([org], f"DELETE FROM {table} WHERE {where}{_SYNC}", params, client=client)
         sent += 1
     return sent
 
@@ -856,10 +866,12 @@ async def delete_graph(
     client = ch or _default_client()
     sent = 0
     for part in ch_params.chunks(list(owned)):
-        await client.execute(
+        await mutate_org(
+            [org],
             f"DELETE FROM {table} WHERE {_NS}"
             f" AND cityHash64(namespace, {cols}) IN {{owned:Array(UInt64)}}{_SYNC}",
             {"org": org, "ns": namespace, "owned": part},
+            client=client,
         )
         sent += 1
     return sent
@@ -873,9 +885,11 @@ async def delete_links(
         return 0
     client = ch or _default_client()
     for table in _LINKS:
-        await client.execute(
+        await mutate_org(
+            [org],
             f"DELETE FROM {table} WHERE {_NS} AND memory_key IN {{keys:Array(String)}}{_SYNC}",
             {"org": org, "ns": namespace, "keys": sorted(set(keys))},
+            client=client,
         )
     return len(_LINKS)
 
@@ -891,7 +905,8 @@ async def delete_after_graph(
     ch: _CHClient | None = None,
 ) -> int:
     """The identity's entity vectors, the by-id refs, the cached answers and precedents
-    citing a key, and the keys' proposals. Answers the statements sent."""
+    citing a key, the keys' proposals and their pending re-derivation rows. Answers the
+    statements sent."""
     client = ch or _default_client()
     params = {
         **_scope(org, namespace, keys, identity),
@@ -902,7 +917,7 @@ async def delete_after_graph(
     for table, where in _AFTER_GRAPH:
         if _reaches_none(where, params):
             continue
-        await client.execute(f"DELETE FROM {table} WHERE {where}{_SYNC}", params)
+        await mutate_org([org], f"DELETE FROM {table} WHERE {where}{_SYNC}", params, client=client)
         sent += 1
     return sent
 
@@ -926,7 +941,7 @@ async def delete_derived(
     for table, where in deletes:
         if _reaches_none(where, params):
             continue
-        await client.execute(f"DELETE FROM {table} WHERE {where}{_SYNC}", params)
+        await mutate_org([org], f"DELETE FROM {table} WHERE {where}{_SYNC}", params, client=client)
         sent += 1
     return sent
 
@@ -974,18 +989,22 @@ async def delete_key_derived(
     sent = 0
     for part in ch_params.chunks(keys):
         for table in _KEY_TABLES:
-            await client.execute(
+            await mutate_org(
+                [org],
                 f"DELETE FROM {table} WHERE {_NS}{_KEYS}{_SYNC}",
                 {"org": org, "ns": namespace, "keys": part},
+                client=client,
             )
             sent += 1
     prints = await suggestion_prints(org, namespace, keys, rows, ch=client)
     for part in ch_params.chunks(prints):
         for table in _SUGGESTION_TABLES:
-            await client.execute(
+            await mutate_org(
+                [org],
                 f"DELETE FROM {table} WHERE {_NS}"
                 f" AND fingerprint IN {{prints:Array(FixedString(64))}}{_SYNC}",
                 {"org": org, "ns": namespace, "prints": part},
+                client=client,
             )
             sent += 1
     return sent
@@ -1000,8 +1019,11 @@ async def delete_heads(
     ch: _CHClient | None = None,
 ) -> None:
     """The keys' `loom.memory` rows, last."""
-    await (ch or _default_client()).execute(
-        f"DELETE FROM loom.memory WHERE {_MINE}{_SYNC}", _scope(org, namespace, keys, identity)
+    await mutate_org(
+        [org],
+        f"DELETE FROM loom.memory WHERE {_MINE}{_SYNC}",
+        _scope(org, namespace, keys, identity),
+        client=ch or _default_client(),
     )
 
 
@@ -1366,7 +1388,7 @@ async def delete_proposals(
         )
     if int((stored or {}).get("n") or 0):
         sql = f"DELETE FROM loom.decision_proposals WHERE {_PROPOSALS}{_SYNC}"
-        await client.execute(sql, params)
+        await mutate_org([org], sql, params, client=client)
 
 
 async def scrub_left(

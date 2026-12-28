@@ -89,11 +89,25 @@ def test_a_live_read_is_served_for_the_audience_but_not_to_a_pinned_token() -> N
         _call(op, auth=pinned, bound=reach.Reach(org=ORG))
 
 
-def test_a_record_query_is_refused_under_an_audience() -> None:
-    """Its label scope drops a record the audience cannot read with no count of it, so
-    an answer would leave records out unannounced."""
+@pytest.mark.parametrize("name", ["memory.record.query", "memory.record.history"])
+def test_a_record_read_is_served_for_the_audience_but_not_to_a_pinned_token(name: str) -> None:
+    """A record read for an audience serves the records written for no one user and counts
+    what its label scope withheld (`server.memory.app.records`); records are keyed without
+    a user, so a token pinned to one user is refused them, with an audience or without."""
+    op = OPERATIONS_BY_NAME[name]
+    assert _call(op) == ReadFilters(scope="own_user", user_id="-", session_id=None)
+    pinned = principal("viewer", read_scope="own_user", read_user_id="alice")
     with pytest.raises(AuthInsufficientError) as refused:
-        _call(OPERATIONS_BY_NAME["memory.record.query"])
+        _call(op, auth=pinned)
+    assert refused.value.extra["reason"] == "audience_user_rows"
+    with pytest.raises(AuthInsufficientError):
+        _call(op, auth=pinned, bound=reach.Reach(org=ORG))
+
+
+def test_a_record_conflict_read_is_refused_under_an_audience() -> None:
+    """Its rows quote both records' values and count nothing the audience cut."""
+    with pytest.raises(AuthInsufficientError) as refused:
+        _call(OPERATIONS_BY_NAME["memory.record.conflicts"])
     assert refused.value.extra["reason"] == "audience_unsupported"
 
 

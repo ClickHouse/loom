@@ -47,16 +47,16 @@ Surrounding whitespace is removed from User ID before reads, writes and history 
 - **Loom Chat Memory:** connect its Memory output to an AI Agent's Memory input. Set
   Session ID to a conversation identifier, such as `{{ $json.sessionId }}` from a Chat
   Trigger. Workflow ID, user and session identify the history, so another workflow or
-  user with the same session ID has its own history. Context Window Length controls
-  how many previous interactions the agent sees; older messages stay stored until cleared.
+  user with the same session ID has its own history. Context Window Length controls how
+  many previous interactions the agent sees; older messages stay stored until cleared.
   The history's reads send Per-Item Content: Own Only (the default), None or All
   Readable. A turn drawn from documents read through their own access lists comes back
-  when the token may read each of them: under All Readable, where a turn Loom kept for the
-  token's person comes back under any user the history names, and under Own Only when
-  the history's token saved it. Clearing reaches the turns the history reads back, so
-  under None such a turn stays, and under Own Only one another token saved.
-  A saved turn Loom kept in another namespace or, under Own Only and None, under another
-  user than the history's, which the history does not read back, is written to the
+  when the token may read each of them: under All Readable, and under Own Only when the
+  history's token saved it. Under either, a turn Loom kept for the token's person comes
+  back under any user the history names; under None no such turn comes back. Clearing
+  reaches the turns the history reads back, so under None such a turn stays, and under
+  Own Only one another token saved. A saved turn Loom kept where the history does not
+  read it back, in another namespace or, under None, anywhere, is written to the
   execution's memory log and the n8n log. Once an answer to the history, or to a Loom
   node that names the same Session ID and User ID, carries `mirrored` (it served content
   read through a document's own access list), the history neither reads nor saves any

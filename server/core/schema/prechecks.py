@@ -24,7 +24,7 @@ from server.core.naming import (
     store_name_sql,
 )
 from server.core.schema.vector_codec_ddl import codec_width
-from server.core.vectors.index.domain import COPY_NAMESPACES, READY
+from server.core.vectors.index.domain import COPY_ROWS_SQL, READY
 
 if TYPE_CHECKING:
     from clickhouse_connect.driver.client import Client
@@ -201,9 +201,13 @@ def session_backfill_fits(ch: Client) -> None:
 # Postgres's.
 _STATE_TABLE = "loom.chunk_vector_state"
 _COPY_SLOT = "copy/documents"
-# The models the chunk vectors are of, a retired ingestion's too: `COPY_NAMESPACES` lists
-# the namespaces whose live chunks hold one.
-_CHUNK_MODELS = "SELECT DISTINCT embedding_model FROM loom.chunks WHERE embedding_dim > 0"
+# The namespaces whose chunk rows the copy is to hold (`COPY_ROWS_SQL`), of every model, a
+# retired ingestion's too, and how many: `COPY_NAMESPACES` of each model, in one read of
+# the table.
+_MODEL_NAMESPACES = (
+    f"SELECT embedding_model, org, namespace, count() FROM loom.chunks WHERE {COPY_ROWS_SQL} "
+    "GROUP BY embedding_model, org, namespace ORDER BY embedding_model, org, namespace"
+)
 # The codec of the copy's vector column, which a coded install declares with its width.
 _COPY_CODEC = (
     "SELECT compression_codec FROM system.columns WHERE database = {db:String} "
@@ -321,7 +325,7 @@ def copy_backfill_complete(ch: Client, dry: bool, new_width: int | None) -> None
     drops its vector (`vector_copy.drops_vector`) is stored with none in loom.chunks once
     every live replica of every deployment runs the migration, its copy row holding it.
     A namespace that holds chunk vectors no erasure stamped of a model the copies are for
-    (`COPY_NAMESPACES`) and has no `ready` copy of that model has the copy rows its chunks
+    (`_MODEL_NAMESPACES`) and has no `ready` copy of that model has the copy rows its chunks
     lack copied here, inside ClickHouse, about `FILL_ROWS` chunk rows a statement
     (`FILL_COPY`), with a line of progress at each `FILL_REPORT_EVERY` rows. A dry run
     reports how many namespaces it copies and how many chunk vectors they hold, against a
@@ -349,26 +353,24 @@ def copy_backfill_complete(ch: Client, dry: bool, new_width: int | None) -> None
 
     No chunk is written without its copy row while the fill runs: the first release after
     1.4 is a full stop (docs/operations/upgrades.md), and every later build writes a
-    chunk's copy row with the chunk. The daily count writes each namespace's `ready` row
-    on the first pass of the index worker (`vector_copy_state`)."""
+    chunk's copy row with the chunk. The daily count (`vector_copy_state`) writes each
+    namespace's `ready` row: it begins in the first pass of the index worker whose budget
+    the earlier turns leave unspent, and a count it does not write whole, as a large first
+    count may be, is taken again after `COUNT_RETRY_SECONDS`."""
     present = _present(ch, ["chunks", "chunk_ivf"])
     if "chunks" not in present:
         return  # a dry run against a new server
     # A dry run against a store from before the copy, as from 1.4, finds no copy `ready`;
     # a run has made the copy and its state table by this file.
     copied = "chunk_ivf" in present
-    reads = _fill_settings()
     ready = _ready_copies(ch) if copied else set()
-    if ready:
-        models = {m for _, _, m in ready}
-    else:
-        models = {str(m) for (m,) in ch.query(_CHUNK_MODELS, settings=reads).result_rows}
-    todo: list[tuple[str, str, str, int]] = []
-    for model in sorted(models):
-        rows = ch.query(COPY_NAMESPACES, parameters={"model": model}, settings=reads)
-        todo += [
-            (o, ns, model, int(n)) for o, ns, n in rows.result_rows if (o, ns, model) not in ready
-        ]
+    models = {m for _, _, m in ready}
+    held = ch.query(_MODEL_NAMESPACES, settings=_fill_settings()).result_rows
+    todo: list[tuple[str, str, str, int]] = [
+        (o, ns, m, int(n))
+        for m, o, ns, n in held
+        if (not ready or m in models) and (o, ns, m) not in ready
+    ]
     if not todo:
         return
     width = (_copy_width(ch) if copied else new_width) or 0

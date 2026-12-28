@@ -53,6 +53,17 @@ def configured_provider(provider: str, model: str) -> str:
         return ""
 
 
+def served_label(provider: str, model: str, dim: int) -> str:
+    """The label the embedder `provider` serves `model` with stores its vectors under: the
+    fake embedder's names its width, a local model named other than `local` or
+    `local:<alias>` is `local`, and any other model is its own name."""
+    if provider == "fake":
+        return f"fake-ngram-{dim}"
+    if provider == "local" and not (model == "local" or model.startswith("local:")):
+        return "local"
+    return model
+
+
 def identity(values: Mapping[str, Any]) -> Identity:
     """The identity `values` (settings, or a dump of them) describe. An empty
     provider is the one the model implies ('' for a name none does); the

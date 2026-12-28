@@ -67,6 +67,8 @@ def _head(body: str, requeue: int, minutes: int, title: str = "PR 7") -> dict[st
         "requeue": requeue,
         "queued_at": SINCE + timedelta(minutes=minutes),
         "attempts": 0,
+        "repo_id": q.repo_id_of_entry(CFG),
+        "replaced": False,
     }
 
 
@@ -182,6 +184,17 @@ async def test_newest_body_counts_unchanged(world: dict[str, Any]) -> None:
     world["held"] = [_head("an older body", 0, 1), _head(body, 0, 5)]
     assert await q.enqueue_reads(CFG, [_pr(7, body)]) == q.Queued(unchanged=1)
     assert _queued(world) == []
+
+
+@pytest.mark.parametrize("change", [{"replaced": True}, {"repo_id": "old-repo"}])
+async def test_a_matching_body_is_queued_again_after_replacement_or_a_remote_change(
+    world: dict[str, Any], change: dict[str, Any]
+) -> None:
+    body = "Use a pool of 8 workers."
+    world["held"] = [_head(body, 0, 1) | change]
+    assert await q.enqueue_reads(CFG, [_pr(7, body)]) == q.Queued(queued=1)
+    [row] = _queued(world)
+    assert row["requeue"] == 1 and row["repo_id"] == q.repo_id_of_entry(CFG)
 
 
 async def test_a_revert_to_an_older_body_is_queued_again(world: dict[str, Any]) -> None:

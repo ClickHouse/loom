@@ -277,7 +277,7 @@ def _walked_graph(value: dict[str, Any]) -> ProcedureGraph | None:
         return None
     try:
         return steps_to_graph(steps)
-    except pydantic.ValidationError:
+    except GraphValidationError:
         return None
 
 

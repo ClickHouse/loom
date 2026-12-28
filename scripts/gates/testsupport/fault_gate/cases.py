@@ -190,14 +190,18 @@ def registry(cases: Iterable[Case]) -> dict[str, Case]:
 _CHILD_CASES: Mapping[str, tuple[str, tuple[str, ...]]] = {
     "directory": ("content-directory", ("placement",)),  # directory_cases.py
     "access": ("access-groups", ("access_groups", "access_members")),  # access_cases.py
+    "recount": ("postings-per-namespace", ("postings", "term_df")),  # recount_cases.py
 }
 
 
-def _child_case(command: str, name: str, shows: str, targets: tuple[str, ...]) -> Case:
-    """A case of child.py's `command`: one step that runs it in a child."""
+def _child_case(
+    command: str, name: str, shows: str, targets: tuple[str, ...], workers: tuple[str, ...] = ()
+) -> Case:
+    """A case of child.py's `command`: one step that runs it in a child, covering its
+    command's tables and the workers `workers`."""
     owner, tables = _CHILD_CASES[command]
     phase = Phase(name, 2, (Step("child_case", args={"command": command, "case": name}),))
-    return Case(name, owner, shows, targets, phase, tables=tables)
+    return Case(name, owner, shows, targets, phase, tables=tables, workers=workers)
 
 
 # The registered cases, which each owner adds with its mechanism.
@@ -237,6 +241,14 @@ CASES: Mapping[str, Case] = registry(
             " membership",
             # principals kept stale in the process, with no fault on a store
             ("process",),
+        ),
+        _child_case(
+            "recount",
+            "recount-killed-midway",
+            "a recount pass killed before it clears its mark leaves the namespace marked; the"
+            " next pass repeats it and term_df equals the recount from live postings",
+            ("process",),
+            workers=("content_recount",),
         ),
     )
 )

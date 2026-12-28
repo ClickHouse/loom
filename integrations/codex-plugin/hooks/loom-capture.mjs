@@ -23,7 +23,12 @@
 // lib/run-citation.mjs), so the server labels them from the session's reads; a
 // namespace that refuses one for want of a run is noted for the next prompt to
 // tell, and gets no more of that op while the session cites none for the same
-// cause.
+// cause. One the server holds because what labels it cannot be read (a 503
+// `derivation_pending` or `run_label_unavailable`) is kept whole, with the
+// headers that named its hook call and its citation, and sent again as it was
+// held, never rebuilt from the transcript, through that citation and the same
+// fallbacks as its first send (sendCited), by the flusher the next compaction,
+// Stop or session end starts (lib/held-writes.mjs).
 //
 // Two planes: the observations, the crystallize and the recalled-key stash
 // are memory; the outcome of a code lookup (`code.outcome`: the file the
@@ -52,6 +57,7 @@ import {
   envNumber,
   extractFiles,
   gitToplevel,
+  hookCallHeaders,
   inferActionType,
   planeEnabled,
   postFireAndForget,
@@ -68,7 +74,8 @@ import {
 import { readCache } from "../lib/repo-due.mjs";
 import { commandText, normalizeToolName } from "../lib/shell-command.mjs";
 import { likelyUsedLib } from "../lib/recall-gate.mjs";
-import { derivationRefusedIn, runCitation, sendCited } from "../lib/run-citation.mjs";
+import { dueHeld, heldFor, holdWrite } from "../lib/held-writes.mjs";
+import { derivationOf, derivationRefusedIn, runCitation, sendCited } from "../lib/run-citation.mjs";
 import { appendRecalledStash, retainFor, runLedgerEnabled, sessionRunId, servedMemoryKeys } from "../lib/run-hook.mjs";
 import { afterToolProgress } from "../lib/run-progress.mjs";
 import { offView } from "../lib/session-switches.mjs";
@@ -502,13 +509,26 @@ async function main() {
 
   // Only the branches that send read the session's citation (runCitation), not every
   // tool call. An op the namespace refused for want of a run sends it nothing while that
-  // holds; a refusal or an unknown run that comes before the exit is settled (sendCited).
+  // holds; a refusal or an unknown run that comes before the exit is settled (sendCited),
+  // and so is a hold for an unreadable record: the body as last sent is kept to go again.
   // A send that throws before its request (an endpoint that is not valid) fails silently.
   const send = (op, body, citation) => {
     if (derivationRefusedIn(payload.session_id, op, scope.namespace, citation)) return;
-    sendCited((o, b) => postFireAndForget(o, b, opts), op, body, payload.session_id, citation).catch(() => {});
+    sendCited((o, b) => postFireAndForget(o, b, opts), op, body, payload.session_id, citation)
+      .then(({ res, sent }) => {
+        if (!heldFor(res)) return;
+        const derivation = derivationOf(payload.session_id, citation);
+        holdWrite(op, sent, { derivation, headers: hookCallHeaders(), res, serverUrl, token });
+      })
+      .catch(() => {});
   };
-  if (resolvedEvent === "PreCompact" || resolvedEvent === "Stop" || resolvedEvent === "SessionEnd") {
+  const ends = resolvedEvent === "PreCompact" || resolvedEvent === "Stop" || resolvedEvent === "SessionEnd";
+  // A turn's end starts the flusher for the writes held earlier that are due now; it
+  // sends them as they were held, whatever session holds them (resendHeld).
+  if (ends && dueHeld({ serverUrl, token }).length) {
+    (await import("../lib/flush-job.mjs")).dispatchFlush({ held: true });
+  }
+  if (ends) {
     // Crystallize: ask the server to run its deferred extraction over the
     // session's episodic rows. Fire-and-forget — we do not wait for the
     // (potentially LLM-heavy) work to finish.

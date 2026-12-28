@@ -16,7 +16,7 @@ reply budget, and how `render_next` renders a continuation for each transport.
 | Field                     | Type                    | Meaning                                                                                                                                                                                                                                                                    |
 | ------------------------- | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `coverage`                | object or null          | What the read covered and what it may leave out ([coverage](#coverage)).                                                                                                                                                                                                   |
-| `applied`                 | list of objects         | Request options served differently from how they were asked.                                                                                                                                                                                                               |
+| `applied`                 | list of objects         | Request options served differently from how they were asked, and on a write the options whose default it took.                                                                                                                                                             |
 | `truncated`               | boolean                 | The answer was shortened.                                                                                                                                                                                                                                                  |
 | `cut`                     | object or null          | Where the reply was cut, what it left out and the call that reads the rest.                                                                                                                                                                                                |
 | `ignored_args`            | list of strings or null | Request fields this server does not read.                                                                                                                                                                                                                                  |
@@ -26,14 +26,14 @@ reply budget, and how `render_next` renders a continuation for each transport.
 
 An `applied` entry:
 
-| Field       | Meaning                                                                                                               |
-| ----------- | --------------------------------------------------------------------------------------------------------------------- |
-| `field`     | The input field, or the read parameter derived from the request, that was limited, such as `probes`.                  |
-| `requested` | The value the request sent, or the value derived for the read parameter.                                              |
-| `served`    | The value the read used.                                                                                              |
-| `setting`   | The setting that bounded it, when one did, by its settings field name, such as `knowledge_live_search_timeout_max_s`. |
-| `reason`    | Why it was served differently, as a code, such as `no_query`.                                                         |
-| `left_out`  | The `include_per_item` entry's count: the per-item items the caller may read that the read left out, 0 when none.     |
+| Field       | Meaning                                                                                                                                                                          |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `field`     | The input field, or the read parameter derived from the request, that was limited, such as `probes`.                                                                             |
+| `requested` | The value the request sent, or the value derived for the read parameter.                                                                                                         |
+| `served`    | The value the read used.                                                                                                                                                         |
+| `setting`   | The setting that bounded it, when one did, by its settings field name, such as `knowledge_live_search_timeout_max_s`.                                                            |
+| `reason`    | Why it was served differently, as a code, such as `no_query`; `default` for a default a write took, where `requested` equals `served` when the request sent the default's value. |
+| `left_out`  | The `include_per_item` entry's count: the per-item items the caller may read that the read left out, 0 when none.                                                                |
 
 The `include_per_item` entry's `served` is `{items, rows}`: which per-item documents the
 read served (`none`, `admitted`) and which rows carrying per-item entries (`none`, `own`,
@@ -265,13 +265,14 @@ search](../features/unified-search.md#sections-the-deadline-and-coverage)).
 
 ### Sources
 
-| Field            | Meaning                                                      |
-| ---------------- | ------------------------------------------------------------ |
-| `name`, `kind`   | The source and its reader.                                   |
-| `mode`           | How it is read: indexed, a rolling window, cached or live.   |
-| `state`          | `current`, `behind`, `not_syncing`, `paused` or `unknown`.   |
-| `last_synced_at` | When the source last synced.                                 |
-| `lag_bound_s`    | Seconds the source may go unsynced and still read `current`. |
+| Field            | Meaning                                                                                                                                                |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `name`, `kind`   | The source and its reader.                                                                                                                             |
+| `mode`           | How it is read: indexed, a rolling window, cached or live.                                                                                             |
+| `state`          | `current`, `behind`, `not_syncing`, `paused` or `unknown`.                                                                                             |
+| `last_synced_at` | When the source last synced.                                                                                                                           |
+| `lag_bound_s`    | Seconds the source may go unsynced and still read `current`.                                                                                           |
+| `mining_queued`  | Documents whose decisions wait for the source's daily mining budget ([mining budget](../features/knowledge.md#a-sources-mining-budget-and-selection)). |
 
 `search.query`, `knowledge.search` and `context.pack` list the active sources of the
 namespaces their documents leg read: a source shown to every reader of its namespace,
@@ -310,6 +311,17 @@ have passed. A search whose read is still running 100 ms after it answered, or a
 deadline of its section when that comes first, reports the same, and the read runs on to
 keep the states for the next search. A worker turn that verifies its source drops the
 states kept for its namespace, so the next search on that replica reads them again.
+
+`mining_queued` counts the source's documents queued for its spent or paused daily
+mining budget; it is left out while none is queued. The count reads every mining row of
+the namespace's sources, and what it counts changes only in the decision mining worker's
+passes, so each server counts apart from the states and no search waits for a count: a
+search lists the count the server holds when it answers, and a states read counts the
+namespace again in the background once its count is two minutes old, or when the server
+holds none. A count is held for 20 minutes after it is taken, and one that cannot be read
+leaves the one before; with none held, as on a server's first search of the namespace,
+the sources are listed with their states and without it. `degraded` does not name it: the
+count is a figure beside the source, not a part of what the search read.
 
 ### Withheld and trimmed
 
@@ -390,6 +402,26 @@ not finish inside the fan-out's deadline. Except for a symbol-shaped question or
 refused `pattern`, the count is a lower bound on what the search would have read there
 whenever the vector leg would fill its pool of 200, and otherwise for a search without
 `expand` ([audiences and code](../architecture/sharing.md#audiences-and-code)).
+
+`label` counts the rows of a namespace's derived shadow that a read under an audience
+left out for their label: one that names a namespace the caller reads and the audience
+does not, or the caller's own person entry, which the audience does not hold
+([labels](../architecture/labels.md#reading-a-shadow)). A search counts them by vector
+reads alone: a `memory.search` over the caller's namespaces ranks them with the fact leg of
+its main vector search, as it ranks the namespaces the audience cut, and the documents leg
+ranks them in one scan beside its vector leg's page, while each of its ranked reads counts
+`audience`. Each counts those at or above its page's last row, in the shadows of the
+namespaces the search reads and of those the audience cut. `memory.record.query` counts
+the records of those labels updated no earlier than the last row of its full page, or
+every one its page could hold when the page is shorter, and `memory.record.history` the
+versions of the record; a record of one user, which neither serves to an audience, leaves
+the leg `partial` with `audience`. A count reads only the labels whose every entry the
+caller holds, so it counts no row the caller could not read. The leg reads `partial` with
+`audience` when no count read them (a keyword-only search, a search of one memory
+namespace, a list other than the record reads), when the count fails, runs past its wait
+or is not sent for want of a free pool slot, and when their label carries mirrored items
+or the shadow holds more labels than one read loads or one statement binds. A narrowed
+summary states no `label` count, as it states no `audience` count.
 
 `labelled_namespace` counts namespaces, not items: the namespaces a read over several
 left out because their caller reads every namespace of their default label and the
@@ -730,6 +762,33 @@ HTTP, as the search is; for anyone else the documents leg is `refused`. Under
 `lifecycle: exclude_archived` a page leaves out a hit whose source was archived after the
 cut; when the archives cannot be read it serves the hits as `include` would and says so in
 `applied`, as a search does.
+
+A page reads nothing the answer it continues left unread. Every leg that answer did not
+search whole, such as a memory leg `partial` past a namespace limit or a tier stop, is
+parked beside the hits the cut left out, whichever section those hits are of, and every
+page of the list lists it with the same state and reason and with the page's own `hits`, 0
+for a leg the page serves no hit of, so a page that lists one is not `complete`. Of the
+`namespaces` the list holds for a leg, a page names those its caller reads when the page
+is served. A cut holds the names that answer's view listed, and the list a page ordered by
+date stores to name the next page holds the names the page's view listed; the list a first
+answer ordered by date stores to name its next documents holds every name of the leg, so
+the page it names can name one that answer's view cut to a count. The count the list holds
+in `namespaces_more` is not checked again. A leg `skipped` for a reason that narrows is
+not listed again, and a leg's `ms`, `retry_after_s`, `held_back`, `vector`, `rerank`,
+`lexical`, `literal` and `tier` are that answer's alone. A section whose read fails on the
+page is listed as that read ended. On a page of a search ordered by date, the documents
+leg of the page's own search past its hits and its own `links_expand` leg stand in place
+of the first answer's when they are not `searched`, and take that answer's state, reason
+and `namespaces` when they are, since the page reads nothing before its cursor. The
+`facet_counts` leg of the page's own count, which covers the whole filter set, stands in
+place of the first answer's, so a page whose count is whole lists none. The page such a
+search names for its next documents when no cut parks one restates the legs of the answer
+that names it, but for a first answer's `links_expand` leg. Over MCP a page names the
+namespaces on the lines the first answer names them on; a memory leg that names both the
+names a limit left unread and those the vector search ended before has them all on the
+`Not read` line, since a page lists no `namespaces_searched`. A page's count line prints
+no zero for a section read partly of which the page serves no hit and its reply budget cut
+none.
 
 Under a reply budget a page reads its list in two windows at most. The first holds as many
 hits as the first answer kept, scaled by the page's budget against the first answer's, and

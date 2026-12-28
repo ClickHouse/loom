@@ -5662,15 +5662,11 @@ def test_a_set_chunk_made_its_row_s_hit_names_the_row_s_class(stored: str, named
     """A `memory.set` chunk whose row is not pooled becomes that row's hit
     (`fold_set_chunks`), with the class `_set_chunk_rows` read for the row, so the wire hit
     names it as any row's: `imported` for one that stores none or a class Loom does not
-    know. Under shared scope the promoted row is not read and its class is unknown, so such
-    a hit keeps the chunk's class and one of Loom's own text is fenced as copied. Fails when
-    the fold drops the row's class: the hit of a row written in Loom is then labelled
-    copied."""
+    know. A promoted row without a known class also gets the imported fence."""
     from server.memory.app.retrieval.pool import (
         ChunkId,
         SetChunkRow,
         fold_set_chunks,
-        fold_shared_set_chunks,
     )
 
     chunk = _set_chunk()
@@ -5684,7 +5680,9 @@ def test_a_set_chunk_made_its_row_s_hit_names_the_row_s_class(stored: str, named
         named,
     )
     _fences(sent, named, "content_excerpt", _SAID)
-    (shared,) = fold_shared_set_chunks([chunk])
+    promoted = SetChunkRow(("_shared", "-", "-"), 8, (), "", False)
+    shared_rows = {ChunkId("a", "u", "deploy/order", 0, _SET_CHUNK_SHA): promoted}
+    (shared,) = fold_set_chunks([chunk], shared_rows, shared=True)
     assert _wired(shared)["source_class"] == "imported"
 
 
@@ -7146,11 +7144,12 @@ def test_a_meeting_page_read_for_an_audience_keeps_its_continuation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The audience a read is served for, which the transport echoes after the handler
-    (`gates.echoed`), and the `include_per_item` entry it adds to `applied`
-    (`gates._with_per_item_entry`) are measured beside the page: an audience of the longest
-    address a person audience takes, in letters the reply writes escaped, beside the
-    per-item entry and a mentor's hint as long as one can be, leaves each page of a
-    meeting with 450 participants its `cut.next` and within the ceiling as sent."""
+    (`gates.echoed`), is measured beside the page: an audience of the longest address a
+    person audience takes, in letters the reply writes escaped, beside a mentor's hint as
+    long as one can be, leaves each page of a meeting with 450 participants its `cut.next`
+    and within the ceiling as sent. A read of the request that counts adds no
+    `include_per_item` entry: `knowledge.get`'s answer carries none
+    (`gates._with_per_item_entry`)."""
     from unittest.mock import AsyncMock
 
     from server.auth import aliases
@@ -7184,7 +7183,7 @@ def test_a_meeting_page_read_for_an_audience_keeps_its_continuation(
     pages = _pages(call, arguments)
     first = pages[0]["structuredContent"]
     assert first["audience"] == audience and first["hint"] == hint[1]
-    assert [a["field"] for a in first["applied"]] == ["include_per_item"]
+    assert "applied" not in first
     assert len(pages) > 2
     for page in pages[:-1]:
         assert page["structuredContent"]["cut"]["next"]["arguments"]["op"] == "knowledge.get"
@@ -7198,9 +7197,10 @@ def test_a_page_measured_as_sent_with_every_addition_holds_what_is_sent(
     """Fails when the page's measure (`mcp_outcome.reply_adds`) leaves out something the MCP
     reply adds after the handler (`gates.handled`, `_success_response`), or adds less of it
     than they do. The first page of a copied meeting carries every addition: the clamp of
-    `reply_chars`, the `include_per_item` entry, the audience echoed, `ignored_args` with
-    `did_you_mean`, the request's `degraded` notes, the continuation through `loom_op` and
-    `namespace_defaulted`. Its answer as sent (`ReplyBudget.as_sent`) holds every key
+    `reply_chars`, the audience echoed, `ignored_args` with `did_you_mean`, the request's
+    `degraded` notes, the continuation through `loom_op` and `namespace_defaulted`; a read
+    of the request that counts adds no `include_per_item` entry, which `knowledge.get`'s
+    answer does not carry. Its answer as sent (`ReplyBudget.as_sent`) holds every key
     Claude Code is sent but the mentor's hint, so dropping any addition fails, and its
     measure (`document_reads._sent_chars`), beside a hint as long as one can be, holds at
     least what Claude Code is sent."""
@@ -7261,7 +7261,7 @@ def test_a_page_measured_as_sent_with_every_addition_holds_what_is_sent(
         mcp_tools._INSTRUCTED.clear()
 
     sent = page["structuredContent"]
-    assert [a["field"] for a in sent["applied"]] == ["include_per_item", "reply_chars"]
+    assert [a["field"] for a in sent["applied"]] == ["reply_chars"]
     assert sent["audience"] == audience and len(sent["degraded"]) >= 4
     assert {"include_turn", "not_an_argument"} <= set(sent["ignored_args"])
     assert sent["did_you_mean"] and sent["namespace_defaulted"]
@@ -8789,3 +8789,14 @@ def test_a_copied_user_correction_and_its_offer_are_fenced() -> None:
         "instruction": _fenced("instruction", _SAID),
     }
     assert count == 5
+
+
+def test_a_printed_key_is_the_markers_label_and_nothing_for_no_key() -> None:
+    """A prompt prints a key outside a fence in the form the fence marker's label has,
+    and prints nothing for a row that has no key. Fails when the two forms differ, or
+    when the word that stands for an empty label is printed as a key."""
+    from server.memory.domain.prompt_fence import fence_label, printed_key
+
+    assert printed_key("") == ""
+    assert printed_key("a b]\n") == fence_label("a b]\n") == "a_b__"
+    assert printed_key("k" * 250) == "k" * 200
