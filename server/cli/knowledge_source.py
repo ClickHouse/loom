@@ -491,10 +491,12 @@ def _register_add(ssub: Any) -> None:
         default=None,
         help="Who reads the copies, chosen here and kept by every update: namespace, every "
         "reader of the namespace; mirrored, only the readers each copy's upstream permission "
-        "list admits, for a kind whose release proves it keeps them (gdrive); observed, only "
-        "the readers who presented their own account and whose last listing held the item, "
-        "for a kind whose release proves it lists per person. Left out: namespace, or what "
-        "the kind's private options set",
+        "list admits, for a kind whose release proves it keeps them (gdrive, and recording "
+        "with config.audience participants); observed, only the readers who presented their "
+        "own account and whose last listing held the item, for a kind whose release proves "
+        "it lists per person. Left out: namespace, or what the kind's private options set. "
+        "A recording source's access follows its config.audience: leave it out or send the "
+        "matching one (another is refused access_audience_mismatch)",
     )
     _items(p_add)
     _include(p_add, "default docs, slides, pdf, pptx")

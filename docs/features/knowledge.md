@@ -4015,8 +4015,8 @@ states it in `access_rule`, as codes:
   `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` turned off after its add leaves it
   `source_permission_checked`: its copies are still read through their lists and its
   turns run, as a shared chat or tracker source's are.
-- A `recording` source never changes who reads its copies. Its audience is fixed at add:
-  an update whose `config.audience` differs answers 422 `BAD_CONFIG`
+- A `recording` source never changes path: its audience is fixed at add, and an update
+  whose `config.audience` differs answers 422 `BAD_CONFIG`
   `reason: audience_change`, and an update's `access` is named in `ignored_args`. To
   change it, remove the source and add it again with the other audience. The new source
   writes again only the meetings within its `backfill_days` that the meeting store still

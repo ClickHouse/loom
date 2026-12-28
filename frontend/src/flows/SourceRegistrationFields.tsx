@@ -22,7 +22,6 @@ import {
   attendeesOnly,
   AUDIENCE_FIXED_TEXT,
   AUDIENCE_GROUPS_HELP,
-  AUDIENCE_OPTIONS,
   allDocumentsOnly,
   ASSIGN_WORDS,
   credentialLabel,
@@ -52,6 +51,7 @@ import {
   RECORDING_LINKS_LABEL,
   RECORDING_SCOPE_OPTIONS,
   RECORDING_WHO_READS,
+  recordingPathWord,
   retentionNotReady,
   sharedOnlyKind,
   STORE_WORDS,
@@ -298,7 +298,7 @@ export function RecordingFields({ form, set, edit = false }: { form: SourceForm;
       </div>
       {edit ? (
         <div className="text-sm">
-          <p>Who reads the copies: {AUDIENCE_OPTIONS.find((o) => o.value === form.audience)?.label}</p>
+          <p>Who reads: {recordingPathWord(attendees ? "participants" : "namespace")}</p>
           <p className="mt-1 text-xs text-text-muted">{AUDIENCE_FIXED_TEXT}</p>
         </div>
       ) : (

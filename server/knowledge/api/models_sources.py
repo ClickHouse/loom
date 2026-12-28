@@ -3985,8 +3985,8 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
         "(with a shared credential, on a kind whose conformance run proves person_listing). "
         "Left out: `namespace`, but `mirrored` for a connected or crawl source or one whose "
         "kind options keep copies for members (private channels or teams with member "
-        "access), which refuse `namespace`. A recording source's follows its config.audience "
-        "(`participants` reads `mirrored`): send none or the matching one.",
+        "access), which refuse `namespace`. A recording source's access follows its "
+        "config.audience (`participants` is `mirrored`): send none or the matching one.",
     )
     # The crawl proof and the audit row keep its people only as keyed hashes, and the
     # ledger row nothing of it: a namespace admin reads that row through erasure.export

@@ -250,7 +250,7 @@ describe("a recording source's progress", () => {
       { label: "Transcripts", value: "All transcripts" },
       { label: "Summaries", value: "Not copied" },
       { label: "No transcript", value: "Waits for one" },
-      { label: "Who reads the copies", value: "Only attendees" },
+      { label: "Who reads the copies", value: "Per item" },
       { label: "Groups", value: "team@example.com" },
     ]);
     expect(recordingReadsRows({ provider: "zoom", scope: "users" })[0].value).toBe("Named people");
@@ -261,7 +261,7 @@ describe("a recording source's progress", () => {
       { label: "Transcripts", value: "All transcripts" },
       { label: "Summaries", value: "Not copied" },
       { label: "No transcript", value: "Waits for one" },
-      { label: "Who reads the copies", value: "Only attendees" },
+      { label: "Who reads the copies", value: "Per item" },
     ]);
     expect(recordingReadsRows({ provider: "zoom", scope: "users", transcribe: true })).toContainEqual({
       label: "No transcript",
