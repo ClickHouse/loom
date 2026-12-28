@@ -2131,6 +2131,17 @@ async def _disconnect(ch: Any) -> None:
     await disconnect_content_shard_clients()
 
 
+def _clickhouse_check(ch: Any) -> Callable[[], Awaitable[Any]]:
+    """The `clickhouse` startup gate: `SELECT 1` answers 1."""
+    from server.core import readiness
+
+    async def check() -> readiness.CheckResult:
+        row = await ch.query_one("SELECT 1 AS one")
+        return readiness.result(bool(row and row.get("one") == 1), "SELECT 1 did not answer 1")
+
+    return check
+
+
 def _clickhouse_floor_check(ch: Any) -> Callable[[], Awaitable[Any]]:
     """The `clickhouse_floor` readiness check: unready while a replica below the floor
     serves, one downgraded or one that joined after boot. A read that fails or is slow
@@ -2205,10 +2216,6 @@ def register_readiness_checks(ch: Any) -> None:
     from server.memory.app import embedder_calibration
     from server.tracker.app import registry_sources
 
-    async def _clickhouse() -> readiness.CheckResult:
-        row = await ch.query_one("SELECT 1 AS one")
-        return readiness.result(bool(row and row.get("one") == 1), "SELECT 1 did not answer 1")
-
     async def _migrations() -> readiness.CheckResult:
         from server.core.schema.status import schema_status
 
@@ -2229,7 +2236,7 @@ def register_readiness_checks(ch: Any) -> None:
         pending += SKIPPED_PG_MIGRATIONS
         return readiness.result(not pending, "pending: " + ", ".join(map(str, pending)))
 
-    readiness.register("clickhouse", _clickhouse, ttl_s=2.0, startup=True)
+    readiness.register("clickhouse", _clickhouse_check(ch), ttl_s=2.0, startup=True)
     readiness.register("migrations", _migrations, ttl_s=5.0, startup=True)
     readiness.register("clickhouse_floor", _clickhouse_floor_check(ch), ttl_s=300.0)
     readiness.register("revocation", revocation.readiness_check)
