@@ -37,7 +37,7 @@ Point each coding client at this daemon. A single-user server on this machine ta
 Claude Code, as [`lite/README.md`](../../lite/README.md) records it:
 
 ```bash
-claude mcp add --transport http loom http://127.0.0.1:7777/mcp -s user
+claude mcp add --transport http loom "http://127.0.0.1:7777/mcp?toolset=coding&schema_profile=compact" -s user
 ```
 
 Gemini CLI's local entry includes the coding toolset ([Gemini CLI](../features/integrations/gemini-cli.md#or-add-a-plain-mcp-entry)):

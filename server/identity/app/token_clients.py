@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from urllib.parse import parse_qs, urlsplit
 
 from server.code.domain.units import LARGE_REPLY_TOOLS
 
@@ -197,7 +198,9 @@ def client_config(client: str, mcp_url: str, minted: str) -> dict[str, object]:
     on the `coding` toolset, or on the toolset `mcp_url` names), the file's own text when
     it is not JSON, the one-line registration command, the variables to export before the
     client starts, and the file's path per platform."""
-    url = coding_client_url(mcp_url) if client in CODING_CLIENTS else mcp_url
+    toolset = parse_qs(urlsplit(mcp_url).query).get("toolset", [""])[0]
+    coding = client in CODING_CLIENTS or CODING_TOOLSET in re.split(r"[+, ]", toolset.lower())
+    url = coding_client_url(mcp_url) if coding else mcp_url
     toml, command, env = "", "", {}
     if client == "codex":
         toml = codex_config_toml(name="loom", url=url)

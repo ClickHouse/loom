@@ -25,7 +25,7 @@ import {
   tokenSourceName,
 } from "./loom-client.mjs";
 import { readCache } from "./repo-due.mjs";
-import { checkoutRemotes, lookupIndexedRepo } from "./repo-scope.mjs";
+import { checkoutRemotes, lookupIndexedRepo, missKey } from "./repo-scope.mjs";
 
 const CONSUMER = "loom-code-check";
 const SHA_RE = /^[0-9a-f]{40}$/;
@@ -152,8 +152,10 @@ export async function codeCheck({ cwd = process.cwd(), timeoutMs = 6000 } = {}) 
  *  writes no cache; null when the checkout has no remote to match an index by. */
 async function checkoutEntry(root, token, deadline) {
   const cached = readCache(root);
-  if (!cached?.indexed && !checkoutRemotes(root).length) return null;
-  if (cached && !cached.unresolved) return cached;
+  if (cached?.indexed) return cached;
+  const remotes = checkoutRemotes(root);
+  if (!remotes.length) return null;
+  if (cached && !cached.unresolved && (!cached.missKey || cached.missKey === missKey(remotes))) return cached;
   const timeoutMs = Math.max(500, Math.floor((deadline - Date.now()) * LOOKUP_SHARE));
   return (await lookupIndexedRepo(root, { token, cache: false, consumer: CONSUMER, timeoutMs })).entry;
 }

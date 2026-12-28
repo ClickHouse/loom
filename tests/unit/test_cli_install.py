@@ -20,12 +20,11 @@ def _no_plugin_home(tmp_path_factory, monkeypatch: pytest.MonkeyPatch):
     """The claude-code installer reads ~/.claude for the
     loom plugin; these tests run in an empty home so a developer machine with
     the plugin installed sees the same answers CI does."""
-    from pathlib import Path
-
     home = tmp_path_factory.mktemp("home")
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-    # The code hook's files (~/.loom/code-hook, ~/.loom/config.json) follow $HOME.
+    # Path.home() and expanduser() must follow the same home when a test changes it.
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.delenv("LOOM_CONFIG_FILE", raising=False)
     for name in ("CLAUDE_CONFIG_DIR", "COPILOT_HOME", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME"):
         monkeypatch.delenv(name, raising=False)
     return home
@@ -2098,14 +2097,18 @@ def test_claude_config_dir_holds_the_capture_env_and_the_plugin_record(
         ("--shunt-read-cap", "shunt_read_cap", 0),
     ],
 )
+@pytest.mark.parametrize("custom", [False, True])
 def test_threshold_only_install_preserves_the_capture_destination(
-    tmp_path, monkeypatch: pytest.MonkeyPatch, flag: str, key: str, value: int
+    tmp_path, monkeypatch: pytest.MonkeyPatch, flag: str, key: str, value: int, custom: bool
 ) -> None:
     import argparse
 
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(cli, "resolve_install_path", lambda client: tmp_path / "mcp.json")
     config = tmp_path / ".loom" / "config.json"
+    if custom:
+        config = tmp_path / "profile" / "config.json"
+        monkeypatch.setenv("LOOM_CONFIG_FILE", str(config))
     config.parent.mkdir()
     saved = {"url": "https://first.example", "token": "first", "record_sessions": True}
     config.write_text(json.dumps(saved))
@@ -2126,3 +2129,5 @@ def test_threshold_only_install_preserves_the_capture_destination(
     )
     assert cli._cmd_install(args) == 0
     assert json.loads(config.read_text()) == {**saved, key: value}
+    if custom:
+        assert not (tmp_path / ".loom" / "config.json").exists()

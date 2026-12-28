@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { codeCheck, codeCheckLines } from "../lib/code-check.mjs";
 import { saveInstall } from "../lib/plugin-options.mjs";
-import { cachePathFor } from "../lib/repo-scope.mjs";
+import { cachePathFor, resolveIndexedRepo } from "../lib/repo-scope.mjs";
 import { tmpStatePath, writeJsonFile, writePrivateFile } from "../lib/tmp-state.mjs";
 import { placeCache, seedCache } from "./seeded-cache.mjs";
 import { hostEnv, withEnv } from "./host-env.mjs";
@@ -330,6 +330,24 @@ test("a warm negative cache on a checkout with no remote stays no_remote", async
     assert.equal(r.lookup.reason, "no_remote");
     assert.match(lines(r).checkout[1], /no git remote Loom can match/);
     assert.equal(lines(r).checkout[1].includes("not in this Loom's code index"), false);
+  });
+});
+
+test("a cached miss expires when the checkout gains an indexed origin", async (t) => {
+  const { dir, sha } = repository(t);
+  git(dir, "remote", "remove", "origin");
+  const answers = {
+    "/v1/code.repos": { repos: [{ org: "o", namespace: "code-y", repo: "x/y", branch: "main", readable: true }] },
+    "/v1/code.index_status": { git_head: sha },
+  };
+  await session(t, { answers }, async ({ seen }) => {
+    assert.equal((await resolveIndexedRepo(dir)).indexed, false);
+    assert.equal((await codeCheck({ cwd: dir })).lookup.reason, "no_remote");
+    assert.deepEqual(seen, []);
+    git(dir, "remote", "add", "origin", "https://github.com/x/y.git");
+    assert.equal((await codeCheck({ cwd: dir })).repository?.namespace, "code-y");
+    assert.equal((await resolveIndexedRepo(dir)).namespace, "code-y");
+    assert.equal(seen.filter((request) => request.url === "/v1/code.repos").length, 2);
   });
 });
 

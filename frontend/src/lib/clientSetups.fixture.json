@@ -811,7 +811,7 @@
               "args": [
                 "-y",
                 "mcp-remote",
-                "http://x/mcp?toolset=coding+context",
+                "http://x/mcp?toolset=coding+context&schema_profile=compact",
                 "--allow-http",
                 "--header",
                 "Authorization: Bearer T"
@@ -909,7 +909,7 @@
               "args": [
                 "-y",
                 "mcp-remote",
-                "http://x/mcp?toolset=coding+context",
+                "http://x/mcp?toolset=coding+context&schema_profile=compact",
                 "--allow-http",
                 "--header",
                 "Authorization: Bearer T"
@@ -958,7 +958,7 @@
         "config": {
           "context_servers": {
             "loom": {
-              "url": "http://x/mcp?toolset=coding+context",
+              "url": "http://x/mcp?toolset=coding+context&schema_profile=compact",
               "headers": {
                 "Authorization": "Bearer T"
               }

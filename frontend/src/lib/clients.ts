@@ -176,7 +176,10 @@ export function formatMcpConfig(args: { client: ClientId; token: string; mcpUrl:
             ? "mcp"
             : "mcpServers";
 
-  const mcpUrl = CODING_TOOLSET_CLIENTS.has(args.client)
+  const toolset = new URLSearchParams(args.mcpUrl.split("?")[1]).get("toolset") ?? "";
+  const coding =
+    CODING_TOOLSET_CLIENTS.has(args.client) || toolset.toLowerCase().split(/[+, ]/).includes(CODING_TOOLSET);
+  const mcpUrl = coding
     ? withSchemaProfile(withToolset(args.mcpUrl, CODING_TOOLSET), COMPACT_SCHEMA_PROFILE)
     : args.mcpUrl;
 

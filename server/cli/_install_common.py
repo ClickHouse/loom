@@ -14,7 +14,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from server.cli._client import server_shown
+from server.cli._client import config_file, server_shown
 from server.cli._paths import write_private
 from server.code.domain.clients import HOOK_CLIENTS
 from server.identity.app.token_clients import CONFIG_PATHS
@@ -180,13 +180,13 @@ def write_loom_config(
     shunt_max_lines: int | None = None,
     shunt_read_cap: int | None = None,
 ) -> bool:
-    """Merge the supplied settings into ~/.loom/config.json, the file both coding-agent
+    """Merge the supplied settings into the active Loom config, the file both coding-agent
     plugins and the code hook read when LOOM_BASE_URL / LOOM_API_KEY are not exported (0600,
     merging what exists), and Codex's `record_sessions` answer when `record_sessions` gives
     one. The file is written, and the line printed, only when its bytes change; a file that
     already holds them is made owner-only when it is not. False, with an `ERROR (<label>)`
     line, when the file cannot be read as a JSON object."""
-    path = Path(os.path.expanduser("~/.loom/config.json"))
+    path = config_file()
     existing: dict[str, Any] = {}
     before = ""
     if path.exists():
