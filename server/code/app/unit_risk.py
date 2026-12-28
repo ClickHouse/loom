@@ -1,34 +1,43 @@
 """Precomputed per-unit risk: loom.code_unit_risk.
 
-The risk block on a served code unit — churn, amp, tested, callees (code/app/risk.py) — is
-five keyed reads in two rounds, and overlapping them with the search has a ceiling: the
-symbol read of code_symbols under FINAL is a round trip of its own, so the annotation keeps
-~one round trip on the critical path. This module is the table that removes it:
+The risk block on a served code unit — churn, amp, tested, callees
+(code/app/risk.py) — is five keyed reads in two rounds, and overlapping them with
+the search has a ceiling: the symbol read of code_symbols under FINAL is a round trip of
+its own, so the annotation keeps ~one round trip on the critical path. This module is the
+table that removes it:
 
-- `read_rows` — the search's one keyed statement for the ranked pool's head (unit ids on the
-ORDER BY), returning only rows fresher than `code_unit_risk_max_age_s`; a failed read is an
-empty dict (the live reads take over; nothing here fails a search). - `build_rows` — the
-rows for the units of a set of paths, computed with the SAME staging function the live
-annotation uses, from the same statements read per file. A row's semantics: the annotation
-of the unit's file served alone — the live statements' flat limits (30 test rows, 1,000
-caller rows, 500 callee rows) bind per file here, where the served-set read shares them
-across the served files; the callers read caps per target symbol so a hub in the same file
-cannot starve its siblings. Rows are written for every live chunk of the path and for its
-function symbols (a symbol-shaped search serves symbol units, id = symbol_id). -
-`refresh_for_commit` — the ingest's write: the commit's changed files and the files whose
-amp or callees its edge diffs moved (`amp_moved_targets`), capped, built in the weekly
-pass's rounds (the reached set is a path-only read, and a set past one round keeps its
-symbols). The other files keep their rows and stamps. - `refresh_namespace` — the weekly
-pass's write, with churn and the tested set read once for the namespace. It is resumable and
-budgeted: one statement reads the newest stamp per path already in the table, only paths
-with no row or a row that would go stale before the next weekly pass are built
-(`rewrite_threshold_s`), and a monotonic `deadline` checked between rounds stops the leg
-cleanly with the resume point named — a pass cut short continues where it stopped. A due
-path whose rows were computed since the namespace's graph stamp last moved, with the same
-churn and tested flag, is not built again: its rows are stamped anew in one statement
-(`INPUTS_KEY`). A live file with no chunk and no function symbol has no unit and is not
-built. The two edge reads run once per round over the round's symbol ids, not once per file
-(per file, a large namespace's pass would issue three statements for every file).
+- `read_rows` — the search's one keyed statement for the ranked pool's head
+  (unit ids on the ORDER BY), returning only rows fresher than
+  `code_unit_risk_max_age_s`; a failed read is an empty dict (the live
+  reads take over; nothing here fails a search).
+- `build_rows` — the rows for the units of a set of paths, computed with
+  the SAME staging function the live annotation uses, from the same
+  statements read per file. A row's semantics: the annotation of the
+  unit's file served alone — the live statements' flat limits (30 test
+  rows, 1,000 caller rows, 500 callee rows) bind per file here, where the
+  served-set read shares them across the served files; the callers read
+  caps per target symbol so a hub in the same file cannot starve its
+  siblings. Rows are written for every live chunk of the path and for its
+  function symbols (a symbol-shaped search serves symbol units, id =
+  symbol_id).
+- `refresh_for_commit` — the ingest's write: the commit's changed files and the files whose
+  amp or callees its edge diffs moved (`amp_moved_targets`), capped, built in the weekly
+  pass's rounds (the reached set is a path-only read, and a set past one round keeps its
+  symbols). The other files keep their rows and stamps.
+- `refresh_namespace` — the weekly pass's write, with churn
+  and the tested set read once for the namespace. It is resumable and
+  budgeted: one statement reads the newest stamp per path
+  already in the table, only paths with no row or a row that would go
+  stale before the next weekly pass are built (`rewrite_threshold_s`), and
+  a monotonic `deadline` checked between rounds stops the leg cleanly with
+  the resume point named — a pass cut short continues where it stopped.
+  A due path whose rows were computed since the namespace's graph stamp
+  last moved, with the same churn and tested flag, is not built again: its
+  rows are stamped anew in one statement (`INPUTS_KEY`). A live file with
+  no chunk and no function symbol has no unit and is not built.
+  The two edge reads run once per round over the round's symbol ids, not
+  once per file (per file, a large namespace's pass would issue three
+  statements for every file).
 
 An edited unit is a new key (chunk ids are content-addressed), so it misses the table until
 its ingest writes the row: freshness for the unit's own edit is one ingest cycle by
@@ -36,10 +45,11 @@ construction, as it is for a unit whose callers or callees the edge diffs of a c
 its dependents steps moved. The max-age bound covers the rest, which the weekly pass
 refreshes: churn (the PR backfill), the tested flag (the test map), a compiler-tier index
 landing, the edges a later dependents drain or the closure repair writes, a write retried
-after an attempt that failed once it landed (its rows match and record no move), a reached
-file past the commit's cap, and a target with more than 1,000 caller rows
-(`risk.CALLERS_LIMIT`), whose capped read keeps rows by tier, confidence, path and line, so
-an edit that moves none of its callers can still change which it counts.
+after an attempt that failed after the write landed (the retry's diff finds its rows in
+place and records no move), a reached file past the commit's cap, and a target with more
+than 1,000 caller rows (`risk.CALLERS_LIMIT`), whose capped read keeps rows by tier,
+confidence, path and line, so an edit that moves none of its callers can still change which
+it counts.
 """
 
 from __future__ import annotations

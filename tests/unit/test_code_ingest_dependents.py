@@ -260,7 +260,7 @@ def _fakes(missing: set[str] | None = None):
 
     retired = {
         "src/refused.cpp": SimpleNamespace(
-            skipped=True, caller_moves=[_gone("src/refused.cpp")], call_sources=[]
+            skipped=True, caller_moves=[_gone("src/refused.cpp")], call_sources=["old"]
         ),
         "src/failed.cpp": SimpleNamespace(
             skipped=False,
@@ -981,7 +981,7 @@ def test_reextract_skips_missing_paths_and_counts_failures() -> None:
     assert (res.reingested, res.skipped, res.errors) == (1, 2, 2)
     # every file's edge moves, a refused or failed one's included, for the risk refresh
     assert sorted(res.caller_moves) == [_MOVE, _gone("src/failed.cpp"), _gone("src/refused.cpp")]
-    assert sorted(res.call_sources) == ["caller", "old"]
+    assert sorted(res.call_sources) == ["caller", "old", "old"]
 
 
 def test_drain_pending_respects_budget_and_writes_the_rest_back() -> None:
@@ -2261,7 +2261,8 @@ async def test_both_dependents_steps_hand_their_edge_moves_to_the_risk_refresh(
 
     monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
     own, earlier, later = (
-        CallerMove(t, (), (ScipSite("calls", "f", t, "src/a.cpp", 3),)) for t in ("t1", "t2", "t3")
+        CallerMove(t, (), (ScipSite("calls", "f", t, path, 3),))
+        for t, path in (("t1", "src/a.cpp"), ("t2", "src/b.cpp"), ("t3", "src/c.cpp"))
     )
 
     async def read_owed_record(repo, org, ns):
@@ -2279,7 +2280,7 @@ async def test_both_dependents_steps_hand_their_edge_moves_to_the_risk_refresh(
 
     async def commit_files(*a: Any, owed: dict[str, Any], **k: Any) -> Any:
         owed["src/a.cpp"] = [["a", "id-a"]]  # the commit's rounds owe their own step
-        stats = FileIngestStats(path="src/gen.cpp", caller_moves=[own], call_sources=["s1"])
+        stats = FileIngestStats(path="src/a.cpp", caller_moves=[own], call_sources=["s1"])
         return ingest_commit.CommitFiles([], [], [stats], 0, [])
 
     refreshed: list[tuple[Any, ...]] = []
