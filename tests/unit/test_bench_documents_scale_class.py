@@ -367,6 +367,9 @@ def test_the_grid_reads_the_exact_scan_once_a_class(monkeypatch: pytest.MonkeyPa
     assert all("FROM loom.memory_embeddings" in sql for sql in exact)
     # Every cell's statement reads as the server's scans do, from many threads.
     assert all(f"{dsc.CONCURRENT_STATEMENT} = {CONCURRENT}" in sql for sql in sent)
+    # Each asks for the rows memory's fact read asks for: no multiplier is raised there.
+    assert all(" LIMIT 60 " in sql for sql in sent)
+    assert [c["multipliers"] for c in out["cells"]] == [[m] for m in dsc.GRID_MULTIPLIERS] * 2
 
 
 def test_a_documents_grid_cell_asks_for_the_rows_a_search_s_scan_asks_for(
@@ -389,7 +392,7 @@ def test_a_documents_grid_cell_asks_for_the_rows_a_search_s_scan_asks_for(
     monkeypatch.setattr(dsc, "ranked_rows", ranked_rows)
     monkeypatch.setattr(dsc, "statement_stats", lambda *_a: {})
     out = dsc.grid_class(run, "documents")
-    count = dsc.scan_count("documents")
+    count = dsc.scan_count(run, "documents")
     assert count > dsc.TOP_K
     assert [c["effective_multiplier"] for c in out["cells"]] == list(
         dsc.grid_multipliers(FLOOR, count)
@@ -730,7 +733,7 @@ def test_a_vector_statement_orders_by_the_bare_distance_with_the_servers_setting
     run.chosen["vector_codes_first_multiplier_memory"] = 9.05
     sql = dsc.base_sql(run, "memory", codes=True, comment="bench.class.t")
     assert "FROM loom.memory_embeddings" in sql
-    assert "ORDER BY distance ASC LIMIT 10" in sql
+    assert "ORDER BY distance ASC LIMIT 60" in sql
     assert sql.endswith(
         f"SETTINGS {dsc.CONCURRENT_STATEMENT} = {CONCURRENT}, "
         "vector_search_use_quantized_codes = 1, "
@@ -753,7 +756,7 @@ def test_a_documents_scan_is_the_copy_read_a_search_sends(
     run = _run()
     run.chosen["vector_codes_first_multiplier_documents"] = 5.0
     sql = dsc.base_sql(run, "documents", codes=True, comment="bench.class.t")
-    count = dsc.scan_count("documents")
+    count = dsc.scan_count(run, "documents")
     eff = shortlist_multiplier_at(count, 5.0, FLOOR)
     settings = (
         f"SETTINGS {dsc.CONCURRENT_STATEMENT} = {CONCURRENT}, "
@@ -770,6 +773,79 @@ def test_a_documents_scan_is_the_copy_read_a_search_sends(
     copy_row = ("class-documents-50000", "src00/doc-1", 3, 7, 0.25)
     assert dsc.row_key(copy_row) == "src00/doc-1#3"
     assert dsc.row_key(("src00/doc-1#3", 0.25)) == "src00/doc-1#3"
+
+
+def test_each_class_s_scan_asks_for_the_rows_its_search_asks_for() -> None:
+    """The LIMIT each class's scan sends, which sizes its codes-first shortlist, is the
+    one its search sends at a page of ten: no class reads a shortlist of the page alone
+    where its search reads more."""
+    from server.code.app.search.state import _POOL
+    from server.knowledge.domain.vector_index import CANDIDATE_SPARE_KEYS
+    from server.memory.app.retrieval.fact_sql import fact_limit
+
+    run = _run()
+    run.settings[dsc.ENTITY_EDGES] = {"name": dsc.ENTITY_EDGES, "value": 400}
+    assert {cls: dsc.scan_count(run, cls) for cls in VECTOR_CLASSES} == {
+        "documents": dsc.TOP_K + CANDIDATE_SPARE_KEYS,
+        "memory": fact_limit(dsc.TOP_K),
+        "code": _POOL,
+        "conversations": dsc.TOP_K,
+        "entities": 400,
+        "tracker": dsc.TRACKER_ROWS,
+        "other": dsc.TOP_K,
+    }
+    for cls in ("code", "entities", "tracker"):
+        assert f" LIMIT {dsc.scan_count(run, cls)} " in dsc.base_sql(
+            run, cls, codes=False, comment="x"
+        )
+
+
+def test_each_class_s_graph_read_asks_for_the_candidates_its_search_asks_for() -> None:
+    """Memory's fact read asks for twice its candidates a row, as half may be key rows;
+    the entity boost for its entities; documents for the page; the others for the rows
+    their scan asks for; each at most the ceiling, which can leave memory's graph no
+    read."""
+    from server.core.vectors.index.domain import candidate_count
+    from server.memory.app.retrieval.fact_sql import fact_limit
+    from server.memory.domain.vector_index import fact_candidates
+
+    run = _run()
+    for name, value in ((dsc.CANDIDATE_CEILING, 1_000), (dsc.ENTITY_HEADS, 20)):
+        run.settings[name] = {"name": name, "value": value}
+    rows = fact_limit(dsc.TOP_K)
+    assert dsc.graph_count(run, "memory", 4) == fact_candidates(rows, 4, 1_000) == 2 * 4 * rows
+    assert dsc.graph_count(run, "memory", 16) == 1_000
+    assert dsc.graph_count(run, "documents", 8) == candidate_count(dsc.TOP_K, 8)
+    assert dsc.graph_count(run, "entities", 8) == candidate_count(20, 8)
+    assert dsc.graph_count(run, "conversations", 8) == candidate_count(dsc.TOP_K, 8)
+    assert dsc.graph_count(run, "code", 8) == 1_000
+    run.settings[dsc.CANDIDATE_CEILING]["value"] = 100
+    with pytest.raises(dsc.Withheld, match="leaves memory's graph no read"):
+        dsc.graph_count(run, "memory", 4)
+
+
+def test_threaded_statements_are_not_held_to_the_default_executor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """More statements than the loop's default executor has threads are in flight at
+    once: each waits until all of them are."""
+    import threading
+
+    at_once = 40  # above the default executor's 32 threads at most
+    met = threading.Barrier(at_once, timeout=10)
+
+    class Pool:
+        def query(self, sql: str, **_kw: Any) -> str:
+            met.wait()
+            return sql
+
+    monkeypatch.setattr(dsc.ClassRun, "pool", lambda self: Pool())
+
+    async def sends() -> list[Any]:
+        with dsc.query_callers(_run()) as query:
+            return await asyncio.gather(*(query(f"q{i}") for i in range(at_once)))
+
+    assert asyncio.run(sends()) == [f"q{i}" for i in range(at_once)]
 
 
 # --- the settings plan --------------------------------------------------------------------
@@ -1423,6 +1499,27 @@ def test_a_set_back_that_does_not_finish_keeps_the_cells_and_is_named(
         dsc.measure_graph(_run(), "code")
 
 
+def test_a_set_back_that_fails_after_a_failed_sweep_is_noted_on_the_sweep_s_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def set_method(_r: Any, _n: str, method: str, cls: str) -> dict[str, Any]:
+        if method == dsc.DEFAULT:
+            raise httpx.ConnectError("refused")
+        return {}
+
+    def failed(*_a: Any) -> list[dict[str, Any]]:
+        raise dsc.Withheld("the graph read failed")
+
+    monkeypatch.setattr(dsc, "set_method", set_method)
+    monkeypatch.setattr(dsc.ClassRun, "scope", lambda self, cls, n, tag="": f"class-{cls}-{n}")
+    monkeypatch.setattr(dsc, "direct_graph_cells", failed)
+    with pytest.raises(dsc.Withheld, match="the graph read failed") as raised:
+        dsc.measure_graph(_run(), "code")
+    (note,) = raised.value.__notes__
+    assert note.startswith("setting class-code-") and "back to default failed too" in note
+    assert "ConnectError('refused')" in note
+
+
 def _graph_row(failing: set[tuple[int, int]], verdict: Verdict = "pass") -> dict[str, Any]:
     cells = [
         {"ef": ef, "rescore": r, "misses": ["under"] if (ef, r) in failing else []}
@@ -1926,11 +2023,11 @@ def test_the_comparison_at_100m_sends_the_copy_read_of_a_search_to_each_copy(
         sql, params = arms[f"ivf.{variant}"]
         assert f"FROM {table} " in sql and "cid IN {cids:Array(UInt32)}" in sql
         assert "chunk_supersessions" in sql and f"{dsc.CONCURRENT_STATEMENT} = " in sql
-        assert params["cids"] == [4, 7] and params["c"] == dsc.graph_count(run, 8)
+        assert params["cids"] == [4, 7] and params["c"] == dsc.graph_count(run, "documents", 8)
         sql, params = arms[f"scan.{variant}"]
         comment = f"bench.class.ivf_vs_scan.scan.{variant}"
         assert sql == dsc.base_sql(run, "documents", codes=True, comment=comment, table=table)
-        assert params["c"] == dsc.scan_count("documents")
+        assert params["c"] == dsc.scan_count(run, "documents")
     assert dropped == ["loom_bench.ivf_cid_first"]
 
 

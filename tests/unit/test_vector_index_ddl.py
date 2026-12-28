@@ -144,10 +144,11 @@ def test_every_index_table_has_a_class_with_a_quantization_setting() -> None:
     table share one, since `REPLACE PARTITION` needs both to declare the same index."""
     from server.settings import Settings
 
-    assert set(vid.TABLE_CLASS) == set(vid.INDEX_TABLES)
-    for table, cls in vid.TABLE_CLASS.items():
+    for table in vid.INDEX_TABLES:
+        cls = vid.table_class(table)
         assert f"vector_hnsw_quantization_{cls}" in Settings.model_fields, table
-        assert vid.TABLE_CLASS.get(f"{table}_staging", cls) == cls
+        if f"{table}_staging" in vid.INDEX_TABLES:
+            assert vid.table_class(f"{table}_staging") == cls
     assert vid.class_tables("memory") == (
         "memory_vectors",
         "memory_vectors_staging",

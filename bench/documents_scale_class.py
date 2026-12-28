@@ -24,9 +24,9 @@ The legs (`LEGS`), each a row per class or per measurement with a verdict:
   the class's largest scope with the column re-declared under that codec, searched at
   each shortlist multiplier of `GRID_MULTIPLIERS` (at least the server's shortlist
   floor's; multipliers the floor raises to one value are one cell) for the rows the
-  class's scan asks for, against the exact scan of the scope's live rows, read once a
-  class. A cell passes at a mean recall@10 of 0.99 with no probe under 0.95; the chosen
-  cell is the passing one of least median CPU. It stores
+  class's search asks its scan for (`scan_count`), against the exact scan of the scope's
+  live rows, read once a class. A cell passes at a mean recall@10 of 0.99 with no probe
+  under 0.95; the chosen cell is the passing one of least median CPU. It stores
   `vector_codes_first_multiplier_<class>`. A scanned class with no passing cell plans its
   default method `exact`; documents, whose default is the graph, plans
   `vector_graph_fallback` `exact`, which a graph fallback and a namespace below the
@@ -44,14 +44,14 @@ The legs (`LEGS`), each a row per class or per measurement with a verdict:
 - `graph`: per class, its largest scope set to `hnsw` and built, then its graph's recall
   and cost over `vector_hnsw_ef_search` x `vector_hnsw_rescore_multiplier`: documents
   through `knowledge.search`, every other class by the server's own candidate statement
-  on its graph table. Stored: the smallest `ef`, then the smallest rescore multiplier,
-  that meets the probe rule in every class. Then the graph's loaded bytes per
-  quantization against the block model, the cold-load time and the merge-rebuild CPU of
-  a scratch copy, and each class's `vector_hnsw_quantization_<class>` (a restart
-  setting): the widest quantization the setting takes whose read meets the recall rules
-  and whose graph of the class's largest scope fits the memory budget, else the
-  cheapest that meets them. `bf16` is measured and reported, never stored: the budget
-  has no block model of it.
+  on its graph table, for the candidates its search asks for (`graph_count`). Stored:
+  the smallest `ef`, then the smallest rescore multiplier, that meets the probe rule in
+  every class. Then the graph's loaded bytes per quantization against the block model,
+  the cold-load time and the merge-rebuild CPU of a scratch copy, and each class's
+  `vector_hnsw_quantization_<class>` (a restart setting): the widest quantization the
+  setting takes whose read meets the recall rules and whose graph of the class's
+  largest scope fits the memory budget, else the cheapest that meets them. `bf16` is
+  measured and reported, never stored: the budget has no block model of it.
 - `ivf`: the largest documents scope set to `ivf` and clustered, searched over
   `vector_ivf_probes` x `vector_ivf_codes_multiplier` (stored: the cell of least CPU
   that meets the recall rules), then a scope clustered at each
@@ -137,8 +137,9 @@ import statistics
 import sys
 import time
 from collections import Counter
-from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from functools import partial
 from pathlib import Path
@@ -169,6 +170,7 @@ from bench.scale_load import (
     saturated_qps,
     schedule,
 )
+from server.code.app.search.state import _POOL as CODE_POOL
 from server.core.ch_errors import error_code
 from server.core.schema import vector_index_ddl
 from server.core.schema.vector_codec_ddl import CODEC_SETTING
@@ -190,7 +192,8 @@ from server.core.vectors.index.domain import (
 from server.core.vectors.search_settings import shortlist_multiplier_at
 from server.knowledge.domain.vector_index import CANDIDATE_SPARE_KEYS, DOCUMENT_INDEX
 from server.knowledge.store import vector_copy
-from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.app.retrieval.fact_sql import fact_limit
+from server.memory.domain.vector_index import MEMORY_INDEX, fact_candidates
 from server.memory.store import vector_index as memory_graph
 
 ClassName = Literal["10m", "100m"]
@@ -293,6 +296,12 @@ QUANTIZATIONS: Final = ("b1", "i8", "bf16")
 STORED_QUANTIZATIONS: Final = ("b1", "i8")
 MEMORY_GRAPH: Final = CLASS_TABLES["memory"][0].graph[0]
 CANDIDATE_CEILING: Final = "vector_index_candidate_ceiling"
+# The entity boost's reads: its graph read asks for entities, its scan for their edges.
+ENTITY_HEADS: Final = "memory_search_entity_boost_top_entities"
+ENTITY_EDGES: Final = "memory_search_entity_boost_max_pairs"
+# The items tracker.similar's vector leg asks its read for (`similar._similar_vector_leg`);
+# the bisect's fusion asks for 200, which the run does not measure.
+TRACKER_ROWS: Final = 50
 LOADED_BAND: Final = 0.05
 PART_COUNTS: Final = (500, 1_000, 2_500, 5_000)
 # The probe table's active parts at which an insert is delayed or refused: above every
@@ -1027,8 +1036,8 @@ class ClassRun:
 
     def shortlist(self, cls: VectorClass) -> float:
         """The `vector_search_index_fetch_multiplier` the class's codes-first scan sends
-        at its multiplier (`shortlist_multiplier_at`)."""
-        return shortlist_multiplier_at(scan_count(cls), self.multiplier(cls), self.floor())
+        at its multiplier for its rows (`scan_count`, `shortlist_multiplier_at`)."""
+        return shortlist_multiplier_at(scan_count(self, cls), self.multiplier(cls), self.floor())
 
     def concurrent_rows(self) -> int:
         """The concurrent-read threshold the scans send: the concurrency leg's choice,
@@ -1048,11 +1057,48 @@ class ClassRun:
 ONE_NAMESPACE: Final = "namespace = {ns:String}"
 
 
-def scan_count(cls: VectorClass) -> int:
-    """The rows a scan of the class asks for: a documents search's copy read asks for
-    spare keys beside the page (`vector_index_read`), a scoped class's scan for the
-    page."""
-    return TOP_K + CANDIDATE_SPARE_KEYS if cls == "documents" else TOP_K
+def scan_count(run: ClassRun, cls: VectorClass) -> int:
+    """The rows the class's search asks its scan for at a page of `TOP_K`, which size
+    its codes-first shortlist: a documents search's copy read asks for spare keys beside
+    the page (`vector_index_read`), memory's fact read for the rows its rerank takes
+    (`fact_sql.fact_limit`), code.search's chunk leg for its pool, the entity boost's
+    scan for its edges, tracker.similar's vector leg for `TRACKER_ROWS`, and the
+    conversation and category reads for the page."""
+    match cls:
+        case "documents":
+            return TOP_K + CANDIDATE_SPARE_KEYS
+        case "memory":
+            return fact_limit(TOP_K)
+        case "code":
+            return CODE_POOL
+        case "entities":
+            return int(run.setting(ENTITY_EDGES))
+        case "tracker":
+            return TRACKER_ROWS
+    return TOP_K
+
+
+def graph_count(run: ClassRun, cls: VectorClass, rescore: float) -> int:
+    """The candidates the class's search asks its graph for at `rescore`, at most the
+    candidate ceiling: memory's fact read for its rows, half of which may be key rows
+    (`vector_index.fact_candidates`); a documents search for its page
+    (`vector_index_read`); the entity boost for its entities; every other class for
+    the rows its scan asks for (`scan_count`). Withheld where the ceiling leaves
+    memory's graph no read."""
+    ceiling = int(run.setting(CANDIDATE_CEILING))
+    match cls:
+        case "memory":
+            count = fact_candidates(fact_limit(TOP_K), rescore, ceiling)
+            if count is None:
+                raise Withheld(f"a candidate ceiling of {ceiling} leaves memory's graph no read")
+            return count
+        case "documents":
+            rows = TOP_K
+        case "entities":
+            rows = int(run.setting(ENTITY_HEADS))
+        case _:
+            rows = scan_count(run, cls)
+    return min(candidate_count(rows, rescore), ceiling)
 
 
 def scan_settings(concurrent: int, *, codes: bool, multiplier: float | None, comment: str) -> str:
@@ -1068,7 +1114,7 @@ def scan_settings(concurrent: int, *, codes: bool, multiplier: float | None, com
     return f"SETTINGS {', '.join(settings)}"
 
 
-def vector_sql(*, table: str, column: str, key: str, settings: str, limit: int = TOP_K) -> str:
+def vector_sql(*, table: str, column: str, key: str, settings: str, limit: int) -> str:
     """A scoped class's vector statement as its search sends it: the bare distance
     ordered ascending, `limit` rows, under the `SETTINGS` clause `settings`
     (`scan_settings`)."""
@@ -1099,8 +1145,9 @@ def base_sql(
     """The class's scan of a scope as the server sends it, codes first at the class's
     shortlist (`ClassRun.shortlist`) or exact, at the run's concurrent-read threshold
     unless `concurrent` names another: the documents' copy read
-    (`vector_copy.candidates_sql`), every other class's bare scan of its base table. A
-    `table` reads a copy of the class's table in its place."""
+    (`vector_copy.candidates_sql`), every other class's bare scan of its base table for
+    the rows its search asks for (`scan_count`). A `table` reads a copy of the class's
+    table in its place."""
     loader = cf.SCOPE_LOADERS[cls]
     settings = scan_settings(
         run.concurrent_rows() if concurrent is None else concurrent,
@@ -1111,7 +1158,13 @@ def base_sql(
     source = table or f"loom.{loader.table}"
     if cls == "documents":
         return copy_read(settings, source)
-    return vector_sql(table=source, column=loader.column, key=loader.key, settings=settings)
+    return vector_sql(
+        table=source,
+        column=loader.column,
+        key=loader.key,
+        settings=settings,
+        limit=scan_count(run, cls),
+    )
 
 
 def row_key(r: Sequence[Any]) -> str:
@@ -1137,7 +1190,7 @@ def scan_params(
     documents copy read also names the scope for its liveness read, and its rows."""
     fixed: dict[str, Any] = {"org": ds.ORG, "ns": namespace, "model": run.corpus.model}
     if cls == "documents":
-        fixed |= {"nss": [namespace], "c": scan_count(cls)}
+        fixed |= {"nss": [namespace], "c": scan_count(run, cls)}
     return lambda q: {**fixed, "q": q.vector}
 
 
@@ -1170,6 +1223,22 @@ def statement_stats(ch: Any, comments: Sequence[str], since: float) -> dict[str,
     return out
 
 
+@contextmanager
+def query_callers(run: ClassRun) -> Iterator[Callable[..., Awaitable[Any]]]:
+    """An awaitable `query(sql, **kwargs)` of the run's session-less client, sent from a
+    thread of its own for each of the `MAX_IN_FLIGHT` sends an open loop may hold: the
+    loop's default executor has fewer threads, and a send queued for one would count the
+    client's limit as the server's latency and rate."""
+    pool = run.pool()
+    with ThreadPoolExecutor(max_workers=MAX_IN_FLIGHT) as callers:
+
+        def query(sql: str, **kwargs: Any) -> Awaitable[Any]:
+            loop = asyncio.get_running_loop()
+            return loop.run_in_executor(callers, partial(pool.query, sql, **kwargs))
+
+        yield query
+
+
 async def statement_stream(
     run: ClassRun,
     sql: str,
@@ -1179,23 +1248,21 @@ async def statement_stream(
     settings: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """`n` of `sql` over the probe queries (`params` of each), open loop at `rate` a
-    second, from threads of a session-less client: the loop's shortfall and the
-    failures."""
+    second, from threads of a session-less client (`query_callers`): the loop's
+    shortfall and the failures."""
     probes = run.probes()
-    pool = run.pool()
     failed: list[str] = []
+    with query_callers(run) as query:
 
-    async def one(i: int) -> None:
-        bound = params(probes[i % len(probes)])
-        try:
-            await asyncio.to_thread(
-                pool.query, sql, parameters=bound, settings=dict(settings or {})
-            )
-        except Exception as e:  # noqa: BLE001 — a failed statement is counted, never stops
-            failed.append(type(e).__name__)
+        async def one(i: int) -> None:
+            bound = params(probes[i % len(probes)])
+            try:
+                await query(sql, parameters=bound, settings=dict(settings or {}))
+            except Exception as e:  # noqa: BLE001 — a failed statement is counted, never stops
+                failed.append(type(e).__name__)
 
-    times = schedule([(n / rate, rate)])
-    loop = await open_loop_at(times, MAX_IN_FLIGHT, one, span_s=n / rate)
+        times = schedule([(n / rate, rate)])
+        loop = await open_loop_at(times, MAX_IN_FLIGHT, one, span_s=n / rate)
     return {"shortfall": rate_shortfall(loop), "skipped": loop.skipped, "failed": len(failed)}
 
 
@@ -1709,7 +1776,7 @@ def grid_class(run: ClassRun, cls: VectorClass) -> Row:
     namespace = run.scope(cls, largest_scope(run.size, cls))
     # Each cell asks for the rows the class's scan asks for, at the shortlist that count
     # sends, and is scored on its first `TOP_K` (`ranked_rows`).
-    count = scan_count(cls)
+    count = scan_count(run, cls)
     multipliers = grid_multipliers(run.floor(), count)
     params = scan_params(run, cls, namespace)
     # The exact scan of the scope's live rows, which each codec's copy holds: once a class.
@@ -2039,12 +2106,6 @@ def graph_read(run: ClassRun, cls: VectorClass, namespace: str) -> GraphRead:
     return GraphRead(candidates, exact, params)
 
 
-def graph_count(run: ClassRun, rescore: float) -> int:
-    """The candidates a search of `TOP_K` rows asks a graph for at `rescore`, as the
-    class reads send it: at most the candidate ceiling."""
-    return min(candidate_count(TOP_K, rescore), int(run.setting(CANDIDATE_CEILING)))
-
-
 def direct_graph_cells(run: ClassRun, cls: VectorClass, namespace: str) -> list[Row]:
     """The class's graph over `GRAPH_EF` x `GRAPH_RESCORE` by its graph read
     (`graph_read`): each cell's recall against the exact scan of the graph's partition,
@@ -2058,7 +2119,7 @@ def direct_graph_cells(run: ClassRun, cls: VectorClass, namespace: str) -> list[
     cells: list[Row] = []
     for ef in GRAPH_EF:
         for rescore in GRAPH_RESCORE:
-            count = graph_count(run, rescore)
+            count = graph_count(run, cls, rescore)
             comment = f"bench.class.graph.{cls}.{ef}.{rescore}"
             settings = {
                 **graph_read_settings(count, max(ef, count), GRAPH_READ_S),
@@ -2119,20 +2180,26 @@ def measure_graph(run: ClassRun, cls: VectorClass) -> Row:
     """The class's graph at its largest scope, set to `hnsw` through the method op and
     built by its worker: the sweep's cells, passing while one meets the recall rules. A
     class other than documents, whose default is a scan, is set back to its default after,
-    so the scoped leg reads the threshold report at it; a set-back that fails is named on
-    the row (`set_back`) and keeps the cells measured."""
+    so the scoped leg reads the threshold report at it; a set-back that does not finish
+    is named on the row (`set_back`) and keeps the cells measured. When the sweep raises,
+    its error is the one raised, and a set-back that fails too is noted on it."""
     namespace = run.scope(cls, largest_scope(run.size, cls))
     status = set_method(run, namespace, HNSW, cls)
-    back: dict[str, str] = {}
+    scanned = cls != "documents"
     try:
         cells = (
-            documents_graph_cells(run, namespace)
-            if cls == "documents"
-            else direct_graph_cells(run, cls, namespace)
+            direct_graph_cells(run, cls, namespace)
+            if scanned
+            else documents_graph_cells(run, namespace)
         )
-    finally:
-        if cls != "documents":
-            back = set_back(run, namespace, cls)
+    except BaseException as e:
+        if scanned:
+            try:
+                set_back(run, namespace, cls)
+            except Exception as failed:  # noqa: BLE001 — the sweep's own error is the one raised
+                e.add_note(f"setting {namespace} back to {DEFAULT} failed too: {failed!r}")
+        raise
+    back = set_back(run, namespace, cls) if scanned else {}
     if isinstance(cells, dict):
         return {**cells, **back}
     figures = {"cells": cells, "parts": status.get("parts"), "table": status.get("table"), **back}
@@ -2265,7 +2332,7 @@ def graph(run: ClassRun, put: Put) -> None:
             Measured(GRAPH_SETTINGS[1], rescore, "graph"),
         ]
     namespace = run.scope("documents", run.size.largest)
-    cell = (chosen[0], graph_count(run, chosen[1])) if chosen is not None else None
+    cell = (chosen[0], graph_count(run, "documents", chosen[1])) if chosen is not None else None
     measured: dict[str, Row] = {}
     for q in QUANTIZATIONS:
         if q == "b1" and run.dim % 8:
@@ -2998,7 +3065,7 @@ def scoped_read(
         return sql, scan_params(run, cls, namespace), {}
     if serving == HNSW:
         read = graph_read(run, cls, namespace)
-        count = graph_count(run, float(run.chosen_or_set(GRAPH_SETTINGS[1])))
+        count = graph_count(run, cls, float(run.chosen_or_set(GRAPH_SETTINGS[1])))
         ef = int(run.chosen_or_set(GRAPH_SETTINGS[0]))
         settings = {
             **graph_read_settings(count, max(ef, count), GRAPH_READ_S),
@@ -3134,18 +3201,19 @@ def comparison_arm(
 ) -> Row:
     """One arm of the comparison: `sql` (tagged `comment`) once per probe, with the
     probe's `params`: its recall of the probes' exact neighbours, p95, median CPU, rows
-    and bytes read, and its saturated throughput (`saturated_qps`)."""
+    and bytes read, and its saturated throughput (`saturated_qps`, sent through
+    `query_callers`)."""
     since = time.time()
     found = [ranked_rows(run.ch, sql, p) for p in params]
     stats = statement_stats(run.ch, [comment], since).get(comment, {})
     recall = recall_of(found, exact)
-    pool = run.pool()
     turn = iter(range(1 << 62))
+    with query_callers(run) as query:
 
-    async def send() -> None:
-        await asyncio.to_thread(pool.query, sql, parameters=params[next(turn) % len(params)])
+        async def send() -> None:
+            await query(sql, parameters=params[next(turn) % len(params)])
 
-    saturated = asyncio.run(saturated_qps(send, SATURATION_RATES, SATURATION_S, MAX_IN_FLIGHT))
+        saturated = asyncio.run(saturated_qps(send, SATURATION_RATES, SATURATION_S, MAX_IN_FLIGHT))
     run.charge()
     return {
         **recall.figures(),
@@ -3177,7 +3245,7 @@ def ivf_vs_scan(run: ClassRun, put: Put) -> None:
     codes = max(int(run.chosen_or_set(IVF_SETTINGS[1])), int(served.get("codes_multiplier") or 0))
     centroids = read_centroids(run, namespace, status)
     scan_rows = int(run.setting(THRESHOLD_SETTINGS["codes"].format("documents")))
-    count = graph_count(run, float(run.chosen_or_set(GRAPH_SETTINGS[1])))
+    count = graph_count(run, "documents", float(run.chosen_or_set(GRAPH_SETTINGS[1])))
     probes = run.probes()
     params = scan_params(run, "documents", namespace)
     exact_sql = base_sql(run, "documents", codes=False, comment="bench.class.ivf_vs_scan.exact")

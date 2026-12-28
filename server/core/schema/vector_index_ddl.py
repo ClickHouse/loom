@@ -25,10 +25,8 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from types import MappingProxyType
-from typing import Final
 
-from server.core.vectors.index.classes import CLASS_TABLES, SHARED_GRAPH_CLASSES, VectorClass
+from server.core.vectors.index.classes import SHARED_GRAPH_CLASSES, VectorClass, graph_class
 from server.settings import settings
 
 # Every table that holds a copy of a source table's vectors under the index, in the order
@@ -46,17 +44,6 @@ INDEX_TABLES: tuple[str, ...] = (
     "chunk_vectors_2",
     "chunk_vectors_3",
     "chunk_vectors_4",
-)
-# The class of each index table: a graph table's, and its staging table's.
-TABLE_CLASS: Final[Mapping[str, VectorClass]] = MappingProxyType(
-    {
-        f"{graph.removeprefix('loom.')}{suffix}": cls
-        for cls, entries in CLASS_TABLES.items()
-        for entry in entries
-        for graph in entry.graph
-        for suffix in ("", "_staging")
-        if f"{graph.removeprefix('loom.')}{suffix}" in INDEX_TABLES
-    }
 )
 INDEX_COLUMN = "embedding"
 INDEX_NAME = "embedding_hnsw"
@@ -177,10 +164,16 @@ def declared_quantization(type_full: str) -> str:
     return m.group(1) if m else ""
 
 
+def table_class(table: str) -> VectorClass:
+    """The class of the index table `table`, without the database: its graph table's,
+    which a staging table fills (`classes.graph_class`)."""
+    return graph_class(f"loom.{table.removesuffix('_staging')}")
+
+
 def class_tables(cls: VectorClass) -> tuple[str, ...]:
     """The index tables of class `cls`, without the database: its graph tables and
     their staging tables."""
-    return tuple(t for t in INDEX_TABLES if TABLE_CLASS[t] == cls)
+    return tuple(t for t in INDEX_TABLES if table_class(t) == cls)
 
 
 def declares_index(stmt: str) -> bool:
@@ -196,10 +189,8 @@ def rewrite_statement(stmt: str, dim: int, declared: Mapping[str, str]) -> str:
     created = _CREATE_RE.match(stmt)
     if not created or not _DECLARED_RE.search(stmt):
         return stmt
-    cls = TABLE_CLASS[created.group(1)]
-    held = (
-        declared_quantization(t) for name, t in declared.items() if TABLE_CLASS.get(name) == cls
-    )
+    cls = table_class(created.group(1))
+    held = (declared_quantization(t) for name, t in declared.items() if table_class(name) == cls)
     q = next((q for q in held if q and _takes(q, dim)), "") or quantization(dim, cls)
     return _DECLARED_RE.sub(rf"\g<1>{dim}, '{q}'", stmt, count=1)
 
@@ -217,6 +208,6 @@ def redeclare_statements(table: str, dim: int) -> tuple[str, str]:
     return (
         f"ALTER TABLE loom.{table} DROP INDEX IF EXISTS {INDEX_NAME}",
         f"ALTER TABLE loom.{table} ADD INDEX IF NOT EXISTS {INDEX_NAME} {INDEX_COLUMN} "
-        f"TYPE {index_type(dim, quantization(dim, TABLE_CLASS[table]))} "
+        f"TYPE {index_type(dim, quantization(dim, table_class(table)))} "
         f"GRANULARITY {GRANULARITY}",
     )

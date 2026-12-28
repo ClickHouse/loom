@@ -478,13 +478,10 @@ async def _indexes() -> dict[IndexSpec, _GraphIndex]:
     created now declares for it."""
     found = await asyncio.gather(*(index_state.declared_index(spec) for spec in store.STATE_SPECS))
     dim = settings.embedding_dim
-    out: dict[IndexSpec, _GraphIndex] = {}
-    for spec, (width, quantization) in zip(store.STATE_SPECS, found, strict=True):
-        cls = classes.graph_class(spec.index_table)
-        out[spec] = (
-            (width, quantization) if width else (dim, vector_index_ddl.quantization(dim, cls))
-        )
-    return out
+    return {
+        spec: (width, q) if width else (dim, vector_index_ddl.quantization(dim, spec.vector_class))
+        for spec, (width, q) in zip(store.STATE_SPECS, found, strict=True)
+    }
 
 
 def _dry_run(method: Method, cls: VectorClass, rows: int, index: _GraphIndex) -> reference.DryRun:

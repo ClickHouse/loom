@@ -3001,15 +3001,21 @@ whose op or setting the build lacks is withheld as "not built":
 
 - `codes-grid`: per class and per codec ClickHouse accepts, a scratch copy of the class's
   largest scope searched by the codes-first statement at shortlist multipliers 3, 5, 10,
-  30 and 100, against the exact scan. Each cell asks for the rows the class's scan asks
-  for, 20 for documents (a page of 10 and its spare keys) and 10 for a scoped class, at
-  the shortlist that count sends, and is scored on its first 10. A multiplier is raised
-  to the server's shortlist floor, and multipliers raised to one value are one cell. The
-  passing cell of least median CPU sets `vector_codes_first_multiplier_<class>`. A
-  scanned class with no passing cell sets `vector_method_default_<class>` to `exact`.
-  Documents keeps its graph default and sets `vector_graph_fallback` to `exact`, which a
-  graph that cannot serve a search and a namespace below the graph's minimum read. A
-  column's codec is fixed when its table is created, so the codec is reported, not set.
+  30 and 100, against the exact scan. Each cell asks for the rows the class's search
+  asks its scan for at a page of 10, at the shortlist that count sends, and is scored on
+  its first 10: 20 for documents (the page and its spare keys), 60 for memory (the rows
+  its fact read reranks), 200 for code (`code.search`'s chunk pool), the entity boost's
+  `memory_search_entity_boost_max_pairs` edges for entities, 50 for tracker
+  (`tracker.similar`'s vector leg; the bisect's fusion asks for 200 and is not
+  measured), and the page for conversations and other. The `thresholds`, `concurrency`
+  and `scoped` legs send the same count, and each graph read asks for the candidates
+  its class's search asks for. A multiplier is raised to the server's shortlist floor,
+  and multipliers raised to one value are one cell. The passing cell of least median CPU
+  sets `vector_codes_first_multiplier_<class>`. A scanned class with no passing cell
+  sets `vector_method_default_<class>` to `exact`. Documents keeps its graph default and
+  sets `vector_graph_fallback` to `exact`, which a graph that cannot serve a search and a
+  namespace below the graph's minimum read. A column's codec is fixed when its table is
+  created, so the codec is reported, not set.
 - `thresholds`: scopes of 50,000 to 4,000,000 rows, up to the class's largest, each
   searched 300 times at 4 a second beside the [load mix](#load-mix), once by the
   codes-first statement and once by the exact one, up to the first scope past both bars
