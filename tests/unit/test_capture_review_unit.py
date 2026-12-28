@@ -188,7 +188,7 @@ def no_item_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     async def none(ctx: Any) -> Attribution:
         return Attribution(False, ctx.user_id)
 
-    monkeypatch.setattr(handler.labels, "item_reads_attribute", none)
+    monkeypatch.setattr(handler.labels, "attribution_of", none)
 
 
 @pytest.mark.usefixtures("no_blacklisted_values", "no_item_reads")

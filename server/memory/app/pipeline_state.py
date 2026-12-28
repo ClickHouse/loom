@@ -103,7 +103,7 @@ class WorkflowState:
     expire_before: datetime | None = None
     # What the request asks for content drawn from per-item reads (`per_item_outcome`).
     per_item_outcome: Outcome = "auto"
-    # Whether per-item reads attribute the call (`labels.item_reads_attribute`), read by the
+    # Whether per-item reads attribute the call (`labels.attribution_of`), read by the
     # handler: its facts are written through the per-item step, and none adopts a stored
     # memory, whose revision would store them for every reader of that memory.
     attributed: bool = False

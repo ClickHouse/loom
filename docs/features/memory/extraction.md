@@ -1032,8 +1032,9 @@ the parent of a raw-turn chunk nor a source of the session digest, both of which
 reader of the session reads. A typed record stored in the derived namespace gets no
 `memory_records` row, since that table has no user or label to keep it from other readers;
 the call names `records: projection_skipped` in `degraded`. The turns themselves are
-stored as for any capture: their evidence rows and raw-turn chunks, the user corrections
-they hold and the assistant rules filed from them.
+stored as for any capture, with no label and for every reader of the namespace: their
+evidence rows and raw-turn chunks, the user corrections they hold and the assistant rules
+filed from them. Only the extracted facts and their evidence links are kept apart.
 
 A later capture of the same key that no restricted read draws on is stored over the fact
 in the derived namespace, not beside it, so the key keeps one current version: with auth
@@ -1054,11 +1055,12 @@ rule there and, sent to the queue, its session's queued windows; a 503 from eith
 says `retryable: true` too. More reads than one read holds answer 422 `label_too_wide`
 (cause `reads`), more items than `kept_label_max_items` answer 422
 `per_item_label_over_limit`, and facts kept for a person whom the request's `user_id` does
-not name answer 422 `person_entry_user`. A capture sent
-with `proposed` answers 403 `AUTH_INSUFFICIENT` with `reason: "review_required"`, since
-nothing stored in the derived namespace is held for review: send it without `proposed`.
-So does one whose facts the namespace's review rule would hold
-([under the review rule](#under-the-review-rule)). In every case nothing is stored.
+not name answer 422 `person_entry_user`. A capture sent with `proposed` answers 403
+`AUTH_INSUFFICIENT` with `reason: "review_required"`, since nothing stored in the derived
+namespace is held for review: send it without `proposed`. So does one whose facts the
+namespace's review rule would hold ([under the review rule](#under-the-review-rule)), a
+restatement of a fact its key already holds included, since the whole capture is refused
+before the model is asked. In every case nothing is stored.
 
 ### Under the review rule
 

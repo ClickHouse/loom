@@ -79,7 +79,7 @@ async def test_a_request_per_item_reads_attribute_is_served_inline(
     async def inline(*_a: Any) -> str:
         raise _Inline
 
-    monkeypatch.setattr(X.labels, "item_reads_attribute", attribute)
+    monkeypatch.setattr(X.labels, "attribution_of", attribute)
     monkeypatch.setattr("server.memory.app.extraction_queue.enqueue", _enqueue)
     monkeypatch.setattr("server.memory.app.extraction_queue.session_waiting", _waiting(False))
     monkeypatch.setattr("server.memory.app.extraction_policy.effective", inline)
@@ -227,7 +227,7 @@ async def test_an_attributed_capture_held_for_review_is_refused_before_anything_
         return True
 
     ran = _read_before_anything(monkeypatch, ItemEvidence())
-    monkeypatch.setattr(X.labels, "item_reads_attribute", attributed)
+    monkeypatch.setattr(X.labels, "attribution_of", attributed)
     monkeypatch.setattr("server.memory.app.capture_review.own", own)
     with pytest.raises(AuthInsufficientError) as e:
         await X.handle_memory_set_from_messages(_inp(proposed=True, session_id="s1", defer=True))
@@ -262,7 +262,7 @@ async def test_an_attributed_capture_the_review_rule_holds_is_refused_before_any
         return {n: NamespaceRules(rule) for n in namespaces}
 
     ran = _read_before_anything(monkeypatch, ItemEvidence())
-    monkeypatch.setattr(X.labels, "item_reads_attribute", attributed)
+    monkeypatch.setattr(X.labels, "attribution_of", attributed)
     monkeypatch.setattr(review_gate, "_writer", lambda: "sa:bot")
     monkeypatch.setattr(review_gate, "read", read)
     if refused:
@@ -296,7 +296,7 @@ async def test_an_attributed_capture_sent_to_the_queue_waits_for_its_session_s_q
     asked: list[tuple[str, ...]] = []
     ran = _read_before_anything(monkeypatch, ItemEvidence())
     _set(monkeypatch, "supportbot")
-    monkeypatch.setattr(X.labels, "item_reads_attribute", attributed)
+    monkeypatch.setattr(X.labels, "attribution_of", attributed)
     monkeypatch.setattr("server.memory.app.provenance.writer_actor", lambda: "process:sa:x")
     monkeypatch.setattr(
         "server.memory.app.extraction_queue.session_waiting", _waiting(waiting, asked)
@@ -336,7 +336,7 @@ async def test_an_attributed_capture_whose_review_rule_or_queue_is_unread_is_ret
         raise BackendUnavailableError("unreachable")
 
     ran = _read_before_anything(monkeypatch, ItemEvidence())
-    monkeypatch.setattr(X.labels, "item_reads_attribute", attributed)
+    monkeypatch.setattr(X.labels, "attribution_of", attributed)
     monkeypatch.setattr(review_gate, "_writer", lambda: "sa:bot")
     monkeypatch.setattr(review_gate, "read", failed if unread == "review rule" else no_rule)
     if unread == "queue":
@@ -360,7 +360,7 @@ async def test_an_attributed_capture_sent_inline_does_not_ask_the_queue(
 
     asked: list[tuple[str, ...]] = []
     _read_before_anything(monkeypatch, ItemEvidence())
-    monkeypatch.setattr(X.labels, "item_reads_attribute", attributed)
+    monkeypatch.setattr(X.labels, "attribution_of", attributed)
     monkeypatch.setattr("server.memory.app.extraction_queue.session_waiting", _waiting(True, asked))
     with pytest.raises(AssertionError, match="policy"):
         await X.handle_memory_set_from_messages(_inp(user_id="p1", session_id="s1"))

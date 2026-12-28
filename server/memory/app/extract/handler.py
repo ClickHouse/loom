@@ -793,9 +793,10 @@ async def _set_from_messages(
         input.model_dump(),
         transcript_content(input.model_dump()),
     )
-    attribution = await _attribution(input)
-    if (deferred := await _deferred(input, rule_agent, attributed=attribution.apart)) is not None:
-        return deferred
+    queued_by = _queued_by(input)
+    attribution = await _attribution(input, queued_by)
+    if queued_by and not attribution.apart:
+        return await _deferred(input, rule_agent, queued_by)
     from server.memory.app import extraction_policy
 
     # The operator's policy, never the request's. Read before anything is
@@ -940,18 +941,18 @@ async def _set_from_messages(
     )
 
 
-async def _attribution(input: MemorySetFromMessagesInput) -> labels.Attribution:
-    """What the request's per-item reads make of its facts (`labels.item_reads_attribute`),
-    read before the queue and anything stored: the queue's replay runs without the
-    request's token, so it could neither attribute a write to those reads nor answer it,
-    and an outcome that refuses every fact refuses the call before a model call or an
-    evidence row. The facts' labels reuse this read and outcome (`one_call`). A capture
-    they attribute is refused there too where a review would hold its facts
-    (`_refuse_held_apart`) and, sent to the queue, while a window its caller queued for the
-    session waits there (`_after_queued_windows`). Their 503s (`derivation_pending`,
-    `rollout_incomplete`, an unread review rule or queue) are `retryable`, though the op is
-    not idempotent, since nothing is stored yet; one held for good by reads a run lost
-    (`run_incomplete`) keeps its `retryable: false`."""
+async def _attribution(input: MemorySetFromMessagesInput, queued_by: str) -> labels.Attribution:
+    """What the request's per-item reads make of its facts (`labels.attribution_of`), read
+    before the queue and anything stored: the queue's replay runs without the request's
+    token, so it could neither attribute a write to those reads nor answer it, and an
+    outcome that refuses every fact refuses the call before a model call or an evidence row.
+    The facts' labels reuse this read and outcome (`one_call`). A capture they attribute is
+    refused there too where a review would hold its facts (`_refuse_held_apart`) and, sent
+    to the queue (`queued_by`), while a window its caller queued for the session waits there
+    (`_after_queued_windows`). Their 503s (`derivation_pending`, `rollout_incomplete`, an
+    unread review rule or queue) are `retryable`, though the op is not idempotent, since
+    nothing is stored yet; one held for good by reads a run lost (`run_incomplete`) keeps
+    its `retryable: false`."""
     ctx = labels.WriteContext.current(
         input.org,
         input.namespace,
@@ -960,10 +961,10 @@ async def _attribution(input: MemorySetFromMessagesInput) -> labels.Attribution:
         requested=input.per_item_outcome,
     )
     try:
-        attribution = await labels.item_reads_attribute(ctx)
+        attribution = await labels.attribution_of(ctx)
         if attribution.apart:
             await _refuse_held_apart(input, attribution.user_id)
-            if _queued_by(input):
+            if queued_by:
                 await _after_queued_windows(input)
     except (BackendUnavailableError, OverloadedError) as e:
         e.extra.setdefault("retryable", True)
@@ -974,10 +975,13 @@ async def _attribution(input: MemorySetFromMessagesInput) -> labels.Attribution:
 async def _refuse_held_apart(input: MemorySetFromMessagesInput, user_id: str) -> None:
     """403 `review_required` for a capture whose facts are stored apart, under `user_id`,
     where a review would hold them: one sent with `proposed`, and one the target's review
-    rule holds for its writer, which `memory.set` refuses fact by fact
-    (`write._review_outcome`). No reviewer of the target may read what such a fact was
+    rule holds for its writer. No reviewer of the target may read what such a fact was
     drawn from, so none is held, and every resend would pay for the model and store the
-    turns again to store no fact. A fact kept under its person is outside the rule."""
+    turns again to store no fact. A fact kept under its person is outside the rule.
+    `memory.set` refuses fact by fact under the rule and lets a restatement of the fact its
+    key holds through (`write._review_outcome`); this refuses the whole capture before the
+    model is asked, so a restatement is refused with the rest, though it would add no
+    content."""
     if input.proposed:
         raise AuthInsufficientError(review_policy.CAPTURE_HELD_APART, reason="review_required")
     rule = await review_gate.writer_rule(
@@ -988,16 +992,14 @@ async def _refuse_held_apart(input: MemorySetFromMessagesInput, user_id: str) ->
 
 
 async def _deferred(
-    input: MemorySetFromMessagesInput, rule_agent: str, *, attributed: bool
-) -> MemorySetFromMessagesOutput | None:
-    """The queue's answer to a call `defer` or the operator's allowlist sends to the queue
-    (`_queued_by`); None for a call extracted in the request, as one that per-item reads
-    attribute is, after the windows its caller queued for the session (`_attribution`)."""
-    deferred_by = _queued_by(input)
-    if not deferred_by or attributed:
-        return None
+    input: MemorySetFromMessagesInput, rule_agent: str, queued_by: str
+) -> MemorySetFromMessagesOutput:
+    """The queue's answer to a call that `defer` or the operator's allowlist sends to the
+    queue (`queued_by`, `_queued_by`). A call that per-item reads attribute is never
+    queued: it is extracted in the request, after the windows its caller already queued
+    for the session (`_attribution`)."""
     out = await _enqueue_deferred(input, rule_agent)
-    out.deferred_by = deferred_by
+    out.deferred_by = queued_by
     return out
 
 

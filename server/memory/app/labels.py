@@ -39,9 +39,9 @@ answer says which (`row_fields`, `per_item_applied`). A revision keeps the items
 version it replaces (`with_revised_items`). Nothing carrying items is stored before every
 live build reads and erases such rows (`per_item_ready`). An op marked `per_item_only`
 (`memory.set_from_messages`) takes that outcome alone, with no label from its writer's
-reads; `item_reads_attribute` tells whether any per-item read stores its request's rows
-apart, and under which user, and refuses, before anything is written, where each of its
-rows' writes would refuse.
+reads; `attribution_of` tells whether any per-item read stores its request's rows apart,
+and under which user, and refuses, before anything is written, where each of its rows'
+writes would refuse.
 
 A derivation leg, a worker or step that writes rows built from stored rows for no request,
 labels them through `derive_label`, from what each source row passes on
@@ -1318,9 +1318,9 @@ async def _joined(
 
 
 async def _item_reads(ctx: WriteContext, p: Principal) -> rules.ItemEvidence:
-    """The per-item reads that attribute a write that takes no label from its writer's
-    reads (a task or run board line, a decision, an extracted memory): those of its run, of its MCP
-    session's run and writer identity key, and of a bot's token run (`item_evidence`).
+    """The per-item reads that attribute a write that takes no label from its writer's reads
+    (a task or run board line, a decision, an extracted memory): those of its run, of its
+    MCP session's run and writer identity key, and of a bot's token run (`item_evidence`).
     503 `derivation_pending` when a record cannot be read; 503 `rollout_incomplete` for a
     mirror read its run labels while not every live replica records item entries."""
     try:
@@ -1371,14 +1371,14 @@ async def _items_label(ctx: WriteContext, p: Principal) -> LabelSet:
 @dataclass(frozen=True, slots=True)
 class Attribution:
     """What the per-item reads that attribute a `per_item_only` write make of each of its
-    rows (`item_reads_attribute`): whether they store it apart from the target, and the
-    user it is stored under, its person's for a row kept for them, else the request's."""
+    rows (`attribution_of`): whether they store it apart from the target, and the user it is
+    stored under, its person's for a row kept for them, else the request's."""
 
     apart: bool
     user_id: str
 
 
-async def item_reads_attribute(ctx: WriteContext) -> Attribution:
+async def attribution_of(ctx: WriteContext) -> Attribution:
     """Whether per-item reads attribute the bound request's write of a `per_item_only` op,
     so that the label each of its rows takes (`_items_label`) stores it apart, and the user
     it stores the rows under (`person_user`). Computed before anything is written, so the

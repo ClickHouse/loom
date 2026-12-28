@@ -265,7 +265,7 @@ async def test_a_record_stored_apart_gets_no_typed_record(
         projected.append(record)
         return True
 
-    monkeypatch.setattr(mx.labels, "item_reads_attribute", attribute)
+    monkeypatch.setattr(mx.labels, "attribution_of", attribute)
     monkeypatch.setattr(mx, "write_extracted", extracted)
     monkeypatch.setattr(mx, "_write_inline_record_projection", inline)
     monkeypatch.setattr(mx, "_link_written_memories_to_evidence", linked)

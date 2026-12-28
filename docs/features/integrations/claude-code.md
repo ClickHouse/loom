@@ -2160,8 +2160,8 @@ namespace capture review is unavailable with it, and the session start's
 shares with you reads as shared: memories from your sessions there are saved and used as
 before. Nor is a capture held once the session has read restricted items through their
 per-item check: the server refuses to hold it for review, and the flusher sends it again
-without `proposed`, so its memories are kept in your own scope or stored for the readers
-the items admit
+without `proposed` and with `per_item_outcome: "kept"`, so its memories are kept in your own
+scope and stored for no other reader
 ([drawn from restricted items](../memory/extraction.md#drawn-from-restricted-items)).
 
 **Turning it on.** The first of these that is set wins:

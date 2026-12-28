@@ -1723,25 +1723,25 @@ async def test_an_extraction_takes_no_label_from_its_writers_reads(world: World)
     assert (got.entries, got.items, got.resolved, got.stored_apart) == ((), (), None, False)
 
 
-async def test_item_reads_attribute_a_write_by_an_entry_and_hold_it_first(
+async def test_attribution_of_attributes_a_write_by_an_entry_and_holds_it_first(
     world: World, person_read: Any
 ) -> None:
-    """Fails when `item_reads_attribute` misses an item entry, which a queued extraction's
-    replay could not attribute, answers a key that lost item reads as anything but the
-    write's own 503 `derivation_pending`, which must come before the call stores anything,
-    or reads any record with auth off."""
+    """Fails when `attribution_of` misses an item entry, which a queued extraction's replay
+    could not attribute, answers a key that lost item reads as anything but the write's own
+    503 `derivation_pending`, which must come before the call stores anything, or reads any
+    record with auth off."""
     ctx = _ctx(PERSON, op=EXTRACT)
-    assert not (await labels.item_reads_attribute(ctx)).apart
+    assert not (await labels.attribution_of(ctx)).apart
     person_read(1)
-    assert (await labels.item_reads_attribute(ctx)).apart
+    assert (await labels.attribution_of(ctx)).apart
     key = "wid:ses:sid-1"
     world.records[key] = _record(key, items_lost=frozenset({key}))
     with pytest.raises(DerivationPendingError):
-        await labels.item_reads_attribute(ctx)
+        await labels.attribution_of(ctx)
     off = labels.WriteContext(ORG, "team", OPERATIONS_BY_NAME[EXTRACT], None, None, "")
     world.records.clear()
     world.unrecorded_until = None  # any read would raise
-    assert await labels.item_reads_attribute(off) == labels.Attribution(False, "-")
+    assert await labels.attribution_of(off) == labels.Attribution(False, "-")
 
 
 async def test_an_extraction_takes_the_item_reads_of_its_requests_run_past_the_window(
@@ -1762,9 +1762,9 @@ async def test_an_extraction_takes_the_item_reads_of_its_requests_run_past_the_w
     world.records[key] = _record(key, ItemEntry(_item(1), P1, "", "", old, key))
     world.admitted = frozenset({P1})
     ctx = _ctx(PERSON, op=EXTRACT)
-    assert not (await labels.item_reads_attribute(ctx)).apart
+    assert not (await labels.attribution_of(ctx)).apart
     monkeypatch.setattr(run_context, "claimed_run", lambda: "r1")
-    assert (await labels.item_reads_attribute(ctx)).apart
+    assert (await labels.attribution_of(ctx)).apart
     got = await _write(op=EXTRACT)
     assert got.entries == (label_scope.kept_entry(P1),) and got.items == (_item(1),)
 
@@ -1772,63 +1772,63 @@ async def test_an_extraction_takes_the_item_reads_of_its_requests_run_past_the_w
 async def test_an_attributed_extraction_waits_for_the_fleet_before_it_starts(
     world: World, person_read: Any
 ) -> None:
-    """Fails when an extraction an item entry attributes passes `item_reads_attribute`
-    before every live replica stores rows carrying items, so it would be refused 503
+    """Fails when an extraction an item entry attributes passes `attribution_of` before
+    every live replica stores rows carrying items, so it would be refused 503
     `rollout_incomplete` only at its write, after its model call and evidence rows; one no
     entry attributes is not held by the fleet."""
     world.ready = False
     ctx = _ctx(PERSON, op=EXTRACT)
-    assert not (await labels.item_reads_attribute(ctx)).apart
+    assert not (await labels.attribution_of(ctx)).apart
     person_read(1)
     with pytest.raises(OverloadedError) as e:
-        await labels.item_reads_attribute(ctx)
+        await labels.attribution_of(ctx)
     assert e.value.extra["reason"] == "rollout_incomplete" and world.stored_sets == []
 
 
-async def test_item_reads_attribute_refuses_what_every_rows_write_would(
+async def test_attribution_of_refuses_what_every_rows_write_would(
     world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when `item_reads_attribute` passes reads that refuse every row of the call,
-    which would then pay for the model and store the turns' evidence only to refuse each
-    fact: more item entries than one read holds answer 422 `label_too_wide` (cause
-    `reads`), and more items than `kept_label_max_items` 422 `per_item_label_over_limit`,
-    before anything is stored. One under the limit reuses its outcome for each row."""
+    """Fails when `attribution_of` passes reads that refuse every row of the call, which
+    would then pay for the model and store the turns' evidence only to refuse each fact:
+    more item entries than one read holds answer 422 `label_too_wide` (cause `reads`), and
+    more items than `kept_label_max_items` 422 `per_item_label_over_limit`, before anything
+    is stored. One under the limit reuses its outcome for each row."""
     ctx = _ctx(PERSON, op=EXTRACT)
     key = "wid:ses:sid-1"
     world.records[key] = _record(key, _entry(1, key), items_truncated=True)
     with pytest.raises(LabelTooWideError) as wide:
-        await labels.item_reads_attribute(ctx)
+        await labels.attribution_of(ctx)
     assert wide.value.to_detail()["cause"] == "reads"
     monkeypatch.setattr(settings, "kept_label_max_items", 1)
     person_read(1, 2)
     with pytest.raises(PerItemLabelOverLimitError) as over:
-        await labels.item_reads_attribute(ctx)
+        await labels.attribution_of(ctx)
     assert over.value.to_detail()["cause"] == "kept_limit"
     assert world.stored_sets == [] and world.counted == [("refused", "person")]
     person_read(1)
     with labels.one_call():
-        assert (await labels.item_reads_attribute(ctx)).apart
+        assert (await labels.attribution_of(ctx)).apart
         world.admitted = None  # a second read of the readers would keep the row instead
         assert (await labels.label_for_write(ctx, labels.Declared())).resolved.outcome == (
             "labelled"
         )
 
 
-async def test_item_reads_attribute_refuses_a_kept_capture_that_names_another_user(
+async def test_attribution_of_refuses_a_kept_capture_that_names_another_user(
     world: World, person_read: Any
 ) -> None:
-    """Fails when `item_reads_attribute` passes reads that keep every row of the call for a
-    person the request's `user_id` does not name, which each row's write refuses 422
+    """Fails when `attribution_of` passes reads that keep every row of the call for a person
+    the request's `user_id` does not name, which each row's write refuses 422
     `person_entry_user` only after the model call and the evidence write: the call is
-    refused so first, and passes for the person's own handle or no user, naming the
-    person's handle as the user each row is stored under."""
+    refused so first, and passes for the person's own handle or no user, naming the person's
+    handle as the user each row is stored under."""
     person_read(1)
     world.admitted = frozenset()
     with pytest.raises(ValidationError) as e:
-        await labels.item_reads_attribute(_ctx(PERSON, op=EXTRACT, user_id="someone-else"))
+        await labels.attribution_of(_ctx(PERSON, op=EXTRACT, user_id="someone-else"))
     assert e.value.to_detail()["reason"] == "person_entry_user" and world.stored_sets == []
     for user in ("-", P1.upper()):
-        got = await labels.item_reads_attribute(_ctx(PERSON, op=EXTRACT, user_id=user))
+        got = await labels.attribution_of(_ctx(PERSON, op=EXTRACT, user_id=user))
         assert got == labels.Attribution(True, P1)
 
 
@@ -1843,4 +1843,4 @@ async def test_unreadable_item_reads_hold_an_extraction(
 
     monkeypatch.setattr(run_reads, "marked_reads", down)
     with pytest.raises(DerivationPendingError):
-        await labels.item_reads_attribute(_ctx(PERSON, op=EXTRACT))
+        await labels.attribution_of(_ctx(PERSON, op=EXTRACT))

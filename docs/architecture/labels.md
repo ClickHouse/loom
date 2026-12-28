@@ -2561,21 +2561,22 @@ run and writer identity key, and of a bot's token run (`labels._item_reads`). It
 `derived_from_run`, so a client names the run its turns draw on as `X-Loom-Run-Id`, as the
 coding plugins' memory windows do: a read under the writer identity key alone attributes
 it only within `labels_token_run_window_s`. The handler computes the label its facts take
-once, before the queue, the model call and any row (`labels.item_reads_attribute`, inside
-one `labels.one_call` that the facts' labels share), and refuses there, with nothing
-stored, where every fact's write would: 503 `derivation_pending` for reads not yet all
-recorded, 503 `rollout_incomplete` for an item entry before every live build stores rows
-that carry items, 422 `label_too_wide` (cause `reads`) for more reads than one read holds,
-422 `per_item_label_over_limit` past `kept_label_max_items`, and 422 `person_entry_user`
-for facts kept for a person whom the request's `user_id` does not name
-(`labels.person_user`). A capture held for its writer's review (`proposed`) that they
-attribute is refused there too, 403 `review_required`, as `memory.set` refuses a proposal
-stored apart. So is one whose facts the target's review rule would hold for its writer,
-stored under no user and no session (a fact kept under its person is outside the rule), as
-`memory.set` refuses a write stored apart that the rule would hold
-(`extract.handler._refuse_held_apart`). A call they attribute is extracted in the request
-whatever `defer` and `extraction_defer_agents` say, since the queue's replay holds no
-token to attribute its facts to.
+once, before the queue, the model call and any row (`labels.attribution_of`, inside one
+`labels.one_call` that the facts' labels share), and refuses there, with nothing stored,
+where every fact's write would: 503 `derivation_pending` for reads not yet all recorded,
+503 `rollout_incomplete` for an item entry before every live build stores rows that carry
+items, 422 `label_too_wide` (cause `reads`) for more reads than one read holds, 422
+`per_item_label_over_limit` past `kept_label_max_items`, and 422 `person_entry_user` for
+facts kept for a person whom the request's `user_id` does not name (`labels.person_user`).
+A capture held for its writer's review (`proposed`) that they attribute is refused there
+too, 403 `review_required`, as `memory.set` refuses a proposal stored apart. So is one
+whose facts the target's review rule would hold for its writer, stored under no user and
+no session (a fact kept under its person is outside the rule), as `memory.set` refuses a
+write stored apart that the rule would hold (`extract.handler._refuse_held_apart`). The
+whole capture is refused before the model call, so a restatement of the fact a key holds,
+which `memory.set` lets through under the rule, is refused with the rest. A call they
+attribute is extracted in the request whatever `defer` and `extraction_defer_agents` say,
+since the queue's replay holds no token to attribute its facts to.
 
 Every fact of such a call carries the same items, so every one is stored apart or
 refused: each goes through the per-item step of a bulk write

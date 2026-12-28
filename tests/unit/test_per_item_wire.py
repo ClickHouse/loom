@@ -1,8 +1,8 @@
 """The ops that carry a write's per-item outcome: every op that stores content, a task or
 run line (`stores_lines`), or memory rows that take that outcome alone (`per_item_only`),
-takes `per_item_outcome` at the top of its input,
-answers `withheld` and `withheld_from_readers` on each row it stores and `applied` once,
-and proves the option by `ignored_args` alone; no entry model takes it."""
+takes `per_item_outcome` at the top of its input, answers `withheld` and
+`withheld_from_readers` on each row it stores and `applied` once, and proves the option by
+`ignored_args` alone; no entry model takes it."""
 
 from __future__ import annotations
 

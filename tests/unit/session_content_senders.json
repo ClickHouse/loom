@@ -79,7 +79,7 @@
     },
     "integrations/claude-code-plugin/lib/run-citation.mjs:<dynamic>:e7f30021e43fe92d63d2:1": {
       "category": "delivery",
-      "reason": "sendCited forwards a hook write's supplied operation and body through its caller's post; the producers in this client are scanned separately, and each later send drops one field of that body."
+      "reason": "sendCited forwards a hook write's supplied operation and body through its caller's post; the producers in this client are scanned separately, and each later send drops one field of that body, the fourth also setting the fixed per_item_outcome kept."
     },
     "integrations/claude-code-plugin/lib/run-citation.mjs:<dynamic>:e7f30021e43fe92d63d2:2": {
       "category": "delivery",
@@ -91,7 +91,7 @@
     },
     "integrations/claude-code-plugin/lib/run-citation.mjs:<dynamic>:e7f30021e43fe92d63d2:4": {
       "category": "delivery",
-      "reason": "The fourth send of sendCited: the same memory.set_from_messages body without proposed, after the server refused the capture 403 review_required because per-item reads attribute it."
+      "reason": "The fourth send of sendCited: the same memory.set_from_messages body without proposed and with the fixed per_item_outcome kept, after the server refused the capture 403 review_required because per-item reads attribute it."
     },
     "integrations/claude-code-plugin/hooks/loom-capture.mjs:<dynamic>:fc1b85bd069af7a99984:1": {
       "category": "delivery",
@@ -275,7 +275,7 @@
     },
     "integrations/codex-plugin/lib/run-citation.mjs:<dynamic>:e7f30021e43fe92d63d2:1": {
       "category": "delivery",
-      "reason": "sendCited forwards a hook write's supplied operation and body through its caller's post; the producers in this client are scanned separately, and each later send drops one field of that body."
+      "reason": "sendCited forwards a hook write's supplied operation and body through its caller's post; the producers in this client are scanned separately, and each later send drops one field of that body, the fourth also setting the fixed per_item_outcome kept."
     },
     "integrations/codex-plugin/lib/run-citation.mjs:<dynamic>:e7f30021e43fe92d63d2:2": {
       "category": "delivery",
@@ -287,7 +287,7 @@
     },
     "integrations/codex-plugin/lib/run-citation.mjs:<dynamic>:e7f30021e43fe92d63d2:4": {
       "category": "delivery",
-      "reason": "The fourth send of sendCited: the same memory.set_from_messages body without proposed, after the server refused the capture 403 review_required because per-item reads attribute it."
+      "reason": "The fourth send of sendCited: the same memory.set_from_messages body without proposed and with the fixed per_item_outcome kept, after the server refused the capture 403 review_required because per-item reads attribute it."
     },
     "integrations/codex-plugin/hooks/loom-capture.mjs:<dynamic>:fc1b85bd069af7a99984:1": {
       "category": "delivery",
@@ -687,7 +687,7 @@
     "integrations/claude-code-plugin/hooks/loom-prompt-pack.mjs": "c0dab85244ad70724e9c9b2b788d47a390d85e201704c736e6b3bedc96b1dece",
     "integrations/claude-code-plugin/hooks/loom-session-start.mjs": "85917250b042ea8790d867e7a1e15e93d98620e131ad69a07113623f20990ced",
     "integrations/claude-code-plugin/hooks/loom-working-memory.mjs": "95e81f401145498fb16dab49d38f8562d33247384a40987717ffb71fa9d22df2",
-    "integrations/claude-code-plugin/lib/capture-review.mjs": "8f94e21c7e47e74eb8feee12dbe2327a0e22f66a15c8007b5f01eafa7e0083c6",
+    "integrations/claude-code-plugin/lib/capture-review.mjs": "0c3b78661ae32b1eca48c09da5a476c6c7facc3422bf9e5a6be92da70387e955",
     "integrations/claude-code-plugin/lib/code-answer.mjs": "af2198acdc332c16be4b3840d97245bf2b1886cafec89d1599fa3b9ad23911e7",
     "integrations/claude-code-plugin/lib/code-note.mjs": "1688ccf1d7ffc4432f5c9ddc09c6566d0bc8990af888c0548c3c78347e0fff6c",
     "integrations/claude-code-plugin/lib/code-policy.mjs": "bc5e47b99dc32552d31e6bbb0702e2bf07a7349969816cc4bead553fc7329ebc",
@@ -705,7 +705,7 @@
     "integrations/claude-code-plugin/lib/prompt-pack.mjs": "2f58cd3bc966dfc970974d0c6af8c6a663ad7007d2c892fcd233bffcd41e10e8",
     "integrations/claude-code-plugin/lib/repo-row.mjs": "70d5c23c697a64650ed2a1625ff66ddb806eaa37410089963dc533175867ab87",
     "integrations/claude-code-plugin/lib/repo-scope.mjs": "d06fd757c99bef9ae35c73bf434e1e898ceccb9e96d25993c2b7174fe7614f20",
-    "integrations/claude-code-plugin/lib/run-citation.mjs": "51a4c36dafe4d653d2903c125cc0c248a2ff3be73e4a14e2bf0def2154c630ac",
+    "integrations/claude-code-plugin/lib/run-citation.mjs": "23ccd49a5689fffa68145380617b8b8129469f4f86abfbb1344fc01bfd1a9115",
     "integrations/claude-code-plugin/lib/session-brief.mjs": "9c80fa343fcd31419a845f0d3a2921422f9bbabf896dcff6a2c34c9f9018e778",
     "integrations/claude-code-plugin/lib/session-start.mjs": "a292d143ab870bd1cbad748e21417f9d910e32be1d009dd6c16f96e9d143487d",
     "integrations/claude-code-plugin/lib/switch-actions.mjs": "cdce2c37900545df1200a8b6430ed214f41053004cd2d7beca6e8c4c153b0f98",
@@ -722,7 +722,7 @@
     "integrations/codex-plugin/hooks/loom-prompt-pack.mjs": "c0dab85244ad70724e9c9b2b788d47a390d85e201704c736e6b3bedc96b1dece",
     "integrations/codex-plugin/hooks/loom-session-start.mjs": "85917250b042ea8790d867e7a1e15e93d98620e131ad69a07113623f20990ced",
     "integrations/codex-plugin/hooks/loom-working-memory.mjs": "95e81f401145498fb16dab49d38f8562d33247384a40987717ffb71fa9d22df2",
-    "integrations/codex-plugin/lib/capture-review.mjs": "8f94e21c7e47e74eb8feee12dbe2327a0e22f66a15c8007b5f01eafa7e0083c6",
+    "integrations/codex-plugin/lib/capture-review.mjs": "0c3b78661ae32b1eca48c09da5a476c6c7facc3422bf9e5a6be92da70387e955",
     "integrations/codex-plugin/lib/code-answer.mjs": "af2198acdc332c16be4b3840d97245bf2b1886cafec89d1599fa3b9ad23911e7",
     "integrations/codex-plugin/lib/code-note.mjs": "1688ccf1d7ffc4432f5c9ddc09c6566d0bc8990af888c0548c3c78347e0fff6c",
     "integrations/codex-plugin/lib/code-policy.mjs": "bc5e47b99dc32552d31e6bbb0702e2bf07a7349969816cc4bead553fc7329ebc",
@@ -740,7 +740,7 @@
     "integrations/codex-plugin/lib/prompt-pack.mjs": "2f58cd3bc966dfc970974d0c6af8c6a663ad7007d2c892fcd233bffcd41e10e8",
     "integrations/codex-plugin/lib/repo-row.mjs": "70d5c23c697a64650ed2a1625ff66ddb806eaa37410089963dc533175867ab87",
     "integrations/codex-plugin/lib/repo-scope.mjs": "d06fd757c99bef9ae35c73bf434e1e898ceccb9e96d25993c2b7174fe7614f20",
-    "integrations/codex-plugin/lib/run-citation.mjs": "51a4c36dafe4d653d2903c125cc0c248a2ff3be73e4a14e2bf0def2154c630ac",
+    "integrations/codex-plugin/lib/run-citation.mjs": "23ccd49a5689fffa68145380617b8b8129469f4f86abfbb1344fc01bfd1a9115",
     "integrations/codex-plugin/lib/session-brief.mjs": "9c80fa343fcd31419a845f0d3a2921422f9bbabf896dcff6a2c34c9f9018e778",
     "integrations/codex-plugin/lib/session-start.mjs": "a292d143ab870bd1cbad748e21417f9d910e32be1d009dd6c16f96e9d143487d",
     "integrations/codex-plugin/lib/switch-actions.mjs": "cdce2c37900545df1200a8b6430ed214f41053004cd2d7beca6e8c4c153b0f98",

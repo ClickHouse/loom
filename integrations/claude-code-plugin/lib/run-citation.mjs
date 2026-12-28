@@ -258,10 +258,11 @@ const RUN_UNKNOWN = { cause: "run_unknown" };
  * goes once more without it. A `labels: []` the bot rules refuse because the writer's runs
  * read another namespace goes once more without `labels`, so the server labels the write
  * from those reads. A session capture sent with `proposed` that the server refuses because
- * those reads attribute it (reviewRefused) goes once more without `proposed`, and the
- * server stores each fact as its per-item step settles it. A refusal for want of a run is
- * noted (noteDerivationRefused). `noRun`
- * ({cause, why}) says why a body with no `derived_from_run` cites none. Resolves to
+ * those reads attribute it (reviewRefused) goes once more without `proposed` and with
+ * `per_item_outcome: "kept"`, so what the person asked to review is kept in their own scope
+ * and labelled for no other reader, however the run's reads (a concurrent hook can add to
+ * them) settle by the resend. A refusal for want of a run is noted (noteDerivationRefused).
+ * `noRun` ({cause, why}) says why a body with no `derived_from_run` cites none. Resolves to
  * {res, refused}.
  */
 export async function sendCited(post, op, body, sessionId, noRun, { tmp = os.tmpdir() } = {}) {
@@ -279,7 +280,7 @@ export async function sendCited(post, op, body, sessionId, noRun, { tmp = os.tmp
     res = await post(op, sent);
   }
   if (op === CAPTURE_OP && sent?.proposed === true && reviewRefused(res)) {
-    sent = without(sent, "proposed");
+    sent = { ...without(sent, "proposed"), per_item_outcome: "kept" };
     res = await post(op, sent);
   }
   const refused = derivationRefused(res);

@@ -385,19 +385,20 @@ const heldApart = answer(403, {
   detail: { code: "AUTH_INSUFFICIENT", message: "send it without proposed", reason: "review_required" },
 });
 
-test("a capture refused for review because per-item reads attribute it goes once more without proposed", async () => {
+test("a capture refused for review because per-item reads attribute it goes once more, kept, without proposed", async () => {
   const job = windowJob();
   job.posts[0].body = { org: "o", namespace: "mine", proposed: true, expire_offered_before: "2026-01-01" };
   const sent = [];
   const post = async (_op, body) => (sent.push({ ...body }), body.proposed ? heldApart : stored);
   const cursor = memCursor({ "/b": "50" });
   const r = await runFlushJob(job, { post, cursor });
-  // Only `proposed` goes: the expiry of the writer's waiting memories still applies.
+  // `proposed` goes and the facts stay in the person's own scope, however the reads settle
+  // by then; the expiry of the writer's waiting memories still applies.
   assert.deepEqual(
-    sent.map((b) => [b.proposed, b.expire_offered_before]),
+    sent.map((b) => [b.proposed, b.per_item_outcome, b.expire_offered_before]),
     [
-      [true, "2026-01-01"],
-      [undefined, "2026-01-01"],
+      [true, undefined, "2026-01-01"],
+      [undefined, "kept", "2026-01-01"],
     ],
   );
   assert.deepEqual([r.outcomes, cursor.files["/b"]], [["ok"], "50"]);
