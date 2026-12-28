@@ -506,6 +506,15 @@ with the queue label when the root is present and use the fallback
 when it is `None`. The check skips helpers with more than 128 statements,
 direct aliases or repeated tests on the same expression.
 
+For a Python parser, describe the trailing delimiter and whether the
+query or fragment is missing or empty. For example, “A trailing hash
+sign remains in the URL with no values. How does the parser distinguish
+an empty fragment from a missing one, and where does that difference
+affect the bytes returned for the URL?” The client checks how the
+parser preserves a missing value and how a method adds the delimiter
+before encoding. The constructor must store the result of a cataloged
+call to the parser. Check the input to see which value the parser got.
+
 For a Python helper that returns an argument to a second call, name
 the input and both operations. For example, “The thumbnail image looks
 small. Where does the thumbnail calculate the scale and where does it

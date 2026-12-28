@@ -1,0 +1,196 @@
+"""Preserve absence from a parsed component through the guarded delimiter."""
+
+from __future__ import annotations
+
+import sys
+from unittest.mock import Mock
+
+import pytest
+
+from tests.unit.test_sdk_file_handoffs import _REV, _catalog, _check
+
+_LOADER = "lib/reader.py"
+_WRITER = "lib/destination.py"
+_VALUES = """from typing import NamedTuple
+
+class Fields(NamedTuple):
+    path: str
+    fragment: str | None
+
+def parse_address(fragment):
+    end = None if fragment is None else escape(fragment)
+    return Fields("/", end)
+"""
+_RENDER = """from .reader import parse_address
+
+class Destination:
+    def __init__(self, name):
+        self.parts = parse_address(name)
+
+    @property
+    def raw(self):
+        path = self.parts.path or "/"
+        if self.parts.fragment is not None:
+            path += "#" + self.parts.fragment
+        return path.encode("ascii")
+"""
+_FILES = {_WRITER: _RENDER, _LOADER: _VALUES}
+_LINKS = ((0, 1, 1, 1),)
+_EXPECT = (_LOADER, _WRITER)
+_REPORT = "A trailing hash sign remains in the URL with no values. "
+_PARSE = "How does the parser distinguish an empty fragment from a missing one"
+_USE = "where does that difference affect the bytes returned for the URL"
+_QUERY = _REPORT + _PARSE + ", and " + _USE + "?"
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _QUERY,
+        _QUERY.replace("missing one", "omitted fragment"),
+        _QUERY.replace("distinguish", "tell").replace("the parser", "parsing"),
+        _QUERY.replace("hash sign", "number sign"),
+        "With no parameters I see a hash sign at the end of my URL. "
+        + _PARSE
+        + " and "
+        + _USE
+        + "?",
+    ],
+)
+def test_the_constructor_links_two_different_operations(query: str) -> None:
+    _check(_FILES, query, _EXPECT, links=_LINKS)
+
+
+def test_the_wire_question_can_come_first() -> None:
+    _check(_FILES, _REPORT + _USE + " and " + _PARSE + "?", _EXPECT[::-1], links=_LINKS)
+
+
+def test_a_keyword_result_can_keep_the_optional_part() -> None:
+    sources = {
+        _WRITER: _RENDER.replace("fragment", "query").replace("#", "?"),
+        _LOADER: _VALUES.replace("fragment", "query").replace(
+            'Fields("/", end)', 'Fields(path="/",query=end)'
+        ),
+    }
+    query = _QUERY.replace("hash sign", "question mark").replace("fragment", "query")
+    _check(sources, query, _EXPECT, links=_LINKS)
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("self.parts = parse_address(name)", "self.parts = parse_address(other)"),
+        ("self.parts = parse_address(name)", "self.parts = parse_address(name, strict=True)"),
+        ("self.parts = parse_address(name)", "self.other = parse_address(name)"),
+        ("from .reader", "from .other"),
+        ("class Destination", "parse_address=lambda s:s\nclass Destination"),
+        ("class Destination", "@wrap\nclass Destination"),
+        (
+            "self.parts = parse_address(name)",
+            "self.parts = parse_address(name)\n        self.parts = other",
+        ),
+        (
+            "self.parts = parse_address(name)",
+            "parse_address: object\n        self.parts = parse_address(name)",
+        ),
+        (
+            "def parse_address(fragment):",
+            "def parse_address(fragment):\n    return Fields('/', None)",
+        ),
+        ("def parse_address(fragment):", "def parse_address(url):\n    fragment = ''"),
+        ("return Fields", "yield None\n    return Fields"),
+        ("def raw(self)", "def raw(self, extra)"),
+        ("@property", "@wrap"),
+        ("if self.parts.fragment is not None", "if self.parts.fragment"),
+        ("if self.parts.fragment is not None", "if self.parts.fragment is None"),
+        ("if self.parts.fragment", "if self.parts.query"),
+        ("self.parts.path", "self.other.path"),
+        ('"#" + self.parts.fragment', '"?" + self.parts.fragment'),
+        ('"#" + self.parts.fragment', '"#" + self.parts.path'),
+        ("path +=", "other +="),
+        ("return path.encode", "return name.encode"),
+        ("return path.encode", "return path.decode"),
+        ("end = None if", 'end = "" if'),
+        ("if fragment is None", "if not fragment"),
+        ("escape(fragment)", "escape(name)"),
+        ('Fields("/", end)', "Fields(end, None)"),
+        ("def parse_address", "@wrap\ndef parse_address"),
+        ("return Fields", "end=None\n    return Fields"),
+        ("    fragment: str", "    query: str"),
+    ],
+)
+def test_the_component_must_survive_each_step(old: str, new: str) -> None:
+    assert old in _VALUES + _RENDER
+    sources = {k: v.replace(old, new) for k, v in _FILES.items()}
+    _check(sources, _QUERY, (), links=_LINKS)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _QUERY.replace("fragment", "query"),
+        _QUERY.replace("missing one", "missing query"),
+        _QUERY.replace("hash sign", "question mark"),
+        _QUERY.replace("returned for the URL", "returned for the path"),
+        _QUERY.replace("empty", "invalid"),
+        _QUERY.replace("URL?", "URL in another module?"),
+        _QUERY.replace("URL?", "URL and what logs the URL?"),
+    ],
+)
+def test_the_report_and_both_requests_must_agree(query: str) -> None:
+    _check(_FILES, query, (), links=_LINKS)
+
+
+def test_an_absent_or_ambiguous_call_never_loads_text() -> None:
+    duplicate = {**_FILES, "lib/duplicate.py": _VALUES}
+    for sources, links in ((_FILES, ()), (_FILES, ((1, 1, 0, 1),)), (duplicate, _LINKS)):
+        catalog = _catalog(sources, links)
+        read = Mock(side_effect=AssertionError)
+        lazy = catalog.defer_sources(read, expected_commit=_REV)
+        assert lazy and not lazy.shortlist(_QUERY, expected_commit=_REV)
+        read.assert_not_called()
+
+
+@pytest.mark.parametrize("path", [_LOADER, _WRITER])
+def test_stale_bounds_do_not_confirm_the_transfer(path: str) -> None:
+    catalog = _catalog(_FILES, _LINKS)
+    changed = {**_FILES, path: "\n" + _FILES[path].removesuffix("\n")}
+    local = catalog.with_sources(changed, expected_commit=_REV)
+    assert local and not local.shortlist(_QUERY, expected_commit=_REV)
+
+
+def test_a_conditional_constructor_can_pass_only_the_original_arguments() -> None:
+    read = _VALUES.replace(
+        "def parse_address(fragment):",
+        "def parse_address(source, **opts):\n    fragment = opts.get('fragment', source['fragment'])",
+    )
+    write = _RENDER.replace("self, name", "self, name, **options").replace(
+        "self.parts = parse_address(name)",
+        "if isinstance(name, str):\n            self.parts = parse_address(name, **options)",
+    )
+    sources = {_WRITER: write, _LOADER: read}
+    _check(sources, _QUERY, _EXPECT, links=_LINKS)
+    _check(
+        {**sources, _LOADER: read.replace("source['fragment']", "source['query']")},
+        _QUERY,
+        (),
+        links=_LINKS,
+    )
+    _check(
+        {**sources, _WRITER: write.replace("name, **options)\n", "name, **other)\n")},
+        _QUERY,
+        (),
+        links=_LINKS,
+    )
+
+
+def test_nested_globals_cannot_supply_a_parser_or_constructor() -> None:
+    for path, name in ((_WRITER, "parse_address"), (_LOADER, "Fields")):
+        source = _FILES[path] + f"\nclass Other:\n    global {name}\n    {name} = other\n"
+        _check({**_FILES, path: source}, _QUERY, (), links=_LINKS)
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="type parameter syntax")
+def test_a_type_parameter_can_shadow_the_imported_parser() -> None:
+    source = _RENDER.replace("class Destination", "class Destination[parse_address]")
+    _check({**_FILES, _WRITER: source}, _QUERY, (), links=_LINKS)

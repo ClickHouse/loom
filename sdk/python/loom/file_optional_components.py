@@ -1,0 +1,299 @@
+"""Follow an optional component from a Python parser to a byte-producing method."""
+
+from __future__ import annotations
+
+import ast
+import re
+from collections.abc import Mapping
+from functools import cache
+from typing import TYPE_CHECKING
+
+from loom.file_class_operands import _barriers
+from loom.file_intent import paired_locations
+from loom.file_lookups import _assigned, _body, _function
+from loom.file_scoped_pairs import indexed_class, indexed_method
+from loom.file_selection import _locations
+from loom.file_subjects import _direct_import, _module_path, _scope
+from loom.file_validators import _attr, _bindings, _member, _name
+
+if TYPE_CHECKING:
+    from loom.file_catalog import FileCatalog
+    from loom.file_links import Link
+
+_MARK = r"(question mark|hash sign|number sign)"
+_TARGET = r"(?:request )?(target|path|url)"
+_AT_END = re.compile(
+    rf"(?:even )?with no (?:parameters|params|values),? "
+    rf"(?:i|we) (?:get|see) a {_MARK} at the end of (?:my|our|the) {_TARGET}"
+)
+_TRAILING = re.compile(
+    rf"a trailing {_MARK} (?:survives|remains|appears) in (?:my|our|the) {_TARGET} "
+    r"(?:even )?with no (?:parameters|params|values)"
+)
+_PARSE = re.compile(
+    r"(?:how|where) does (?:the parser|parsing) (?:tell|distinguish|differentiate) "
+    r"an empty (query|fragment) from (?:an? )?(?:absent|missing|omitted) (one|query|fragment)"
+)
+_ENCODE = re.compile(
+    r"(?:how|where) does (?:that|this|the) (?:difference|distinction) (?:affect|change) "
+    rf"the bytes (?:sent|used|returned) (?:as|for) the {_TARGET}"
+)
+
+
+def _links(catalog: FileCatalog) -> list[Link]:
+    candidates = [
+        link
+        for link in catalog._links
+        if link.kind == "calls"
+        and link.caller.name == "__init__"
+        and link.caller.qualified.count("::") == 2
+        and link.target.kind == "function"
+        and link.target.qualified.count("::") == 1
+        and "parse" in link.target.name
+        and catalog._owners.get(link.target.name) == (link.target,)
+        and link.caller.path != link.target.path
+    ]
+    return candidates if len(candidates) <= 12 else []
+
+
+def paths(
+    catalog: FileCatalog, query: str, sites: frozenset[tuple[Link, str]] | None = None
+) -> tuple[str, ...] | None:
+    if "empty " not in query.lower() or not (pair := paired_locations(query)):
+        return None
+    report = _AT_END.fullmatch(pair.report.lower()) or _TRAILING.fullmatch(pair.report.lower())
+    if not report or not all(m.path.endswith(".py") for m in catalog._modules):
+        return None
+    for reverse in (False, True):
+        a, b = (pair.second, pair.first) if reverse else (pair.first, pair.second)
+        parser, consumer = _PARSE.fullmatch(a.lower()), _ENCODE.fullmatch(b.lower())
+        if not parser or not consumer:
+            continue
+        field = "query" if report[1] == "question mark" else "fragment"
+        if parser[1] != field or parser[2] not in ("one", field) or report[2] != consumer[1]:
+            return ()
+        links = _links(catalog)
+        if len(links) != 1:
+            return ()
+        link = links[0]
+        if sites is not None and (link, field) not in sites:
+            return ()
+        result = (link.target.path, link.caller.path)
+        return _locations(query, result[::-1] if reverse else result)
+    return None
+
+
+def _stored(fn: ast.FunctionDef, parser: str) -> str:
+    """Require the direct result of the imported parser in the constructor."""
+    args = [a.arg for a in fn.args.args]
+    names = _bindings(fn, namespace_only=True)
+    body = _body(fn)
+    if (
+        len(args) < 2
+        or not body
+        or names[parser]
+        or names["self"] != 1
+        or names[args[1]] != 1
+        or _barriers(body[:-1]).intersection(body[:-1])
+        or any(
+            isinstance(node, ast.AnnAssign) and _name(node.target) == parser
+            for node in ast.walk(fn)
+        )
+    ):
+        return ""
+    step = body[-1]
+    if isinstance(step, ast.If):
+        match step.test, step.body:
+            case ast.Call(ast.Name("isinstance"), [ast.Name(param), ast.Name("str")], []), [
+                choice
+            ] if param == args[1] and not names["str"] and not names["isinstance"]:
+                step = choice
+            case _:
+                return ""
+    match step:
+        case ast.Assign([target], ast.Call(ast.Name(callee), [ast.Name(arg)], keywords)) if (
+            callee == parser and arg == args[1]
+        ):
+            if keywords and not (
+                len(keywords) == 1
+                and keywords[0].arg is None
+                and fn.args.kwarg
+                and _name(keywords[0].value) == fn.args.kwarg.arg
+            ):
+                return ""
+            return _attr(target)
+    return ""
+
+
+def _write(fn: ast.FunctionDef, receiver: str) -> str:
+    """The delimiter and the component must reach the same encoded value."""
+    if len(fn.args.args) != 1 or fn.args.kwonlyargs or fn.args.kwarg or fn.args.vararg:
+        return ""
+    match _body(fn):
+        case [
+            ast.Assign([ast.Name(local)], base),
+            ast.If(
+                ast.Compare(ast.Attribute(source, field), [ast.IsNot()], [ast.Constant(None)]),
+                [
+                    ast.AugAssign(
+                        ast.Name(output),
+                        ast.Add(),
+                        ast.BinOp(ast.Constant(mark), ast.Add(), ast.Attribute(read, attr)),
+                    )
+                ],
+                [],
+            ),
+            ast.Return(ast.Call(ast.Attribute(ast.Name(value), "encode"), args, [])),
+        ]:
+            if (
+                isinstance(base, ast.BoolOp)
+                and isinstance(base.op, ast.Or)
+                and len(base.values) == 2
+                and isinstance(base.values[1], ast.Constant)
+                and isinstance(base.values[1].value, str)
+            ):
+                base = base.values[0]
+            if (
+                local == output == value
+                and local != "self"
+                and isinstance(base, ast.Attribute)
+                and base.attr == "path"
+                and _attr(base.value) == _attr(source) == _attr(read) == receiver
+                and field == attr
+                and (field, mark) in (("query", "?"), ("fragment", "#"))
+                and (
+                    not args
+                    or len(args) == 1
+                    and isinstance(args[0], ast.Constant)
+                    and args[0].value in ("ascii", "utf-8")
+                )
+            ):
+                return field
+    return ""
+
+
+def _input(fn: ast.FunctionDef, field: str, before: list[ast.stmt]) -> bool:
+    if any(arg.arg == field for arg in fn.args.args):
+        return True
+    if not fn.args.kwarg:
+        return False
+    # A mapping lookup must distinguish an empty value from a missing one.
+    for step in before:
+        name, value = _assigned(step)
+        if name != field:
+            continue
+        match value:
+            case ast.Call(
+                ast.Attribute(ast.Name(options), "get"),
+                [ast.Constant(key), ast.Subscript(ast.Name(), ast.Constant(index))],
+                [],
+            ):
+                return options == fn.args.kwarg.arg and key == index == field
+    return False
+
+
+def _preserved(fn: ast.FunctionDef, field: str, tree: ast.Module) -> bool:
+    """Find a None-preserving conversion in the matching result slot."""
+    body = _body(fn)
+    if not body or fn.decorator_list or not isinstance(body[-1], ast.Return):
+        return False
+    result = body[-1].value
+    if (
+        not isinstance(result, ast.Call)
+        or not (constructor := _name(result.func))
+        or _bindings(tree, namespace_only=True)[constructor] != 1
+        or constructor in _scope(tree).redirected
+        or any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in ast.walk(fn))
+        or _barriers(body[:-1]).intersection(body[:-1])
+    ):
+        return False
+    names = _bindings(fn, namespace_only=True)
+    if names[field] != 1 or names[constructor]:
+        return False
+    slots = [_name(k.value) for k in result.keywords if k.arg == field]
+    if result.args:
+        for cls in tree.body:
+            if not isinstance(cls, ast.ClassDef) or cls.name != constructor or cls.decorator_list:
+                continue
+            match cls.bases:
+                case [ast.Name("NamedTuple") | ast.Attribute(ast.Name("typing"), "NamedTuple")]:
+                    pass
+                case _:
+                    return False
+            fields = [_name(step.target) for step in cls.body if isinstance(step, ast.AnnAssign)]
+            if field in fields and fields.index(field) < len(result.args):
+                slots.append(_name(result.args[fields.index(field)]))
+    if len(slots) != 1 or not slots[0] or names[slots[0]] != 1:
+        return False
+    for i, step in enumerate(body[:-1]):
+        name, expr = _assigned(step)
+        if name != slots[0]:
+            continue
+        match expr:
+            case ast.IfExp(
+                ast.Compare(ast.Name(check), [ast.Is()], [ast.Constant(None)]),
+                ast.Constant(None),
+                ast.Call(ast.Name(), [ast.Name(arg)], _),
+            ):
+                return check == arg == field and _input(fn, field, body[:i])
+    return False
+
+
+def sites(
+    catalog: FileCatalog, sources: Mapping[str, str], trees: dict[str, ast.Module]
+) -> frozenset[tuple[Link, str]]:
+    if not sources or len(links := _links(catalog)) != 1:
+        return frozenset()
+    link = links[0]
+    a, b = link.caller, link.target
+    files = set(sources)
+    paths = (a.path, b.path)
+    if (
+        not all(_module_path(path, files) for path in paths)
+        or sum(len(sources[p]) for p in paths) > 512 * 1024
+    ):
+        return frozenset()
+    try:
+        for path in paths:
+            if path not in trees:
+                trees[path] = ast.parse(sources[path])
+    except (SyntaxError, ValueError, RecursionError, OverflowError):
+        return frozenset()
+    origin, target = trees[a.path], trees[b.path]
+    bindings = cache(_bindings)
+    start = _bindings(origin, namespace_only=True)
+    end = _bindings(target, namespace_only=True)
+    if (
+        not (owner := indexed_class(catalog, a.qualified.split("::")[1]))
+        or owner.path != a.path
+        or start[owner.name] != 1
+        or start[b.name] != 1
+        or end[b.name] != 1
+        or start["*"]
+        or end["*"]
+        or start["property"]
+        or start["str"]
+        or start["isinstance"]
+        or not _direct_import(origin, link, sources)
+        or not (member := _member(origin, owner, a, bindings=bindings))
+        or not (parser := _function(catalog, target, b.path, b.name))
+        or any(getattr(node, "type_params", ()) for node in (*member, parser))
+        or not _scope(origin).redirected.isdisjoint(
+            (owner.name, b.name, "property", "isinstance", "str")
+        )
+        or b.name in _scope(target).redirected
+        or not (receiver := _stored(member[1], b.name))
+    ):
+        return frozenset()
+    found = []
+    for fn in member[0].body:
+        if (
+            isinstance(fn, ast.FunctionDef)
+            and not getattr(fn, "type_params", ())
+            and (field := _write(fn, receiver))
+            and (row := indexed_method(owner, fn.name, catalog._owners.get(fn.name, ())))
+            and _member(origin, owner, row, bindings=bindings, allow_property=True)
+            and _preserved(parser, field, target)
+        ):
+            found.append((link, field))
+    return frozenset(found)
