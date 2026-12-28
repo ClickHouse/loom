@@ -699,10 +699,15 @@ the other row reads), read from the decisions' records in one statement per name
 stored, `decision_maker` included; a read of the records that fails leaves them all out and names
 `decision_trust: people_unread` in `degraded`, and a read that serves a decision without `origin`, since it could not
 work it out ([where a decision came from](#where-a-decision-came-from)), serves it without them too. A `fields`
-whitelist that names none of them reads no record for them, `search.query`'s included, and one that names only them
-reads no lineage. One that keeps `owner` or `decision_maker` keeps its basis beside it, which the prompt fence reads to
-tell a name a source gave from one a writer gave. A decision the
-extractor recorded names no decision maker unless a quote of its conversation says who decided
+whitelist that names none of them reads no record for them, and one that names only them reads no lineage; a search
+reads them for every decision hit, and `search.query`'s `fields` leave them out of the answer alone. One that keeps
+`owner` or `decision_maker` keeps its basis beside it, which the prompt fence reads to tell a name a source gave from
+one a writer gave. A row whose read reads them names in `source_class` the copied class their record is read by
+(`imported` or `external`), as a decision row does, where a copy wrote that record under a row written in Loom, so the
+fence reads a name the record's writer sent as copied text. It names that class also where the record names no one or
+`search.query`'s `fields` leave them out of the answer, and a row whose read reads none of them names its own class
+([provenance](provenance.md#copied-text-reaching-a-model)). A decision the extractor recorded names no decision maker
+unless a quote of its conversation says who decided
 ([a conversation's decisions](knowledge.md#a-conversations-decisions)).
 
 - **Linked people**: a `decision_maker` or `owner` that is an email a Loom account holds verified, or a person's address

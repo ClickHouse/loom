@@ -68,6 +68,9 @@ class InspectRow(DecisionTrustOptional):
     content_sha256: str = ""
     memory_type: str
     status: str
+    # The class the row is read by: the one it stores, or on a decision whose record a
+    # copy from outside Loom wrote that record's copied class (`DecisionTrustOptional`).
+    # The view's `by_source_class` counts every row under the class it stores.
     source_class: str
     agent: str
     user_id: str

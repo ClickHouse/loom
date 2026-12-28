@@ -218,6 +218,10 @@ class TrustFields:
     # reader.
     people: People | None = None
     people_addresses: PeopleAddresses | None = None
+    # The class the active record `people` was read from stores: '' for a record that
+    # stores none, and where no record was read. A row that carries the people names the
+    # copied class the record is read by (`apply_trust`).
+    people_class: str = ""
     # The decision's sources folded past the lineage cap: its live and kept folded edges.
     lineage_folded: int = 0
     # A read of the people fields alone (`_people_only`): only they are set on a model.
@@ -504,7 +508,8 @@ def declared_trust_fields(*models: type[BaseModel]) -> frozenset[str]:
 def apply_trust(model: BaseModel, t: TrustFields | DecisionTrustOut | None) -> None:
     """Set each trust field `model` declares from `t`, a row's computed fields or a decision
     row that carries them, and the people fields when `t` read or carries them; nothing
-    when `t` is None."""
+    when `t` is None. A model that takes its people from an active record names the class
+    that record is read by (`_name_people_class`)."""
     if t is None:
         return
     if not isinstance(t, TrustFields) or not t.people_only:
@@ -519,6 +524,25 @@ def apply_trust(model: BaseModel, t: TrustFields | DecisionTrustOut | None) -> N
         people, addresses = t, None
     if people is not None and isinstance(model, (DecisionPeopleFields, DecisionTrustOptional)):
         model.set_people(people, addresses)
+        if isinstance(t, TrustFields):
+            _name_people_class(model, t.people_class)
+
+
+def _name_people_class(model: BaseModel, record_class: str) -> None:
+    """Name on `model`, a memory row of any type whose people were read from its decision's
+    active record, one that names no one included, the class that record is read by, as
+    a decision read names it (`decision.read_class`): the copied class of `record_class`,
+    the class the record stores, and of the class the row names, where there is one. The
+    fence then reads the people as text copied from outside Loom, with the row's text
+    beside them. A record that stores no class is read by its row's, which the model
+    names already, and a model that names no class is left as it is: the fence reads a
+    pack guidance entry's people on any class and a conflict row's beside their basis
+    (`prompt_fence.UNCLASSED_PEOPLE_UNDER`)."""
+    named = getattr(model, "source_class", None)
+    if not record_class or not isinstance(named, str):
+        return
+    if copied := copied_of(record_class, *([named] if named else ())):
+        setattr(model, "source_class", copied)  # noqa: B010 — the field is the model's, not BaseModel's
 
 
 def quote_out(
@@ -1106,6 +1130,7 @@ async def trust_fields(
             out[mid].lead = people_lead(held.people)
             if people_wanted:
                 out[mid].people, out[mid].people_addresses = records.people[mid]
+                out[mid].people_class = held.source_class
     # Each mined decision's facts of the document its speaking edge quotes, else of the one
     # it cites, for whether the caller took part; absent where they could not be read.
     row_docs = (
@@ -1194,6 +1219,7 @@ async def _people_only(
         out[mid] = t = TrustFields(origin="", people_only=True)
         if mid in records.people:
             t.people, t.people_addresses = records.people[mid]
+            t.people_class = records.held[mid].source_class
     return out
 
 

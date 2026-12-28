@@ -832,7 +832,12 @@ async def attach_search_guidance(
             continue
         if _fact_row(hit):
             hit_trust = trust.get(i)
+            own = hit.source_class
             apply_trust(hit, hit_trust)
+            if hit.source_class != own:
+                # The people come from a copied record: the hit is served under that
+                # record's class and keeps its row's in process (`_served_class`).
+                hit._served_class, hit.source_class = hit.source_class, own
             row = usable.get(i, {"status": hit.status, "source_class": hit.source_class})
             # The stage is the row's, whatever passage of it the hit shows.
             attach_stage(hit, evidence.get(i, row))

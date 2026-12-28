@@ -49,6 +49,7 @@ from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.fact_scope import FactScope, RankReason, ServeLine
 from server.memory.domain.memory_stage import MemoryStage, SaidBy
 from server.memory.domain.past_time import StartBasis
+from server.memory.domain.provenance import copied_of
 from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.search_types import ChunkRef, Looked, PageFilters, RecordParent
 from server.memory.domain.use_guidance import UseGuidance
@@ -782,6 +783,10 @@ class _MemorySearchHit(
         # (`explanation` / `score_components` without `explain: true`).
         for name in self._elide:
             data.pop(name, None)
+        # A hit that carries a copied decision record's people is served under that
+        # record's class, or the stricter copied one its own text names.
+        if self._served_class and (named := data.get("source_class")) is not None:
+            data["source_class"] = copied_of(self._served_class, *([named] if named else ()))
         return without_unset_trust(data, self)
 
     # Keys dropped from the wire payload; private, set by the
@@ -856,6 +861,13 @@ class _MemorySearchHit(
     # A chunk shows its own type. A source passage can carry a stricter class
     # and never carries the fact's attestation. A later page checks the fact.
     _row_fact: tuple[str, str, str, bool] | None = None
+    # The class a decision hit is served under where that is not its row's, private: the
+    # copied class its decision's active record is read by, set with the record's people
+    # (`guidance.attach_search_guidance`). `source_class` stays the row's in process, where
+    # probation, a pack and a later page's head check read the row's own text by it, and
+    # the served hit names the copied class of the two. '' = the hit is served under
+    # `source_class`.
+    _served_class: str = ""
     # Private: for a hit whose text repeats other rows, whether one of them is an `external`
     # row no attestation covers (`SearchHit.repeats_unattested_external`), which probation
     # reads in place of the hit's class and `verified`; set, true or false, on every hit
