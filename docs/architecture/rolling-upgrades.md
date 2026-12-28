@@ -25811,8 +25811,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the target's `build/documents/derived` row. The retire names no generation in the
       `generation` row, then moves every row of the shadow a cluster id holds, of any
       model, back into the fresh tier, and once ClickHouse applied the deletes of their
-      former rows deletes every centroid of the scope and empties the build row; it does
-      not run once a process below 511 is live. Without the step N-1's erasure would
+      former rows deletes every centroid of the scope and empties the build row; it runs
+      with every index turned off for the deployment as well, and does not run once a
+      process below 511 is live. Without the step N-1's erasure would
       leave the centroids, and its deletes of the shadow's rows, a write's own chunks of
       a document an erasure removed among them, would fail on a row under a cluster id.
       `tests/unit/test_shadow_clusters.py` and

@@ -801,7 +801,8 @@ generation with the same ids. A target whose shadow's method is set off `ivf` ha
 generation named in no row and, once no read routes by it, every row of the shadow a
 cluster id holds, of any model, moved back into the fresh tier; once ClickHouse applied
 the deletes of their former rows, its centroids are deleted and its build row emptied,
-and no row of the shadow is left under a cluster id. Nothing of it runs while a process
+and no row of the shadow is left under a cluster id. A memory budget of 0 stops the
+builds and not this retire, which loads no clusters. Nothing of it runs while a process
 below migration 511 is live ([rolling upgrades](rolling-upgrades.md), the rule of
 migration 511).
 

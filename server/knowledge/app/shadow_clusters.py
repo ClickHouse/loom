@@ -65,9 +65,10 @@ moves copy rows and each write of centroids first stamps its start on the build 
 it: the erasure waits out the newest before it drops or deletes anything, and a
 statement a stopped pass left in flight past the lease's release has ended by then.
 Nothing runs while a process below `vector_copy.SHADOW_CLUSTERS_MIGRATION` is live,
-whose erasure deletes a shadow's copy rows and leaves its centroids, or with every index
-turned off for the deployment. Outcomes are named `shadow_ivf.<outcome>`; the deletes
-run on the journal path `vector_index.ivf_build`, which records none.
+whose erasure deletes a shadow's copy rows and leaves its centroids. With every index
+turned off for the deployment only the retires run, which load no clusters and which a
+rollback waits for. Outcomes are named `shadow_ivf.<outcome>`; the deletes run on the
+journal path `vector_index.ivf_build`, which records none.
 
 A search routes a reader's label sets in a shadow by the generation its target's
 `generation` row names (`routed`): within each clustered set the reader holds, the set's
@@ -318,17 +319,20 @@ class _Turn:
 async def run_once(after: build.AfterPass) -> dict[str, int]:
     """One pass over every target whose shadow's method is `ivf`, or whose shadow's build
     or generation row is left from one, for the orgs that take work, inside the budget of
-    the worker's pass (module docstring); none while the orgs that take work are unread."""
-    if after.refused is None or budget.switched_off():
+    the worker's pass (module docstring); none while the orgs that take work are unread.
+    With every index turned off for the deployment only the retires take their turns:
+    they load no clusters, and a rollback waits for them (`_retire`)."""
+    if after.refused is None:
         return {}
     set_query_tag(QUERY_TAG)
     rows = await index_state.read_slots(DOCUMENT_INDEX, list(SLOTS))
     held = {(str(r["org"]), str(r["namespace"]), str(r["slot"])): r for r in rows}
     targets = sorted({(org, target) for org, target, _slot in held})
+    builds = not budget.switched_off()
     due = [
         (org, target)
         for org, target in targets
-        if _asked(held, org, target) and org_registry.takes_work(org, after.refused)
+        if _asked(held, org, target, builds=builds) and org_registry.takes_work(org, after.refused)
     ]
     due.sort(key=lambda ot: _turn_order(held.get((*ot, methods.SHADOW_BUILD_SLOT)) or {}))
     if not due:
@@ -366,9 +370,11 @@ async def run_once(after: build.AfterPass) -> dict[str, int]:
     return dict(outcome)
 
 
-def _asked(held: Mapping[tuple[str, str, str], Mapping[str, Any]], org: str, target: str) -> bool:
-    """Whether the target takes a turn: its shadow's method is `ivf`, or a build or
-    generation row of one is left to retire."""
+def _asked(
+    held: Mapping[tuple[str, str, str], Mapping[str, Any]], org: str, target: str, *, builds: bool
+) -> bool:
+    """Whether the target takes a turn: its shadow's method is `ivf` while the pass
+    `builds`, or else a build or generation row of one is left to retire."""
     method, built, named = (
         str((held.get((org, target, slot)) or {}).get("value") or "")
         for slot in (
@@ -377,7 +383,9 @@ def _asked(held: Mapping[tuple[str, str, str], Mapping[str, Any]], org: str, tar
             methods.SHADOW_GENERATION_SLOT,
         )
     )
-    return method == vi.IVF or bool(built or named)
+    if method == vi.IVF:
+        return builds
+    return bool(built or named)
 
 
 def _turn_order(row: Mapping[str, Any]) -> tuple[int, int]:

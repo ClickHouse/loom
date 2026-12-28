@@ -15,10 +15,11 @@ generation under a value its row does not hold, or reads that row behind the org
 cached state; and a build turn that reads the rows of a set it does not cluster, moves
 rows while a read may route by a generation it served, moves rows or writes centroids
 with no start stamped first for an erasure to wait out, waits on its deletes or stays
-failed past its limit, leaves its clusters after its method moved off `ivf`, keeps a
-generation an erasure deleted, prunes a generation a read may still route by, re-centres
-into other ids, loses its queued place when its wait changes, reads again a set its
-probes no longer widen, or misses a set its hourly look should cluster.
+failed past its limit, leaves its clusters after its method moved off `ivf`, with every
+index turned off too, keeps a generation an erasure deleted, prunes a generation a read
+may still route by, re-centres into other ids, loses its queued place when its wait
+changes, reads again a set its probes no longer widen, or misses a set its hourly look
+should cluster.
 """
 
 from __future__ import annotations
@@ -35,7 +36,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from server.core import naming
+from server.core import instances, naming, org_registry
 from server.core.vectors.index import (
     budget,
     build,
@@ -749,9 +750,13 @@ class _World:
         self.rows[slot] = {"value": value, "detail": stored, "age_ms": 0}
 
     async def read_slots(
-        self, spec: Any, slots: Sequence[str], *, org: str, namespace: str
+        self, spec: Any, slots: Sequence[str], *, org: str = ORG, namespace: str = TARGET
     ) -> list[dict[str, Any]]:
-        return [{"slot": s, **self.rows[s]} for s in slots if s in self.rows]
+        return [
+            {"org": org, "namespace": namespace, "slot": s, **self.rows[s]}
+            for s in slots
+            if s in self.rows
+        ]
 
     async def slot_values(self, spec: Any, org: str) -> object:
         return object()
@@ -969,6 +974,47 @@ async def test_a_method_off_ivf_names_no_generation_then_drops_the_clusters_once
     assert world.written(methods.SHADOW_BUILD_SLOT)[-1] == ("", {})
     # The emptied row keeps the last batch's start, which an erasure still waits out.
     assert set(world.rows[methods.SHADOW_BUILD_SLOT]["detail"]) == {vi.FILL_STARTED_AT}
+
+
+async def test_with_every_index_turned_off_a_retire_takes_its_turns_and_no_build_does(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A rollback waits for the retire, so a budget of 0 stops the builds and not it: a
+    target set back to a scan has its clustered rows moved back and its centroids
+    deleted, and one whose method is `ivf` takes no turn."""
+    world = _World(
+        monkeypatch,
+        **{
+            methods.SHADOW_METHOD_SLOT: {"value": "exact", "detail": {}, "age_ms": 0},
+            methods.SHADOW_BUILD_SLOT: _build(vi.READY, generation=4, sets=SETS),
+            methods.SHADOW_GENERATION_SLOT: _named(0, age_ms=UNREAD_MS),
+        },
+    )
+    world.generations = {4: _generation(10, 11)}
+    world.copy = [_row(0, "a", [1.0, 0.0]), _row(1, "b", [1.0, 0.1], cid=10)]
+    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
+    monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: True)
+    monkeypatch.setattr(app, "get_client", lambda: None)
+    monkeypatch.setattr(app, "get_embedder", lambda: types.SimpleNamespace(model_name=MODEL, dim=2))
+
+    async def none_below(ch: Any, migration: int) -> tuple[int, bool]:
+        return 0, False
+
+    monkeypatch.setattr(instances, "read_below", none_below)
+
+    async def flights() -> budget.Flights:
+        return budget.Flights()
+
+    after = build.AfterPass([], time.monotonic(), [], flights)
+    assert await app.run_once(after) == {"shadow_ivf.retiring": 1}
+    assert all(r["cid"] == 0 for r in world.copy)
+    assert await app.run_once(after) == {"shadow_ivf.retired": 1}
+    assert not world.generations and world.written(methods.SHADOW_BUILD_SLOT)[-1] == ("", {})
+
+    written = len(world.writes)
+    world.rows[methods.SHADOW_METHOD_SLOT]["value"] = vi.IVF
+    assert await app.run_once(after) == {}
+    assert len(world.writes) == written
 
 
 async def test_a_build_whose_generation_an_erasure_deleted_trains_again(
