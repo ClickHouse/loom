@@ -3,7 +3,7 @@ only for a kind whose release proves `person_listing`, then only once every live
 runs the presenter migration, then only while this replica serves per-item paths; and
 stored as observed, in the namespace's mirror, where check, rotate, sync_now and a change
 of what it reads do not serve it. Its listing cadence (`kind_options.listing_cadence_s`)
-on an add and an update.
+on an add and an update, and its presenter counts on an administrator's inspect.
 
 A defect these fail on: an observed source stored for a kind whose listing is not proven
 per person, stored while an older build would serve a source whose `access` it does not
@@ -13,7 +13,8 @@ access, a repository tag refused in a mirrored source's words, a check, rotate, 
 change of what the source reads that tells the caller to wait for an upgrade, a removal
 that fails once link rows may exist, or presenter rows left behind by a removal or a
 namespace's deletion; a listing cadence above half the listing bound, below a pass's
-interval, or below what the source's presenters and rate need, stored.
+interval, or below what the source's presenters and rate need, stored; presenter counts
+that do not read left out of an inspect with no note.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from server.auth import machines
 from server.core.errors import LoomServerError
 from server.knowledge.api.models_sources import (
     KnowledgeSourceCheckInput,
+    KnowledgeSourceInspectInput,
     KnowledgeSourceRemoveInput,
     KnowledgeSourceRotateInput,
     KnowledgeSourceSyncNowInput,
@@ -45,6 +47,7 @@ from server.knowledge.domain import observed
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.source_contract import PERSON_LISTING, person_listing_from
 from server.knowledge.store import presenters as presenter_store
+from server.observability import degradations
 from server.settings import settings
 from tests.unit.test_knowledge_sources import NS, ORG, SECRET, _add, _Store
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
@@ -325,6 +328,51 @@ def test_removing_an_observed_source_retracts_its_links_where_its_copies_live(
     # before anything is written, and again once the source is retired
     assert set(retracted) == ({(ORG, mirror, sid)} if mirror else set())
     assert not fake.rows[KEY].active and deleted == [(ORG, sid)]
+
+
+def test_an_inspect_notes_the_presenter_counts_it_could_not_read(
+    fake: _Store, world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an administrator's inspect of an observed source is not answered the
+    presenter counts, or when a failed read of them fails the inspect, answers counts, or
+    leaves `observed` out with no note in `degraded`."""
+    asyncio.run(app.handle_knowledge_source_add(_add(access="observed")))
+    counts = observed_cadence.Summary(
+        presenters=3,
+        stale=1,
+        waiting=2,
+        in_progress=1,
+        cadence_s=3600,
+        smallest_cadence_s=1800,
+        listing_requests_per_day=144,
+    )
+    read: list[Any] = [counts]
+
+    async def _summary(src: Any) -> observed_cadence.Summary:
+        if isinstance(read[0], Exception):
+            raise read[0]
+        return read[0]
+
+    async def _admin(self: Any, src: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(observed_cadence, "summary", _summary)
+    monkeypatch.setattr(app._WorkerViewer, "admin", _admin)
+    body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=KEY[2])
+
+    async def inspect_noted() -> tuple[Any, list[str]]:
+        degradations.begin()
+        return await app.handle_knowledge_source_inspect(body), degradations.current()
+
+    seen, noted = asyncio.run(inspect_noted())
+    assert seen.observed is not None
+    assert seen.observed.model_dump() == dataclasses.asdict(counts)
+    assert not any("observed_unread" in n for n in noted)
+
+    read[0] = RuntimeError("store down")
+    seen, noted = asyncio.run(inspect_noted())
+    assert seen.observed is None and seen.name == KEY[2]
+    assert any(n.startswith("knowledge.source.inspect: observed_unread") for n in noted)
 
 
 # An observed page store source of one page.
