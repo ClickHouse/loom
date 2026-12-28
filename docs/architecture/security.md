@@ -2626,7 +2626,8 @@ the home namespace included, judged as a write, once the labeler passed the view
 there and before any item there is read; no draft is filed there when a rule denies it or
 the rules cannot be evaluated, and the stored label stands. The handler of
 `assistant.feedback.close` asks for the answer's home namespace once it has admitted the
-caller there as an admin. A call to such an op whose handler admits the caller on no
+caller there as an admin, and the handler of `memory.publish_request` asks for the namespace
+that holds the caller's kept row once it has found the row, before it stores a request. A call to such an op whose handler admits the caller on no
 single namespace is judged by no namespace's rules
 ([history policies](../features/tasks-and-decisions.md#history-policies) lists them). The
 handler of `knowledge.get` with `items` asks for each other namespace an item is read in,

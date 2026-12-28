@@ -378,11 +378,13 @@ MECHANISMS: tuple[Mechanism, ...] = (
         for owner, protects, tables in (
             (
                 "content-writers",
-                "a document's head, segments, vectors, originals and per-document rows land once",
+                "a document's head, segments, vectors, chunk terms, originals and per-document"
+                " rows land once",
                 (
                     "heads",
                     "segments",
                     "vectors",
+                    "chunk_terms",
                     "document_blobs",
                     "writer_epochs",
                     "sync_entries",

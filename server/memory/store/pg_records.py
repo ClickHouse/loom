@@ -36,7 +36,7 @@ from server.core.datetimes import as_aware_utc, naive_utc_now_seconds, to_naive_
 from server.memory.domain.decision_schema import REF_FIELDS
 from server.memory.domain.record_kinds import KINDS, NON_DECISION_KINDS
 from server.memory.domain.temporal_sql import LIVE_STATUSES
-from server.memory.store.rows import next_version
+from server.memory.store.rows import as_uuid, next_version
 from server.settings import settings
 
 KIND = "record.publish"
@@ -1191,7 +1191,7 @@ async def hidden_heads(org: str, namespace: str, record_ids: Sequence[str]) -> s
         *args,
     )
     found = {UUID(str(r["rid"])) for r in rows}
-    return {v for v in record_ids if _uuid(v) in found}
+    return {v for v in record_ids if as_uuid(v) in found}
 
 
 async def heads_of_pairs(
@@ -1253,16 +1253,8 @@ async def namespaces_holding(
     return [str(r["namespace"]) for r in rows]
 
 
-def _uuid(value: str) -> UUID | None:
-    """`value` as a UUID, in any spelling `UUID` reads; None when it spells none."""
-    try:
-        return UUID(str(value))
-    except ValueError:
-        return None
-
-
 def _uuids(values: Iterable[str]) -> list[UUID]:
-    return sorted({u for u in map(_uuid, values) if u is not None})
+    return sorted({u for u in map(as_uuid, values) if u is not None})
 
 
 # ---------------------------------------------------------------- retirement

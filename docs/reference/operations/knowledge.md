@@ -2195,8 +2195,8 @@ A namespace's document sources, each with its sync state and who reads its copie
 | `accepts_sources` | `bool` | False where add would refuse the namespace (PERSONAL_NAMESPACE, NAMESPACE_INACTIVE). |
 | `self_service` | `bool` | Whether knowledge.source.add and rotate answer on this deployment (LOOM_KNOWLEDGE_SOURCE_SELF_SERVICE_ENABLED); the page offers neither when false. |
 | `slack_private_channels` | `bool` | Whether this deployment lets a slack source read private channels (LOOM_KNOWLEDGE_SLACK_PRIVATE_CHANNELS_ENABLED) and the caller may add sources here; False otherwise. |
-| `slack_private_channel_members` | `bool` | Whether a slack source of private channels may keep them for each channel's members here (sign-in and LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED); False otherwise. |
-| `linear_private_team_members` | `bool` | Whether this deployment lets a linear source keep private teams for their members (sign-in and LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED) and the caller may add sources here; False otherwise. |
+| `slack_private_channel_members` | `bool` | Whether a slack source of private channels may keep them for each channel's members here (sign-in, LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED and mirror readiness green); False otherwise. |
+| `linear_private_team_members` | `bool` | Whether this deployment lets a linear source keep private teams for their members (sign-in, LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED and mirror readiness green) and the caller may add sources here; False otherwise. |
 | `revoked_sources` | `list[KnowledgeSourceRevoked]` | The sources `sources` no longer lists whose copies are being purged after a revocation of their credential, such as a connected source whose account was disconnected, by name, 100 at most: an assigned source's to every reader of the… |
 | `extractor_defaults` | `list[ExtractorDefault] \| None` | The reference extractors Loom ships, by id and version, sorted by id: a profile names one as {default: id}. |
 | `facet_fields` | `list[FacetFieldDeclared] \| None` | The facets the namespace's active sources declare, by field, each with the value types they declare it as; empty when none does, null when they could not be read. |
@@ -3649,7 +3649,7 @@ Set the vector search method of one class and scope of a namespace, what a docum
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `vector_class` | `Literal['documents', 'memory', 'code', 'conversations', 'entities', 'tracker', 'other']` | `'documents'` | The class whose method is set. |
-| `scope` | `str` | `''` | '' for the whole namespace; private or shared for memory; agent:&lt;agent> for one agent's conversations. |
+| `scope` | `str` | `''` | '' for the whole namespace; private or shared for memory; agent:&lt;agent> for one agent's conversations; mirror for the namespace's mirrored sources, which take no method. |
 | `method` | `Literal['exact', 'codes_first', 'hnsw', 'ivf', 'brute_force', 'default'] \| None` | `None` | exact, codes_first, hnsw or ivf; brute_force for the class's scan method; default to clear the scope's override, so it follows the class default. |
 | `fallback` | `Literal['copy', 'exact'] \| None` | `None` | What a documents scope reads while its graph cannot serve a search: copy, its coded copy (through its clusters once they are verified), or exact, a full-precision scan. |
 | `dry_run` | `bool` | `False` | True states what the change costs and writes nothing. |

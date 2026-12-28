@@ -837,3 +837,20 @@ def test_a_documents_scope_line_names_its_fallback_where_a_graph_is_set() -> Non
     assert line == "whole namespace: configured hnsw; serving hnsw; ready; fallback copy"
     assert "fallback" not in cli.scope_line(_scope(configured="hnsw", fallback=None))
     assert "fallback" not in cli.scope_line(_scope(configured="ivf", fallback="copy"))
+
+
+def test_the_mirror_scope_is_sent_and_printed_as_mirrored_sources(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--scope mirror` names the namespace's mirrored sources, sent as the scope id; a
+    refusal prints the server's sentence; the status line names the scope in words."""
+    refusal = "Mirrored sources are read with a per-row access check."
+    server.answers = [(422, {"detail": {"code": "VALIDATION_ERROR", "message": refusal}})]
+    assert _run("set", "hnsw", "--scope", "mirror", "--apply") == 1
+    assert server == [(SET, _body(method="hnsw", scope="mirror", dry_run=True))]
+    assert refusal in capsys.readouterr().err
+
+    mirrored = _scope(scope="mirror", reason="mirror_remedy")
+    assert cli.scope_line(mirrored) == (
+        "mirrored sources: configured codes_first; serving codes_first; ready"
+    )

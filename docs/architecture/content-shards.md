@@ -18,8 +18,11 @@ by `python scripts/codegen/content_schema.py` and checked by `make lint`. The ru
 (`server/core/schema/content_migrate.py`) applies the files to each shard's database against
 that database's own `_migrations` ledger, under the rules of the cell's
 [migrations](../development/migrations.md): additive only, and an applied file never
-edited. Table names are unqualified: the runner connects to the shard's database, so a
-warehouse holds several shards, each with its tables and ledger.
+edited. ClickHouse retypes no sort-key column, so a file that changes one drops the table
+and makes it again, after a statement that refuses a shard where the table holds a row
+(`005_lexical_layout.sql`): no such file drops a row. Table names are unqualified: the
+runner connects to the shard's database, so a warehouse holds several shards, each with its
+tables and ledger.
 
 Before it makes any table, the runner reads the member's database engine, the hosts
 `system.clusters` lists for the database (a row for each replica of each shard of its
@@ -31,8 +34,8 @@ SharedMergeTree, where a sequential read sees every acknowledged insert.
 
 ## Keys and identity
 
-Every key leads with the directory's numeric `(org_id, ns_id)`, except those of `segments`
-and `vectors`, which put the content version ahead of them
+Every key leads with the directory's numeric `(org_id, ns_id)`, except those of `segments`,
+`vectors` and `chunk_terms`, which put the content version ahead of them
 ([Partitions and parts](#partitions-and-parts)).
 Every row carries the identity tuple `org, namespace, agent, user_id, session_id`, `user_id`
 and `session_id` defaulting to `'-'`, and `ins_time DateTime64(3) DEFAULT now64(3)`, which a
@@ -42,6 +45,7 @@ only their ids:
 | Table                     | Holds                                                                                     |
 | ------------------------- | ----------------------------------------------------------------------------------------- |
 | `postings`, `term_df`     | a chunk's terms, and per term the chunk and posting counts; no `ins_time`                 |
+| `chunk_terms`             | a chunk's term ids, their counts in it and its length                                     |
 | `vectors`, `vector_codes` | a chunk's int8 vector of record with its scale and input HMAC, and its sign code and list |
 | `vector_centres`          | a slice's IVF centres per model and generation                                            |
 | `access_principal_groups` | per principal and source, a bitmap of the access-group indexes that name it               |
@@ -60,7 +64,8 @@ rebuilds them on its target.
 | `vector_codes`                                       | ReplacingMergeTree(`ins_time`), `(…, model, list, doc_key, content_version, chunk)`                                                  | the code scan, one list's rows at a time                                                                                                                 |
 | `vector_centres`                                     | MergeTree, `(…, model, generation, level, list)`                                                                                     | the list choice; a row marks a generation complete                                                                                                       |
 | `access_principal_groups`                            | AggregatingMergeTree, `(…, principal, source)`                                                                                       | withholding: `groupBitmap` states and row counts                                                                                                         |
-| `postings`, `term_df`                                | MergeTree `(…, term, bucket, doc_key, content_version, chunk)`; SummingMergeTree `(…, term, bucket)`                                 | the lexical leg, filtered on the posting's access-group index as it scans                                                                                |
+| `postings`, `term_df`                                | MergeTree `(…, term, level, doc_key8, content_version, chunk)`; SummingMergeTree `(…, term, level)`                                  | the lexical leg, filtered on the posting's access-group index as it scans                                                                                |
+| `chunk_terms`                                        | MergeTree, `(content_version, org_id, ns_id, doc_key, chunk)`                                                                        | completion, by key                                                                                                                                       |
 | `access_groups`, `access_members`                    | ReplacingMergeTree, `(…, access_group, bucket)` and `(…, access_group, principal)`                                                   | the head check, joined on the candidates' groups and the caller's principals                                                                             |
 | `sync_entries`                                       | ReplacingMergeTree, `(…, source_id, consumer, scope, map, entry)`                                                                    | a source's sync cursor entries, one row per map and entry                                                                                                |
 | `embed_queue`                                        | ReplacingMergeTree, `(…, doc_key, content_version, chunk, model)`                                                                    | the chunk versions waiting for a vector                                                                                                                  |
@@ -101,36 +106,40 @@ covers its originals with its other rows.
 
 ## Partitions and parts
 
-`heads`, `segments`, `vectors`, `vector_codes`, `postings` and `access_principal_groups`
-are partitioned by `ns_id % 64`, which ClickHouse prunes for `ns_id = X`, an `IN` list and a
-tuple `(org_id, ns_id) IN`, so a namespace's reads open only its partition's parts.
-`document_blobs` takes the same partition. `pass_sets` is partitioned by run, so a finished
-run's keys leave by `DROP PARTITION`, which is not a mutation; its 30-day TTL removes an
-abandoned run's. Every other table is unpartitioned. No table has a projection.
+`heads`, `segments`, `vectors`, `chunk_terms`, `vector_codes`, `postings` and
+`access_principal_groups` are partitioned by `ns_id % 64`, which ClickHouse prunes for
+`ns_id = X`, an `IN` list and a tuple `(org_id, ns_id) IN`, so a namespace's reads open only
+its partition's parts. `document_blobs` takes the same partition. `pass_sets` is partitioned
+by run, so a finished run's keys leave by `DROP PARTITION`, which is not a mutation; its
+30-day TTL removes an abandoned run's. Every other table is unpartitioned. No table has a
+projection.
 
-`heads` and `vectors` write compact parts (`min_bytes_for_wide_part` above any part they
-merge), so a key's check or a candidate's rescoring reads one range of each part, and set
-`enable_block_number_column` and `enable_block_offset_column`: a delete run with
-`lightweight_delete_mode = 'lightweight_update_force'` writes a patch part, which reads
-apply and merges fold in, instead of rewriting a compact part whole. `heads` uses
-granularity 256 and 4 KiB compression blocks; `vectors` granularity 8.
+`heads`, `vectors` and `chunk_terms` write compact parts (`min_bytes_for_wide_part` above
+any part they merge), so a key's check, a candidate's rescoring or its completion reads one
+range of each part, and set `enable_block_number_column` and `enable_block_offset_column`:
+a delete run with `lightweight_delete_mode = 'lightweight_update_force'` writes a patch
+part, which reads apply and merges fold in, instead of rewriting a compact part whole.
+`heads` uses granularity 256 and 4 KiB compression blocks; `vectors` and `chunk_terms`
+granularity 8, so a candidate's keyed read is one small granule. `postings` use granularity
+1,024 and 4 KiB compression blocks: on the lexical leg's statements finer granules read
+fewer rows but cost more CPU a granule.
 
-`segments` and `vectors` lead their keys with `content_version`, which rises with the
-batches that write it, so a merged part holds a run of versions and a key falls in the range
-of about one part. With the document leading, every merged part spans the namespace's
-documents, and a key brackets nearly every part. A version's segments are inserted once, by
-its batch, and never rewritten: a person showing a hidden passage writes a head row. A
-version's rows share the prefix `(content_version, org_id, ns_id, doc_key)` whichever batch
-inserted them, so a statement on `segments` or `vectors` names the versions it reads or
-deletes, and finds every part that holds them: vectors embedded a batch later land in the
-next part, whose range overlaps by those. A bulk insert (a move, a restore) inserts in
-`content_version` order, so the target's parts stay in write order too. A candidate's read
-of `vectors` is one range of its 8-row granule, and of the granule before it too when its
-version's rows start a granule: a granule's range closes on the next mark's key. A
-statement that names only `(org_id, ns_id)` reads every part of its partition. `heads`
-keeps the document after `(org_id, ns_id)`: it is also read by document alone, and the head
-rows a version gets later (its supersession, a metadata change, its erasure) carry its old
-version, so its parts would not stay in write order.
+`segments`, `vectors` and `chunk_terms` lead their keys with `content_version`, which rises
+with the batches that write it, so a merged part holds a run of versions and a key falls in
+the range of about one part. With the document leading, every merged part spans the
+namespace's documents, and a key brackets nearly every part. A version's segments are
+inserted once, by its batch, and never rewritten: a person showing a hidden passage writes a
+head row. A version's rows share the prefix `(content_version, org_id, ns_id, doc_key)`
+whichever batch inserted them, so a statement on `segments`, `vectors` or `chunk_terms`
+names the versions it reads or deletes, and finds every part that holds them: vectors
+embedded a batch later land in the next part, whose range overlaps by those. A bulk insert
+(a move, a restore) inserts in `content_version` order, so the target's parts stay in write
+order too. A candidate's read of `vectors` is one range of its 8-row granule, and of the
+granule before it too when its version's rows start a granule: a granule's range closes on
+the next mark's key. A statement that names only `(org_id, ns_id)` reads every part of its
+partition. `heads` keeps the document after `(org_id, ns_id)`: it is also read by document
+alone, and the head rows a version gets later (its supersession, a metadata change, its
+erasure) carry its old version, so its parts would not stay in write order.
 
 `hold_waits` has no TTL: a done row's keys are read first and every version of each is
 deleted by those keys, so `FINAL` never shows an older waiting version. A delete whose
@@ -147,7 +156,9 @@ through its cache, and the other members cache parts as searches read them. Merg
 4 GiB (`max_bytes_to_merge_at_max_space_in_pool`), so a merge's new and source parts fit
 the cache's headroom. `heads` stops at 8 GiB: a cold head check reads a granule in every
 part whose range brackets its key, and every heads part spans every document, so a full
-shard's partition keeps to a few big parts. `heads` and `vectors` set
+shard's partition keeps to a few big parts. `postings` stop at 128 GiB, so a full shard's
+partition keeps to about 16 parts: the lexical leg reads a range of each term in every part,
+and its cost follows the ranges it reads. `heads` and `vectors` set
 `merge_max_bytes_to_prewarm_cache` to their ceiling and
 `merge_total_max_bytes_to_prewarm_cache` to six merges at it (48 GiB and 24 GiB), so the
 inserting member caches the compact parts it merges.
@@ -300,7 +311,8 @@ matches nothing.
 
 A version's `postings` rows and its `term_df` delta are built in
 `server/knowledge/domain/content_postings.py`, by a writer's batch before it inserts the
-head, and by a restore or a move's rebuild alike.
+head, and by a restore or a move's rebuild alike. The version's `chunk_terms` rows (the
+shard's table, not the cell's `loom.chunk_terms`) hold the same terms by chunk.
 
 A posting is one distinct term of one chunk version. A chunk is split into words as the
 cell's postings split text (`loom.chunk_terms`): lower-cased, between ASCII whitespace and
@@ -310,24 +322,39 @@ its UTF-8, read big-endian, and never 0, which names the corpus row. A posting c
 term's count in the chunk, the chunk's length, the version's access-group index, and the
 chunk's `hidden` flag and passage as the chunk's marks give them with no passage shown; a
 passage a person shows later is a head change and rewrites no posting. Each chunk with a
-term also has one corpus posting: term 0, bucket 0, a count of 0 and the chunk's length. A
+term also has one corpus posting: term 0, level 0, a count of 0 and the chunk's length. A
 chunk that holds a held value's placeholder has no postings, as the cell indexes none, and
 neither does a chunk with no text.
 
-A posting's `bucket` is its BM25 term-frequency weight at a reference length of 200 words:
-which of 16 even steps of the weight's range holds it, 0 the heaviest. It depends on its own
-chunk alone, so a posting never changes bucket as the namespace grows. The reference length
-and the bucket count are part of the stored format, not settings.
+A posting's `level` is its BM25 term-frequency weight at a reference length of 200 words,
+the tf and length factor without the term's IDF, quantized to 10 bits: 1,023 less the one
+of 1,024 even steps of the weight's range that holds it, so a term's postings sort heaviest
+first. It depends on its own chunk alone, so a posting never changes level as the
+namespace grows. The reference length and the level count are part of the stored format,
+not settings.
 
-`term_df` sums signed counts per (term, bucket):
+A posting names its chunk by `doc_key8`, the first 8 bytes of the document's 16-byte key
+read big-endian as a `UInt64` (`content_postings.doc_key8`), with the content version and
+the chunk; every other table keeps the full key `doc_key`. Integer order is the keys' byte
+order, so a table keyed by the full key reads a posting's document as the range of keys that
+start with those bytes (`content_postings.full_keys`), and a range of posting keys is the
+range of full keys between them.
+
+`chunk_terms` holds one row a chunk version: the low 32 bits of each of its term ids
+(`terms`), each term's count in the chunk at the same position (`tfs`) and the chunk's
+length. Completion reads a candidate's row by its key to score the query terms its postings'
+ranges did not reach. It is keyed, partitioned and deleted with its version as `vectors` is,
+at the same granularity.
+
+`term_df` sums signed counts per (term, level):
 
 - `chunks`: the counted chunks that hold the term. A chunk counts when its document is
   namespace-wide (its access group's index is in the bitmap of the namespace's principal of
   all zero bytes), carries no label restriction, and the chunk has `hidden = 0`. A term's
-  document frequency is the sum over its buckets.
+  document frequency is the sum over its levels.
 - `postings`: every posting, counted or not. It sizes the lexical leg's read and never
   enters a score.
-- Term 0, bucket 0 is the corpus row, the count of the corpus postings: `chunks` counts the
+- Term 0, level 0 is the corpus row, the count of the corpus postings: `chunks` counts the
   counted chunks that hold a term and `postings` holds their summed length, so N and the
   average length come from the same rows as the document frequencies.
 
@@ -347,19 +374,26 @@ included: where hidden or labelled documents are many, rankings differ slightly.
 
 ## The lexical leg
 
-Each process caches each namespace's corpus row and each query term's counts on each shard
-for `knowledge_bm25_corpus_ttl_s`, keyed by the shard and the org and namespace ids
-(`server/knowledge/app/content_bm25.py`). A miss reads `term_df` with one statement per
-shard for every namespace of the search the shard holds. A search sums N, the summed length
-and each term's document frequency over the namespaces it reads and the shards that hold
-them, as the cell's BM25 sums each namespace's, and scores the postings of every shard with
-those sums.
+Each process caches each namespace's corpus row and each query term's document frequency and
+its posting counts at a few levels, on each shard for `knowledge_bm25_corpus_ttl_s`, keyed
+by the shard and the org and namespace ids (`server/knowledge/app/content_bm25.py`). The
+levels kept are a term's crossings: each level, heaviest first, where its running count of
+postings reaches a power of two, and its last level, at most 65 however many levels hold
+postings. A miss reads `term_df` with one statement per shard for every namespace of the
+search the shard holds, which sums each term's counts and returns its crossings alone. A
+search sums N, the summed length and each term's document frequency over the namespaces it
+reads and the shards that hold them, as the cell's BM25 sums each namespace's, and scores
+the postings of every shard with those sums.
 
-For each (namespace, term) the leg reads one range of the `postings` key: from bucket 0 down
-to the first bucket where the term's posting counts reach
-`knowledge_content_lexical_postings_per_term`, and in that bucket the document keys up to a
-cut-off. Document keys are uniform hashes, so a cut-off at the share of the key space the
-remaining postings need, a quarter more as margin, reads about that many. A term with fewer
+For each (namespace, term) the leg reads one range of the `postings` key, sized to read
+`knowledge_content_lexical_postings_per_term` postings. At the first kept level where the
+term's running count reaches that many, when the levels before it hold fewer, the range
+reads them and, in that level, the posting keys up to a cut-off. Document keys are uniform
+hashes, so a cut-off at the share of the key space the remaining postings need, a quarter
+more as margin, reads about that many. When the levels before it hold that many or more, the
+count reached it in a level not kept, and the range reads every level before this one: the
+count at the kept level before was below that many, and no power of two lies between it and
+the count before this level, so the range reads fewer than twice as many. A term with fewer
 postings reads them all. A stale count changes only how many postings a range reads, never a
 score. A caller who can read a share of the namespace below
 `knowledge_content_lexical_widen_below_share` reads that setting over its share times as
@@ -400,9 +434,10 @@ so a range's statement reads its postings and the namespace's live heads, and fe
 ranges read the heads fewer times. A heavy term, one with more postings than a range holds
 (the corpus term of a namespace with more chunks than that, a word most chunks hold), is
 left out of its range's statement and read in document-key slices, as many as a range goes
-into its postings. A slice's postings and live heads are both key ranges, so it reads its
-share of each. The slices' counts are summed and what `term_df` holds of the term
-subtracted. The statements' joins and grouping spill to disk past a fixed size.
+into its postings. A slice is a range of posting keys, and of the live heads' full keys that
+start with them, so it reads its share of each. The slices' counts are summed and what
+`term_df` holds of the term subtracted. The statements' joins and grouping spill to disk
+past a fixed size.
 
 A step's corrections are written `knowledge_content_recount_settle_s` after its last read,
 longer than a batch takes from its first row insert until its head insert is acknowledged. A
@@ -461,12 +496,13 @@ The shard tables are named `content.<table>` in the registries:
 - The erasure census lists every one in `CONTENT_SHARD_SUBSTRATES`
   (`server/erasure/store/census.py`) with its namespace predicate on `ns_id`, its user and
   speaker predicates, and no session step. A user's rows of `segments`, `postings`,
-  `vectors` and `vector_codes` are those of the user's heads, read within the org's range of
-  `heads`, since tenants share a shard: postings, vectors and vector codes carry no
-  identity, and a read of `segments` names the versions it reads, as its key leads with
-  them. The cell's residue census never reads them. A namespace's drop deletes its rows from
-  every table but `placement`, whose `dropped` row is not residue: it keeps the namespace's
-  ids from being issued again ([content directory](content-directory.md#ids)).
+  `vectors`, `vector_codes` and `chunk_terms` are those of the user's heads, read within the
+  org's range of `heads`, since tenants share a shard: postings, vectors, vector codes and
+  chunk terms carry no identity, and a read of `segments` names the versions it reads, as
+  its key leads with them. Postings match the heads' keys cut to their first 8 bytes. The
+  cell's residue census never reads them. A namespace's drop deletes its rows from every
+  table but `placement`, whose `dropped` row is not residue: it keeps the namespace's ids
+  from being issued again ([content directory](content-directory.md#ids)).
   `CONTENT_NO_MEMORY_CONTENT` names the tables that hold ids, marks and counts only,
   `hold_waits` and `pass_sets` among them. `content_tables()` takes the rest.
   `document_blobs` takes the predicates of the cell's `loom.document_blobs`: an original's

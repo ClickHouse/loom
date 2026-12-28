@@ -11,12 +11,8 @@ import pytest
 from scripts.gates import helm_compiler_tiers
 from server.observability.problems import COMPILER_TIER_SWITCHES
 
-needs_helm = pytest.mark.skipif(
-    not shutil.which("helm"), reason="needs helm (the CI helm job runs it)"
-)
 
-
-@needs_helm
+@pytest.mark.skipif(not shutil.which("helm"), reason="needs helm (the CI helm job runs it)")
 def test_the_web_pods_switch_every_compiler_tier_off() -> None:
     helm_compiler_tiers.main()
 

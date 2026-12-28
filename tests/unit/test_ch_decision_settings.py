@@ -96,6 +96,7 @@ from server.core.errors import AuthInsufficientError
 from server.core.label_scope import LABEL_READER_MIGRATION, LabelScope
 from server.core.label_scope import ItemRef as LabelItem
 from server.core.store import governance_outbox
+from server.core.vectors.index import access_sets as mirror_ranges
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index import vector_centroids
@@ -198,6 +199,7 @@ from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.domain.speaker_text import PLACEHOLDER
 from server.knowledge.domain.vector_copy import CopyRows
 from server.knowledge.store import (
+    access_sets,
     archive_imports,
     catalog,
     discussion_turns,
@@ -291,6 +293,7 @@ from server.memory.store import (
     label_heads_by_keys,
     label_item_sets,
     label_sets,
+    publication_requests,
     record_query,
     review_gate,
     withheld_writer_keys,
@@ -397,6 +400,23 @@ class _SettingsRecorder:
                 yield chunk
 
         yield body()
+
+
+async def _access_sets_count(client: _SettingsRecorder) -> None:
+    """A turn's count of a mirror's access sets, whose read answers its one row: an
+    aggregate with no GROUP BY, here one that calls for no write."""
+    nothing = {"changed": 0, "counted": 1, "unstamped": 0, "unlisted": 0, "cut": 0, "orphans": []}
+    nothing |= {"zero_rows": 0, "zero_total": 0, "copy_rows": 0}
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
+    ) -> list[dict[str, Any]]:
+        await _SettingsRecorder.query_all(client, sql, params, settings)
+        return [nothing]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", query_all)
+        await access_sets.refresh("acme", "acl-0123456789abcdef01234567", model="m1", ch=client)  # type: ignore[arg-type]
 
 
 async def _label_sets_read() -> None:
@@ -2450,6 +2470,22 @@ async def _placement_target(client: _SettingsRecorder) -> None:
         assert await decision_lineage_write._reread(_PLACING, hit, ()) is not None
 
 
+async def _requests_naming(client: _SettingsRecorder) -> None:
+    """The open publication requests naming a holder, read when its count is above 0:
+    which kept versions its reads admit (`namespace_labels.open_requests_for`)."""
+
+    async def counted(org: str, subject: str) -> int:
+        return 1
+
+    async def spellings(org: str, subject: str) -> list[str]:
+        return [subject]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(namespace_labels, "open_request_count", counted)
+        patch.setattr(namespace_labels, "_spellings", spellings)
+        await namespace_labels.open_requests_for("acme", "h@acme.example")
+
+
 async def _reader_check(client: _SettingsRecorder) -> None:
     """A per-item write's check of a target's readers against its items' lists, past the
     evidence that does not depend on the reader: the batched read of the lists' owners
@@ -2661,6 +2697,22 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "speaker derived gate": _speaker_derived_gate,
     "speaker per-item gate": _speaker_per_item_gate,
     "speaker derived release runners": _speaker_derived_release,
+    # A mirror search's access sets, which decide the key ranges of the copy it reads; the
+    # sets a write finds already written, which it then writes no row of; and a turn's
+    # count, which decides the sets it deletes as holding no copy row.
+    "access_sets.reader_sets": lambda c: mirror_ranges.reader_sets(
+        "acme",
+        ["acl-0123456789abcdef01234567"],
+        ["anyone"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "knowledge.store.access_sets.ensure": lambda c: access_sets.ensure(
+        "acme",
+        "acl-0123456789abcdef01234567",
+        {7: ["anyone"]},
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "knowledge.store.access_sets.refresh": _access_sets_count,
     "speaker added step": _speaker_added_step,
     "person export per-item added rows": _person_export_per_item_added,
     "hold release residue": _hold_release_residue,
@@ -3914,6 +3966,16 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # is a person's kept version, which no write removes in passing.
     "label sets by id": lambda c: namespace_labels.sets_by_id("acme", "c~derived", [7]),
     "label sets holding own rows": _label_sets_holding_own_rows,
+    # The org's open publication requests by holder, which count a holder's requests, and
+    # those naming one holder, whose versions its reads admit.
+    "open publication requests by holder": lambda c: namespace_labels._load_open_requests("acme"),
+    "publication requests naming a holder": _requests_naming,
+    # A row's requests and one request by id, which decide whether a request is opened,
+    # declined, published or withdrawn.
+    "publication requests of a row": lambda c: publication_requests.of_row(
+        "acme", "6f1c2a52-9d4e-4b8a-9c5e-1f2a3b4c5d6e"
+    ),
+    "publication request by id": lambda c: publication_requests.by_id("acme", "r1"),
     "item check mirror owners": lambda c: item_check.check("acme", [_LABEL_ITEM]),
     # Whether a disclosure's caller may publish an item: its collection, document and
     # source's option, read again at the preview and the confirm.

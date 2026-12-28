@@ -1365,10 +1365,10 @@ def test_the_checks_before_the_days_keep_their_answer_for_an_erasure_requested_b
 ) -> None:
     """The age of a request is read last. The record of an erasure requested before the
     days the recovery worker resumes is skipped when the reconcile runs the erasure from
-    the erasure ledger or names it for a new request, that of an org whose legal hold
-    the run did not make again names the hold to place first, and that of a speaker
-    erasure whose preview record is lost says so; one that passes every such check is
-    listed by its age."""
+    the erasure ledger or names it for a new request, that of a user's erasure of an org
+    whose legal hold the run did not make again names the hold to place first, and that
+    of a speaker erasure whose preview record is lost says so; one that passes every such
+    check is listed by its age."""
     started = AT + timedelta(days=300)
     for from_ledger, named, detail in (
         (["e-1"], [], "run from the erasure ledger"),
@@ -1398,7 +1398,8 @@ def test_the_checks_before_the_days_keep_their_answer_for_an_erasure_requested_b
     rows = [_hold(at), _erase(at + timedelta(minutes=1), "e-1")]
     run = _run(_journal(ring, rows), started_at=started)
     assert _replayed(run) == [("legal_holds", "re-issue"), ("erasure.request", "re-issue")]
-    assert run.report.restrictive[1].detail == journal_replay.held_back(run.unplaced, "acme", None)
+    held = journal_replay.held_back(run.unplaced, "acme", "user_id")
+    assert run.report.restrictive[1].detail == held
     assert census.requeued == [] and census.replayed == [] and run.erased == []
     assert run.counts() == {"erasures": 0, "open_erasures": 0, "redactions": 0}
 
@@ -1848,13 +1849,12 @@ def test_a_hold_not_made_again_holds_back_the_erasures_of_its_org(
     ]
     assert [e["id"] for e in run.hold_back(ledger)] == ["l-2", "l-3"]
     assert any(line.startswith("  erasure l-1: legal hold") for line in run.report.checklist)
-    # Each one held back, in the order it was, with its scope type and its completion:
-    # None for an open one.
+    # Each one held back, in the order it was, with its completion: None for an open one.
     assert list(run.held.items()) == [
-        (("acme", "e-running"), ("user_id", at + timedelta(seconds=30))),
-        (("acme", "e-after"), ("user_id", at + timedelta(seconds=90))),
-        (("acme", "l-1"), ("user_id", at)),
-        (("acme", "l-4"), ("user_id", None)),
+        (("acme", "e-running"), at + timedelta(seconds=30)),
+        (("acme", "e-after"), at + timedelta(seconds=90)),
+        (("acme", "l-1"), at),
+        (("acme", "l-4"), None),
     ]
     assert run.replay_owed
 
@@ -1863,9 +1863,9 @@ def test_a_hold_not_made_again_holds_back_the_erasures_of_its_org(
 def test_a_named_erasure_of_an_org_whose_hold_was_not_made_again_is_listed_for_re_issue(
     ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, apply: bool
 ) -> None:
-    """The record of an erasure the reconcile names for a new request, of an org whose
-    legal hold the replay did not make again, is listed for re-issue with the hold to
-    place first, in a dry run and an apply alike: it is not skipped, nothing is queued
+    """The record of a user's erasure the reconcile names for a new request, of an org
+    whose legal hold the replay did not make again, is listed for re-issue with the hold
+    to place first, in a dry run and an apply alike: it is not skipped, nothing is queued
     or run, and the recovery target is not met."""
     census = _Census(monkeypatch)
     _Heads(monkeypatch)
@@ -1880,17 +1880,17 @@ def test_a_named_erasure_of_an_org_whose_hold_was_not_made_again_is_listed_for_r
     assert (erasure.kind, erasure.status, erasure.detail) == (
         "erasure.request",
         "re-issue",
-        journal_replay.held_back(run.unplaced, "acme", None),
+        journal_replay.held_back(run.unplaced, "acme", "user_id"),
     )
     assert hold.record_id in erasure.detail
     assert census.requeued == [] and census.replayed == [] and run.erased == []
     assert run.counts() == {"erasures": 0, "open_erasures": 0, "redactions": 0}
     assert run.exit_code(0) == 3
     # An open one alone: no replay is owed, so a run publishes the documents it holds.
-    assert run.held == {("acme", "e-1"): ("user_id", None)} and not run.replay_owed
-    # Nor is one owed for a completed session erasure held back beside it.
+    assert run.held == {("acme", "e-1"): None} and not run.replay_owed
+    # A completed session erasure of that org beside it is not held back.
     session = {"id": "s-1", "org": "acme", "scope_type": "session", "completed_at": at}
-    assert run.hold_back([session]) == [] and not run.replay_owed
+    assert run.hold_back([session]) == [session] and not run.replay_owed
 
 
 def test_a_ledger_erasure_held_back_lists_its_journal_record_held_back_too(
@@ -1942,8 +1942,76 @@ def test_a_hold_the_run_makes_again_holds_nothing_back(
     run = _run(_journal(ring, rows))
     assert _replayed(run) == [("legal_holds", "held"), ("erasure.request", "applied")]
     assert census.replayed == [("e-after", "clickhouse")]
-    assert run.unplaced == [] and run.hold_back([{"id": "l-1", "org": "acme"}])
+    kept = run.hold_back([{"id": "l-1", "org": "acme", "scope_type": "user_id"}])
+    assert run.unplaced == [] and kept
     assert run.held == {} and not run.replay_owed
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_a_hold_not_made_again_holds_back_no_session_erasure_of_its_org(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, apply: bool
+) -> None:
+    """A session erasure deletes no document and reads no hold. One of an org whose legal
+    hold the replay does not make again is run again under its receipt, or with none left
+    to the recovery worker, as one of any org: the run keeps nothing in `held`, owes no
+    replay and exits 3 for the hold alone. The erasure ledger's session entries of that
+    org, a completed one and an open one, are kept too, with no line for the operator.
+    One with no receipt requested five days before the run's start is listed for re-issue
+    by its age: nothing is queued for it or kept in `held`."""
+    hold = _hold(T0 + timedelta(seconds=30))
+    done = _receipt("e-1", AT + timedelta(minutes=1), scope_type="session")
+    ran = [("e-1", "clickhouse")] if apply else []
+    for receipt, counted in (([done], "erasures"), ([], "open_erasures")):
+        census = _Census(monkeypatch)
+        _Heads(monkeypatch)
+        run = _run(_journal(ring, [hold, _erasure("session", SESSION), *receipt]), apply=apply)
+        assert _replayed(run, apply=apply) == [
+            ("legal_holds", "re-issue"),
+            ("erasure.request", "applied" if apply else "would apply"),
+        ]
+        replayed, requeued = (ran, []) if receipt else ([], ran)
+        assert (census.replayed, census.requeued) == (replayed, requeued)
+        assert run.counts() == {"erasures": 0, "open_erasures": 0, "redactions": 0, counted: 1}
+        assert run.held == {} and not run.replay_owed
+        assert run.exit_code(0) == 3
+        listed = list(run.report.checklist)
+        ledger = [
+            {"id": "l-1", "org": "acme", "scope_type": "session", "completed_at": AT},
+            {"id": "l-2", "org": "acme", "scope_type": "session", "completed_at": None},
+        ]
+        assert run.hold_back(ledger) == ledger
+        assert run.report.checklist == listed and run.held == {}
+    census = _Census(monkeypatch)
+    _Heads(monkeypatch)
+    rows = [hold, _erasure("session", SESSION)]
+    run = _run(_journal(ring, rows), apply=apply, started_at=AT + timedelta(days=5))
+    assert _replayed(run, apply=apply) == [
+        ("legal_holds", "re-issue"),
+        ("erasure.request", "re-issue"),
+    ]
+    assert run.report.restrictive[1].detail == _past_recovery("session")
+    assert census.requeued == [] and run.held == {}
+
+
+@pytest.mark.parametrize("scope_type", ["user_id", "namespace", "namespace_list", "speaker"])
+def test_a_hold_not_made_again_holds_back_an_erasure_of_every_other_scope_type(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, scope_type: str
+) -> None:
+    """Beside a legal hold of its org the replay does not make again, an erasure of a
+    user, a namespace, a namespace list or a speaker is held back: the rule names the
+    hold's record for its scope type, and the erasure ledger's completed entry of that
+    type is listed, not kept, and stays in `held` with its completion time, so a replay
+    is owed."""
+    _Heads(monkeypatch)
+    at = T0 + timedelta(minutes=2)
+    run = _run(_journal(ring, [_hold(at)]))
+    assert _replayed(run) == [("legal_holds", "re-issue")]
+    (hold,) = run.report.restrictive
+    assert hold.record_id in journal_replay.held_back(run.unplaced, "acme", scope_type)
+    completed = at + timedelta(minutes=1)
+    entry = {"id": "l-1", "org": "acme", "scope_type": scope_type, "completed_at": completed}
+    assert run.hold_back([entry]) == []
+    assert run.held == {("acme", "l-1"): completed} and run.replay_owed
 
 
 def test_a_legal_hold_record_after_a_postgres_restore_holds_back_no_erasure(
@@ -2013,7 +2081,7 @@ def test_a_receipt_the_batch_holds_twice_keeps_its_first_body(
     assert _replayed(run) == [("legal_holds", "re-issue"), ("erasure.request", "applied")]
     (entry,) = census.entries
     assert entry["completed_at"] == at - timedelta(seconds=30)
-    assert journal_replay.held_back(run.unplaced, "acme", entry["completed_at"]) == ""
+    assert journal_replay.held_back(run.unplaced, "acme", "user_id", entry["completed_at"]) == ""
 
 
 # -- Postgres heads ------------------------------------------------------------------------

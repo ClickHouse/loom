@@ -570,9 +570,9 @@ GB = 1e9
 # A bound on a chunk row's bytes at their peak: in loom.chunks its 1.6 KB of text and their
 # text index, with no vector of its own; in loom.chunk_ivf its copy row, which holds the
 # vector, 3,072 BFloat16 values (6.1 KB), and their RaBitQ codes (384 bytes) where the
-# column is coded; the vector again in loom.chunk_vectors once an hnsw graph is built;
-# and a table's row again while its final merge rewrites it. And a document's, in both
-# stores, also while they are rewritten.
+# column is coded; the vector again in its document graph table once an hnsw graph is
+# built; and a table's row again while its final merge rewrites it. And a document's, in
+# both stores, also while they are rewritten.
 CHUNK_PEAK_BYTES = 30_000
 DOC_PEAK_BYTES = 3_000
 DISK_STOP_GB = 35.0

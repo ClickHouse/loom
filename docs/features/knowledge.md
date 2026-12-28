@@ -3775,8 +3775,10 @@ states it in `access_rule`, as codes:
 
 - `reason`, on an `unavailable` source: `auth_off` (the deployment requires no sign-in,
   so no reader can be checked) or `mirrored_sources_off`
-  (`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is off, which stops every connected and
-  crawl source and every live read of a source worker's registration). A source
+  (`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is off, or on while [mirror
+  readiness](../architecture/document-sources.md#mirror-readiness) is not green on the
+  answering replica, as during a rolling upgrade; either stops every connected and crawl
+  source and every live read of a source worker's registration). A source
   worker's registration has two more: `worker_copies_off` (a `snapshot` or
   `selected_refresh` registration while `LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED`
   is off, so no copy is written or served; one written earlier stays stored until the
@@ -5167,18 +5169,22 @@ exclusions, its daily budget and whether that is the deployment's, its quiet per
 while its switch is on, what it spent in the current UTC day, the documents queued for
 the next day's budget and pending, and whether its stored documents are still being
 found (`discovering`); a source whose switch is off answers 0 and false for them, and
-costs no read. Of those sources, one whose documents are never mined answers
-`not_mined`, the sentence that says why: a client reads it first, since the view's other
-fields are left at their zero values. A failed read of the spend or of the discovery
-state leaves its figures at 0 and names `mining_unread` in `degraded`. A failed read of
-the mail sources' cards leaves the `origin` and `default_reason` of a source assigned to
-a worker subject empty, since its card's shape decides its origin, and names
-`mining_unread`, or `mailboxes_unread` to a namespace administrator. A switch sent to
-a source assigned to a worker subject, by `knowledge.source.update` or a later
-`knowledge.source.worker_assign`, stores `set_by_admin` with it, and one the source
-holds already writes nothing and keeps its reason. A native source's switch lives apart
-from its mining options, so an update of it stores no reason: a default whose value the
-switch no longer has reads `set_by_admin`.
+costs no read. A Slack source that mines also answers `pending_notice` while some of its
+read channels wait for a notice that says a language model reads them: how many
+(`count`), their ids (`channels`, each listed in the source's `channels` with status
+`mining_pending_notice`) and the SHA-256 of the source's `notice`, the one to post in
+each, which a confirmation sends as `expected_notice_sha256`; it is left out when none
+waits. Of those sources, one whose documents are never mined answers `not_mined`, the
+sentence that says why: a client reads it first, since the view's other fields are left
+at their zero values. A failed read of the spend or of the discovery state leaves its
+figures at 0 and names `mining_unread` in `degraded`. A failed read of the mail sources'
+cards leaves the `origin` and `default_reason` of a source assigned to a worker subject
+empty, since its card's shape decides its origin, and names `mining_unread`, or
+`mailboxes_unread` to a namespace administrator. A switch sent to a source assigned to a
+worker subject, by `knowledge.source.update` or a later `knowledge.source.worker_assign`,
+stores `set_by_admin` with it, and one the source holds already writes nothing and keeps
+its reason. A native source's switch lives apart from its mining options, so an update of
+it stores no reason: a default whose value the switch no longer has reads `set_by_admin`.
 
 `loom knowledge source inspect` prints the view in the lines the source card shows,
 from one set of cases both read (`sdk/testdata/mining_view_lines.json`):
@@ -5197,7 +5203,15 @@ administrator also turns the switch there, sets the budget and the quiet period 
 either back to the deployment's default with **Use the deployment default**, and reaches
 the budget's field from a queued line's **Raise the budget**. A switch that rewrites a
 Slack source's notice shows the new notice and, when mining was turned on, a link to the
-channels that wait for it.
+channels that wait for it. Otherwise the line "Waiting for the mining notice: N channels"
+counts them, for the place's administrator as a link to the source's **Channels waiting
+for their notice**, where they are confirmed.
+
+The mining worker and `loom decisions extract` read one answer, from the source's stored
+channels, to whether a model may read a Slack document's words: not for a document of a
+channel whose members were told a notice without mining, of a channel the source records
+no entry for, or whose address names no channel. A document of any other kind needs no
+notice.
 
 #### A conversation's decisions
 
@@ -5826,22 +5840,22 @@ reads its copies in `config.audience`, or the add answers `BAD_CONFIG` reason
   participant the store gives an email for. Any scope takes an audience, `namespace` by
   default; only an account scope must name one. A participants audience needs the
   `meeting:read:list_past_participants:admin` scope (`participants_scope_required`
-  otherwise, at add, at an update of its config and at a rotation of its credential)
-  and mirrored sources on with sign-in required (`mirrored_sources_off` otherwise). Its
-  copies live in the namespace's [mirror](../architecture/document-sources.md#the-mirror),
-  each stored at its address followed by `#<source id>`, so two such sources keep their
-  own copy of a meeting, each read by its own audience. A meeting whose participants the
-  store does not answer, such as one past the store's report window, gets a list of its
-  host and the source's groups alone: the host is the user a scope found the meeting
-  for, while an `ids` scope looks up no host, so its copy is read by nobody. The turn
-  counts such copies in `participants_unknown`, kept with its other counts under the
-  mirror, since a namespace reader is shown no count of copies they may not read. An
-  `ids` scope lists the instances started since its last complete listing, as a
-  namespace-audience one does. A person the attribution opt-out covers leaves the
-  transcript's turn map, while their email stays on the copy's access list: the list
-  says who may read the copy, not who is named in it. A meeting's summary
-  (`summaries: true`) takes its transcript's list, at its summary address followed by
-  the same suffix.
+  otherwise, at add, at an update of its config and at a rotation of its credential) and
+  mirrored sources on and ready with sign-in required (`mirrored_sources_off`
+  otherwise). Its copies live in the namespace's
+  [mirror](../architecture/document-sources.md#the-mirror), each stored at its address
+  followed by `#<source id>`, so two such sources keep their own copy of a meeting, each
+  read by its own audience. A meeting whose participants the store does not answer, such
+  as one past the store's report window, gets a list of its host and the source's groups
+  alone: the host is the user a scope found the meeting for, while an `ids` scope looks
+  up no host, so its copy is read by nobody. The turn counts such copies in
+  `participants_unknown`, kept with its other counts under the mirror, since a namespace
+  reader is shown no count of copies they may not read. An `ids` scope lists the
+  instances started since its last complete listing, as a namespace-audience one does. A
+  person the attribution opt-out covers leaves the transcript's turn map, while their
+  email stays on the copy's access list: the list says who may read the copy, not who is
+  named in it. A meeting's summary (`summaries: true`) takes its transcript's list, at
+  its summary address followed by the same suffix.
 - **Groups.** A participants audience takes up to 20 `audience_groups`, given as group
   emails, which go on each copy's list; a change to them reaches every stored copy at
   the next turn that opens the meeting store. Loom cannot tell a group's email from a

@@ -21,6 +21,7 @@ import type {
   RequestOpts,
   VerifyResult,
 } from "../api";
+import type { Withheld } from "./labels";
 
 /** Where a page of the list starts and what follows it, profile rows included: its first row
  *  and the next page's. */
@@ -282,33 +283,54 @@ interface SetResult extends MemoryWriteReceipt {
   next?: string;
   /** Said when the namespace keeps conversation records, which hold what the person typed. */
   recorded_conversation_note?: string;
+  /** Set on a write drawn from restricted items that not every reader of its target reads:
+   *  `kept_in` names where it was kept. Absent from a server a release behind. */
+  withheld?: Withheld | null;
+  /** How many readers of the target the items' lists leave out of a labelled write. */
+  withheld_from_readers?: number | null;
+}
+
+/** What `setMemory` takes beside the row's identity, key and value. */
+export interface SetMemoryOpts {
+  tags?: string[];
+  memoryType?: MemoryListEntry["memory_type"];
+  /** Seconds until the memory expires (auto-tombstone). Omit / pass
+   *  null for "never expire". */
+  ttlSeconds?: number | null;
+  /** Force expires_at=NULL on the new row, overriding any per-tag
+   *  retention default. Used by the "Never expire" affordance on a row
+   *  that already has an inherited expiry. */
+  clearExpiry?: boolean;
+  /** Server-enforced cap on the stringified value. The write path is
+   *  write-through, so callers editing a capped row must read the
+   *  current char_limit and pass it back. 422 CHAR_LIMIT_EXCEEDED on
+   *  overflow. */
+  charLimit?: number | null;
+  /** Keep the note in the caller's own namespace, where nobody on the team reads it. */
+  private?: boolean;
+  /** Ask for review even when allowed to publish directly. Never replace a pending proposal. */
+  proposed?: boolean;
+  /** Store a write drawn from restricted items for the readers its items admit, never kept
+   *  in the writer's own scope. */
+  labelled?: boolean;
 }
 
 export async function setMemory(
   id: Identity,
   key: string,
   value: unknown,
-  opts: {
-    tags?: string[];
-    memoryType?: MemoryListEntry["memory_type"];
-    /** Seconds until the memory expires (auto-tombstone). Omit / pass
-     *  null for "never expire". */
-    ttlSeconds?: number | null;
-    /** Force expires_at=NULL on the new row, overriding any per-tag
-     *  retention default. Used by the "Never expire" affordance on a row
-     *  that already has an inherited expiry. */
-    clearExpiry?: boolean;
-    /** Server-enforced cap on the stringified value. The write path is
-     *  write-through, so callers editing a capped row must read the
-     *  current char_limit and pass it back. 422 CHAR_LIMIT_EXCEEDED on
-     *  overflow. */
-    charLimit?: number | null;
-    /** Keep the note in the caller's own namespace, where nobody on the team reads it. */
-    private?: boolean;
-    /** Ask for review even when allowed to publish directly. Never replace a pending proposal. */
-    proposed?: boolean;
-  } = {},
+  opts: SetMemoryOpts = {},
 ): Promise<SetResult> {
+  return post<SetResult>("/v1/memory.set", memorySetBody(id, key, value, opts));
+}
+
+/** The body `setMemory` sends: a dry run, or a disclosure, of the same write sends it too. */
+export function memorySetBody(
+  id: Identity,
+  key: string,
+  value: unknown,
+  opts: SetMemoryOpts = {},
+): Record<string, unknown> {
   const body: Record<string, unknown> = {
     ...id,
     memory_key: key,
@@ -334,7 +356,8 @@ export async function setMemory(
     body.proposed = true;
     body.if_match_sha256 = "absent";
   }
-  return post<SetResult>("/v1/memory.set", body);
+  if (opts.labelled) body.per_item_outcome = "labelled";
+  return body;
 }
 
 /** Move the caller's own private note to the team's namespace `team`, whose every reader then
@@ -383,13 +406,16 @@ export function rowIdentity(
 }
 
 /** The `source_trace` prefixes the server writes itself and refuses from a caller
- *  (`server.memory.domain.delete_marks.caller_trace`). */
+ *  (`server.memory.domain.delete_marks.caller_trace`), but for the set-aside prefix and
+ *  the move marker, which no served row carries. */
 const RESERVED_TRACES = [
   "memory.delete_version:",
   "memory.withdraw_version:",
   "copy_rule:",
   "correction:",
+  "amend:",
   "decision_cascade:",
+  "live.proven:",
 ];
 
 /** The fields of a row read with `getMemory` that a write of a new version of it sends

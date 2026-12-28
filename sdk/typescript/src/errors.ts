@@ -160,10 +160,9 @@ export class ValidationError extends LoomError {}
 export class SecretRefused extends ValidationError {}
 /**
  * 422 VALIDATION_FAILED whose `reason` refuses a write for the label the server would store
- * it under (`derivation_required`, `derivation_unknown`, `derived_from_mirror`,
- * `label_too_wide`, `per_item_label_over_limit`): nothing was stored. `namespaces` names the
- * namespaces the write read, as the body lists them; empty when it names none. A
- * `per_item_label_over_limit` body names its `cause` and `next_step` in `detail`.
+ * it under: nothing was stored. `namespaces` names the namespaces the write read, as the
+ * body lists them; empty for a refusal that names none, such as a per-item or disclosure
+ * refusal.
  */
 export class LabelRefused extends ValidationError {
   get namespaces(): readonly string[] {
@@ -194,14 +193,15 @@ export class DelegationRequired extends AuthError {
 
   /**
    * What `console.log` and `util.inspect` show, short of `customInspect: false`: the
-   * error, with no getter read.
+   * error, with no getter read. `depth` is what remains below this value, where
+   * `options.depth` is the caller's whole depth.
    */
   [Symbol.for("nodejs.util.inspect.custom")](
-    _depth: number,
+    depth: number,
     options: object,
     inspect: (value: unknown, options: object) => string,
   ): string {
-    return inspect(this, { ...options, getters: false, customInspect: false });
+    return inspect(this, { ...options, depth, getters: false, customInspect: false });
   }
 }
 /** 404: the memory, document or namespace is not there. */

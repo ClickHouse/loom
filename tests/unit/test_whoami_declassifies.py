@@ -1,16 +1,25 @@
 """`whoami.declassifies`: true only for a caller with labelled outputs to review, never for
 every admin and never under the bot rules; false, never a failed `whoami`, while a read it
-needs fails."""
+needs fails. `whoami.publication_requests`: the open publication requests naming the caller,
+counted from the org's map of them, which is read once until a request opens or its kind's
+watermark moves, never counted into `declassifies`, and never read past a count of 0 when a
+read asks which rows the requests let in; the requests naming the caller are checked side by
+side."""
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server.auth import authz, namespace_labels, sharing
-from server.auth.namespace_labels import NamespaceLabelFacts, ReviewNames
+from server.auth.context import set_current_auth
+from server.auth.jwt import AuthInfo
+from server.auth.namespace_labels import NamespaceLabelFacts, OpenRequest, ReviewNames
+from server.core import ch, grant_cache
 from server.operations.base import Role
 
 
@@ -106,3 +115,137 @@ async def test_the_orgs_review_names_are_read_once_per_grant_poll(
     for _ in range(3):
         assert await namespace_labels.declassifies(AUTH) is True  # type: ignore[arg-type]
     assert loads == ["acme"]
+
+
+@pytest.fixture
+def requests(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
+    """The org's open requests by holder (`held`), with each read of that map counted
+    (`loads`), and the caller's spellings."""
+    state: dict[str, Any] = {"held": {}, "loads": 0}
+
+    async def load(org: str) -> dict[str, frozenset[str]]:
+        state["loads"] += 1
+        return dict(state["held"])
+
+    async def spellings(org: str, subject: str) -> list[str]:
+        return [subject, f"{subject}@example.com"]
+
+    monkeypatch.setattr(namespace_labels, "_load_open_requests", load)
+    monkeypatch.setattr(namespace_labels, "_spellings", spellings)
+    grant_cache.clear()
+    yield state
+    grant_cache.clear()
+
+
+async def test_publication_requests_counts_those_naming_the_caller_and_not_declassifies(
+    world: dict[str, Any], requests: dict[str, Any]
+) -> None:
+    world["reach"] = {("t", Role.WRITER): True, ("t", Role.VIEWER): True}
+    requests["held"] = {"ana@example.com": frozenset({"q1"}), "bea": frozenset({"q2"})}
+    assert await namespace_labels.publication_requests(AUTH) == 1  # type: ignore[arg-type]
+    assert await namespace_labels.declassifies(AUTH) is False  # type: ignore[arg-type]
+
+
+async def test_the_org_map_is_read_once_until_a_request_opens(
+    world: dict[str, Any], requests: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inserted: list[Any] = []
+
+    class Client:
+        async def insert(self, table: str, rows: Any, **_: Any) -> None:
+            inserted.append((table, [r["kind"] for r in rows]))
+
+    monkeypatch.setattr(ch, "get_client", lambda: Client())
+    # No poll runs: the mark of every kind is None, and only this process's change drops it.
+    monkeypatch.setattr(grant_cache, "_writes", lambda org, kind: None)
+    for _ in range(3):
+        assert await namespace_labels.publication_requests(AUTH) == 0  # type: ignore[arg-type]
+    assert requests["loads"] == 1
+    grants_before = grant_cache._generation[("acme", grant_cache.GRANTS)]
+    requests["held"] = {"ana": frozenset({"q1"})}
+    await grant_cache.changed("acme", kind=namespace_labels.PUBLICATION_REQUESTS)
+    assert await namespace_labels.publication_requests(AUTH) == 1  # type: ignore[arg-type]
+    assert requests["loads"] == 2
+    # The open moves its own kind's watermark and drops no grant map.
+    assert inserted == [("loom.acl_versions", [namespace_labels.PUBLICATION_REQUESTS])]
+    assert grant_cache._generation[("acme", grant_cache.GRANTS)] == grants_before
+
+
+async def test_zero_under_the_bot_rules_and_while_the_map_cannot_be_read(
+    world: dict[str, Any], requests: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    requests["held"] = {"ana": frozenset({"q1"})}
+    monkeypatch.setattr(namespace_labels, "_bot_of", lambda auth: "sa:bot")
+    assert await namespace_labels.publication_requests(AUTH) == 0  # type: ignore[arg-type]
+    monkeypatch.setattr(namespace_labels, "_bot_of", lambda auth: "")
+
+    async def unreadable(org: str) -> Any:
+        raise RuntimeError("the store cannot be read")
+
+    monkeypatch.setattr(namespace_labels, "_load_open_requests", unreadable)
+    assert await namespace_labels.publication_requests(AUTH) == 0  # type: ignore[arg-type]
+
+
+async def test_a_caller_named_in_no_request_reads_no_request_row(
+    world: dict[str, Any], requests: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_client() -> Any:
+        raise AssertionError("a caller named in no request issues no request statement")
+
+    async def check(org: str, request: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(ch, "get_client", no_client)
+    monkeypatch.setattr(namespace_labels, "_request_check", check)
+    set_current_auth(
+        AuthInfo(
+            subject="ana",
+            org="acme",
+            namespaces=("t",),
+            roles=(Role.VIEWER,),
+            is_service_account=False,
+        )
+    )
+    try:
+        assert await namespace_labels.requested_rows("acme") == {}
+        assert requests["loads"] == 1
+    finally:
+        set_current_auth(None)
+
+
+# Fails when the requests naming the caller are checked one after another, each waiting for
+# the reads of the one before, or when a request the caller no longer passes is kept.
+async def test_the_requests_naming_the_caller_are_checked_side_by_side(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    found = [OpenRequest(f"q{n}", "t~derived", f"m{n}", 7, "c" * 64, "t", "x", 0) for n in range(3)]
+    started: list[str] = []
+    every_one = asyncio.Event()
+
+    async def open_requests_for(org: str, subject: str) -> list[OpenRequest]:
+        return found
+
+    async def check(org: str, request: OpenRequest) -> bool:
+        started.append(request.request_id)
+        if len(started) == len(found):
+            every_one.set()
+        await asyncio.wait_for(every_one.wait(), timeout=5)
+        return request.request_id != "q1"
+
+    monkeypatch.setattr(namespace_labels, "open_requests_for", open_requests_for)
+    monkeypatch.setattr(namespace_labels, "_request_check", check)
+    set_current_auth(
+        AuthInfo(
+            subject="ana",
+            org="acme",
+            namespaces=("t",),
+            roles=(Role.VIEWER,),
+            is_service_account=False,
+        )
+    )
+    try:
+        got = await namespace_labels.requested("acme")
+    finally:
+        set_current_auth(None)
+    assert [r.request_id for r in got.requests] == ["q0", "q2"]
+    assert set(got.rows) == {"t~derived"} and len(got.rows["t~derived"]) == 2

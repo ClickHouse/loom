@@ -500,9 +500,13 @@ def test_a_grants_only_bots_branch_name_is_refused_as_given_on_both(
     answers = []
     for name in ("kj@26.7", "kj@26.9"):
         r = _http(probe, "courier", name)
-        assert r.status_code == 403 and r.json()["detail"]["code"] == "AUTH_INSUFFICIENT", r.text
+        detail = r.json()["detail"]
+        assert r.status_code == 403 and detail["code"] == "AUTH_INSUFFICIENT", r.text
         out = _mcp(probe, "courier", name)
-        assert out["isError"] and out["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
+        said = out["structuredContent"]
+        assert out["isError"] and said["code"] == "AUTH_INSUFFICIENT"
+        # The bot's refusal, not an index's: its reason on both transports.
+        assert detail["reason"] == said["reason"] == "grants_only"
         answers.append((r.json(), out))
     assert answers[0] == answers[1]
     assert probe["authz"] == [] and probe["ran"] == []
@@ -729,6 +733,7 @@ def test_the_mcp_screen_refuses_a_vector_search_tools_unchecked_branch_with_the_
     assert refused is not None
     body = refused["result"]["structuredContent"]
     assert (body["code"], body.get("reason")) == (gates.ROLE_REFUSAL_CODE, "NO_REPO_ACCESS")
+    assert body["retry"] is False  # the plane's refusal, whether or not the check ran
     assert args["namespace"] == "kj@26.7" and ledgered == [(gates.ROLE_REFUSAL_CODE, True)]
     # The refusal HTTP answers with that code (`http._resolve_branch_name`).
     op = mcp_call.TOOLS_BY_NAME[tool]

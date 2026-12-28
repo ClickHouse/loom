@@ -398,6 +398,8 @@ export const nowRestsOn = (keys: string[]) => `Now rests on ${keys.join(", ")}`;
 export const savedLine = (moved: string[]) => (moved.length ? `${nowRestsOn(moved)}; saved` : "Saved");
 export const editNotSaved = (keys: string[], reason: string) =>
   `${nowRestsOn(keys)}; your edit was not saved: ${reason}`;
+/** A Publish of an edit closed unpublished after its confirm re-pointed edges, which stand. */
+export const editNotPublished = (keys: string[]) => `${nowRestsOn(keys)}; your edit was not published`;
 
 // The drawer's status line and Links section, and its Rests on… control.
 export const SUPERSEDED_BY = "Superseded by ";

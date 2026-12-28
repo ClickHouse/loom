@@ -62,9 +62,9 @@ pub enum ErrorKind {
     /// `VALIDATION_FAILED`, or HTTP 400 or 422 without a known code.
     Validation,
     /// `VALIDATION_FAILED` whose reason refuses a write for the label the server would
-    /// store it under (`derivation_required`, `derivation_unknown`, `derived_from_mirror`,
-    /// `label_too_wide`, `per_item_label_over_limit`): nothing was stored.
-    /// [`ApiError::namespaces`] names the namespaces the write read.
+    /// store it under: nothing was stored. [`ApiError::namespaces`] names the namespaces
+    /// the write read; empty for a refusal that names none, such as a per-item or
+    /// disclosure refusal.
     LabelRefused,
     /// `AUTH_INVALID`, `AUTH_INSUFFICIENT`, or HTTP 401 or 403 without a known code.
     Auth,

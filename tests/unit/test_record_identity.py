@@ -447,8 +447,8 @@ def _vendor_records(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[KeptCH, list[LabelScope]]:
     """`loom.memory` and the record tables, conflicts included, on clickhouse-local under
-    the ClickHouse authority, a vendor schema of an identity `name` and a `rating`, and the label scope
-    every read takes, `reader[0]`: the plain filter until a test narrows it."""
+    the ClickHouse authority, a vendor schema of an identity `name` and a `rating`, and the
+    label scope every read takes, `reader[0]`: the plain filter until a test narrows it."""
     from server.memory.app import past_time, past_time_records
     from server.memory.app import records as h
 
@@ -509,7 +509,7 @@ async def _rated(rating: str) -> Any:
     )
 
 
-async def _served(record_ids: list[str], *, as_of: datetime | None = None) -> list[str]:
+async def _served(*, as_of: datetime | None = None) -> list[str]:
     """The ids memory.record.query serves of the vendor schema, at the world time `as_of`
     when one is given."""
     from server.memory.api.models_records import MemoryRecordQueryInput
@@ -538,6 +538,23 @@ async def _history(record_ids: list[str]) -> list[tuple[str, str]]:
     )
 
 
+def _writer_reads(
+    kept: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> list[tuple[str, dict[str, Any]]]:
+    """Each statement, with its parameters, that `kept` is sent from here on to read the
+    writers of the records a read asks (`record_query.hidden_records`)."""
+    sent: list[tuple[str, dict[str, Any]]] = []
+    query_all = kept.query_all
+
+    async def recorded(sql: str, params: dict[str, Any] | None = None, **kw: Any) -> list[Any]:
+        if "identity_agent AS agent" in sql:
+            sent.append((sql, dict(params or {})))
+        return await query_all(sql, params, **kw)
+
+    monkeypatch.setattr(kept, "query_all", recorded)
+    return sent
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.parametrize("deleted", [False, True], ids=["live row", "deleted row"])
 async def test_a_reader_a_removal_leaves_out_reads_no_version_of_a_record_written_over(
@@ -554,13 +571,13 @@ async def test_a_reader_a_removal_leaves_out_reads_no_version_of_a_record_writte
     first, second = await _rated("4"), await _rated("5")
     assert second.superseded_record_id == first.record_id
     ids = [first.record_id, second.record_id]
-    assert await _served(ids) == [second.record_id]
+    assert await _served() == [second.record_id]
     assert await _history(ids) == sorted(
         [(first.record_id, "active"), (first.record_id, "superseded")]
         + [(second.record_id, "active")]
     )
     reader[0] = _LACKING
-    assert await _served(ids) == []
+    assert await _served() == []
     assert await _history(ids) == []
 
 
@@ -573,21 +590,30 @@ async def test_a_removal_the_writers_row_takes_after_its_record_hides_the_active
     there, which carries no removal, then a newer version of that row, live or deleted,
     that carries one. Neither record stores the removal, yet memory.record.query, at
     present and at a world time, and memory.record.history serve a reader who does not
-    hold it nothing of the key's active record: they judge it by its writer's row too. The
-    record the second write superseded is judged by the label it was written with, as a
-    closed version is under Postgres, so its history is still served. Fails when the
-    active record is judged by its own label alone, which serves it to a reader its
-    writer's row now hides until the key's next record write."""
+    hold it nothing of the key's active record: they judge it by its writer's row too, and
+    each record query reads the records' writers by the schema and keys of its page, the
+    table's sort key. The record the second write superseded is judged by the label it was
+    written with, as a closed version is under Postgres, so its history is still served.
+    Fails when the active record is judged by its own label alone, which serves it to a
+    reader its writer's row now hides until the key's next record write, or when a record
+    query reads the writers without the schema or the keys, which reads the namespace's
+    or the schema's whole range of records."""
     kept, reader = _vendor_records(tmp_path, monkeypatch)
     await kept.insert("loom.memory", [_writer_row(1)])
     first, second = await _rated("4"), await _rated("5")
     await kept.insert("loom.memory", [_writer_row(2, (_REMOVAL,), deleted=deleted)])
     ids, later = [first.record_id, second.record_id], datetime(2100, 1, 1)
     superseded = [(first.record_id, "active"), (first.record_id, "superseded")]
-    assert await _served(ids) == await _served(ids, as_of=later) == [second.record_id]
+    assert await _served() == await _served(as_of=later) == [second.record_id]
     assert await _history(ids) == sorted([*superseded, (second.record_id, "active")])
     reader[0] = _LACKING
-    assert await _served(ids) == await _served(ids, as_of=later) == []
+    sent = _writer_reads(kept, monkeypatch)
+    assert await _served() == await _served(as_of=later) == []
+    keyed = [(p.get("schema"), p.get("memory_keys")) for _, p in sent]
+    assert keyed == [("vendor", ["vendor:x"])] * 2
+    for sql, _ in sent:
+        assert "schema_name = {schema:String}" in sql
+        assert "memory_key IN {memory_keys:Array(String)}" in sql
     assert await _history(ids) == sorted(superseded)
 
 
@@ -612,8 +638,7 @@ async def test_the_writer_row_check_reads_only_for_a_narrowing_scope_and_answers
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
             sent.append(sql)
             if "FROM loom.memory_records" in sql:
-                at = {"namespace": "n", "user_id": "-", "session_id": "-", "memory_key": "vendor:x"}
-                return [{"rid": r, "identity_agent": a, **at} for r, a in writers.items()]
+                return [_writer_row(1) | {"rid": r, "agent": a} for r, a in writers.items()]
             return [
                 _writer_row(1, tuple(removals[k[2]])) | {"agent": k[2]}
                 for k in params["keys"]
@@ -627,12 +652,13 @@ async def test_the_writer_row_check_reads_only_for_a_narrowing_scope_and_answers
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(label_scope, "_loader", load)
-    asked = [hidden.upper(), kept, rowless.replace("-", "")]
+    spelled = [hidden.upper(), hidden.replace("-", "")]
+    asked = [*spelled, kept, rowless]
     client: Any = _WriterCH()
     assert await record_query.hidden_records("o", "n", asked, ch=client) == set()
     assert sent == []
     reader[0] = _LACKING
-    assert await record_query.hidden_records("o", "n", asked, ch=client) == {hidden.upper()}
+    assert await record_query.hidden_records("o", "n", asked, ch=client) == set(spelled)
     assert len(sent) == 2
 
 

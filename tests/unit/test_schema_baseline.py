@@ -609,6 +609,9 @@ def test_the_journal_files() -> None:
         "490_decision_mining_spend.sql",
         "491_namespace_mine_uploads.sql",
         "492_memory_scope_builds.sql",
+        "493_publication_requests.sql",
+        "494_citation_credits_reserved_names.sql",
+        "495_vector_access_sets.sql",
     ]
 
 
