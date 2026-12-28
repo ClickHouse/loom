@@ -3479,7 +3479,10 @@ fetch's documents and their links, a query's or a live call's rows. `--json` pri
   and `result`, its op's answer. A search part's coverage is its op's; a `live` part's
   result is its call's entry less `id`, `status`, `reason` and `receipt`. The
   `live.query` reply's coverage leg of the call counts the items its parts answered as
-  its `hits`, so a call whose parts found some is no empty result.
+  its `hits`, so a call whose parts found some is no empty result. When the audience cut
+  a `live` part, that leg reads `partial` with reason `audience`, or `skipped` with it
+  when no part answered, so `asker_note` on the reply tells the asker; the call keeps its
+  own status.
 - **The reply budget.** Each part runs under an equal share of the call's reply budget,
   at least 2,000 characters. The entry then fits the call's share: while it is longer,
   the result of the last part that still holds one is left out (`result` null,

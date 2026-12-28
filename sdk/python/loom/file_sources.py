@@ -24,6 +24,7 @@ from loom import (
     file_checked_arguments,
     file_class_choices,
     file_class_operands,
+    file_encoders,
     file_field_writes,
     file_generators,
     file_java_conditions,
@@ -816,6 +817,8 @@ def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) ->
         return bool(_locations(query, paths[:1])) and can_emit(query)
     if needs_copy(query, catalog):
         return bool(_locations(query, paths[:1])) and can_copy(query, catalog)
+    if (encoding := file_encoders.paths(catalog, query)) is not None:
+        return bool(encoding)
     if (building := file_path_builders.paths(catalog, query)) is not None:
         return bool(building)
     if (sequence := sequence_paths(catalog, query)) is not None:
@@ -1214,6 +1217,7 @@ def source_catalog(
         _branches=branches(catalog, verified, lambda s: _cached_terms(s, memo), _digest),
         _bounds=MappingProxyType(field_bounds(catalog, verified)),
         _sequences=MappingProxyType(sequence_sites(catalog, python_files, trees)),
+        _encoders=file_encoders.sites(catalog, python_files, trees),
         _cached_filters=file_cached_filters.sites(catalog, python_files, trees),
         _class_choices=file_class_choices.sites(catalog, python_files, trees),
         _generators=file_generators.sites(catalog, python_files, trees, _terms),
@@ -1752,6 +1756,7 @@ class SourceCatalog:
     _interfaces: Mapping[str, Interface] = field(repr=False)
     _orders: Mapping[OrderSite, frozenset[bytes]] = field(repr=False)
     _sequences: Mapping[str, str] = field(repr=False)
+    _encoders: tuple[file_encoders.Site, ...] = field(repr=False)
     _cached_filters: tuple[file_cached_filters.Site, ...] = field(repr=False)
     _generators: tuple[file_generators.Site, ...] = field(repr=False)
     _hooks: Mapping[str, tuple[str, str]] = field(repr=False)
@@ -2213,6 +2218,8 @@ class SourceCatalog:
         if self._generators and (forward := file_generators.request(query, _terms)):
             if (paths := forward.paths(self._generators)) is not None:
                 return _locations(query, paths)
+        if (encoding := file_encoders.paths(self.catalog, query, self._encoders)) is not None:
+            return encoding
         if cached := file_cached_filters.request(query, _terms):
             return _locations(query, cached.paths(self._cached_filters))
         if (

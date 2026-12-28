@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
 
-from loom import file_class_operands, file_path_builders
+from loom import file_class_operands, file_encoders, file_path_builders
 from loom.file_annotations import names_annotation
 from loom.file_callback_recovery import needs_recovery
 from loom.file_class_questions import request as class_question
@@ -343,6 +343,8 @@ class FileCatalog:
 
     def _before_source(self, query: str) -> tuple[str, ...]:
         # Names alone cannot verify a path operand or a constructor's actions.
+        if file_encoders.paths(self, query) is not None:
+            return ()
         if file_path_builders.needs_join(self, query):
             return ()
         paths = self.shortlist(query, expected_commit=self.commit)
