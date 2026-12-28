@@ -210,9 +210,10 @@ export async function appendCited(appends, post, derivation, startBy = Infinity)
 /** Failure codes of a request that never reached the server: a connect that
  *  failed (refused, or a host or network unreachable or down), a failed name
  *  lookup, a send the off-record gate or the session rule held, no token, a
- *  post that threw before sending (an invalid endpoint), or a server URL or
- *  header Node refused before opening a connection (a base URL with no scheme,
- *  a header value with a newline or none). */
+ *  post that threw before sending (an invalid endpoint), a resend's post left
+ *  unsent because it could not end before the flusher's exit, or a server URL
+ *  or header Node refused before opening a connection (a base URL with no
+ *  scheme, a header value with a newline or none). */
 export const UNREACHED_CODES = new Set([
   "ECONNREFUSED",
   "ENOTFOUND",
@@ -225,6 +226,7 @@ export const UNREACHED_CODES = new Set([
   "SESSION_PROTECTED",
   "NO_TOKEN",
   "CLIENT_ERROR",
+  "TOO_LATE",
   "ERR_INVALID_URL",
   "ERR_INVALID_PROTOCOL",
   "ERR_INVALID_CHAR",
@@ -311,6 +313,9 @@ export function reasonOf(res) {
 
 /** The answer of a post that threw before it was sent. */
 const CLIENT_ERROR = { status: 0, body: null, code: "CLIENT_ERROR" };
+/** The answer of a resend's post left unsent because it could not end before the
+ *  flusher's exit (resendHeld's `startBy`). */
+const TOO_LATE = { status: 0, body: null, code: "TOO_LATE" };
 /** The answer of a post held behind an earlier write of its op, unsent: kept to go
  *  in its turn, so its outcome is unknown and its cursor stays. */
 const HELD_BEHIND = { status: 0, body: null, code: "HELD_BEHIND" };
@@ -418,7 +423,7 @@ export const RESEND_MAX = 8;
 /**
  * Send the held writes due for `serverUrl` and `token` again, each with the body
  * and headers it was held with, through `post(op, body, headers)` (a WireResult),
- * at most RESEND_MAX of them and none started after `startBy` (epoch ms). One
+ * at most RESEND_MAX of them, and no post started after `startBy` (epoch ms). One
  * session's writes of one op go one at a time, oldest first, and stop at the
  * first that stays held or is not due by `now`, so none lands before an earlier
  * one or before its own wait; the queues go side by side (dueHeld). Each is
@@ -426,13 +431,17 @@ export const RESEND_MAX = 8;
  * through the derivation of the job that held it (sendCited), as its first
  * send did: a cited run the server has no record of, a `labels: []` the bot
  * rules refuse and a `proposed` capture its reads attribute each go once more
- * as that send's fallback sends them. It is kept as the last request carried
- * it. By the answer:
+ * as that send's fallback sends them. A fallback is one more post and also
+ * starts only by `startBy`: past it, it is not sent (TOO_LATE), and the write,
+ * which the refusal before it left unstored, is kept as the fallback would have
+ * carried it. Any other write kept is kept as the last request carried it. By
+ * the answer:
  *   ok                 dropped: it landed
  *   held again, or refused for now (refusedForNow: 429, `retryable: true`)
  *                      kept, its wait doubled, and never shorter than the
  *                      answer's `retry_after_s` (heldWaitMs)
- *   unreached          kept, its wait as it was (the gate or the network held it)
+ *   unreached          kept, its wait as it was (the gate or the network held
+ *                      it, or `startBy` passed before its post)
  *   refused, unknown   dropped: a refusal a resend repeats, or a write that may
  *                      have been kept, which is never sent twice
  * One held more than seven days ago, or whose session now reads off the record or
@@ -447,8 +456,9 @@ export async function resendHeld(
   let left = RESEND_MAX;
   const sendOne = async ({ op, body, headers, derivation }) => {
     const { sid, noRun } = citingOf(derivation);
+    const bounded = (o, b) => (Date.now() < startBy ? post(o, b, headers ?? undefined) : TOO_LATE);
     try {
-      return await sendCited((o, b) => post(o, b, headers ?? undefined), op, body, sid, noRun);
+      return await sendCited(bounded, op, body, sid, noRun);
     } catch {
       return { res: CLIENT_ERROR, sent: body };
     }

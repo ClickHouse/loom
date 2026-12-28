@@ -487,6 +487,32 @@ test("a flusher starts no resend past its bound", async () => {
   assert.equal(entries(env).length, 1);
 });
 
+test("a resend's fallback that would start past its bound is not sent, and the write is kept as it would have gone", async (t) => {
+  const { env } = home();
+  const opts = { serverUrl: SERVER, token: TOKEN, env };
+  const sid = `held-late-${process.pid}`;
+  t.after(() => removeFile(sessionStatePath("derivation", sid, { ext: ".jsonl" })));
+  const cited = { ...brief(1), derived_from_run: "cc-gone" };
+  holdWrite("session.brief_save", cited, { ...opts, derivation: cites(sid), now: 1 });
+  let clock = Date.now();
+  t.mock.method(Date, "now", () => clock);
+  const startBy = clock + 60_000;
+  const sent = [];
+  // The first answer, a run the server has no record of, comes once the bound has passed.
+  const post = async (op, body) => (sent.push(body), (clock = startBy), refusal("derivation_unknown"));
+  const counts = await resendHeld(post, { ...opts, mayGo: () => true, now: 60_000, startBy });
+  assert.deepEqual(counts, { sent: 0, held: 1, dropped: 0 });
+  assert.deepEqual(sent, [cited]);
+  const { derived_from_run: _run, ...uncited } = cited;
+  const [kept] = entries(env);
+  assert.deepEqual([kept.body, kept.attempts], [uncited, 0]);
+  assert.deepEqual(
+    heldFiles(env).filter((name) => !name.endsWith(".json")),
+    [],
+    "the claim is settled, so the queue goes on",
+  );
+});
+
 test("at most HELD_MAX writes are held, and the durable sweep removes a held write a week old", () => {
   const { env } = home();
   for (let i = 0; i < HELD_MAX; i++) {

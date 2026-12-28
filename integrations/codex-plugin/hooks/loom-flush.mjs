@@ -6,9 +6,10 @@
 // session's notices file (runReport). A post the server held for an
 // unreadable record is kept to go again (lib/held-writes.mjs), as is one its
 // session holds an earlier write of, and after any job the writes held so that
-// are due go again, unchanged (resendHeld). It outlives the hook that spawned
-// it, so the host never waits on it; its requests are bounded by the
-// LOOM_HOOK_TIMEOUT_MS the spawner set, and a hard exit backs that bound.
+// are due go again as they were held, never rebuilt from the transcript
+// (resendHeld). It outlives the hook that spawned it, so the host never waits
+// on it; its requests are bounded by the LOOM_HOOK_TIMEOUT_MS the spawner set,
+// and a hard exit backs that bound.
 //
 // Every job is a memory-plane hook's (the conversation, a brief, the session
 // hand-off), so an install whose mode leaves memory out delivers none: a job
@@ -68,9 +69,11 @@ async function main() {
   // wait it names, while that wait ends within a bound of the start, so its
   // posts end by the second bound. A save's job has one post, answered
   // within a bound, and then polls for SAVE_POLL_MS from that answer, so the
-  // exit waits for those and the last poll's request. A held write is resent
-  // only while a bound and a second remain before the exit, so the exit cuts no
-  // resend whose answer would settle its file.
+  // exit waits for those and the last poll's request. A held write's resend
+  // can post up to four times (sendCited's fallbacks), and each of its posts
+  // starts only while a bound and a second remain before the exit; one that
+  // cannot is not sent and the write is kept (resendHeld's `startBy`), so the
+  // exit cuts no post whose answer would settle its file.
   const bound = requestTimeoutMs();
   const appendsStartBy = start + 4 * bound;
   const exitMs = job?.report ? reportExitMs(bound) : 5 * bound + 5000;

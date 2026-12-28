@@ -16,13 +16,15 @@ many they loaded first.
 
 A count short of what the person reads is never answered. Where a target's grant, or a check
 the scope needed, could not be verified, the scope could not read its shadows' label sets
-whole (`shadows_unread`, `capped`), or a kept set's items could not be read
-(`items_unchecked`), the count raises `LabelStateUnavailable` and the pack answers no
-`kept`. Past a bound on the person's sets it raises `LabelSetsPastBound`, as it will again
-while they stay past it: more of them than one read loads (`namespace_labels.SETS_READ_MAX`),
-more in the shadow of a target the caller reads than one item check takes
-(`label_scope.SHADOW_IDS_BOUND_MAX`), or more item rows in those of the targets the caller
-reads than one count loads (`label_scope.LABEL_ITEM_ROWS_LOADED_MAX`, `items_past_bound`).
+(`shadows_unread`), or a kept set's items could not be read (`items_unchecked`), the count
+raises `LabelStateUnavailable` and the pack answers no `kept`. Past a bound on the sets it
+reads it raises `LabelSetsPastBound`, as it will again while they stay past it: more of the
+person's sets than one read loads (`namespace_labels.SETS_READ_MAX`), more of them in the
+shadow of a target the caller reads than one item check takes
+(`label_scope.SHADOW_IDS_BOUND_MAX`), more label sets, every person's, in the shadows that
+hold them than one read of a scope loads (`SETS_READ_MAX` again, `capped`), or more item
+rows in the person's sets of the targets the caller reads than one count loads
+(`label_scope.LABEL_ITEM_ROWS_LOADED_MAX`, `items_past_bound`).
 
 The count serves no row: none of what its scope lets in is noted as served, so the run's
 record of the request's reads takes none of it, its item checks mark no mirrored read and
@@ -50,6 +52,7 @@ KEPT_COUNT_MAX: Final = 10_000
 
 _SHORT = "The rows kept in the person's own scope could not all be counted."
 _PAST = "A namespace holds more label sets of the person's kept rows than one count checks."
+_PAST_SHADOWS = "The namespaces of the person's kept rows hold more label sets than one read loads."
 _PAST_ITEMS = "The label sets of the person's kept rows carry more items than one count checks."
 
 
@@ -58,7 +61,7 @@ async def kept_count(org: str) -> KeptCount:
     `KEPT_COUNT_MAX` (`capped` when there are more), with the dashboard page that lists
     them. 0 for a request that reads as no person or for an audience. Raises
     `LabelStateUnavailable` where the count would be short (`LabelSetsPastBound` past a
-    bound on the person's sets), and what a read raises."""
+    bound on the sets it reads), and what a read raises."""
     person = labels.request_person()
     if not person or reach.narrowed():
         return KeptCount(link=_link(()))
@@ -72,13 +75,11 @@ async def kept_count(org: str) -> KeptCount:
     if any(len(ids) > label_scope.SHADOW_IDS_BOUND_MAX for ids in sets.values()):
         raise namespace_labels.LabelSetsPastBound(_PAST)
     scope, unverified = await namespace_labels.scope_apart(org, sets)
-    if (
-        unverified
-        or scope.shadows_unread
-        or scope.items_unchecked
-        or not scope.capped.isdisjoint(sets)
-    ):
+    if unverified or scope.shadows_unread or scope.items_unchecked:
         raise namespace_labels.LabelStateUnavailable(_SHORT)
+    # a cut read caches the shadow as capped, and one past it is cut again when re-read
+    if not scope.capped.isdisjoint(sets):
+        raise namespace_labels.LabelSetsPastBound(_PAST_SHADOWS)
     if scope.items_past_bound:
         raise namespace_labels.LabelSetsPastBound(_PAST_ITEMS)
     admitted = {s: ids.intersection(scope.shadows.get(s, ())) for s, ids in sets.items()}

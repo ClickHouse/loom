@@ -250,7 +250,12 @@ async def test_no_readable_target_counts_zero_without_a_scope(
     [
         pytest.param({"unverified": ["ops"]}, False, id="grant-unverified"),
         pytest.param({"shadows_unread": True}, False, id="sets-unread"),
-        pytest.param({"capped": ["eng~derived"]}, False, id="shadow-capped"),
+        pytest.param({"capped": ["eng~derived"]}, True, id="shadow-capped"),
+        pytest.param(
+            {"capped": ["eng~derived"], "items_unchecked": True},
+            False,
+            id="shadow-capped-and-items-unchecked",
+        ),
         pytest.param({"items_unchecked": True}, False, id="items-unchecked"),
         pytest.param({"items_past_bound": True}, True, id="items-past-bound"),
         pytest.param(
@@ -268,10 +273,11 @@ async def test_no_readable_target_counts_zero_without_a_scope(
 async def test_a_count_that_would_be_short_raises(
     monkeypatch: pytest.MonkeyPatch, short: dict[str, Any], past: bool
 ) -> None:
-    """A grant that could not be verified, label sets the scope could not read whole, a
-    kept set whose items could not be read, more item rows than the count loads, and more
-    of the person's sets in one shadow than one item check takes: no count. A bound the
-    same read meets again, and nothing else, says so (`past`)."""
+    """A grant that could not be verified, label sets the scope could not read, a kept
+    set whose items could not be read, more label sets in a shadow of the person's sets
+    than one read loads, more item rows than the count loads, and more of the person's
+    sets in one shadow than one item check takes: no count. A bound the same read meets
+    again, and nothing else, says so (`past`)."""
     world: dict[str, Any] = {
         "sets": {"eng~derived": frozenset({3}), "ops~derived": frozenset({5})},
         "admitted": {"eng~derived": (3,), "ops~derived": (5,)},

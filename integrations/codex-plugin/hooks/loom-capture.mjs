@@ -25,9 +25,10 @@
 // tell, and gets no more of that op while the session cites none for the same
 // cause. One the server holds because what labels it cannot be read (a 503
 // `derivation_pending` or `run_label_unavailable`) is kept whole, with the
-// headers that named its hook call and its citation, and sent again, unchanged,
-// through that citation by the flusher the next compaction, Stop or session
-// end starts (lib/held-writes.mjs).
+// headers that named its hook call and its citation, and sent again as it was
+// held, never rebuilt from the transcript, through that citation and the same
+// fallbacks as its first send (sendCited), by the flusher the next compaction,
+// Stop or session end starts (lib/held-writes.mjs).
 //
 // Two planes: the observations, the crystallize and the recalled-key stash
 // are memory; the outcome of a code lookup (`code.outcome`: the file the

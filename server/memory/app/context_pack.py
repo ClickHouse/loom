@@ -3067,10 +3067,10 @@ _KEPT = "kept"
 async def _pack_kept(st: _PackState) -> None:
     """The count of the caller's kept rows a pack that sends `kept_count` answers. One that
     fails is noted and leaves no count, as one the deadline cuts does, and none is named in
-    the pack's cut. One that runs past `_START_READ_TIMEOUT_S` or a bound on the person's
-    label sets or their items does so again at each of their session starts: it is noted
-    all the same, and logged at debug rather than warned of each time. ClickHouse stops the
-    count's reads when the pack stops waiting for them."""
+    the pack's cut. One that runs past `_START_READ_TIMEOUT_S` or a bound on the label sets
+    it reads or their items does so again at each of the person's session starts: it is
+    noted all the same, and logged at debug rather than warned of each time. ClickHouse
+    stops the count's reads when the pack stops waiting for them."""
     try:
         with stops_when_cut():
             async with asyncio.timeout(_START_READ_TIMEOUT_S):
