@@ -158,9 +158,10 @@ bench by label.
 - **`bot`** is the bot behind a call, by its name, from the ledger row's `bot` column;
   a call with no bot behind it reads `''`.
 - **`source`** is the registered knowledge source a row books to, the
-  `args['source_id']` of its ledger row, and each row also carries `source_name`. A
-  source's sync turn writes one `worker.knowledge_source_sync.turn` row (or
-  `worker.knowledge_source_requests.turn` for a requested turn) in the source's
+  `args['source_id']` of its ledger row: the ledger's own entry, the source a request
+  proved or a worker pass ran for, never an argument of the call. Each row also carries
+  `source_name`. A source's sync turn writes one `worker.knowledge_source_sync.turn` row
+  (or `worker.knowledge_source_requests.turn` for a requested turn) in the source's
   namespace, with what the turn spent, whether or not it spent anything. A turn that
   failed, was blocked or was rate limited counts in `errors`, with its sync status as
   the row's `error_code`; one that raised, with the exception's name. Mining books

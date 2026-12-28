@@ -991,21 +991,24 @@ flowchart TD
   of a text sent as an outcome, the key of a memory, a word its writer chose, member
   names, the keys of proposals, a commit or the agent of a scope. The entries under the
   names of the other counts, flags, modes, measurements and fixed words and under
-  `source_id` stay as written. `knowledge.reads` counts a `knowledge.get` call on a
-  rewritten row under no document, a history rule's `args_equal` on a rewritten entry
-  does not match the row, the mentor counts no large set and no tracker-tagged set for a
-  rewritten row, and the skill fetch counts leave it out. For a user erasure the user's
-  rows are those whose `user_id` is the user's id, those whose `subject` is `user:<id>`
-  or, in any letter case, a spelling that names the user and nobody else (the list
-  below), which is a call made with a token whose subject is such a spelling, with a
-  delegation of theirs or by a trusted caller acting for them, with or without a
-  `user_id`, those whose `audience` names them, which is a call answered to them and
-  keeps its caller's `user_id` and `subject`, and those whose `impersonated_by` is such
-  a spelling, which is a call their token carried for another subject: that row loses
-  the column and what it pointed at and keeps the subject it was carried for. A
-  `subject` that starts with `user:` is an end user's and is matched by the id alone. A
-  row selected by its `subject` keeps a `user_id` that is not the user's id, and a row
-  whose `subject` is another end user's keeps the issuer of its token in
+  `source_id` stay as written. A row holds an entry under one of those names only where
+  its op declares the argument and the field takes the value sent, under `consumer` and
+  `traffic_class` the client's tag and the class word the server reads of the call, and
+  under `source_id` only the source the request proved. `knowledge.reads` counts a
+  `knowledge.get` call on a rewritten row under no document, a history rule's
+  `args_equal` on a rewritten entry does not match the row, the mentor counts no large
+  set and no tracker-tagged set for a rewritten row, and the skill fetch counts leave it
+  out. For a user erasure the user's rows are those whose `user_id` is the user's id,
+  those whose `subject` is `user:<id>` or, in any letter case, a spelling that names the
+  user and nobody else (the list below), which is a call made with a token whose subject
+  is such a spelling, with a delegation of theirs or by a trusted caller acting for
+  them, with or without a `user_id`, those whose `audience` names them, which is a call
+  answered to them and keeps its caller's `user_id` and `subject`, and those whose
+  `impersonated_by` is such a spelling, which is a call their token carried for another
+  subject: that row loses the column and what it pointed at and keeps the subject it was
+  carried for. A `subject` that starts with `user:` is an end user's and is matched by
+  the id alone. A row selected by its `subject` keeps a `user_id` that is not the user's
+  id, and a row whose `subject` is another end user's keeps the issuer of its token in
   `impersonated_by`. A user erasure also rewrites, on every other row of the org's
   request ledger, each entry of `args` under `subject` or `read_user_id`, on the request
   side and the result side, whose value is a spelling that names the user and nobody
