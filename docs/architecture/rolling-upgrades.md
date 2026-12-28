@@ -25198,23 +25198,23 @@ The CI job runs the gate twice, each on its own empty ClickHouse:
 
 ### Under the Postgres authority
 
-`scripts/gates/mixed_version_pg.py` (`make test-mixed-version-pg`, the
-`mixed-version-pg` CI job, with `HEAD~1` as the base build) boots the two builds the same
-way on one Postgres and one ClickHouse with `LOOM_STORAGE_AUTHORITY=postgres`. They serve
-one deployment with one publication lane between them, so either build's lane publishes
-what both commit. It checks:
+`scripts/gates/mixed_version_pg.py` (`make test-mixed-version-pg`, the `mixed-version-pg` CI
+job, with `HEAD~1` as the base build) boots the two builds the same way on one Postgres and
+one ClickHouse with `LOOM_STORAGE_AUTHORITY=postgres`. They serve one deployment with one
+publication lane between them, so either build's lane publishes what both commit. It checks:
 
-- what each build commits, and its revision by the other build, is published once:
+- what each build commits, and its revision by the other build, is published once: each
+  revision a build acknowledges is in the journal and each key's head is its last write, and
   ClickHouse holds every revision the journal holds, each head at its version, and each
   commit's audit row once;
-- a process killed while its lane's pass is sending (a materialized view holds each insert
-  into `loom.audit_log` for two seconds): the other build takes the lane over, every
-  revision lands, and each audit row lands once, the one in flight included. It runs
-  twice, so each build takes over from the other;
+- a process killed while its lane's insert into `loom.audit_log` runs (a materialized view
+  holds each such insert for two seconds): the other build takes the lane over, every
+  revision lands, and each audit row lands once, the one in flight included. It runs twice,
+  so each build takes over from the other;
 - an erasure through each build, of a user and of a namespace whose memories both builds
   wrote and revised, completes, and the residue census of each build finds no row left in
-  scope, so neither build writes a table the other's eraser misses; a memory outside the
-  scope stays.
+  scope, so neither build's `memory.set` writes a table the other's eraser misses; a memory
+  outside the scope stays, in Postgres and in ClickHouse.
 
 It does not check redactions, a restore's replay, or the rules whose text says the
 mixed-version gate does not check them.
