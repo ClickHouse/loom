@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from server.core import cut_deadline
 from server.core.llm_free import no_llm_call, reads_llm_free
@@ -54,12 +54,18 @@ def endpoint() -> str:
 
 
 async def reranked(
-    name: str, query: str, head: list[SessionHit], *, needles: Sequence[str], org: str, top_k: int
+    name: str,
+    query: str,
+    head: list[SessionHit],
+    *,
+    needles: Sequence[str],
+    org: str,
+    fits: Callable[[list[SessionHit]], bool],
 ) -> tuple[list[SessionHit], RerankLeg | None]:
     """`head`, turns with their text, in the order the reranker `name` gives them, and the
     reranker's leg of the coverage. A turn that reads as high is left out: no page serves it
-    and no reranker may read it. No more than `top_k` turns make no call and no leg, since
-    the page holds them all. A timeout, a failure or a skipped call keeps the fused order,
+    and no reranker may read it. Turns that all have a place on the page (`fits`) make no call
+    and no leg. A timeout, a failure or a skipped call keeps the fused order,
     named in `degraded`; a held or refused model call raises.
 
     Each candidate shows the reranker the part of the turn around its first match
@@ -81,7 +87,7 @@ async def reranked(
 
     # Both read whole turns, which can be long: off the event loop.
     readable, sent = await asyncio.to_thread(candidates)
-    if len(readable) <= top_k:
+    if fits(readable):
         return readable, None
     if cut_deadline.left_s() <= _RESERVE_S:
         degradations.partial("rerank", "input_order_kept", "section cut")

@@ -553,9 +553,13 @@ async def _page(
     def capped(hits: list[SessionHit]) -> list[SessionHit]:
         return hits[:size] if q.thread_id else cap_per_session(hits, size)
 
+    def fits(hits: list[SessionHit]) -> bool:
+        # The session cap can leave turns out of a page that has room for them.
+        return len(hits) <= q.top_k and len(capped(hits)) == len(hits)
+
     leg: RerankLeg | None = None
-    # No more turns than the page holds: the reranker could leave none out.
-    if reranker and len(ranked) > q.top_k:
+    # A page that holds every turn: the reranker could leave none out.
+    if reranker and not fits(ranked):
         head = ranked[: settings.conversation_search_rerank_top]
         sent = {h.key for h in head}
         # The turns the page takes when the head's sessions fill their cap.
@@ -565,7 +569,7 @@ async def _page(
         first = [h for h in read if _place(h) in leading]
         after = [h for h in read if _place(h) not in leading]
         first, leg = await session_rerank.reranked(
-            reranker, q.query, first, needles=needles, org=q.org, top_k=q.top_k
+            reranker, q.query, first, needles=needles, org=q.org, fits=fits
         )
         numbered = capped(first + after)
     else:

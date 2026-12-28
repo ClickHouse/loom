@@ -679,7 +679,7 @@ async def test_turns_past_the_reranked_head_follow_it_in_fused_order(
         ("ns", "u", "m9", "user", 2, "a deploy elsewhere"),
     ]
     page = await ss.search(_q("deploy", top_k=2 + 1, thread_id=None, rerank=True))
-    assert [(h.session_id, h.msg_id) for h in page.hits] == [("t", "m0"), ("t", "m1"), ("u", "m9")]
+    assert [(h.session_id, h.msg_id) for h in page.hits] == [("t", "m2"), ("t", "m0"), ("u", "m9")]
 
 
 @pytest.mark.parametrize("reason", ["timeout", "error", "unavailable"])
@@ -714,6 +714,19 @@ async def test_an_endpoint_that_times_out_is_named_in_degraded(
     assert [h.session_id for h in page.hits] == ["t0", "t1"]
     assert page.rerank is not None and page.rerank.state == "skipped"
     assert any("input_order_kept" in str(d) for d in seen)
+
+
+async def test_turns_the_session_cap_leaves_out_are_reranked_on_a_page_with_room(
+    world: World, reranker: dict[str, Any]
+) -> None:
+    """Fails when the page's size alone decides the call: seven turns of one session fit
+    twenty places, and the cap still takes two of them."""
+    world.turns = _log_turns(6, session="t")
+    page = await ss.search(_q("deploy", top_k=20, rerank=True))
+    assert [h.msg_id for h in page.hits] == ["m-answer", "m0"]
+    # A search of the one thread has no cap, and holds them all.
+    page = await ss.search(_q("deploy", top_k=20, thread_id="t", rerank=True))
+    assert len(page.hits) == 7 and page.rerank is None and len(reranker["seen"]) == 1
 
 
 async def test_a_page_that_holds_every_turn_makes_no_rerank_call(
