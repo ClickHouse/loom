@@ -71,9 +71,10 @@ EXEMPT: dict[str, str] = {
     "loom.instance_transfers": "a platform admin's transfer ledger, keyed by id; its namespaces name what an export copies",
     "loom.document_rules": "the name's document rules (a repository id and a switch); no content, and the namespace erasure deletes them",
     "loom.content_batch_logs": (
-        "a content writer's batches, sealed as the shard rows are, kept 8 days for a shard's "
-        "restore: keyed by the directory's ids and no name. A namespace erasure deletes the "
-        "rows and gives the name a fresh `ns_id`, so a later owner reads none"
+        "a content writer's batches, kept 8 days to replay onto a restored shard: keyed by "
+        "the directory's ids and no name, and no op reads them. The erasure step that will "
+        "delete a namespace's rows and give the name a fresh `ns_id` (`content.drop`) is not "
+        "built yet, so until then they leave with the table's TTL"
     ),
     "loom.document_removals": (
         "removal records: an address, its hash and a cause, no content; a record acts only "
