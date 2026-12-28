@@ -60,6 +60,9 @@ SESSION_REVOKED: Final = "https://schemas.openid.net/secevent/caep/event-type/se
 MAX_SET_BYTES: Final = 65536  # not a setting: an event is a few hundred bytes
 # The oldest event accepted: a transmitter retries for hours, not days.
 MAX_AGE_S: Final = 86400  # not a setting: the replay bound of a stolen event
+# The retry hint of an event that revoked what it reaches and left pairs unread: each
+# delivery repeats the revocation and its audit rows in every listed org.
+OVER_BOUND_RETRY_S: Final = 3600  # not a setting: a directory change ends it, not a wait
 _ALGORITHMS: Final = frozenset({"RS256", "PS256", "ES256", "EdDSA"})
 _MAX_EMAIL: Final = 320  # not a setting: the longest address an email may be (RFC 5321)
 
@@ -185,7 +188,7 @@ async def apply(issuer: str, claims: Mapping[str, Any], t: Transmitter) -> str:
     directory or the revocations cannot be read or written, revoking what it could, and
     Busy when the mark of handled events cannot. Raises `aliases.TooManySpellings` when
     more pairs name the email in an org than its directory read takes: every listed org
-    is revoked in first, that org under the email as written
+    is revoked in first, that org under what a revocation reaches past that bound
     (`subject_revocation.revoke_in_org`), and the event is not marked handled."""
     from server.auth.oauth import store
 
@@ -255,15 +258,17 @@ async def receive(request: Request) -> Response:
         metrics.record_security_event(outcome="unverifiable")
         log.info("security event refused: %s", e.err)  # never the subject or the token
         return _refusal(400, e.err, e.description)
-    except (
-        issuer_keys.KeysUnavailable,
-        BackendUnavailableError,
-        Busy,
-        aliases.TooManySpellings,
-    ) as e:
+    except (issuer_keys.KeysUnavailable, BackendUnavailableError, Busy) as e:
         metrics.record_security_event(outcome="unavailable")
         log.warning("security event not applied, the transmitter retries: %s", type(e).__name__)
         return Response(status_code=503, headers={"Retry-After": "30"})
+    except aliases.TooManySpellings:
+        metrics.record_security_event(outcome="unavailable")
+        log.warning(
+            "security event applied in part, the transmitter retries: more pairs of handle"
+            " and address name its email in a listed org than a revocation reads"
+        )
+        return Response(status_code=503, headers={"Retry-After": str(OVER_BOUND_RETRY_S)})
     metrics.record_security_event(outcome=outcome)
     return Response(status_code=202)
 

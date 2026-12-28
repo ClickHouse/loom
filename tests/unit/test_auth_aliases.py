@@ -157,6 +157,22 @@ async def test_spellings_come_in_one_order_however_the_store_returns_the_account
         assert await al.spellings("acme", "Avery@example.com", ch=ch) == ordered
 
 
+@pytest.mark.parametrize(
+    ("subject", "written"),
+    [
+        ("Avery@Example.com", ["Avery@Example.com", "avery@example.com"]),
+        ("avery@example.com", ["avery@example.com"]),
+        ("U-Avery", ["U-Avery"]),
+    ],
+)
+def test_the_spellings_read_with_no_directory_are_the_subject_and_an_emails_lower_case(
+    subject: str, written: list[str]
+) -> None:
+    """Fails when a handle is lowered, an email is not, or a lower-case email is listed
+    twice: the list `spellings` starts with and a revocation past the bound records."""
+    assert al.written_spellings(subject) == written
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
 async def test_spellings_past_their_bound_raise_and_answer_no_part_of_them(
@@ -171,8 +187,10 @@ async def test_spellings_past_their_bound_raise_and_answer_no_part_of_them(
         for i in range(al.WHOLE_TIE_ROWS + 1)
     ]
     past = _directory_of(monkeypatch, authority, pairs)
-    with pytest.raises(al.TooManySpellings):
+    with pytest.raises(al.TooManySpellings) as over:
         await al.spellings("acme", "avery@example.com", ch=past)
+    # The bound counts pairs, and the read names nothing as revoked.
+    assert f"more than {al.WHOLE_TIE_ROWS} pairs" in str(over.value) and over.value.revoked == ()
     at_bound = _directory_of(monkeypatch, authority, [*pairs[:-1], *pairs[:-1]])
     found = await al.spellings("acme", "avery@example.com", ch=at_bound)
     assert found == ["avery@example.com", *(p["owner_email"] for p in pairs[:-1])]

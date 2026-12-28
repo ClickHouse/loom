@@ -23,8 +23,9 @@ further fails closed, an unverified pair still ties: the grant map reads it
 to cap a claim, never to admit one, and a revocation (`spellings`) reaches it.
 `spellings` reads every pair that names its subject, where each other read of one
 subject's tie takes `TIE_ROWS` accounts: a change keyed by exact spelling is
-written under each spelling or, past `WHOLE_TIE_ROWS` pairs, under no spelling
-the directory ties (`TooManySpellings`). A reader that matches a grant row's
+written under each spelling or, past `WHOLE_TIE_ROWS` pairs, the read raises
+(`TooManySpellings`): a revocation then reaches the subject's verified tie alone,
+and every other change writes nothing. A reader that matches a grant row's
 subject against a subject's spellings takes them through `grant_spellings`, which
 leaves the reserved subject `public` to the public principal, or through
 `account_grant_spellings` where its key is always an account. A reader that asks
@@ -250,16 +251,19 @@ class TieCut(Exception):
 
 class TooManySpellings(Exception):
     """The whole read of a subject's tie (`spellings`) found more than `WHOLE_TIE_ROWS`
-    pairs: the subject is tied to more accounts than a change keyed by exact spelling
-    reaches. The read answers no part of them: a subject revocation records the subject
-    as written (`subject_revocation.revoke_in_org`), and every other caller changes
-    nothing."""
+    pairs of handle and address: more than a change keyed by exact spelling reaches. The
+    read answers no part of them: a subject revocation records the subject as written and
+    the spellings of the accounts that hold it as their handle or verified email
+    (`subject_revocation.revoke_in_org`, which names what it recorded in `revoked`), and
+    every other caller changes nothing."""
 
     def __init__(self) -> None:
         super().__init__(
-            f"a subject is tied to more than {WHOLE_TIE_ROWS} accounts, more than a change"
-            " keyed by exact spelling reaches"
+            f"more than {WHOLE_TIE_ROWS} pairs of handle and address name a subject, more"
+            " than a change keyed by exact spelling reaches"
         )
+        # The spellings a subject revocation recorded before it raised this.
+        self.revoked: tuple[str, ...] = ()
 
 
 @contextmanager
@@ -482,6 +486,16 @@ def generation(org: str) -> int:
     return _GENERATION.get(org, 0)
 
 
+def written_spellings(subject: str) -> list[str]:
+    """The spellings of `subject` a change keyed by exact spelling reaches with no
+    directory read: itself and, for an email, its lower case, which is how the directory
+    keeps an address."""
+    out = [subject]
+    if "@" in subject and subject.lower() != subject:
+        out.append(subject.lower())
+    return out
+
+
 async def spellings(
     org: str, subject: str, *, ch: object | None = None, conn: Any = None
 ) -> list[str]:
@@ -500,9 +514,7 @@ async def spellings(
 
     if not subject:
         return []
-    out = [subject]
-    if "@" in subject and subject.lower() != subject:
-        out.append(subject.lower())  # how the directory keeps an address
+    out = written_spellings(subject)
     if not has_aliases(subject):
         return out
     with own_write_reads(), decision_reads():
@@ -1067,4 +1079,5 @@ __all__ = [
     "verified_tie",
     "verified_ties",
     "whole_ties",
+    "written_spellings",
 ]

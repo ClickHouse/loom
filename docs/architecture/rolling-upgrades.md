@@ -25993,29 +25993,34 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       lease under ClickHouse alone. `tests/unit/test_code_tier_round_robin.py` checks N's
       side, and the mixed-version gate does not check this rule.
 
-1043. **A change keyed by exact spelling reaches every spelling of its subject on N only**
+1043. **A change keyed by exact spelling reads every spelling of its subject on N only**
       (no migration, no stored form; the statement of `aliases.spellings`): N reads every
       pair of handle and address the directory ties to a subject, each once and at most
       1000, and records a subject revocation (`/v1/admin/revoke_subject`, a
-      session-revoked security event) under each spelling, in one order: the subject, its
-      lower case, the tied spellings sorted. A user erasure and the other callers of
-      `aliases.spellings` take their spellings from the same list. A subject that more
+      session-revoked security event) under each spelling, in one order: the subject, an
+      email's lower case, the tied spellings sorted. A user erasure and the other callers
+      of `aliases.spellings` take their spellings from the same list. A subject that more
       than 1000 pairs name raises `aliases.TooManySpellings` on N: a subject revocation
-      records the subject as written, an email under its lower case too, and then fails
-      (409 `PRECONDITION_FAILED` on the route; a security event revokes in each of its
-      orgs, answers 503 and is delivered again), and every other caller of
-      `aliases.spellings` changes nothing. N-1 reads eight of the accounts that name the
-      subject, in no order, and its change reaches the spellings of those eight. Both
-      builds store a revocation as one row a spelling, and the token check of either
-      build reads it by the exact subject, so the rows of one build hold on the other. A
-      revocation an N-1 replica recorded for a subject that more than eight accounts name
-      holds under the spellings that replica read: send it again once every replica runs
-      N, which records the remaining spellings and keeps the rows already there. A user
-      erasure an N-1 replica ran for such a user id selected among the spellings that
-      replica read: request it again once N serves alone. A rollback restores N-1's read,
-      and the rows N wrote stay in force. `tests/unit/test_auth_aliases.py` and
-      `tests/unit/test_admin_revoke_subject.py` check N's side; the mixed-version gate
-      does not check this rule.
+      records the subject as written, an email under its lower case too, and the spellings
+      of the accounts that hold it as their handle or verified email, and then fails (409
+      `PRECONDITION_FAILED` with `reason: "too_many_spellings"` on the route; a security
+      event revokes in each of its orgs, answers 503 and is delivered again),
+      `audit.reads` answers that 409 to a `person` filter, and every other caller of
+      `aliases.spellings` changes nothing. N-1, as each build before it, reads eight of
+      the accounts that name the subject, in no order, and its change reaches the
+      spellings of those eight. Both builds store a revocation as one row a spelling, and
+      the token check of either build reads it by the exact subject, so the rows of one
+      build hold on the other. A revocation a build before N recorded for a subject that
+      more than eight accounts name, during the upgrade or earlier, holds under the
+      spellings that build read: send `/v1/admin/revoke_subject` again once every replica
+      runs N, which records the remaining spellings and keeps the rows already there. A
+      session-revoked event such a build handled is not delivered again: send
+      `/v1/admin/revoke_subject` for its email with `issued_before` at the event's time. A
+      user erasure such a build ran for a user id that more than eight accounts name
+      selected among the spellings it read: request it again once N serves alone. A
+      rollback restores N-1's read, and the rows N wrote stay in force.
+      `tests/unit/test_auth_aliases.py` and `tests/unit/test_admin_revoke_subject.py`
+      check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

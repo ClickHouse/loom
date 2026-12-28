@@ -432,16 +432,18 @@ orgs, and one it may name loses their earlier tokens in each listed org that ver
 
 An event that fails a check answers 400 with its RFC 8935 code (`invalid_request`,
 `invalid_issuer`, `invalid_key`, `invalid_audience`); keys or stores that cannot be read
-answer 503 with `Retry-After: 30`, which the transmitter retries, and the setting unset
-answers 404. A session-revoked event naming an email is remembered by its issuer and `jti`
-once handled, for the day its `iat` lets it verify, in the sign-in state every replica
-shares: a replay answers 202 `ignored` and reads and audits nothing. A delivery that failed
-is not remembered, so the transmitter's retry finishes it. An `event_timestamp` later than
-the event's `iat` (with `jwt_leeway_seconds`) is refused, so even a redelivery's cutoff
-never passes the event's own time. The receiver reads no bearer and acts on no caller's org, and logs no subject or event:
-`loom.auth.security_events` counts each outcome. Each cell revokes only for the orgs it
-holds, so a deployment of several cells registers the receiver of each cell with the
-transmitter.
+answer 503 with `Retry-After: 30`, which the transmitter retries; an email that more pairs
+of handle and address name than a revocation reads answers 503 with `Retry-After: 3600`
+once every listed org is revoked in; and the setting unset answers 404. A session-revoked
+event naming an email is remembered by its issuer and `jti` once handled, for the day its
+`iat` lets it verify, in the sign-in state every replica shares: a replay answers 202
+`ignored` and reads and audits nothing. A delivery that failed is not remembered, so the
+transmitter's retry finishes it. An `event_timestamp` later than the event's `iat` (with
+`jwt_leeway_seconds`) is refused, so even a redelivery's cutoff never passes the event's
+own time. The receiver reads no bearer and acts on no caller's org, and logs no subject or
+event: `loom.auth.security_events` counts each outcome. Each cell revokes only for the
+orgs it holds, so a deployment of several cells registers the receiver of each cell with
+the transmitter.
 
 **A claim goes no further than the grant.** A token names namespaces, and a flat token's
 claim on one would otherwise admit it with the token's own role. Where the subject holds a
@@ -2938,15 +2940,19 @@ of an account that registered someone else's address also revokes that address; 
 such an account instead.
 
 A subject revocation, a user erasure and each other change keyed by exact spelling take
-the spellings from one read of every account that names the subject
-(`aliases.spellings`): each pair of handle and address once, its email verified or not,
-the subject first, then its lower case, then the tied spellings sorted. The read takes
-1000 pairs, and a subject that more pairs name raises (`aliases.TooManySpellings`). A
-subject revocation then records the subject as written, an email under its lower case
-too, and fails: `/v1/admin/revoke_subject` answers 409 `PRECONDITION_FAILED`, and a
-session-revoked security event revokes in each of its orgs, answers 503 and is not
-marked handled, so the transmitter delivers it again. Every other caller of
-`aliases.spellings` changes nothing, as for a directory that cannot be read.
+the spellings from one read of every account that names the subject (`aliases.spellings`):
+each pair of handle and address once, its email verified or not, the subject first, then
+an email's lower case, then the tied spellings sorted. The read takes 1000 pairs, and a
+subject that more pairs name raises (`aliases.TooManySpellings`). A subject revocation
+then records the subject as written, an email under its lower case too, and the spellings
+of the accounts that hold it as their handle or verified email, and fails:
+`/v1/admin/revoke_subject` answers 409 `PRECONDITION_FAILED` with `reason:
+"too_many_spellings"` and the `subjects` it revoked, and a session-revoked security event
+revokes in each of its orgs, answers 503 and is not marked handled, so the transmitter
+delivers it again. `audit.reads` answers the same 409 to a `person` filter. Every other
+caller of `aliases.spellings` changes nothing, as for a directory that cannot be read: a
+user erasure's attempt fails, so release the accounts that store the address without
+holding it ([SSO](../operations/sso.md#accounts)) and request the erasure again.
 
 The mirrored-reader identity resolver reads verified contact rows without an alias
 cache. A canonical owner remains identifiable without a verified email; neither a raw
