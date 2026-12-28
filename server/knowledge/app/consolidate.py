@@ -6,18 +6,18 @@ An org admin who administers every collection named picks the registration that 
 Duplicates lists (`source_covering.duplicable`). The dry run answers, under one
 `preview_sha256`:
 
-- the people who read a retiring copy through grants on its collection and the collections
-  above it and would not read the survivor (`collection_readers`), each named only where
-  the caller may list a grant that admits them (on the retiring collection, or on a
-  collection above it where the caller holds viewer, as `grants.list` needs), and how many
-  lose reach, named or not; `everyone` while the org's people read a retiring copy and not
-  the survivor, and `public` while a public grant opens a retiring copy and not the
-  survivor. For them the grants it offers: each subject granted read where the caller may
-  list it that admits someone losing reach, offered on the survivor's own collection,
-  never a child, with the other sources and item counts that grant opens and the
-  acknowledgement renewal grants.create takes with it
-  (`collection_wide_ack.renew_for_grant`). The grants are confirmed apart, through
-  grants.create; a dry run after them lists no one;
+- the people who read a copy the confirm retires through grants on its collection and the
+  collections above it and would not read the survivor (`collection_readers`), each named
+  only where the caller may list a grant that admits them (on the retiring collection, or
+  on a collection above it where the caller holds viewer, as `grants.list` needs), and how
+  many lose reach, named or not; `everyone` while the org's people read such a copy and
+  not the survivor, and `public` while a public grant opens one and not the survivor. A
+  registration kept or extended stays, and so do its readers. For them the grants it
+  offers: each subject granted read where the caller may list it that admits someone
+  losing reach, offered on the survivor's own collection, never a child, with the other
+  sources and item counts that grant opens and the acknowledgement renewal grants.create
+  takes with it (`collection_wide_ack.renew_for_grant`). The grants are confirmed apart,
+  through grants.create; a dry run after them lists no one;
 - for each retiring registration, the items it and the survivor hold, the items only it
   holds (each named only where its list admits the caller: a per-item copy through the
   item check, a collection-wide one to its collection's admin), the labelled and kept
@@ -32,30 +32,33 @@ survivor's readiness and the retiring registrations again, never who loses reach
 one cluster lease per tenant, and records each step before it runs it as a
 `source_consolidation` evidence record, with a record id the same for every attempt. A
 confirm sent again after a failure repeats no step, since each is idempotent: an edge or
-a label already re-pointed is left as it is, and a retired registration is skipped. For
-each retiring registration it keeps the registration with `keep_reason` as its duplicate
-reason, or extends the survivor's item list with the entries of its list the survivor's
-lacks and leaves it until the survivor's next listing holds its items (`extend`), or
-retires it. Retiring maps each item both hold to the survivor's copy, page by page: the
-decisions citing a collection-wide retiring copy gain an edge at the survivor's copy
-whose pass names the consolidation (`decision_lineage.repoint_edges`; a copy in a mirror
-is never mined, so no decision cites one), and per-item label entries name the survivor's
-copy where both are per item (`labels.repoint_items`), until no live row carries a
-retiring copy the re-point moves (`labels.repoint_left`). Then the registration is
-removed with its copies (`sources.handle_knowledge_source_remove`), which records its own
-removal and whose cascade keeps each decision citing a live copy elsewhere and applies the
-derived-record rule to the rest. A label entry naming an item only the retiring copy holds
-is then served to nobody and listed `label_item_gone`; the dry run counts those rows.
+a label already re-pointed is left as it is, an extension in place adds nothing, and a
+retired registration is skipped. For each retiring registration it keeps the
+registration with `keep_reason` as its duplicate reason, or extends the survivor's item
+list with the entries of its list the survivor's lacks and leaves it until the survivor's
+next listing holds its items (`extend`), or retires it. Retiring maps each item both hold
+to the survivor's copy, page by page: the decisions citing a collection-wide retiring copy
+gain an edge at the survivor's copy whose pass names the consolidation
+(`decision_lineage.repoint_edges`; a copy in a mirror is never mined, so no decision cites
+one), and per-item label entries name the survivor's copy where both are per item
+(`labels.repoint_items`), until no live row carries a retiring copy the re-point moves
+(`labels.repoint_left`). Then the registration is removed with its copies
+(`sources.handle_knowledge_source_remove`), which records its own removal and whose
+cascade keeps each decision citing a live copy elsewhere and applies the derived-record
+rule to the rest. A label entry naming an item only the retiring copy holds is then served
+to nobody and listed `label_item_gone`; the dry run counts those rows.
 
-The op refuses 409 `consolidation_blocked` while the survivor is not ready to take the
-tenant's copies (`_blocked`): its items are stored more than COPIES_PER_ITEM_MAX times per
-item across the tenant's other registrations kept without a reason, or its permission
-clock is more than LAG_MISSED_S past its bound or not known; 409 `copies_unresolved` while
-a registration read per item has no single live mirror to find its copies in; 409
-`labels_not_repointable` while a labelled or kept row carries a per-item copy of an item
-a collection-wide survivor holds, since a label entry names only a per-item copy; and 422
-`not_extendable` for `extend` where the survivor reads no item list or already lists every
-entry of the retiring one's. Nothing new is stored about people.
+The op refuses 409 `consolidation_blocked`, before it reads any retiring registration's
+copies, while the survivor is not ready to take the tenant's copies (`_blocked`): its
+items are stored more than COPIES_PER_ITEM_MAX times per item across the tenant's other
+registrations kept without a reason, or its permission clock is more than LAG_MISSED_S
+past its bound or not known; 409 `copies_unresolved` while a registration read per item
+has no single live mirror to find its copies in; 409 `labels_not_repointable` while a
+labelled or kept row carries a per-item copy of an item a collection-wide survivor holds,
+since a label entry names only a per-item copy; and 422 `not_extendable` for `extend`
+where the survivor reads no item list or already lists every entry of the retiring one's.
+In a confirm, a list that already names them all is the extension in place, as an earlier
+attempt at the same confirm leaves it. Nothing new is stored about people.
 """
 
 from __future__ import annotations
@@ -132,9 +135,10 @@ COPIES_PER_ITEM_MAX: Final = 1.05
 LAG_MISSED_S: Final = 7 * 86_400
 # not a setting: the copies one page of the confirm's map reads
 _PAGE: Final = 1000
-# not a setting: the copies of a retiring registration a dry run reads item by item, whose
-# items only it holds it names and whose labelled rows it counts
-_LABELLED_ITEMS_MAX: Final = 2000
+# not a setting: the first page of a retiring registration's copies a dry run reads, split
+# by whether the survivor holds each item: it names those only it holds, counts their
+# labelled rows, and checks the labelled rows of the shared ones (`_require_repointable`)
+_DRY_RUN_PAGE: Final = 2000
 # not a setting: the labelled rows one retiring copy's count reads
 _LABELLED_ROWS_MAX: Final = 1000
 # not a setting: one request's fan-out; the ClickHouse pool bounds the total
@@ -186,6 +190,12 @@ class _Plan:
     granted: list[collection_readers.Grant]
     preview_sha256: str
 
+    @property
+    def leaving(self) -> list[KnowledgeSource]:
+        """The retiring registrations the confirm removes: one it keeps or extends stays
+        active, and its readers keep reading it."""
+        return [r.src for r in self.retiring if r.view.outcome == "retire"]
+
 
 async def handle_knowledge_source_consolidate(
     input: KnowledgeSourceConsolidateInput,
@@ -201,7 +211,6 @@ async def handle_knowledge_source_consolidate(
     if input.dry_run:
         with _mirror_reads(parties):
             plan = await _plan(input, survivor, retiring)
-            await _blocked(plan)
             reach = await _reach(plan)
             offers = await _offers(plan, reach.keeps)
         return _answer(input, plan, reach, offers)
@@ -217,7 +226,6 @@ async def handle_knowledge_source_consolidate(
             ) from None
         with _mirror_reads(parties):
             plan = await _plan(input, survivor, retiring)
-            await _blocked(plan)
         widening.require_preview(
             input.preview_sha256,
             plan.preview_sha256,
@@ -313,6 +321,7 @@ async def _plan(
     )
     own = _copies(survivor, homes)
     held = [_copies(s, homes) if s.active else None for s in retiring]
+    await _blocked(survivor, own, {s.source_id for s in retiring})
     lines = {
         ns: await collection_readers.lineage(org, ns)
         for ns in sorted({survivor.namespace, *(s.namespace for s in retiring)})
@@ -393,9 +402,7 @@ async def _retiring(
     stranded = per_item and survivor.access not in MIRROR_ACCESS and view.shared > 0
     first = documents.AddressPage([], [], "")
     if view.only_here or stranded:
-        first = await documents.item_addresses(
-            org, copies, own, after="", limit=_LABELLED_ITEMS_MAX
-        )
+        first = await documents.item_addresses(org, copies, own, after="", limit=_DRY_RUN_PAGE)
     if view.only_here:
         await _name(org, src, copies, first.only, view)
         if per_item:
@@ -403,24 +410,30 @@ async def _retiring(
     # Edges cite the source's documents in its namespace: a mirror's are never mined.
     tally = await decision_lineage.source_decisions(org, src.namespace, src.name)
     view.decisions, view.decisions_kept = tally.unfrozen + tally.frozen, tally.frozen
-    view.outcome = _outcome(input, src, view)
+    view.outcome = _outcome(input, survivor, src, view)
     if stranded and view.outcome == "retire":
         await _require_repointable(org, src, own, copies, first, every=not input.dry_run)
     return _Retiring(src, copies, view, added)
 
 
 def _outcome(
-    input: KnowledgeSourceConsolidateInput, src: KnowledgeSource, view: ConsolidateRetiring
+    input: KnowledgeSourceConsolidateInput,
+    survivor: KnowledgeSource,
+    src: KnowledgeSource,
+    view: ConsolidateRetiring,
 ) -> Outcome:
     """What the confirm does with `src`; 422 not_extendable for `extend` where it holds
-    items the survivor does not and its item list has no entry the survivor's lacks."""
+    items the survivor does not and its item list has no entry the survivor's lacks. In a
+    confirm, a survivor's list that names every entry of `src`'s is the extension in place,
+    as an earlier attempt at the same confirm leaves it: its step adds nothing (`_run`)."""
     if not view.only_here:
         return "retire"
     if input.keep_reason:
         return "keep"
     if not input.extend:
         return "retire"
-    if not view.extendable:
+    extended = not input.dry_run and bool(survivor.items) and bool(src.items)
+    if not (view.extendable or extended):
         raise BadConfigError(
             f"source {src.name!r} holds items the survivor does not, and extend adds none of "
             "them: the survivor reads no item list, or its list already names every entry of "
@@ -506,15 +519,17 @@ async def _require_repointable(
 
 
 async def _reach(plan: _Plan) -> _Reach:
-    """The people who read a retiring copy through grants and would not read the
-    survivor, with `everyone` while the org's people read a retiring copy and not the
-    survivor, and `public` while a public grant opens a retiring copy and not the
+    """The people who read a copy the confirm retires (`_Plan.leaving`) through grants and
+    would not read the survivor, with `everyone` while the org's people read such a copy
+    and not the survivor, and `public` while a public grant opens one and not the
     survivor. A grant the caller may not list (on a collection above a retiring one where
     it holds no viewer) names no one: the people only such a grant admits are counted, and
     the subjects it names are not offered. A group's grant or everyone's is offered only on
     a collection, which alone takes them."""
     survivor, org = plan.survivor, plan.survivor.org
-    retiring = [r.src for r in plan.retiring]
+    retiring = plan.leaving
+    if not retiring:
+        return _NO_ONE
     found = await collection_readers.readers_in(
         org,
         sorted({survivor.namespace, *(s.namespace for s in retiring)}),
@@ -582,7 +597,7 @@ async def _offers(plan: _Plan, keeps: Mapping[str, int]) -> list[ConsolidateGran
     if not subjects:
         return []
     survivor = plan.survivor
-    opens, truncated = await _opened(survivor, {r.src.source_id for r in plan.retiring})
+    opens, truncated = await _opened(survivor, {s.source_id for s in plan.leaving})
     renewals = await bounded_gather(
         _AT_ONCE,
         [
@@ -645,23 +660,21 @@ async def _opened(
     return out, len(found) > CONSOLIDATE_OPENS_MAX
 
 
-async def _blocked(plan: _Plan) -> None:
-    """409 consolidation_blocked, naming the measure, while the survivor is not ready to
-    take the tenant's copies: its items stored more than COPIES_PER_ITEM_MAX times per
-    item across the tenant's other registrations kept without a reason, every one counted,
-    _AT_ONCE side by side until the count passes the bound, and one whose copies cannot
-    be found refusing as copies it cannot count; or a permission clock more than
-    LAG_MISSED_S past its bound, or not known (`_permission_lag`). A person's connected
-    copy is not counted: a connected source stores no item a central copy already gives
-    its owner (`source_covering`)."""
-    survivor, own = plan.survivor, plan.copies
-    leaving = {r.src.source_id for r in plan.retiring}
+async def _blocked(survivor: KnowledgeSource, own: documents.CopySet, named: set[str]) -> None:
+    """409 consolidation_blocked, naming the measure, while the survivor, whose copies are
+    `own`, is not ready to take the tenant's copies: its items stored more than
+    COPIES_PER_ITEM_MAX times per item across the tenant's registrations kept without a
+    reason other than those `named` (by id), every one counted, _AT_ONCE side by side until
+    the count passes the bound, and one whose copies cannot be found refusing as copies it
+    cannot count; or a permission clock more than LAG_MISSED_S past its bound, or not known
+    (`_permission_lag`). A person's connected copy is not counted: a connected source
+    stores no item a central copy already gives its owner (`source_covering`)."""
     if held := await documents.held_items(survivor.org, own):
         others = [
             r
             for r in await source_covering.tenant_registrations(survivor.org, survivor.tenant_key)
             if r.source_id != survivor.source_id
-            and r.source_id not in leaving
+            and r.source_id not in named
             and not r.duplicate_reason
         ]
         homes = await mirrors.single_live_mirrors(
@@ -746,7 +759,8 @@ async def _run(input: KnowledgeSourceConsolidateInput, plan: _Plan, retiring: _R
         return True
     if view.outcome == "extend":
         await _journal(plan, src, "extend", {"items": len(retiring.added)})
-        await _update(input, plan.survivor, {"add_items": retiring.added})
+        if retiring.added:  # none where an earlier attempt extended the survivor
+            await _update(input, plan.survivor, {"add_items": retiring.added})
         return False
     await _journal(plan, src, "repoint", {"shared": view.shared})
     await _repoint(plan, src, copies)

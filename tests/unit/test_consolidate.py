@@ -22,7 +22,7 @@ import pytest
 from server.auth import authz, sharing
 from server.cli import journal_replay
 from server.core import diagnostics, governance_journal, leases, request_work
-from server.core.errors import AuthInsufficientError, LoomServerError
+from server.core.errors import AuthInsufficientError, BackendUnavailableError, LoomServerError
 from server.core.label_scope import ItemRef, ItemsChecked
 from server.identity.api.models_grants import GrantRenewalPreview
 from server.identity.app import collection_readers
@@ -52,6 +52,7 @@ from server.memory.store import decision_sources as lineage_store
 ORG = "acme"
 SURVIVOR = "col-company"
 TEAM = "col-team"
+OPS = "col-ops"
 MIRROR = "acl-team"
 TENANT = "notion:ws1"
 
@@ -242,6 +243,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
             w.kept.append((input.name, input.duplicate_reason))
         else:
             w.updated.append(input.add_items)
+            row = w.rows[(input.namespace, input.name)]
+            w.rows[(input.namespace, input.name)] = replace(
+                row, items=[*row.items, *input.add_items]
+            )
 
     @contextlib.asynccontextmanager
     async def cluster_lease(name: str, **_: Any) -> AsyncIterator[None]:
@@ -367,6 +372,35 @@ def test_a_grant_on_the_survivor_leaves_no_one_losing_reach(world: World) -> Non
     out = _call()
     assert out.losing_reach == [] and out.offers == []
     assert out.preview_sha256 != before  # the grant is in the hash
+
+
+def test_a_kept_registration_keeps_its_readers_and_an_offer_opens_it(world: World) -> None:
+    """Fails when the dry run counts the readers of a registration it keeps with a reason,
+    or extends, as losing reach and offers them a grant on the survivor, or leaves such a
+    registration, which stays, out of what an offered grant opens."""
+    kept = _call(keep_reason="read by support only")
+    assert kept.retiring[0].outcome == "keep"
+    assert (kept.losing_reach, kept.losing_reach_count, kept.offers) == ([], 0, [])
+    p1, p2 = {"type": "page", "id": "p1"}, {"type": "page", "id": "p2"}
+    world.rows[(SURVIVOR, "wiki")] = replace(world.rows[(SURVIVOR, "wiki")], items=[p1])
+    world.rows[(TEAM, "wiki")] = replace(world.rows[(TEAM, "wiki")], items=[p2])
+    extended = _call(extend=True)
+    assert extended.retiring[0].outcome == "extend"
+    assert (extended.losing_reach, extended.offers) == ([], [])
+    # Beside it, a registration that retires: its reader loses reach, and the grant that
+    # keeps them opens the kept registration under the survivor.
+    world.rows[(OPS, "wiki")] = _src(OPS, "wiki")
+    world.held[f"source:wiki@{OPS}"] = {"u1"}
+    world.readers[OPS] = frozenset({"person:cy"})
+    world.grants.append((OPS, "person:cy", 10))
+    world.admins_of.add(OPS)
+    both = [{"namespace": TEAM, "name": "wiki"}, {"namespace": OPS, "name": "wiki"}]
+    out = _call(retiring=both, keep_reason="read by support only")
+    assert [r.outcome for r in out.retiring] == ["keep", "retire"]
+    assert (out.losing_reach, out.losing_reach_count) == (["person:cy"], 1)
+    [offer] = out.offers
+    assert offer.subject == "person:cy"
+    assert [(o.namespace, o.name, o.items) for o in offer.opens] == [(TEAM, "wiki", 2)]
 
 
 def test_a_per_item_copy_names_only_the_items_its_list_admits(world: World) -> None:
@@ -533,6 +567,39 @@ def test_an_extension_adds_the_retiring_items_and_leaves_it(world: World) -> Non
     out = _call(dry_run=False, preview_sha256=sent, extend=True)
     assert out.retiring[0].outcome == "extend" and not out.retiring[0].done
     assert world.updated == [[{"type": "page", "id": "p2"}]] and world.removed == []
+
+
+def test_a_confirm_sent_again_after_its_extension_ran_reaches_the_next_registration(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a confirm sent again after its extend step ran refuses not_extendable,
+    since the survivor's list then names every entry of the extended registration's, so
+    the registration whose step failed is never retired; or when the resend extends the
+    survivor again or records the step under another id."""
+    p1, p2 = {"type": "page", "id": "p1"}, {"type": "page", "id": "p2"}
+    world.rows[(SURVIVOR, "wiki")] = replace(world.rows[(SURVIVOR, "wiki")], items=[p1])
+    world.rows[(TEAM, "wiki")] = replace(world.rows[(TEAM, "wiki")], items=[p1, p2])
+    world.rows[(TEAM, "docs")] = _src(TEAM, "docs")
+    world.held[f"source:docs@{TEAM}"] = {"u1"}  # nothing only it holds: it retires
+    both = [{"namespace": TEAM, "name": "wiki"}, {"namespace": TEAM, "name": "docs"}]
+    sent = _call(retiring=both, extend=True).preview_sha256
+    removal = sources.handle_knowledge_source_remove
+
+    async def failing(input: Any) -> Any:
+        raise BackendUnavailableError("the store is unavailable")
+
+    monkeypatch.setattr(sources, "handle_knowledge_source_remove", failing)
+    with pytest.raises(BackendUnavailableError):
+        _call(dry_run=False, preview_sha256=sent, retiring=both, extend=True)
+    assert world.updated == [[p2]] and world.removed == []
+    monkeypatch.setattr(sources, "handle_knowledge_source_remove", removal)
+    out = _call(dry_run=False, preview_sha256=sent, retiring=both, extend=True)
+    assert [(r.outcome, r.done) for r in out.retiring] == [("extend", False), ("retire", True)]
+    assert world.updated == [[p2]] and world.removed == ["docs"]
+    extends = [c.record_id for c in world.journal if c.body["step"] == "extend"]
+    assert len(extends) == 2 and len(set(extends)) == 1
+    # A dry run still refuses it: an extension adds nothing there.
+    assert _refused(retiring=both[:1], extend=True).extra["reason"] == "not_extendable"
 
 
 def test_an_extension_where_no_item_list_is_read_is_refused(world: World) -> None:

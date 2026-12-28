@@ -436,7 +436,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
     are N's alone: N-1 refuses the value as unknown (422) and the op as `UNKNOWN_OP`, so
     the dashboard shows no Duplicates table and Consolidate… says the server does not
     consolidate yet. A confirm's steps are idempotent, so one sent again to N after a
-    replica answered `UNKNOWN_OP` repeats none that finished; nothing new is stored.
+    replica answered `UNKNOWN_OP` repeats none that finished. Each step a confirm runs is
+    recorded first as a `source_consolidation` evidence record, a kind N-1's
+    `loom reconcile` does not know: it refuses a run whose records hold one (exit 2), so a
+    restore after a consolidation is reconciled with N's.
     `knowledge.source.worker_assign_preview`'s `losing_reach`, `losing_reach_truncated`
     and `decisions` are absent from an N-1 answer, whose narrowing answers `readers` 0
     and whose widening answers `readers` as the live grants on the namespace itself,

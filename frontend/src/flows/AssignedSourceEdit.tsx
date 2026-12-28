@@ -1016,13 +1016,7 @@ export function AssignedSourceCreate({
     const refusal: ReturnType<typeof refusalOf> = mailboxes
       ? { words: mailboxes.join(" "), dropped: true }
       : refusalOf(e, saving);
-    setSaid({
-      request: of,
-      words: refusal.words,
-      as: "alert",
-      self: refusal.self,
-      trust: refusal.trust,
-    });
+    setSaid({ request: of, words: refusal.words, as: "alert", self: refusal.self, trust: refusal.trust });
     if (refusal.dropped) setShown(null);
     if (refusal.self) setFocusOn("subject");
     else if (refusal.dropped) setFocusOn("review");

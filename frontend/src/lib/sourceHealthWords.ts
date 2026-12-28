@@ -121,10 +121,7 @@ const COUNTED = new Set(["failed", "timeout"]);
 /** A source's last probe: "Failed ×3: credential refused", "Skipped: rate limit could not be
  *  checked", with when it ended as `at`; a dash, with no time, before one. A status a later
  *  server sends reads as its code. */
-export function probeCell(probe: SyncProbe | null | undefined): {
-  words: string;
-  at: string | null;
-} {
+export function probeCell(probe: SyncProbe | null | undefined): { words: string; at: string | null } {
   if (!probe) return { words: ABSENT, at: null };
   const status = own(PROBE_WORDS, probe.status) ?? probe.status;
   const counted = COUNTED.has(probe.status) && probe.failures > 1 ? `${status} ×${probe.failures}` : status;
@@ -178,10 +175,7 @@ export function breakerReason(outcomes: Readonly<Record<string, number>>): strin
   return failed[0]?.[0] ?? null;
 }
 
-const BREAKER_WORDS: Readonly<Record<string, string>> = {
-  closed: "Closed",
-  half_open: "Half open",
-};
+const BREAKER_WORDS: Readonly<Record<string, string>> = { closed: "Closed", half_open: "Half open" };
 
 /** A breaker's cell: "Closed", "Half open", or "Open: <its likeliest reason>" with the time
  *  it opened as `since`; a state a later server sends reads as its code. */

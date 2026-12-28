@@ -3339,13 +3339,14 @@ The dry run reads the following, with the live grants on every lineage named rea
 The confirm reads again under the lease what it decides on, never who loses reach or the
 offers:
 
-- who loses reach: the people `collection_readers` counts on each retiring namespace and
-  not on the survivor's; while `everyone` reads a retiring copy and not the survivor,
-  `everyone`; and while a public grant opens a retiring namespace and not the survivor's,
-  `public`. A person is named only where a grant that admits them is one the caller may
-  list: on the retiring namespace, or on a collection above it where `sharing.roles`
-  gives the caller viewer, as `grants.list` needs
-  (`collection_readers.listed_to_caller`). `losing_reach_truncated` says more lose reach
+- who loses reach: the people `collection_readers` counts on the namespace of each
+  registration the confirm retires and not on the survivor's; while `everyone` reads such a
+  copy and not the survivor, `everyone`; and while a public grant opens such a namespace
+  and not the survivor's, `public`. A registration kept with `keep_reason`, or extended,
+  stays, and its readers with it, so it is left out. A person is named only where a grant
+  that admits them is one the caller may list: on the retiring namespace, or on a
+  collection above it where `sharing.roles` gives the caller viewer, as `grants.list`
+  needs (`collection_readers.listed_to_caller`). `losing_reach_truncated` says more lose reach
   than are named, and `losing_reach_count` how many people do, named or not: with
   `everyone`, the org's people the retiring namespace's readers count, less the
   survivor's;
@@ -3384,7 +3385,9 @@ grants on every lineage named, never a count. `extend` adds the entries of a ret
 registration's item list that the survivor's lacks; where the survivor reads no item list,
 or its list names every entry already, it adds nothing and refuses `not_extendable` (422),
 since only the survivor's selection and its next listing decide whether it takes those
-items. The confirm is a person's act over HTTP
+items. A confirm takes a survivor's list that names every entry as the extension in place,
+as a confirm sent again after its `extend` step ran finds it: it records the step under
+the same id and adds nothing. The confirm is a person's act over HTTP
 (`document_rules.require_person("consolidation")`); it runs under the cluster lease of
 the org and tenant, checks the survivor's readiness and the hash, then for each retiring
 registration records each step before running it as a `source_consolidation` evidence
@@ -3413,15 +3416,16 @@ private; the steps' writes run outside it and keep their traces.
   derived-record rule to the rest.
 
 Each step is idempotent, so a confirm sent again after a failure repeats none a previous
-attempt finished: it skips a registration already retired, writes no edge or label entry
-twice and no second record. Links name an item's upstream address, which the survivor's
-copy shares, so none is rewritten. A busy tenant lease answers `OVERLOADED`; a lease a
-step takes past it answers as that step does.
+attempt finished: it skips a registration already retired, writes no edge, label entry or
+item list entry twice and no second record. Links name an item's upstream address, which
+the survivor's copy shares, so none is rewritten. A busy tenant lease answers
+`OVERLOADED`; a lease a step takes past it answers as that step does.
 
-The survivor's readiness refuses `consolidation_blocked` (409) with its `measure`: its
-items stored more than `COPIES_PER_ITEM_MAX` (1.05) times per item across the tenant's
-other central registrations kept without a reason, each counted, eight side by side until
-the count passes the bound, and one read per item whose copies cannot be found refusing
+The survivor's readiness, checked before any retiring registration's copies are read,
+refuses `consolidation_blocked` (409) with its `measure`: its items stored more than
+`COPIES_PER_ITEM_MAX` (1.05) times per item across the tenant's other central
+registrations kept without a reason, each counted, eight side by side until the count
+passes the bound, and one read per item whose copies cannot be found refusing
 as a count it cannot make (`copies_per_item`); or its permission clock, as its newest
 catalogue clocks row holds it, more than `LAG_MISSED_S` (7 days) past its bound, or not
 known for a survivor read per item (`permission_lag`): no clocks row, a body this build

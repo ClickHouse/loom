@@ -6282,7 +6282,9 @@ class KnowledgeSourceConsolidateInput(BaseModel):
         "survivor's lacks, for each that holds items the survivor does not; that "
         "registration is retired by a consolidation after the survivor's next listing holds "
         "them. 422 not_extendable when the survivor reads no item list or already lists "
-        "every entry of such a registration's.",
+        "every entry of such a registration's, but in a confirm, which takes such a list as "
+        "the extension in place, as a confirm sent again after a failure finds it, and adds "
+        "nothing.",
     )
     keep_reason: _Reason = Field(
         "",
@@ -6392,10 +6394,11 @@ class KnowledgeSourceConsolidateOutput(BaseModel):
     losing_reach: list[str] = Field(
         default_factory=list,
         max_length=CONSOLIDATE_NAMED_MAX,
-        description="A dry run: people who read a retiring copy through grants and would not "
-        "read the survivor, each named only where you may list a grant that admits them, "
-        "sorted, at most 200; `everyone` stands for the org's people when a retiring copy is "
-        "granted to everyone, and `public` for a public grant on a retiring copy.",
+        description="A dry run: people who read a copy the confirm retires, not one it keeps "
+        "or extends, through grants and would not read the survivor, each named only where "
+        "you may list a grant that admits them, sorted, at most 200; `everyone` stands for "
+        "the org's people when such a copy is granted to everyone, and `public` for a public "
+        "grant on one.",
     )
     losing_reach_truncated: bool = Field(
         False,

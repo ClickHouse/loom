@@ -1202,10 +1202,7 @@ const AUTHOR_TAGS_SET: readonly { value: AuthorTagsChoice; label: string }[] = [
  *  off, any other kind's documents only when set on. */
 export function authorTagsDefault(kind: string): { label: string; help: string } {
   return kind === "github"
-    ? {
-        label: "Kind default (on for issues)",
-        help: `${AUTHOR_TAGS_ON} Kind default: on for issues.`,
-      }
+    ? { label: "Kind default (on for issues)", help: `${AUTHOR_TAGS_ON} Kind default: on for issues.` }
     : { label: "Kind default", help: `${AUTHOR_TAGS_ON} Kind default: no author tag.` };
 }
 
@@ -1223,9 +1220,7 @@ export function authorTagsChoice(options: KnowledgeSourceKindOptions | null | un
 }
 
 /** The `kind_options` a choice sends: none for the kind's default. */
-export function authorTagsBody(choice: AuthorTagsChoice): {
-  kind_options?: { author_tags: boolean };
-} {
+export function authorTagsBody(choice: AuthorTagsChoice): { kind_options?: { author_tags: boolean } } {
   return choice === "default" ? {} : { kind_options: { author_tags: choice === "on" } };
 }
 
@@ -1399,10 +1394,7 @@ export function unshareBoundOf(s: Pick<KnowledgeSource, "kind" | "kind_options">
 /** A bound in seconds as the hours and minutes fields show it; empty for none. */
 export function unshareFields(seconds: number | null): { hours: string; minutes: string } {
   if (seconds === null) return { hours: "", minutes: "" };
-  return {
-    hours: String(Math.floor(seconds / 3600)),
-    minutes: String(Math.floor((seconds % 3600) / 60)),
-  };
+  return { hours: String(Math.floor(seconds / 3600)), minutes: String(Math.floor((seconds % 3600) / 60)) };
 }
 
 /** The unshare bound the hours and minutes fields hold, in seconds; null for text that is
@@ -2622,10 +2614,7 @@ export function evidenceWords(
   if (detail.credential_mode !== "connected" || !PERMISSION_POLICIES.includes(policy)) return null;
   switch (code) {
     case "":
-      return {
-        badge: "",
-        text: detail.owned_by_caller ? "Not stated for now." : "Shown to the source's owner.",
-      };
+      return { badge: "", text: detail.owned_by_caller ? "Not stated for now." : "Shown to the source's owner." };
     case "fresh":
       return { badge: "", text: "Current." };
     case "stale":
@@ -2635,10 +2624,7 @@ export function evidenceWords(
             badge: "Not current",
             text: "Nobody can read these copies now: no current listing of the provider's permissions vouches for them. Sync now, on the source's row, starts one.",
           }
-        : {
-            badge: "",
-            text: "Not listed yet. Nobody can read the copies until the first sync completes.",
-          };
+        : { badge: "", text: "Not listed yet. Nobody can read the copies until the first sync completes." };
     default:
       return { badge: "", text: "Could not be read. Open the source again in a moment." };
   }
@@ -3013,12 +2999,7 @@ export function storeAlwaysLine(kind: string): string {
 export function utcDay(iso: string | null | undefined): string {
   const at = iso ? new Date(iso) : null;
   if (!at || Number.isNaN(at.getTime())) return "";
-  return at.toLocaleDateString("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    timeZone: "UTC",
-  });
+  return at.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
 }
 
 function count(n: number | undefined): string {
@@ -3059,10 +3040,7 @@ export function storeCheckRowLine(
   if (!check || following) return null;
   switch (check.state) {
     case "running":
-      return {
-        text: `Checking Zoom: ${count(check.checked)} of ${count(check.total)} transcripts.`,
-        action: null,
-      };
+      return { text: `Checking Zoom: ${count(check.checked)} of ${count(check.total)} transcripts.`, action: null };
     case "done":
       return {
         text: ["Zoom check finished:", storeMissingLine(check), storeUsableLine(check)].filter(Boolean).join(" "),
@@ -3711,11 +3689,7 @@ export function syncBadge(
     case "importing":
       return { text: "Importing", tone: "muted", tip: cut || "First import in progress." };
     case "needs_reconnect":
-      return {
-        text: "Needs reconnecting",
-        tone: "warn",
-        tip: "Reconnect the account where it was connected.",
-      };
+      return { text: "Needs reconnecting", tone: "warn", tip: "Reconnect the account where it was connected." };
     case "blocked":
       return {
         text: "Blocked",
@@ -3725,21 +3699,12 @@ export function syncBadge(
           (BLOCKED_LINE[sync.reason ?? ""] ?? `Not synced. Reason: ${sync.reason || "not given"}.`),
       };
     case "revoked":
-      return {
-        text: "Access withdrawn",
-        tone: "danger",
-        tip: "Access was withdrawn at the provider.",
-      };
+      return { text: "Access withdrawn", tone: "danger", tip: "Access was withdrawn at the provider." };
     case "ok": {
       const limits = notImported(sync, maxDocuments);
       if (limits.length) return { text: "Synced with a note", tone: "warn", tip: limits.join(" ") };
       if (cut) return { text: "Incomplete", tone: "warn", tip: cut };
-      if (sync.error)
-        return {
-          text: "Synced with a note",
-          tone: "warn",
-          tip: `The last sync noted: ${sync.error}.`,
-        };
+      if (sync.error) return { text: "Synced with a note", tone: "warn", tip: `The last sync noted: ${sync.error}.` };
       // The turn ended ok and wrote no error, and copies of documents the source no
       // longer lists stay in search: the row must not read "Synced".
       const held = absentHeldLine(sync);
@@ -4172,10 +4137,7 @@ export function trackerOptions(
   const o = s.kind === "linear" ? s.kind_options : null;
   if (!o || (o.archived !== "keep" && o.archived !== "retire")) return null;
   const access = o.private_teams?.access;
-  return {
-    archived: o.archived,
-    privateTeams: access === "members" || access === "namespace" ? access : "",
-  };
+  return { archived: o.archived, privateTeams: access === "members" || access === "namespace" ? access : "" };
 }
 
 /** Add choices name the active stores; stored recordings keep their generic kind label. */
@@ -4316,11 +4278,7 @@ export function addFileType(text: string, value: string): string {
 /** What a tracker source reads: its projects' documents, or teams or the whole workspace. */
 export const LINEAR_SCOPE_OPTIONS = [
   { value: "projects", label: "Projects", hint: "The documents of each project named" },
-  {
-    value: "teams",
-    label: "Teams",
-    hint: "The issues of each team named, and what it names beside them",
-  },
+  { value: "teams", label: "Teams", hint: "The issues of each team named, and what it names beside them" },
   { value: "workspace", label: "Whole workspace", hint: "Every team the key sees" },
 ] as const;
 export type LinearScope = (typeof LINEAR_SCOPE_OPTIONS)[number]["value"];
@@ -5011,10 +4969,7 @@ export function isNotionExclusion(item: Record<string, unknown>): boolean {
  *  each data source as pasted (the server reads a link), each creator as its dashed id. */
 export function notionExclusions(dataSources: string, creators: string): Record<string, string>[] {
   return [
-    ...pieces(dataSources, ANY_SPACE, (p) => p.trim()).map((id) => ({
-      type: "exclude_data_source",
-      id,
-    })),
+    ...pieces(dataSources, ANY_SPACE, (p) => p.trim()).map((id) => ({ type: "exclude_data_source", id })),
     ...pieces(creators, ANY_SPACE, (p) => (bareId(p) ? dashed(bareId(p)) : p.trim())).map((id) => ({
       type: "exclude_creator",
       id,
@@ -5763,11 +5718,9 @@ export function formFollowStore(f: SourceForm): boolean {
 /** The retention an add sends, or null for none: notion, linear and github name `all`,
  *  which the server needs there; gdrive names the scope picked; a recording source takes
  *  no scope, and names `follow_store` when it deletes what Zoom deleted. */
-function addRetention(f: SourceForm): {
-  retention_days?: number;
-  retention_scope?: "discussions" | "all";
-  follow_store?: true;
-} | null {
+function addRetention(
+  f: SourceForm,
+): { retention_days?: number; retention_scope?: "discussions" | "all"; follow_store?: true } | null {
   const follow = formFollowStore(f) ? { follow_store: true as const } : {};
   if (!formRetention(f)) return formFollowStore(f) ? follow : null;
   const retention_days = Number(f.retentionDays.trim());
@@ -5907,10 +5860,7 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
       name: normalisedName(f.name),
       kind: f.kind,
       items: [
-        ...slackChannelIds(f.channels, f.privateChannels !== "").map((id) => ({
-          type: "channel",
-          id,
-        })),
+        ...slackChannelIds(f.channels, f.privateChannels !== "").map((id) => ({ type: "channel", id })),
         ...(f.follow ? [followItem(f.followInclude, f.followExclude)] : []),
         ...(f.propose ? [proposeItem(f.proposeInclude, f.proposeExclude)] : []),
       ],
@@ -5934,9 +5884,7 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
       : linearTeams(f)
         ? { items: linearItems(f) }
         : notionWorkspace(f)
-          ? {
-              items: [{ type: "workspace" }, ...notionExclusions(f.excludedDataSources, f.excludedCreators)],
-            }
+          ? { items: [{ type: "workspace" }, ...notionExclusions(f.excludedDataSources, f.excludedCreators)] }
           : f.inputMode === "links" && f.kind !== "recording"
             ? {
                 links: sourceLinks(f.links),
@@ -5981,10 +5929,7 @@ function duplicateReason(f: Pick<SourceForm, "duplicateReason">): { duplicate_re
 }
 
 /** The tier an add sends: none for the deployment's, and the reason only with a tier. */
-function tierFields(f: Pick<SourceForm, "tier" | "tierReason">): {
-  tier?: string;
-  tier_override_reason?: string;
-} {
+function tierFields(f: Pick<SourceForm, "tier" | "tierReason">): { tier?: string; tier_override_reason?: string } {
   if (!sentTier(f.tier)) return {};
   const reason = f.tierReason.trim();
   return { tier: f.tier, ...(reason ? { tier_override_reason: reason } : {}) };
@@ -6195,14 +6140,8 @@ export interface TranscriptionLine {
 
 // The projection's figures as the CLI prints them, whatever the browser's locale, so both
 // say the same sentences.
-const _hoursFmt = new Intl.NumberFormat("en-US", {
-  minimumFractionDigits: 1,
-  maximumFractionDigits: 1,
-});
-const _costFmt = new Intl.NumberFormat("en-US", {
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
-});
+const _hoursFmt = new Intl.NumberFormat("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const _costFmt = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const _countFmt = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
 const projectedHours = (h: number) => `${_hoursFmt.format(h)} h`;
 const projectedDays = (n: number) => `${_countFmt.format(n)} ${n === 1 ? "day" : "days"}`;
@@ -6294,10 +6233,7 @@ export function transcriptionLines(
       warning: true,
     });
   if (t.route === "unread")
-    lines.push({
-      text: "The transcriber could not be read just now, so its cost is not known.",
-      warning: false,
-    });
+    lines.push({ text: "The transcriber could not be read just now, so its cost is not known.", warning: false });
   return lines;
 }
 
@@ -6370,14 +6306,8 @@ export function slackFollowLine(
   const oldest = parsed.reduce((a, b) => (b.at!.getTime() < a.at!.getTime() ? b : a));
   const when = listTimeTitle(oldest.t);
   if (now - oldest.at!.getTime() > SLACK_BEHIND_MS)
-    return {
-      text: `Behind: messages deleted or edited in Slack since ${when} may still show in Loom.`,
-      behind: true,
-    };
-  return {
-    text: `Messages deleted or edited in Slack are reflected up to ${when}.`,
-    behind: false,
-  };
+    return { text: `Behind: messages deleted or edited in Slack since ${when} may still show in Loom.`, behind: true };
+  return { text: `Messages deleted or edited in Slack are reflected up to ${when}.`, behind: false };
 }
 
 // One formatter for every rate the dashboard prints: two significant digits, so a
@@ -6539,22 +6469,14 @@ export const RECHECK_SAVED = "Recheck age saved.";
 
 /** The secret policies a namespace admin picks from, in the order the dialog lists them. */
 export const SECRET_POLICY_OPTIONS = [
-  {
-    value: "",
-    label: "Deployment default",
-    hint: "The policy the deployment sets for every source.",
-  },
+  { value: "", label: "Deployment default", hint: "The policy the deployment sets for every source." },
   { value: "redact", label: "Mask", hint: "The value is replaced with [secret removed: kind]." },
   {
     value: "hold",
     label: "Hold apart",
     hint: "The value is kept sealed apart behind a placeholder, out of search and fetch.",
   },
-  {
-    value: "refuse",
-    label: "Refuse the document",
-    hint: "A document that holds one is not stored.",
-  },
+  { value: "refuse", label: "Refuse the document", hint: "A document that holds one is not stored." },
 ] as const;
 
 /** A textarea's lines, each trimmed, blank lines dropped. */
@@ -7004,11 +6926,7 @@ export const CAPABILITY_ROWS = [
     label: "Lists its resources",
     sentence: "Loom can show what this account can read, so you can pick from a list.",
   },
-  {
-    key: "search",
-    label: "Search",
-    sentence: "Loom can search this server for resources by words.",
-  },
+  { key: "search", label: "Search", sentence: "Loom can search this server for resources by words." },
   {
     key: "revisions",
     label: "Revisions",

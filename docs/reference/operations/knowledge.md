@@ -1999,7 +1999,7 @@ Consolidate registrations of one upstream tenant into one: `survivor` stays and 
 | `survivor` | `KnowledgeSourceRegistration` | The registration that stays. |
 | `dry_run` | `bool` | Whether this answers a dry run, which changed nothing. |
 | `retiring` | `list[ConsolidateRetiring]` | Each registration named to retire: what it holds against the survivor and what the confirm does with it, in the order sent. |
-| `losing_reach` | `list[str]` | A dry run: people who read a retiring copy through grants and would not read the survivor, each named only where you may list a grant that admits them, sorted, at most 200; `everyone` stands for the org's people when a retiring copy is… |
+| `losing_reach` | `list[str]` | A dry run: people who read a copy the confirm retires, not one it keeps or extends, through grants and would not read the survivor, each named only where you may list a grant that admits them, sorted, at most 200; `everyone` stands for the… |
 | `losing_reach_truncated` | `bool` | More lose reach than `losing_reach` names: past 200, or admitted only by a grant on a collection above a retiring one that you may not list. |
 | `losing_reach_count` | `int` | A dry run: how many people lose reach, named or not; with `everyone` in `losing_reach`, the org's people who would not read the survivor. |
 | `offers` | `list[ConsolidateGrantOffer]` | A dry run: the grants that keep `losing_reach` reading, at most 50. |

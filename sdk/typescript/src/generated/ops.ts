@@ -15006,7 +15006,7 @@ export interface KnowledgeSourceConsolidateOutput {
   dry_run: boolean;
   /** Each registration named to retire: what it holds against the survivor and what the confirm does with it, in the order sent. */
   retiring?: ConsolidateRetiring[];
-  /** A dry run: people who read a retiring copy through grants and would not read the survivor, each named only where you may list a grant that admits them, sorted,  */
+  /** A dry run: people who read a copy the confirm retires, not one it keeps or extends, through grants and would not read the survivor, each named only where you ma */
   losing_reach?: string[];
   /** More lose reach than `losing_reach` names: past 200, or admitted only by a grant on a collection above a retiring one that you may not list. */
   losing_reach_truncated?: boolean;

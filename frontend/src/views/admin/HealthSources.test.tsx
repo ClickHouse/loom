@@ -240,30 +240,16 @@ const backfill: KnowledgeSourceProgress = {
 };
 // A source whose copies only some readers read, as anyone but a platform admin sees it:
 // its Progress reads a dash, whatever count it carries.
-const admitted: KnowledgeSourceProgress = {
-  engine: "native",
-  scope: "admitted",
-  documents_done: 7,
-};
+const admitted: KnowledgeSourceProgress = { engine: "native", scope: "admitted", documents_done: 7 };
 const FIRST_COMPLETE = ago(30 * 86_400_000);
 // A list entry's sync block as far as the Library row reads it.
-const listedSync = (first_full_at: string) => ({
-  first_full_at,
-  documents_seen: 40,
-  unconverted_reasons: {},
-});
+const listedSync = (first_full_at: string) => ({ first_full_at, documents_seen: 40, unconverted_reasons: {} });
 
 /** The Library row's Progress text and the Coverage line of a source's details, for the
  *  `knowledge.source.list` entry `s`: the words the tab's Progress cell must equal. */
 function libraryProgress(s: KnowledgeSource): { row: string; coverage: string } {
   const row = sourceColumns(s).find((c) => c.key === "progress")?.text ?? "";
-  const caller = {
-    subject: undefined,
-    admin: false,
-    writer: false,
-    platformAdmin: false,
-    closed: false,
-  };
+  const caller = { subject: undefined, admin: false, writer: false, platformAdmin: false, closed: false };
   const channels = {
     busy: null,
     expired: false,
@@ -534,12 +520,7 @@ describe("HealthSources for an org admin", () => {
     expect(within(pager).getByRole("button", { name: "Previous" })).toBeDisabled();
     await userEvent.click(within(pager).getByRole("button", { name: "Next" }));
     await rowOf("Synced sources", "second");
-    expect(orgCalls("synced").at(-1)?.[0]).toEqual({
-      org: "acme",
-      rows: "synced",
-      page_size: 50,
-      cursor: "c2",
-    });
+    expect(orgCalls("synced").at(-1)?.[0]).toEqual({ org: "acme", rows: "synced", page_size: 50, cursor: "c2" });
     expect(within(pager).getByText("Page 2")).toBeInTheDocument();
     await userEvent.click(within(pager).getByRole("button", { name: "Previous" }));
     await rowOf("Synced sources", "first");
@@ -604,13 +585,7 @@ describe("HealthSources for an org admin", () => {
 
   // Fails when the filter keeps the cursor of the page shown, or Next drops the filter.
   it("sends a picked state from the first page, and Next sends the page's next arguments", async () => {
-    const next = {
-      org: "acme",
-      rows: "synced" as const,
-      page_size: 50,
-      states: ["paused"],
-      cursor: "p2",
-    };
+    const next = { org: "acme", rows: "synced" as const, page_size: 50, states: ["paused"], cursor: "p2" };
     answer((body) => {
       if (body.states?.includes("paused"))
         return body.cursor
@@ -636,12 +611,7 @@ describe("HealthSources for an org admin", () => {
     await rowOf("Synced sources", "second");
     await pickState(STATE_WORDS.paused);
     await rowOf("Synced sources", "paused-1");
-    expect(orgCalls("synced").at(-1)?.[0]).toEqual({
-      org: "acme",
-      rows: "synced",
-      page_size: 50,
-      states: ["paused"],
-    });
+    expect(orgCalls("synced").at(-1)?.[0]).toEqual({ org: "acme", rows: "synced", page_size: 50, states: ["paused"] });
     expect(within(pager()).getByText("Page 1")).toBeInTheDocument();
     await userEvent.click(within(pager()).getByRole("button", { name: "Next" }));
     await rowOf("Synced sources", "paused-2");
@@ -763,12 +733,7 @@ describe("HealthSources for an org admin", () => {
     act(() => {
       useStore.setState({
         identity: { org: "globex", namespace: "team-a", agent: "loom-ui" },
-        whoami: {
-          authenticated: true,
-          subject: "o@example.com",
-          org: "globex",
-          roles: ["ORG_ADMIN"],
-        },
+        whoami: { authenticated: true, subject: "o@example.com", org: "globex", roles: ["ORG_ADMIN"] },
       });
     });
     await rowOf("Synced sources", "theirs");
@@ -928,17 +893,11 @@ describe("HealthSources for an org admin", () => {
   it("falls back to the namespaces it administers when the server refuses the org-wide list", async () => {
     useStore.setState({ myNamespaces: [grant("team-a")] });
     vi.mocked(listOrgSources).mockRejectedValue(new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "" }));
-    vi.mocked(listKnowledgeSources).mockResolvedValue({
-      sources: [entry("handbook", {})],
-      enabled: true,
-    });
+    vi.mocked(listKnowledgeSources).mockResolvedValue({ sources: [entry("handbook", {})], enabled: true });
     vi.mocked(listLiveSources).mockResolvedValue({ sources: [] });
     render(<HealthSources />);
     await rowOf("Synced sources", "handbook");
-    expect(vi.mocked(listKnowledgeSources).mock.calls[0][0]).toEqual({
-      org: "acme",
-      namespace: "team-a",
-    });
+    expect(vi.mocked(listKnowledgeSources).mock.calls[0][0]).toEqual({ org: "acme", namespace: "team-a" });
     // The namespace's own list holds every live source registered in it, so no window is named.
     expect(await screen.findByText("No live sources in the namespaces you administer.")).toBeInTheDocument();
     expect(screen.queryByText(/in the last 24 hours/)).toBeNull();
@@ -959,11 +918,7 @@ describe("Health → Sources listing columns", () => {
       page({
         sources: [
           synced({ name: "orders", kind: "mcp", first_full_at: "", progress: backfill }),
-          synced({
-            name: "handbook",
-            first_full_at: FIRST_COMPLETE,
-            progress: { ...backfill, engine: "native" },
-          }),
+          synced({ name: "handbook", first_full_at: FIRST_COMPLETE, progress: { ...backfill, engine: "native" } }),
           synced({ name: "private", first_full_at: "", progress: admitted }),
           synced({ name: "older" }),
         ],
@@ -1011,12 +966,7 @@ describe("Health → Sources listing columns", () => {
 
 describe("HealthSources for a namespace admin", () => {
   it("lists the active namespaces the caller administers, sorted", () => {
-    const whoami = {
-      authenticated: true as const,
-      subject: "n@example.com",
-      org: "acme",
-      roles: ["USER"],
-    };
+    const whoami = { authenticated: true as const, subject: "n@example.com", org: "acme", roles: ["USER"] };
     const mine = [grant("zeta"), grant("alpha"), { ...grant("pending"), status: "pending" as const }];
     mine.push({ ...grant("viewed"), role: "viewer" });
     expect(administered(whoami, mine, "acme")).toEqual(["alpha", "zeta"]);
@@ -1026,12 +976,7 @@ describe("HealthSources for a namespace admin", () => {
   // An org or platform admin's own reach covers no repository: its sources are read only
   // by a maintainer.
   it("counts a repository by the repository's own role, never by an admin's reach alone", () => {
-    const own = {
-      authenticated: true as const,
-      subject: "o@example.com",
-      org: "acme",
-      roles: ["ORG_ADMIN"],
-    };
+    const own = { authenticated: true as const, subject: "o@example.com", org: "acme", roles: ["ORG_ADMIN"] };
     const whoami = { ...own, reads_org: true };
     const mine = Object.assign(
       [
@@ -1199,10 +1144,7 @@ describe("HealthSources for a namespace admin", () => {
               judged("faq", "ok"),
               judged("waiting", "dependency_hold"),
               entry("mirror", { status: "failed" }, null, { access: "mirrored" }),
-              entry("worker", { status: "failed" }, null, {
-                kind: "mcp",
-                credential_mode: "worker",
-              }),
+              entry("worker", { status: "failed" }, null, { kind: "mcp", credential_mode: "worker" }),
             ]
           : [judged("theirs", "failed")],
       enabled: true,
@@ -1226,10 +1168,7 @@ describe("HealthSources for a namespace admin", () => {
           error: "the upstream API is turned off (accessnotconfigured)",
           disabled: { reason: "accessnotconfigured", action, at: ago(60_000) },
         }),
-        entry("budget", {
-          status: "upstream_budget_unavailable",
-          error: "upstream_budget_unavailable",
-        }),
+        entry("budget", { status: "upstream_budget_unavailable", error: "upstream_budget_unavailable" }),
         entry("failing", { status: "failed", error: "http_500" }),
       ],
       enabled: true,
@@ -1284,10 +1223,7 @@ describe("HealthSources for a namespace admin", () => {
 
   it("hides the live table with a line where the server does not list live sources", async () => {
     asNamespaceAdmin(["team-a"]);
-    vi.mocked(listKnowledgeSources).mockResolvedValue({
-      sources: [entry("handbook", {})],
-      enabled: true,
-    });
+    vi.mocked(listKnowledgeSources).mockResolvedValue({ sources: [entry("handbook", {})], enabled: true });
     vi.mocked(listLiveSources).mockRejectedValue(new ApiError({ status: 404, code: "UNKNOWN_OP", message: "" }));
     render(<HealthSources />);
     await rowOf("Synced sources", "handbook");
@@ -1421,15 +1357,9 @@ describe("Retry failed on a source row", () => {
   it("says 1 item for one, and names a server that did not read retry", async () => {
     asOrgAdmin();
     answer(() =>
-      page({
-        sources: [synced({ name: "handbook", failed_counts: { item: 1, dependency: 0, queued: 0 } })],
-      }),
+      page({ sources: [synced({ name: "handbook", failed_counts: { item: 1, dependency: 0, queued: 0 } })] }),
     );
-    vi.mocked(syncKnowledgeSourceNow).mockResolvedValueOnce({
-      name: "handbook",
-      enabled: true,
-      requeued: { item: 1 },
-    });
+    vi.mocked(syncKnowledgeSourceNow).mockResolvedValueOnce({ name: "handbook", enabled: true, requeued: { item: 1 } });
     render(<HealthSources />);
     await userEvent.click(await menu("handbook"));
     await userEvent.click(await screen.findByRole("menuitem", { name: "Item failures (1)" }));
@@ -1481,11 +1411,7 @@ describe("Retry failed on a source row", () => {
       enabled: true,
     });
     vi.mocked(listLiveSources).mockResolvedValue({ sources: [] });
-    vi.mocked(syncKnowledgeSourceNow).mockResolvedValue({
-      name: "handbook",
-      enabled: true,
-      requeued: { item: 3 },
-    });
+    vi.mocked(syncKnowledgeSourceNow).mockResolvedValue({ name: "handbook", enabled: true, requeued: { item: 3 } });
     render(<HealthSources />);
     await userEvent.click(await menu("handbook"));
     await userEvent.click(await screen.findByRole("menuitem", { name: "Item failures (3)" }));

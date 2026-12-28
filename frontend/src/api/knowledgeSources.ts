@@ -250,13 +250,7 @@ interface ProfileUpdateResult {
 const UPDATE_OP = "knowledge.source.update";
 
 function sendProfile(id: Ns, name: string, profile: Partial<SourceProfile>, dryRun: boolean, opts: RequestOpts) {
-  const body = {
-    org: id.org,
-    namespace: id.namespace,
-    name,
-    profile,
-    ...(dryRun ? { dry_run: true } : {}),
-  };
+  const body = { org: id.org, namespace: id.namespace, name, profile, ...(dryRun ? { dry_run: true } : {}) };
   return post<ProfileUpdateResult>(`/v1/${UPDATE_OP}`, body, opts.signal);
 }
 
@@ -311,12 +305,7 @@ export async function setSourceDerivation(
 /** Pause or resume a worker source: `paused` is the one change the request names, since
  *  the server refuses it beside any other change but an assigned source's `rate_budget`. */
 export function pauseSource(id: Ns, name: string, paused: boolean): Promise<KnowledgeSourcePauseResult> {
-  return post("/v1/knowledge.source.update", {
-    org: id.org,
-    namespace: id.namespace,
-    name,
-    paused,
-  });
+  return post("/v1/knowledge.source.update", { org: id.org, namespace: id.namespace, name, paused });
 }
 
 /** `knowledge.source.list`. `unresolved` asks for each source's unresolved-reference
@@ -715,12 +704,7 @@ export interface SetRetentionResult {
 /** Sets, previews or cancels a source's retention (namespace admins). Not idempotent: a
  *  failed confirm may have opened its pending change. */
 export function setSourceRetention(id: Ns, name: string, body: SetRetentionBody): Promise<SetRetentionResult> {
-  return post("/v1/knowledge.source.set_retention", {
-    ...body,
-    org: id.org,
-    namespace: id.namespace,
-    name,
-  });
+  return post("/v1/knowledge.source.set_retention", { ...body, org: id.org, namespace: id.namespace, name });
 }
 
 /** Stops a chat source's archive import job, or counts what an undo of an ended one
@@ -728,12 +712,7 @@ export function setSourceRetention(id: Ns, name: string, body: SetRetentionBody)
  *  confirm may have queued the undo. The import's own preview and confirm are the command
  *  line's, which uploaded the export. */
 export function importArchive(id: Ns, name: string, body: ImportArchiveBody): Promise<ImportArchiveResult> {
-  return post("/v1/knowledge.source.import_archive", {
-    ...body,
-    org: id.org,
-    namespace: id.namespace,
-    name,
-  });
+  return post("/v1/knowledge.source.import_archive", { ...body, org: id.org, namespace: id.namespace, name });
 }
 
 /** A change of a source's exclusion rules. A rule that deletes stored items, and any
@@ -770,12 +749,7 @@ export interface SetRulesResult {
 /** Adds, previews, removes or cancels a source's exclusion rules (namespace admins). Not
  *  idempotent: a failed confirm may have written its rule. */
 export function setSourceRules(id: Ns, name: string, body: SetRulesBody): Promise<SetRulesResult> {
-  return post("/v1/knowledge.source.set_rules", {
-    ...body,
-    org: id.org,
-    namespace: id.namespace,
-    name,
-  });
+  return post("/v1/knowledge.source.set_rules", { ...body, org: id.org, namespace: id.namespace, name });
 }
 
 /** Lists a source's held values (`cursor`: the last answer's `next_cursor`), or
@@ -784,12 +758,7 @@ export function setSourceRules(id: Ns, name: string, body: SetRulesBody): Promis
 export function knowledgeSourceHeld(
   id: Ns,
   name: string,
-  body: {
-    action?: "list" | "release" | "purge";
-    item_id?: string;
-    confirm?: string;
-    cursor?: string;
-  },
+  body: { action?: "list" | "release" | "purge"; item_id?: string; confirm?: string; cursor?: string },
   opts: RequestOpts = {},
 ): Promise<HeldAnswer> {
   return post<HeldAnswer>(
@@ -1061,11 +1030,7 @@ export async function accessListsState(signal?: AbortSignal): Promise<AccessList
 
 /** Send a source's whole assignment; only the subject that assigned it is answered. */
 export function assignSource(id: Ns, assignment: SourceAssignment): Promise<AssignmentSaved> {
-  return post("/v1/knowledge.source.worker_assign", {
-    org: id.org,
-    namespace: id.namespace,
-    ...assignment,
-  });
+  return post("/v1/knowledge.source.worker_assign", { org: id.org, namespace: id.namespace, ...assignment });
 }
 
 /** Position in a collection's ordered worker profile list: an answer's `next_page`. */
@@ -1139,12 +1104,7 @@ export interface WorkerEnrollResult {
 export function enrollWorkerAccount(
   org: string,
   namespace: string,
-  account: {
-    workerId: string;
-    profileDigest: string;
-    connectionId: string;
-    connectionGeneration: string;
-  },
+  account: { workerId: string; profileDigest: string; connectionId: string; connectionGeneration: string },
 ): Promise<WorkerEnrollResult> {
   return post("/v1/knowledge.source.worker_enroll", {
     org,
@@ -1167,12 +1127,7 @@ export function linkWorkerSource(
   name: string,
   connectionId: string,
 ): Promise<WorkerLinkResult> {
-  return post("/v1/knowledge.source.worker_link", {
-    org,
-    namespace,
-    name,
-    connection_id: connectionId,
-  });
+  return post("/v1/knowledge.source.worker_link", { org, namespace, name, connection_id: connectionId });
 }
 
 /** End the caller's own link to the worker source `name`, or, with `reader`, the links of

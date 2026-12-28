@@ -11029,13 +11029,15 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # person's standing and their own row, then under the lease the source again
     # (sequential), their row again, and one insert. Not measured.
     "knowledge.source.presenter_set": 6000,
-    # A dry run: the registrations and the mirrors they read, per retiring registration
-    # three counts over its copies and the survivor's, a page of at most 2,000 addresses
-    # only it holds with their item check and the label sets carrying them, its decision
-    # tally; the readers of every namespace named in one read, the lineage grants, the
-    # group members, and per offered grant (at most 50) its renewal's dry run; the
-    # survivor's readiness: one count per other registration (at most 20) and its newest
-    # clocks row. Not measured.
+    # A dry run: the registrations and the mirrors they read; the survivor's readiness: one
+    # count per other registration of the tenant kept without a reason, every one, eight at
+    # a time until the ratio passes the bound, and its newest clocks row; per retiring
+    # registration two counts over its copies and the survivor's, the first 2,000 of its
+    # copies split by whether the survivor holds them, the item check of those only it
+    # holds and the label sets carrying them (or, into a collection-wide survivor, the
+    # shared ones), and its decision tally; the readers of every namespace named in one
+    # read, the lineage grants, the group members, and per offered grant (at most 50) its
+    # renewal's dry run. Not measured.
     "knowledge.source.consolidate": 10000,
     # Two reads of the state, the plan of the items past the new cut-off (at most 200,000
     # addresses), the decision counts of at most 5,000 of them and the preview hash in a

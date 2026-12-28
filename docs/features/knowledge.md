@@ -4530,10 +4530,11 @@ namespace named. A namespace the caller does not administer answers as a missing
 and a registration Duplicates does not list is refused (422, `not_central` or
 `not_same_tenant`). Its dry run, the default, changes nothing and answers:
 
-- `losing_reach`: the people who read a retiring copy through grants on its namespace and
-  the collections above it and would not read the survivor, at most 200, with `everyone`
-  while the org's people read a retiring copy and not the survivor and `public` while a
-  public grant opens one. A person is named only where you may list a grant that admits
+- `losing_reach`: the people who read a copy the confirm retires through grants on its
+  namespace and the collections above it and would not read the survivor, at most 200,
+  with `everyone` while the org's people read such a copy and not the survivor and
+  `public` while a public grant opens one. A registration kept or extended stays, and its
+  readers keep reading it. A person is named only where you may list a grant that admits
   them: one on the retiring namespace, or on a collection above it where you hold viewer.
   `losing_reach_truncated` says more lose reach than are named, and `losing_reach_count`
   how many people do, named or not;
@@ -4562,9 +4563,11 @@ and leaves it until a later consolidation finds the survivor holding them, or
 `keep_reason`, which keeps it with that reason as its `duplicate_reason`. Where the
 survivor reads no item list, or its list names every entry already, `extend` adds
 nothing and the call answers `BAD_CONFIG` (422, `reason: not_extendable`): the survivor's
-selection and next listing decide whether it takes those items. The confirm records each
-step before it runs, and each step is idempotent, so one sent again after a failure
-repeats none a previous attempt finished. It answers `done` per registration, and lists
+selection and next listing decide whether it takes those items. A confirm sent again after
+its extension ran finds the survivor's list naming every entry, takes that as the
+extension in place and adds nothing. The confirm records each step before it runs, and
+each step is idempotent, so one sent again after a failure repeats none a previous attempt
+finished. It answers `done` per registration, and lists
 no one losing reach: that is the dry run's to say.
 
 Where both copies are read per item, the confirm moves each labelled or kept row's entry

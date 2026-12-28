@@ -47,13 +47,7 @@ const DETAIL: KnowledgeSourceDetail = {
   managed_by: "alice",
   max_documents: 500,
   paused: true,
-  assignment: {
-    ref: "conn-7",
-    generation: 3,
-    profile_digest: DIGEST,
-    selection: "selected",
-    changed_since: true,
-  },
+  assignment: { ref: "conn-7", generation: 3, profile_digest: DIGEST, selection: "selected", changed_since: true },
   sync: {
     requested_at: "",
     last_synced_at: "",
@@ -212,12 +206,7 @@ describe("AssignedSourceEditDialog", () => {
     expect(screen.queryByRole("textbox", { name: /markdown|redirect/i })).toBeNull();
     cleanup();
 
-    const index = {
-      mode: "llms_txt",
-      suffix: ".md",
-      root_document: "index.md",
-      index_path: "/llms.txt",
-    };
+    const index = { mode: "llms_txt", suffix: ".md", root_document: "index.md", index_path: "/llms.txt" };
     serve({
       inspect: () => ({
         ...DETAIL,
@@ -261,10 +250,7 @@ describe("AssignedSourceEditDialog", () => {
   // sentence, the copy sentence, the later-matches sentence or the count.
   it("review shows the rule before save", async () => {
     let answer!: (detail: KnowledgeSourceDetail) => void;
-    serve({
-      inspect: () => new Promise((resolve) => (answer = resolve)),
-      preview: () => previewed(),
-    });
+    serve({ inspect: () => new Promise((resolve) => (answer = resolve)), preview: () => previewed() });
     open();
     expect(screen.getByRole("dialog", { name: "Edit the assignment of notes" })).toBeInTheDocument();
     // While the assignment loads there is no form, and neither button can be used.
@@ -311,11 +297,7 @@ describe("AssignedSourceEditDialog", () => {
     await waitFor(() => expect(button("Save")).not.toBeDisabled());
     fireEvent.click(button("Save"));
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
-    const body = {
-      ...READ,
-      items: [{ id: "page-1" }, { id: "page-2" }, { id: "page-9" }],
-      max_documents: 750,
-    };
+    const body = { ...READ, items: [{ id: "page-1" }, { id: "page-2" }, { id: "page-9" }], max_documents: 750 };
     expect(sent(PREVIEW)).toEqual([body]);
     expect(sent(ASSIGN)).toEqual([body]);
     expect(onSaved).toHaveBeenCalledTimes(1);
@@ -400,11 +382,7 @@ describe("AssignedSourceEditDialog", () => {
     open();
     await review(" page 1\n\n   \npage-2  \nPage-2");
     expect(sent(PREVIEW)).toEqual([
-      {
-        ...READ,
-        items: [{ id: " page 1" }, { id: "page-2  " }, { id: "Page-2" }],
-        max_documents: 500,
-      },
+      { ...READ, items: [{ id: " page 1" }, { id: "page-2  " }, { id: "Page-2" }], max_documents: 500 },
     ]);
   });
 
@@ -498,20 +476,13 @@ describe("AssignedSourceEditDialog", () => {
 
   // Fails when a generation the browser read rounded is sent back as another number.
   it("a generation that is not a safe integer is not edited", async () => {
-    serve({
-      inspect: () => ({ ...DETAIL, assignment: { ...DETAIL.assignment!, generation: 2 ** 53 } }),
-    });
+    serve({ inspect: () => ({ ...DETAIL, assignment: { ...DETAIL.assignment!, generation: 2 ** 53 } }) });
     open();
     expect(await screen.findByText(UNEDITABLE)).toBeInTheDocument();
     expect(screen.queryByRole("textbox")).toBeNull();
     cleanup();
     // The largest one a browser reads exactly is edited.
-    serve({
-      inspect: () => ({
-        ...DETAIL,
-        assignment: { ...DETAIL.assignment!, generation: 2 ** 53 - 1 },
-      }),
-    });
+    serve({ inspect: () => ({ ...DETAIL, assignment: { ...DETAIL.assignment!, generation: 2 ** 53 - 1 } }) });
     open();
     expect(await documents()).toBeInTheDocument();
   });
@@ -561,11 +532,7 @@ describe("AssignedSourceEditDialog", () => {
   // Fails when a refusal loses what was typed, or the dialog words it in place of the server.
   it("a refusal shows the server's words and keeps the form", async () => {
     const managed = "source 'notes' is managed by bob; only that subject changes it";
-    let refusal = new ApiError({
-      status: 403,
-      code: "SOURCE_MANAGED_BY_REGISTRANT",
-      message: managed,
-    });
+    let refusal = new ApiError({ status: 403, code: "SOURCE_MANAGED_BY_REGISTRANT", message: managed });
     serve({
       preview: () => {
         throw refusal;
@@ -593,11 +560,7 @@ describe("AssignedSourceEditDialog", () => {
     serve({
       preview: () => previewed(),
       assign: () => {
-        throw new ApiError({
-          status: 409,
-          code: "SOURCE_RETIRING",
-          message: "source 'notes' is being removed",
-        });
+        throw new ApiError({ status: 409, code: "SOURCE_RETIRING", message: "source 'notes' is being removed" });
       },
     });
     fireEvent.change(limit(), { target: { value: "600" } });
@@ -668,14 +631,8 @@ describe("AssignedSourceEditDialog", () => {
 
   describe("the declared rate", () => {
     /** As inspect answers a namespace admin: a declared rate with a burst. */
-    const RATED: KnowledgeSourceDetail = {
-      ...DETAIL,
-      rate_budget: { declared_rps: 1, burst: 3, classes: {} },
-    };
-    const rate = () =>
-      screen.getByRole<HTMLInputElement>("spinbutton", {
-        name: "Declared rate (requests a second)",
-      });
+    const RATED: KnowledgeSourceDetail = { ...DETAIL, rate_budget: { declared_rps: 1, burst: 3, classes: {} } };
+    const rate = () => screen.getByRole<HTMLInputElement>("spinbutton", { name: "Declared rate (requests a second)" });
     const assigned = () => ({ name: "notes", source_id: "s", created: false, changed: true });
 
     // Fails when a rate-only change waits for a review, sends the assignment, or drops the
@@ -788,27 +745,12 @@ describe("AssignedSourceEditDialog", () => {
     const MIRRORED_DETAIL: KnowledgeSourceDetail = {
       ...DETAIL,
       access: "mirrored",
-      access_rule: {
-        reader_policy: "source_permission_checked",
-        stores_copy: true,
-        later_matches: false,
-      },
+      access_rule: { reader_policy: "source_permission_checked", stores_copy: true, later_matches: false },
       assignment: { ...DETAIL.assignment!, changed_since: false },
     };
-    const MIRRORED_READ = {
-      ...READ,
-      changed_since: false,
-      items: [{ id: "page-1" }, { id: "page-2" }],
-    };
+    const MIRRORED_READ = { ...READ, changed_since: false, items: [{ id: "page-1" }, { id: "page-2" }] };
     const widened = (over: Record<string, unknown> = {}) =>
-      previewed({
-        switch: "widen",
-        copies: 12,
-        access_stale: 0,
-        readers: 3,
-        preview_sha256: "c3".repeat(32),
-        ...over,
-      });
+      previewed({ switch: "widen", copies: 12, access_stale: 0, readers: 3, preview_sha256: "c3".repeat(32), ...over });
     const changed = () =>
       new ApiError({
         status: 409,
@@ -827,11 +769,7 @@ describe("AssignedSourceEditDialog", () => {
       expect(screen.queryByRole("spinbutton", { name: "Trust each list for" })).toBeNull();
       await review("page-1\npage-2\npage-3");
       expect(sent(PREVIEW)).toEqual([
-        {
-          ...MIRRORED_READ,
-          items: [{ id: "page-1" }, { id: "page-2" }, { id: "page-3" }],
-          max_documents: 500,
-        },
+        { ...MIRRORED_READ, items: [{ id: "page-1" }, { id: "page-2" }, { id: "page-3" }], max_documents: 500 },
       ]);
     });
 
@@ -968,13 +906,7 @@ describe("AssignedSourceEditDialog", () => {
               complete: true,
             },
           }),
-        assign: () => ({
-          name: "notes",
-          source_id: "s",
-          created: false,
-          changed: true,
-          switch: "widen",
-        }),
+        assign: () => ({ name: "notes", source_id: "s", created: false, changed: true, switch: "widen" }),
       });
       const { onOpenChange } = open();
       await documents();
