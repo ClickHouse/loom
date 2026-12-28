@@ -1847,26 +1847,29 @@ using it, and examples are not deployment facts.
 
 ## The analysis op
 
-`insights.query` runs one read-only SQL statement over an allowlisted set of Loom
-tables and returns its rows, capped. The agent uses it for questions no other read
-answers, such as which agents wrote the most contradicted facts last week or what a
-namespace holds by kind and age. A statement can also read named document sets, which
-Loom resolves as the caller before it runs ([what it can read](#what-it-can-read)). Any
-token with `viewer` on the namespaces it names can call it directly, on any transport, and it joins the
-[assistant toolset](../reference/mcp.md#the-assistant-toolset). A token whose
-`read_scope` is narrower than its namespaces is refused it, as every op outside
-`SCOPED_OPS` and `NARROW_SAFE_OPS` is.
+`insights.query` is off by default. HTTP calls return `ANALYSIS_UNAVAILABLE` before
+Loom reads documents or runs a statement. MCP omits the tool and its help entry, and
+the assistant receives no SQL tool or instructions for it. Loom skips analyst setup,
+probes and health findings. `insights.catalog` still describes the tables and limits.
 
-A deployment that sets `LOOM_CH_ANALYSIS_ENABLED=false` runs without the op. No process
-writes or probes the analyst user, `loom ch-setup` leaves it unwritten, health reports
-nothing about it, the assistant is not handed the tool, and `insights.query` answers
-`ANALYSIS_UNAVAILABLE`. `insights.catalog` still lists the allowlist. The setting writes
-and drops nothing in ClickHouse: an analyst user written while it was on stays, with its
-profiles, policies and views, until an admin drops them. The user goes first: without its
-scope policy on a table it reads every row there under ClickHouse's default. Its
-`loom_analyst_scope` policies go next and the `loom_analyst_others` policies last: where
-`users_without_row_policies_can_read_rows` is false, a table with a scope policy and no
-`loom_analyst_others` policy serves Loom's own user no rows.
+Set `LOOM_CH_ANALYSIS_ENABLED=true` on every server and restart to allow viewers to
+submit SQL. This grants that ability to every viewer with namespace access, including
+direct API clients. A token with a narrower `read_scope` cannot use it. Each statement
+runs as a separate ClickHouse user. ClickHouse enforces the table and column grants,
+row policies and resource limits. Leave the setting off where callers should only
+run the queries Loom builds, such as `knowledge.query` for document facets.
+
+When enabled, `insights.query` runs one read-only SQL statement over the allowed tables
+and caps the result. A statement can read named sets of documents, which Loom resolves
+as the caller ([what it can read](#what-it-can-read)).
+
+Turning SQL off leaves existing ClickHouse users, profiles, policies and views in
+place. Wait until every replica has stopped serving SQL before removing analyst
+objects. Drop the analyst user first so it retains its row restrictions for as long
+as it exists. Remove its `loom_analyst_scope` policies next and the
+`loom_analyst_others` policies last. Where `users_without_row_policies_can_read_rows`
+is false, a table with a scope policy and no `loom_analyst_others` policy serves
+Loom's own user no rows.
 
 The event catalog has two views. Use `loom.analysis_ordinary_agent_events` for ordinary
 requests and worker events, or `loom.analysis_agent_events` for the request ledger with

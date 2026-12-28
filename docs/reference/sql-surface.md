@@ -184,8 +184,8 @@ turn as `conversation.get` does, above. None of them shows:
   drops it when `system.processes` answers. In Loom's database, `system.tables` lists
   only the views the user was granted.
 
-Documents are counted through
-[`insights.query`](operations/insights.md#insightsquery), not through a view: its
+With `LOOM_CH_ANALYSIS_ENABLED=true`, viewers can count documents through
+[`insights.query`](operations/insights.md#insightsquery). Its
 `loom.documents` rows carry a document's `tags`, `source_link` and `dated_at`, so one
 statement counts a namespace's documents per tag, per source link or per month. It grants
 no column of a document's text: `metadata`, `content_preview` and the chunks stay with
@@ -238,6 +238,9 @@ is copied there. From then on the views show it and the key's versions in the na
 and the namespace's webhooks send its event, as for any write there.
 
 ## Document sets
+
+Document sets in SQL require `LOOM_CH_ANALYSIS_ENABLED=true` on the server.
+The [analysis op](../architecture/assistant.md#the-analysis-op) is off by default.
 
 An `insights.query` statement can read named document sets. `doc_sets` names each set
 with the filters of a `knowledge.search` ordered by date (`query`, `match`, `contains`,

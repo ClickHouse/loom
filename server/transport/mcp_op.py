@@ -51,6 +51,7 @@ from server.operations.toolsets import (
     CONTEXT_TOOLSET,
     READ_ONLY_TOOLSETS,
     RECALL_TOOLSET,
+    analysis_disabled,
     hidden_from_mcp,
     resolve_toolset,
     toolset_parts,
@@ -143,13 +144,15 @@ def routes_writes(toolset: str | None) -> bool:
     return _has_router(parts) and not _reads_only(parts)
 
 
-def is_hidden(name: str) -> bool:
-    """Whether this deployment keeps the op named ``name`` off MCP, neither listed nor
-    callable: a hidden op, less the compiler-tier upload ops where
-    `mcp_code_upload_tools` serves them."""
+def is_hidden(name: str, *, on_assistant: bool = False) -> bool:
+    """The assistant has its own read roster. Disabled SQL stays off every roster."""
     from server.settings import settings
 
-    return hidden_from_mcp(name, code_upload_tools=settings.mcp_code_upload_tools)
+    if analysis_disabled(name):
+        return True
+    return not on_assistant and hidden_from_mcp(
+        name, code_upload_tools=settings.mcp_code_upload_tools
+    )
 
 
 def reachable(op: Operation, toolset: str | None) -> bool:
@@ -258,9 +261,14 @@ def loom_op_description(listed: Set[str], *, writes: bool, read_surface: bool = 
     if read_surface:
         # compact keeps about the first 280 characters: the routing, the help call and the
         # example, which a first line past 224 characters pushes out
+        counts = (
+            "Count facet values with knowledge.query."
+            if is_hidden("insights.query")
+            else "Count text matches with insights.query doc_sets, "
+            "facet values with knowledge.query."
+        )
         return (
-            f"Run a Loom {kind} by its dotted name. Count text matches with insights.query "
-            "doc_sets, facet values with knowledge.query. Read issues and releases with "
+            f"Run a Loom {kind} by its dotted name. {counts} Read issues and releases with "
             'loom_search and loom_fetch. Help: {"op": "help", "query": "<words>"}.\n'
             'Example: {"op": "knowledge.catalog", "arguments": {}}. Prefer a listed tool when '
             f"one fits. {EMPTY_RESULT_RULE}"

@@ -1014,6 +1014,7 @@ class Server:
             LOOM_ASSISTANT_PROVIDER="fake",
             LOOM_BACKGROUND_WORKERS=self.workers,
             # The analysis probe's refused reads, which the gate searches the logs for.
+            LOOM_CH_ANALYSIS_ENABLED="true",
             LOOM_CH_ANALYSIS_PROBE_INTERVAL_S="5",
             LOOM_LATENCY_BUDGET_MULTIPLIER="10",
             # Low enough that the fake embedder judges the two region facts close.

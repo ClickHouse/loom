@@ -36,6 +36,7 @@ _CLOUD_PASSWORD_REFUSAL = (
 
 @pytest.fixture(autouse=True)
 def _sql_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(app.settings, "ch_analysis_enabled", True)
     # ClickHouse's default config takes custom settings under SQL_.
     monkeypatch.setattr(app.store, "setting_prefix", _returns("SQL_"))
     monkeypatch.setattr(app, "_setting_names", None)
