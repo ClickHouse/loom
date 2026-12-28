@@ -1768,7 +1768,7 @@ Import items another memory system distilled, through every check a write makes.
 | `valid_to_written` | `int \| None` | Entries written with a `valid_to` (on a dry run, that would be). |
 | `skipped_protected` | `list[str]` | The keys of the entries refused with reason `memory_protected`: a person pinned or verified the memory they would change, and the namespace's `memory_protection` lets only a person change one. |
 | `labels_applied` | `int` | How many entries sent `labels` and had their label computed from them, on a dry run too; a server that does not take per-entry labels answers none. |
-| `chunked` | `int` | Entries written whose stored JSON, where a non-ASCII character takes six, runs past their excerpt and whose verbatim chunks, which search reads, were stored, as a long memory.set value's are; on a dry run, those whose chunks would be. |
+| `chunked` | `int` | Entries written whose stored JSON, where a non-ASCII character takes six, runs past 1,200 characters and whose verbatim chunks, which search reads, were stored, as a long memory.set value's are; on a dry run, those whose chunks would be. |
 | `clipped` | `int` | Of the `chunked` entries, those whose text runs past the chunk cap (LOOM_MEMORY_SET_CHUNK_MAX_CHUNKS): no search finds a passage past it. |
 
 ## `memory.import_curated`
@@ -2100,6 +2100,7 @@ List memory keys under this identity, optionally filtered.
 | `pinned_only` | `bool` | `False` | Only pinned rows. |
 | `conflicted_only` | `bool` | `False` | Only rows whose status is `conflicted`, each listed as its own row (another agent's or user's row under the same key is not). |
 | `undecided_only` | `bool` | `False` | Only rows that read undecided (memory_stage.UNDECIDED_SQL): an idea put forward and never decided, or a coding capture's preference, decision or constraint said by the assistant alone. |
+| `kept_only` | `bool` | `False` | Only the rows kept in your own scope, whoever wrote them: those of the namespace's derived shadow whose label holds your person's kept entry and that you still read, as the session-start line counts them. |
 | `deleted_only` | `bool` | `False` | Only deleted rows within the 14-day grace window, and rows past an expiry that deletes them (`expired`), newest first whatever `sort_by` says; `restore_refused` marks a row a restore would refuse, for a caller with the role a restore needs. |
 | `fields` | `list[str]` | *(computed)* | Fields to keep; each entry also keeps `memory_key`, `sensitivity`, `said_by`, `stage`, `kind_state`, `protected`, `expired`, `instruction_refs`, `private`, `private_to`, the scope and code state fields and a copied row's `source_class`. |
 | `known_version` | `int \| str \| None` | `None` | The `namespace_version` a previous answer carried. |

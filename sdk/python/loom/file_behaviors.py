@@ -8,7 +8,7 @@ from functools import cache
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from loom import file_paired_inputs, file_scoped_pairs
+from loom import file_paired_inputs, file_reported_owner, file_scoped_pairs
 from loom.file_absence import absent_keys
 from loom.file_callbacks import shared_snapshot, snapshot_question
 from loom.file_filters import filter_key, filter_owners
@@ -292,6 +292,7 @@ def _branch(
                 tuple(rejections),
                 conditions=predicates,
                 inputs=frozenset(inputs),
+                returned=file_reported_owner.returned(body, words),
             )
         )
     checks = tuple(c for c in predicates if len(c) >= 2)

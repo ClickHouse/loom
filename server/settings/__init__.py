@@ -144,6 +144,8 @@ ENDPOINT_SETTINGS = frozenset(
     {
         # model, embedding and rerank providers, and the gateway's token endpoint
         "anthropic_base_url",
+        "content_embedding_base_url",
+        "content_embedding_previous_base_url",
         "embedding_base_url",
         "inference_token_url",
         "local_llm_base_url",

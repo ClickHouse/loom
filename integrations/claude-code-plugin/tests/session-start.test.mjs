@@ -1120,6 +1120,23 @@ const offerStateOf = (home) =>
   ];
 const offerJobs = (home) => fs.readdirSync(home).filter((name) => name.startsWith("loom-instructions-offer-"));
 
+test("only a memory-only case session leaves the broad startup pack out", async (t) => {
+  const { home, dir } = checkout(t);
+  for (const mode of ["memory", "both", "code"]) {
+    const loom = await fakeLoom();
+    t.after(loom.close);
+    await startSession(loom.url, dir, home, {
+      env: {
+        ...PLUGIN,
+        LOOM_MODE: mode === "memory" ? "both" : "memory",
+        LOOM_CASE_KEY: "cases/OPS-42",
+        CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url, mode),
+      },
+    });
+    assert.equal(loom.ops.includes("context.pack"), mode === "both", mode);
+  }
+});
+
 test("SessionStart in a seeded checkout spawns no offer refresh", async (t) => {
   const { home, dir } = checkout(t);
   const loom = await fakeLoom();

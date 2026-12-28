@@ -32,9 +32,8 @@ if (typeof globalThis.ResizeObserver === "undefined") {
 // jsdom has no scrolling; delayed transcript navigation still calls this method.
 Element.prototype.scrollIntoView = () => {};
 
-// React's markup warnings fail the test that caused them: a <div> inside a <p> (Click UI
-// draws its icon, badge and ellipsis as divs) and a ref handed to a component that cannot
-// take one (a Radix Portal tracks its child by its ref).
+// Fail the test that triggers a React warning about invalid nesting (such as a <div>
+// inside a <p>) or a ref passed to a component that cannot accept it.
 const MARKUP_WARNINGS = /validateDOMNesting|cannot be given refs/;
 const markupWarnings: string[] = [];
 const consoleError = console.error.bind(console);

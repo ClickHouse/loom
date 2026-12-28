@@ -173,10 +173,10 @@ class MemoryImportOutput(PerItemApplied):
     # too; a server that does not take per-entry labels answers none.
     labels_applied: int = 0
     # Entries written whose stored JSON, where a non-ASCII character takes six, runs past
-    # their excerpt and whose verbatim chunks, which search reads, were stored, as a long
-    # memory.set value's are; on a dry run, those whose chunks would be. A `high` entry,
-    # never embedded, and one written as a `duplicate`, whose canonical answers for it,
-    # are not chunked, nor is an entry whose chunks failed to embed.
+    # 1,200 characters and whose verbatim chunks, which search reads, were stored, as a
+    # long memory.set value's are; on a dry run, those whose chunks would be. A `high`
+    # entry, never embedded, and one written as a `duplicate`, whose canonical answers for
+    # it, are not chunked, nor is an entry whose chunks failed to embed.
     chunked: int = 0
     # Of the `chunked` entries, those whose text runs past the chunk cap
     # (LOOM_MEMORY_SET_CHUNK_MAX_CHUNKS): no search finds a passage past it.

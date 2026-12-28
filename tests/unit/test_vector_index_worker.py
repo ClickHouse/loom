@@ -729,7 +729,9 @@ def _install(monkeypatch: pytest.MonkeyPatch, client: _CH) -> _CH:
     monkeypatch.setattr(build, "DOCUMENTS", replace(build.DOCUMENTS, hooks=hooks))
     # The fake's model: a part's graph takes a byte a row, so a test sets a graph's
     # loaded bytes as its part's rows. tests/unit/test_vector_budget.py checks the model.
-    monkeypatch.setattr(budget, "graph_model_bytes", lambda part_rows, dim: sum(part_rows))
+    monkeypatch.setattr(
+        budget, "graph_model_bytes", lambda part_rows, dim, quantization: sum(part_rows)
+    )
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
     monkeypatch.setattr(settings, "ch_cluster", "")
     budget.reset_levels()

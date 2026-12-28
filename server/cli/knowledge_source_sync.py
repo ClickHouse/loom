@@ -41,7 +41,7 @@ from server.cli.knowledge_source import (
     age_words,
 )
 from server.knowledge.domain.failures import FailureClass
-from server.knowledge.domain.source_contract import DIGEST_RE, WORDS
+from server.knowledge.domain.source_contract import DIGEST_RE, PERSON_LISTING, WORDS
 
 # not a setting: one inspect read per 10 s while a person waits and one at the end of the
 # wait, 360 at most in the longest wait.
@@ -363,6 +363,15 @@ def _declared(words: Mapping[str, Any]) -> list[str]:
     return [w for w in WORDS if w in named] + sorted(named.difference(WORDS))
 
 
+def _enumeration(word: str, view: Mapping[str, Any]) -> str:
+    """`enumeration complete` or `enumeration incomplete` for a proven `person_listing`
+    whose view carries the flag; '' for any other word."""
+    flag = view.get("enumeration_complete")
+    if word != PERSON_LISTING or view.get("proven") is not True or type(flag) is not bool:
+        return ""
+    return "enumeration complete" if flag else "enumeration incomplete"
+
+
 def _word_state(view: Mapping[str, Any]) -> tuple[str, str, str]:
     """A declared word's state, `proven`, `failed` or `declared`, the day a proven one
     was proven, and its note: the limit it holds with, the rule it failed, or why it is
@@ -377,12 +386,16 @@ def _word_state(view: Mapping[str, Any]) -> tuple[str, str, str]:
 
 def _word_lines(words: Mapping[str, Any]) -> list[str]:
     """`<word>: proven <day>`, `<word>: failed: <rule>`, `<word>: not proven: <reason>`
-    or `<word>: declared, not proven yet`, one line per declared word."""
+    or `<word>: declared, not proven yet`, one line per declared word. A proven
+    `person_listing` adds ` · enumeration complete` or ` · enumeration incomplete`."""
     lines = []
     for word in _declared(words):
-        state, day, note = _word_state(words[word])
+        view = words[word]
+        state, day, note = _word_state(view)
         if state == "proven":
-            said = " ".join(filter(None, ("proven", day))) + (f" ({note})" if note else "")
+            said = " ".join(filter(None, ("proven", day)))
+            said = " · ".join(filter(None, (said, _enumeration(word, view))))
+            said += f" ({note})" if note else ""
         elif state == "failed":
             said = f"failed: {note}"
         else:
@@ -445,11 +458,13 @@ def contract_lines(out: Mapping[str, Any]) -> list[str]:
 
 
 def _word_groups(words: Mapping[str, Any]) -> list[str]:
-    """The declared words as `proven ...`, `failed ...` and `declared ...` groups."""
+    """The declared words as `proven ...`, `failed ...` and `declared ...` groups; a
+    proven `person_listing` names whether enumeration is complete beside its day."""
     groups: dict[str, list[str]] = {"proven": [], "failed": [], "declared": []}
     for word in _declared(words):
-        state, day, note = _word_state(words[word])
-        said = ", ".join(filter(None, (day, note)))
+        view = words[word]
+        state, day, note = _word_state(view)
+        said = ", ".join(filter(None, (day, _enumeration(word, view), note)))
         groups[state].append(f"{_shown(word)} ({said})" if said else _shown(word))
     return [f"{group} {', '.join(named)}" for group, named in groups.items() if named]
 
@@ -458,7 +473,9 @@ def health_lines(out: Mapping[str, Any]) -> list[str]:
     """One line per listed source whose sync state carries its health: `<name>: health
     behind; last synced <time>; success age 3 h 5 min (bound 2 h)`, then when its
     upstream budget is paused until, and to a caller who reads them its failed items as
-    Health → Sources words them. An older server's entry, with no health, gives no line."""
+    Health → Sources words them, ending `, behind in <container>` when one of its channels,
+    projects or repositories is past the bound (a Linear project by its id). An older
+    server's entry, with no health, gives no line."""
     lines = []
     for source in _sources(out):
         sync = source.get("sync")
@@ -478,7 +495,11 @@ def health_lines(out: Mapping[str, Any]) -> list[str]:
             parts.append(f"paused until {_minute(rate['paused_until'])}")
         if isinstance(counts := sync.get("failed_counts"), Mapping):
             parts.append(f"failures: {_failures(counts)}")
-        lines.append(f"{_shown(source.get('name') or '')}: {'; '.join(parts)}")
+        line = f"{_shown(source.get('name') or '')}: {'; '.join(parts)}"
+        if lagging := sync.get("lagging_container"):
+            project = "project " if source.get("kind") == "linear" else ""
+            line += f", behind in {project}{_shown(lagging)}"
+        lines.append(line)
     return lines
 
 

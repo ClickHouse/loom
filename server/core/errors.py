@@ -1945,17 +1945,27 @@ class TenancyRefusedError(LoomServerError):
 
 
 class WrongCellError(LoomServerError):
-    """409 — the org a verified call acts in is placed in another cell of this
-    deployment, or in none and the caller may not place it (docs/architecture/cells.md).
-    Nothing was written; the client calls the org's own cell. `detail.org` names the org
-    and `detail.cell` its cell when the router named one ('' otherwise): the SDKs carry
-    both on `WrongCell`, and `GET /cells/lookup` gives that cell's host."""
+    """409 — the org a verified call acts in is placed in another cell of this deployment,
+    or in none and the caller may not place it (docs/architecture/cells.md). Nothing was
+    written; the client calls the org's own cell. `detail.org` names the org and
+    `detail.cell` its cell when the router named one ('' otherwise); `detail.host` the host
+    to call where this cell knows it, and `detail.reason` why the org is not here: `moved`
+    (it moved to that cell) or `incoming` (it is moving here and is not served yet), ''
+    otherwise. The SDKs carry all four on `WrongCell`, and `GET /cells/lookup` gives a
+    cell's host."""
 
     code = "WRONG_CELL"
     status_code = 409
 
-    def __init__(self, org: str, *, cell: str = "") -> None:
-        if cell:
+    def __init__(self, org: str, *, cell: str = "", host: str = "", reason: str = "") -> None:
+        if reason == "moved":
+            message = f"org {quoted_name(org)} moved to cell {cell!r}: call {host or 'that cell'}."
+        elif reason == "incoming":
+            message = (
+                f"org {quoted_name(org)} is moving to this cell from cell {cell!r} and is still "
+                "served there."
+            )
+        elif cell:
             message = (
                 f"org {quoted_name(org)} is not held by this cell: it is placed in cell {cell!r}. "
                 "Call that cell."
@@ -1965,7 +1975,28 @@ class WrongCellError(LoomServerError):
                 f"org {quoted_name(org)} is not held by this cell. An org reaches a cell through a "
                 "request with a token of that org."
             )
-        super().__init__(message, org=org, cell=cell)
+        super().__init__(message, org=org, cell=cell, host=host, reason=reason)
+
+
+class OrgMovingError(LoomServerError):
+    """503 — the org a call acts in is moving between cells and this cell refuses the call
+    for now (docs/architecture/cells.md, "Moving an org"): a job, import or bulk load while
+    its writes drain, any write but a revocation while it is fenced, and every call once it
+    is sealed. The refused write was not made, though what the call wrote before it, or
+    other orgs' rows in the same insert, may have landed. Retry after `retry_after_s`: once
+    the move ends, the call is served here or answers `WRONG_CELL` naming the org's new
+    cell. `detail.state` names the move's step."""
+
+    code = "ORG_MOVING"
+    status_code = 503
+
+    def __init__(self, org: str, state: str, *, retry_after_s: int = 5) -> None:
+        super().__init__(
+            f"org {quoted_name(org)} is moving between cells ({state}): retry shortly",
+            org=org,
+            state=state,
+            retry_after_s=retry_after_s,
+        )
 
 
 class QuotaExceededError(LoomServerError):
@@ -3093,7 +3124,10 @@ class ProviderUnavailableError(LoomServerError):
     `provider` and `model` name the call; the message names the last failure's status and
     any error code the body adds to it, never the provider's answer body. A request the
     provider refused (another 4xx) keeps its own error, and a leg that can do without the
-    call drops and is named in `degraded` instead."""
+    call drops and is named in `degraded` instead. Content embedding under the Postgres
+    authority also raises it, and caches nothing, when the content endpoint answers as
+    another model than the one sent. It raises it without sending anything for a content
+    model this process cannot embed with, which a namespace serves until its switch flips."""
 
     code = "PROVIDER_UNAVAILABLE"
     status_code = 503
@@ -3266,8 +3300,8 @@ class AnalysisUnavailableError(LoomServerError):
     replica whose probe has no answer from ClickHouse, or a ClickHouse short
     of memory, answers OVERLOADED instead. A call with `doc_sets` answers it
     too where the analyst user reads neither form a document set takes
-    (health finding `analysis_doc_sets_unavailable`). By default the operation
-    is disabled and names `LOOM_CH_ANALYSIS_ENABLED` in its refusal. A disabled
+    (health finding `analysis_doc_sets_unavailable`). When disabled the operation
+    names `LOOM_CH_ANALYSIS_ENABLED` in its refusal. A disabled
     operation runs no probe and produces no health finding."""
 
     code = "ANALYSIS_UNAVAILABLE"

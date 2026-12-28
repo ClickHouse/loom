@@ -2398,6 +2398,19 @@ def _standing_only(hits: list[Any]) -> list[Any]:
     return [h for h in hits if not record_kinds.pursuit(getattr(h, "kind_state", None))]
 
 
+def _split_decision_hits(st: _PackState, hits: list[Any]) -> tuple[list[Any], list[Any]]:
+    """Keep decisions whole when the pack gives them their own section."""
+    if not (st.input.include_decisions and st.wanted("decisions")):
+        return hits, []
+    memories, decisions = [], []
+    for hit in hits:
+        if str(getattr(hit, "memory_type", "") or "") == "decision":
+            decisions.append(hit)
+        else:
+            memories.append(hit)
+    return memories, decisions
+
+
 async def _pack_snippets(
     hits: list[Any], search: MemorySearchInput, chars: int | None, *, read_clipped: bool
 ) -> None:
@@ -2537,12 +2550,7 @@ async def _pack_memories(st: _PackState) -> None:
                 for h in hits
                 if not (getattr(h, "governed", None) and _governed_names(h) & plan.shadow)
             ]
-    decision_hits = []
-    if input.include_decisions and st.wanted("decisions"):
-        decision_hits = [h for h in hits if str(getattr(h, "memory_type", "") or "") == "decision"]
-        if decision_hits:
-            dec_ids = {id(h) for h in decision_hits}
-            hits = [h for h in hits if id(h) not in dec_ids]
+    hits, decision_hits = _split_decision_hits(st, hits)
     # Read past the clip only for the rows the section kept. Decisions need their
     # stored statement intact until the pack has matched it to its record.
     await _pack_snippets(hits, search_input, input.snippet_chars, read_clipped=True)

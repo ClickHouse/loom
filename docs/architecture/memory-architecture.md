@@ -853,13 +853,17 @@ linker never retires a live memory on its behalf. `conflict_check_cap` set to th
 entries it writes: the conflict check reaches every entry whatever
 `bulk_conflict_check_max_entries` says. `reinforce=False`: no restatement, merge or identity
 duplicate records an `evidence` event, so a re-run reinforces nothing.
-`chunk_long_values=True`: each row the batch stores whose value its excerpt does not hold
-whole is also cut into `memory_chunks` under the key's `memory.set:<key>` session
+`chunk_long_values=True`: each row the batch stores whose stored JSON runs past the
+1,200-character excerpt, less the excerpt's ` (#<key>)` suffix where it has one, is also
+cut into `memory_chunks` under the key's `memory.set:<key>` session
 (`set_chunks.write_set_chunks_fail_open`, over the stored row's label columns), fail-open,
 as `memory.set` writes a long value's, so search's chunk plane lifts the row by a passage
-past its excerpt. The chunk writes run in a task beside the batch's follow-ups, which stay
-in the request's task, since the caller reads a context variable they set
-(`last_value_updates_linked`); a failed follow-up is raised once the chunks are in. An
+past its excerpt. The stored JSON writes each non-ASCII character as a six-character
+escape, so a non-ASCII value is chunked from about 200 characters, though its excerpt holds
+up to 1,200 of them. The chunk writes run in a task beside the batch's follow-ups, which
+stay in the request's task, since the caller reads a context variable they set
+(`last_value_updates_linked`); a failed follow-up is raised once the chunks are in, and a
+cancelled request cancels the chunk writes and waits only until they stop. An
 entry written alone for its label is a `memory.set`, which writes its own. The answer's
 `chunked` counts the written entries whose chunks were stored (on a dry run, which writes
 none, those whose chunk step would cut the text, `set_chunks.planned`), and `clipped` those

@@ -1,7 +1,8 @@
 """The statements over a namespace's records: memory.record.query's field
 predicates over the typed field rows (one row per record), the count of its
-active records, and the check of the records whose writer's memory row the request
-may not read."""
+active records, the check of the records whose writer's memory row the request
+may not read, and what a read for an audience left out of memory.record.query and
+memory.record.history (`audience_cost`, `history_audience_cost`)."""
 
 from __future__ import annotations
 
@@ -13,7 +14,7 @@ from uuid import UUID
 from fastapi import HTTPException
 
 from server.core import label_scope, pg
-from server.core.ch import decision_reads
+from server.core.ch import caller_shaped, decision_reads
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain import decision_schema
 from server.memory.domain.record_values import FIELD_RE, TRUE_TOKENS
@@ -27,52 +28,82 @@ def _live_record(alias: str = "") -> str:
     return f"{alias}status = 'active' AND {alias}tombstoned_at IS NULL"
 
 
+# The versions memory.record.history serves: the tombstoned version a decision delete
+# wrote, and no other row with tombstoned_at set.
+SERVED_VERSIONS: Final = "(status = 'tombstoned' OR tombstoned_at IS NULL)"
+
+
 _OP_SQL = {"eq": "=", "ne": "!=", "gt": ">", "gte": ">=", "lt": "<", "lte": "<="}
 
 
-def _build_record_query(input: Any, label: label_scope.LabelScope) -> tuple[str, dict[str, Any]]:
-    """Build (sql, params) for memory.record.query with no time field: the id and key of
-    each record `label` (the request's label scope of the namespace) admits after FINAL.
-    Pure (no I/O) so the predicate logic is unit-testable. Every value is parameterized;
-    field names are validated against FIELD_RE; ops and states come from fixed
-    allowlists, so no caller input is interpolated into SQL.
+def _build_record_query(
+    input: Any, label: label_scope.LabelScope, *, shared: bool = False
+) -> tuple[str, dict[str, Any]]:
+    """Build (sql, params) for memory.record.query with no time field: each record `label`
+    (the request's label scope of the namespace) admits after FINAL, newest update first;
+    with `shared`, those written for no one user alone (`user_id` '-'), what a read for an
+    audience serves. Pure (no I/O) so the predicate logic is unit-testable. Every value is
+    parameterized; field names are validated against FIELD_RE; ops and states come from
+    fixed allowlists, so no caller input is interpolated into SQL."""
+    params = _record_params(input)
+    names = label_scope.namespaces_sql(label, params, alias="r")
+    if not shared:
+        return _matching_records(input, names, params)
+    return _matching_records(input, f"{names} AND r.user_id = '-'", params, placed=True)
 
-    Predicates are AND-composed as one `sumIf(...) > 0` HAVING term each
-    (`_predicate_terms`) over a single record/fields JOIN."""
-    params: dict[str, Any] = {
-        "org": input.org,
-        "schema": input.schema_name,
-        "lim": input.limit + 1,
-    }
+
+def build_audience_cost(input: Any, label: label_scope.LabelScope) -> tuple[str, dict[str, Any]]:
+    """Build (sql, params) for the records a read of memory.record.query for an audience
+    left out (`_build_record_query` with `shared`), ordered and bounded as its page is: those
+    of the label sets the request's caller reads and its audience does not
+    (`label_scope.withheld_scope`), and those written for one user under the request's own
+    scope. A row's `user_id` tells them apart: one written for no one user is of a withheld
+    set. Pure, as `_build_record_query` is."""
+    params = _record_params(input)
+    served = label_scope.namespaces_sql(label, params, alias="r")
+    withheld = label_scope.withheld_scope(label)
+    held = label_scope.namespaces_sql(withheld, params, alias="r", prefix="lw")
+    names = f"({held} OR ({served} AND r.user_id != '-'))"
+    return _matching_records(input, names, params, placed=True)
+
+
+def _record_params(input: Any) -> dict[str, Any]:
+    return {"org": input.org, "schema": input.schema_name, "lim": input.limit + 1}
+
+
+def _matching_records(
+    input: Any, names: str, params: dict[str, Any], *, placed: bool = False
+) -> tuple[str, dict[str, Any]]:
+    """The id and key of each live record of `input`'s schema whose row passes `names` and
+    every filter and predicate of `input`, newest update first, `input.limit` + 1 at most;
+    with `placed`, its update time and writer's user too, which a read for an audience
+    compares with its page. Predicates are AND-composed as one `sumIf(...) > 0` HAVING
+    term each (`_predicate_terms`) over a single record/fields JOIN."""
     where = [
         "r.org = {org:String}",
-        label_scope.namespaces_sql(label, params, alias="r"),
+        names,
         "r.schema_name = {schema:String}",
         _live_record("r."),
     ]
+    columns = "toString(r.record_id) AS record_id, r.memory_key AS memory_key"
+    group = "r.record_id, r.memory_key, r.updated_at"
+    if placed:
+        columns += ", r.updated_at AS updated_at, r.user_id AS user_id"
+        group += ", r.user_id"
+    source = f"SELECT {columns} FROM loom.memory_records AS r FINAL "
+    order = "ORDER BY r.updated_at DESC, r.record_id LIMIT {lim:UInt32}"
     having = _row_terms(_predicate_terms(input, params))
     if not having:
         # Zero predicates: plain record scan, no JOIN / GROUP BY needed.
-        sql = (
-            "SELECT toString(r.record_id) AS record_id, r.memory_key AS memory_key "
-            "FROM loom.memory_records AS r FINAL "
-            f"WHERE {' AND '.join(where)} "
-            "ORDER BY r.updated_at DESC, r.record_id "
-            "LIMIT {lim:UInt32}"
-        )
-        return sql, params
-
+        return f"{source}WHERE {' AND '.join(where)} {order}", params
     sql = (
-        "SELECT toString(r.record_id) AS record_id, r.memory_key AS memory_key "
-        "FROM loom.memory_records AS r FINAL "
+        f"{source}"
         "LEFT JOIN loom.memory_record_fields AS f FINAL "
         "ON r.org = f.org AND r.namespace = f.namespace "
         "AND r.schema_name = f.schema_name AND r.record_id = f.record_id "
         f"WHERE {' AND '.join(where)} "
-        "GROUP BY r.record_id, r.memory_key, r.updated_at "
-        f"HAVING {' AND '.join(having)} "
-        "ORDER BY r.updated_at DESC, r.record_id "
-        "LIMIT {lim:UInt32}"
+        f"GROUP BY {group} "
+        f"HAVING {' AND '.join(having)} {order}"
     )
     return sql, params
 
@@ -466,6 +497,37 @@ async def hidden_records(
         if writer in heads and not label_scope.admits(heads[writer], label)
     }
     return {v for v in record_ids if as_uuid(v) in hidden}
+
+
+async def audience_cost(
+    input: Any, label: label_scope.LabelScope, *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The records a read of memory.record.query for an audience left out
+    (`build_audience_cost`), under the request's label scope of the namespace, `label`."""
+    sql, params = build_audience_cost(input, label)
+    # the caller's filters shape the statement: the caller-shaped ceilings apply
+    with caller_shaped():
+        return await (ch or _default_client()).query_all(sql, params)
+
+
+async def history_audience_cost(
+    org: str, record_id: str, label: label_scope.LabelScope, *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The versions of `record_id` a read of its history for an audience left out, each
+    its version and writer's user, among those memory.record.history serves
+    (`SERVED_VERSIONS`): those of the label sets the request's caller reads and its
+    audience does not (`label_scope.withheld_scope`), and those written for one user under
+    `label`, the request's label scope of the record's namespace."""
+    params: dict[str, Any] = {"org": org, "ids": [record_id]}
+    served = label_scope.namespaces_sql(label, params)
+    held = label_scope.namespaces_sql(label_scope.withheld_scope(label), params, prefix="lw")
+    return await (ch or _default_client()).query_all(
+        "SELECT toString(version) AS version, user_id "
+        "FROM loom.memory_record_versions FINAL "
+        f"WHERE org = {{org:String}} AND ({held} OR ({served} AND user_id != '-')) "
+        f"AND record_id IN {{ids:Array(UUID)}} AND {SERVED_VERSIONS}",
+        params,
+    )
 
 
 async def active_record_tally(

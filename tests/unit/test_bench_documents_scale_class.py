@@ -1,0 +1,2085 @@
+"""bench/documents_scale_class.py: admission, the report header and the spend cap, the
+selection rules of each leg, the settings plan and its apply, the scratch tables and
+the scope loaders. No server, no store, no spend: ClickHouse is a recording fake and the
+settings op an `httpx.MockTransport`."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import calendar
+import json
+import re
+import time
+from collections.abc import Callable
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from bench import documents_scale as ds
+from bench import documents_scale_class as dsc
+from bench import documents_scale_corpus as cf
+from bench import documents_scale_load as dsl
+from bench._gate import Verdict
+from server.core.vectors.index.classes import (
+    VECTOR_CLASSES,
+    VECTOR_COLUMNS,
+    Excluded,
+    scanned_columns,
+)
+from server.core.vectors.search_settings import shortlist_multiplier_at
+from server.settings import Settings, settings
+from server.settings._live import is_live
+from tests.unit import clickhouse_local
+
+ROOT = Path(__file__).resolve().parents[2]
+LISTED = next(iter(cf.corpora().values()))
+
+
+class _Result:
+    def __init__(self, rows: list[tuple[Any, ...]]) -> None:
+        self.result_rows = rows
+
+
+class _Ch:
+    """A ClickHouse client that records every statement. The spend reads `usd` (one
+    value a read, the last repeated); a scratch table exists when `tables` names it; a
+    count answers `count`."""
+
+    def __init__(
+        self, usd: list[float] | None = None, count: int = 0, tables: set[str] | None = None
+    ) -> None:
+        self.usd = list(usd or [0.0])
+        self.count = count
+        self.tables = tables or set()
+        self.commands: list[str] = []
+        self.queries: list[str] = []
+
+    def command(self, sql: str, **_kw: Any) -> None:
+        self.commands.append(sql)
+
+    def query(self, sql: str, **kw: Any) -> _Result:
+        self.queries.append(sql)
+        if "upstream_cost_usd" in sql:
+            return _Result([(self.usd.pop(0) if len(self.usd) > 1 else self.usd[0],)])
+        if "FROM system.tables" in sql and "name = {t:String}" in sql:
+            return _Result([(int(kw["parameters"]["t"] in self.tables),)])
+        return _Result([(self.count,)])
+
+
+FLOOR = settings.vector_search_quantized_min_shortlist
+CONCURRENT = settings.vector_scan_concurrent_read_min_rows
+
+
+def _run(ch: Any = None, cls: dsc.ClassName = "10m", cap: float = 10.0) -> dsc.ClassRun:
+    ch = ch or _Ch()
+    run = dsc.ClassRun(
+        "http://bench",
+        {},
+        ch,
+        cls,
+        LISTED,
+        LISTED.dims,
+        ds.SIZES["fifth"],
+        True,
+        dsc.Spend(cap, 0.0, 0.0),
+        {"Authorization": "Bearer admin"},
+        dsc.Scratch(ch),
+    )
+    run.settings = {
+        name: {"name": name, "value": value}
+        for name, value in ((dsc.SHORTLIST_FLOOR, FLOOR), (dsc.CONCURRENT_SETTING, CONCURRENT))
+    }
+    return run
+
+
+def _serve(
+    monkeypatch: pytest.MonkeyPatch, handle: Callable[[str, dict[str, Any]], httpx.Response]
+) -> list[tuple[str, dict[str, Any]]]:
+    """Answer the run's requests, sync and async, by `handle(path, body)`, and keep each
+    one sent. The query log reads and the settings' refresh wait are stubbed."""
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    def route(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content) if request.content else {}
+        sent.append((request.url.path, body))
+        return handle(request.url.path, body)
+
+    transport = httpx.MockTransport(route)
+    monkeypatch.setattr(
+        dsc.ClassRun,
+        "http",
+        lambda self: httpx.Client(base_url="http://bench", transport=transport),
+    )
+    monkeypatch.setattr(
+        dsc.ClassRun,
+        "async_http",
+        lambda self: httpx.AsyncClient(base_url="http://bench", transport=transport),
+    )
+    monkeypatch.setattr(dsc, "flush_logs", lambda *_a, **_k: None)
+    monkeypatch.setattr(dsc, "op_reads", lambda *_a, **_k: {"clickhouse_cpu_ms_per_call": 1.0})
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+    return sent
+
+
+PROBES = [cf.Query(f"q{i}", f"query {i}", [0.0]) for i in range(3)]
+HITS = [{"source_uri": "s", "chunk_idx": i, "distance": 0.1 * i} for i in range(3)]
+
+
+# --- admission ----------------------------------------------------------------------------
+
+
+def test_a_listed_corpus_at_its_width_admits() -> None:
+    assert dsc.admits(LISTED, LISTED.dims) == ""
+
+
+def test_a_corpus_that_is_not_listed_does_not_admit() -> None:
+    other = replace(LISTED, files={"elsewhere.parquet": "0" * 64})
+    assert dsc.admits(other, LISTED.dims) == f"{LISTED.name} is not a listed corpus"
+
+
+def test_random_vectors_do_not_admit() -> None:
+    generated = cf.random_corpus("fake-model", LISTED.dims, 1000, 10)
+    assert "random vectors" in dsc.admits(generated, LISTED.dims)
+
+
+def test_a_width_the_corpus_lacks_does_not_admit() -> None:
+    assert dsc.admits(LISTED, LISTED.dims * 2) == (
+        f"{LISTED.name} has no {LISTED.dims * 2}-dimension vectors"
+    )
+
+
+def _argv(*extra: str, corpus: str = "random") -> list[str]:
+    return [
+        "--capacity-class",
+        "10m",
+        "--corpus",
+        corpus,
+        "--dim",
+        "64",
+        "--spend-cap-usd",
+        "1",
+        "--tokens",
+        "absent-tokens.json",
+        "--base-url",
+        "http://127.0.0.1:9",
+        *extra,
+    ]
+
+
+@pytest.mark.parametrize("flag", ["--admission", "--apply-settings"])
+def test_a_run_that_does_not_admit_exits_3_before_any_request(
+    flag: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert dsc.main(_argv(flag)) == 3
+    assert "random vectors" in capsys.readouterr().err
+
+
+def test_an_unlisted_corpus_for_admission_exits_3() -> None:
+    assert dsc.main(_argv("--admission", corpus="not-a-listed-corpus")) == 3
+
+
+def test_an_unlisted_corpus_without_admission_refuses_the_setup() -> None:
+    assert dsc.main(_argv(corpus="not-a-listed-corpus")) == 2
+
+
+# --- the header and the spend cap ---------------------------------------------------------
+
+
+def test_the_header_records_corpus_width_shape_and_spend() -> None:
+    args = argparse.Namespace(capacity_class="10m", shape="fifth", dim=LISTED.dims)
+    got = dsc.header(args, LISTED, "", {"build": "abc"})
+    assert {k: got[k] for k in ("class", "shape", "corpus", "dims", "rows", "model", "admits")} == {
+        "class": "10m",
+        "shape": "fifth",
+        "corpus": LISTED.name,
+        "dims": LISTED.dims,
+        "rows": LISTED.rows,
+        "model": LISTED.model,
+        "admits": True,
+    }
+    assert got["build"] == "abc" and "spend" in got and "host" in got
+
+
+def test_the_spend_counts_provider_calls_and_compute() -> None:
+    spend = dsc.Spend(100.0, 36.0, started=0.0, query_embedding_usd=2.5, now=1800.0)
+    assert spend.record() == {
+        "query_embedding_usd": 2.5,
+        "compute_usd_est": 18.0,
+        "total_usd": 20.5,
+        "cap_usd": 100.0,
+    }
+
+
+def test_the_spend_cap_withholds_the_leg_in_progress_and_every_later_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The first read is under the cap; the read inside the first leg is over it.
+    run = _run(_Ch(usd=[1.0, 50.0]))
+
+    def first(r: dsc.ClassRun, put: dsc.Put) -> None:
+        put("documents", dsc.row("pass", "measured"))
+        r.charge()
+        put("memory", dsc.row("pass", "never measured"))
+
+    monkeypatch.setitem(dsc.RUNNERS, "codes-grid", first)
+    verdict = dsc.run_legs(run, ["codes-grid", "thresholds"], admitted=True)
+    legs = run.result["legs"]
+    assert legs["codes-grid"]["documents"]["verdict"] == "pass"
+    assert "memory" not in legs["codes-grid"]
+    assert legs["codes-grid"]["leg"] == dsc.row("withheld", dsc.SPEND_CAP)
+    assert legs["thresholds"] == {"leg": dsc.row("withheld", dsc.SPEND_CAP)}
+    assert verdict == "withheld"
+    assert run.result["spend"]["total_usd"] == 50.0
+
+
+def test_a_run_that_does_not_admit_marks_every_row_not_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = _run()
+    monkeypatch.setitem(
+        dsc.RUNNERS, "graph", lambda r, put: put("documents", dsc.row("pass", "measured"))
+    )
+    dsc.run_legs(run, ["graph"], admitted=False)
+    assert run.result["legs"]["graph"]["documents"]["reason"] == f"measured; {dsc.NOT_EVIDENCE}"
+
+
+def test_every_leg_has_a_runner() -> None:
+    assert tuple(dsc.RUNNERS) == dsc.LEGS
+    assert dsc.MIXED <= set(dsc.LEGS)
+
+
+# --- the codes grid -----------------------------------------------------------------------
+
+
+def _cell(m: float, cpu: float, probes: tuple[float, ...], codec: str = "rabitq") -> dsc.GridCell:
+    eff = shortlist_multiplier_at(dsc.TOP_K, m, FLOOR)
+    return dsc.GridCell(codec, (m,), eff, dsc.Recall(probes), 10.0, cpu)
+
+
+GOOD = (1.0,) * 9 + (0.95,)
+
+
+def test_the_grid_picks_the_cheapest_passing_cell() -> None:
+    cells = [_cell(3, 2.0, (0.9,) * 10), _cell(10, 5.0, GOOD), _cell(30, 8.0, GOOD)]
+    assert dsc.choose_cell(cells) == cells[1]
+
+
+def test_a_tie_goes_to_the_smaller_multiplier_then_to_rabitq() -> None:
+    cells = [_cell(30, 5.0, GOOD), _cell(10, 5.0, GOOD, "turboquant"), _cell(10, 5.0, GOOD)]
+    assert dsc.choose_cell(cells) == cells[2]
+
+
+def test_one_probe_under_the_floor_fails_the_probe_rule() -> None:
+    probes = (1.0,) * 9 + (0.94,)
+    recall = dsc.Recall(probes)
+    assert round(recall.mean, 3) == 0.994
+    assert recall.misses() and "probe rule" in recall.misses()[0]
+    assert dsc.choose_cell([_cell(10, 1.0, probes)]) is None
+
+
+def test_a_class_with_no_passing_cell_plans_its_default_method_exact() -> None:
+    out, measured = dsc.grid_outcome("memory", [_cell(10, 1.0, (0.5,) * 10)], "rabitq")
+    assert out["verdict"] == "fail"
+    assert measured == [dsc.Measured("vector_method_default_memory", "exact", "codes-grid")]
+
+
+def test_documents_with_no_passing_cell_plan_only_the_graph_fallback_exact() -> None:
+    """The documents default is the graph, which stays: what reads a scan is a graph
+    fallback or a namespace below the graph's minimum."""
+    out, measured = dsc.grid_outcome("documents", [_cell(10, 1.0, (0.5,) * 10)], "rabitq")
+    assert out["verdict"] == "fail" and "graph fallbacks and below-minimum" in out["reason"]
+    assert measured == [dsc.Measured("vector_graph_fallback", "exact", "codes-grid")]
+
+
+def test_a_grid_with_no_cell_of_the_live_codec_stores_nothing() -> None:
+    with pytest.raises(dsc.NotBuilt, match="no cell of the live codec rabitq"):
+        dsc.grid_outcome("memory", [_cell(10, 1.0, GOOD, "turboquant")], "rabitq")
+
+
+def test_a_passing_grid_stores_the_multiplier_and_reports_the_codec_fixed() -> None:
+    out, measured = dsc.grid_outcome("code", [_cell(10, 1.0, GOOD)], "rabitq")
+    assert measured == [dsc.Measured("vector_codes_first_multiplier_code", 10, "codes-grid")]
+    assert out["codec"].startswith("rabitq (fixed")
+
+
+def test_a_better_cell_on_another_codec_is_information_only() -> None:
+    cells = [_cell(30, 9.0, GOOD), _cell(10, 1.0, GOOD, "turboquant")]
+    out, measured = dsc.grid_outcome("tracker", cells, "rabitq")
+    assert measured[0].value == 30
+    assert out["other_codec"]["codec"] == "turboquant"
+
+
+def test_multipliers_the_floor_raises_to_one_value_are_one_cell() -> None:
+    # A floor of 90 rows raises 3 and 5 to the same 9.05 for ten rows.
+    assert dsc.grid_multipliers(90, 10) == {9.05: (3, 5), 10: (10,), 30: (30,), 100: (100,)}
+    assert list(dsc.grid_multipliers(10, 10).values()) == [(m,) for m in dsc.GRID_MULTIPLIERS]
+    # Twenty rows at 5 already hold the floor: 3 alone is raised.
+    assert dsc.grid_multipliers(90, 20) == {4.525: (3,), 5: (5,), 10: (10,), 30: (30,), 100: (100,)}
+
+
+def test_recall_counts_tied_neighbours() -> None:
+    exact = [{"a": 0.1, "b": 0.2, "c": 0.3}]
+    # `d` ties `c` at the exact list's farthest distance: it takes the place left.
+    assert dsc.recall_of([{"a": 0.1, "b": 0.2, "d": 0.3}], exact).probes == (1.0,)
+    assert dsc.recall_of([{"a": 0.1, "x": 0.5}], exact).probes == (1 / 3,)
+
+
+def test_a_probe_with_no_exact_neighbour_is_no_ground_truth() -> None:
+    # Recall of nothing is 1.0, so an empty truth would pass any cell.
+    assert dsc.recall_of([{}], [{}]).probes == (1.0,)
+    truth = [{"a": 0.1}, {"b": 0.2}]
+    assert dsc.ground_truth(truth, "ns") is truth
+    with pytest.raises(dsc.Withheld, match="returned no hit for 1 of 2 probes"):
+        dsc.ground_truth([{"a": 0.1}, {}], "ns")
+
+
+def test_an_exact_search_that_returns_nothing_is_withheld(monkeypatch: pytest.MonkeyPatch) -> None:
+    _serve(monkeypatch, lambda _path, _body: httpx.Response(200, json={"results": []}))
+    with pytest.raises(dsc.Withheld, match="no hit for 3 of 3 probes"):
+        dsc.exact_hits(_run(), "class-documents-3000000", PROBES)
+
+
+def test_the_grid_reads_the_exact_scan_once_a_class(monkeypatch: pytest.MonkeyPatch) -> None:
+    run = _run()
+    run.codecs = (("rabitq", "turboquant"), ())
+    run._queries = PROBES
+    exact: list[str] = []
+
+    sent: list[str] = []
+
+    def ranked_rows(_ch: Any, sql: str, *_a: Any) -> dict[str, float]:
+        sent.append(sql)
+        if "vector_search_use_quantized_codes = 0" in sql:
+            exact.append(sql)
+        return {"a": 0.1}
+
+    monkeypatch.setattr(dsc, "codec_of", lambda *_a: "rabitq")
+    monkeypatch.setattr(dsc.ClassRun, "scope", lambda self, cls, n: f"class-{cls}-{n}")
+    monkeypatch.setattr(dsc, "ranked_rows", ranked_rows)
+    monkeypatch.setattr(dsc, "statement_stats", lambda *_a: {})
+    out = dsc.grid_class(run, "memory")
+    assert out["verdict"] == "pass"
+    assert len(exact) == len(PROBES)
+    assert all("FROM loom.memory_embeddings" in sql for sql in exact)
+    # Every cell's statement reads as the server's scans do, from many threads.
+    assert all(f"{dsc.CONCURRENT_STATEMENT} = {CONCURRENT}" in sql for sql in sent)
+    # Each asks for the rows memory's fact read asks for: no multiplier is raised there.
+    assert all(" LIMIT 60 " in sql for sql in sent)
+    assert [c["multipliers"] for c in out["cells"]] == [[m] for m in dsc.GRID_MULTIPLIERS] * 2
+
+
+def test_a_documents_grid_cell_asks_for_the_rows_a_search_s_scan_asks_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A documents search's copy read asks for its page and spare keys, at the shortlist
+    that count sends: each cell does too, and is scored on its first ten rows."""
+    run = _run()
+    run.codecs = (("rabitq",), ())
+    run._queries = PROBES
+    cells: list[str] = []
+
+    def ranked_rows(_ch: Any, sql: str, *_a: Any) -> dict[str, float]:
+        if "vector_search_use_quantized_codes = 1" in sql:
+            cells.append(sql)
+        return {"a": 0.1}
+
+    monkeypatch.setattr(dsc, "codec_of", lambda *_a: "rabitq")
+    monkeypatch.setattr(dsc.ClassRun, "scope", lambda self, cls, n: f"class-{cls}-{n}")
+    monkeypatch.setattr(dsc, "ranked_rows", ranked_rows)
+    monkeypatch.setattr(dsc, "statement_stats", lambda *_a: {})
+    out = dsc.grid_class(run, "documents")
+    count = dsc.scan_count(run, "documents")
+    assert count > dsc.TOP_K
+    assert [c["effective_multiplier"] for c in out["cells"]] == list(
+        dsc.grid_multipliers(FLOOR, count)
+    )
+    assert cells and all(f" LIMIT {count} SETTINGS " in sql for sql in cells)
+
+
+# --- the thresholds -----------------------------------------------------------------------
+
+
+def test_the_threshold_is_the_first_crossing_rounded_down() -> None:
+    # CPU reaches 500 ms at 1,249,750 rows; p95 reaches 250 ms at 2,400,000.
+    rungs = [dsc.Rung(n, 10 + 0.0001 * n, 0.1 + 0.0004 * n) for n in dsc.LADDER]
+    threshold, out = dsc.fit_threshold(rungs, cpu_target_ms=500.0, p95_bar_ms=250.0)
+    assert threshold == 1_240_000
+    assert out["verdict"] == "pass" and out["reason"] == "1,240,000 rows, bound by cpu"
+
+
+def test_a_ladder_that_is_not_linear_is_unresolved_and_stores_nothing() -> None:
+    rungs = [dsc.Rung(n, 100.0 * (i % 2), 50.0 * (i % 2)) for i, n in enumerate(dsc.LADDER)]
+    threshold, out = dsc.fit_threshold(rungs, 500.0, 250.0)
+    assert threshold is None
+    assert out["verdict"] == "unresolved" and out["reason"].startswith("ladder not linear")
+
+
+def test_a_ladder_of_two_rungs_fits_no_line() -> None:
+    threshold, out = dsc.fit_threshold([dsc.Rung(1, 1, 1), dsc.Rung(2, 2, 2)], 500.0, 250.0)
+    assert threshold is None and out["verdict"] == "unresolved"
+
+
+def test_a_scan_over_target_at_every_rung_fails() -> None:
+    rungs = [dsc.Rung(n, 300 + 0.001 * n, 600 + 0.001 * n) for n in dsc.LADDER]
+    threshold, out = dsc.fit_threshold(rungs, 500.0, 250.0)
+    assert threshold is None and out["verdict"] == "fail"
+
+
+def test_a_threshold_is_held_to_its_settings_bounds() -> None:
+    assert dsc.bounds_of("vector_method_threshold_documents") == (10_000, 50_000_000)
+    assert dsc.bounds_of("vector_method_threshold_exact_memory") == (1_000, float("inf"))
+    # The exact scan crosses its CPU target at 1,249,750 rows: no upper bound cuts it.
+    rungs = [dsc.Rung(n, 10 + 0.0001 * n, 0.1 + 0.0004 * n) for n in dsc.LADDER]
+    assert dsc.fit_threshold(rungs, 500.0, 250.0, (1_000, float("inf")))[0] == 1_240_000
+    assert dsc.fit_threshold(rungs, 500.0, 250.0, (10_000, 1_000_000))[0] == 1_000_000
+    under, out = dsc.fit_threshold(rungs, 0.5, 250.0, (1_000, float("inf")))
+    assert under is None and out["reason"] == "the scan misses its cpu target below 10,000 rows"
+
+
+def _mix_report(*, rate: str = "pass") -> dict[str, Any]:
+    """A load mix's report whose link, facet and live entries were not built."""
+    left_out = ("links.depth1", "facet.counts", "live.query")
+    entries = {
+        name: {"name": name, "verdict": "withheld", "reason": "not built"} for name in left_out
+    }
+    entries["search.semantic"] = {"name": "search.semantic", "verdict": "pass", "reason": "ok"}
+    return {
+        "not_built": {name: "not built" for name in left_out},
+        "entries": entries,
+        "rows": {"rate": dsc.row(rate, "on schedule" if rate == "pass" else "short 9%")},
+        "verdict": {"verdict": "withheld", "reasons": ["not built: links.depth1"]},
+    }
+
+
+def _beside_mix(monkeypatch: pytest.MonkeyPatch, report: dict[str, Any]) -> dsc.ClassRun:
+    async def run_mix(_load: Any, _plan: Any, _mirrored: Any, extra: Any) -> Any:
+        return report, await extra()
+
+    monkeypatch.setattr(dsc.dsl, "run_mix", run_mix)
+    run = _run()
+    run.load = object()  # type: ignore[assignment]
+    return run
+
+
+def test_entries_the_mix_left_out_withhold_nothing_beside_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = _beside_mix(monkeypatch, _mix_report())
+
+    async def stream() -> str:
+        return "measured"
+
+    mix, got = dsc.under_mix(run, 1.0, stream)
+    assert got == "measured" and dsc.mix_withholds(mix) == ""
+    assert mix["verdict"] == "pass"
+    assert mix["left_out"] == ["facet.counts", "links.depth1", "live.query"]
+
+
+def test_a_mix_that_fell_short_of_its_rate_withholds_the_leg(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = _beside_mix(monkeypatch, _mix_report(rate="withheld"))
+
+    async def stream() -> None:
+        return None
+
+    mix, _ = dsc.under_mix(run, 1.0, stream)
+    assert dsc.mix_withholds(mix) == "the load mix was withheld: short 9%"
+
+
+def test_a_mix_the_spend_cap_stopped_stops_the_leg(monkeypatch: pytest.MonkeyPatch) -> None:
+    run = _beside_mix(monkeypatch, _mix_report(rate="withheld"))
+    run.ch.usd = [20.0]
+
+    async def stream() -> None:
+        return None
+
+    with pytest.raises(dsc.SpendCapReached):
+        dsc.under_mix(run, 1.0, stream)
+
+
+def _ladder(
+    monkeypatch: pytest.MonkeyPatch, cost: Any, report: dict[str, Any] | None = None
+) -> tuple[dsc.ClassRun, list[str]]:
+    """A run whose ladder statements cost `cost(rows)` (p95 ms, CPU ms), beside a mix
+    whose not-built entries were left out of its schedule."""
+    run = _beside_mix(monkeypatch, report or _mix_report())
+    sent: list[str] = []
+    monkeypatch.setattr(dsc.ClassRun, "scope", lambda self, cls, n: f"class-{cls}-{n}")
+
+    async def stream(_run: Any, sql: str, *_a: Any) -> dict[str, Any]:
+        sent.append(sql)
+        return {"shortfall": "", "skipped": 0, "failed": 0}
+
+    def stats(_ch: Any, comments: list[str], _since: float) -> dict[str, Any]:
+        (comment,) = comments
+        p95, cpu = cost(int(comment.rsplit(".", 1)[1]))
+        return {comment: {"p95_ms": p95, "cpu_ms_median": cpu}}
+
+    monkeypatch.setattr(dsc, "statement_stream", stream)
+    monkeypatch.setattr(dsc, "statement_stats", stats)
+    return run, sent
+
+
+def test_a_threshold_rung_is_measured_beside_a_mix_that_left_entries_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run, sent = _ladder(monkeypatch, lambda n: (10 + 0.0001 * n, 0.1 + 0.0004 * n))
+    run.chosen["vector_codes_first_multiplier_memory"] = 10.0
+    rungs = dsc.ladder_rungs(run, "memory", True)
+    assert isinstance(rungs, list)
+    assert [r.rows for r in rungs] == dsc.ladder(run.size, "memory")
+    assert all("vector_search_use_quantized_codes = 1" in sql for sql in sent)
+    assert all(f"{dsc.CONCURRENT_STATEMENT} = {CONCURRENT}" in sql for sql in sent)
+
+
+def test_the_ladder_ends_at_the_first_rung_past_both_targets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Past 250 ms and 500 ms of CPU from 500,000 rows on.
+    run, sent = _ladder(monkeypatch, lambda n: (n / 1000, n / 500))
+    rungs = dsc.ladder_rungs(run, "memory", False)
+    assert isinstance(rungs, list)
+    assert [r.rows for r in rungs] == [50_000, 200_000, 500_000]
+    assert all("vector_search_use_quantized_codes = 0" in sql for sql in sent)
+
+
+def test_the_thresholds_store_the_codes_first_and_the_exact_scan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run, _sent = _ladder(monkeypatch, lambda n: (10 + 0.0001 * n, 0.1 + 0.0004 * n))
+    run.chosen["vector_codes_first_multiplier_memory"] = 10.0
+    out = dsc.threshold_class(run, "memory")
+    assert out["verdict"] == "pass" and set(out) >= {"codes", "exact"}
+    assert [(m.name, m.value) for m in run.measured] == [
+        ("vector_method_threshold_memory", 1_240_000),
+        ("vector_method_threshold_exact_memory", 1_240_000),
+    ]
+
+
+def test_the_ladder_holds_the_rungs_a_line_needs_past_both_targets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Past both targets from the first rung on: a line still needs three.
+    run, _sent = _ladder(monkeypatch, lambda n: (1000.0, 1000.0))
+    rungs = dsc.ladder_rungs(run, "memory", False)
+    assert isinstance(rungs, list)
+    assert [r.rows for r in rungs] == [50_000, 200_000, 500_000]
+
+
+def test_the_mix_runs_at_the_load_tests_default_rates() -> None:
+    args = dsl.parser().parse_args(
+        ["--size", "fifth", "--tokens", "t.json", "--spend-cap-usd", "1"]
+    )
+    plan = dsc.mix_plan(_run(), 60.0)
+    assert plan.parts == tuple(dsl.segments(60.0, [], 0.0, args.search_rate, args.burst_rate))
+    assert (plan.peak_rate, plan.backfill_docs_per_s * 3600, plan.max_in_flight) == (
+        args.peak_rate,
+        args.backfill_docs_per_hour,
+        args.max_in_flight,
+    )
+
+
+def test_the_ladder_stops_at_the_class_largest_scope() -> None:
+    size = dsc.CLASS_SIZES["10m"]
+    assert dsc.ladder(size, "documents")[-1] == 2_000_000  # the largest collection is 3M
+    assert dsc.ladder(dsc.CLASS_SIZES["100m"], "documents") == list(dsc.LADDER)
+    assert dsc.ladder(size, "memory") == [50_000, 200_000, 500_000, 1_000_000, 2_000_000]
+    assert dsc.largest_scope(size, "conversations") == 1_000_000
+
+
+# --- the part budget, filters, the comparison ---------------------------------------------
+
+
+def test_the_part_budget_is_the_most_parts_within_both_bounds() -> None:
+    timings = [
+        dsc.PartTiming(500, 500, 5.0, 1.0),
+        dsc.PartTiming(1_000, 1_000, 12.0, 3.0),
+        dsc.PartTiming(2_500, 2_500, 24.0, 70.0),
+        dsc.PartTiming(5_000, 5_000, 40.0, 9.0),
+    ]
+    assert dsc.choose_part_budget(timings) == 1_000
+    assert dsc.choose_part_budget([dsc.PartTiming(500, 500, 30.0, 1.0)]) is None
+
+
+def test_a_rung_timed_at_another_count_of_parts_sets_no_budget() -> None:
+    assert dsc.choose_part_budget([dsc.PartTiming(1_000, 1, 1.0, 1.0)]) is None
+
+
+def test_an_attached_probe_has_its_merges_stopped_again() -> None:
+    run = _run()
+    dsc.attach_s(run, "loom_bench.parts_probe")
+    assert run.ch.commands == [
+        "DETACH TABLE loom_bench.parts_probe",
+        "ATTACH TABLE loom_bench.parts_probe",
+        "SYSTEM STOP MERGES loom_bench.parts_probe",
+    ]
+
+
+def test_the_part_budget_copies_the_graph_table_holding_the_bench_rows() -> None:
+    ch = _Ch()
+    held = iter([0, 0, 3])
+    ch.query = lambda sql, **kw: _Result([(next(held),)])  # type: ignore[method-assign]
+    assert dsc.held_graph_table(_run(ch)) == "loom.chunk_vectors_3"
+    with pytest.raises(dsc.NotBuilt, match="run the graph leg"):
+        dsc.held_graph_table(_run(_Ch(count=0)))
+
+
+def test_a_graph_statement_over_the_candidate_ceiling_is_found() -> None:
+    """The graph read binds its LIMIT (`vector_index.CANDIDATES`): the query log holds the
+    bound value as ClickHouse writes it, or, on a server that keeps the parameter, the
+    statement's returned rows say what it asked for at least."""
+    from server.knowledge.store.vector_index import CANDIDATES
+
+    bound = CANDIDATES["loom.chunk_vectors"]
+    assert bound.endswith("LIMIT {c:UInt32}")
+
+    def logged(n: int) -> str:
+        return bound.replace("{c:UInt32}", f"_CAST({n}, 'UInt32')")
+
+    statements = [
+        (logged(1000), 1000),
+        (logged(4000), 120),
+        ("SELECT k FROM (SELECT k FROM t LIMIT 5) ORDER BY d LIMIT 3000", 5),
+        (bound, 1000),
+        (bound, 2500),
+    ]
+    assert dsc.limits_over(statements, 1000) == [4000, 3000, 2500]
+
+
+def _filter_cell(cpu: float, recall: float, p95: float, over: list[int]) -> dict[str, Any]:
+    filters = {name: {"recall_mean": recall, "p95_ms": p95} for name in dsc.FILTERS}
+    return {"filters": filters, "cpu_ms": cpu, "over_ceiling": over}
+
+
+def test_the_filter_cell_is_the_cheapest_meeting_recall_and_p95_within_the_ceiling() -> None:
+    cells = [
+        _filter_cell(1.0, 0.99, 100.0, [4000]),
+        _filter_cell(2.0, 0.90, 100.0, []),
+        _filter_cell(3.0, 0.99, 2000.0, []),
+        _filter_cell(4.0, 0.99, 100.0, []),
+    ]
+    assert dsc.choose_filter_cell(cells) == cells[3]
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_each_source_filter_keeps_its_share_of_a_scope() -> None:
+    docs = 2_000
+    heads = [round(docs * share) for share in cf.SOURCE_SHARES]
+    rows = ds._rows_sql(0, docs, heads[0], 1, narrow=heads[1:])
+    prefixes = {k: f["uri_prefix"][0] for k, f in dsc.FILTERS.items() if "uri_prefix" in f}
+    counts = ", ".join(f"countIf(startsWith(uri, '{p}')) AS `{k}`" for k, p in prefixes.items())
+    (got,) = clickhouse_local.run([], f"SELECT {counts} FROM ({rows}) WHERE c = 0")
+    assert {k: int(n) for k, n in got.items()} == {
+        f"source {share:g}": round(docs * share) for share in dsc.FILTER_SHARES
+    }
+
+
+def test_the_date_filters_keep_their_share_of_the_dated_span() -> None:
+    for share in dsc.FILTER_SHARES:
+        since = dsc.FILTERS[f"date {share:g}"]["since"]
+        at = calendar.timegm(time.strptime(since, "%Y-%m-%dT%H:%M:%SZ"))
+        assert abs((ds.BASE_TS - at) - share * ds.DATED_SPAN_S) <= 1
+
+
+def test_the_comparison_with_the_scan_is_withheld_at_class_10m() -> None:
+    run = _run(cls="10m")
+    rows: dict[str, Any] = {}
+    dsc.ivf_vs_scan(run, rows.__setitem__)
+    assert rows == {"comparison": dsc.row("withheld", "runs at class 100m only")}
+
+
+@pytest.mark.parametrize(
+    ("got", "verdict", "reason"),
+    [
+        ({"copy_rows": 5, "misses": []}, "pass", "the vector bytes hold their bars"),
+        (
+            {"copy_rows": 5, "misses": ["a is over 1", "b is over 2"]},
+            "fail",
+            "a is over 1; b is over 2",
+        ),
+    ],
+)
+def test_the_stored_bytes_row_is_the_documents_legs_judged(
+    monkeypatch: pytest.MonkeyPatch, got: dict[str, Any], verdict: Verdict, reason: str
+) -> None:
+    monkeypatch.setattr(ds, "stored_bytes", lambda _docs, _keep: dict(got))
+    run = _run()
+    run.load = dsl.LoadRun(object(), {}, [])  # type: ignore[arg-type]
+    rows: dict[str, Any] = {}
+    dsc.stored_bytes(run, rows.__setitem__)
+    assert rows == {"documents": dsc.row(verdict, reason, copy_rows=5)}
+
+
+def test_a_store_with_no_copy_row_withholds_the_stored_bytes_leg(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ds, "stored_bytes", lambda _docs, _keep: {"not_built": "no copy row"})
+    run = _run()
+    run.load = dsl.LoadRun(object(), {}, [])  # type: ignore[arg-type]
+    with pytest.raises(dsc.NotBuilt, match="not built: no copy row"):
+        dsc.stored_bytes(run, lambda _n, _r: pytest.fail("a row was put"))
+
+
+# --- statements ---------------------------------------------------------------------------
+
+
+def test_a_vector_statement_orders_by_the_bare_distance_with_the_servers_settings() -> None:
+    run = _run()
+    run.chosen["vector_codes_first_multiplier_memory"] = 9.05
+    sql = dsc.base_sql(run, "memory", codes=True, comment="bench.class.t")
+    assert "FROM loom.memory_embeddings" in sql
+    assert "ORDER BY distance ASC LIMIT 60" in sql
+    assert sql.endswith(
+        f"SETTINGS {dsc.CONCURRENT_STATEMENT} = {CONCURRENT}, "
+        "vector_search_use_quantized_codes = 1, "
+        "vector_search_index_fetch_multiplier = 9.05, log_comment = 'bench.class.t'"
+    )
+    exact = dsc.base_sql(run, "memory", codes=False, comment="x")
+    assert exact.endswith("vector_search_use_quantized_codes = 0, log_comment = 'x'")
+    # At 0 a scan sends no threshold, as the server's do.
+    unset = dsc.base_sql(run, "memory", codes=False, comment="x", concurrent=0)
+    assert dsc.CONCURRENT_STATEMENT not in unset
+
+
+def test_a_documents_scan_is_the_copy_read_a_search_sends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The documents scan is the store's own copy read: live and shown rows alone, as
+    many as a search asks for, at the shortlist that count sends."""
+    from server.knowledge.store import vector_copy
+
+    run = _run()
+    run.chosen["vector_codes_first_multiplier_documents"] = 5.0
+    sql = dsc.base_sql(run, "documents", codes=True, comment="bench.class.t")
+    count = dsc.scan_count(run, "documents")
+    eff = shortlist_multiplier_at(count, 5.0, FLOOR)
+    settings = (
+        f"SETTINGS {dsc.CONCURRENT_STATEMENT} = {CONCURRENT}, "
+        f"vector_search_use_quantized_codes = 1, vector_search_index_fetch_multiplier = {eff:g}, "
+        "log_comment = 'bench.class.t'"
+    )
+    assert sql == vector_copy.candidates_sql(dsc.ONE_NAMESPACE, settings)
+    # A copy of the copy's rows takes the same statement, pointed at it.
+    copied = dsc.copy_read(settings, "loom_bench.t")
+    assert copied == sql.replace(f"FROM {vector_copy.COPY_TABLE} ", "FROM loom_bench.t ")
+    assert "set_id = 0 AND hidden = 0" in sql and "chunk_supersessions" in sql
+    params = dsc.scan_params(run, "documents", "class-documents-50000")(PROBES[0])
+    assert params["nss"] == ["class-documents-50000"] and params["c"] == count
+    copy_row = ("class-documents-50000", "src00/doc-1", 3, 7, 0.25)
+    assert dsc.row_key(copy_row) == "src00/doc-1#3"
+    assert dsc.row_key(("src00/doc-1#3", 0.25)) == "src00/doc-1#3"
+
+
+def test_each_class_s_scan_asks_for_the_rows_its_search_asks_for() -> None:
+    """The LIMIT each class's scan sends, which sizes its codes-first shortlist, is the
+    one its search sends at a page of ten: no class reads a shortlist of the page alone
+    where its search reads more."""
+    from server.code.app.search.state import _POOL
+    from server.knowledge.domain.vector_index import CANDIDATE_SPARE_KEYS
+    from server.memory.app.retrieval.fact_sql import fact_limit
+
+    run = _run()
+    run.settings[dsc.ENTITY_EDGES] = {"name": dsc.ENTITY_EDGES, "value": 400}
+    assert {cls: dsc.scan_count(run, cls) for cls in VECTOR_CLASSES} == {
+        "documents": dsc.TOP_K + CANDIDATE_SPARE_KEYS,
+        "memory": fact_limit(dsc.TOP_K),
+        "code": _POOL,
+        "conversations": dsc.TOP_K,
+        "entities": 400,
+        "tracker": dsc.TRACKER_ROWS,
+        "other": dsc.TOP_K,
+    }
+    for cls in ("code", "entities", "tracker"):
+        assert f" LIMIT {dsc.scan_count(run, cls)} " in dsc.base_sql(
+            run, cls, codes=False, comment="x"
+        )
+
+
+def test_each_class_s_graph_read_asks_for_the_candidates_its_search_asks_for() -> None:
+    """Memory's fact read asks for twice its candidates a row, as half may be key rows;
+    the entity boost for its entities; documents for the page; the others for the rows
+    their scan asks for; each at most the ceiling, which can leave memory's graph no
+    read."""
+    from server.core.vectors.index.domain import candidate_count
+    from server.memory.app.retrieval.fact_sql import fact_limit
+    from server.memory.domain.vector_index import fact_candidates
+
+    run = _run()
+    for name, value in ((dsc.CANDIDATE_CEILING, 1_000), (dsc.ENTITY_HEADS, 20)):
+        run.settings[name] = {"name": name, "value": value}
+    rows = fact_limit(dsc.TOP_K)
+    assert dsc.graph_count(run, "memory", 4) == fact_candidates(rows, 4, 1_000) == 2 * 4 * rows
+    assert dsc.graph_count(run, "memory", 16) == 1_000
+    assert dsc.graph_count(run, "documents", 8) == candidate_count(dsc.TOP_K, 8)
+    assert dsc.graph_count(run, "entities", 8) == candidate_count(20, 8)
+    assert dsc.graph_count(run, "conversations", 8) == candidate_count(dsc.TOP_K, 8)
+    assert dsc.graph_count(run, "code", 8) == 1_000
+    run.settings[dsc.CANDIDATE_CEILING]["value"] = 100
+    with pytest.raises(dsc.Withheld, match="leaves memory's graph no read"):
+        dsc.graph_count(run, "memory", 4)
+
+
+def test_threaded_statements_are_not_held_to_the_default_executor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """More statements than the loop's default executor has threads are in flight at
+    once: each waits until all of them are."""
+    import threading
+
+    at_once = 40  # above the default executor's 32 threads at most
+    met = threading.Barrier(at_once, timeout=10)
+
+    class Pool:
+        def query(self, sql: str, **_kw: Any) -> str:
+            met.wait()
+            return sql
+
+    monkeypatch.setattr(dsc.ClassRun, "pool", lambda self: Pool())
+
+    async def sends() -> list[Any]:
+        with dsc.query_callers(_run()) as query:
+            return await asyncio.gather(*(query(f"q{i}") for i in range(at_once)))
+
+    assert asyncio.run(sends()) == [f"q{i}" for i in range(at_once)]
+
+
+# --- the settings plan --------------------------------------------------------------------
+
+
+def test_the_plan_refuses_a_name_that_is_no_setting() -> None:
+    with pytest.raises(dsc.PlanRefused, match="no setting"):
+        dsc.plan([dsc.Measured("vector_no_such_setting", 1, "graph")])
+
+
+def test_the_plan_refuses_a_field_that_is_not_live() -> None:
+    restart = next(
+        n for n, f in Settings.model_fields.items() if n.startswith("vector_") and not is_live(f)
+    )
+    with pytest.raises(dsc.PlanRefused, match="not LIVE"):
+        dsc.plan([dsc.Measured(restart, 1, "graph")])
+
+
+def test_the_plan_refuses_a_restart_value_of_a_live_field() -> None:
+    with pytest.raises(dsc.PlanRefused, match="the setting is LIVE"):
+        dsc.plan([dsc.Measured("vector_hnsw_ef_search", 64, "graph", kind="restart")])
+
+
+def test_every_setting_the_run_writes_is_live() -> None:
+    names = [
+        *(f"vector_codes_first_multiplier_{c}" for c in VECTOR_CLASSES),
+        *(f"vector_method_default_{c}" for c in VECTOR_CLASSES),
+        *(
+            dsc.THRESHOLD_SETTINGS[scan].format(c)
+            for scan in ("codes", "exact")
+            for c in VECTOR_CLASSES
+        ),
+        "vector_graph_fallback",
+        "vector_hnsw_ef_search",
+        "vector_hnsw_rescore_multiplier",
+        *dsc.IVF_SETTINGS,
+        dsc.CLUSTER_ROWS,
+        "vector_index_part_budget",
+        "knowledge_vector_index_min_chunks",
+        "vector_filter_postfilter_min_share",
+        "vector_filter_fetch_multiplier",
+        dsc.CONCURRENT_SETTING,
+    ]
+    planned = dsc.plan([dsc.Measured(n, 1, "leg") for n in names])
+    assert [m.name for m in planned] == names
+
+
+def test_each_class_quantization_is_a_restart_setting_of_the_values_the_run_stores() -> None:
+    from typing import get_args
+
+    names = [f"vector_hnsw_quantization_{c}" for c in VECTOR_CLASSES]
+    planned = dsc.plan([dsc.Measured(n, "i8", "graph", kind="restart") for n in names])
+    assert [m.name for m in planned] == names
+    for n in names:
+        served = get_args(Settings.model_fields[n].annotation)
+        assert tuple(q for q in served if q) == dsc.STORED_QUANTIZATIONS
+    assert set(dsc.STORED_QUANTIZATIONS) < set(dsc.QUANTIZATIONS)
+
+
+def test_restart_rows_go_to_a_settings_file_of_the_runs_own(tmp_path: Path) -> None:
+    import yaml
+
+    path = tmp_path / "settings.yaml"
+    planned = [
+        dsc.Measured("vector_hnsw_quantization_documents", "i8", "graph", "", "restart"),
+        dsc.Measured("vector_hnsw_quantization_memory", "b1", "graph", None, "restart"),
+        dsc.Measured("vector_hnsw_ef_search", 64, "graph", 256),
+    ]
+    for _ in range(2):  # a later run replaces the file the run wrote
+        rows = dsc.write_settings_file(planned, path)
+        assert path.read_text().startswith(dsc.SETTINGS_FILE_HEAD)
+        assert yaml.safe_load(path.read_text()) == {
+            "version": 1,
+            "settings": {"vector_hnsw_quantization_documents": "i8"},
+        }
+        assert [(r["verdict"], r["name"]) for r in rows] == [
+            ("withheld", "vector_hnsw_quantization_memory"),
+            ("pass", "vector_hnsw_quantization_documents"),
+        ]
+
+
+def test_a_settings_file_the_run_did_not_write_is_left_as_it_is(tmp_path: Path) -> None:
+    """A rewrite would lose an operator's comments and order: the restart rows are
+    withheld and the file is not touched."""
+    path = tmp_path / "settings.yaml"
+    held = "# kept by hand\nversion: 1\nsettings:\n  log_level: info\n"
+    path.write_text(held)
+    planned = [dsc.Measured("vector_hnsw_quantization_code", "i8", "graph", "", "restart")]
+    (out,) = dsc.write_settings_file(planned, path)
+    assert out["verdict"] == "withheld" and "is not a file this run wrote" in out["reason"]
+    assert path.read_text() == held
+
+
+def test_apply_sends_no_restart_row_to_the_settings_op() -> None:
+    http, sent = _settings_server({})
+    planned = [dsc.Measured("vector_hnsw_quantization_code", "i8", "graph", "", "restart")]
+    assert dsc.apply(planned, http) == [] and sent == []
+
+
+def test_the_plan_keeps_one_value_per_setting_with_its_current_value() -> None:
+    planned = dsc.plan(
+        [
+            dsc.Measured("vector_hnsw_ef_search", 64, "graph"),
+            dsc.Measured("vector_hnsw_ef_search", 128, "graph"),
+        ],
+        {"vector_hnsw_ef_search": 256},
+    )
+    assert planned == [dsc.Measured("vector_hnsw_ef_search", 128, "graph", 256)]
+    assert "vector_hnsw_ef_search | 256 | 128 | live | graph" in dsc.plan_table(planned)
+
+
+def _settings_server(status: dict[str, int]) -> tuple[httpx.Client, list[dict[str, Any]]]:
+    sent: list[dict[str, Any]] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        if request.url.path == "/v1/admin/settings.history":
+            return httpx.Response(200, json={"changes": [{"name": body["name"], "actor": "a"}]})
+        sent.append(body)
+        code = status.get(body["name"], 200)
+        return httpx.Response(code, json={"detail": f"refused {body['name']}"})
+
+    return httpx.Client(base_url="http://bench", transport=httpx.MockTransport(handle)), sent
+
+
+def test_apply_sets_each_value_with_the_value_in_force_as_expected() -> None:
+    http, sent = _settings_server({})
+    planned = [dsc.Measured("vector_hnsw_ef_search", 128, "graph", 256)]
+    applied = dsc.apply(planned, http)
+    assert sent == [{"name": "vector_hnsw_ef_search", "value": 128, "expected": 256}]
+    assert applied[0]["verdict"] == "pass"
+    assert applied[0]["history"] == [{"name": "vector_hnsw_ef_search", "actor": "a"}]
+
+
+def test_a_value_changed_during_the_run_is_withheld_and_the_apply_goes_on() -> None:
+    http, sent = _settings_server({"vector_hnsw_ef_search": 409})
+    planned = [
+        dsc.Measured("vector_hnsw_ef_search", 128, "graph", 256),
+        dsc.Measured("vector_index_part_budget", 1000, "part-budget", 2500),
+    ]
+    applied = dsc.apply(planned, http)
+    assert [a["verdict"] for a in applied] == ["withheld", "pass"]
+    assert applied[0]["reason"] == "changed during the run"
+    assert len(sent) == 2
+
+
+def test_a_refused_value_fails_and_stops_the_apply() -> None:
+    http, sent = _settings_server({"vector_hnsw_ef_search": 422})
+    planned = [
+        dsc.Measured("vector_hnsw_ef_search", 128, "graph", 256),
+        dsc.Measured("vector_index_part_budget", 1000, "part-budget", 2500),
+    ]
+    applied = dsc.apply(planned, http)
+    assert (
+        applied[0]["verdict"] == "fail" and "refused vector_hnsw_ef_search" in applied[0]["reason"]
+    )
+    assert applied[1]["verdict"] == "withheld" and "stopped at" in applied[1]["reason"]
+    assert len(sent) == 1
+
+
+def test_a_setting_the_server_does_not_list_is_withheld_unsent() -> None:
+    http, sent = _settings_server({})
+    planned = dsc.plan(
+        [dsc.Measured("vector_method_threshold_exact_code", 90_000, "thresholds")], {}
+    )
+    applied = dsc.apply(planned, http)
+    assert sent == []
+    assert applied[0]["verdict"] == "withheld"
+    assert applied[0]["reason"] == "the server has no setting vector_method_threshold_exact_code"
+
+
+# --- shared state -------------------------------------------------------------------------
+
+
+def test_the_cleanup_drops_only_the_tables_the_run_created() -> None:
+    ch = _Ch(count=0)
+    scratch = dsc.Scratch(ch)
+    scratch.create("codes_rabitq_memory", "CREATE TABLE loom_bench.codes_rabitq_memory (x UInt8)")
+    scratch.create("parts_probe", "CREATE TABLE loom_bench.parts_probe (x UInt8)")
+    scratch.create("hnsw_i8", "CREATE TABLE loom_bench.hnsw_i8 (x UInt8)")
+    scratch.drop("loom_bench.hnsw_i8")
+    ch.commands.clear()
+    scratch.drop_all()
+    # The database stays: a table another run creates in it is never dropped with it.
+    assert ch.commands == [
+        "DROP TABLE IF EXISTS loom_bench.parts_probe SYNC",
+        "DROP TABLE IF EXISTS loom_bench.codes_rabitq_memory SYNC",
+    ]
+
+
+def test_a_scratch_table_another_run_holds_is_never_taken_over() -> None:
+    ch = _Ch(count=1, tables={"parts_probe"})
+    scratch = dsc.Scratch(ch)
+    with pytest.raises(dsc.Withheld, match="loom_bench.parts_probe exists"):
+        scratch.create("parts_probe", "CREATE TABLE loom_bench.parts_probe (x UInt8)")
+    scratch.drop_all()
+    assert ch.commands == ["CREATE DATABASE IF NOT EXISTS loom_bench"]
+
+
+def test_a_held_scratch_table_withholds_one_class_of_the_grid() -> None:
+    # The memory copy's name is held; the code class goes on.
+    ch = _Ch(tables={"codes_rabitq_memory"})
+    run = _run(ch)
+
+    def measure(r: dsc.ClassRun, cls: Any) -> dsc.Row:
+        r.scratch.create(
+            f"codes_rabitq_{cls}", f"CREATE TABLE loom_bench.codes_rabitq_{cls} (x UInt8)"
+        )
+        return dsc.row("pass", "measured")
+
+    rows: dict[str, Any] = {}
+    dsc.each_class(run, rows.__setitem__, ("memory", "code"), measure)
+    assert rows["memory"]["verdict"] == "withheld" and "exists" in rows["memory"]["reason"]
+    assert rows["code"] == dsc.row("pass", "measured")
+
+
+def _sweep_run(names: tuple[str, ...]) -> dsc.ClassRun:
+    run = _run()
+    run.settings |= {n: {"name": n, "value": 8, "source": "override"} for n in names}
+    return run
+
+
+def test_a_sweep_value_changed_during_the_run_withholds_the_leg(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _serve(monkeypatch, lambda _p, _b: httpx.Response(409, json={"detail": "expected 8, is 9"}))
+    run = _sweep_run(("vector_hnsw_ef_search",))
+    with pytest.raises(dsc.Withheld, match="vector_hnsw_ef_search changed during the run"):
+        dsc.Sweep(run, ["vector_hnsw_ef_search"]).set("vector_hnsw_ef_search", 64)
+
+
+def test_a_setting_a_sweep_cannot_set_back_fails_the_run_and_names_the_apply(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    name = "vector_hnsw_ef_search"
+    sent = _serve(
+        monkeypatch,
+        lambda _p, body: httpx.Response(
+            200 if body["value"] == 64 else 503, json={"detail": "busy"}
+        ),
+    )
+    run = _sweep_run((name,))
+    with dsc.Sweep(run, [name]) as sweep:
+        sweep.set(name, 64)
+    assert sent[-1] == ("/v1/admin/settings.set", {"name": name, "expected": 64, "value": 8})
+    left = run.unrestored[name]
+    assert left["verdict"] == "fail" and left["value"] == 64 and left["start"] == 8
+    assert run.result["restore_failed"][name] == left
+    http, _sent = _settings_server({name: 409})
+    applied = dsc.apply([dsc.Measured(name, 128, "graph", 8)], http, run.unrestored)
+    assert applied[0]["verdict"] == "withheld"
+    assert applied[0]["reason"].startswith("a sweep left it moved: left at 64")
+    # A run whose other legs were withheld still fails.
+    assert dsc.run_verdict(run, ["withheld", "pass"]) == "fail"
+    assert dsc.run_verdict(_run(), ["withheld", "pass"]) == "withheld"
+
+
+@pytest.mark.parametrize("landed", [True, False])
+def test_a_sweep_set_with_no_answer_is_put_back_whether_or_not_it_landed(
+    monkeypatch: pytest.MonkeyPatch, landed: bool
+) -> None:
+    # The server stores 128 and the answer is lost, or the request never reaches it:
+    # either way the sweep ends with the start value in force.
+    name = "vector_hnsw_ef_search"
+    held = {"value": 8}
+
+    def handle(_p: str, body: dict[str, Any]) -> httpx.Response:
+        if body["expected"] != held["value"]:
+            return httpx.Response(409, json={"detail": f"is {held['value']}"})
+        if body.get("value") == 128:
+            if landed:
+                held["value"] = 128
+            raise httpx.ReadTimeout("no answer")
+        held["value"] = body["value"]
+        return httpx.Response(200, json={})
+
+    sent = _serve(monkeypatch, handle)
+    run = _sweep_run((name,))
+    with pytest.raises(httpx.ReadTimeout), dsc.Sweep(run, [name]) as sweep:
+        sweep.set(name, 64)
+        sweep.set(name, 128)
+    assert held["value"] == 8 and run.unrestored == {}
+    # A 409 from 128 says the set did not land: 64, the last value set, is in force.
+    assert [body["expected"] for _p, body in sent[2:]] == ([128] if landed else [128, 64])
+
+
+def test_a_scratch_table_name_is_checked() -> None:
+    with pytest.raises(ValueError, match="no scratch table name"):
+        dsc.Scratch(_Ch()).create("x; DROP TABLE loom.chunks", "")
+
+
+# --- the scope loaders --------------------------------------------------------------------
+
+
+def _columns(table: str) -> set[str]:
+    schema = (ROOT / "schemas" / "schema.sql").read_text()
+    found = re.search(rf"CREATE TABLE IF NOT EXISTS loom\.{table}\n\((.*?)\n\)", schema, re.S)
+    assert found, table
+    return set(re.findall(r"^\s+`(\w+)`", found.group(1), re.M))
+
+
+def test_the_scope_loaders_cover_every_vector_class_by_the_column_its_scan_reads() -> None:
+    classes = {c for c in VECTOR_COLUMNS.values() if not isinstance(c, Excluded)}
+    assert classes == set(cf.SCOPE_LOADERS) == set(VECTOR_CLASSES)
+    for cls, loader in cf.SCOPE_LOADERS.items():
+        assert (loader.table, loader.column) == scanned_columns(cls)[0]  # type: ignore[arg-type]
+
+
+# Documents go in through the documents harness's loader, which writes each chunk's copy row.
+@pytest.mark.parametrize("cls", sorted(set(cf.SCOPE_LOADERS) - {"documents"}))
+def test_each_loader_writes_columns_its_table_has(cls: str) -> None:
+    loader = cf.SCOPE_LOADERS[cls]
+    held = _columns(loader.table)
+    wanted = {"org", "namespace", "embedding_model", "embedding_dim", loader.column}
+    assert wanted | set(loader.columns) <= held
+
+
+def test_a_scope_of_other_classes_is_written_from_the_numbered_corpus() -> None:
+    ch = _Ch(count=0)
+    with pytest.raises(cf.ScopeRefused, match="holds 0 rows outside the hold-out"):
+        cf.load_scope(ch, LISTED, "tracker", ds.ORG, "class-tracker-50000", 50_000, agent="a")
+    ch = _Ch()
+    counts = iter([0, 60_000, 50_000])
+    ch.query = lambda sql, **kw: _Result([(next(counts),)])  # type: ignore[method-assign]
+    assert cf.load_scope(ch, LISTED, "tracker", ds.ORG, "ns", 50_000, agent="a") == 50_000
+    (insert,) = ch.commands
+    assert insert.startswith("INSERT INTO loom.qa_item_embeddings (org, namespace, ")
+    assert f"FROM {LISTED.numbered} WHERE r < {{rows:UInt64}}" in insert
+
+
+def test_a_scope_holding_another_count_is_refused() -> None:
+    with pytest.raises(cf.ScopeRefused, match="holds 7 rows"):
+        cf.load_scope(_Ch(count=7), LISTED, "memory", ds.ORG, "ns", 50_000, agent="a")
+
+
+def test_a_memory_scope_with_written_probes_still_counts_as_loaded() -> None:
+    # The scope holds the loader's rows and the scoped leg's conflict writes.
+    loaded, written = 2_500_000, 120
+    ch = _Ch()
+    own = cf.SCOPE_LOADERS["memory"].own
+
+    def count(sql: str, **_kw: Any) -> _Result:
+        ch.queries.append(sql)
+        return _Result([(loaded if own in sql else loaded + written,)])
+
+    ch.query = count  # type: ignore[method-assign]
+    assert cf.load_scope(ch, LISTED, "memory", ds.ORG, "ns", loaded, agent="a") == loaded
+    assert ch.commands == []
+    assert not dsc.CONFLICT_KEY.startswith("scope-")
+
+
+def test_a_refused_scope_withholds_its_class_and_the_run_goes_on() -> None:
+    def measure(_run: dsc.ClassRun, cls: Any) -> dsc.Row:
+        if cls == "memory":
+            raise cf.ScopeRefused("the memory scope holds 7 rows")
+        return dsc.row("pass", "measured")
+
+    rows: dict[str, Any] = {}
+    dsc.each_class(_run(), rows.__setitem__, ("memory", "code"), measure)
+    assert rows == {
+        "memory": dsc.row("withheld", "the memory scope holds 7 rows"),
+        "code": dsc.row("pass", "measured"),
+    }
+
+
+def test_a_refused_scope_withholds_a_leg_of_no_class(monkeypatch: pytest.MonkeyPatch) -> None:
+    def leg(_run: dsc.ClassRun, _put: dsc.Put) -> None:
+        raise cf.ScopeRefused("the documents scope holds 7 rows")
+
+    monkeypatch.setitem(dsc.RUNNERS, "min-chunks", leg)
+    run = _run()
+    assert dsc.run_legs(run, ["min-chunks"], admitted=True) == "withheld"
+    assert run.result["legs"]["min-chunks"]["leg"]["reason"] == "the documents scope holds 7 rows"
+
+
+# --- codecs and workers -------------------------------------------------------------------
+
+
+class _Refusing(_Ch):
+    """A ClickHouse whose create of a codec probe raises `errors[codec]`."""
+
+    def __init__(self, errors: dict[str, Exception]) -> None:
+        super().__init__()
+        self.errors = errors
+
+    def command(self, sql: str, **kw: Any) -> None:
+        for codec, error in self.errors.items():
+            if f"Quantized('{codec}'" in sql:
+                raise error
+        super().command(sql, **kw)
+
+
+def test_a_codec_clickhouse_refuses_is_reported_not_served_once_a_run() -> None:
+    unknown = Exception("Code: 117. DB::Exception: Unknown quantization method 'turboquant'.")
+    ch = _Refusing({"turboquant": unknown})
+    run = _run(ch)
+    assert dsc.served_codecs(run) == (("rabitq",), ("turboquant",))
+    probes = len(ch.commands)
+    assert dsc.served_codecs(run) == (("rabitq",), ("turboquant",))
+    assert len(ch.commands) == probes  # probed once a run
+
+
+def test_an_error_that_is_no_codec_refusal_is_no_answer() -> None:
+    denied = Exception("Code: 497. DB::Exception: Not enough privileges. (ACCESS_DENIED)")
+    with pytest.raises(Exception, match="ACCESS_DENIED"):
+        dsc.served_codecs(_run(_Refusing({"rabitq": denied})))
+
+
+def _workers(state: str | None) -> httpx.MockTransport:
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/admin/workers.status"
+        workers = {} if state is None else {dsc.GRAPH_BUILDER: {"state": state}}
+        return httpx.Response(200, json={"workers": workers})
+
+    return httpx.MockTransport(handle)
+
+
+@pytest.mark.parametrize(
+    ("state", "grace_s", "idle"),
+    [
+        ("healthy", 0.0, False),
+        ("degraded", 0.0, False),
+        ("waiting", 60.0, False),
+        ("waiting", 0.0, True),
+        ("stalled", 600.0, True),
+        ("disabled", 600.0, True),
+        (None, 600.0, True),
+    ],
+)
+def test_a_worker_that_makes_no_progress_is_named(
+    monkeypatch: pytest.MonkeyPatch, state: str | None, grace_s: float, idle: bool
+) -> None:
+    run = _run()
+    transport = _workers(state)
+    monkeypatch.setattr(
+        dsc.ClassRun,
+        "http",
+        lambda self: httpx.Client(base_url="http://bench", transport=transport),
+    )
+    why = dsc.worker_idle(run, dsc.GRAPH_BUILDER, grace_s=grace_s)
+    assert bool(why) == idle
+    if idle:
+        assert "LOOM_BACKGROUND_WORKERS=on" in why
+
+
+def test_a_worker_status_that_cannot_be_read_names_no_stall(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport = httpx.MockTransport(lambda _r: httpx.Response(503, json={"detail": "busy"}))
+    monkeypatch.setattr(
+        dsc.ClassRun,
+        "http",
+        lambda self: httpx.Client(base_url="http://bench", transport=transport),
+    )
+    assert dsc.worker_idle(_run(), dsc.GRAPH_BUILDER) == ""
+
+
+def _status(serving: str, phase: str, **scope: Any) -> dict[str, Any]:
+    """A vector search status answer whose documents scope serves `serving` in `phase`."""
+    listed = {"scope": "", "configured": "hnsw", "serving": serving, "phase": phase, **scope}
+    other = {"vector_class": "memory", "scopes": [{"scope": "", "phase": "ready"}]}
+    return {"classes": [other, {"vector_class": "documents", "scopes": [listed]}]}
+
+
+def test_a_graph_no_worker_builds_is_withheld_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/v1/admin/workers.status":
+            return httpx.Response(200, json={"workers": {dsc.GRAPH_BUILDER: {"state": "stalled"}}})
+        return httpx.Response(200, json=_status("codes_first", "building"))
+
+    transport = httpx.MockTransport(handle)
+    monkeypatch.setattr(
+        dsc.ClassRun,
+        "http",
+        lambda self: httpx.Client(base_url="http://bench", transport=transport),
+    )
+    monkeypatch.setattr(time, "sleep", lambda _s: pytest.fail("waited for no worker"))
+    with pytest.raises(dsc.NotBuilt, match=f"the {dsc.GRAPH_BUILDER} worker is stalled"):
+        dsc.set_method(_run(), "class-documents-3000000", "hnsw")
+
+
+def test_a_graph_is_waited_for_until_its_scope_serves_it_ready(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    statuses = iter(
+        [_status("codes_first", "building"), _status("hnsw", "warming"), _status("hnsw", "ready")]
+    )
+
+    def handle(path: str, body: dict[str, Any]) -> httpx.Response:
+        if path == "/v1/knowledge.vector_search_status":
+            assert body["vector_class"] == "documents"
+            return httpx.Response(200, json=next(statuses, None) or pytest.fail("polled on"))
+        if path == "/v1/admin/workers.status":
+            return httpx.Response(200, json={"workers": {dsc.GRAPH_BUILDER: {"state": "healthy"}}})
+        return httpx.Response(200, json=_status("codes_first", "queued"))
+
+    _serve(monkeypatch, handle)
+    got = dsc.set_method(_run(), "class-documents-3000000", "hnsw")
+    assert (got["serving"], got["phase"]) == ("hnsw", "ready")
+
+
+def test_a_failed_graph_build_is_withheld_naming_its_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    failed = _status("codes_first", "failed", reason="recall_check_failed")
+    _serve(monkeypatch, lambda _p, _b: httpx.Response(200, json=failed))
+    with pytest.raises(dsc.NotBuilt, match="phase failed, reason recall_check_failed"):
+        dsc.set_method(_run(), "class-documents-3000000", "hnsw")
+
+
+def test_a_documents_scope_goes_in_through_the_documents_loader(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    loaded: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(
+        ds, "load_documents", lambda ch, ns, docs, **kw: loaded.append((ns, docs, kw))
+    )
+    counts = iter([0, 2_000_000, 50_000])
+    ch = _Ch()
+    ch.query = lambda sql, **kw: _Result([(next(counts),)])  # type: ignore[method-assign]
+    cf.load_scope(ch, LISTED, "documents", ds.ORG, "ns", 50_000, agent="a")
+    # A tenth, a hundredth and a thousandth of the documents each under a source.
+    assert loaded == [("ns", 10_000, {"largest": 1_000, "narrow": [100, 10], "corpus": LISTED})]
+
+
+# --- searches through the server ----------------------------------------------------------
+
+
+def _answer(methods: list[str], skipped: list[str] | None = None) -> dict[str, Any]:
+    skips = [{"namespace": "ns", "reason": r} for r in skipped or []]
+    return {"results": HITS, "vector_methods": methods, "vector_index_skipped": skips}
+
+
+def test_a_search_the_graph_did_not_rank_is_counted_by_why() -> None:
+    got = dsc.Searched(
+        [{}] * 5,
+        [1.0] * 5,
+        [
+            dsc.Ranked.of(_answer(["hnsw"])),
+            dsc.Ranked.of(_answer(["brute_force"])),
+            dsc.Ranked.of(_answer(["brute_force"], ["unverified"])),
+            dsc.Ranked.of(_answer(["brute_force"], ["filtered"])),
+            None,  # failed: counted in `failed`
+        ],
+        {"503": 1},
+        {},
+        0.0,
+        1.0,
+    )
+    assert got.off_method() == {"ranked by brute_force": 1, "unverified": 1, "filtered": 1}
+    # A filter that keeps too few of the graph's rows reads the scan, as asked.
+    assert got.off_method(allowed=(dsc.FILTERED,)) == {"ranked by brute_force": 1, "unverified": 1}
+    assert dsc.off_method_says({}) == ""
+    assert dsc.off_method_says({"cold": 2, "merging": 1}) == (
+        "the graph did not rank 3 searches (cold 2, merging 1)"
+    )
+    # A search of a clustered scope the graph ranked did not measure the clusters.
+    assert got.off_method(dsc.IVF)["ranked by hnsw"] == 1
+    assert dsc.off_method_says({"ranked by hnsw": 1}, dsc.IVF) == (
+        "the clusters did not rank 1 searches (ranked by hnsw 1)"
+    )
+
+
+def _graph_server(
+    monkeypatch: pytest.MonkeyPatch, graph: dict[str, Any]
+) -> list[tuple[str, dict[str, Any]]]:
+    """A server whose exact searches answer `HITS` and whose other searches answer
+    `graph`; every settings write is taken."""
+
+    def handle(path: str, body: dict[str, Any]) -> httpx.Response:
+        if path == f"/v1/{ds.SEARCH}":
+            return httpx.Response(
+                200, json=_answer(["brute_force"]) if body.get("brute_force") else graph
+            )
+        return httpx.Response(200, json={})
+
+    monkeypatch.setattr(dsc, "set_method", lambda *_a: {"parts": 1, "table": "loom.chunk_vectors"})
+    monkeypatch.setattr(dsc.ClassRun, "scope", lambda self, cls, n, tag="": f"class-{cls}-{n}")
+    return _serve(monkeypatch, handle)
+
+
+def test_a_graph_cell_the_scan_answered_withholds_the_sweep(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _graph_server(monkeypatch, _answer(["brute_force"]))
+    run = _sweep_run(dsc.GRAPH_SETTINGS)
+    run._queries = PROBES
+    out = dsc.measure_graph(run, "documents")
+    # Full recall at the first cell, but measured on the scan: nothing is stored.
+    assert out["verdict"] == "withheld"
+    assert out["reason"] == (
+        "at ef 64 and multiplier 4, the graph did not rank 3 searches (ranked by brute_force 3)"
+    )
+    assert len(out["cells"]) == 1 and run.measured == []
+
+
+def test_a_graph_cell_the_graph_answered_passes(monkeypatch: pytest.MonkeyPatch) -> None:
+    _graph_server(monkeypatch, _answer(["hnsw"]))
+    run = _sweep_run(dsc.GRAPH_SETTINGS)
+    run._queries = PROBES
+    out = dsc.measure_graph(run, "documents")
+    assert out["verdict"] == "pass"
+    assert out["reason"] == "12 of 12 cells meet the recall rules, the least ef 64 at multiplier 4"
+    assert run.measured == []  # the settings are chosen across the classes
+
+
+def test_a_class_graph_is_set_back_to_its_default_after_its_sweep(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    set_to: list[tuple[str, str]] = []
+
+    def set_method(_r: Any, _n: str, method: str, cls: str) -> dict[str, Any]:
+        set_to.append((method, cls))
+        return {}
+
+    monkeypatch.setattr(dsc, "set_method", set_method)
+    monkeypatch.setattr(dsc.ClassRun, "scope", lambda self, cls, n, tag="": f"class-{cls}-{n}")
+
+    def cells(*_a: Any) -> list[dict[str, Any]]:
+        raise dsc.Withheld("the graph read failed")
+
+    monkeypatch.setattr(dsc, "direct_graph_cells", cells)
+    with pytest.raises(dsc.Withheld):
+        dsc.measure_graph(_run(), "code")
+    assert set_to == [("hnsw", "code"), (dsc.DEFAULT, "code")]
+
+
+def test_a_set_back_that_does_not_finish_keeps_the_cells_and_is_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def set_method(_r: Any, _n: str, method: str, cls: str) -> dict[str, Any]:
+        if method == dsc.DEFAULT:
+            raise dsc.NotBuilt("the scan did not serve within 600 s")
+        return {}
+
+    monkeypatch.setattr(dsc, "set_method", set_method)
+    monkeypatch.setattr(dsc.ClassRun, "scope", lambda self, cls, n, tag="": f"class-{cls}-{n}")
+    cells = [{"ef": 64, "rescore": 4, "misses": []}]
+    monkeypatch.setattr(dsc, "direct_graph_cells", lambda *_a: cells)
+    out = dsc.measure_graph(_run(), "code")
+    assert out["verdict"] == "pass" and out["cells"] == cells
+    assert out["set_back"] == "not built: the scan did not serve within 600 s"
+
+    # The sweep's own error is the one raised.
+    def failed(*_a: Any) -> list[dict[str, Any]]:
+        raise dsc.Withheld("the graph read failed")
+
+    monkeypatch.setattr(dsc, "direct_graph_cells", failed)
+    with pytest.raises(dsc.Withheld, match="the graph read failed"):
+        dsc.measure_graph(_run(), "code")
+
+
+def test_a_set_back_that_fails_after_a_failed_sweep_is_noted_on_the_sweep_s_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def set_method(_r: Any, _n: str, method: str, cls: str) -> dict[str, Any]:
+        if method == dsc.DEFAULT:
+            raise httpx.ConnectError("refused")
+        return {}
+
+    def failed(*_a: Any) -> list[dict[str, Any]]:
+        raise dsc.Withheld("the graph read failed")
+
+    monkeypatch.setattr(dsc, "set_method", set_method)
+    monkeypatch.setattr(dsc.ClassRun, "scope", lambda self, cls, n, tag="": f"class-{cls}-{n}")
+    monkeypatch.setattr(dsc, "direct_graph_cells", failed)
+    with pytest.raises(dsc.Withheld, match="the graph read failed") as raised:
+        dsc.measure_graph(_run(), "code")
+    (note,) = raised.value.__notes__
+    assert note.startswith("setting class-code-") and "back to default failed too" in note
+    assert "ConnectError('refused')" in note
+
+
+def _graph_row(failing: set[tuple[int, int]], verdict: Verdict = "pass") -> dict[str, Any]:
+    cells = [
+        {"ef": ef, "rescore": r, "misses": ["under"] if (ef, r) in failing else []}
+        for ef in dsc.GRAPH_EF
+        for r in dsc.GRAPH_RESCORE
+    ]
+    return dsc.row(verdict, "", cells=cells)
+
+
+def test_the_graph_settings_are_the_least_cell_every_class_meets() -> None:
+    rows: dict[str, Any] = {cls: _graph_row(set()) for cls in VECTOR_CLASSES}
+    rows["memory"] = _graph_row({(64, r) for r in dsc.GRAPH_RESCORE} | {(128, 4)})
+    out, chosen = dsc.choose_graph_cell(rows)
+    assert chosen == (128, 8) and out["verdict"] == "pass"
+    rows["code"] = dsc.row("withheld", "not built")
+    out, chosen = dsc.choose_graph_cell(rows)
+    assert chosen is None and out == dsc.row(
+        "withheld", "not measured on every class's graph: code"
+    )
+
+
+def _loaded(loaded_bytes: int, misses: list[str] | None = None) -> dict[str, Any]:
+    return {
+        "rows": 1_000,
+        "loaded_bytes": loaded_bytes,
+        "recall_mean": 1.0,
+        "recall_misses": misses or [],
+    }
+
+
+def test_the_quantization_is_the_widest_stored_one_that_fits_the_budget() -> None:
+    measured = {
+        "b1": _loaded(100_000),
+        "i8": _loaded(800_000),
+        "bf16": _loaded(1),
+    }
+    # bf16 is measured, never stored: the budget has no model of it.
+    assert dsc.choose_quantization(measured, 10_000, 8_000_000)[0] == "i8"
+    q, why = dsc.choose_quantization(measured, 10_000, 7_999_999)
+    assert q == "b1" and "within the budget" in why
+    q, why = dsc.choose_quantization(measured, 10_000, 1)
+    assert q == "b1" and why.startswith("the cheapest")
+    measured["b1"] = _loaded(100_000, ["under the probe rule"])
+    assert dsc.choose_quantization(measured, 10_000, 1)[0] == "i8"
+    assert dsc.choose_quantization({"bf16": measured["bf16"]}, 10_000, 1)[0] is None
+
+
+def test_the_filter_sweep_stops_at_its_first_withheld_cell(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Each cell runs beside the load mix, which spends: a cell that is no evidence ends
+    # the leg there.
+    names = ("vector_filter_postfilter_min_share", "vector_filter_fetch_multiplier")
+    sent = _serve(monkeypatch, lambda _p, _b: httpx.Response(200, json={}))
+    monkeypatch.setattr(dsc, "set_method", lambda *_a: {})
+    monkeypatch.setattr(dsc, "exact_hits", lambda *_a, **_k: [])
+    monkeypatch.setattr(dsc.ClassRun, "scope", lambda self, cls, n, tag="": f"class-{cls}-{n}")
+    monkeypatch.setattr(
+        dsc, "ivf_scope", lambda _r, _s, rows: (f"class-documents-{rows}-ivf", {"generation": 1})
+    )
+    measured: list[tuple[Any, ...]] = []
+
+    def cell(*args: Any) -> dict[str, Any]:
+        measured.append(args)
+        mix = dsc.row("withheld", "short of its rate")
+        return {"filters": {}, "cpu_ms": 1.0, "over_ceiling": [], "mix": mix, "off_method": ""}
+
+    monkeypatch.setattr(dsc, "filter_cell", cell)
+    run = _sweep_run((*names, "vector_index_candidate_ceiling", dsc.CLUSTER_ROWS))
+    run._queries = PROBES
+    rows: dict[str, Any] = {}
+    dsc.metadata_filter(run, rows.__setitem__)
+    assert len(measured) == 1 and run.measured == []
+    # Both scopes are searched: the graph's and the clusters'.
+    assert measured[0][1] == {
+        "hnsw": "class-documents-3000000",
+        dsc.IVF: "class-documents-3000000-ivf",
+    }
+    assert rows["documents"]["verdict"] == "withheld"
+    assert rows["documents"]["reason"] == (
+        "at share 0.1 and multiplier 5, the load mix was withheld: short of its rate"
+    )
+    assert rows["documents"]["partial"] == dsc.UNFILTERED
+    # Both settings are put back.
+    assert [body for _p, body in sent[2:]] == [
+        {"name": names[0], "expected": 0.1, "value": 8},
+        {"name": names[1], "expected": 5, "value": 8},
+    ]
+
+
+def test_a_min_chunks_rung_the_graph_did_not_rank_withholds_the_leg(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _graph_server(monkeypatch, _answer(["brute_force"], ["cold"]))
+    monkeypatch.setattr(dsc, "LADDER_RATE", 100.0)
+    run = _sweep_run(("knowledge_vector_index_min_chunks",))
+    run._queries = PROBES
+    rows: dict[str, Any] = {}
+    dsc.min_chunks(run, rows.__setitem__)
+    assert rows["documents"]["verdict"] == "withheld"
+    assert (
+        rows["documents"]["reason"] == "at 50,000 rows, the graph did not rank 3 searches (cold 3)"
+    )
+    assert run.measured == []
+
+
+def test_a_write_that_cannot_reach_the_server_is_counted(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handle(_path: str, body: dict[str, Any]) -> httpx.Response:
+        if body["value"] == PROBES[1].text:
+            raise httpx.ConnectError("reset")
+        return httpx.Response(200 if body["value"] == PROBES[0].text else 503, json={})
+
+    _serve(monkeypatch, handle)
+    monkeypatch.setattr(dsc, "CONFLICT_RATE", 100.0)
+    run = _run()
+    run._queries = PROBES
+    wrote = asyncio.run(dsc.conflict_writes(run, "class-memory-2500000", 3))
+    assert wrote["failed"] == {"ConnectError": 1, "503": 1}
+
+
+SCOPE = {"org": ds.ORG, "namespace": "ns", "vector_class": "documents", "scope": ""}
+
+
+def test_the_scan_is_set_with_no_dry_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A dry run is refused as the set of a graph would be.
+    def handle(path: str, body: dict[str, Any]) -> httpx.Response:
+        if path == "/v1/knowledge.vector_search_status":
+            return httpx.Response(200, json=_status("codes_first", "ready"))
+        if body.get("dry_run"):
+            return httpx.Response(409, json={"detail": "over budget"})
+        return httpx.Response(200, json=_set_answer(dsc.SCAN, "codes_first"))
+
+    sent = _serve(monkeypatch, handle)
+    dsc.set_method(_run(), "ns", dsc.SCAN)
+    assert sent[0] == ("/v1/knowledge.vector_search_set", {**SCOPE, "method": dsc.SCAN})
+    assert [path for path, _ in sent[1:]] == ["/v1/knowledge.vector_search_status"]
+    with pytest.raises(dsc.NotBuilt, match="hnsw on ns: over budget"):
+        dsc.set_method(_run(), "ns", "hnsw")
+
+
+def _set_answer(requested: str, served: str) -> dict[str, Any]:
+    return {"applied": [{"field": "method", "requested": requested, "served": served}]}
+
+
+def test_a_move_to_the_scan_waits_while_the_graph_keeps_serving(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A move off a graph keeps the graph serving until the build's check of the move
+    passes: the set waits for the scan it resolved to, ready."""
+    statuses = iter(
+        [
+            _status("hnsw", "queued", reason="moving"),
+            _status("hnsw", "queued", reason="moving"),
+            _status("codes_first", "ready"),
+        ]
+    )
+
+    def handle(path: str, body: dict[str, Any]) -> httpx.Response:
+        if path == "/v1/knowledge.vector_search_status":
+            return httpx.Response(200, json=next(statuses, None) or pytest.fail("polled on"))
+        if path == "/v1/admin/workers.status":
+            return httpx.Response(200, json={"workers": {dsc.GRAPH_BUILDER: {"state": "healthy"}}})
+        return httpx.Response(200, json=_set_answer(dsc.SCAN, "codes_first"))
+
+    sent = _serve(monkeypatch, handle)
+    got = dsc.set_method(_run(), "ns", dsc.SCAN)
+    assert (got["serving"], got["phase"]) == ("codes_first", "ready")
+    polls = [p for p, _ in sent if p == "/v1/knowledge.vector_search_status"]
+    assert len(polls) == 3
+
+
+def test_a_scope_that_keeps_serving_the_graph_withholds_the_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def handle(path: str, body: dict[str, Any]) -> httpx.Response:
+        if path == "/v1/knowledge.vector_search_status":
+            return httpx.Response(200, json=_status("hnsw", "queued", reason="moving"))
+        if path == "/v1/admin/workers.status":
+            return httpx.Response(200, json={"workers": {dsc.GRAPH_BUILDER: {"state": "healthy"}}})
+        return httpx.Response(200, json=_set_answer(dsc.SCAN, "codes_first"))
+
+    _serve(monkeypatch, handle)
+    run = _run()
+    run.index_wait_s = 3 * dsc.POLL_S
+    with pytest.raises(dsc.NotBuilt, match="serving hnsw, phase queued, reason moving"):
+        dsc.set_method(run, "ns", dsc.SCAN)
+
+
+def test_a_status_the_server_refuses_is_not_built(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handle(path: str, body: dict[str, Any]) -> httpx.Response:
+        if path == "/v1/knowledge.vector_search_status":
+            return httpx.Response(503, json={"detail": "store unavailable"})
+        return httpx.Response(200, json={})
+
+    _serve(monkeypatch, handle)
+    with pytest.raises(dsc.NotBuilt, match="answered 503: store unavailable"):
+        dsc.set_method(_run(), "ns", "hnsw")
+
+
+def test_a_memory_scope_is_set_and_read_by_the_scope_its_rows_are_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    shared = {"scope": "shared", "serving": "hnsw", "phase": "ready"}
+    private = {"scope": "private", "serving": "codes_first", "phase": "ready"}
+    answer = {"classes": [{"vector_class": "memory", "scopes": [private, shared]}]}
+    sent = _serve(monkeypatch, lambda _p, _b: httpx.Response(200, json=answer))
+    assert dsc.set_method(_run(), "ns", "hnsw", "memory") == shared
+    assert sent[1] == (
+        "/v1/knowledge.vector_search_set",
+        {**SCOPE, "vector_class": "memory", "scope": "shared", "method": "hnsw"},
+    )
+    assert sent[2][1] == {"org": ds.ORG, "namespace": "ns", "vector_class": "memory"}
+
+
+@pytest.mark.parametrize(
+    ("answer", "refused"),
+    [({"results": HITS}, ""), ({"results": []}, "returned no hit"), (None, "answered 404")],
+)
+def test_a_server_that_does_not_read_the_loaded_store_is_refused(
+    monkeypatch: pytest.MonkeyPatch, answer: dict[str, Any] | None, refused: str
+) -> None:
+    sent: list[dict[str, Any]] = []
+
+    def post(url: str, json: dict[str, Any], timeout: float, headers: Any = None) -> httpx.Response:
+        sent.append({"url": url, "headers": headers, **json})
+        return httpx.Response(404, json={}) if answer is None else httpx.Response(200, json=answer)
+
+    monkeypatch.setattr(ds.httpx, "post", post)
+    monkeypatch.setattr(dsc.ClassRun, "scope", lambda self, cls, n: f"class-{cls}-{n}")
+    run = _run()
+    run._queries = PROBES
+    if not refused:
+        dsc.reads_loaded_store(run)
+    else:
+        with pytest.raises(SystemExit, match=refused):
+            dsc.reads_loaded_store(run)
+    # The smallest documents scope, by a probe's text, with the admin token.
+    assert [(s["url"], s["namespace"], s["query"], s["headers"]) for s in sent] == [
+        (f"http://bench/v1/{ds.SEARCH}", f"class-documents-{dsc.LADDER[0]}", "query 0", run.admin)
+    ]
+
+
+# --- rung costs, the probe-list method and concurrency -------------------------------------
+
+
+def _searched(
+    methods: list[str], failed: dict[str, int] | None = None, cpu: float = 1.0
+) -> dsc.Searched:
+    ranked = [dsc.Ranked.of(_answer(methods)) for _ in range(3)]
+    reads = {"clickhouse_cpu_ms_per_call": cpu}
+    return dsc.Searched([{}] * 3, [10.0] * 3, list(ranked), failed or {}, reads, 0.0, 1.0)
+
+
+def test_a_rung_with_a_failed_search_is_no_evidence() -> None:
+    """A failed call has no latency: counted out, it would cheapen its arm."""
+    _costs, why = dsc.rung_costs(
+        _searched(["brute_force"], {"503": 2}), _searched(["hnsw"]), "hnsw"
+    )
+    assert why == "searches failed: scan {'503': 2}, hnsw none"
+    _costs, why = dsc.rung_costs(
+        _searched(["brute_force"]), _searched(["hnsw"], {"503": 1}), "hnsw"
+    )
+    assert why.startswith("searches failed: scan none")
+
+
+def test_a_rung_whose_scan_arm_an_index_ranked_is_no_evidence() -> None:
+    _costs, why = dsc.rung_costs(_searched(["hnsw"]), _searched(["hnsw"]), "hnsw")
+    assert why == "the scan arm's searches were ranked by an index (graph 3)"
+    costs, why = dsc.rung_costs(_searched(["brute_force"]), _searched(["hnsw"], cpu=0.5), "hnsw")
+    assert why == "" and costs["hnsw"]["cpu_ms"] == 0.5
+
+
+def test_the_cheapest_cell_meeting_the_recall_rules_wins_ties_to_the_least_setting() -> None:
+    cells = [
+        {"probes": 16, "codes_multiplier": 10, "cpu_ms": 1.0, "misses": ["under"]},
+        {"probes": 64, "codes_multiplier": 20, "cpu_ms": 3.0, "misses": []},
+        {"probes": 32, "codes_multiplier": 50, "cpu_ms": 3.0, "misses": []},
+        {"probes": 128, "codes_multiplier": 10, "cpu_ms": 9.0, "misses": []},
+    ]
+    assert dsc.cheapest(cells, "probes", "codes_multiplier") == cells[2]
+    assert dsc.cheapest(cells[:1], "probes") is None
+
+
+def test_a_scope_left_one_cluster_withholds_the_probe_list_measure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    set_to: list[tuple[str, str]] = []
+
+    def set_method(_r: Any, namespace: str, method: str) -> dict[str, Any]:
+        set_to.append((namespace, method))
+        return {"generation": 0}
+
+    monkeypatch.setattr(dsc, "set_method", set_method)
+    monkeypatch.setattr(
+        dsc.ClassRun, "scope", lambda self, cls, n, tag="": f"class-{cls}-{n}-{tag}"
+    )
+    _serve(monkeypatch, lambda _p, _b: httpx.Response(200, json={}))
+    run = _sweep_run((dsc.CLUSTER_ROWS,))
+    with dsc.Sweep(run, [dsc.CLUSTER_ROWS]) as sweep:
+        with pytest.raises(dsc.Withheld, match="read as one cluster"):
+            dsc.ivf_scope(run, sweep, 1_000_000, 5_000)
+        assert sweep.now[dsc.CLUSTER_ROWS] == 5_000
+    # Each cluster size takes a scope of its own: a clustered copy keeps its ids.
+    assert set_to == [("class-documents-1000000-ivf-5000", dsc.IVF)]
+
+
+def _arm(p95: float, sent: dict[str, int], no_evidence: str = "") -> dict[str, Any]:
+    return {"p95_ms": p95, "failed": {}, "sent": sent, "no_evidence": no_evidence}
+
+
+def _arms(default_p95: float, zero_p95: float, sent: dict[str, int] | None = None) -> Any:
+    kept = sent if sent is not None else {"1024": 200}
+    return {
+        1024: {c: _arm(default_p95, kept) for c in (1, 4)},
+        0: {c: _arm(zero_p95, {"": 200}) for c in (1, 4)},
+    }
+
+
+def test_the_concurrent_read_default_is_kept_only_where_it_is_faster() -> None:
+    kept = dsc.concurrency_row(_arms(10.0, 20.0), 4, 1024)
+    assert kept["verdict"] == "pass" and not kept["zero_no_slower"]
+    assert kept["reason"].endswith("the default is faster")
+    zero = dsc.concurrency_row(_arms(20.0, 10.0), 4, 1024)
+    assert zero["verdict"] == "pass" and zero["zero_no_slower"]
+    assert zero["reason"].endswith("0 is faster")
+    # A tie keeps no default: it is kept only where it is faster.
+    tie = dsc.concurrency_row(_arms(10.0, 10.0), 4, 1024)
+    assert tie["zero_no_slower"] and "they tie" in tie["reason"]
+
+
+def test_a_scan_statement_without_the_concurrent_read_setting_fails() -> None:
+    out = dsc.concurrency_row(_arms(10.0, 20.0, {"": 200}), 4, 1024)
+    assert out["verdict"] == "fail"
+    assert out["reason"] == f"at 1024 scan statements sent {dsc.CONCURRENT_STATEMENT} = none"
+    out = dsc.concurrency_row(_arms(10.0, 20.0, {}), 4, 1024)
+    assert out == dsc.row(
+        "fail", "at 1024 and 1 callers no scan statement was logged", arms=out["arms"]
+    )
+
+
+def test_a_concurrency_arm_an_index_ranked_is_withheld() -> None:
+    arms = _arms(10.0, 20.0)
+    arms[0][4] = _arm(5.0, {"": 200}, "an index ranked searches: {'graph': 3}")
+    out = dsc.concurrency_row(arms, 4, 1024)
+    assert out["verdict"] == "withheld" and "at 0 and 4 callers" in out["reason"]
+
+
+def test_the_concurrent_read_setting_is_stored_where_zero_is_no_slower_at_every_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _serve(monkeypatch, lambda _p, _b: httpx.Response(200, json={}))
+    monkeypatch.setattr(dsc, "under_mix", lambda *_a: (dsc.row("pass", "held", in_flight=4), None))
+    monkeypatch.setattr(dsc.ClassRun, "scope", lambda self, cls, n, tag="": f"class-{cls}-{n}")
+    monkeypatch.setattr(dsc, "set_method", lambda *_a: {})
+    monkeypatch.setattr(dsc, "documents_arm", lambda _r, namespace, _c: {"ns": namespace})
+    monkeypatch.setattr(dsc, "scoped_arm", lambda _r, _cls, namespace, _v, _c: {"ns": namespace})
+    for slower in ("class-memory-1000000", ""):
+
+        def row_of(arms: Any, _in_flight: int, _default: int, slower: str = slower) -> Any:
+            return {**dsc.row("pass", "measured"), "zero_no_slower": arms[0][1]["ns"] != slower}
+
+        monkeypatch.setattr(dsc, "concurrency_row", row_of)
+        run = _sweep_run((dsc.CONCURRENT_SETTING,))
+        rows: dict[str, Any] = {}
+        dsc.concurrency(run, rows.__setitem__)
+        stored = [m for m in run.measured if m.name == dsc.CONCURRENT_SETTING]
+        if slower:
+            assert stored == [] and "faster at a scope: kept" in rows["setting"]["reason"]
+            assert dsc.CONCURRENT_SETTING not in run.chosen
+        else:
+            assert stored == [dsc.Measured(dsc.CONCURRENT_SETTING, 0, "concurrency")]
+            assert run.chosen[dsc.CONCURRENT_SETTING] == 0
+
+
+class _HeldSweep:
+    """A sweep over the probe-list settings that holds each value it is set to."""
+
+    def __init__(self) -> None:
+        self.now: dict[str, Any] = dict.fromkeys(dsc.IVF_SETTINGS, 1)
+
+    def set(self, name: str, value: Any) -> None:
+        self.now[name] = value
+
+
+def _ivf_ladder(monkeypatch: pytest.MonkeyPatch, clusters_cpu: dict[int, float]) -> dsc.ClassRun:
+    """A run whose scan takes 10 ms of CPU a search at every rung and whose clusters
+    take `clusters_cpu[rows]`."""
+    monkeypatch.setattr(dsc.ClassRun, "scope", lambda self, cls, n, tag="": f"class-{cls}-{n}")
+    monkeypatch.setattr(dsc, "set_method", lambda *_a: {})
+    monkeypatch.setattr(dsc, "ivf_scope", lambda _r, _s, n: (f"ivf-{n}", {}))
+
+    def searches(_run: Any, bodies: list[dict[str, Any]], **_kw: Any) -> dsc.Searched:
+        namespace = bodies[0]["namespace"]
+        if namespace.startswith("ivf-"):
+            return _searched([dsc.IVF], cpu=clusters_cpu[int(namespace.removeprefix("ivf-"))])
+        return _searched(["brute_force"], cpu=10.0)
+
+    monkeypatch.setattr(dsc, "searches", searches)
+    run = _run()
+    run._queries = PROBES
+    for name in dsc.IVF_SETTINGS:
+        run.chosen[name] = 8
+    return run
+
+
+IVF_THRESHOLD = dsc.THRESHOLD_SETTINGS["codes"].format("documents")
+
+
+def test_the_ivf_threshold_stores_the_smaller_rounded_up_and_says_rungs_apart(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The clusters take less CPU from 2,000,000 rows; the thresholds leg measured 450,000.
+    run = _ivf_ladder(monkeypatch, {1_000_000: 12.0, 2_000_000: 8.0})
+    run.measured.append(dsc.Measured(IVF_THRESHOLD, 450_000, "thresholds"))
+    sweep = _HeldSweep()
+    out = dsc.ivf_threshold(run, sweep)
+    assert (out["verdict"], out["crossing"], out["threshold"]) == ("pass", 2_000_000, 500_000)
+    assert out["reason"] == (
+        "500,000 rows: the clusters take less CPU from 2,000,000, the scan threshold is "
+        "450,000, 2 rungs apart"
+    )
+    assert [r["rows"] for r in out["rungs"]] == [1_000_000, 2_000_000]
+    assert run.measured[-1] == dsc.Measured(IVF_THRESHOLD, 500_000, "ivf")
+    # Every rung's scope is clustered: the sweep holds the threshold at the ladder's start,
+    # and the probe-list settings at the values their legs chose.
+    assert sweep.now[IVF_THRESHOLD] == dsc.IVF_LADDER_FROM
+    assert [sweep.now[name] for name in dsc.IVF_SETTINGS] == [8] * len(dsc.IVF_SETTINGS)
+
+
+def test_the_ivf_threshold_within_a_rung_of_the_scans_says_nothing_more(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = _ivf_ladder(monkeypatch, {1_000_000: 5.0})
+    run.settings[IVF_THRESHOLD] = {"name": IVF_THRESHOLD, "value": 1_234_567}
+    out = dsc.ivf_threshold(run, _HeldSweep())
+    assert (out["crossing"], out["threshold"]) == (1_000_000, 1_000_000)
+    assert out["reason"].endswith("the scan threshold is 1,234,567")
+    assert run.measured == [dsc.Measured(IVF_THRESHOLD, 1_000_000, "ivf")]
+
+
+def test_clusters_that_never_beat_the_scan_leave_the_ivf_threshold_unresolved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = _ivf_ladder(monkeypatch, {1_000_000: 12.0, 2_000_000: 11.0})
+    run.settings[IVF_THRESHOLD] = {"name": IVF_THRESHOLD, "value": 1_234_567}
+    out = dsc.ivf_threshold(run, _HeldSweep())
+    assert out["verdict"] == "unresolved" and len(out["rungs"]) == 2
+    assert run.measured == []
+
+
+def test_the_clusters_on_the_served_copy_are_held_to_the_bars() -> None:
+    within = {"misses": [], "p95_ms": 200.0, "cpu_ms": 900.0}
+    assert dsc.ivf_arm_row("prefix", within)["verdict"] == "pass"
+    over = {"misses": ["under the probe rule"], "p95_ms": 300.0, "cpu_ms": 900.0}
+    out = dsc.ivf_arm_row("prefix", over)
+    assert out["verdict"] == "fail"
+    assert out["reason"] == "under the probe rule; p95 ms 300.0 is over 250"
+    assert dsc.ivf_arm_row("cid_first", over) == dsc.row("pass", "reported: no bar", **over)
+
+
+def test_the_comparison_at_100m_sends_the_copy_read_of_a_search_to_each_copy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = _run(cls="100m")
+    run._queries = PROBES
+    run.settings |= {
+        name: {"name": name, "value": value, "source": "default"}
+        for name, value in (
+            (dsc.CLUSTER_ROWS, 10_000),
+            (IVF_THRESHOLD, 2_200_000),
+            (dsc.GRAPH_SETTINGS[1], 8),
+            (dsc.CANDIDATE_CEILING, 1_000),
+            (dsc.IVF_SETTINGS[0], 32),
+            (dsc.IVF_SETTINGS[1], 20),
+            ("vector_codes_first_multiplier_documents", 5),
+        )
+    }
+    namespace = "class-documents-30000000-ivf-10000"
+    served = {"generation": 3, "ivf": {"probes": 64, "codes_multiplier": 10}}
+    monkeypatch.setattr(dsc, "ivf_scope", lambda *_a: (namespace, served))
+    monkeypatch.setattr(dsc, "read_centroids", lambda *_a: object())
+    monkeypatch.setattr(dsc.ivf_index, "probe_ids", lambda *_a: ([4, 7], None))
+    monkeypatch.setattr(dsc, "ranked_rows", lambda *_a: {"a": 0.1})
+    monkeypatch.setattr(dsc, "cid_first_copy", lambda *_a: "loom_bench.ivf_cid_first")
+    dropped: list[str] = []
+    monkeypatch.setattr(dsc.Scratch, "drop", lambda _s, table: dropped.append(table))
+    arms: dict[str, tuple[str, dict[str, Any]]] = {}
+
+    def comparison_arm(_r: Any, sql: str, params: list[Any], _e: Any, comment: str) -> Any:
+        arms[comment.removeprefix("bench.class.ivf_vs_scan.")] = (sql, params[0])
+        return {"misses": [], "p95_ms": 100.0, "cpu_ms": 100.0}
+
+    monkeypatch.setattr(dsc, "comparison_arm", comparison_arm)
+    rows: dict[str, Any] = {}
+    dsc.ivf_vs_scan(run, rows.__setitem__)
+    assert {k: r["verdict"] for k, r in rows.items()} == dict.fromkeys(
+        ("ivf.prefix", "scan.prefix", "ivf.cid_first", "scan.cid_first"), "pass"
+    )
+    assert rows["ivf.prefix"]["probes"] == 64 and rows["ivf.prefix"]["codes_multiplier"] == 20
+    for variant, table in (("prefix", "loom.chunk_ivf"), ("cid_first", "loom_bench.ivf_cid_first")):
+        sql, params = arms[f"ivf.{variant}"]
+        assert f"FROM {table} " in sql and "cid IN {cids:Array(UInt32)}" in sql
+        assert "chunk_supersessions" in sql and f"{dsc.CONCURRENT_STATEMENT} = " in sql
+        assert params["cids"] == [4, 7] and params["c"] == dsc.graph_count(run, "documents", 8)
+        sql, params = arms[f"scan.{variant}"]
+        comment = f"bench.class.ivf_vs_scan.scan.{variant}"
+        assert sql == dsc.base_sql(run, "documents", codes=True, comment=comment, table=table)
+        assert params["c"] == dsc.scan_count(run, "documents")
+    assert dropped == ["loom_bench.ivf_cid_first"]
+
+
+def test_a_class_quantization_names_the_tables_declared_otherwise(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = _run()
+    monkeypatch.setattr(dsc, "effective_budget", lambda _r: 10**12)
+    monkeypatch.setattr(dsc, "declared_quantizations", lambda _r: {"code_hnsw": "b1"})
+    measured = {"b1": _loaded(100), "i8": _loaded(800)}
+    rows: dict[str, Any] = {}
+    dsc.quantization_rows(run, rows.__setitem__, measured)
+    assert {m.name: (m.value, m.kind) for m in run.measured} == {
+        f"vector_hnsw_quantization_{c}": ("i8", "restart") for c in VECTOR_CLASSES
+    }
+    assert rows["quantization.code"]["differ"] == ["code_hnsw"]
+    reason = rows["quantization.code"]["reason"]
+    assert "taken at the next embedding rebuild" in reason
+    assert reason.endswith("until then declared otherwise: code_hnsw")
+    assert rows["quantization.memory"]["differ"] == []
+
+
+def test_no_chosen_graph_cell_withholds_every_quantization(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without a chosen graph cell no read measured a quantization's recall: no row says
+    a quantization fails the recall rules, and nothing is planned."""
+    run = _run()
+    monkeypatch.setattr(dsc, "effective_budget", lambda _r: pytest.fail("read"))
+    rows: dict[str, Any] = {}
+    dsc.quantization_rows(run, rows.__setitem__, {}, "not measured on every class's graph: code")
+    assert run.measured == []
+    assert rows == {
+        f"quantization.{c}": dsc.row(
+            "withheld", "no graph cell was chosen: not measured on every class's graph: code"
+        )
+        for c in VECTOR_CLASSES
+    }
+
+
+def test_the_scoped_leg_sets_the_recommended_method_on_the_class_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    set_to: list[tuple[str, str]] = []
+
+    def set_method(_r: Any, _n: str, method: str, cls: str) -> dict[str, Any]:
+        set_to.append((method, cls))
+        return {"serving": method}
+
+    monkeypatch.setattr(dsc.ClassRun, "scope", lambda self, cls, n, tag="": f"class-{cls}-{n}")
+    monkeypatch.setattr(dsc, "report_entry", lambda *_a: {"recommended": ["ivf"]})
+    monkeypatch.setattr(dsc, "set_method", set_method)
+    with pytest.raises(dsc.Withheld, match="serves ivf"):
+        dsc.scoped_class(_run(), "memory")
+    assert set_to == [("ivf", "memory")]

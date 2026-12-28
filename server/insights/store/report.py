@@ -1,0 +1,71 @@
+"""Build a new SELECT from a checked report. Only catalog names, fixed
+operations and generated slots appear in SQL. Bind all request values."""
+
+from __future__ import annotations
+
+from server.insights.domain import doc_sets
+from server.insights.domain.report import Field, Filter, Report, Value
+
+
+def _bind(params: dict[str, Value], value: Value) -> str:
+    name = f"p{len(params)}"
+    params[name] = value
+    kind = "String" if isinstance(value, str) else "Int64" if isinstance(value, int) else "Float64"
+    return f"{{{name}:{kind}}}"
+
+
+def _filter(params: dict[str, Value], condition: Filter) -> str:
+    test = f"{condition.column} {condition.op}"
+    if not condition.values:
+        return test
+    args = ", ".join(_bind(params, v) for v in condition.values)
+    return f"{test} ({args})" if condition.op == "IN" else f"{test} {args}"
+
+
+def _field(field: Field) -> str:
+    expression = field.column
+    for function in reversed(field.functions):
+        expression = f"{function}({expression})"
+    return expression
+
+
+def statement(report: Report, db: str, org: str, namespace: str) -> tuple[str, dict[str, Value]]:
+    """Each catalog read carries its own tenant and liveness filters. Only
+    document sets resolved for this request can be read without those filters."""
+    params: dict[str, Value] = {}
+    slots = doc_sets.slots(report.sets)
+    if report.compare:
+        counts = [
+            f"(SELECT count() FROM {doc_sets.table(slots[name])}) AS _r{i}"
+            for i, name in enumerate(report.sets)
+        ]
+        return "SELECT " + ", ".join(counts), params
+    where = []
+    if table := report.table:
+        source = f"{db}.{table.name}"
+        where.extend(["org = {tenant:String}", "namespace = {scope:String}"])
+        params.update(tenant=org, scope=namespace)
+        if table.removed_at:
+            source += " FINAL"
+            where.append(table.live)
+    elif report.sets:
+        source = doc_sets.table(slots[report.sets[0]])
+    else:
+        return "SELECT 1", params
+    columns = ", ".join(f"{_field(field)} AS _r{i}" for i, field in enumerate(report.fields))
+    prefix = "SELECT DISTINCT" if report.distinct else "SELECT"
+    sql = f"{prefix} {columns} FROM {source}"
+    if report.by_tag:
+        sql += " ARRAY JOIN tags AS tag"
+    where.extend(_filter(params, condition) for condition in report.filters)
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    if report.groups:
+        sql += " GROUP BY " + ", ".join(f"_r{i}" for i in report.groups)
+    if report.order:
+        sql += " ORDER BY " + ", ".join(
+            f"_r{i} DESC" if desc else f"_r{i} ASC" for i, desc in report.order
+        )
+    if report.limit is not None:
+        sql += " LIMIT " + _bind(params, report.limit)
+    return sql, params

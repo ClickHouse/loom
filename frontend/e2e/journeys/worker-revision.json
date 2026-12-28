@@ -1,0 +1,91 @@
+{
+  "op": "knowledge.source.inspect",
+  "answer": {
+    "name": "acme-handbook",
+    "kind": "mcp",
+    "contract": {
+      "version": 2,
+      "engine": "worker",
+      "spec_digest": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "words": {
+        "listing": {
+          "declared": true,
+          "proven": true,
+          "proven_at": "2026-12-01T09:00:00Z",
+          "reason": ""
+        }
+      },
+      "lag_bounds": {
+        "content_s": 900,
+        "permissions_s": 3600,
+        "discoverability_s": 3600,
+        "deletion_s": 86400
+      },
+      "terms": {
+        "storage": "allowed",
+        "bounded_days": null,
+        "note": ""
+      },
+      "credential_mode": "service",
+      "data_sets": [
+        {
+          "name": "documents",
+          "mode": {
+            "computed": {
+              "name": "cache",
+              "days": null,
+              "ttl_s": 900
+            },
+            "capability_ceiling": {
+              "name": "cache",
+              "days": null,
+              "ttl_s": 900
+            },
+            "terms_ceiling": {
+              "name": "cache",
+              "days": null,
+              "ttl_s": 900
+            },
+            "admin_choice": null,
+            "missing": []
+          }
+        }
+      ],
+      "deletion_lag_action": "withhold",
+      "qualification": {
+        "stage": "live",
+        "api_version": "2024-06",
+        "ran_at": "2026-12-01T09:00:00Z",
+        "requalify": false
+      },
+      "qualify_requested_at": null,
+      "link_pattern": null,
+      "revision": {
+        "spec_digest": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "requested_at": "2026-12-02T09:30:00Z",
+        "words": {
+          "listing": {
+            "declared": true,
+            "proven": true,
+            "proven_at": "2026-12-02T09:30:00Z",
+            "reason": ""
+          }
+        },
+        "link_pattern": {
+          "pattern": "https://handbook.example.com/pages/{id}",
+          "proven": true,
+          "proven_at": "2026-12-02T09:30:00Z",
+          "reason": ""
+        },
+        "qualification": {
+          "stage": "live",
+          "api_version": "2024-06",
+          "ran_at": "2026-12-02T09:30:00Z",
+          "requalify": false
+        },
+        "approvable": true,
+        "refusal": ""
+      }
+    }
+  }
+}

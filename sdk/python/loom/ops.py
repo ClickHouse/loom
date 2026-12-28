@@ -9613,6 +9613,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "owner": "",
         "since": "",
         "until": "",
+        "kept_only": "",
         "reply_offset": "",
         "audience": "audience",
     },
@@ -12236,6 +12237,7 @@ class CodeBisectCandidatesBody(TypedDict, total=False):
 
 
 class CodeBisectCandidatesOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     verdict: NotRequired[str]
     candidates_from: NotRequired[str]
@@ -12550,6 +12552,7 @@ class CodeCallersBody(TypedDict, total=False):
 
 
 class CodeCallersOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     overlay_unused: NotRequired[list["OverlayUnused"]]
     overlay_changes: NotRequired[list["OverlayChangeWire"]]
@@ -13799,6 +13802,7 @@ class CodeEditContextBody(TypedDict, total=False):
 
 
 class CodeSymbolOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     overlay_unused: NotRequired[list["OverlayUnused"]]
     overlay_changes: NotRequired[list["OverlayChangeWire"]]
@@ -13953,6 +13957,7 @@ class CodeEnclosingBody(TypedDict, total=False):
 
 
 class CodeEnclosingOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     lessons: NotRequired[list["CodeLesson"]]
     lessons_left_out: NotRequired[int]
@@ -14218,6 +14223,7 @@ class CodeGrepBody(TypedDict, total=False):
 
 
 class CodeGrepOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     lessons: NotRequired[list["CodeLesson"]]
     lessons_left_out: NotRequired[int]
@@ -14438,6 +14444,7 @@ class CodeImpactBody(TypedDict, total=False):
 
 
 class CodeImpactOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     overlay_unused: NotRequired[list["OverlayUnused"]]
     overlay_changes: NotRequired[list["OverlayChangeWire"]]
@@ -14602,6 +14609,7 @@ class CodeIndexStatusOutput(TypedDict, total=False):
     embedding_coverage: NotRequired[float]
     event_coverage: NotRequired[Optional["EventCoverage"]]
     groups: NotRequired[list[str]]
+    settings: NotRequired[Optional["CodeRepoSettings"]]
 
 
 class CodeCompilerTier(TypedDict, total=False):
@@ -14669,6 +14677,37 @@ class EventCoverage(TypedDict, total=False):
     setting: NotRequired[str]
     action: NotRequired[str]
     line: NotRequired[str]
+
+
+class CodeRepoSettings(TypedDict, total=False):
+    "What a repository entry says about itself. It holds no token, no path on the server"
+
+    source: Required[Literal["config", "registry"]]
+    remote: NotRequired[str]
+    branch: NotRequired[str]
+    forge: NotRequired[str]
+    depends_on: NotRequired[list[str]]
+    org_readable: NotRequired[bool]
+    trunk: NotRequired[bool]
+    scip_producer: NotRequired[str]
+    scip_extra_producers: NotRequired[list[str]]
+    scip_ts_projects: NotRequired[list[str]]
+    path_prefixes: NotRequired[list[str]]
+    exclude: NotRequired[list[str]]
+    exclude_generated: NotRequired[bool]
+    embed_exclude: NotRequired[list[str]]
+    include_contrib: NotRequired[bool]
+    include_contrib_paths: NotRequired[list[str]]
+    ignore_file: NotRequired[str]
+    embed_reuse_from: NotRequired[str]
+    git_extra_branches: NotRequired[str]
+    git_fetch_pr_heads: NotRequired[bool]
+    indexer: NotRequired[str]
+    access_token_stored: NotRequired[bool]
+    applies: NotRequired[
+        dict[str, Literal["at_once", "next_pass", "remove_add", "configuration", "never"]]
+    ]
+    at_default: NotRequired[list[str]]
 
 
 class CodeMapInput(TypedDict, total=False):
@@ -14802,6 +14841,7 @@ class CodeOutlineBody(TypedDict, total=False):
 
 
 class CodeOutlineOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     overlay_unused: NotRequired[list["OverlayUnused"]]
     overlay_changes: NotRequired[list["OverlayChangeWire"]]
@@ -15087,6 +15127,7 @@ class CodeReadBody(TypedDict, total=False):
 
 
 class CodeReadOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     lessons: NotRequired[list["CodeLesson"]]
     lessons_left_out: NotRequired[int]
@@ -16469,6 +16510,7 @@ class CodeSearchBody(TypedDict, total=False):
 
 
 class CodeSearchOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     lessons: NotRequired[list["CodeLesson"]]
     lessons_left_out: NotRequired[int]
@@ -18542,6 +18584,7 @@ class KeptCount(TypedDict, total=False):
 
     count: NotRequired[int]
     capped: NotRequired[bool]
+    namespaces: NotRequired[int]
     link: NotRequired[str]
 
 
@@ -18766,6 +18809,7 @@ class ConversationGetInput(TypedDict, total=False):
     thread_id: NotRequired[Optional[str]]
     ref: NotRequired[Optional[str]]
     window: NotRequired[int]
+    mode: NotRequired[Literal["default", "sketch"]]
     max_chars: NotRequired[int]
     include_messages: NotRequired[bool]
     limit: NotRequired[int]
@@ -18788,6 +18832,7 @@ class ConversationGetBody(TypedDict, total=False):
     thread_id: NotRequired[Optional[str]]
     ref: NotRequired[Optional[str]]
     window: NotRequired[int]
+    mode: NotRequired[Literal["default", "sketch"]]
     max_chars: NotRequired[int]
     include_messages: NotRequired[bool]
     limit: NotRequired[int]
@@ -24506,6 +24551,7 @@ class WordView(TypedDict, total=False):
     proven: Required[bool]
     proven_at: NotRequired[Optional[str]]
     reason: NotRequired[str]
+    enumeration_complete: NotRequired[Optional[bool]]
 
 
 class ClocksView(TypedDict, total=False):
@@ -28220,7 +28266,7 @@ class AutomaticOut(TypedDict, total=False):
 
 
 class KnowledgeQueryInput(TypedDict, total=False):
-    "Calculate over the live snapshots of ingested datasets with a typed"
+    "Use a typed plan to count indexed documents, group items by facet or"
 
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -28242,7 +28288,7 @@ class KnowledgeQueryInput(TypedDict, total=False):
 
 class QueryDataset(TypedDict, total=False):
     alias: NotRequired[str]
-    kind: NotRequired[Literal["dataset", "facets"]]
+    kind: NotRequired[Literal["dataset", "facets", "documents"]]
     source_uri: NotRequired[Optional[str]]
     dataset_id: NotRequired[Optional[str]]
     sources: NotRequired[Optional[list[str]]]
@@ -28300,7 +28346,7 @@ class QueryOrder(TypedDict, total=False):
 
 
 class KnowledgeQueryBody(TypedDict, total=False):
-    "Calculate over the live snapshots of ingested datasets with a typed"
+    "Use a typed plan to count indexed documents, group items by facet or"
 
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -30708,6 +30754,9 @@ class KnowledgeSourceSync(TypedDict, total=False):
     unextracted: NotRequired[int]
     extract_error: NotRequired[str]
     identities: NotRequired[Optional["KnowledgeSourceIdentities"]]
+    containers: NotRequired[list["KnowledgeSourceContainer"]]
+    containers_total: NotRequired[int]
+    lagging_container: NotRequired[str]
 
 
 class KnowledgeSourceApiVersionHeld(TypedDict, total=False):
@@ -30842,6 +30891,21 @@ class KnowledgeSourceIdentities(TypedDict, total=False):
     kept_out: NotRequired[Optional[int]]
     depth_cut: NotRequired[Optional[int]]
     cycle_cut: NotRequired[Optional[int]]
+
+
+class KnowledgeSourceContainer(TypedDict, total=False):
+    "One container of a source: a Slack channel, a Linear project or a GitHub repository."
+
+    id: Required[str]
+    name: NotRequired[str]
+    health: Required[Literal["ok", "failing", "rate_limited", "no_access", "stopped"]]
+    error: NotRequired[str]
+    synced_through: NotRequired[str]
+    health_since: NotRequired[str]
+    first_seen: NotRequired[str]
+    failures: NotRequired[int]
+    failing_items: NotRequired[int]
+    failing_item_ids: NotRequired[list[str]]
 
 
 class KnowledgeSourceDocument(TypedDict, total=False):
@@ -31504,6 +31568,7 @@ class OrgSourceRow(TypedDict, total=False):
     last_full_at: NotRequired[str]
     progress: NotRequired[Optional["KnowledgeSourceProgress"]]
     last_good_pass: NotRequired[list["KnowledgeSourcePass"]]
+    lagging_container: NotRequired[str]
 
 
 class OrgLiveRow(TypedDict, total=False):
@@ -32447,6 +32512,7 @@ class KnowledgeSourceWorkerTurn(TypedDict, total=False):
                 "live_ops",
                 "relations",
                 "facets",
+                "person_listing",
             ]
         ]
     ]
@@ -32617,11 +32683,13 @@ class KnowledgeSourceWorkerWordResult(TypedDict, total=False):
             "live_ops",
             "relations",
             "facets",
+            "person_listing",
         ]
     ]
     outcome: Required[Literal["proven", "failed", "not_claimed"]]
     reason: NotRequired[str]
     fixture: NotRequired[str]
+    enumeration_complete: NotRequired[Optional[bool]]
 
 
 class KnowledgeSourceWorkerCheck(TypedDict, total=False):
@@ -40078,6 +40146,7 @@ class MemoryListInput(TypedDict, total=False):
     pinned_only: NotRequired[bool]
     conflicted_only: NotRequired[bool]
     undecided_only: NotRequired[bool]
+    kept_only: NotRequired[bool]
     deleted_only: NotRequired[bool]
     fields: NotRequired[list[str]]
     known_version: NotRequired[Union[int, str, None]]
@@ -40132,6 +40201,7 @@ class MemoryListBody(TypedDict, total=False):
     pinned_only: NotRequired[bool]
     conflicted_only: NotRequired[bool]
     undecided_only: NotRequired[bool]
+    kept_only: NotRequired[bool]
     deleted_only: NotRequired[bool]
     fields: NotRequired[list[str]]
     known_version: NotRequired[Union[int, str, None]]
@@ -46130,6 +46200,7 @@ class NamespaceValidateBody(TypedDict, total=False):
 
 
 class NamespaceValidateOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
@@ -52583,6 +52654,7 @@ class TrackerDuplicateCheckBody(TypedDict, total=False):
 
 
 class TrackerDuplicateCheckOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     verdict: NotRequired[str]
     items: NotRequired[list[dict[str, Any]]]

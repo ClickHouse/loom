@@ -2953,6 +2953,183 @@ namespace from a shared store.
 PYTHONPATH=$PWD .venv/bin/python -m bench.documents_scale --size full --leg worker-backfill
 ```
 
+#### Class run
+
+`bench/documents_scale_class.py` measures, for each vector class, the values the
+settings of each vector search method take at a capacity class, and stores them as those
+settings. A capacity class is the size a deployment is sized for, over up to 10,000
+namespaces: `10m` holds up to 10,000,000 vectors with a largest collection of 3,000,000,
+`100m` up to 100,000,000 with a largest of 30,000,000. No run is published.
+
+**Scopes and bars.** A documents scope is loaded up to the class's largest collection. A
+scoped class is loaded at ten times its largest expected scope, and there its vector
+statement is held to a p95 and a CPU time a search:
+
+| Class                          | Largest expected scope |  Loaded at | p95      | CPU a search |
+| ------------------------------ | ---------------------: | ---------: | -------- | ------------ |
+| `memory`                       |                250,000 |  2,500,000 | 250 ms   | 0.5 s        |
+| `code`                         |              1,000,000 | 10,000,000 | 1,500 ms | 1.0 s        |
+| `conversations`                |                100,000 |  1,000,000 | 250 ms   | 0.5 s        |
+| `entities`, `tracker`, `other` |              1,000,000 | 10,000,000 | 250 ms   | 0.5 s        |
+
+A documents vector statement is held to 250 ms at p95 and 1 s of CPU a search. Each
+scope is a namespace of org `scale-docs`, `class-<class>-<rows>`, loaded straight into
+the class's table from the corpus's vectors (documents through `documents_scale.py`'s
+loader, five chunks a document) and kept for later runs. A namespace that holds another
+count of the loader's rows withholds the class or leg that needs it. A copy that a leg
+needs with another codec, index or part layout is a scratch table in the database
+`loom_bench`, created only under a name no table holds and dropped by that name when the
+leg or the run ends.
+
+**Evidence.** Only a corpus listed in `bench/corpora/documents_scale.json`, run at its
+own width, is evidence: random vectors rank no neighbour a graph can miss and need no
+over-fetch. With `--admission` or `--apply-settings` a corpus that is not evidence stops
+the run with exit 3; without them the run goes on and every row ends with "not
+evidence". The report's header records the class, the load mix's corpus shape, the
+corpus with its width and rows, the server's build, and the spend: the provider cost of
+the org's calls since the start, the compute at `--compute-usd-per-hour` over the run's
+hours, and the cap. Once the spend reaches `--spend-cap-usd` the leg in progress stops,
+and its row and every later leg's are withheld.
+
+**Recall** is recall@10 by key against the exact scan of the same rows, a row tied with
+the tenth counting as found. The probe rule asks for a mean of 0.99 with no probe query
+under 0.95. An exact scan that returns nothing for a probe withholds the leg: a probe with
+no neighbour to miss would pass any cell.
+
+**The legs.** Each row ends with `pass`, `fail`, `unresolved` or `withheld`, and a leg
+whose op or setting the build lacks is withheld as "not built":
+
+- `codes-grid`: per class and per codec ClickHouse accepts, a scratch copy of the class's
+  largest scope searched by the codes-first statement at shortlist multipliers 3, 5, 10,
+  30 and 100, against the exact scan. Each cell asks for the rows the class's search
+  asks its scan for at a page of 10, at the shortlist that count sends, and is scored on
+  its first 10: 20 for documents (the page and its spare keys), 60 for memory (the rows
+  its fact read reranks), 200 for code (`code.search`'s chunk pool), the entity boost's
+  `memory_search_entity_boost_max_pairs` edges for entities, 50 for tracker
+  (`tracker.similar`'s vector leg; the bisect's fusion asks for 200 and is not
+  measured), and the page for conversations and other. The `thresholds`, `concurrency`
+  and `scoped` legs send the same count, and each graph read asks for the candidates
+  its class's search asks for. A multiplier is raised to the server's shortlist floor,
+  and multipliers raised to one value are one cell. The passing cell of least median CPU
+  sets `vector_codes_first_multiplier_<class>`. A scanned class with no passing cell
+  sets `vector_method_default_<class>` to `exact`. Documents keeps its graph default and
+  sets `vector_graph_fallback` to `exact`, which a graph that cannot serve a search and a
+  namespace below the graph's minimum read. A column's codec is fixed when its table is
+  created, so the codec is reported, not set.
+- `thresholds`: scopes of 50,000 to 4,000,000 rows, up to the class's largest, each
+  searched 300 times at 4 a second beside the [load mix](#load-mix), once by the
+  codes-first statement and once by the exact one, up to the first scope past both bars
+  once three are measured, the fewest a line is fitted to. Each statement is the one the
+  server sends, at its settings: for documents the store's copy read
+  (`vector_copy.candidates_sql`), which leaves out superseded and hidden rows, and for
+  every class the concurrent-read threshold its scans carry. The run sends it itself,
+  tagged, so that the load mix's own searches are not counted with it. For each
+  statement, straight lines of CPU and p95 against rows give the rows where either
+  reaches its bar; the lower, rounded down to 10,000, sets
+  `vector_method_threshold_<class>` for the codes-first statement and
+  `vector_method_threshold_exact_<class>` for the exact one.
+  A fit with R² under 0.9 is unresolved and sets nothing. The load mix withholds the leg
+  only when it fell short of its schedule or reached its spend cap, never for the
+  entries it leaves out as not built. `vector_method_not_helping_share` is not measured
+  and keeps its default.
+- `graph`: each class's largest scope set to `hnsw` through
+  `knowledge.vector_search_set` and built by its worker, then recall and CPU over
+  `vector_hnsw_ef_search` (64 to 512) and `vector_hnsw_rescore_multiplier` (4 to 16):
+  documents through `knowledge.search`, every other class by the server's own candidate
+  statement on its graph table, after which the scope is set back to its class default;
+  a set-back that does not finish within the wait is named on the row, which keeps its
+  cells.
+  The smallest `ef`, then the smallest rescore multiplier, at which every class meets the
+  probe rule sets both; a class not measured withholds them. Each documents answer's
+  `vector_methods` and `vector_index_skipped` must show that the graph ranked it: a cell
+  with any other search measured the scan, and withholds the sweep. Then the graph's
+  loaded bytes per quantization (`b1`, `i8`, `bf16`) against the block model (off by a
+  share of the loaded bytes, as `bench/vector_loaded_bytes.py` counts it), its cold-load
+  time and its merge-rebuild CPU, on scratch tables of one and eight parts. Each class's
+  `vector_hnsw_quantization_<class>` is the widest quantization the setting takes whose
+  graph read meets the recall rules and whose graph of the class's largest scope fits the
+  memory budget, else the cheapest that meets them. The class's tables take it at the
+  next embedding rebuild, and the memory budget prices each at the quantization it
+  declares until then; the row names each of the class's graph tables that declares
+  another. With no graph cell chosen, no quantization's recall was read, and each row is
+  withheld. `bf16` is measured and reported, never stored: the budget has no block model
+  of it.
+- `ivf`: the largest documents scope set to `ivf` and clustered, searched over
+  `vector_ivf_probes` (16 to 128) and `vector_ivf_codes_multiplier` (10 to 50); the cell
+  of least CPU that meets the recall rules sets both, and each cell records the probes
+  and codes multiplier the scope serves, which its build's recall check may raise. Then a
+  scope clustered at each `vector_ivf_target_cluster_rows` of 5,000, 10,000 and 20,000,
+  each a namespace of its own since a clustered copy keeps its cluster ids, sets that
+  setting the same way. Last, the ladder from 1,000,000 rows on the clusters against the
+  codes scan: the documents scan threshold is set to the smaller of the first scope where
+  the clusters take less CPU and the `thresholds` leg's, rounded up to 100,000, and a
+  difference of more than one rung is said. A scope its build leaves one cluster, or a
+  search the clusters did not rank, withholds the measure.
+- `part-budget`: the planning time and restart attach time of a scratch graph table at
+  500, 1,000, 2,500 and 5,000 parts, its merges stopped again after each attach and each
+  count read from `system.parts`; the most parts planned within 25 ms and attached within
+  60 s set `vector_index_part_budget`.
+- `min-chunks`: the first documents scope of the ladder where the graph beats the scan on
+  both p95 and CPU sets `knowledge_vector_index_min_chunks`; a scope where the graph did
+  not rank every graph search withholds the leg.
+- `metadata-filter`: searches of the largest documents scope, one set to `hnsw` and one
+  to `ivf`, beside the load mix, over `vector_filter_postfilter_min_share` and
+  `vector_filter_fetch_multiplier`. The filters are a date filter and a source filter,
+  each at 10%, 1% and 0.1% of the scope's documents. The leg is partial, and its row says
+  so: a kind or facet filter selects through a registered source, by its kind or by the
+  facet fields it declares, and the run writes its documents with no source. The
+  cell of least CPU whose every filter meets a mean recall of 0.95 and a p95 of 1,500 ms,
+  with no graph statement asking for more than `vector_index_candidate_ceiling` rows (its
+  `LIMIT` as `system.query_log` holds it, else the rows it returned), sets both. A
+  cell beside a withheld load mix, or with a search the graph or the clusters did not
+  rank, withholds the leg and ends the sweep there. A search whose filter kept too few of
+  the graph's rows (`filtered`) reads the scan as the settings ask and withholds nothing.
+- `concurrency`: scans of scopes of 100,000 and 1,000,000 rows, of documents through
+  `knowledge.search` and of each scoped class by its codes-first statement, by 1, 4 and
+  16 callers and by the load mix's median calls in flight, with
+  `vector_scan_concurrent_read_min_rows` at its default (1,024) and at 0. A scan
+  statement whose `merge_tree_min_rows_for_concurrent_read` in `system.query_log` is not
+  the value fails the row. 0 is set where its p95 at the mix's calls in flight is no
+  higher at every scope: the default is kept only where it is faster.
+- `scoped`: each scoped class at ten times its largest expected scope, set through
+  `knowledge.vector_search_set` to the method the threshold report recommends for it,
+  beside the load mix, against its p95 and CPU bars; and the statements of `memory.set`
+  against the conflict read's 0.2 s of CPU, an upper bound since it counts all of the
+  write's statements.
+- `ivf-vs-scan`: at `100m` only, withheld at `10m`. The clusters of the largest
+  documents scope at the chosen probes against its codes scan at the chosen multiplier,
+  each by the store's copy read at the server's settings (`vector_copy.candidates_sql`)
+  over the copy as served and over a scratch copy ordered without the tenant prefix:
+  probes, rows and bytes read, CPU, p95, recall, and the
+  saturated rate, the highest of 1 to 32 a second, each sent for 60 s, whose p95 stays
+  within twice the first's with no send skipped or failed. The clusters over the served
+  copy meet the 250 ms and 1 s bars and the recall rules; the other arms are reported.
+- `stored-bytes`: `bench/documents_scale.py`'s leg of that name on the load mix's store,
+  the bytes the document vectors take on disk: a miss of its bars fails the row.
+
+**Settings.** The measured values form a plan, each setting `live` or `restart`. Without
+`--apply-settings` the run prints it and changes nothing. With it, each live setting is
+written through `/v1/admin/settings.set` with the value in force at the start as
+`expected`, so a value an administrator changed during the run is kept and its row says
+so, and every write shows in `settings.history`. Each restart setting
+(`vector_hnsw_quantization_<class>`) is written to a settings file of the run's own
+(`--settings-file`, else `<report>-settings.yaml`), which a later run replaces; a file
+the run did not write is left as it is and the row withheld. Merged into the file
+`LOOM_SETTINGS_FILE` names, the server takes it at its next start, and the class's graph
+tables declare it at the next embedding rebuild. A setting the server does not list is
+withheld unsent. A leg that moves a setting to measure it restores the value in force
+when it ends, whatever stops it, a set whose answer never came included. A setting it
+cannot set back is named in the report's `restore_failed` and fails the run, and its row
+in the apply names it.
+
+Before any leg, the run searches a documents scope it loaded through the server and
+refuses a server that returns no hit: every leg moves the settings of that server, and
+`--apply-settings` stores there what was measured on the run's ClickHouse.
+
+Exit 0 when every row passes, 1 on a failed or unresolved row or a setting a leg left
+moved, 2 when the server, a token or the store refuses the setup, 3 for a refused
+admission or a withheld run. How to run it: [running](./running.md#documents-class-run).
+
 ### Graph read cost
 
 `bench/graph_read_cost.py` writes five namespaces straight into ClickHouse with the row
@@ -3857,37 +4034,38 @@ which Slack limits to one history request a minute.
 ### A cell's org triggers
 
 `bench/cell_trigger_cost.py` measures what a [cell](../architecture/cells.md)'s org
-triggers add to writes of a guarded table (`loom.scope_generations`), in a database of
-its own on a local Postgres 16 in Docker on a shared host, with the cell in `enforced`
-and the written org held. It needs no provider and no server:
+triggers and the fence a move puts beside them (`tenancy_fence`) add to writes of a guarded
+table (`loom.scope_generations`), in a database of its own on a local Postgres 16 in Docker
+on a shared host, its data on `tmpfs` with `fsync` off, with the cell in `enforced` and the
+written org held. Triggers on is the org triggers `ensure` creates on the table and the
+fence as a move creates it; off is none. It needs no provider and no server:
 
 ```bash
 PYTHONPATH=$PWD LOOM_PG_DSN=postgresql://... .venv/bin/python bench/cell_trigger_cost.py
 ```
 
-| Write                                 | Triggers off      | Triggers on       |
-| ------------------------------------- | ----------------- | ----------------- |
-| marked single-row insert, p50 / p99   | 3.08 ms / 21.0 ms | 2.38 ms / 14.1 ms |
-| unmarked single-row insert, p50 / p99 | 3.26 ms / 19.1 ms | 2.56 ms / 11.7 ms |
+| Write                                 | Triggers off        | Triggers on         |
+| ------------------------------------- | ------------------- | ------------------- |
+| marked single-row insert, p50 / p99   | 0.093 ms / 0.220 ms | 0.120 ms / 0.328 ms |
+| unmarked single-row insert, p50 / p99 | 0.097 ms / 0.219 ms | 0.150 ms / 0.357 ms |
 
-| 500,000-row `COPY`, on minus off within a round | Median        | Over 6 rounds    |
-| ----------------------------------------------- | ------------- | ---------------- |
-| marked session                                  | 0.16 µs a row | −0.36 to 0.49 µs |
-| unmarked session                                | 13.4 µs a row | 12.1 to 13.9 µs  |
+| 500,000-row `COPY`, on minus off within a round | Median        | Over 6 rounds   |
+| ----------------------------------------------- | ------------- | --------------- |
+| marked session                                  | 10.4 µs a row | 10.0 to 10.7 µs |
+| unmarked session                                | 24.7 µs a row | 22.8 to 25.4 µs |
 
 Each single-row figure is the median of 5 runs of 2,000 inserts, the runs alternating
-triggers off and on; the harness checks both triggers are on, at origin, in every run
-that says so (after a bulk load an autovacuum can hold the table's lock past `ensure`'s
-100 ms, and the harness then tries again, as a later boot would). The commit and a busy
-host dominate the single-row figures, so they show no measurable cost, not a gain. Each
-`COPY` round times both sessions with the triggers off and on, in an order that rotates,
-and the cost is the difference within the round. A marked session, which every Loom
-process with `LOOM_CELL` set opens, shows no cost the rounds can tell from zero (the six
-rounds' differences range from −0.36 to 0.49 µs a row); an unmarked one pays 12 to 14 µs
-a row for the state read and the `loom.tenancy` lookup. These statement timings do not
-establish the `memory.set` p99 or delivery-throughput gates. Those require the end-to-end
-acceptance workload below. An unmarked session, including a script or older build writing
-a cell without the check, pays the measured state-read and tenancy-lookup cost.
+triggers off and on; the harness checks every trigger is on, at origin, in every run that
+says so (after a bulk load an autovacuum can hold the table's lock past `ensure`'s 100 ms,
+and the harness then tries again, as a later boot would). Each `COPY` round times both
+sessions with the triggers off and on, in an order that rotates, and the cost is the
+difference within the round. The org triggers' `WHEN` skips a marked session, which every
+Loom process with `LOOM_CELL` set opens, so a marked session's cost is the move fence's:
+about 10 µs a row for its read of the org's tenancy row, which it makes in every session. A
+cell pays it only while a move has put the fence on its tables. An unmarked session pays
+that and the org triggers' state read and `loom.tenancy` lookup, 23 to 25 µs a row. These
+statement timings do not establish the `memory.set` p99 or delivery-throughput gates. Those
+require the end-to-end acceptance workload below.
 
 A small local diagnostic on an attached first cell records 400 sequential `memory.set`
 calls per run and 1,000-row statement inserts from marked and unmarked sessions, three
@@ -3902,12 +4080,13 @@ other load. These are diagnostic figures, not the end-to-end acceptance workload
 | 1,000-row insert, marked (median)   | 11.0, 9.2, 8.5 ms      | 9.7, 11.1, 10.6 ms     |
 | 1,000-row insert, unmarked (median) | 22.1, 21.4, 21.0 ms    | 10.9, 9.6, 11.0 ms     |
 
-The marked statement medians average 9.6 ms on and 10.5 ms off. A statement insert omits
-the delivery worker's claim, embedding, publication and settlement work, so these figures
-establish no delivery-throughput gate. The API p99 differences within each round are
-+214.8, +47.0 and +24.3 ms; another small diagnostic has differences of −71.7, −10.0 and
-−42.4 ms. Their opposing signs on the loaded host leave the API gate unresolved. Neither
-end-to-end gate is established by these measurements.
+The marked statement medians average 9.6 ms on and 10.5 ms off. A statement insert omits the
+delivery worker's claim, embedding, publication and settlement work, so these figures
+establish no delivery-throughput gate. The API p99 differences within each round are +214.8,
++47.0 and +24.3 ms; another small diagnostic has differences of −71.7, −10.0 and −42.4 ms.
+Their opposing signs on the loaded host leave the API gate unresolved. Neither end-to-end
+gate is established by these measurements. Both diagnostics measured the org triggers alone,
+without the move fence.
 
 `bench/cell_trigger_gate.py` measures the acceptance workload on an independently owned,
 attached scratch fixture with explicit fake providers, enforced mode and an already held

@@ -25,6 +25,8 @@ def embedder(**kwargs):
         "https://example.com?key=secret",
         "https://example.com/#secret",
         "https://example.com:99999",
+        "https://example.com:port",
+        "embedding.example:8080/v1",
     ],
 )
 def test_rejects_invalid_or_secret_bearing_urls(url):

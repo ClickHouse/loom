@@ -38,14 +38,16 @@ async def latest_contents(
     org: str, namespaces: list[str], *, ch: _CHClient | None = None
 ) -> dict[str, str]:
     """The text of each of `namespaces`' highest revision, '' for a cleared one, by
-    namespace, in one statement; a namespace that never had a guide is not listed."""
+    namespace, in one statement; a namespace that never had a guide is not listed. The
+    heads come from the sort key alone, so the history's text is read only at them."""
     if not namespaces:
         return {}
     ch = ch or _default_client()
     rows: list[dict[str, Any]] = await ch.query_all(
         "SELECT namespace, content FROM loom.namespace_guides "
-        "WHERE org = {org:String} AND namespace IN {ns:Array(String)} "
-        "ORDER BY namespace, revision DESC LIMIT 1 BY namespace",
+        "WHERE org = {org:String} AND (namespace, revision) IN "
+        "(SELECT namespace, max(revision) FROM loom.namespace_guides "
+        "WHERE org = {org:String} AND namespace IN {ns:Array(String)} GROUP BY namespace)",
         params={"org": org, "ns": namespaces},
     )
     return {str(r["namespace"]): str(r["content"]) for r in rows}

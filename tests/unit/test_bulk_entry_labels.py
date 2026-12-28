@@ -50,6 +50,8 @@ from server.memory.domain.labels import (
 from server.memory.domain.set_chunk_session import SetChunks
 from server.memory.domain.suite_gate import Held
 from server.settings import settings
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.item_link_rows import insert_sql
 
 PLAIN = LabelSet((), (), "bot", "service_account")
 R1 = LabelSet(("r1#0",), (), "bot", "service_account")
@@ -888,6 +890,50 @@ async def test_the_pair_read_takes_each_key_under_both_names_and_no_value(
     assert k.served is not None and k.served["namespace"] == "c~derived"
     assert [r["namespace"] for r in k.hidden] == ["c"]
     assert j.served is not None and j.hidden == () and set(pairs) == {"k", "j"}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_pair_read_serves_the_writer_its_own_head_of_a_set_read_on_its_own_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A bulk write's read of its keys' live versions on clickhouse-local, under a scope
+    that reads set 7 of the shadow on the writer's own rows alone (`LabelScope.own_only`):
+    the writer's own head there is served over the key's head under the target, as
+    `key_pair` serves it, and another writer's head of that set is hidden. Fails when the
+    label heads carry no writer, which hides the writer's own head too."""
+    from server.core import label_scope, per_item_scope
+    from server.memory.store import Identity, reads
+
+    def head(key: str, namespace: str, actor: str, label: int = 0) -> dict[str, Any]:
+        return {
+            "org": "acme", "namespace": namespace, "agent": "a", "user_id": "-",
+            "session_id": "-", "memory_key": key, "version": 2 if label else 1,
+            "actor": actor, "label_set_id": label, "input_namespaces": ["r1#0"] if label else [],
+        }  # fmt: skip
+
+    rows = [
+        *(head(key, "c", "sa:y") for key in ("mine", "theirs")),
+        head("mine", "c~derived", "sa:x", 7),
+        head("theirs", "c~derived", "sa:y", 7),
+    ]
+    ch = LocalCH(ddl("memory"), insert_sql("loom.memory", rows))
+    own = {"c~derived": frozenset({7})}
+
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=("c",), own_only=own, own_actor="sa:x", loaded=own)
+
+    monkeypatch.setattr(reads, "_default_client", lambda: ch)
+    monkeypatch.setattr(reads.pg, "enabled", lambda: False)
+    monkeypatch.setattr(label_scope, "scope", scope)
+    facts = per_item_scope.RequestFacts(op="memory.bulk_set", transport="http", own_actor="sa:x")
+    identity = Identity(org="acme", namespace="c", agent="a", user_id="-", session_id="-")
+    with per_item_scope.bound(per_item_scope.resolve(per_item_scope.CensusClass.READ, None, facts)):
+        pairs = await labels.key_pairs(identity, ["mine", "theirs"])
+    mine, theirs = pairs["mine"], pairs["theirs"]
+    assert mine.served is not None and mine.served["namespace"] == "c~derived"
+    assert mine.hidden == ()
+    assert theirs.served is not None and theirs.served["namespace"] == "c"
+    assert [(r["namespace"], r["actor"]) for r in theirs.hidden] == [("c~derived", "sa:y")]
 
 
 async def test_each_write_alone_settles_inside_the_calls_one_read(

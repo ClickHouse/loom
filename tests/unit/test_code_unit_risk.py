@@ -1,18 +1,16 @@
 """The risk block of a served unit is precomputed.
 
-`loom.code_unit_risk` holds, per unit, what the five live risk reads
-compute; code.search reads it in one keyed statement for the ranked
-pool's head and keeps the live reads for units without a fresh row. Pinned
-here: a built row equals the live annotation of its unit served alone; the
-prefetch's attach from rows is byte-identical to the live attach (fields,
-callee order, the reserve fit) and makes no path/edge read when every
-served unit has a row; a missing unit, a stale row and a failed table read
-each fall back to the live reads for exactly those units with the source
-disclosed (table | live | mixed) and the count; the table off leaves the
-payload byte-identical to the live reads; the ingest's refresh set is the changed
-files plus the files their calls reach, capped, and never fatal; the weekly
-pass writes every live file's units at one version; the fan-out merge keeps
-a label when the namespaces agree.
+`loom.code_unit_risk` holds, per unit, what the five live risk reads compute; code.search
+reads it in one keyed statement for the ranked pool's head and keeps the live reads for
+units without a fresh row. Pinned here: a built row equals the live annotation of its unit
+served alone; the prefetch's attach from rows is byte-identical to the live attach (fields,
+callee order, the reserve fit) and makes no path/edge read when every served unit has a row;
+a missing unit, a stale row and a failed table read each fall back to the live reads for
+exactly those units with the source disclosed (table | live | mixed) and the count; the
+table off leaves the payload byte-identical to the live reads; the ingest's refresh set is
+the changed files plus the files whose amp or callees the commit's edge diffs moved, capped,
+and never fatal, and equals a full rebuild where it reaches; the weekly pass writes every
+live file's units at one version; the fan-out merge keeps a label when the namespaces agree.
 """
 
 from __future__ import annotations
@@ -20,14 +18,18 @@ from __future__ import annotations
 import asyncio
 import copy
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server.code.app import risk as code_risk
 from server.code.app import unit_risk as code_unit_risk
+from server.code.app.index.ingest_stats import FileIngestStats
 from server.code.app.risk import RiskPrefetch, annotate_units, reserve_for
+from server.code.app.unit_risk import CallerMove
 from server.code.domain.units import CodeUnit
+from server.code.store.index import ScipSite
 from server.code.store.index.graph_stats import BuiltPath
 from server.settings import settings
 
@@ -67,6 +69,12 @@ def _edge(
 
 def _chunk(cid: str, path: str, s: int, e: int, kind: str = "function") -> dict[str, Any]:
     return {"chunk_id": cid, "path": path, "kind": kind, "start_line": s, "end_line": e}
+
+
+def _edge_key(r: dict[str, Any]) -> tuple[Any, ...]:
+    return tuple(
+        r[c] for c in ("tier", "edge_kind", "from_symbol_id", "to_symbol_id", "path", "line")
+    )
 
 
 class _Repo:
@@ -150,9 +158,11 @@ class _Repo:
         own_first=False,
     ):
         self.calls.append((direction, sorted(ids)))
-        rows = self.callers if direction == "callers" else self.callees
         key = "to_symbol_id" if direction == "callers" else "from_symbol_id"
-        return [r for r in rows if r[key] in ids][:limit]
+        # a commit's edge diff writes to `callers`; a row it wrote is a callee too
+        rows = [r for r in self.callers + self.callees if r[key] in ids][:limit]
+        # the callee read marks the targets the namespace defines: every one, here
+        return rows if direction == "callers" else [{"own": 1} | r for r in rows]
 
     # -- the table and the builder's reads --
     async def unit_risk_rows(self, org, ns, unit_ids):
@@ -204,11 +214,24 @@ class _Repo:
         self.calls.append(("stand_in", sorted(ids)))
         return {}
 
+    # -- the edge rows a file's ingest diffs, both tiers in `callers` --
+    async def live_edges_for_path(self, org, ns, path, tier):
+        return [dict(r) for r in self.callers if r["path"] == path and r["tier"] == tier]
+
+    async def live_edges_for_paths(self, org, ns, paths, tier):
+        self.calls.append(("live_edges", sorted(paths), tier))
+        return {p: await self.live_edges_for_path(org, ns, p, tier) for p in paths}
+
     async def insert_rows(self, table, rows):
         self.inserted.append((table, list(rows)))
         if table == "code_unit_risk":
             for r in rows:
                 self.table[str(r["unit_id"])] = dict(r)
+        if table == "code_edges":
+            for r in rows:
+                self.callers = [e for e in self.callers if _edge_key(e) != _edge_key(r)]
+                if r.get("tombstoned_at") is None:
+                    self.callers.append(dict(r))
 
 
 def _unit(uid: str, path: str, s: int, e: int, **kw: Any) -> CodeUnit:
@@ -499,10 +522,10 @@ def test_handler_discloses_the_source_only_when_the_table_is_on() -> None:
 
 
 @pytest.mark.asyncio
-async def test_commit_paths_are_the_changed_files_plus_the_files_their_calls_reach() -> None:
+async def test_commit_paths_are_the_changed_files_plus_the_files_defining_the_targets() -> None:
     repo = _Repo()
     paths = await code_unit_risk.commit_paths(
-        repo, "o", "n", ["src/X.cpp", "src/A.cpp"], ["a1", "c1", "d1", "b1"], max_callee_paths=2
+        repo, "o", "n", ["src/X.cpp", "src/A.cpp"], ["a1", "c1", "d1", "b1"], max_reached_paths=2
     )
     # changed first in their order; reached files sorted, minus the changed, capped
     assert paths == ["src/X.cpp", "src/A.cpp", "src/B.cpp", "src/C.cpp"]
@@ -525,7 +548,8 @@ async def test_commit_paths_reach_every_file_defining_a_called_symbol() -> None:
 @pytest.mark.asyncio
 async def test_refresh_for_commit_writes_rows_for_the_reached_files(table_on: None) -> None:
     repo = _Repo()
-    n = await code_unit_risk.refresh_for_commit(repo, "o", "n", "m", ["src/B.cpp"], ["a1"])
+    call = CallerMove("a1", (), (ScipSite("calls", "x9", "a1", "src/B.cpp", 7),))
+    n = await code_unit_risk.refresh_for_commit(repo, "o", "n", "m", ["src/B.cpp"], [call], [])
     written = {r["unit_id"] for _, rows in repo.inserted for r in rows}
     assert written == {"chB", "b1", "chA", "chA2", "chH", "a1", "a2"} and n == 7
     # one round: the round-wide reads ran once each over the commit's set
@@ -553,7 +577,7 @@ async def test_a_large_commit_is_built_in_the_weekly_rounds_at_one_version(
     monkeypatch.setattr(code_unit_risk, "build_rows", fake_build)
     repo = _Repo()
     changed = [f"src/F{i:03d}.cpp" for i in range(450)]
-    n = await code_unit_risk.refresh_for_commit(repo, "o", "n", "m", changed, [])
+    n = await code_unit_risk.refresh_for_commit(repo, "o", "n", "m", changed, [], [])
     assert n == 450 and [len(b[0]) for b in batches] == [200, 200, 50]
     assert [p for b in batches for p in b[0]] == changed
     assert len({(b[1], b[2]) for b in batches}) == 1 and batches[0][1] is not None
@@ -565,17 +589,19 @@ async def test_ingest_hook_counts_rows_and_never_fails_the_commit(
     table_on: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The refresh reads the moves of the commit's files and of its dependents steps."""
     from server.code.app.index import pass_budget as ingest_budget
     from server.code.app.index import pass_commit as ingest_commit
-
-    class _Stats:
-        def __init__(self, ids: list[str]) -> None:
-            self.callee_symbol_ids = ids
+    from server.code.app.index.dependents import DependentsResult
 
     result = ingest_budget.CodeIngestResult()
     repo = _Repo()
+    file_b = FileIngestStats(path="src/B.cpp")
+    dependent = DependentsResult(
+        caller_moves=[CallerMove("a1", (), (ScipSite("calls", "x9", "a1", "src/X.cpp", 7),))]
+    )
     await ingest_commit._refresh_unit_risk(
-        repo, "o", "n", "m", "abc123def456", ["src/B.cpp"], [_Stats(["a1"]), object()], result
+        repo, "o", "n", "m", "abc123def456", ["src/B.cpp"], [file_b, dependent], result
     )
     assert result.unit_risk_rows == 7 and result.unit_risk_failed == 0
 
@@ -592,11 +618,253 @@ async def test_ingest_hook_counts_rows_and_never_fails_the_commit(
 
 
 @pytest.mark.asyncio
-async def test_ingest_stats_carry_the_calls_targets_and_the_retired_edges() -> None:
-    from server.code.app.index.ingest_stats import FileIngestStats
+async def test_a_refused_or_declared_only_file_hands_its_moves_to_the_refresh() -> None:
+    """A file the denylist now refuses is tombstoned and a generated one is indexed for its
+    declarations only; neither counts as an ingested file, and both moved edges."""
+    from server.code.app.index import pass_budget as ingest_budget
+    from server.code.app.index import pass_commit as ingest_commit
 
-    stats = FileIngestStats(path="src/X.cpp")
-    assert stats.callee_symbol_ids == []
+    gone = CallerMove("t1", (ScipSite("calls", "f", "g", "vendor/x.cpp", 3),), ())
+    stats = {
+        "vendor/x.cpp": FileIngestStats(
+            path="vendor/x.cpp", skipped=True, excluded="excluded: vendored", caller_moves=[gone]
+        ),
+        "gen/y_gen.go": FileIngestStats(
+            path="gen/y_gen.go", excluded="excluded: generated", declared_only=True
+        ),
+    }
+
+    async def ingest_file(reads: Any, org: str, ns: str, *, path: str, **kw: Any) -> Any:
+        return stats[path]
+
+    result, file_stats = ingest_budget.CodeIngestResult(), []
+    await ingest_commit._ingest_round_files(
+        SimpleNamespace(parsed={}),
+        "o",
+        "n",
+        "b" * 40,
+        [SimpleNamespace(path=p, status="M") for p in stats],
+        {p: b"x" for p in stats},
+        oversize={},
+        embedder=SimpleNamespace(model_name="m"),
+        llm=None,
+        describe=False,
+        embed_reuse_from="",
+        denylist=None,
+        result=result,
+        ingest_file=ingest_file,
+        tombstone_file=None,
+        changed_paths=[],
+        changed_symbols=[],
+        file_stats=file_stats,
+    )
+    assert file_stats == list(stats.values()) and result.files_excluded == 2
+
+
+_PAGE, _CARD = "src/Page.tsx", "src/Card.tsx"
+
+
+def _call_to_card(line: int) -> SimpleNamespace:
+    """The parser's record of the page's call to the card component. Both tiers share a
+    definition's symbol id; the parser spells the names without the file's scope."""
+    ends = {"from_symbol_id": "render", "to_symbol_id": "card"}
+    names = {"from_qualified_name": "Page.render", "to_qualified_name": "Card"}
+    return SimpleNamespace(
+        edge_kind="calls", path=_PAGE, line=line, confidence=1.0, **ends, **names
+    )
+
+
+async def _edit_the_page(
+    compiler: list[int],
+    before: list[int],
+    after: list[int],
+    *,
+    elsewhere: tuple[int, ...] = (),
+    overload: tuple[int, ...] = (),
+    pairs_only: bool = False,
+) -> tuple[_Repo, FileIngestStats, set[str]]:
+    """The table over the page's calls to the card at `before`, then a commit leaving them
+    at `after` and its risk refresh. The compiler, which predates the commit, binds the
+    lines `compiler` to the card, `elsewhere` to a library's `Card` and `overload` to a
+    second `Card` in the card's file. `pairs_only` keeps only the moves whose caller pair
+    came or went."""
+    from server.code.app.index import ingest_reconcile as reconcile
+    from server.code.app.index import pass_budget as ingest_budget
+    from server.code.app.index import pass_commit as ingest_commit
+
+    repo = _Repo()
+    repo.symbols += [_sym("card", _CARD, 1, 50), _sym("card-2", _CARD, 1, 50)]
+    repo.chunks += [_chunk("chPage", _PAGE, 600, 700), _chunk("chCard", _CARD, 1, 50)]
+    names = {"from_qualified_name": f"{_PAGE}::Page.render", "to_qualified_name": f"{_CARD}::Card"}
+    repo.callers += [_edge("render", "card", _PAGE, line) | names for line in compiler]
+    library = names | {"to_qualified_name": "lib::Card"}
+    repo.callers += [_edge("render", "lib-card", _PAGE, line) | library for line in elsewhere]
+    repo.callers += [_edge("render", "card-2", _PAGE, line) | names for line in overload]
+    page = FileIngestStats(path=_PAGE)
+    calls = [_call_to_card(line) for line in before]
+    await reconcile.write_edge_diff(repo, "o", "n", _PAGE, calls, "a" * 40, page)
+    every_file = sorted({c["path"] for c in repo.chunks})
+    await repo.insert_rows(
+        "code_unit_risk", await code_unit_risk.build_rows(repo, "o", "n", "m", every_file)
+    )
+
+    stats = FileIngestStats(path=_PAGE)
+    calls = [_call_to_card(line) for line in after]
+    await reconcile.write_edge_diff(repo, "o", "n", _PAGE, calls, "b" * 40, stats)
+    if pairs_only:
+        stats.caller_moves = [m for m in stats.caller_moves if not (m.before and m.after)]
+    result, held = ingest_budget.CodeIngestResult(), len(repo.inserted)
+    await ingest_commit._refresh_unit_risk(repo, "o", "n", "m", "b" * 40, [_PAGE], [stats], result)
+    assert result.unit_risk_failed == 0
+    written = {r["path"] for t, rows in repo.inserted[held:] if t == "code_unit_risk" for r in rows}
+    return repo, stats, written
+
+
+def _values(rows: list[dict[str, Any]]) -> dict[str, tuple[Any, ...]]:
+    return {r["unit_id"]: (r["churn"], r["amp"], r["tested"], r["callees"]) for r in rows}
+
+
+def _table_values(repo: _Repo) -> dict[str, tuple[Any, ...]]:
+    return _values(list(repo.table.values()))
+
+
+async def _rebuilt_values(repo: _Repo) -> dict[str, tuple[Any, ...]]:
+    """What a full rebuild of every file holds."""
+    every_file = sorted({c["path"] for c in repo.chunks})
+    return _values(await code_unit_risk.build_rows(repo, "o", "n", "m", every_file))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "before,after,elsewhere,overload,amp_before,amp_after",
+    [
+        ([612], [614], (), (), 1, 2),
+        ([610], [612], (), (), 2, 1),
+        ([612, 640], [612], (), (), 2, 1),
+        ([612], [612, 640], (), (), 1, 2),
+        ([612, 640], [612], (640,), (), 2, 1),
+        ([640], [640, 650], (), (640,), 1, 2),
+    ],
+    ids=[
+        "off-the-site",
+        "onto-the-site",
+        "sibling-removed",
+        "sibling-added",
+        "bound-elsewhere",
+        "bound-to-an-overload",
+    ],
+)
+async def test_a_call_that_flips_its_pairing_refreshes_its_target(
+    table_on: None,
+    before: list[int],
+    after: list[int],
+    elsewhere: tuple[int, ...],
+    overload: tuple[int, ...],
+    amp_before: int,
+    amp_after: int,
+) -> None:
+    """The page calls the card before and after, so no caller pair comes or goes, but
+    whether one of its rows is unpaired changes: the card's amp moves, and the refresh
+    rewrites its file to what a full rebuild holds."""
+    kw = {"elsewhere": elsewhere, "overload": overload}
+    repo, stats, written = await _edit_the_page([612], before, after, **kw)
+    assert [m.target for m in stats.caller_moves] == ["card"]
+    assert written == {_PAGE, _CARD}
+    rebuilt = await _rebuilt_values(repo)
+    assert _table_values(repo) == rebuilt
+    assert rebuilt["chCard"][1] == amp_after
+
+    # A target that counts only when a caller pair comes or goes keeps the old amp.
+    repo, _, written = await _edit_the_page([612], before, after, **kw, pairs_only=True)
+    assert written == {_PAGE}
+    assert _table_values(repo)["chCard"][1] == amp_before
+    assert (await _rebuilt_values(repo))["chCard"][1] == amp_after
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "compiler,before,after",
+    [([], [610], [612]), ([640], [610], [612]), ([612], [], [612])],
+    ids=["no-compiler-row", "another-line", "a-paired-call-appears"],
+)
+async def test_a_move_that_keeps_the_card_s_amp_rewrites_only_the_changed_file(
+    table_on: None, compiler: list[int], before: list[int], after: list[int]
+) -> None:
+    """A call moved between two unpaired lines leaves the parser's spelling counted, and a
+    new call on the compiler's line adds no name the compiler's row does not count already:
+    the card's file is not built again and its rows, stamps included, stay as they were."""
+    repo, stats, written = await _edit_the_page(compiler, before, after)
+    assert [m.target for m in stats.caller_moves] == ["card"]
+    assert written == {_PAGE}
+    assert ("live_edges", [_PAGE], "scip") in repo.calls
+    assert _table_values(repo) == await _rebuilt_values(repo)
+
+
+async def _add_a_call_to_the_source(*, with_sources: bool) -> tuple[_Repo, set[str]]:
+    """A header declares `a2`, which the source defines, so both hold its id; the table is
+    built over every file, then a commit adds a call from `a2` to the source and its risk
+    refresh runs. `with_sources=False` drops the commit's call sources."""
+    from server.code.app.index import ingest_reconcile as reconcile
+    from server.code.app.index import pass_budget as ingest_budget
+    from server.code.app.index import pass_commit as ingest_commit
+
+    repo = _Repo()
+    repo.symbols.append(_sym("a2", "src/A.h", 4, 4))
+    repo.chunks.append(_chunk("chAh", "src/A.h", 1, 5))
+    every_file = sorted({c["path"] for c in repo.chunks})
+    await repo.insert_rows(
+        "code_unit_risk", await code_unit_risk.build_rows(repo, "o", "n", "m", every_file)
+    )
+    assert repo.table["chAh"]["callees"] == "[]"
+
+    call = SimpleNamespace(
+        edge_kind="calls",
+        path="src/A.cpp",
+        line=110,
+        confidence=1.0,
+        from_symbol_id="a2",
+        to_symbol_id="z5",
+        from_qualified_name="DB::a2",
+        to_qualified_name="DB::z5",
+    )
+    stats = FileIngestStats(path="src/A.cpp")
+    await reconcile.write_edge_diff(repo, "o", "n", "src/A.cpp", [call], "b" * 40, stats)
+    assert stats.call_sources == ["a2"]
+    if not with_sources:
+        stats.call_sources = []
+    result, held = ingest_budget.CodeIngestResult(), len(repo.inserted)
+    await ingest_commit._refresh_unit_risk(
+        repo, "o", "n", "m", "b" * 40, ["src/A.cpp"], [stats], result
+    )
+    written = {r["path"] for t, rows in repo.inserted[held:] if t == "code_unit_risk" for r in rows}
+    return repo, written
+
+
+@pytest.mark.asyncio
+async def test_a_header_holding_a_changed_callers_id_gets_its_callees_again(
+    table_on: None,
+) -> None:
+    """A header's declaration and the source's definition share a symbol id, so the header's
+    unit lists the callees of the source's calls. A commit adds a call to the source: the
+    header is not changed and defines no target, and the refresh rewrites it as the caller
+    whose calls moved."""
+    repo, written = await _add_a_call_to_the_source(with_sources=True)
+    assert written == {"src/A.cpp", "src/A.h"}
+    assert _table_values(repo)["chAh"] == (await _rebuilt_values(repo))["chAh"]
+    assert "z5" in repo.table["chAh"]["callees"]
+
+    repo, written = await _add_a_call_to_the_source(with_sources=False)
+    assert written == {"src/A.cpp"} and repo.table["chAh"]["callees"] == "[]"
+
+
+@pytest.mark.asyncio
+async def test_a_move_that_kept_its_sites_reads_no_compiler_row() -> None:
+    repo = _Repo()
+    assert await code_unit_risk.amp_moved_targets(repo, "o", "n", []) == []
+    site = ScipSite("calls", "f", "g", "src/X.cpp", 3)
+    moves = [CallerMove("t1", (site,), (site,))]  # a confidence change in place
+    assert await code_unit_risk.amp_moved_targets(repo, "o", "n", moves) == []
+    assert repo.calls == []
 
 
 @pytest.mark.asyncio
@@ -645,5 +913,5 @@ def test_settings_defaults() -> None:
 
     s = Settings()
     assert s.code_unit_risk_max_age_s == 10 * 24 * 3600
-    assert code_unit_risk.COMMIT_CALLEE_PATHS_MAX == 200
+    assert code_unit_risk.COMMIT_REACHED_PATHS_MAX == 200
     assert code_risk.CALLERS_LIMIT == 1000  # the builder's per-target cap is the live flat limit

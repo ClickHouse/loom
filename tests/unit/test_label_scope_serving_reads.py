@@ -297,13 +297,17 @@ async def _selecting(ch: RecordingCH) -> list[str]:
     await upstream_reads.ladder_versions(ORG, NS, ["k"], scope=WHOLE_NAMESPACE, ch=ch)
     label = await label_scope.scope(ORG, [NS])
     built = [records._DEPARTED_STATES, records._DECISION_HISTORY_VERSIONS]
-    built += [namespace_validate._CHECKS["divergent_status"][2], record_reads._ANONYMOUS_RECORDS]
+    built += [record_reads._ANONYMOUS_RECORDS]
+    filled = [label_scope.fill(sql, label, {}) for sql in built]
+    filled.append(
+        namespace_validate._filled(namespace_validate._CHECKS["divergent_status"][2], label, {})
+    )
     query = MemoryRecordQueryInput(org=ORG, namespace=NS, schema_name="s")
     as_of = [
         record_query._build_record_query_at(query, 1, world, label)[0]
         for world in (None, datetime(2026, 1, 5, tzinfo=UTC))
     ]
-    return [s.sql for s in ch.calls] + [label_scope.fill(sql, label, {}) for sql in built] + as_of
+    return [s.sql for s in ch.calls] + filled + as_of
 
 
 async def test_a_read_names_no_label_column_under_a_scope_that_hides_nothing() -> None:

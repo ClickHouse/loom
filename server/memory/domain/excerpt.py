@@ -14,7 +14,6 @@ import json
 import re
 from collections.abc import Collection
 
-from server.knowledge.domain.snippet import sentence_window
 from server.memory.domain.import_keys import is_import_key
 from server.memory.domain.procedural_contract import PROCEDURAL_TYPE
 from server.settings import settings
@@ -52,6 +51,9 @@ def query_snippet(
     """Keep the matching part of the value, or the stored prefix on a lexical miss."""
     if len(excerpt) <= chars and value is None:
         return excerpt
+    # The client CLI uses excerpts without the server tokenizer.
+    from server.knowledge.domain.snippet import sentence_window
+
     text = value if value is not None else excerpt_value(excerpt, key)
     # Both cut marks count against the limit.
     span = sentence_window(text, chars=chars - 2, terms=terms) if chars > 2 else None
