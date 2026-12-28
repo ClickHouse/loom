@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -208,3 +209,26 @@ def test_a_wait_that_ends_short_says_what_is_left() -> None:
         _Waited(_waiting(8, 7, 100)).catch_up(2, 0)
     with pytest.raises(GateError, match="replica 1 catching up.*1 left: memory .log pointer 5"):
         _Waited(_waiting(5, 7, 100)).catch_up(1, 0)
+
+
+def test_a_replica_is_judged_on_its_own_rows_while_the_other_does_not_answer() -> None:
+    """The other replica's pointers only add context, so its wait, not this replica's,
+    fails while it does not answer."""
+    replicas = _Logs({1: [("memory", 0, 8, 7)]})
+    assert replicas.caught_up(1) and not replicas.caught_up(2)
+    replicas.rows = {1: [("memory", 1, 8, 7)]}
+    assert not replicas.caught_up(1)
+
+
+async def test_the_wait_for_the_sagas_asks_again_after_a_refused_list() -> None:
+    erasure = Erasure(1, "user_id", "fg-a", "u-1", 1.0)
+    answers: list[dict[str, Any] | None] = [None, {}, {"status": "in_progress"}]
+
+    async def listed(e: Erasure) -> dict[str, Any] | None:
+        return answers.pop(0)
+
+    workload = SimpleNamespace(ledger=SimpleNamespace(erasures=[erasure]), listed=listed)
+    runner = Runner(_Replicas({}), cast(Workload, workload), 0)
+    runner.phase = "F5"
+    await runner.until_sagas_registered()
+    assert runner.report["faults"]["F5"]["sagas_at_kill"] == {"user_id": "in_progress"}

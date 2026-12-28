@@ -70,12 +70,12 @@ jobs:
         # Each timeline's budget (schedule.py) under its job's timeout; each phase fails
         # the run past its own bound first.
         include:
-          - profile: postgres # 173 minutes
-            timeout: 200
-          - profile: clickhouse # 157 minutes
-            timeout: 185
-          - profile: content # 89 minutes
-            timeout: 105
+          - profile: postgres # 190 minutes
+            timeout: 220
+          - profile: clickhouse # 174 minutes
+            timeout: 205
+          - profile: content # 108 minutes
+            timeout: 125
     timeout-minutes: ${{ matrix.timeout }}
     env:
       PYTHONDONTWRITEBYTECODE: "1"

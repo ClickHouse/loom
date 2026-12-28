@@ -28,7 +28,10 @@ CASES = (
 )
 
 # Each profile's job timeout in .github/workflows/fault-gate.yml, past its budget.
-JOB_TIMEOUT_MIN = {"postgres": 200, "clickhouse": 185, "lite": 80, "content": 105}
+JOB_TIMEOUT_MIN = {"postgres": 220, "clickhouse": 205, "lite": 80, "content": 125}
+# The preload of the replicated profiles: its 100,000 memories and 20,000 chunks took 15
+# minutes with six CPUs for the whole deployment, and a runner has four.
+PRELOAD_MIN = 25
 # A worker pass deadline the org stop wait can wait out within F4.
 MAX_DEADLINE_S = 900.0
 # The lease TTL's floor (catalog: supervisor_lease_ttl_s ge=24); two terms are 48 s.
@@ -177,7 +180,7 @@ def timeline(seed: int, profile: str) -> tuple[Phase, ...]:
 def _postgres(victim: int) -> tuple[Phase, ...]:
     return (
         Phase("setup", 20),
-        Phase("preload", 8, (Step("preload"), Step("workload_start"))),
+        Phase("preload", PRELOAD_MIN, (Step("preload"), Step("workload_start"))),
         Phase(
             "F1a",
             4,
@@ -277,7 +280,7 @@ def _clickhouse(victim: int) -> tuple[Phase, ...]:
     and the leakage file runs after it, once the writers stopped."""
     return (
         Phase("setup", 20),
-        Phase("preload", 8, (Step("preload"), Step("workload_start"))),
+        Phase("preload", PRELOAD_MIN, (Step("preload"), Step("workload_start"))),
         _f2(),
         _f5(victim, after=""),
         Phase(
@@ -338,7 +341,7 @@ def _content(_: int) -> tuple[Phase, ...]:
 
     return (
         Phase("setup", 22),
-        Phase("preload", 8, (Step("preload"), Step("workload_start"))),
+        Phase("preload", PRELOAD_MIN, (Step("preload"), Step("workload_start"))),
         *(case.phase for case in content_cases.CASES.values()),
         Phase("quiesce", 10, (Step("quiesce"),)),
         Phase("oracle 1", 10, (Step("oracle"),)),
@@ -405,7 +408,8 @@ def _f2() -> Phase:
 
 def _f5(victim: int, *, after: str) -> Phase:
     """A web worker of server A killed during a bulk_set burst, then the lease holder's
-    process group (under the Postgres authority, during a delivery pass)."""
+    process group (under the Postgres authority, during a delivery pass). The phase ends
+    once a server took the lease over, which its next fault stops the holder of."""
     return Phase(
         "F5",
         3,
@@ -415,6 +419,7 @@ def _f5(victim: int, *, after: str) -> Phase:
             Step("restart_server_a", closes="F5.web"),
             Step("kill_holder", 60, opens="F5.holder", after=after),
             Step("restart_killed", closes="F5.holder"),
+            Step("wait_holder"),
         ),
     )
 
