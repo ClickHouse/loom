@@ -73,7 +73,9 @@ async def test_a_holder_who_loses_a_place_stops_reading_while_the_request_stays_
     held = await d.request(memory_id, None, dry_run=True)
     missing = await d.request(str(uuid.uuid4()), None, dry_run=True)
     assert held.status_code == missing.status_code == 200, held.text
-    assert held.json() == missing.json() and held.json()["found"] is False, held.text
+    # The op's own fields: `mirrored` is the transport's flag, not one of them.
+    answered = {k: v for k, v in held.json().items() if k != "mirrored"}
+    assert answered == missing.json() and answered["found"] is False, held.text
     stored = {(r["request_id"], r["state"]) for r in await d.stored()}
     assert stored == {(request["request_id"], "open")}
 
