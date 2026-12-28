@@ -518,8 +518,10 @@ fragment. `depends_on` and `embed_reuse_from` name only namespaces the caller re
 the dashboard's **None** for either can also mean none that the reader can read.
 The brief answer leaves `settings` out.
 
-In **Repositories**, open a branch and choose **Settings**. A maintainer can change one
-setting at a time on an entry added through self-service. **Depends on** replaces the
+In **Repositories**, open a branch and choose **Settings**. The editor names the org,
+namespace and branch. When two orgs share a namespace name or the entry belongs to
+another org, the address carries the selected org in `repo_org`. A maintainer can
+change one setting at a time on an entry added through self-service. **Depends on** replaces the
 whole list, including any names hidden from the maintainer, and asks for confirmation.
 **Readable by the whole org** also requires a platform admin. On the trunk it also
 opens branches that inherit the trunk's readers to the org. Turning it off leaves

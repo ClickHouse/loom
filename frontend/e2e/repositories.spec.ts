@@ -976,7 +976,12 @@ test("a replacement entry with the same namespace drops the open settings draft"
   await page.clock.install();
   const row = await installBranchMaintainer(page);
   let branch = row.branch;
-  await page.route("**/v1/code.repos", (route) => route.fulfill({ json: { repos: [{ ...row, branch }] } }));
+  let port = 3000;
+  await page.route("**/v1/code.repos", (route) => {
+    const fields = route.request().postDataJSON().fields as string[];
+    const repo_key = fields.includes("repo_key") ? `git.example:${port}/${row.repo}` : undefined;
+    return route.fulfill({ json: { repos: [{ ...row, branch, repo_key }] } });
+  });
   await page.route("**/v1/code.index_status", (route) =>
     route.fulfill({ json: { ...row, branch, settings: repoSettings({ ...row, branch }) } }),
   );
@@ -990,4 +995,9 @@ test("a replacement entry with the same namespace drops the open settings draft"
   await expect(page.getByRole("table", { name: "This branch settings" }).getByText("replacement")).toBeVisible();
   await page.getByRole("button", { name: "Change Depends on" }).click();
   await expect(dialog.getByRole("textbox")).toHaveValue("");
+  // A different port replaces the remote without changing the displayed repository or branch.
+  await dialog.getByRole("textbox").fill("code-library");
+  port = 4000;
+  await page.clock.fastForward(121_000);
+  await expect(dialog).toBeHidden();
 });

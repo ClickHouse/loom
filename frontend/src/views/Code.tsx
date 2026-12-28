@@ -252,6 +252,7 @@ export function CodeView() {
   // The open repository is the address's (`?repo=`), read on every render: Back from a
   // session's timeline lands on the repository and its tab, also after a reload of it.
   const selected = useUrlParam("repo");
+  const selectedOrg = useUrlParam("repo_org");
   const [, redraw] = useReducer((n: number) => n + 1, 0);
 
   // The page announces a first index that became searchable or failed between two polls
@@ -289,18 +290,21 @@ export function CodeView() {
   useVisiblePoll(load, 120_000);
 
   // The open tab belongs to the repository: another branch keeps it, the list drops it.
-  const select = (ns: string | null, keepTab = false) => {
+  const select = (ns: string | null, org = identity.org, keepTab = false) => {
     setViewParam("repo", ns);
+    const ambiguous = repos?.some((r) => r.namespace === ns && r.org !== org && r.readable !== false);
+    setViewParam("repo_org", ns && (org !== identity.org || ambiguous) ? org : null);
     // An open review brief is one branch's; the Catch up area goes with its tab.
     setViewParam("pr", null);
     if (!keepTab) for (const key of ["tab", "scope", "since"]) setViewParam(key, null);
     redraw();
   };
 
-  const current = useMemo(
-    () => repos?.find((r) => r.namespace === selected && r.readable !== false) ?? null,
-    [repos, selected],
-  );
+  const current = useMemo(() => {
+    const matches = repos?.filter((r) => r.namespace === selected && r.readable !== false) ?? [];
+    if (!selectedOrg && matches.length === 1) return matches[0];
+    return matches.find((r) => r.org === (selectedOrg ?? identity.org)) ?? null;
+  }, [repos, selected, selectedOrg, identity.org]);
 
   // Keep deadlines on the list page. Returning to the list and opening the
   // entry again must not leave a stale status in Health or Access.
@@ -335,7 +339,7 @@ export function CodeView() {
     };
   }, [pending]);
   const siblings = useMemo(
-    () => (current ? (repos ?? []).filter((r) => r.repo === current.repo) : []),
+    () => (current ? (repos ?? []).filter((r) => r.org === current.org && r.repo === current.repo) : []),
     [repos, current],
   );
 
@@ -365,7 +369,7 @@ export function CodeView() {
         siblings={siblings}
         selfService={selfService}
         onBack={() => select(null)}
-        onSwitch={(ns) => select(ns, true)}
+        onSwitch={(ns) => select(ns, current.org, true)}
         onJoined={load}
       />
     );
@@ -376,7 +380,7 @@ export function CodeView() {
       repos={repos}
       selfService={selfService}
       error={error}
-      onOpen={(ns) => select(ns)}
+      onOpen={(branch) => select(branch.namespace, branch.org)}
       onChanged={load}
     />
   );
@@ -584,7 +588,7 @@ function RepositoriesHome({
   /** Whether the page retires a configured index here (`code.repos`' `self_service`). */
   selfService?: boolean;
   error: string | null;
-  onOpen: (ns: string) => void;
+  onOpen: (branch: CodeRepoSummary) => void;
   onChanged: () => void;
 }) {
   // One tab stop for the list, as every row list (lib/useRowNav): the arrows move between
@@ -855,7 +859,7 @@ function RepositoriesHome({
 
   const cardCode = useMemo<CodeActions>(
     () => ({
-      onOpen: (b) => handlers.current.onOpen(b.namespace),
+      onOpen: (b) => handlers.current.onOpen(b),
       onJoin: (b) => void handlers.current.actions.join(b),
       onRequest: requestJoin,
       onCancel: (b) => void handlers.current.actions.cancel(b),

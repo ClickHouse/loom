@@ -94,7 +94,7 @@ export function RepositorySettingEditor({
       }}
       closeDisabled={busy}
       title={`Change ${name}`}
-      description={`${id.namespace} · ${settings.branch} · ${timing}`}
+      description={`${id.org} / ${id.namespace} · ${settings.branch} · ${timing}`}
       className="max-w-[520px] w-full"
     >
       {field === "access_token_stored" && (
