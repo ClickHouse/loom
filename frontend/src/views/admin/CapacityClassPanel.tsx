@@ -57,7 +57,11 @@ export function CapacityClassPanel() {
   useAbortableEffect(
     (signal, live) => {
       if (!identity?.org) return;
+      // Each scope reads from a clean state: a refusal or a class read in another
+      // namespace says nothing about this one.
       setError(null);
+      setRefused(false);
+      setData(null);
       getOpsHealth(identity, { namespace: identity.namespace, signal })
         .then((r) => {
           if (!live()) return;

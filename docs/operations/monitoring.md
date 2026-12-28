@@ -404,9 +404,11 @@ Past 80% of the bound, the non-required readiness check `capacity_class` fails, 
 that names the class and the class run the next class needs, without a count: the
 readiness probe is unauthenticated. It also fails, with `capacity class not read`, when
 the size could not be read, and passes without a read with no class declared. The
-readiness check caches its answer for five minutes; `ops.health` and the gauge read the
-class at once. The gauge `loom.capacity.class_share` reports the largest share, and
-nothing with no class admitted;
+readiness check caches its answer for five minutes; `ops.health` reads the class at once.
+The gauge `loom.capacity.class_share` reports the largest share, and nothing with no
+class admitted. It takes its counts from the state probe, which caches them for 30
+seconds and reads them only while a class is declared, so the gauge reports a newly
+declared class within about 30 seconds;
 [`LoomCapacityClassNearBound`](alerts.md#loomcapacityclassnearbound) fires when it stays
 past 0.8 for 30 minutes. `loom doctor --capacity` prints the same
 ([loom doctor](#loom-doctor)).

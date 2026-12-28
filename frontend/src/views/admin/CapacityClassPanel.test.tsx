@@ -1,4 +1,4 @@
-import { cleanup, render, screen, within } from "../../test/rtl";
+import { act, cleanup, render, screen, within } from "../../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CapacityClassData, CapacitySlo, OpsHealthResponse } from "../../api";
 import { ApiError } from "../../lib/errors";
@@ -137,5 +137,21 @@ describe("CapacityClassPanel", () => {
     api.getOpsHealth.mockRejectedValue(new ApiError({ status: 403, message: "forbidden" }));
     const { container } = render(<CapacityClassPanel />);
     await vi.waitFor(() => expect(container).toBeEmptyDOMElement());
+  });
+
+  it("reads each namespace from a clean state: a refusal there or a class read before does not carry over", async () => {
+    api.getOpsHealth.mockRejectedValueOnce(new ApiError({ status: 403, message: "forbidden" }));
+    const { container } = render(<CapacityClassPanel />);
+    await vi.waitFor(() => expect(container).toBeEmptyDOMElement());
+
+    api.getOpsHealth.mockResolvedValueOnce(answer(data({})));
+    act(() => useStore.setState({ identity: { org: "acme", namespace: "team-b", agent: "loom-ui" } } as never));
+    expect(await screen.findByText("near bound")).toBeInTheDocument();
+
+    api.getOpsHealth.mockReturnValueOnce(new Promise(() => {}));
+    act(() => useStore.setState({ identity: { org: "acme", namespace: "team-c", agent: "loom-ui" } } as never));
+    expect(await screen.findByText("Reading the capacity class…")).toBeInTheDocument();
+    expect(screen.queryByText("near bound")).toBeNull();
+    expect(api.getOpsHealth.mock.calls.map((c) => c[1].namespace)).toEqual(["team-a", "team-b", "team-c"]);
   });
 });
