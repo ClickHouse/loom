@@ -2715,6 +2715,10 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         "loom.label_item_sets": _LABEL_STATE,
         "loom.label_removals": _LABEL_STATE,
         "loom.publication_requests": _PUBLICATION_REQUESTS,
+        "loom.label_items_gone": (
+            "the label sets of a shadow whose items left Loom: namespace names and set ids, "
+            "no content, read only to list them for the people who may delete their rows"
+        ),
         "loom.run_reads": _RUN_READS,
         "loom.answer_feedback": _ANSWER_FEEDBACK,
         "loom.decision_strata": _DECISION_SAMPLE,

@@ -144,6 +144,10 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "holds the memory row its request built, written with that row's label columns "
             "as the op's own write stores them",
         ),
+        "label_item_upkeep": (
+            "no_content",
+            "stores the ids of the label sets whose items left Loom, beside the rows",
+        ),
         "keeper_sweep": ("no_content", _SWEEP),
         "org_directory_sync": ("no_content", _DIRECTORY),
         "org_backfill": ("no_content", _DIRECTORY),

@@ -423,6 +423,7 @@ OpName = Literal[
     "memory.definitions.disputes",
     "memory.definitions.list",
     "memory.delete",
+    "memory.delete_unreadable",
     "memory.delete_version",
     "memory.demonstrate",
     "memory.demote",
@@ -1062,6 +1063,7 @@ OP_NAMES: tuple[str, ...] = (
     "memory.definitions.disputes",
     "memory.definitions.list",
     "memory.delete",
+    "memory.delete_unreadable",
     "memory.delete_version",
     "memory.demonstrate",
     "memory.demote",
@@ -5759,6 +5761,18 @@ OPS: dict[str, OpSpec] = {
         "writer",
         "stable",
         30,
+        True,
+        False,
+    ),
+    "memory.delete_unreadable": OpSpec(
+        "memory.delete_unreadable",
+        "MemoryDeleteUnreadableInput",
+        "MemoryDeleteUnreadableBody",
+        "MemoryDeleteUnreadableOutput",
+        True,
+        "viewer",
+        "experimental",
+        800,
         True,
         False,
     ),
@@ -37869,6 +37883,26 @@ class MemoryDeleteOutput(TypedDict, total=False):
     next: NotRequired[str]
     dependents_tombstoned: NotRequired[int]
     dependents_downgraded: NotRequired[int]
+
+
+class MemoryDeleteUnreadableInput(TypedDict, total=False):
+    "Delete a memory that reads for nobody, by its id, without reading its content."
+
+    org: Required[str]
+    namespace: Required[str]
+    memory_id: Required[str]
+
+
+class MemoryDeleteUnreadableBody(TypedDict, total=False):
+    "Delete a memory that reads for nobody, by its id, without reading its content."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    memory_id: Required[str]
+
+
+class MemoryDeleteUnreadableOutput(TypedDict, total=False):
+    deleted: Required[bool]
 
 
 class MemoryDeleteVersionInput(TypedDict, total=False):
