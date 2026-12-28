@@ -8205,7 +8205,8 @@ async def _retirement_pending(src: KnowledgeSource) -> bool:
 
 async def retire_sources_of(org: str, namespaces: list[str], *, wait_s: float) -> int:
     """Retire the sources of `namespaces` (an erasure's), and on ClickHouse each inactive
-    row that still holds a reads_as mapping (`store.retire_mapped`), and wait for every
+    row that still holds a reads_as mapping or an audience admission, which name people
+    (`store.retire_mapped`), and wait for every
     sync turn of theirs still running; every lease wait (an add's, the retirement's, each
     sync turn's) shares one `wait_s` deadline. A source add while the saga runs is refused
     (`ERASURE_RUNNING`) under the namespace's lease, so once no add holds that lease, one
@@ -8261,16 +8262,22 @@ async def retire_frozen_sources(org: str, namespaces: list[str]) -> int:
     return retired
 
 
-async def forget_accountable(org: str, spellings: Collection[str]) -> int:
+async def forget_accountable(org: str, spellings: Collection[str]) -> tuple[int, int]:
     """A user erasure's rewrite of every binding of the org's sources whose accountable
-    person one of the lower-cased `spellings` names (`domain.accountable_forgotten`): each
-    namespace holding one under its sources lease, its rows read again under it, so no
-    update that read a row before the rewrite writes the person back. In the registry of
-    the deployment's authority. How many rows were rewritten."""
+    person one of the lower-cased `spellings` names (`domain.accountable_forgotten`), in
+    the registry of the deployment's authority: each namespace holding one under its
+    sources lease, its rows read again under it, so no update that read a row before the
+    rewrite writes the person back. Under the Postgres authority, also the ClickHouse rows
+    the first boot copied, which no writer but the erasure steps reaches, so no lease
+    covers them. How many rows were rewritten, and how many hold an audience admission
+    that does not read (a newer build's, or a corrupt one): it may name the person, and
+    is left as it is for the caller to fail on."""
     held = await store.admission_holders(org)
-    named = sorted({s.namespace for s in held if domain.accountable_forgotten(s, spellings)})
+    unread = sum(s.audience_admission_unread for s in held)
     written = 0
-    for namespace in named:
+    for namespace in sorted(
+        {s.namespace for s in held if domain.accountable_forgotten(s, spellings)}
+    ):
         async with sources_lease(org, namespace):
             with sequential_reads():
                 fresh = await store.latest_by_id(
@@ -8284,7 +8291,13 @@ async def forget_accountable(org: str, spellings: Collection[str]) -> int:
             ]
             await store.write_erased(rows)
             written += len(rows)
-    return written
+    if pg.enabled():
+        frozen = await store.admission_holders(org, frozen=True)
+        unread += sum(s.audience_admission_unread for s in frozen)
+        rows = [r for s in frozen if (r := domain.accountable_forgotten(s, spellings)) is not None]
+        await store.write_erased(rows, frozen=True)
+        written += len(rows)
+    return written, unread
 
 
 async def _wait_until_free(lease_name: str, deadline: float, busy: str) -> None:

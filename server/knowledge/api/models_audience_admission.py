@@ -8,6 +8,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from server.core.input_bounds import ClosedModel
 from server.core.read_envelope import AUDIENCE_MAX_CHARS
 from server.knowledge.domain.audience_admission import (
     CONVERSATION_RE,
@@ -20,7 +21,9 @@ ACCOUNTABLE_MAX_CHARS = 320
 BOT_MAX_CHARS = 128
 
 
-class KnowledgeSourceAudienceBinding(BaseModel):
+# Closed: an unknown key is refused by name, since a misspelt `accountable` would make the
+# caller the accountable person.
+class KnowledgeSourceAudienceBinding(ClosedModel):
     """One group audience an enrolled bot answers under on the source."""
 
     group: str = Field(
@@ -48,7 +51,7 @@ class KnowledgeSourceAudienceBinding(BaseModel):
     )
 
 
-class KnowledgeSourceAudienceEnrolment(BaseModel):
+class KnowledgeSourceAudienceEnrolment(ClosedModel):
     """A bot enrolled on the source and the audiences it is bound to."""
 
     bot: str = Field(min_length=1, max_length=BOT_MAX_CHARS, description="The bot, by name.")

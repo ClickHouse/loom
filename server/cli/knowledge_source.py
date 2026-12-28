@@ -4911,13 +4911,14 @@ def _admission_given(args: argparse.Namespace) -> list[str]:
 
 def _routed_first(args: argparse.Namespace) -> int | None:
     """`update`'s exit status when it changes the derivation or the audience admission,
-    each given alone, or names a flag that qualifies an audience admission without one
-    (2); None for any other update."""
+    each given alone, or names a flag that qualifies a binding without one (2), clearing
+    them included, which names none; None for any other update."""
     if args.derivation is not None:
         return _derivation_update(args)
-    if args.audience_admission or args.no_audience_admission:
+    qualified = args.accountable is not None or args.host_enforced
+    if args.audience_admission or (args.no_audience_admission and not qualified):
         return _audience_update(args)
-    if args.accountable is not None or args.host_enforced or args.preview_sha256 is not None:
+    if qualified or args.preview_sha256 is not None:
         print(
             "--accountable, --host-enforced and --preview-sha256 go with --audience-admission",
             file=sys.stderr,

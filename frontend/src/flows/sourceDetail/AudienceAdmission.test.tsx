@@ -146,6 +146,23 @@ describe("Answer in team channels", () => {
     });
   });
 
+  // Fails when a binding the draft already holds is listed twice, which sends it twice and
+  // gives two rows the same key.
+  it("lists a binding added again once", async () => {
+    const user = userEvent.setup();
+    shown();
+    await user.type(screen.getByLabelText("Bot"), "helpdesk");
+    await user.type(screen.getByLabelText("Team (group:<id>)"), "support");
+    await user.type(screen.getByLabelText("Conversation id"), "C100");
+    await user.type(screen.getByLabelText("Accountable person"), "ada@example.com");
+    await user.click(screen.getByRole("button", { name: ADD_BINDING }));
+    expect(screen.getAllByRole("button", { name: /^Remove / })).toHaveLength(1);
+    answers = [PREVIEW];
+    await user.click(screen.getByRole("button", { name: CHECK_AUDIENCE }));
+    await settle();
+    expect(sent()[0]).toMatchObject({ audience_admission: KEPT, dry_run: true });
+  });
+
   // Fails when an observed source's check hides how many members present, or that the
   // accountable person does not; the CLI's dry run prints the same lines.
   it("shows on an observed source how many members present and whether the accountable person does", async () => {

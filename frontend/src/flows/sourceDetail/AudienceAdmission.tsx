@@ -20,6 +20,7 @@ import {
   HOST_ENFORCED_LABEL,
   presenceLines,
   rowComplete,
+  rowKey,
   rowLine,
   rowsOf,
   SAVE_AUDIENCE,
@@ -101,13 +102,13 @@ export function AudienceAdmission({
     }
   };
 
-  const field = (key: "bot" | "group" | "conversation" | "accountable", label: string, hint?: string) => (
+  const field = (key: "bot" | "group" | "conversation" | "accountable", label: string, described = false) => (
     <TextField
       id={`${id}${key}`}
       label={label}
       value={adding[key]}
       disabled={key === "conversation" && adding.host_enforced}
-      aria-describedby={hint ? `${id}${key}hint` : undefined}
+      aria-describedby={described ? `${id}${key}hint` : undefined}
       onChange={(value) => setAdding({ ...adding, [key]: value })}
     />
   );
@@ -121,10 +122,7 @@ export function AudienceAdmission({
       ) : (
         <ul className="divide-y divide-border">
           {rows.map((r, i) => (
-            <li
-              key={`${r.bot}|${r.group}|${r.conversation}|${r.accountable}`}
-              className="flex items-center gap-2 py-1.5 text-xs"
-            >
+            <li key={rowKey(r)} className="flex items-center gap-2 py-1.5 text-xs">
               <span className="min-w-0 flex-1 break-words">{rowLine(r)}</span>
               <Button
                 type="secondary"
@@ -142,7 +140,7 @@ export function AudienceAdmission({
         {field("bot", "Bot")}
         {field("group", "Team (group:<id>)")}
         {field("conversation", "Conversation id")}
-        {field("accountable", "Accountable person", ACCOUNTABLE_HINT)}
+        {field("accountable", "Accountable person", true)}
       </div>
       <p id={`${id}accountablehint`} className="text-xs text-text-muted">
         {ACCOUNTABLE_HINT}
@@ -158,7 +156,8 @@ export function AudienceAdmission({
         aria-disabled={!rowComplete(adding) || undefined}
         onClick={() => {
           if (!rowComplete(adding)) return;
-          edit([...rows, adding]);
+          // A binding the draft already holds is listed once.
+          if (!rows.some((r) => rowKey(r) === rowKey(adding))) edit([...rows, adding]);
           setAdding(EMPTY_ROW);
         }}
       >

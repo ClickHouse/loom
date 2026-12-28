@@ -4507,8 +4507,11 @@ per-item item.
   needs none.
 - **Each change is recorded.** The governance journal records each added binding as
   widening and each removed one as restrictive, naming the bot, group and conversation
-  and the accountable person only by a digest. The audit row names how many bots and
-  bindings, how many are host-enforced and a digest of the whole, never a person.
+  and the accountable person only by a digest. A digest of a login handle is reversed by
+  guessing the handle, so the field's record is sealed under the month's data key, as a
+  person's ids are ([governance journal](governance-journal.md#sealing)). The audit row
+  names how many bots and bindings, how many are host-enforced and a digest of the
+  whole, never a person.
 - **The enrolments live in the source's options.** A binding is added only once every
   live process keeps the key, since an older build's rewrite of the source would drop it
   ([rolling upgrades](rolling-upgrades.md), rule 1050); a removal, which such a rewrite
@@ -4517,10 +4520,15 @@ per-item item.
 - **A user erasure takes the accountable person's name.** It writes `<erased>` in place
   of the user wherever a binding names them as its accountable person, on every source
   of the org, under each namespace's sources lease, in the registry of the deployment's
-  authority (`knowledge_sources.forget_accountable`). The binding stays, so its admins
-  see that it lost its person, and admits nothing: `<erased>` names no person, and the
-  dry run counts no item for it (`accountable_erased`). Naming another person is an added
-  binding, which the confirm checks.
+  authority, and under the Postgres authority in the ClickHouse rows its first boot
+  copied (`knowledge_sources.forget_accountable`). Each older ClickHouse version that
+  still names them is then deleted: a merge would drop it, but none is promised. The
+  binding stays, so its admins see that it lost its person, and admits nothing:
+  `<erased>` names no person, and the dry run counts no item for it
+  (`accountable_erased`). Naming another person is an added binding, which the confirm
+  checks. A row whose stored admission does not read (a newer build's, or a corrupt
+  one) may name the user too: the step rewrites every row it reads and then fails, so a
+  run on a build that reads it reaches the rest.
   Under the Postgres authority the registry rows are heads, and the step runs again
   whenever the erasure is replayed after a restore.
 

@@ -468,6 +468,7 @@ async def lists_admitting(
     *,
     evidence: GroupEvidence,
     bound_s: int,
+    most: int,
 ) -> list[frozenset[str]] | None:
     """For each of `lists`, access lists of one source's copies (`key`: its mirror and
     source id, `evidence` its group evidence declaration), which of `people` (subjects or
@@ -476,8 +477,9 @@ async def lists_admitting(
     source's, `source_access.membership_bound_s`; 0 trusts none) and that the source's
     over-cap row does not hold back. Every person and owner is resolved in one batch and
     the groups are read once for every person (`_group_rows`); the judging, which grows
-    as people times lists, runs on a worker thread. It decides a count only: nothing is
-    served or recorded. None when the evidence could not be read."""
+    as the people times the lists and the group rows, runs on a worker thread. It decides
+    a count only: nothing is served or recorded. None when the evidence could not be read,
+    or when the judging would pass `most` steps."""
     wanted = list(dict.fromkeys(people))
     if not lists or not wanted:
         return [frozenset() for _ in lists]
@@ -496,31 +498,48 @@ async def lists_admitting(
     except Exception as e:  # noqa: BLE001 — unreadable evidence counts nothing: a preview
         log.warning("list check of org %s unread: %s", log_value(org), error_summary(e))
         return None
+    if len(wanted) * (len(lists) + len(rows)) > most:
+        return None
     owners = {o: r.subject for o in named if (r := identities.get(o)) is not None}
     at = source_access.now()
     return await asyncio.to_thread(
-        _lists_judged, evidence_of, wanted, identities, (rows, asked, owners), at, bound_s
+        _lists_judged, key, lists, wanted, identities, (rows, asked, owners), at, bound_s
     )
 
 
 def _lists_judged(
-    evidence: Sequence[_Evidence],
+    key: SourceKey,
+    lists: Sequence[AccessList],
     people: Sequence[str],
     identities: Mapping[str, ReaderIdentity | None],
     read: tuple[list[dict[str, Any]], list[_Group], Mapping[str, str]],
     at: datetime,
     bound_s: int,
 ) -> list[frozenset[str]]:
-    """`lists_admitting`'s judging, pure: for each of `evidence`, which of `people` it
-    admits, from the membership rows, the groups asked and the owners `read` holds."""
+    """`lists_admitting`'s judging, pure: for each of `lists`, all under the one source
+    `key`, which of `people` it admits, from the membership rows, the groups asked and
+    the owners `read` holds. A person's groups are judged once, for every list."""
     rows, asked, owners = read
     members = _Membership.of(rows, asked)
-    admitted: list[set[str]] = [set() for _ in evidence]
+    admitted: list[set[str]] = [set() for _ in lists]
     for person in people:
         reader = identities.get(person)
-        held = members.admitting(reader, at, bound_s) if reader is not None else {}
-        for i, item in enumerate(evidence):
-            if _admits_all([item], reader, held, owners):
+        if reader is None:
+            # A person not resolved: only a list open to anyone admits them.
+            for i, access in enumerate(lists):
+                if allows(access, subject=""):
+                    admitted[i].add(person)
+            continue
+        groups = frozenset(members.admitting(reader, at, bound_s).get(key, {}))
+        for i, access in enumerate(lists):
+            if allows(
+                access,
+                subject=reader.subject,
+                canonical_owner=owners.get(access.owner, ""),
+                emails=reader.emails,
+                domains=reader.domains,
+                groups=groups,
+            ):
                 admitted[i].add(person)
     return [frozenset(a) for a in admitted]
 

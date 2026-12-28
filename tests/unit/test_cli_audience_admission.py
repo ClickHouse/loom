@@ -146,6 +146,9 @@ def test_clearing_sends_no_enrolment(
         ["--preview-sha256", HASH],
         ["--audience-admission", "b=g@C1", "--pause"],
         ["--audience-admission", "b=g@C1", "--no-audience-admission"],
+        # Clearing names no binding for them to qualify.
+        ["--no-audience-admission", "--accountable", "ann"],
+        ["--no-audience-admission", "--host-enforced"],
         ["--audience-admission", "b=g@C1", "--dry-run", "--preview-sha256", HASH],
         ["--audience-admission", "b=g"],
         ["--derivation", "resume", "--audience-admission", "b=g@C1"],

@@ -2,7 +2,7 @@
 from a native row's options and an assigned row's history options, a value that does not
 read enrols no bot, a retired row and the namespace erasure keep none, an added binding
 widens, and the governance journal records a binding with its accountable person only
-by a digest. Pure: the columns are built and read back with no store."""
+by a digest, sealed. Pure: the columns are built and read back with no store."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from server.core import governance_fields as gf
+from server.core import governance_journal_store as journal_store
 from server.core.governance_fields import classify
 from server.knowledge.domain import audience_admission as admission
 from server.knowledge.domain.assigned_source import with_audience_admission, with_options
@@ -145,7 +146,7 @@ def _source_row(enrolments: tuple[Enrolment, ...]) -> dict[str, Any]:
 def test_an_added_binding_widens_the_journal_and_names_no_person() -> None:
     """Fails when a binding, which lets a bot read per-item copies under a group audience,
     changes with no record, or when its record names the accountable person, which the
-    journal outlives."""
+    journal outlives, or holds their digest unsealed."""
     rule = gf.GOVERNED_FIELDS[("loom.knowledge_sources", AUDIENCE_ADMISSION)]
     assert rule.json_path == ("options_json", AUDIENCE_ADMISSION)
     assert rule.since == admission.AUDIENCE_ADMISSION_MIGRATION
@@ -157,6 +158,11 @@ def test_an_added_binding_widens_the_journal_and_names_no_person() -> None:
     bot, group, conversation, host, digest = added.split("|")
     assert (bot, group, conversation, host) == ("desk-bot", "group:ops", "", "host_enforced")
     assert len(digest) == 16 and ANN not in added
+    # The digest is of a handle one could guess, so the journal seals the field's record.
+    record = {"record_id": "r-1", "body": {"widening": widened.widening}}
+    sealed = journal_store.seal_record(record, key=bytes(range(32)), period="2026-04")
+    assert sealed["body"]["widening"][AUDIENCE_ADMISSION].startswith("s1:2026-04:")
+    assert digest not in json.dumps(sealed)
     narrowed = classify(table, _source_row(both), _source_row(()))
     assert len(narrowed.restrictive[AUDIENCE_ADMISSION]["removed"]) == 2
     assert not narrowed.widening

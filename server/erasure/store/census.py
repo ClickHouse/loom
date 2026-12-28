@@ -1769,7 +1769,8 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     ),
     # The accountable person of an audience binding a namespace admin stored in a source's
     # options (a login handle): a user erasure writes `<erased>` in their place on every
-    # source of the org, and the binding stays and admits nothing; rewritten, not counted.
+    # source of the org, and the binding stays and admits nothing; the live versions
+    # rewritten and the older ones that name them deleted, not counted.
     "knowledge_sources.forget_accountable": ("loom.knowledge_sources",),
     # The requester of a source removal and the admins who wrote, confirmed or removed a
     # source's rules and changes, on the namespace-axis tables `knowledge_sources.retire`

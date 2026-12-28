@@ -25,6 +25,7 @@ from typing import Any, Final
 
 from server.auth import authz, reach, reader_identity, scim
 from server.auth.context import current_auth
+from server.auth.reader_identity import ReaderIdentity
 from server.core import request_work
 from server.core.ch import sequential_reads
 from server.core.diagnostics import private_work
@@ -59,8 +60,9 @@ from server.settings import settings
 # not a setting: the distinct access lists one dry run judges, past which it counts no copy
 LISTS_MAX: Final = 5_000
 # not a setting: the judgements one dry run makes, its lists times the people, the group
-# members and the bindings it judges them for, past which it counts no copy: the CPU one
-# admin's check spends on a replica
+# members and the bindings it judges them for, and apart its people times the lists and
+# the group rows the list check reads (`item_check.lists_admitting`), past which it counts
+# no copy: the CPU one admin's check spends on a replica
 JUDGED_MAX: Final = 2_000_000
 _FIELD: Final = "audience_admission"
 # A chat source's channel statuses that say the conversation is not private: a public
@@ -170,15 +172,16 @@ async def resolve(
     src: KnowledgeSource, sent: Sequence[KnowledgeSourceAudienceEnrolment], *, preview: bool
 ) -> Resolved:
     """The enrolments `sent` stores on `src`, normalized (`admission.normalized`), each
-    bot with at most MAX_BINDINGS bindings, and with `preview` each conversation's state,
-    else only the added bindings', which alone can refuse. An added binding's bot is an
-    active bot of the source's org (422 `bot_unknown`), its accountable person an active
-    Loom person of the org, stored by login handle (422 `binding_incomplete`), and its
-    conversation one a private chat source of the collection holds and does not report
-    public or a group conversation (422 `conversation_not_private`;
-    `conversation_unverified` when no private chat source holds it). A binding the source
-    holds as sent is not checked again."""
+    bot with at most MAX_BINDINGS bindings (422 `too_many_bindings`, before any read), and
+    with `preview` each conversation's state, else only the added bindings', which alone
+    can refuse. An added binding's bot is an active bot of the source's org (422
+    `bot_unknown`), its accountable person an active Loom person of the org, stored by
+    login handle (422 `binding_incomplete`), and its conversation one a private chat
+    source of the collection holds and does not report public or a group conversation
+    (422 `conversation_not_private`; `conversation_unverified` when no private chat source
+    holds it). A binding the source holds as sent is not checked again."""
     bindings = _sent(sent, reader_identity.reader_subject(current_auth()))
+    _require_within_bound(bindings)
     held = admission.pairs(src.audience_admission)
     added = [(bot, b) for bot, b in bindings if (bot, b) not in held]
     for bot in sorted({bot for bot, _ in added}):
@@ -193,13 +196,22 @@ async def resolve(
         Enrolment(bot, (replace(b, accountable=persons.get(b.accountable, b.accountable)),))
         for bot, b in bindings
     )
-    if crowded := [e.bot for e in enrolments if len(e.bindings) > admission.MAX_BINDINGS]:
+    return Resolved(enrolments, {c: state for c, (state, _) in conversations.items()})
+
+
+def _require_within_bound(bindings: Iterable[tuple[str, Binding]]) -> None:
+    """Refuse a bot that holds more than MAX_BINDINGS bindings as sent, its entries merged,
+    before any read: resolving an accountable person to their handle only merges two
+    spellings of one person, so the bound holds of what is stored too. 422
+    `too_many_bindings`."""
+    held = admission.normalized(Enrolment(bot, (b,)) for bot, b in bindings)
+    if crowded := [e.bot for e in held if len(e.bindings) > admission.MAX_BINDINGS]:
         raise ValidationError(
             f"bot {shown(crowded[0])} holds at most {admission.MAX_BINDINGS} bindings on a "
             "source, across every entry that names it",
+            reason="too_many_bindings",
             field=_FIELD,
         )
-    return Resolved(enrolments, {c: state for c, (state, _) in conversations.items()})
 
 
 async def _require_bot(org: str, name: str) -> None:
@@ -213,22 +225,33 @@ async def _require_bot(org: str, name: str) -> None:
 async def _accountable(org: str, spellings: Iterable[str]) -> dict[str, str]:
     """Each of `spellings` -> the login handle of the active person it names: an account
     of the org with a verified address, none of whose addresses SCIM deactivated. Any
-    other answers 422 `binding_incomplete`; a directory that cannot be read refuses."""
-    out: dict[str, str] = {}
-    for spelling in sorted(set(spellings)):
-        # The word a user erasure writes in a person's place names no one.
-        erased = spelling == admission.ERASED
-        identity = None if erased else await reader_identity.resolve_reader(org, spelling)
-        if (
-            identity is None
-            or not identity.emails
-            or await scim.any_deactivated(sorted(identity.emails), org=org)
-        ):
-            raise _incomplete(
-                f"accountable person {shown(spelling)} is no active Loom person of the org"
-            )
-        out[spelling] = identity.subject
-    return out
+    other answers 422 `binding_incomplete`; a directory that cannot be read refuses. The
+    spellings resolve in one batch and their addresses are checked together; only a
+    deactivated one is looked for person by person, to name them."""
+    wanted = sorted(set(spellings))
+    if not wanted:
+        return {}
+    # The word a user erasure writes in a person's place names no one.
+    asked = [s for s in wanted if s != admission.ERASED]
+    found = await reader_identity.resolve_readers(org, asked) if asked else {}
+    people: dict[str, ReaderIdentity] = {}
+    for spelling in wanted:
+        identity = found.get(spelling)
+        if identity is None or not identity.emails:
+            raise _not_active(spelling)
+        people[spelling] = identity
+    emails = sorted({e for p in people.values() for e in p.emails})
+    if await scim.any_deactivated(emails, org=org):
+        for spelling, identity in people.items():
+            if await scim.any_deactivated(sorted(identity.emails), org=org):
+                raise _not_active(spelling)
+        # Reactivated between the two reads: refused all the same, never let through.
+        raise _incomplete("an accountable person is no active Loom person of the org")
+    return {spelling: identity.subject for spelling, identity in people.items()}
+
+
+def _not_active(spelling: str) -> ValidationError:
+    return _incomplete(f"accountable person {shown(spelling)} is no active Loom person of the org")
 
 
 def _conversation_refused(conversation: str, reason: str) -> ValidationError:
@@ -475,6 +498,7 @@ async def _counted(
             people,
             evidence=src.group_evidence,
             bound_s=bound_s,
+            most=JUDGED_MAX,
         )
     if admitted is None:
         return None

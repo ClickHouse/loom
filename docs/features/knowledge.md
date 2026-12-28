@@ -4497,6 +4497,7 @@ BOT=GROUP@CONVERSATION` from the CLI ([headless bots](../guides/headless-bots.md
 | 422 `binding_incomplete`                  | a binding names neither a conversation nor `host_enforced`, or its accountable person is cleared or not an active Loom person of the org                |
 | 422 `binding_conflict`                    | a binding names a conversation and `host_enforced`                                                                                                      |
 | 422 `binding_not_group`                   | the audience is not a group                                                                                                                             |
+| 422 `too_many_bindings`                   | a bot holds more than 50 bindings on the source, across every entry that names it                                                                       |
 | 422 `bot_unknown`                         | no active bot of the org has the name                                                                                                                   |
 | 422 `conversation_not_private`            | a chat source reports the conversation public, joinable or a group conversation                                                                         |
 | 422 `conversation_unverified`             | no chat source of the collection that reads private channels holds the conversation                                                                     |
@@ -4526,8 +4527,9 @@ when a source holds more distinct lists, or its mirror more rows
 (`LOOM_KNOWLEDGE_SOURCE_READS_AS_COUNT_MAX_ROWS_TO_READ`), than one dry run judges.
 `knowledge.source.inspect` shows the stored enrolments to the namespace's admins. A user
 erasure writes `<erased>` in place of the accountable person it erases, on every source of
-the org: the binding stays and admits nothing (`accountable_erased` in its dry run), and
-naming another person is an added binding. This release stores and previews
+the org, and deletes the older versions of the registry's rows that still name them: the
+binding stays and admits nothing (`accountable_erased` in its dry run), and naming
+another person is an added binding. This release stores and previews
 enrolments; a read under a group audience still serves no per-item item
 ([security](../architecture/security.md#per-item-content-under-an-audience-bound-to-a-bot)).
 

@@ -121,6 +121,12 @@ def parse(value: object) -> tuple[Enrolment, ...] | None:
     return normalized(out)
 
 
+def names_accountable(enrolments: Iterable[Enrolment], spellings: Collection[str]) -> bool:
+    """Whether a binding of `enrolments` names one of the lower-cased `spellings` as its
+    accountable person."""
+    return any(b.accountable.lower() in spellings for e in enrolments for b in e.bindings)
+
+
 def accountable_erased(
     enrolments: Iterable[Enrolment], spellings: Collection[str]
 ) -> tuple[Enrolment, ...]:
@@ -160,6 +166,7 @@ __all__ = [
     "Binding",
     "Enrolment",
     "accountable_erased",
+    "names_accountable",
     "normalized",
     "pairs",
     "parse",

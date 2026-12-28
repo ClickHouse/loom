@@ -504,7 +504,8 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
     # (`audience_admission.AUDIENCE_ADMISSION`): an added binding lets its bot read the
     # source's per-item copies under the audience, so it widens, and a removed one
     # restricts. A binding is recorded by its bot, group and conversation, and its
-    # accountable person only by a digest.
+    # accountable person only by a digest, which a guessed handle would reverse: the
+    # field's record is sealed (`governance_journal.SEALED_KEYS`).
     ("loom.knowledge_sources", "audience_admission"): FieldRule(
         "set_diff",
         "namespace",
@@ -1609,7 +1610,8 @@ def members(rule: FieldRule, value: Any) -> set[str]:
 
 def _binding_member(bot: Any, binding: Mapping[str, Any]) -> str:
     """A binding as its record names it: bot, group, conversation ('' with
-    `host_enforced`) and a digest of the accountable person, never the person."""
+    `host_enforced`) and a digest of the accountable person, never the person; the
+    journal seals the field's record, since the digest is of a handle one could guess."""
     host = "host_enforced" if binding.get("host_enforced") is True else ""
     accountable = _digest(str(binding.get("accountable") or ""))[:16]
     parts = (bot, binding.get("group"), binding.get("conversation"), host, accountable)

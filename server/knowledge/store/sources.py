@@ -1821,17 +1821,22 @@ def _row(src: KnowledgeSource, raw: dict[str, str]) -> dict[str, Any]:
 
 
 # A row whose stored options hold an audience admission, whose bindings name their
-# accountable people, or also a reads_as mapping, whose principals name people: a native
-# row's own options, or a worker row's history options, the same column.
+# accountable people: a native row's own options, or a worker row's history options, the
+# same column. `_NAMES_PEOPLE` also matches a reads_as mapping, whose principals name
+# people.
 _HOLDS_ADMISSION = f"JSONHas(options_json, '{AUDIENCE_ADMISSION}')"
-_HOLDS_MAPPING = f"(JSONHas(options_json, '{READS_AS}') OR {_HOLDS_ADMISSION})"
+_NAMES_PEOPLE = f"(JSONHas(options_json, '{READS_AS}') OR {_HOLDS_ADMISSION})"
 
 
-async def admission_holders(org: str, *, ch: _CHClient | None = None) -> list[KnowledgeSource]:
+async def admission_holders(
+    org: str, *, frozen: bool = False, ch: _CHClient | None = None
+) -> list[KnowledgeSource]:
     """Every row of the org, active or not, whose options hold an audience admission, in
-    the registry: a user erasure's listing of the bindings that may name the user. A
-    decision statement, read in sequence: a row it misses keeps the person."""
-    if pg.enabled():
+    the registry, or with `frozen` the ClickHouse rows the first boot copied under the
+    Postgres authority (the module docstring): a user erasure's listing of the bindings
+    that may name the user. A decision statement, read in sequence: a row it misses keeps
+    the person."""
+    if pg.enabled() and not frozen:
         return [_source(r) for r in await pg_sources.admission_rows(org)]
     with decision_reads(), sequential_reads():
         rows = await (ch or _default_client()).query_all(
@@ -1842,16 +1847,19 @@ async def admission_holders(org: str, *, ch: _CHClient | None = None) -> list[Kn
     return [_source(r) for r in rows]
 
 
-async def write_erased(rows: Sequence[KnowledgeSource], *, ch: _CHClient | None = None) -> None:
+async def write_erased(
+    rows: Sequence[KnowledgeSource], *, frozen: bool = False, ch: _CHClient | None = None
+) -> None:
     """A user erasure's rewrite of `rows` (`domain.accountable_forgotten`), read under the
     sources lease of their namespace the caller holds, each a new version in the
-    registry: a worker row's history bytes as read but for its options. Outside the
-    governance journal, as the retirement's rows (`_retire_where`): an erasure is no
-    governance change."""
+    registry, or with `frozen` in ClickHouse beside the Postgres authority, whose rows
+    there no writer but the erasure steps reaches: a worker row's history bytes as read
+    but for its options. Outside the governance journal, as the retirement's rows
+    (`_retire_where`): an erasure is no governance change."""
     written = [_row(s, _erased_columns(s)) for s in rows]
     if not written:
         return
-    if pg.enabled():
+    if pg.enabled() and not frozen:
         for row in written:
             await pg_sources.upsert(row)
         return
@@ -1869,11 +1877,11 @@ def _erased_columns(src: KnowledgeSource) -> dict[str, str]:
 async def retire_frozen(org: str, namespaces: list[str], *, ch: _CHClient | None = None) -> int:
     """In Postgres mode, the namespace erasure's ClickHouse leg: each row of `namespaces`
     the first boot copied into Postgres and left here that is still active or holds a
-    credential or a reads_as mapping, written retired (`domain.retired`) as on a
-    ClickHouse-only deployment, so a Postgres restore that copies them again finds them
-    retired. How many."""
+    credential, a reads_as mapping or an audience admission, written retired
+    (`domain.retired`) as on a ClickHouse-only deployment, so a Postgres restore that
+    copies them again finds them retired. How many."""
     sealed = "credential_enc != '' OR secret_enc != '' OR approval_enc != ''"
-    return await _retire_where(org, namespaces, f"(active OR {sealed} OR {_HOLDS_MAPPING})", ch=ch)
+    return await _retire_where(org, namespaces, f"(active OR {sealed} OR {_NAMES_PEOPLE})", ch=ch)
 
 
 async def retire_mapped(org: str, namespaces: list[str], *, ch: _CHClient | None = None) -> int:
@@ -1881,7 +1889,7 @@ async def retire_mapped(org: str, namespaces: list[str], *, ch: _CHClient | None
     inactive row of `namespaces` whose options still hold a reads_as mapping or an
     audience admission, as a build that does not know the key leaves the row of an
     assigned source it retires, written retired (`domain.retired`). How many."""
-    return await _retire_where(org, namespaces, f"NOT active AND {_HOLDS_MAPPING}", ch=ch)
+    return await _retire_where(org, namespaces, f"NOT active AND {_NAMES_PEOPLE}", ch=ch)
 
 
 async def _retire_where(

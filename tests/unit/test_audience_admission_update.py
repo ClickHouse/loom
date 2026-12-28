@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
+import pydantic
 import pytest
 
 from server.auth import authz, machines, reader_identity, scim
@@ -170,7 +171,7 @@ def world(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> _World:
         return w.people.get(subject.strip().lower())
 
     async def resolve_readers(org: str, subjects: Any, **_: Any) -> dict[str, Any]:
-        return {s: w.people.get(s) for s in subjects}
+        return {s: w.people.get(s.strip().lower()) for s in subjects}
 
     async def any_deactivated(emails: list[str], *, org: str) -> bool:
         return bool(w.deactivated.intersection(emails))
@@ -348,6 +349,48 @@ def test_the_accountable_person_is_active_and_stored_by_handle(world: _World) ->
     assert _reason(e) == "binding_incomplete" and "the caller is no person" in str(e)
 
 
+def test_the_accountable_people_resolve_in_one_read_and_are_checked_together(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when each accountable person costs reads of their own, which the confirm
+    runs under the sources lease: the people resolve in one batch and their addresses are
+    checked in one read, and only a deactivated one is looked for person by person, to
+    name them."""
+    asked: list[list[str]] = []
+    checked: list[list[str]] = []
+
+    async def resolve_readers(org: str, subjects: Any, **_: Any) -> dict[str, Any]:
+        asked.append(list(subjects))
+        return {s: world.people.get(s) for s in subjects}
+
+    async def any_deactivated(emails: list[str], *, org: str) -> bool:
+        checked.append(emails)
+        return bool(world.deactivated.intersection(emails))
+
+    monkeypatch.setattr(reader_identity, "resolve_readers", resolve_readers)
+    monkeypatch.setattr(reader_identity, "resolve_reader", AsyncMock(side_effect=AssertionError))
+    monkeypatch.setattr(scim, "any_deactivated", any_deactivated)
+    teams = [_binding(group=f"group:t{i}", accountable=p) for i, p in enumerate((CY, ANN, BO))]
+    _run(_admit(*teams, dry_run=True))
+    assert asked[0] == [ANN, BO, CY] and checked == [[ANN, BO, CY]]
+    asked.clear(), checked.clear()
+    world.deactivated.add(BO)
+    e = _refusal(_admit(*teams, dry_run=True))
+    assert _reason(e) == "binding_incomplete" and BO in str(e) and ANN not in str(e)
+    assert asked == [[ANN, BO, CY]] and checked == [[ANN, BO, CY], [ANN], [BO]]
+
+
+def test_an_unknown_key_of_a_binding_is_refused_by_name() -> None:
+    """Fails when a misspelt key of a binding or an enrolment is dropped: a binding sent
+    with `acountable` would name the caller as its accountable person."""
+    binding = {"group": "group:eng", "conversation": "C0ENG", "acountable": ANN}
+    with pytest.raises(pydantic.ValidationError, match="acountable"):
+        _update(audience_admission=[{"bot": BOT, "bindings": [binding]}])
+    enrolment = {"bot": BOT, "bindings": [_binding().model_dump()], "bindngs": []}
+    with pytest.raises(pydantic.ValidationError, match="bindngs"):
+        _update(audience_admission=[enrolment])
+
+
 def test_a_held_binding_is_kept_without_its_checks(world: _World) -> None:
     """Fails when a binding the source holds is checked again, so the removal of another
     is refused once its person leaves or its conversation turns public."""
@@ -469,8 +512,12 @@ def test_a_bot_holds_the_most_bindings_across_every_entry_that_names_it(world: _
         ]
         return KnowledgeSourceAudienceEnrolment(bot=BOT, bindings=bindings)
 
+    # Refused before any read: no bot is looked up.
+    bots, world.bots = world.bots, {}
     e = _refusal(_update(audience_admission=[entry(0), entry(30)], dry_run=True))
     assert e.status_code == 422 and "at most 50 bindings" in str(e)
+    assert _reason(e) == "too_many_bindings"
+    world.bots = bots
     # The same bindings sent twice are one each.
     shown = _run(_update(audience_admission=[entry(0), entry(0)], dry_run=True))
     assert len(shown.audience_admission.bindings) == 30
@@ -593,11 +640,11 @@ def test_on_an_assigned_source_it_is_kept_in_its_history_options(
     async def bot_row(name: str) -> Any:
         return {"org": assigned.ORG, "isolates_contexts": True}
 
-    async def resolve_reader(org: str, subject: str, **_: Any) -> ReaderIdentity | None:
-        return _person(subject)
+    async def resolve_readers(org: str, subjects: Any, **_: Any) -> dict[str, Any]:
+        return {s: _person(s) for s in subjects}
 
     monkeypatch.setattr(authz, "bot_row", bot_row)
-    monkeypatch.setattr(reader_identity, "resolve_reader", resolve_reader)
+    monkeypatch.setattr(reader_identity, "resolve_readers", resolve_readers)
     monkeypatch.setattr(scim, "any_deactivated", AsyncMock(return_value=False))
     host = [
         KnowledgeSourceAudienceEnrolment(

@@ -103,6 +103,14 @@ export function sentOf(rows: readonly AudienceRow[]): AudienceEnrolmentSent[] {
   return [...byBot].map(([bot, bindings]) => ({ bot, bindings }));
 }
 
+/** A row's identity, as the update reads it: two rows with the same key are one binding,
+ *  so the draft holds each once. */
+export function rowKey(r: AudienceRow): string {
+  const group = r.group.trim().startsWith("group:") ? r.group.trim() : `group:${r.group.trim()}`;
+  const where = r.host_enforced ? "host_enforced" : r.conversation.trim();
+  return [r.bot.trim(), group, where, r.accountable.trim()].join("|");
+}
+
 /** Whether a row names what a binding needs: a bot, a group and a conversation unless its
  *  host keeps the answers. */
 export function rowComplete(r: AudienceRow): boolean {

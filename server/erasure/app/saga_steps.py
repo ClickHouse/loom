@@ -82,6 +82,7 @@ from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_held as held_steps
 from server.erasure.store import steps_index_vectors as index_vector_steps
 from server.erasure.store import steps_item_links as item_link_steps
+from server.erasure.store import steps_knowledge_sources as source_version_steps
 from server.erasure.store import steps_labels as label_steps
 from server.erasure.store import steps_ledgers as ledger_steps
 from server.erasure.store import steps_lineage as lineage_steps
@@ -1453,11 +1454,20 @@ async def _step_forget_collection_owner_by_user(org: str, user_id: str) -> int:
 async def _step_forget_accountable_by_user(org: str, user_id: str) -> int:
     """The user as the accountable person of an audience binding on any source of the org,
     found by their spellings: `<erased>` in their place, in the registry of the
-    deployment's authority, under each namespace's sources lease
-    (`sources.forget_accountable`). The bindings stay and admit nothing. Under the
-    Postgres authority the registry is a head, which a Postgres restore takes back: the
-    step marks nothing in the ledger row, so it runs whenever the erasure does."""
-    return await forget_accountable(org, await folded_spellings(org, user_id))
+    deployment's authority, under each namespace's sources lease, and in the ClickHouse
+    rows a first boot under the Postgres authority copied (`sources.forget_accountable`);
+    then each older ClickHouse version that still names them deleted. The bindings stay
+    and admit nothing. A row whose audience admission does not read (a newer build's, or
+    a corrupt one) may name them too: the step rewrites and deletes all it reads, then
+    fails, so a run on a build that reads it reaches the rest. Under the Postgres
+    authority the registry is a head, which a Postgres restore takes back: the step marks
+    nothing in the ledger row, so it runs whenever the erasure does."""
+    spellings = await folded_spellings(org, user_id)
+    rewritten, unread = await forget_accountable(org, spellings)
+    deleted = await source_version_steps.delete_replaced_accountable(org, spellings)
+    if unread:
+        raise ValueError(f"{unread} audience admissions did not read")
+    return rewritten + deleted
 
 
 async def _step_rewrite_org_identity_members_by_user(org: str, user_id: str) -> int:

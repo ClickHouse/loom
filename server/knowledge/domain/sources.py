@@ -1629,9 +1629,9 @@ def accountable_forgotten(
     lower-cased `spellings` as a binding's accountable person: `audience_admission.ERASED`
     in their place, in the field and, for a worker row, in its history options; the
     bindings stay and admit nothing. None when no binding names them."""
-    enrolments = audience_admission.accountable_erased(src.audience_admission, spellings)
-    if enrolments == src.audience_admission:
+    if not audience_admission.names_accountable(src.audience_admission, spellings):
         return None
+    enrolments = audience_admission.accountable_erased(src.audience_admission, spellings)
     row = replace(src, audience_admission=enrolments)
     if (history := src.worker_history) is not None:
         options = with_option(
