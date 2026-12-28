@@ -478,7 +478,7 @@ def test_error_message_with_marks_it_can_pair_keeps_the_words_between_them() -> 
     assert doubled == "'…' cannot read '…'; cannot fork from it"
 
 
-def test_a_validation_message_it_cannot_pair_ends_the_text_of_the_errors_after_it() -> None:
+def test_a_validation_message_it_cannot_pair_ends_the_row_at_the_whole_texts_first_mark() -> None:
     """The bound reads the joined text of a request's validation errors as one line. Fails
     when the row keeps an error that stands after a message whose marks do not pair, or
     text after the first mark of an error before it."""

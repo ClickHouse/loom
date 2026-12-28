@@ -1061,7 +1061,7 @@ _MAX_ERROR_CHARS = 200
 # word, and no quote mark. Two word characters stand before it, or a digit, or the word
 # "I", so the mark after a one-letter string prefix (b'…') is not one. A value quoted
 # directly after such characters reads the same way where it starts as a word ends, so a
-# message puts a space or punctuation before the mark that opens a value.
+# message puts a character that is no word character before the mark that opens a value.
 _IN_A_WORD = r"(?:(?<=\w{2}')|(?<=[\dI]'))(?=(?:s|t|d|m|re|ve|ll)\b)"
 # A quoted span: two marks of one kind, read left to right. A single mark opens a span
 # only where no word character stands before it, so neither a word's apostrophe nor the
