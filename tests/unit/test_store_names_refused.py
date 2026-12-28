@@ -780,7 +780,7 @@ _MIRROR_ONLY = {
     # source mirrors into that live mirror
     "server/knowledge/app/media_sources.py",
     # a copy row's access set is that of its document's access list, which is stored only
-    # in a mirror
+    # in a mirror; a code store holds no document
     "server/knowledge/app/mirror_access_sets.py",
     "server/knowledge/app/mirrors.py",
     "server/knowledge/app/private_sync.py",

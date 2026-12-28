@@ -284,6 +284,7 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
         "reach.admits",
         "bot_view.view_for",
         "row_reach",
+        "named_requests",
     )
     # audit.reads authorizes where it builds the scope its pages read,
     # memory.apply_everywhere where it resolves the head it revises,
@@ -294,9 +295,8 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
     # delegation.revoke in the function that tells who the caller revokes as,
     # memory.get_by_id in the handler its op calls for the code state,
     # memory.instructions_plan in the function its handler runs under the per-item ceiling,
-    # assistant.feedback.submit in the function that reads the run's answer row,
-    # memory.publish_request in the function that reads the row as the caller does, and
-    # memory.publish_decline in the writer check each request naming the caller is kept by.
+    # assistant.feedback.submit in the function that reads the run's answer row, and
+    # memory.publish_request in the function that reads the row as the caller does.
     from server.assistant.app import feedback
     from server.erasure.app import handlers as erasure_handlers
     from server.identity.app import credentials, delegation
@@ -306,7 +306,6 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
     from server.memory.app import (
         apply_everywhere,
         decision_review,
-        disclosure,
         instructions_plan,
         publish_requests,
     )
@@ -326,7 +325,6 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
         "memory.get_by_id": memory_handlers.handle_memory_get_by_id,
         "memory.instructions_plan": instructions_plan._instructions_plan,
         "memory.publish_request": publish_requests._own_kept_row,
-        "memory.publish_decline": disclosure.writes_target,
     }
     for name in _ROW_SCOPED:
         src = inspect.getsource(gated_in.get(name, _op(name).handler))
