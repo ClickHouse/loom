@@ -546,7 +546,10 @@ on any write. A request that names a trace and no class stores the class that tr
 gives any write, not the stored one, so no row holds a trace beside the class of
 another. With a resource id it keeps, the pin keeps the row's grade and evidence, such
 as a `cited` row's references; a pin that names a resource id sets them as any write
-does. A pin of another value and a `memory.set` store what their request says.
+does. The pin restates the live value when it sends the value as it was written or as a
+read serves it: a read can serve an object without its null members and empty objects,
+and a whole float as an integer. A pin of another value and a `memory.set` store what
+their request says.
 
 `actor` names who wrote the value a version holds. A write of a value stores its caller:
 `memory.set`, `memory.pin`, `memory.bulk_set`, `memory.amend`, and a caller's

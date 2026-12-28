@@ -5,11 +5,13 @@ request says."""
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
 
 from server.core.errors import ValidationError
+from server.core.hashing import served_content_sha256
 from server.knowledge.domain import citation_pointer
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.app import write as write_mod
@@ -142,6 +144,22 @@ async def test_a_pin_of_the_live_value_keeps_the_rows_source(
     assert _moved(before, after) == PIN_MOVES
     # The write's receipt names the class the row stores.
     assert recorded.audit[-1]["subject"]["source_class"] == stored
+
+
+async def test_a_pin_of_the_value_as_a_read_serves_it_keeps_the_rows_source(
+    store: MemoryStore,
+) -> None:
+    """A ClickHouse read serves an object without its null members, so the value a
+    caller reads and pins has another hash than the text the row stores."""
+    written, served = {"day": "Friday", "until": None}, {"day": "Friday"}
+    before = await _stored(store, RULE, value=written, **COPY)
+    # The store double serves a row's stored text: set it to what the read serves.
+    store.versions[-1]["value"] = json.dumps(served)
+    assert before["content_sha256"] != served_content_sha256(served)
+    await handle_memory_pin(_input(value=served))
+    after = _head(store)
+    assert json.loads(after["value"]) == served
+    assert _source(after) == (RULE, "imported", "doc-1")
 
 
 async def test_a_pin_that_names_a_class_stores_it_and_keeps_the_rest(store: MemoryStore) -> None:

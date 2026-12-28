@@ -1294,9 +1294,14 @@ def _stored_support(w: _SetWrite) -> dict[str, str]:
 
 
 def _restating_pin(w: _SetWrite) -> bool:
-    """Whether the write is a memory.pin (`MemorySetInput._pin_op`) that restates the
-    version the request is served."""
-    return w.existing is not None and w.restated and getattr(w.input, "_pin_op", False)
+    """Whether the write is a memory.pin (`MemorySetInput._pin_op`) of the value the
+    version the request is served holds: as it was written (`_SetWrite.restated`), or as
+    a read serves it (`served_sha256`), which is what a caller that pins a memory it read
+    sends back. On ClickHouse a read serves an object without its null members and empty
+    objects, and a whole float as an integer, so the two hashes of such a value differ."""
+    if w.existing is None or not getattr(w.input, "_pin_op", False):
+        return False
+    return w.restated or w.new_sha == served_sha256(w.existing)
 
 
 async def _pin_maker(input: MemorySetInput) -> str:
