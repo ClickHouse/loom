@@ -6098,7 +6098,7 @@ class KnowledgeSourceWorkerAssignOutput(AudienceEcho):
     )
 
 
-class KnowledgeSourceWorkerAssignPreviewInput(PerItemInput, WorkerAssignFields):
+class KnowledgeSourceWorkerAssignPreviewInput(PerItemInput, WorkerAssignFields, AudienceInput):
     """Preview an assignment of a document source to a worker subject and write nothing.
     Send the exact input of knowledge.source.worker_assign: the call makes every check
     the assignment makes, answers the refusal the assignment would, and otherwise says
@@ -6110,7 +6110,7 @@ class KnowledgeSourceWorkerAssignPreviewInput(PerItemInput, WorkerAssignFields):
     assignment makes every check again."""
 
 
-class KnowledgeSourceWorkerAssignPreviewOutput(BaseModel):
+class KnowledgeSourceWorkerAssignPreviewOutput(AudienceEcho):
     # The source's name as the assignment would store it.
     name: str
     # The stored source's id when the assignment would change it or leave it as it is;

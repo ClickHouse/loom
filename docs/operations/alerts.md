@@ -2831,8 +2831,12 @@ within that bound, so those presenters count for none of its items until their n
 complete listing; the copies answer no read in this build.
 The sync pass publishes `loom.knowledge.observed_stale`, by kind, the largest such share
 among the sources whose turns run in that process; the label names the kind alone, never a
-source, an org or a person. A source whose turns stop running publishes no share, so this
-alert does not fire for it: [LoomSourceSyncBehind](#loomsourcesyncbehind) does.
+source, an org or a person. A paused source, and one whose turns another process now runs,
+leave that process's share at its next pass. A source whose turns are held keeps its last
+share for three times the sum of `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` and
+`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`, 75 minutes at the defaults, so this alert
+can still fire for it; then it publishes none, and
+[LoomSourceSyncBehind](#loomsourcesyncbehind) covers it.
 
 First step: `loom knowledge source inspect`, as an administrator of the source's namespace,
 answers `observed` with its `presenters`, `stale`, `waiting` and `in_progress` counts, its

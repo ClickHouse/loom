@@ -18185,6 +18185,8 @@ export interface KnowledgeSourceWorkerAssignOutput {
 }
 
 export interface KnowledgeSourceWorkerAssignPreviewInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
   /** The org. */
   org: string;
   /** The namespace the copies live in: the agent's own, or a shared one for a subject that is no agent's. */
@@ -18275,6 +18277,7 @@ export interface WorkerSpecDataSet {
 }
 
 export interface KnowledgeSourceWorkerAssignPreviewOutput {
+  audience?: string | null;
   name: string;
   source_id?: string;
   created: boolean;

@@ -23,7 +23,7 @@ import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
 
 from scripts.codegen import content_schema
-from server.core import bm25, ch
+from server.core import bm25, ch, ch_params
 from server.knowledge.app import bm25 as knowledge_bm25
 from server.knowledge.app import content_bm25, content_recount
 from server.knowledge.domain import content_postings as postings
@@ -453,6 +453,8 @@ class Recount:
         self.since: list[int] = []
         # The max_execution_time each range read is sent with.
         self.deadlines: list[Any] = []
+        # The read bound each of the pass's other reads runs under, by its name.
+        self.bounds: list[tuple[str, float]] = []
         self.now = 0.0
         self.stale = False
         monkeypatch.setattr(
@@ -502,11 +504,16 @@ class Recount:
     async def marks(self, c: int) -> list[store.Mark]:
         return self.marked[c]
 
+    def bound(self, read: str) -> None:
+        self.bounds.append((read, ch.class_timeout_s("read")))
+
     async def now_ms(self, c: int) -> int:
         """The shard's clock runs 1,000 s ahead of the fake one, in milliseconds."""
+        self.bound("now_ms")
         return round((1_000 + self.now) * 1000)
 
     async def plan(self, c: int, org_id: int, ns_id: int, span: int) -> store.Plan:
+        self.bound("plan")
         return store.Plan(self.postings[ns_id], dict(self.heavy[ns_id]))
 
     async def recount(
@@ -536,6 +543,7 @@ class Recount:
 
     async def written_since(self, c: int, org_id: int, ns_id: int, since_ms: int) -> bool:
         """Each check starts here: it takes the next of the namespace's written keys."""
+        self.bound("written_since")
         self.since.append(since_ms)
         found = self.written.get(ns_id, [set()])
         self.checked = found.pop(0) if len(found) > 1 else found[0]
@@ -544,6 +552,7 @@ class Recount:
     async def touched(
         self, c: int, org_id: int, ns_id: int, keys: list[tuple[int, int]], since_ms: int
     ) -> set[tuple[int, int]]:
+        self.bound("touched")
         self.sent.append(("touched", ns_id, sorted(keys)))
         return self.checked & set(keys)
 
@@ -965,13 +974,16 @@ async def test_one_namespace_failing_stops_neither_the_others_nor_the_pass(
     assert ("clear", 3) in fake.sent and ("clear", 2) not in fake.sent
     assert result.recounted == 1 and ctx.count == 1
     assert json.loads(ctx.cursor) == {"after": [1, 1, 3], "sweeps": []}
-    # A namespace marked since, past the last one read, has its turn first; with no time
-    # for more, the pass after starts at the failing one.
+    # A namespace marked since, past the last one read, has its turn first. With 6 s left,
+    # its 1 s read and the 5 s settle wait leave no time for more: the pass does not plan
+    # the failing one, and the pass after starts at it.
     fake.marked[1] = [_mark(2), _mark(5)]
     fake.state[5], fake.postings[5], fake.heavy[5] = "active", 0, {}
     fake.sent.clear()
+    fake.bounds.clear()
     _, ctx = await _pass(ctx.cursor, time_left=6.0)
     assert fake.sent == [("read", 5, 0), ("clear", 5)]
+    assert [read for read, _ in fake.bounds].count("plan") == 1
     assert json.loads(ctx.cursor)["after"] == [1, 1, 5] and ctx.behind
 
 
@@ -1044,6 +1056,56 @@ async def test_each_read_runs_under_the_time_the_pass_can_give(
     fake.deadlines.clear()
     await _pass()
     assert fake.deadlines == [30]
+
+
+async def test_the_plan_the_shard_clock_and_the_check_get_the_pass_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The plan gets what a step's reads get, half of what the pass has left after the
+    settle wait, and each read of a step's check half of what the pass has left, but neither
+    less than the read class's 30 s; the shard's clock is read within its step's bound.
+    Outside a supervised pass all keep the read class's 30 s."""
+    monkeypatch.setattr(content_recount.ch.settings, "ch_timeout_read_s", 30.0)
+    fake = Recount(monkeypatch, _mark())
+    fake.reads[2, 0] = [{(7, 0): (-1, -1)}]
+    fake.written[2] = [{(7, 0)}]
+    reads = ["plan", "now_ms", "written_since", "touched"]
+    # The pass starts at 0 with 3,000 s left: the plan and the step get 2,995 / 2 = 1,497.5 s.
+    # The read takes 1 s and the settle wait 5 s, so the check runs at 6 and gets 2,994 / 2.
+    await _pass(time_left=3000.0)
+    assert fake.bounds == list(zip(reads, [1497.5, 1497.5, 1497.0, 1497.0], strict=True))
+    # The next pass starts at 6 with 45 s left: the plan's 40 / 2 = 20 s and the check's
+    # 39 / 2 = 19.5 s are raised to 30 s, and the step keeps its 20 s.
+    fake.bounds.clear()
+    await _pass(time_left=45.0)
+    assert fake.bounds == list(zip(reads, [30.0, 20.0, 30.0, 30.0], strict=True))
+    fake.bounds.clear()
+    await _pass()
+    assert fake.bounds == [(read, 30.0) for read in reads]
+
+
+async def test_each_statement_of_the_check_gets_half_of_what_is_left(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A step whose corrections take three statements to look up gives each half of what the
+    pass has left when it is sent, so the last one still ends within the pass."""
+    monkeypatch.setattr(content_recount.ch.settings, "ch_timeout_read_s", 30.0)
+    fake = Recount(monkeypatch, _mark())
+    drift = {(postings.LAST_TERM - term, 0): (-1, -1) for term in range(6_000)}
+    assert len(list(ch_params.chunks(list(drift)))) == 3
+    fake.reads[2, 0] = [drift]
+    fake.written[2] = [set(list(drift)[:1])]
+    touched = fake.touched
+
+    async def slow(*args: Any) -> set[tuple[int, int]]:
+        found = await touched(*args)
+        fake.now += 1_000.0
+        return found
+
+    monkeypatch.setattr(store, "touched", slow)
+    await _pass(time_left=3000.0)
+    # The check starts at 6 with 2,994 s left, and each statement takes 1,000 s.
+    assert [bound for read, bound in fake.bounds if read == "touched"] == [1497.0, 997.0, 497.0]
 
 
 async def test_a_cursor_of_another_shape_starts_a_new_sweep(
