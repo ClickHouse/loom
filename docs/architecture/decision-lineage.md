@@ -2119,5 +2119,5 @@ brings back are N's (rule 320). `supersedes` and the resting documents of an ans
 are N's (rule 537); placement, folding, the `email` and `issue` origins and the cascade's
 judgment version by version wait for every live server to keep one record per mined
 decision (rule 923). The class a proposal stores is N's: a proposal N-1 stores holds
-none, and N accepts it with the decision's class alone, a pull request's as `external`
-(rule 1011).
+none, and N accepts it with the decision's class alone, reading a pull request's
+statement as `external` (rule 1011).

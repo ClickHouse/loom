@@ -689,6 +689,19 @@ async def test_an_accepted_revision_of_a_pull_request_that_stores_no_class_is_st
     assert declared == ["external"]
 
 
+async def test_an_accepted_revision_of_a_pull_request_keeps_the_class_it_stores(
+    people: _People, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pull request's proposal that stores a class is accepted with that class: a
+    trusted author's statement declares `derived`. Fails when the accept reads the
+    address before the stored class and adds `external`."""
+    _classed(people, row="asserted", record="asserted")
+    declared = _declared(people, monkeypatch)
+    people.propose(source_class="derived", source_uri="pr:github.com/acme/shop#7")
+    await _decide(BEN, "accept")
+    assert declared == ["derived"]
+
+
 async def test_a_correction_declares_no_class_of_a_pending_revision(
     people: _People, monkeypatch: pytest.MonkeyPatch
 ) -> None:

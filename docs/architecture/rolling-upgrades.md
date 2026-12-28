@@ -24347,8 +24347,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_decision_review_revisions.py`,
      `tests/unit/test_decision_revision.py`, `tests/unit/test_decision_retirement.py` and
      `tests/unit/test_chain_decision_leg.py` check N's side; the mixed-version gate does
-     not check this rule. An accept also joins the class its proposal stores (rule
-     1011).
+     not check this rule. An accept also joins the class its proposal stores (rule 1011).
+
 983. **Under the Postgres authority a record head stores the label its version was
      published with, and its close publishes that label** (Postgres migration
      `188_record_published_label.sql`: the nullable `jsonb` column `published_label` of

@@ -1536,8 +1536,9 @@ async def _review_revision(
 def _stated_class(p: Proposal) -> str:
     """The class the proposal's statement declared: the one it stores, a class Loom does
     not know read as `imported` (`fenced_class`). A proposal that stores none was written
-    by a build that kept none, or its statement declared none: a pull request's is then
-    read as `external`, the strictest class a pull request's statement declares
+    by a build that kept none, or its statement declared none: one at a pull request's
+    address (`is_pr_address`, a document stored at such an address included) is then read
+    as `external`, the strictest class a pull request's statement declares
     (`pr_source_class`), and any other adds none."""
     if p.source_class:
         return fenced_class(p.source_class)
