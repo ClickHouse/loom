@@ -1371,6 +1371,74 @@ async def test_the_reconcile_relabels_a_head_only_while_its_key_holds_the_versio
     assert [(f["record_id"], f["version"]) for f in fields] == [(PRIOR, 2)]
 
 
+async def test_the_relabel_stores_the_label_of_a_head_an_older_build_wrote(
+    monkeypatch: pytest.MonkeyPatch, written: list[Any]
+) -> None:
+    """A head a build before `_PUBLISHED` wrote stores no label, and the projection holds
+    its version with the label its writer's row carries. A page of the relabel reads it
+    as storing none (`published_unstored`), and one statement under the key's record lock
+    stores that row's label columns on it while it is still that version and stores none,
+    which the page counts; nothing is sent, and a page that reads it again stores nothing.
+    Fails when the head keeps no label, whose close would take its writer's row's label as
+    it is at the close, reaching the readers a removal that row lost since left out."""
+    from server.memory.app import records_boot
+
+    shown = _record(PRIOR) | _ROW_LABEL
+    head = {k: shown[k] for k in ("org", "namespace", "schema_name", "memory_key")}
+
+    class _Conn(_WriteConn):
+        """The head as the store holds it: its published label as the store set it."""
+
+        published: Any = None
+
+        async def execute(self, sql: str, *args: Any) -> str:
+            if sql != records_copy._STORE_PUBLISHED:
+                return await super().execute(sql, *args)
+            self.log.append(("execute", sql, args))
+            (self.published,) = json.loads(json.dumps(args[4]))
+            return "UPDATE 1"
+
+        async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+            self.log.append(("fetch", sql, args))
+            if "FROM loom.record_fields" in sql:
+                return []
+            return [_replaced_head(**_ROW_LABEL) | {pg_records._PUBLISHED: self.published}]
+
+    async def heads_page(after: Any, limit: int = 0, *, org: Any) -> list[dict[str, Any]]:
+        row = head | {"record_id": PRIOR, "published_unstored": conn.published is None}
+        return [row] if list(after) < ["acme", "team", PRIOR] else []
+
+    async def no_jobs(*_a: Any) -> set[str]:
+        return set()
+
+    async def active_of_keys(*_a: Any, ch: Any) -> list[dict[str, Any]]:
+        return [shown]
+
+    conn = _Conn(written)
+    _transaction(monkeypatch, conn)
+    monkeypatch.setattr(pg, "fetch", conn.fetch)
+    monkeypatch.setattr(records_copy, "heads_page", heads_page)
+    monkeypatch.setattr(records_copy, "active_of_keys", active_of_keys)
+    monkeypatch.setattr(jobs, "open_before", no_jobs)
+    start = list(records_copy.HEADS_START)
+
+    def writes() -> list[tuple[str, str, Any]]:
+        return [s for s in _statements(written) if s[0] != "fetch"]
+
+    page = await records_boot.relabel_page(start, [], since=HELD_AT, ch=None)
+    assert (page.read, page.sent, page.stored) == (1, 0, 1)
+    lock, stored = writes()
+    assert lock[1] == pg.LOCK_RECORD_KEYS and lock[2][3] == ["vendor:acme"]
+    assert stored[1] == records_copy._STORE_PUBLISHED
+    assert "r.version = s.version AND r.published_label IS NULL" in stored[1]
+    assert stored[2] == ("acme", "team", [UUID(PRIOR)], [2], [_ROW_LABEL])
+    assert conn.published == _ROW_LABEL
+    written.clear()
+    again = await records_boot.relabel_page(start, [], since=HELD_AT, ch=None)
+    assert (again.read, again.sent, again.stored) == (1, 0, 0)
+    assert writes() == []
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_the_first_boots_copy_closes_each_record_with_its_own_label(
     tmp_path: Path, written: list[Any]

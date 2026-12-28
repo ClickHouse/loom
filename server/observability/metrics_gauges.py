@@ -1244,7 +1244,8 @@ def _register_store_gauges(meter: Any, _reading: Callable[[str], Callable[[Any],
         callbacks=[_cold_cb],
         description="Vector indexes a search may read whose graphs a ClickHouse replica has "
         "not loaded since it started or dropped from its cache, by index table and replica, "
-        "as this process's last build pass found them; their searches scan until it loads them. "
+        "as this process's last build pass found them; until it loads them, a document "
+        "namespace's searches read its fallback and those of any other class scan. "
         "Replica unread counts every one of a pass that could not read the replica list",
         unit="{index}",
     )

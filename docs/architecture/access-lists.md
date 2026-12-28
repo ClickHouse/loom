@@ -443,16 +443,29 @@ Two request headers change how a call resolves:
   behind names its `include_per_item` in `ignored_args`. Sent with neither, a
   `knowledge.get` serves every row the caller's per-item check admits, its own kept rows
   among them, so that store warns as under `true` whatever its setting.
-- `X-Loom-SDK: <client>/<version>` names a first-party client's build. A build at or
-  above its client's entry in `client_build.PER_ITEM_RELEASE` is of the release that
-  serves these defaults. Over HTTP, a call that names no such build (an absent or
-  malformed header, a client the map does not name, an earlier version) and sends no
-  `include_per_item` on one of the reads an earlier release's stores and hooks make on
-  their own (`client_build.EARLIER_AUTOMATIC_READS`: `memory.get`, `memory.search`,
+- `X-Loom-SDK: <client>/<version>` names a first-party client's build: the Python,
+  TypeScript, Go, Ruby, Rust, Java and .NET SDKs (`loom-py`, `loom-ts`, `loom-go`,
+  `loom-ruby`, `loom-rust`, `loom-java`, `loom-dotnet`), the Claude Code and Codex
+  plugins and the code hook package (`loom-claude-code-plugin`, `loom-codex-plugin`,
+  `loom-code-hook`), the Hermes provider (`loom-hermes`), the n8n nodes (`loom-n8n`),
+  the dashboard (`loom-dashboard`) and the server package's `loom` command (`loom-cli`),
+  the last two with the server's version. A build at or above its client's entry in
+  `client_build.PER_ITEM_RELEASE` is of the release that serves these defaults. Over
+  HTTP, a call that names no such build (an absent or malformed header, a client the map
+  does not name, an earlier version) and sends no `include_per_item` on one of the reads
+  an earlier release's stores and hooks make on their own that can serve a labelled row
+  (`client_build.EARLIER_AUTOMATIC_READS`: `memory.get`, `memory.search`,
   `memory.proposals`, `memory.user_corrections.list`, `session.brief_list`,
   `knowledge.search`, `knowledge.list`, `knowledge.get`, `conversation.get`,
   `conversation.threads`) is served every item its check admits and only its own rows,
-  and counts what that left out. Over HTTP, a `memory.get`, `memory.list` or
+  and counts what that left out. The list also holds the code reads that carry lessons
+  (`code.search`, `code.symbol`, `code.outline`, `code.read`, `code.grep`,
+  `code.callers`, `code.callees`, `code.enclosing`, `code.edit_context`, `code.impact`),
+  `namespace.validate` and the reads that serve a tracker record
+  (`tracker.duplicate_check`, `code.bisect_candidates`). These read their labelled rows
+  on no table that names its writer and count nothing, so such a call is served none of
+  those rows, its own included, and no `include_per_item` entry
+  (`tests/unit/test_per_item_census.py`). Over HTTP, a `memory.get`, `memory.list` or
   `memory.bulk_get` that names no such build and sends no `include_per_item`, as an
   earlier release's stores read (`client_build.EARLIER_STORE_READS`), takes the token's
   own kept rows under any user as an automatic read at `"own"` does (below), unless a
@@ -468,10 +481,14 @@ Each entry is the first version of its client past every release tag: the next m
 above the highest version any tag gives it (`tests/fixtures/previous_release.json`,
 written by hand with `make previous-release`). The Go, Ruby and Rust SDKs keep their
 version across server releases and carry their entry in the tree. The Python and
-TypeScript SDKs carry the server's version, which only the release pull request sets, so
-`scripts/release/prepare.py` refuses a release below their entry, in its `bump` and in
-the tag run's `check`; until that release a build from `main` names the release already
-out and is served as an earlier client, which serves less.
+TypeScript SDKs, the dashboard and the `loom` command carry the server's version, which
+only the release pull request sets, so `scripts/release/prepare.py` refuses a release
+below their entry, in its `bump` and in the tag run's `check`; until that release a build
+from `main` names the release already out and is served as an earlier client, which
+serves less. A client whose released builds sent no header (the plugins, the code hook
+package, the Java and .NET SDKs, the Hermes provider and the n8n nodes) takes the version
+at which it first sends one. `tests/unit/test_client_build_headers.py` fails on a client
+directory that neither names its build nor says how its requests reach the server.
 
 A profile render (`profile.render`, the profile section of `context.pack`, the profile
 layer of `memory.stack`, and so of the pack's memory stack, and the profile the MCP
@@ -585,6 +602,53 @@ token minted from another does not inherit it. The claim says how a token was mi
 which program holds it: a program given such a token, or a person's password to mint one,
 reads as that person's dashboard. A token without it, from a CLI login, a service account,
 an agent, a delegation or an earlier server, is no dashboard session.
+
+### The census
+
+`server/operations/per_item_census.py` classifies every surface beside the ops under the
+same rules. A bulk or export read serves no item unless asked, and of the rows that carry
+one at most the caller's own; any other read serves what the caller's per-item check
+admits; a surface whose readers Loom cannot check one by one serves no row that carries a
+per-item item:
+
+- The SQL views: each `sql_v1_*` view either emits memory rows, versions, conversation
+  turns or memory keys, and every row policy of it leaves out the mirrors and the derived
+  shadows (`naming.not_reserved_sql()`), or carries none of them (`sql_v1_runs`,
+  `sql_v1_usage_daily`).
+- The commands that publish what they read: `loom export` and the Repairs page's snapshot
+  download, whose reads are bulk reads sent `include_per_item: false`, and
+  `loom pr decisions` and the plugins' `loom-pr-decisions` and `loom-instructions`, which
+  read rendered blocks. Any other op of the census such a command's source posts says why
+  none of its rows reaches what the command publishes (`Command.unpublished`): the
+  export's namespace listing gives the bundle only the namespaces' names. The plugins'
+  `loom-brief`, `loom-memories-waiting` and `loom-runs` publish nothing: each shows what
+  it reads only to the person who runs it (`CALLER_COMMANDS`).
+- The operator commands: `loom entity-export` writes the entity graph, which takes nothing
+  from a row a label set names (`graph_holders.derives_graph`).
+- The webhooks: a change in a derived shadow raises no memory event, and the task inbox
+  webhook sends no labelled line.
+- The recall reads the server makes on its own: the profile the MCP primer inlines binds a
+  recall read's scope (`per_item_scope.primer_scope`), the caller's own sections unless
+  the connection sends `include_per_item=false`.
+
+`tests/unit/test_census_classes.py` fails on a content op without a class
+(`per_item_census.complete()`). `tests/unit/test_publication_commands.py` fails on a
+command of the scanned sources that names an op of the census and is in neither table,
+and on a publication command's read that is neither a bulk read sent `false` nor a
+rendered block and gives no reason. `tests/unit/test_per_item_census.py` fails on a view
+left unclassified or a row policy of a view that emits rows without the predicate, a
+surface beside the ops that names no function keeping its rule, and a read earlier clients
+make on their own that can serve a labelled row and is not in `EARLIER_AUTOMATIC_READS`.
+The earlier clients' reads are `reads` in `tests/fixtures/previous_release.json`: the ops
+the newest release tag's sources name, directly or through an SDK method that posts one
+(the TypeScript agent's `recall` posts `memory.search`), and those any build of the
+coding-agent plugin below its entry named, since the plugins install from the default
+branch rather than from a tag. A new plugin entry fails the test until
+`make previous-release` reads the builds below it. The reads that serve no such row as
+those clients call them, such as `collection.list`, `task.counts` or a count-only
+`conflicts.list`, say why in `EARLIER_READS_WITHOUT_ROWS`.
+`tests/unit/test_per_item_scope.py` fails on a primer profile that binds another scope
+than a recall read's.
 
 ### Collection limits
 

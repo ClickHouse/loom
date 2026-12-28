@@ -3811,6 +3811,45 @@ async def test_the_sweep_drops_the_graph_rows_an_earlier_release_left_under_an_i
     assert len(ch.statements(repo.INDEXED)) == 4
 
 
+async def test_the_sweep_drops_the_chunk_graph_rows_a_move_to_ivf_left(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The chunk plane checks no move: once the chunk index's `build` row is the `ivf`
+    build's own and old enough that no writer or search still reads the graph under an
+    earlier row, the hourly sweep drops the namespace's partitions of each graph table
+    its one read of the graph tables finds holding its rows. A row written just now keeps
+    them."""
+    old_enough = max(engine.whole_after_ms(), engine.unread_after_ms())
+    clustering = {"method": vi.IVF, "reset": 0, "model": MODEL, "rows": 4, "phase": "fill"}
+    dropped: list[tuple[str, str, str, str]] = []
+
+    def chunk_state(age_ms: int) -> vi.IndexState:
+        return vi.IndexState(
+            ORG, NS, vi.IVF, age_ms, 0, False, vi.CLUSTERING, age_ms, clustering, {}
+        )
+
+    async def indexed() -> list[tuple[str, str, str, bool]]:
+        return [(MEMORY_CHUNK_INDEX.index_table, ORG, NS, True)]
+
+    async def drop_partitions(org: str, ns: str, table: str, _keep: Any, scope: str) -> int:
+        dropped.append((org, ns, table, scope))
+        return 1
+
+    async def none_staged(spec: vi.IndexSpec, **_: Any) -> list[tuple[str, str]]:
+        assert spec == MEMORY_CHUNK_INDEX
+        return []
+
+    monkeypatch.setattr(staging, "staged", none_staged)
+    hooks = replace(
+        memory_build.MEMORY_CHUNKS.hooks, drop_partitions=drop_partitions, check_stop=lambda: None
+    )
+    plane = replace(memory_build.MEMORY_CHUNKS, hooks=hooks, indexed=indexed)
+
+    assert await engine.sweep(plane, [chunk_state(0)]) == 0 and dropped == []
+    assert await engine.sweep(plane, [chunk_state(old_enough)]) == 1
+    assert dropped == [(ORG, NS, MEMORY_CHUNK_INDEX.index_table, "")]
+
+
 @pytest.mark.parametrize("method", [vi.EXACT, vi.CODES_FIRST])
 async def test_a_class_scan_word_turns_the_index_off(
     monkeypatch: pytest.MonkeyPatch, method: str

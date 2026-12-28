@@ -265,6 +265,83 @@ for (const width of [1400, 375]) {
     expect(await violations(page)).toEqual([]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
   });
+
+  // Request publication… on a memory kept for its person: the drawer's request state, and the
+  // dialog's target picker with who could publish to the picked target.
+  test(`the Request publication dialog at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await installApi(page, { memoryRows: 8 });
+    await page.route("**/v1/memory.get", (route) =>
+      route.fulfill({
+        json: memoryDetail(route.request().postDataJSON().memory_key, {
+          ...route.request().postDataJSON(),
+          memory_id: "0190f3b4-5d1c-7e2a-9b3c-4d5e6f708192",
+          label: { namespaces: [], person_only: true, lapsed: [], can_request_publication: true },
+        }),
+      }),
+    );
+    await page.route("**/v1/memory.publish_request", (route) =>
+      route.fulfill({
+        json: {
+          found: true,
+          dry_run: true,
+          requested: false,
+          holders: ["grace@example.com", "alan@example.com"],
+          request: {
+            request_id: "req-1",
+            state: "declined",
+            target: NAMESPACE,
+            opened_at: "2026-03-01T10:00:00Z",
+            closed_at: "2026-03-02T10:00:00Z",
+            holders: ["grace@example.com"],
+          },
+        },
+      }),
+    );
+    await page.goto("/memories");
+    await page.locator("[data-memory-open]").first().click();
+    const drawer = page.getByRole("dialog");
+    await expect(drawer.getByText(/^Declined on/)).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+    await drawer.getByRole("button", { name: "Request publication…" }).click();
+    const dialog = page.getByRole("dialog", { name: "Request publication" });
+    await expect(dialog.getByText("Who can publish it: grace@example.com and alan@example.com.")).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  });
+
+  test(`the Requests list at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await installApi(page);
+    await page.route("**/v1/governance.labelled_list", (route) => {
+      const view = route.request().postDataJSON().view;
+      route.fulfill({
+        json:
+          view === "namespaces"
+            ? { view, namespaces: [{ namespace: NAMESPACE, role: "target_admin", pending: null }] }
+            : {
+                view,
+                requests: [
+                  {
+                    request_id: "req-1",
+                    memory_id: "0190f3b4-5d1c-7e2a-9b3c-4d5e6f708192",
+                    title: "launch_plan",
+                    target: NAMESPACE,
+                    requester: "ana@example.com",
+                    opened_at: "2026-03-01T10:00:00Z",
+                    items: ["knowledge:acl-0123456789abcdef01234567/https://docs.example.com/plan#a"],
+                    keeps: [],
+                  },
+                ],
+              },
+      });
+    });
+    await page.goto("/admin/review_queue?tab=labelled");
+    await page.getByRole("button", { name: "Requests", exact: true }).click();
+    await expect(page.getByText("asked by ana@example.com")).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  });
 }
 
 // A pair of duplicate memories with its texts open: the key is the row's disclosure, and the

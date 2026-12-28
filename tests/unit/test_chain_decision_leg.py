@@ -948,11 +948,11 @@ async def test_a_node_shows_the_mined_row_its_link_sentence_quotes(
     )
 
 
-async def test_a_seed_whose_mined_decision_only_its_node_shows_serves_its_record(
+async def test_a_seed_whose_mined_decision_sits_behind_newer_notes_serves_its_record(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the seed's decision record is not read and served because its key holds
-    more newer rows of other writers, none a decision, than an answer shows: the seed's
+    as many newer rows of other writers, none a decision, as an answer shows: the seed's
     node shows its mined decision, so the seed is a decision."""
     _Chain(
         [

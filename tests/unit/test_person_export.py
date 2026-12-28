@@ -1186,17 +1186,19 @@ async def test_with_no_caller_a_shadow_row_is_exported_only_under_a_label_that_c
     record: Record, monkeypatch: pytest.MonkeyPatch, sent: bool
 ) -> None:
     """With no caller (auth off) the per-item check admits no item, so a shadow row whose
-    label carries items is absent whatever the request sends as `include_per_item`, and a
-    shadow row or document under a label that carries none is served whole, named by its
-    target as a read with a caller names it. A row stored in a mirror stays out, and a
-    decision in its own namespace is served."""
+    label carries items, those every list admits too, is absent whatever the request sends
+    as `include_per_item`, and a shadow row or document under a label that carries none is
+    served whole, named by its target as a read with a caller names it. A row stored in a
+    mirror stays out, and a decision in its own namespace is served."""
     value = {"kind": "decision", "basis": "quotes", "source_keys": ["k"]}
     record.put(speaker_items.PREVIEW_DERIVED, "sales", speaker_items.key_text(DECISION_OPEN), value)
     shadow, uri = SHADOW_DOC_OPEN
-    value = {"kind": "document", "basis": "quotes", "namespace": shadow, "path": "p"}
-    record.put(
-        speaker_items.PREVIEW_DERIVED, "sales", derived_rows.document_key(shadow, uri), value
-    )
+    for key, kind in (
+        (derived_rows.document_key(shadow, uri), "document"),
+        (derived_rows.memory_key_text("shadow", SHADOW_PER_ITEM), "shadow"),
+    ):
+        value = {"kind": kind, "basis": "quotes", "namespace": shadow, "path": "p"}
+        record.put(speaker_items.PREVIEW_DERIVED, "sales", key, value)
     with _asked(sent):
         (rows, after), (decisions, then) = await _export_rows(
             record, monkeypatch, hidden=True, limit=10, caller=None

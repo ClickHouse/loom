@@ -17,6 +17,9 @@ from hermes_cli.urllib_security import open_credentialed_url
 
 MAX_RESPONSE_BYTES = 65_536
 TIMEOUT_SECONDS = 5.0
+# The provider's build, `plugin.yaml`'s version: the server serves each request the
+# defaults of the release it was built for.
+BUILD = "loom-hermes/0.1.0"
 ENV_FIELDS = {
     "base_url": "HERMES_LOOM_BASE_URL",
     "api_key": "HERMES_LOOM_API_KEY",
@@ -148,6 +151,7 @@ class Client:
                 "Authorization": f"Bearer {self.config.api_key}",
                 "Content-Type": "application/json",
                 "Accept": "application/json",
+                "X-Loom-SDK": BUILD,
             },
             method="POST",
         )
