@@ -1,17 +1,15 @@
-"""The statements sent to a namespace's shard: its content writer's
-(docs/architecture/content-writers.md), the heads its batch checks, the bucket's epochs,
-the inserts of a batch's rows and the reads its closing record makes, and the recount's
-`term_df` corrections, which go through `insert` too, so every `term_df` insert takes its
-settings.
+"""The statements a content writer sends to its namespace's shard
+(docs/architecture/content-writers.md): the heads its batch checks, the bucket's epochs,
+the inserts of a batch's rows and the reads its closing record makes.
 
 Each statement goes through the shard's client (`ch.ContentShardClient`), which sends it
 with the decision settings and under sequential consistency, so a read sees every row an
 acknowledged batch inserted. The writer sends its inserts inside its lease
 (`rmt_carry.under_lease`); the recount sends its `term_df` corrections through `insert`
-under its own attempt check (`ch.checked_attempts`). No insert names `ins_time`, which the
-server sets. Binary columns are read as hex or base64, which every client hands back
-alike, each under a name of its own: an alias that took the column's name would stand for
-it in the WHERE clause too.
+too, under its own attempt check (`ch.checked_attempts`), so both `term_df` writers send
+the same settings. No insert names `ins_time`, which the server sets. Binary columns are
+read as hex or base64, which every client hands back alike, each under a name of its own:
+an alias that took the column's name would stand for it in the WHERE clause too.
 """
 
 from __future__ import annotations

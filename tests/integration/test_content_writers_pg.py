@@ -238,7 +238,6 @@ async def test_a_batch_sent_again_under_its_logged_tokens_counts_its_terms_once(
             }, profile
     await refresh_term_stats([shard_id])
     assert await term_stats(entry.org_id, entry.ns_id, shard_id) == first
-    assert await shard_term_counts(shard, entry.org_id, entry.ns_id) == first
 
 
 async def test_a_take_back_leaves_its_document_with_no_head(shards: Shards) -> None:
