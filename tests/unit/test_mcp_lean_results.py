@@ -1259,6 +1259,36 @@ def test_an_assistant_worklist_result_is_cut_to_the_tool_result_bound(
     assert _kinds_with_text(whole) == [k["kind"] for k in whole["kinds"]]
 
 
+def test_an_assistant_worklist_result_that_lists_no_rows_fits_the_tool_result_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the `namespace.worklist` result an assistant connection returns for a call
+    that names no kind, to a caller counted in every kind, is over the bound
+    `Tools._request` refuses a result over, or when a kind of it loses its text or carries
+    a null count."""
+    import contextvars
+
+    from server.memory.domain.worklist import KINDS
+    from server.observability.assistant_call import set_assistant_call
+    from server.settings import settings
+    from tests.unit.test_native_assistant import _widest_worklist_answer
+
+    arguments = {"org": "acme", "namespace": "team", "kinds": [], "limit": 5}
+
+    def served() -> dict[str, Any]:
+        set_assistant_call(True)
+        answer = {**_widest_worklist_answer(KINDS[0].kind, 5), "items": [], "entries": []}
+        return _served(monkeypatch, "namespace.worklist", arguments, answer)
+
+    structured = contextvars.copy_context().run(served)["structuredContent"]
+    assert len(json.dumps(structured, ensure_ascii=False)) <= (
+        settings.assistant_max_tool_result_chars
+    )
+    assert structured["items"] == [] and structured["entries"] == []
+    assert _kinds_with_text(structured) == [k.kind for k in KINDS]
+    assert not [k["kind"] for k in structured["kinds"] if None in k.values()]
+
+
 def test_an_assistant_worklist_replay_is_cut_as_the_served_answer_was(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

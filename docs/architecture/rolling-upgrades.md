@@ -25053,20 +25053,38 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       gate does not check this rule.
 
 1006. **A live profile's `credential` block, and a credential block of kind `github_app`**
-     (the source worker only, no migration; no wire field added or removed): worker N
-     reads a live profile that names a `credential` block in place of `service_records`
-     and `bearer_audience`, and sends its `service` operations with the token it mints
-     from the block; it also reads a block of kind `github_app`, in a live profile or a
-     service profile. A worker one release behind refuses to start on a live profile
-     that names the block, as on any key it does not know, and refuses a block of that
-     kind in any profile. So the operator mounts such a profile only once every worker
-     replica that serves it runs N, and replaces it with a profile that names service
-     records before rolling a worker back. Loom approves a profile by its digest alone
-     and reads none of it, so a server of either build serves it unchanged, and nothing
-     is stored. `source_worker/tests/test_live_profiles.py`,
-     `source_worker/tests/test_live_op_route.py` and
-     `source_worker/tests/test_client_credentials.py` check N's side; the mixed-version
-     gate does not check this rule.
+      (the source worker only, no migration; no wire field added or removed): worker N
+      reads a live profile that names a `credential` block in place of `service_records`
+      and `bearer_audience`, and sends its `service` operations with the token it mints
+      from the block; it also reads a block of kind `github_app`, in a live profile or a
+      service profile. A worker one release behind refuses to start on a live profile
+      that names the block, as on any key it does not know, and refuses a block of that
+      kind in any profile. So the operator mounts such a profile only once every worker
+      replica that serves it runs N, and replaces it with a profile that names service
+      records before rolling a worker back. Loom approves a profile by its digest alone
+      and reads none of it, so a server of either build serves it unchanged, and nothing
+      is stored. `source_worker/tests/test_live_profiles.py`,
+      `source_worker/tests/test_live_op_route.py` and
+      `source_worker/tests/test_client_credentials.py` check N's side; the mixed-version
+      gate does not check this rule.
+
+1007. **An assistant connection's worklist answer that lists no rows leaves out each kind's
+      null counts on N** (no migration, no stored form; `?toolset=assistant` alone): where a
+      `namespace.worklist` answer lists no rows, N's result keeps every kind's `reason`,
+      `settle_op`, `settle_role` and `listing_role` and leaves out each of `groups_total`,
+      `open_conflicts`, `open_total` and `paused_reason` that is null. N-1 sends each as
+      null, about 3,000 characters for every kind together, which can put the answer to a
+      caller counted in every kind over the tool result bound; N-1's built-in assistant then
+      ends that answer with `result_bound`, where N's reads every kind's total. An answer
+      that lists rows is the same on both builds, and so is the op over HTTP and on every
+      other toolset. The reader is a model, which reads an absent count as it reads a null
+      one. On `?schema_profile=full` both builds declare a kind with no required field, so a
+      client that checks `structuredContent` against either build's listing accepts either
+      answer. The built-in assistant calls the tools of the replica that runs the answer, in
+      process (rule 654), so one answer reads one build's shape. The op is read-only and
+      keeps no replay, nothing is stored, and a rollback leaves nothing behind.
+      `tests/unit/test_native_assistant.py` and `tests/unit/test_mcp_lean_results.py` check
+      N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 
