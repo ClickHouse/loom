@@ -2247,8 +2247,8 @@ async def test_a_report_on_a_procedure_row_a_write_refuses_stays_open_until_it_i
 ) -> None:
     """Fails when a report on a procedure is resolved over a row a procedure write
     refuses, the line names another reason than `not_served_revision`, the report record
-    is touched, or the accept after the row is written again in Loom's shape does not
-    resolve the report on that row's version."""
+    gets another version, or the accept after the row is written again in Loom's shape
+    does not resolve the report on that row's version."""
     org = unique_org("corrw")
     cid, sha, report = await _reported_in_process(monkeypatch, org, procedure=True)
     _as(monkeypatch, org, "bob", Role.ADMIN)
@@ -2259,13 +2259,15 @@ async def test_a_report_on_a_procedure_row_a_write_refuses_stays_open_until_it_i
     row = {**key, "memory_type": "procedural"}
     # The row keeps the item's graph and holds `tags` in another shape.
     await memory_write.handle_memory_set(MemorySetInput(**row, value={**served.value, "tags": 7}))
+    before = await _stored_report(org, report)
     second = await _apply(org, cid, sha)
     assert [line.model_dump() for line in second.reports] == [
         _line(report, "open", reason="not_served_revision")
     ]
     assert second.correction.plan_state == "partly_applied"
     assert "apply" in second.correction.actions
-    assert (await _stored_report(org, report))["state"] == "open"
+    record = await _stored_report(org, report)
+    assert (record["state"], record["version"]) == ("open", before["version"])
     await memory_write.handle_memory_set(MemorySetInput(**row, value=dict(served.value)))
     rewritten = await handle_memory_get(MemoryGetInput(**key))
     third = await _apply(org, cid, sha)

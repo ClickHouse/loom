@@ -488,9 +488,9 @@ class CorrectionReportLine(BaseModel):
         description="open: item_refused (an item that lists the report is not applied),"
         " under_test (the procedure revision is not accepted yet), revision_replaced (the"
         " procedure serves another graph), not_served_revision (readers are not served"
-        " the published revision: an added row is no longer the served one, or a"
-        " procedure write refuses the procedure's row), the report's own refusal code"
-        " such as target_gone or awaits_promotion, or resolve_failed.",
+        " the published revision: the target or an added row was written again since the"
+        " accept, or a procedure write refuses the procedure's row), the report's own"
+        " refusal code such as target_gone or awaits_promotion, or resolve_failed.",
     )
     item: str = Field(default="", description="open, item_refused: the item not applied.")
 
