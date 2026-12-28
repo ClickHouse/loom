@@ -1,7 +1,7 @@
 """The postings and term counts of a content namespace, as a writer's batch, a restore and a
 move's rebuild build them (docs/architecture/content-shards.md#postings-and-term-counts).
 
-A posting's bucket depends on its own chunk alone, so it never changes after the write. Each
+A posting's level depends on its own chunk alone, so it never changes after the write. Each
 chunk with a term also has a posting of `CORPUS_TERM`, which carries its length into the
 corpus row, so every `term_df` row, the corpus row among them, is a count of postings.
 
@@ -15,7 +15,7 @@ import math
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from server.core import bm25
 from server.knowledge.domain.chunk_terms import TERM_MAX_BYTES
@@ -24,16 +24,19 @@ from server.knowledge.domain.hidden_text import HELD, ChunkMark
 # The term of a namespace's corpus row in `term_df` and of each chunk's corpus posting;
 # `term_id` never returns it.
 CORPUS_TERM = 0
-# Impact buckets of a term's postings, 0 the best. not a setting: stored buckets use it
-BUCKETS = 16
-# The chunk length, in words, a posting's bucket weight is computed at, in place of the
-# namespace's average, which changes. not a setting: stored buckets use it
+# Impact levels of a term's postings, 10 bits, 0 the heaviest.
+# not a setting: stored levels use it
+LEVELS = 1024
+# The chunk length, in words, a posting's level weight is computed at, in place of the
+# namespace's average, which changes.
+# not a setting: stored levels use it
 REFERENCE_LENGTH = 200
-# The share of a bucket's postings the cut-off reads past what the remaining read needs:
+# The share of a level's postings the cut-off reads past what the remaining read needs:
 # document keys are uniform, so the cut-off leaves about that many, and the margin covers
 # the spread.
 CUTOFF_MARGIN = 1.25
-_KEY_SPACE = 1 << 128
+# The values of a posting's document key, the first 8 bytes of the 16-byte key.
+_KEY_SPACE = 1 << 64
 # The largest values the posting columns hold.
 _TERM_COUNT_MAX = (1 << 16) - 1  # not a setting: the column is UInt16
 
@@ -75,11 +78,24 @@ def weight(term_count: int, chunk_length: int) -> float:
     return bm25.term(float(term_count), 1.0, dl=chunk_length, avgdl=REFERENCE_LENGTH)
 
 
-def bucket(term_count: int, chunk_length: int) -> int:
-    """A posting's impact bucket: which of `BUCKETS` even steps of the weight's range holds
-    its weight, 0 the heaviest."""
-    step = int(weight(term_count, chunk_length) * BUCKETS / (bm25.K1 + 1.0))
-    return BUCKETS - 1 - min(BUCKETS - 1, step)
+def level(term_count: int, chunk_length: int) -> int:
+    """A posting's impact level: `LEVELS` - 1 less its weight quantized to `LEVELS` even
+    steps of the weight's range, so ascending order is heaviest first."""
+    step = int(weight(term_count, chunk_length) * LEVELS / (bm25.K1 + 1.0))
+    return LEVELS - 1 - min(LEVELS - 1, step)
+
+
+def doc_key8(doc_key: bytes) -> int:
+    """A posting's document key: the first 8 bytes of the version's 16-byte key, read
+    big-endian, so integer order is the keys' byte order."""
+    return int.from_bytes(doc_key[:8], "big")
+
+
+def full_keys(key8: int) -> tuple[bytes, bytes]:
+    """The first and last 16-byte document keys that start with posting key `key8`: the
+    range a table keyed by the full key reads for a posting's document."""
+    prefix = key8.to_bytes(8, "big")
+    return prefix + bytes(8), prefix + b"\xff" * 8
 
 
 @dataclass(frozen=True)
@@ -101,8 +117,8 @@ class Posting(NamedTuple):
     org_id: int
     ns_id: int
     term: int
-    bucket: int
-    doc_key: bytes
+    level: int
+    doc_key8: int
     content_version: int
     chunk: int
     term_count: int
@@ -118,7 +134,7 @@ class TermCount(NamedTuple):
     org_id: int
     ns_id: int
     term: int
-    bucket: int
+    level: int
     chunks: int
     postings: int
 
@@ -132,10 +148,12 @@ def postings(
     group_index: int,
     chunks: Iterable[Chunk],
 ) -> list[Posting]:
-    """The postings of one version's chunks under its access group's index: a posting a
-    distinct term, and a `CORPUS_TERM` posting, in bucket 0 with a count of 0, for each
-    chunk that has a term. A chunk that holds a held value's placeholder writes none, as the
-    cell never embeds or indexes it, and so does one with no text."""
+    """The postings of one version's chunks under its access group's index, the version's
+    16-byte `doc_key` cut to its posting key: a posting a distinct term, and a `CORPUS_TERM`
+    posting, at level 0 with a count of 0, for each chunk that has a term. A chunk that
+    holds a held value's placeholder writes none, as the cell never embeds or indexes it,
+    and so does one with no text."""
+    key = doc_key8(doc_key)
     rows: list[Posting] = []
     for c in chunks:
         if c.mark.reason == HELD or not c.content:
@@ -147,17 +165,17 @@ def postings(
             continue
         hidden, passage = int(c.mark.hidden), passage_id(c.mark.passage)
         terms = [(CORPUS_TERM, 0, 0)] + [
-            (term_id(token), bucket(n, length), min(n, _TERM_COUNT_MAX))
+            (term_id(token), level(n, length), min(n, _TERM_COUNT_MAX))
             for token, n in counts.items()
         ]
-        for term, b, count in terms:
+        for term, lv, count in terms:
             rows.append(
                 Posting(
                     org_id,
                     ns_id,
                     term,
-                    b,
-                    doc_key,
+                    lv,
+                    key,
                     content_version,
                     c.index,
                     count,
@@ -171,7 +189,7 @@ def postings(
 
 
 def term_counts(rows: Iterable[Posting], *, chunk_sign: int, posting_sign: int) -> list[TermCount]:
-    """The `term_df` deltas of one version's postings, a row a (term, bucket).
+    """The `term_df` deltas of one version's postings, a row a (term, level).
 
     `chunk_sign`: +1 when the version starts counting (a new version of a namespace-wide
     document with no label restriction, or a document that a head change moves into that
@@ -186,7 +204,7 @@ def term_counts(rows: Iterable[Posting], *, chunk_sign: int, posting_sign: int) 
     found: Counter[tuple[int, int]] = Counter()
     org_id = ns_id = 0
     for p in rows:
-        org_id, ns_id, key = p.org_id, p.ns_id, (p.term, p.bucket)
+        org_id, ns_id, key = p.org_id, p.ns_id, (p.term, p.level)
         chunks[key] += not p.hidden
         if p.term != CORPUS_TERM:
             found[key] += 1
@@ -215,11 +233,14 @@ def dedup_token(
 
 @dataclass(frozen=True)
 class TermStats:
-    """A term's counts in one namespace: its counted chunks over every bucket (its document
-    frequency), and its postings in each bucket, index 0 the best."""
+    """A term's counts in one namespace: its counted chunks over every level (its document
+    frequency), and its crossings, best level first: (level, postings in the levels before
+    it, postings in it) for each level where the running count of postings reaches a power
+    of two, and for the last level. Only levels whose count is above 0 hold postings. A term
+    keeps at most 65 levels, however many hold postings."""
 
     chunks: int
-    postings: tuple[int, ...]
+    crossings: tuple[tuple[int, int, int], ...]
 
 
 @dataclass(frozen=True)
@@ -232,28 +253,22 @@ class NamespaceStats:
     terms: Mapping[int, TermStats]
 
 
-def namespace_stats(rows: Iterable[Mapping[str, int]]) -> dict[int, NamespaceStats]:
-    """The statistics of each namespace from `term_df`'s summed rows (ns_id, term, bucket,
-    chunks, postings)."""
+def namespace_stats(rows: Iterable[Mapping[str, Any]]) -> dict[int, NamespaceStats]:
+    """The statistics of each namespace from `term_df`'s rows summed a (namespace, term):
+    ns_id, term, chunks, postings and crossings."""
     corpus: dict[int, tuple[int, int]] = {}
-    chunks: dict[int, dict[int, int]] = {}
-    per_bucket: dict[int, dict[int, list[int]]] = {}
+    terms: dict[int, dict[int, TermStats]] = {}
     for r in rows:
-        ns, term, b = int(r["ns_id"]), int(r["term"]), int(r["bucket"])
+        ns, term = int(r["ns_id"]), int(r["term"])
         if term == CORPUS_TERM:
             corpus[ns] = (int(r["chunks"]), int(r["postings"]))
             continue
-        chunks.setdefault(ns, {}).setdefault(term, 0)
-        chunks[ns][term] += int(r["chunks"])
-        counts = per_bucket.setdefault(ns, {}).setdefault(term, [0] * BUCKETS)
-        if 0 <= b < BUCKETS:
-            counts[b] += int(r["postings"])
-    out: dict[int, NamespaceStats] = {}
-    for ns in corpus.keys() | chunks.keys():
-        n, length = corpus.get(ns, (0, 0))
-        terms = {t: TermStats(chunks[ns][t], tuple(per_bucket[ns][t])) for t in chunks.get(ns, {})}
-        out[ns] = NamespaceStats(n, length, terms)
-    return out
+        crossings = tuple((int(lv), int(before), int(n)) for lv, before, n in r["crossings"])
+        terms.setdefault(ns, {})[term] = TermStats(int(r["chunks"]), crossings)
+    return {
+        ns: NamespaceStats(*corpus.get(ns, (0, 0)), terms.get(ns, {}))
+        for ns in corpus.keys() | terms.keys()
+    }
 
 
 @dataclass(frozen=True)
@@ -291,37 +306,38 @@ def widening(share: float | None, *, below: float, most: float) -> float:
 
 @dataclass(frozen=True)
 class TermRange:
-    """One (namespace, term)'s key range: buckets 0 to `last_bucket`, and in that bucket the
-    document keys up to `cutoff` (16 bytes, inclusive), or all of them when None."""
+    """One (namespace, term)'s key range: levels 0 to `last_level`, and in that level the
+    posting keys up to `cutoff` (inclusive), or all of them when None."""
 
     ns_id: int
     term: int
-    last_bucket: int
-    cutoff: bytes | None
+    last_level: int
+    cutoff: int | None
 
 
-def _key_at(share: float) -> bytes:
-    """The document key at `share` of the key space."""
-    return min(int(share * _KEY_SPACE), _KEY_SPACE - 1).to_bytes(16, "big")
+def _key_at(share: float) -> int:
+    """The posting key at `share` of the key space."""
+    return min(int(share * _KEY_SPACE), _KEY_SPACE - 1)
 
 
-def term_range(ns_id: int, term: int, counts: Sequence[int], read: float) -> TermRange | None:
-    """The range that reads about `read` postings of `term` from its posting counts by
-    bucket (best first): down to the first bucket where the running count reaches `read`,
-    and in it up to the cut-off the rest needs, a quarter more as margin. A term with fewer
-    postings reads them all; one with none reads nothing (None). A count of 0 or less is an
-    empty bucket: stale counts change only what the range reads."""
-    running = 0
-    last = None
-    for b, n in enumerate(counts):
-        if n <= 0:
+def term_range(
+    ns_id: int, term: int, crossings: Sequence[tuple[int, int, int]], read: int
+) -> TermRange | None:
+    """The range that reads about `read` postings of `term` (`read` at least 1), from its
+    `TermStats.crossings`, at the first kept level whose running count reaches `read`: with
+    a cut-off in that level when the levels before it hold fewer than `read`, and otherwise
+    every level before it, which reads at least `read` and fewer than twice as many
+    (docs/architecture/content-shards.md#the-lexical-leg). A term with fewer postings reads
+    them all; one with none reads nothing (None). Stale counts change only what the range
+    reads."""
+    for lv, before, n in crossings:
+        if before + n < read:
             continue
-        last = b
-        if running + n >= read:
-            share = (read - running) * CUTOFF_MARGIN / n
-            return TermRange(ns_id, term, b, None if share >= 1 else _key_at(share))
-        running += n
-    return None if last is None else TermRange(ns_id, term, last, None)
+        if before >= read:
+            return TermRange(ns_id, term, lv - 1, None)
+        share = (read - before) * CUTOFF_MARGIN / n
+        return TermRange(ns_id, term, lv, None if share >= 1 else _key_at(share))
+    return TermRange(ns_id, term, crossings[-1][0], None) if crossings else None
 
 
 def ranges(
@@ -340,18 +356,19 @@ def ranges(
         read = per_term * widening(shares.get(ns), below=widen_below, most=widen_max)
         for t in dict.fromkeys(terms):
             held = found.terms.get(t)
-            r = term_range(ns, t, held.postings, math.ceil(read)) if held else None
+            r = term_range(ns, t, held.crossings, math.ceil(read)) if held else None
             if r is not None:
                 out.append(r)
     return out
 
 
 class Hit(NamedTuple):
-    """A row of the lexical leg: a chunk version under one access-group index, with its BM25
-    score over the terms read."""
+    """A row of the lexical leg: a chunk version, named by its posting key (`doc_key8`), its
+    content version and its chunk, under one access-group index, with its BM25 score over
+    the terms read."""
 
     ns_id: int
-    doc_key: bytes
+    doc_key8: int
     content_version: int
     chunk: int
     group_index: int
@@ -365,10 +382,10 @@ def one_per_chunk(hits: Iterable[Hit]) -> list[Hit]:
     permission change and the deletion of the old group's postings a chunk holds postings
     under both indexes, and a caller who reads both groups gets its row twice with one
     score; the page's head check then refuses a row whose group is not the head's."""
-    seen: set[tuple[int, bytes, int, int]] = set()
+    seen: set[tuple[int, int, int, int]] = set()
     out: list[Hit] = []
     for h in hits:
-        key = (h.ns_id, h.doc_key, h.content_version, h.chunk)
+        key = (h.ns_id, h.doc_key8, h.content_version, h.chunk)
         if key not in seen:
             seen.add(key)
             out.append(h)
@@ -412,19 +429,17 @@ def recount_steps(
     return steps
 
 
-def key_slices(n: int) -> list[tuple[bytes, bytes]]:
-    """The document-key space cut into `n` even slices, each as its first and last key."""
+def key_slices(n: int) -> list[tuple[int, int]]:
+    """The posting-key space cut into `n` even slices, each as its first and last key."""
     bounds = [i * _KEY_SPACE // n for i in range(n + 1)]
-    return [
-        (a.to_bytes(16, "big"), (b - 1).to_bytes(16, "big")) for a, b in itertools.pairwise(bounds)
-    ]
+    return [(a, b - 1) for a, b in itertools.pairwise(bounds)]
 
 
 __all__ = [
-    "BUCKETS",
     "CORPUS_TERM",
     "CUTOFF_MARGIN",
     "LAST_TERM",
+    "LEVELS",
     "REFERENCE_LENGTH",
     "Chunk",
     "Hit",
@@ -435,10 +450,12 @@ __all__ = [
     "TermCount",
     "TermRange",
     "TermStats",
-    "bucket",
     "dedup_token",
+    "doc_key8",
+    "full_keys",
     "is_term",
     "key_slices",
+    "level",
     "namespace_stats",
     "one_per_chunk",
     "passage_id",

@@ -207,3 +207,48 @@ def pair_text(query: str) -> str:
     # Two standalone questions can ask for an explanation of a single location.
     pair = paired_locations(candidate)
     return candidate if pair and pair.report else query
+
+
+class ClassRole(NamedTuple):
+    name: str
+    action: str
+
+
+_CLASS_JOIN = re.compile(r",? and (?=(?:where|how|which|what|the) )", re.I)
+_CLASS_ACTION = re.compile(
+    r"(?i:(?:where|how) (?:does )?|(?:which|what|the) (?:part|method|function|code|branch) "
+    r"(?:of|in|inside|within|on) (?:the )?(?:class )?)"
+    r"([A-Z][A-Za-z0-9_]*) (?:that |which )?([a-z][a-zA-Z -]*)"
+)
+
+
+def class_roles(query: str) -> tuple[ClassRole, ClassRole] | None:
+    """Bind two separately requested actions. A class in a report is not a request."""
+    if len(query) > 256 or (" and " not in query.lower() and "?" not in query[:-1]):
+        return None
+    shared_command = False
+    if pair := paired_locations(query):
+        steps = [pair.first, pair.second]
+    else:
+        parts = sentences(query)
+        if len(parts) == 1:
+            steps = _CLASS_JOIN.split(parts[0].action)
+            shared_command = bool(_COMMAND.match(parts[0].action))
+        elif len(parts) == 2 and parts[0].asked:
+            steps = [item.action for item in parts]
+        else:
+            return None
+    if len(steps) != 2:
+        return None
+    roles: list[ClassRole] = []
+    for step in steps:
+        clause = _PAIR_OPEN.sub("", step, count=1)
+        if clause.lower().startswith("the ") and not (
+            _COMMAND.match(step) or (roles and shared_command)
+        ):
+            return None
+        hit = _CLASS_ACTION.fullmatch(clause)
+        if not hit or _REQUEST.search(hit[2]) or " and " in hit[2].lower():
+            return None
+        roles.append(ClassRole(hit[1], hit[2]))
+    return (roles[0], roles[1]) if roles[0].name != roles[1].name else None

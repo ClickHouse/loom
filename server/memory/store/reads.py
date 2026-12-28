@@ -9,6 +9,7 @@ from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, 
 from datetime import datetime
 from itertools import groupby, islice
 from operator import itemgetter
+from types import MappingProxyType
 from typing import Any, NamedTuple
 from uuid import UUID
 
@@ -18,7 +19,15 @@ from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.hashing import hash_text, served_content_sha256
 from server.core.ifc import UNTRUSTED_CLASSES
 from server.core.label_scope import LabelScope
-from server.core.naming import ANONYMOUS_IDS, is_shadow, key_names, named, shadow_of, target_of
+from server.core.naming import (
+    ANONYMOUS_IDS,
+    SHADOW_SUFFIX,
+    is_shadow,
+    key_names,
+    named,
+    shadow_of,
+    target_of,
+)
 from server.core.per_item_scope import OwnKept
 from server.core.repo_base import _CHClient, _default_client, _Reads, query_all_sliced
 from server.core.retention_stamps import STAMP_COLUMNS
@@ -2447,38 +2456,49 @@ async def evidence_marks(
 
 
 # The rows of some keys under the plain filter of a namespace and its derived shadow, one per
-# key, set of the label columns `label_scope.admits` tests and state, live or deleted: a key
-# answers as many rows as it has label sets, however many users and sessions hold it. Each
-# carries its newest version (`newest`: an aggregate aliased to its own column is refused)
-# and, when deleted, its newest deletion (`deleted_at`, NULL for the live rows).
+# key, set of the label columns `label_scope.admits` tests, state and whether the request's
+# writer wrote it, live or deleted: a key answers at most two rows per set of label columns
+# and state, however many users, sessions and writers hold it. `admits` tests the writer of
+# a shadow row alone (its name ends with `{suffix}`, `naming.SHADOW_SUFFIX`), against the
+# scope's (`{own_actor}`, `LabelScope.own_actor`), so a row of the namespace and every
+# other writer's row answer '' and fold into one row. The writer is `row_actor`, which
+# `_judged` names `actor`: an alias named `actor` would hide the column from the label
+# condition. Each carries its newest version (`newest`: an aggregate aliased to its own
+# column is refused) and, when deleted, its newest deletion (`deleted_at`, NULL for the
+# live rows).
 _KEY_LABELS_SQL = """
         SELECT memory_key, namespace, label_set_id, reach_removed, input_namespaces,
+               if(endsWith(namespace, {suffix:String}) AND actor = {own_actor:String}, actor, '')
+                   AS row_actor,
                max(version) AS newest, max(tombstoned_at) AS deleted_at
         FROM loom.memory FINAL
         WHERE org = {org:String}
           AND /*label*/
           AND memory_key IN {keys:Array(String)}
         GROUP BY memory_key, namespace, label_set_id, reach_removed, input_namespaces,
-                 isNull(tombstoned_at)
+                 row_actor, isNull(tombstoned_at)
         LIMIT {lim:UInt32}
         """
-# The same per writer of a key, for the `(agent, user_id, memory_key)` bound: one row per
-# writer, key, label set and state, however many sessions hold it, no user answered as '-'
-# (`uid`).
+# The same per writer of a key, for the `(agent, user_id, memory_key)` bound: at most two
+# rows per writer, key, label set and state, however many sessions hold it, no user
+# answered as '-' (`uid`).
 _WRITER_LABELS_SQL = """
         SELECT agent, if(user_id = '', '-', user_id) AS uid, memory_key, namespace,
                label_set_id, reach_removed, input_namespaces,
+               if(endsWith(namespace, {suffix:String}) AND actor = {own_actor:String}, actor, '')
+                   AS row_actor,
                max(version) AS newest, max(tombstoned_at) AS deleted_at
         FROM loom.memory FINAL
         WHERE org = {org:String}
           AND /*label*/
           AND (agent, user_id, memory_key) IN {writers:Array(Tuple(String, String, String))}
         GROUP BY agent, uid, memory_key, namespace, label_set_id, reach_removed,
-                 input_namespaces, isNull(tombstoned_at)
+                 input_namespaces, row_actor, isNull(tombstoned_at)
         LIMIT {lim:UInt32}
         """
-# The label sets read for one slice of keys. More than these raise, since a set left out
-# could hide a key the caller reads, or show one it does not.
+# The rows read for one slice of keys, at most two per label set and state of each. More
+# than these raise, since a row left out could hide a key the caller reads, or show one it
+# does not.
 _KEY_LABELS_MAX = 20_000  # not a setting: a scale bound
 
 
@@ -2492,18 +2512,21 @@ class WriterKey(NamedTuple):
 
 
 class HiddenKeys(NamedTuple):
-    """Of some keys, those a live row holds (`live`), and those the request reads none of
-    the rows it judges them by (`hidden`, `_judged`)."""
+    """Of some keys, those a live row holds (`live`), those the request reads none of the
+    rows it judges them by (`hidden`, `_judged`), and of each other key a row holds, the
+    rows it reads of those, with their namespace and label columns (`read`)."""
 
     hidden: set[str]
     live: set[str]
+    read: Mapping[str, list[dict[str, Any]]] = MappingProxyType({})
 
 
 class _Judged(NamedTuple):
-    """Whether a live row holds a key, or a writer's key, and whether the request's label
-    scope admits each row the key is judged by (`label_scope.judged_rows`)."""
+    """Whether a live row holds a key, or a writer's key, the rows it is judged by
+    (`label_scope.judged_rows`), and whether the request's label scope admits each."""
 
     live: bool
+    rows: list[dict[str, Any]]
     admitted: list[bool]
 
 
@@ -2514,18 +2537,21 @@ async def hidden_keys(
     its status (`live`), and those the request's label scope admits none of the rows there
     it judges them by (`hidden`): a key's live rows, else its newest deleted one, so a
     deleted row stays hidden from a caller who could not read it. A key no row holds is not
-    hidden: a typed link can name a session's digest, or a key never written. Reads as
-    `_judged`."""
+    hidden: a typed link can name a session's digest, or a key never written. Of each other
+    key, the rows the scope admits (`read`), which a run's record takes for a link that
+    names the key. Reads as `_judged`."""
     if not keys:
         return HiddenKeys(set(), set())
     params: dict[str, Any] = {"org": org, "keys": sorted(set(keys))}
     judged = await _judged(
         org, namespace, _KEY_LABELS_SQL, params, "keys", _key, ch=ch, step="hidden_keys"
     )
-    return HiddenKeys(
-        {k for k, j in judged.items() if not any(j.admitted)},
-        {k for k, j in judged.items() if j.live},
-    )
+    read = {
+        k: [r for r, admitted in zip(j.rows, j.admitted, strict=True) if admitted]
+        for k, j in judged.items()
+        if any(j.admitted)
+    }
+    return HiddenKeys(judged.keys() - read.keys(), {k for k, j in judged.items() if j.live}, read)
 
 
 async def withheld_writer_keys(
@@ -2585,8 +2611,12 @@ async def _judged[K](
     deleted one included, serves none, and reads ClickHouse's copy under the Postgres
     authority, as memory.keys does. The request's read scope is not tested: both callers,
     memory.export_evidence and memory.backlinks, refuse a request bound below the
-    namespace, as the transports do first. Raises past `_KEY_LABELS_MAX` label sets in a
-    slice."""
+    namespace, as the transports do first. Each row is judged under the rows the request
+    serves (`per_item_scope.rows_served`), by its writer too, so `own` admits the caller's
+    own rows. Raises past `_KEY_LABELS_MAX` rows in a slice."""
+    label = await label_scope.scope(org, [namespace])
+    # `admits` compares a shadow row's writer with the scope's alone.
+    params.update(suffix=SHADOW_SUFFIX, own_actor=label.own_actor)
     every = label_scope.every_row(namespace, shadow_of(namespace))
     sql = label_scope.fill(sql, every, params)
     with query_step_tag(step), decision_reads():
@@ -2597,13 +2627,15 @@ async def _judged[K](
     # The shadow's rows last, as `naming.key_names` orders a key's names: of two deleted at
     # one version, the shadow's is judged.
     for r in sorted(rows, key=lambda r: is_shadow(str(r["namespace"]))):
+        r["actor"] = r.pop("row_actor")
         held.setdefault(group(r), []).append(r)
-    label = await label_scope.scope(org, [namespace])
     out: dict[K, _Judged] = {}
     for k, of in held.items():
         judged = label_scope.judged_rows(of, deleted_column="deleted_at", version_column="newest")
         out[k] = _Judged(
-            judged[0]["deleted_at"] is None, [label_scope.admits(r, label) for r in judged]
+            judged[0]["deleted_at"] is None,
+            judged,
+            [label_scope.admits(r, label, table="loom.memory") for r in judged],
         )
     return out
 

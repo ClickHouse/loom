@@ -499,6 +499,14 @@ def uuid_or_none(value: Any) -> str | None:
     return text
 
 
+def as_uuid(value: str) -> uuid.UUID | None:
+    """`value` as a UUID, in any spelling `UUID` reads; None when it spells none."""
+    try:
+        return uuid.UUID(str(value))
+    except ValueError:
+        return None
+
+
 def serialize_value(value: Any) -> str:
     """The `value` column bytes memory.set writes for a Python value: the
     same `json.dumps(value)` call (default separators, insertion order, no

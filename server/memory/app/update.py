@@ -244,7 +244,9 @@ async def handle_memory_update_by_id(
     Embedding row is also rewritten when the memory_type is searchable,
     so memory.search picks up the new content. `in_namespace`: the namespace an
     in-process caller read the row in, written there and in no other holder of the id.
-    Returns updated=False when memory_id doesn't resolve to a live row.
+    Returns updated=False when memory_id doesn't resolve to a live row. A share's dry
+    run (`per_item_outcome: labelled` with `dry_run`) answers the share's per-item parts
+    after its checks, with updated=False, and stores nothing.
     """
     import server.memory.store as memory_repo
     from server.memory.app.id_namespace import (
@@ -295,6 +297,11 @@ async def handle_memory_update_by_id(
         shared = await share.prepare(input, existing) if share.asks_share(input) else None
     except share.NotShared:
         return _no_live_row()
+    if shared is not None and input.dry_run:
+        # The share's answer as it would be stored, after the checks its write runs first,
+        # and nothing stored.
+        _refuse_unrevisable(input, existing, op="memory.update_by_id")
+        return MemoryUpdateByIdOutput(updated=False, dry_run=True, **share.answer(shared))
     if shared is not None:
         input.char_limit = shared.char_limit
     (noted,) = await write_notes.for_writes(input.org, namespace, [_stated(input, existing)])
@@ -642,6 +649,14 @@ def _update_embedding_row(
         **label_scope.carried(memory_row, label_scope.DEPENDENT_COLUMNS),
         content_sha256=str(memory_row["content_sha256"] or ""),
     )
+
+
+def _refuse_unrevisable(input: Any, existing: MemoryRow, *, op: str) -> None:
+    """The checks a revision of `existing` runs before it reads or writes anything more: a
+    lock on its value, an expired row revised without `revive`, a stale hash precondition."""
+    _lock.assert_unlocked(existing, "value", op=op)
+    _refuse_blind_revival(input, existing)
+    check_update_precondition(input, existing)
 
 
 def _refuse_blind_revival(input: Any, existing: MemoryRow) -> None:
@@ -1592,9 +1607,7 @@ async def _write_revision(
     (`share.prepare`)."""
     import server.memory.store as memory_repo
 
-    _lock.assert_unlocked(existing, "value", op=op)
-    _refuse_blind_revival(input, existing)
-    check_update_precondition(input, existing)
+    _refuse_unrevisable(input, existing, op=op)
 
     # Above the head it revises: one written on a replica whose clock is ahead included.
     new_version = version_over(existing)

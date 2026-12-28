@@ -9,7 +9,9 @@ misses what another process's turn of the source wrote before it let the lease g
 document started under the budget finishes even past it: a source overshoots by at most
 one document's spend. Before a pass chooses rows it reads the day's spend of every
 source of an org at once (`spent`), so the queued rows of a source with nothing left are
-not chosen again that day.
+not chosen again that day. Only mining and its lineage calls count against the budget: a
+re-derivation's call is booked on the same rows under its own kind and removal
+(`record_rederive`), which the budget leaves out.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ from datetime import UTC, date, datetime
 
 from server.core.ch import sequential_reads
 from server.knowledge.domain.mining import QUEUED_PAUSED, QUEUED_SPENT
+from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import mining_spend
 from server.observability import metrics
 
@@ -107,4 +110,19 @@ async def spent(
     )
 
 
-__all__ = ["Allowance", "TurnBudget", "spent", "utc_day"]
+async def record_rederive(
+    org: str, src: KnowledgeSource, usd: float, calls: int, removal_id: str
+) -> None:
+    """A re-derivation's spend on `src`'s spend rows of the UTC day, kind `rederive`,
+    under the removal `removal_id`: one row, which no mining budget counts."""
+    await mining_spend.add(
+        org,
+        src.namespace,
+        src.source_id,
+        utc_day(datetime.now(UTC)),
+        {mining_spend.REDERIVE: (usd, calls)},
+        removal_id=removal_id,
+    )
+
+
+__all__ = ["Allowance", "TurnBudget", "record_rederive", "spent", "utc_day"]

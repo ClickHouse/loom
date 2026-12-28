@@ -26,16 +26,19 @@ import {
   renderRecall,
 } from "../integrations/claude-code-plugin/lib/prompt-recall.mjs";
 import { recallHeaders } from "../integrations/claude-code-plugin/lib/recall-gate.mjs";
+import { pluginBuild } from "../integrations/claude-code-plugin/lib/server-version.mjs";
 
 const { minConf, topK, budget, maxChars, format } = recallSettings();
 const perItem = automaticPerItemSetting(process.env, loomConfig()).value;
+const build = pluginBuild();
 
 function body({ remote, session_id, prompt, ...identity }) {
   if (!shouldRecall(prompt, false)) throw new Error(`the hook asks nothing for this prompt: ${prompt}`);
   const scope = { ...identity, repo: repoIdentity(remote) };
   const payload = { session_id };
-  // The plugin's transport marks a hook's read as one the client made on its own and names
-  // the per-item content it asks for (requestJson in lib/loom-client.mjs).
+  // The plugin's transport marks a hook's read as one the client made on its own, names the
+  // per-item content it asks for and names the plugin's build, which the server reads for a
+  // default of that content (requestJson in lib/loom-client.mjs).
   const asked = automaticRead(
     "context.pack",
     recallBody(scope, payload, prompt, { budget, topK, deadlineMs: recallBoundMs() }),
@@ -44,6 +47,7 @@ function body({ remote, session_id, prompt, ...identity }) {
   return {
     body: asked.body,
     headers: {
+      ...(build ? { "x-loom-sdk": build } : {}),
       ...lineHeaders({ lineage: session_id }),
       ...repoHeader(scope),
       ...recallHeaders(payload, { trigger: "first_prompt", repoIds: [scope.repo.id] }),

@@ -581,6 +581,32 @@ block, and exits 0 on pass, 1 on fail, 3 on any other verdict and 2 when it refu
 of two judges, rows whose judge is not the one `--spec` and `--scoring` describe, an arm
 that judges one item and trial twice, or rows of a `--record-confidence` run.
 
+`gate --by cohort` then gates each cohort the judgments lines name, under the same judge
+and trust snapshot. A cohort of 30 items or more (`min_units` in `bench/goal_report.py`)
+prints its own verdict block, under the [few-cluster rule](./methodology.md#few-clusters);
+a smaller one prints its interval as `reported` and no verdict. Only the pooled verdict
+sets the exit code, and a judgments line without a cohort refuses.
+
+`answers` writes the answers of a [read-surface run](#read-surface-against-per-system-tools)
+folder as an `--answers` file, and calls no model:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py answers \
+  --from-run /tmp/read_surface/run --out bench/out/answers.jsonl
+```
+
+Each line is one trial that answered: its `prompt_id` as `answer_id`, its `case_id` as
+`item_id`, its arm and trial, the text of the transcript's last assistant turn, its
+`model_cost_usd` as `answer_usd`, and as `models` the plan's model, which answered every
+request of the run. A trial only the run's label judge failed to grade answered and is
+written. The trials that broke before an answer are left out and printed with their
+reasons: the gate withholds a comparison in which one arm lacks an item and trial the
+other answered ([run health](./methodology.md#run-health)). The command exits 2 with
+nothing written when the plan or `trials.jsonl` cannot be read, or a transcript is missing
+or its answer does not hash to the trial's `answer_sha256`. It does not read
+`proofs.json`: gate only arms whose proof passed. The items file the run read
+(`read_surface.py run --items`) is the `--items` file.
+
 A spec may name a grounding checker to ask before the verifier (`grounding_checker`, the
 identity the checker reports) and a second family to ask after it (`second_family`); the
 scoring file holds the thresholds below which a tier abstains and the risk level they were
@@ -2566,6 +2592,9 @@ It reads the folder's `plan.json`, `trials.jsonl` and `ledger.jsonl`, prints eac
 line, rewrites `proofs.json`, and exits 0 when every proof passed, 1 when one failed and
 2 when the folder cannot be read or names a cohort its plan lacks. It neither labels
 answers nor writes rows: those stay the run's.
+
+The claim verifier judges a run's answers too: `claim_verifier.py answers --from-run`
+writes them as its `--answers` file ([claim verifier](#claim-verifier)).
 
 **Private inputs.** Real items, cohort files, listings and recordings describe a
 deployment's own systems: keep them outside the repository, and commit only synthetic

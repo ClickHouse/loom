@@ -223,6 +223,7 @@ class _World:
                 "source_container": d["metadata"].get("source_container", ""),
                 "document_id": d["metadata"].get("source_document_id", ""),
                 "comment_count": str(d["metadata"].get("source_comment_count", 0)),
+                "parts_inline": d["metadata"].get("source_parts_inline", ""),
             }
             for uri, d in sorted(self.docs.items())
             if d["actor"] == SYNC_WORKER_ACTOR

@@ -161,26 +161,26 @@ async def end(
 
 
 async def term_df(c: ch.ContentShardClient, ns: Ns) -> dict[tuple[int, int], tuple[int, int]]:
-    """The namespace's summed `term_df` rows that are not zero, by (term, bucket)."""
+    """The namespace's summed `term_df` rows that are not zero, by (term, level)."""
     rows = await c.query_all(
-        "SELECT term, bucket, sum(chunks) AS c, sum(postings) AS p FROM term_df "
-        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} GROUP BY term, bucket "
+        "SELECT term, level, sum(chunks) AS c, sum(postings) AS p FROM term_df "
+        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} GROUP BY term, level "
         "HAVING c != 0 OR p != 0",
         {"org_id": ns.org_id, "ns_id": ns.ns_id},
     )
-    return {(int(r["term"]), int(r["bucket"])): (int(r["c"]), int(r["p"])) for r in rows}
+    return {(int(r["term"]), int(r["level"])): (int(r["c"]), int(r["p"])) for r in rows}
 
 
 def expected(
     *versions: tuple[Sequence[Posting], bool],
 ) -> dict[tuple[int, int], tuple[int, int]]:
-    """The `term_df` that live versions' postings give, by (term, bucket), each version with
+    """The `term_df` that live versions' postings give, by (term, level), each version with
     whether it counts (`write`'s `counted`)."""
     chunks: Counter[tuple[int, int]] = Counter()
     found: Counter[tuple[int, int]] = Counter()
     for rows, counted in versions:
         for r in postings.term_counts(rows, chunk_sign=int(counted), posting_sign=1):
-            chunks[r.term, r.bucket] += r.chunks
-            found[r.term, r.bucket] += r.postings
+            chunks[r.term, r.level] += r.chunks
+            found[r.term, r.level] += r.postings
     keys = {k for k in chunks.keys() | found.keys() if chunks[k] or found[k]}
     return {k: (chunks[k], found[k]) for k in keys}

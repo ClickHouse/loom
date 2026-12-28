@@ -274,18 +274,17 @@ async def test_a_per_item_decision_reviewed_with_no_per_item_content_answers_as_
     under a label set that carries the document (a per-item row). decision.review reads it
     by `live_head_by_id`, whose `WHOLE_NAMESPACE` is the read scope of user and session
     only: the store keeps the row through the request's label scope, which reads a set that
-    carries items only when the item check admits them, and under `include_per_item:
-    false` the check the knowledge plane installs admits none (`source_access.prepare`
-    serves no mirrored copy). The review answers 404 as for an id no namespace holds and
-    writes nothing; with the field unset and the document's list admitting the caller, the
-    same review finds the row."""
-    from server.auth import authz, namespace_labels
+    carries items only when the item check admits them. Under `include_per_item: false`
+    the request reads no per-item set (`Rows.NONE`) and its answer has no `applied` to
+    count what it leaves out, so no item is checked though the document's list admits the
+    caller: the review answers 404 as for an id no namespace holds and writes nothing.
+    With the field unset the same review checks the item to serve it and finds the row."""
+    from server.auth import namespace_labels
     from server.auth.context import current_auth
     from server.auth.namespace_labels import ShadowSet, ShadowSets
     from server.core import label_scope, naming, per_item_scope
     from server.core.label_scope import ItemRef, ItemsChecked, LabelScope
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
-    from server.knowledge.app import item_check
     from server.memory import store as memory_repo
     from server.memory.app import id_namespace
 
@@ -311,29 +310,18 @@ async def test_a_per_item_decision_reviewed_with_no_per_item_content_answers_as_
     async def loader(org: str, targets: Any) -> LabelScope:
         return await namespace_labels._with_shadows(org, LabelScope(targets=targets))
 
-    async def collections_of(org: str, mirrors: Any) -> dict[str, str]:
-        return dict.fromkeys(mirrors, "docs")
-
-    async def reach_all(org: str, name: str, role: Any = None) -> bool:
-        return True
-
-    answers: list[ItemsChecked | None] = []
-
-    async def checked(org: str, items: Any) -> ItemsChecked | None:
-        # The check the knowledge plane installs, with what it answered.
-        answers.append(await item_check.check(org, items))
-        return answers[-1]
+    counted: list[bool] = []
 
     async def admitting(org: str, items: Any) -> ItemsChecked:
+        # The document's list admits the caller; each call says whether it ran for a count.
+        counted.append(label_scope.counts_items())
         return ItemsChecked(frozenset(items))
 
     monkeypatch.setattr(dr, "live_head_by_id", id_namespace.live_head_by_id)
     monkeypatch.setattr(memory_repo, "get_by_id", by_id)
     monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
     monkeypatch.setattr(namespace_labels, "_read_item_sets", read_item_sets)
-    monkeypatch.setattr(item_check, "collections_of", collections_of)
-    monkeypatch.setattr(authz, "row_reach", reach_all)
-    monkeypatch.setattr(label_scope, "_item_check", checked)
+    monkeypatch.setattr(label_scope, "_item_check", admitting)
     label_scope.install(loader)
     decl = OPERATIONS_BY_NAME["decision.review"]
 
@@ -352,17 +340,18 @@ async def test_a_per_item_decision_reviewed_with_no_per_item_content_answers_as_
         op.held.clear()
         with pytest.raises(NotFoundError) as missing:
             await dr.handle_decision_review(refused)
-        assert answers and all(a == ItemsChecked(frozenset()) for a in answers)
+        assert counted == []
         assert hidden.value.status_code == 404
         assert hidden.value.to_detail() == missing.value.to_detail()
         assert (op.world.records, op.world.leases, op.writes) == ([], [], [])
 
         op.held[MID] = "ns"
-        monkeypatch.setattr(label_scope, "_item_check", admitting)
+        counted.clear()
         found = body()
         gates.per_item(decl, current_auth(), found, transport="http")
         assert per_item_scope.current().items is per_item_scope.Items.ADMITTED
         out = await dr.handle_decision_review(found)
+        assert counted and not any(counted)
     finally:
         per_item_scope.clear()
     # The handler names the row's own namespace; the transport presents a shadow the
@@ -637,6 +626,23 @@ async def test_a_decision_marked_wrong_takes_no_review(op: _Op) -> None:
         await _review(ANA, "withdraw")
     assert str(w.value) == ERROR_COPY["marked_wrong"]
     assert len(op.world.records) == 1
+
+
+@pytest.mark.parametrize("attested", [False, True])
+async def test_a_decision_its_sources_are_stating_again_takes_no_review(
+    op: _Op, attested: bool
+) -> None:
+    """Fails when a review of a decision whose remaining sources state a version again
+    writes anything before its 409, the record of an attestation no record explains
+    included."""
+    if attested:
+        op.world.heads[MID] = _attested_before_records()
+    op.world.rederiving.add(("ns", op.head.agent, "-", "-", op.head.memory_key))
+    with pytest.raises(PreconditionFailedError) as e:
+        await _review(BEN)
+    assert e.value.to_detail()["reason"] == "rederiving"
+    assert str(e.value) == ERROR_COPY["rederiving"]
+    assert op.world.records == [] and op.writes == []
 
 
 async def test_nothing_to_withdraw_is_refused(op: _Op) -> None:

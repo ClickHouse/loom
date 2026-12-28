@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import sys
+from textwrap import indent
 from typing import Any
 from unittest.mock import Mock
 
@@ -112,6 +113,53 @@ def test_actions_in_both_named_classes(deferred: bool, query: str) -> None:
         assert local.shortlist(query, expected_commit=_COMMIT) == tuple(files)
     if deferred:
         read.assert_called_once_with(_COMMIT, catalog.source_paths)
+
+
+@pytest.mark.parametrize(
+    "object_name", ["order payload", "ordered items", "round trip ticket", "resort tickets"]
+)
+def test_a_business_order_in_one_class_and_a_formatter_in_another_do_not_imply_sorting(
+    object_name: str,
+) -> None:
+    first = _FIRST.replace("transfer.payload", "transfer." + object_name.replace(" ", "_"))
+    second = _SECOND.replace("balance", "formatter")
+    query = f"Where does Courier dispatch the {object_name} and where does Ledger store the invoice formatter?"
+    files = _files(first, second)
+    catalog = _catalog(_listing(first, second))
+    reader = Mock(return_value=files)
+    for local in (
+        catalog.with_sources(files, expected_commit=_COMMIT),
+        catalog.defer_sources(reader, expected_commit=_COMMIT),
+    ):
+        assert local
+        assert local.shortlist(query, expected_commit=_COMMIT) == tuple(files)
+    reader.assert_called_once_with(_COMMIT, catalog.source_paths)
+
+
+@pytest.mark.parametrize(
+    "object_name", ["customer orders", "ordered items", "round trip tickets", "resort tickets"]
+)
+def test_a_source_pair_can_select_a_formatter_for_a_business_object(object_name: str) -> None:
+    second = _SECOND.replace(
+        "self.write(invoice.balance)",
+        f"self.select(invoice.formatter, invoice.{object_name.replace(' ', '_')})",
+    )
+    query = (
+        "Where does Courier dispatch the transfer payload "
+        f"and where does Ledger select a formatter for {object_name}?"
+    )
+    files = _files(_FIRST, second)
+    catalog = _catalog(_listing(_FIRST, second))
+    assert not catalog.shortlist(query, expected_commit=_COMMIT)
+    reader = Mock(return_value=files)
+    for local in (
+        catalog.with_sources(files, expected_commit=_COMMIT),
+        catalog.defer_sources(reader, expected_commit=_COMMIT),
+    ):
+        assert local
+        assert local.shortlist(query, expected_commit=_COMMIT) == tuple(files)
+        assert not local.shortlist(query[:-1] + " that sorts labels?", expected_commit=_COMMIT)
+    reader.assert_called_once_with(_COMMIT, catalog.source_paths)
 
 
 def test_a_qualified_subject_can_refer_to_a_different_class() -> None:
@@ -638,3 +686,492 @@ def test_a_method_bound_outside_the_class_cannot_support_the_second_action() -> 
     )
     assert local is not None
     assert not local.shortlist(_REQUEST, expected_commit=_COMMIT)
+
+
+_COLLECT = """from .accounts import Ledger
+
+class Courier(Worker):
+    def dispatch(self, tasks):
+        receipts: list = []
+        for task in tasks:
+            try:
+                task()
+            except Ledger as issue:
+                if isinstance(issue.entries, list):
+                    receipts.append(issue.entries)
+                else:
+                    receipts.extend(issue.entries)
+        if receipts:
+            raise Ledger(receipts)
+"""
+_WRAP = """class Ledger(Exception):
+    def store(self):
+        if self.batch_number is None and isinstance(self.entries, list):
+            return self.entries
+        return {self.batch_number: self.entries}
+"""
+_BOTH = (
+    "Where does the Courier worker keep a list of receipts intact when collecting exceptions "
+    "and where does Ledger decide whether to wrap entries under a batch number?"
+)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _BOTH,
+        "Where Courier preserves a list of receipts while combining failures, "
+        "and where Ledger decides whether to wrap entries under the batch number.",
+    ],
+)
+def test_collection_and_conditional_wrapping_use_the_guarded_operands(query: str) -> None:
+    files = _files(_COLLECT, _WRAP)
+    catalog = _catalog(_listing(_COLLECT, _WRAP))
+    assert not catalog.shortlist(query, expected_commit=_COMMIT)
+    read = Mock(return_value=files)
+    local = catalog.defer_sources(read, expected_commit=_COMMIT)
+    assert local
+    assert not local.shortlist(query, expected_commit="b" * 40)
+    read.assert_not_called()
+    for _ in range(2):
+        assert local.shortlist(query, expected_commit=_COMMIT) == tuple(files)
+    read.assert_called_once_with(_COMMIT, catalog.source_paths)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("worker", "agent"),
+        ("list", "dictionary"),
+        ("list", "listing"),
+        ("receipts", "entries"),
+        ("keep", "flatten"),
+        ("collecting", "suppressing"),
+        ("exceptions", "orders"),
+        ("wrap entries", "unwrap entries"),
+        ("wrap entries under a batch number", "wrap batch number under entries"),
+        ("batch number", "number"),
+        ("whether", "never"),
+    ],
+)
+def test_only_the_requested_operation_type_and_operands_count(old: str, new: str) -> None:
+    local = _catalog(_listing(_COLLECT, _WRAP)).with_sources(
+        _files(_COLLECT, _WRAP), expected_commit=_COMMIT
+    )
+    assert local and not local.shortlist(_BOTH.replace(old, new), expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("Worker", "Manager"),
+        ("receipts: list = []", "global receipts\n        receipts = []"),
+        ("receipts: list = []", "self = other\n        receipts = []"),
+        (
+            "receipts: list = []",
+            "if tasks:\n            return None\n        else:\n            return {}\n        receipts = []",
+        ),
+        ("self.batch_number is None", "(self := other).batch_number is None"),
+        ("def store(self):", "def store(self):\n        list = None"),
+        ("def store(self):", "def store(self, isinstance):"),
+        ("class Ledger(", "isinstance = None\nclass Ledger("),
+        ("class Ledger(", "class Ledger[list]("),
+        ("self.batch_number is None", "any(self.batch_number for self in items)"),
+        ("receipts", "receipts2"),
+        ("batch_number", "batch_number2"),
+        ("self.entries", "self.entries2"),
+        (
+            "if receipts:\n            raise Ledger(receipts)",
+            "if receipts:\n            return None\n        raise Ledger(receipts)",
+        ),
+        ("raise Ledger(receipts)", "raise Ledger(receipts, reset(receipts))"),
+        ("        if receipts:", "            return None\n        if receipts:"),
+        (".accounts", ".billing"),
+        ("except Ledger", "except Exception"),
+        ("task()", "pass"),
+        ("for task in tasks:", "for task in []:"),
+        ("for task in tasks:", "for task in range(0):"),
+        (
+            "except Ledger as issue:",
+            "except Ledger:\n                pass\n            except Ledger as issue:",
+        ),
+        (
+            "except Ledger as issue:",
+            "except Exception:\n                pass\n            except Ledger as issue:",
+        ),
+        ("issue.entries, list", "issue.items, list"),
+        ("append", "extend"),
+        ("extend", "append"),
+        ("receipts.extend", "pending.extend"),
+        ("extend(issue.entries)", "extend(issue.other)"),
+        ("raise Ledger(receipts)", "raise Ledger(tasks)"),
+        ("raise Ledger(receipts)", "reserved: Ledger(receipts)\n            raise Ledger(tasks)"),
+        ("raise Ledger(receipts)", "receipts.clear()\n            raise Ledger(receipts)"),
+        ("raise Ledger(receipts)", "receipts = []\n            raise Ledger(receipts)"),
+        ("receipts: list = []", "list = custom\n        receipts = []"),
+        ("receipts: list = []", "receipts = bucket()"),
+        ("tasks):", "tasks, isinstance):"),
+        ("Courier(Worker)", "Courier[list](Worker)"),
+        ("dispatch(", "dispatch[isinstance]("),
+        ("return self.entries", "return self.batch_number"),
+        ("self.batch_number: self.entries", "self.entries: self.batch_number"),
+        ("self.batch_number: self.entries", "self.batch_number: self.entries, 1: 2"),
+        ("self.batch_number is None and isinstance(self.entries, list)", "self.active"),
+        ("self.batch_number is None and isinstance(self.entries, list)", "self.entries or True"),
+    ],
+)
+def test_similar_calls_and_returns_can_use_other_values(old: str, new: str) -> None:
+    first, second = _COLLECT.replace(old, new), _WRAP.replace(old, new)
+    catalog = _catalog(_listing(first, second))
+    local = catalog.with_sources(_files(first, second), expected_commit=_COMMIT)
+    assert local and not local.shortlist(_BOTH, expected_commit=_COMMIT)
+
+
+def test_a_competing_owner_can_also_match_the_qualified_subject() -> None:
+    first = _COLLECT.replace("class Courier(", "class CourierWorker: pass\nclass Courier(")
+    files = _listing(first, _WRAP)
+    owner = files[0]["declarations"][0]
+    owner["start_line"] += 1
+    files[0]["declarations"].append(
+        {
+            **owner,
+            "name": "CourierWorker",
+            "qualified_name": "src.jobs::CourierWorker",
+            "start_line": 3,
+            "end_line": 3,
+        }
+    )
+    local = _catalog(files).with_sources(_files(first, _WRAP), expected_commit=_COMMIT)
+    assert local and not local.shortlist(_BOTH, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        "return Ledger(receipts)",
+        "return Ledger(records=receipts)",
+        "return Ledger(receipts, **options)",
+        "raise Ledger(receipts)",
+    ],
+)
+@pytest.mark.parametrize(
+    "branches",
+    [
+        "if self.batch_number:\n            return {self.batch_number: self.entries}\n        return self.entries",
+        "if self.batch_number is None:\n            return self.entries\n        else:\n            return {self.batch_number: self.entries}",
+    ],
+)
+def test_the_constructor_and_return_order_can_vary(outcome: str, branches: str) -> None:
+    first = _COLLECT.split("        if receipts:")[0] + "        " + outcome + "\n"
+    first = first.replace("        for task", "        options = {}\n        for task")
+    second = _WRAP.split("        if self.batch_number")[0] + "        " + branches + "\n"
+    files = _files(first, second)
+    local = _catalog(_listing(first, second)).with_sources(files, expected_commit=_COMMIT)
+    assert local and local.shortlist(_BOTH, expected_commit=_COMMIT) == tuple(files)
+
+
+def test_collecting_ordinary_records_cannot_answer_a_question_about_exceptions() -> None:
+    first = """from .accounts import Ledger
+
+class Courier(Worker):
+    def dispatch(self, transfer):
+        receipts = []
+        if isinstance(transfer.items, dict):
+            receipts.append(transfer.items)
+        else:
+            receipts.extend(transfer.items)
+        return Ledger(receipts)
+"""
+    files = _files(first, _WRAP)
+    local = _catalog(_listing(first, _WRAP)).with_sources(files, expected_commit=_COMMIT)
+    question = _BOTH.replace("list", "dictionary")
+    assert local and not local.shortlist(question, expected_commit=_COMMIT)
+    assert local.shortlist(
+        question.replace(" when collecting exceptions", ""), expected_commit=_COMMIT
+    ) == tuple(files)
+
+
+@pytest.mark.parametrize(
+    "guard",
+    [
+        "if not receipts:",
+        "if receipts and False:",
+        "if tasks:",
+        "if receipts:\n            return None\n        else:",
+        "if receipts:\n            return None\n        if not receipts:",
+    ],
+)
+def test_the_constructor_must_receive_the_collected_items(guard: str) -> None:
+    first = _COLLECT.replace("if receipts:", guard)
+    local = _catalog(_listing(first, _WRAP)).with_sources(
+        _files(first, _WRAP), expected_commit=_COMMIT
+    )
+    assert local and not local.shortlist(_BOTH, expected_commit=_COMMIT)
+
+
+def test_opposite_branches_cannot_connect_collection_to_construction() -> None:
+    start, loop = _COLLECT.split("        for task")
+    body, finish = loop.split("        if receipts:")
+    first = (
+        start
+        + "        if tasks:\n"
+        + indent("        for task" + body, "    ")
+        + "        else:"
+        + finish
+    )
+    local = _catalog(_listing(first, _WRAP)).with_sources(
+        _files(first, _WRAP), expected_commit=_COMMIT
+    )
+    assert local and not local.shortlist(_BOTH, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        "del receipts[:]",
+        "receipts[:] = []",
+        "receipts[0] = other",
+        "alias = receipts\nalias.clear()",
+        "reset(receipts)",
+        "self.pending = receipts\nself.pending.pop()",
+        "list.clear(receipts)",
+    ],
+)
+@pytest.mark.parametrize("inside_loop", [False, True])
+def test_the_local_list_cannot_be_mutated_or_aliased_before_construction(
+    step: str, inside_loop: bool
+) -> None:
+    at = "        if receipts:" if inside_loop else "            raise Ledger(receipts)"
+    first = _COLLECT.replace(at, indent(step, " " * 12) + "\n" + at)
+    ast.parse(first)
+    local = _catalog(_listing(first, _WRAP)).with_sources(
+        _files(first, _WRAP), expected_commit=_COMMIT
+    )
+    assert local and not local.shortlist(_BOTH, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "if self.active:\n    return None\nelse:\n    return {}",
+        "while True:\n    pass",
+        "assert False",
+        "self = other",
+        "del self",
+        "self.entries = None",
+    ],
+)
+def test_the_return_choice_must_be_reachable_on_the_original_receiver(prefix: str) -> None:
+    at = "        if self.batch_number"
+    second = _WRAP.replace(at, indent(prefix, " " * 8) + "\n" + at)
+    ast.parse(second)
+    local = _catalog(_listing(_COLLECT, second)).with_sources(
+        _files(_COLLECT, second), expected_commit=_COMMIT
+    )
+    assert local and not local.shortlist(_BOTH, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        "**receipts",
+        "*receipts",
+        "receipts, *tasks",
+        "records=receipts, records=tasks",
+        "receipts, records=receipts",
+        "receipts, **receipts",
+    ],
+)
+def test_only_a_direct_unambiguous_argument_can_carry_the_list(args: str) -> None:
+    first = _COLLECT.replace("Ledger(receipts)", f"Ledger({args})")
+    local = _catalog(_listing(first, _WRAP)).with_sources(
+        _files(first, _WRAP), expected_commit=_COMMIT
+    )
+    assert local and not local.shortlist(_BOTH, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    ("value", "key"),
+    [("packed_labels", "packing_label"), ("batch_entries", "batch_entry")],
+)
+def test_wrapping_roles_are_distinct_even_when_the_words_share_roots(value: str, key: str) -> None:
+    second = _WRAP.replace("self.entries", "self." + value).replace("batch_number", key)
+    local = _catalog(_listing(_COLLECT, second)).with_sources(
+        _files(_COLLECT, second), expected_commit=_COMMIT
+    )
+    operation = "entries under a batch number"
+    item, field = value.replace("_", " "), key.replace("_", " ")
+    assert local
+    assert local.shortlist(
+        _BOTH.replace(operation, f"{item} under a {field}"), expected_commit=_COMMIT
+    ) == tuple(_files(_COLLECT, second))
+    assert not local.shortlist(
+        _BOTH.replace(operation, f"{field} under {item}"), expected_commit=_COMMIT
+    )
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (
+            "decide whether to wrap entries under a batch number",
+            "keep a list of receipts intact when collecting exceptions",
+        ),
+        ("decide whether to wrap entries under a batch number", "store the invoice balance"),
+        ("dispatch the transfer payload", "keep a list of receipts intact"),
+        (
+            "dispatch the transfer payload",
+            "keep a list of receipts intact when collecting exceptions",
+        ),
+    ],
+)
+def test_unavailable_guarded_roles_do_not_read_the_checkout(first: str, second: str) -> None:
+    read = Mock(return_value=_files(_COLLECT, _WRAP))
+    local = _catalog(_listing(_COLLECT, _WRAP)).defer_sources(read, expected_commit=_COMMIT)
+    question = f"Where does Courier {first} and where does Ledger {second}?"
+    assert local and not local.shortlist(question, expected_commit=_COMMIT)
+    read.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "setup",
+    ["pending = []", "pending = {}", "pending = ''", "pending = []\n        tasks = pending"],
+)
+def test_a_local_empty_iterable_cannot_supply_a_collection(setup: str) -> None:
+    name = "tasks" if "tasks =" in setup else "pending"
+    first = _COLLECT.replace("for task in tasks:", f"{setup}\n        for task in {name}:")
+    ast.parse(first)
+    local = _catalog(_listing(first, _WRAP)).with_sources(
+        _files(first, _WRAP), expected_commit=_COMMIT
+    )
+    assert local and not local.shortlist(_BOTH, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "(self.entries for item in ())",
+        "(self.batch_number,)",
+        "[self.entries]",
+        "self.entries or (self.batch_number,)",
+        "self.entries is self.entries",
+        "self.batch_number or not self.batch_number",
+    ],
+)
+def test_an_attribute_alone_cannot_make_a_constant_condition_a_decision(condition: str) -> None:
+    second = _WRAP.replace(
+        "self.batch_number is None and isinstance(self.entries, list)", condition
+    )
+    ast.parse(second)
+    local = _catalog(_listing(_COLLECT, second)).with_sources(
+        _files(_COLLECT, second), expected_commit=_COMMIT
+    )
+    assert local and not local.shortlist(_BOTH, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize("collect", [False, True])
+def test_a_guarded_operation_can_pair_with_an_ordinary_action(collect: bool) -> None:
+    if collect:
+        first, second = _COLLECT, _SECOND
+        question = (
+            _BOTH.split(" and where")[0] + " and where does Ledger store the invoice balance?"
+        )
+    else:
+        first, second = _FIRST, _WRAP
+        question = (
+            "Where does Courier dispatch the transfer payload and where "
+            + _BOTH.split(" and where ")[1]
+        )
+    files = _files(first, second)
+    local = _catalog(_listing(first, second)).with_sources(files, expected_commit=_COMMIT)
+    assert local and local.shortlist(question, expected_commit=_COMMIT) == tuple(files)
+
+
+def test_a_discounted_collection_name_cannot_turn_its_modifier_into_an_operand() -> None:
+    second = """class Ledger(Exception):
+    def store(self, batch):
+        return keep(self.intact, list(batch.receipts))
+"""
+    read = Mock(return_value=_files(_COLLECT, second))
+    local = _catalog(_listing(_COLLECT, second)).defer_sources(read, expected_commit=_COMMIT)
+    assert local
+    first = _BOTH.split(" and where")[0]
+    for name in ("ledgers", "entries", "lists"):
+        question = f"{first} and where does Ledger keep a list of {name} intact?"
+        assert not local.shortlist(question, expected_commit=_COMMIT)
+    read.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("verb", "phrase"),
+    [
+        ("keep", "a list of transfer receipts intact"),
+        ("preserve", "the list of transfer receipts together"),
+        ("retain", "a listing of receipts intact"),
+        ("keep", "a list of couriers intact"),
+        ("preserve", "a list of receipts intact after filtering by invoice"),
+    ],
+)
+def test_a_rejected_collection_cannot_match_an_ordinary_call(verb: str, phrase: str) -> None:
+    first = _FIRST.replace(
+        "return Ledger(transfer.payload)",
+        f"intact = together = False\n        return Ledger({verb}(list(transfer.receipts), intact, together))",
+    )
+    read = Mock(return_value=_files(first, _WRAP))
+    local = _catalog(_listing(first, _WRAP)).defer_sources(read, expected_commit=_COMMIT)
+    second = _BOTH.split(" and where ")[1]
+    question = f"Where does Courier {verb} {phrase} and where {second}"
+    assert local and not local.shortlist(question, expected_commit=_COMMIT)
+    read.assert_not_called()
+
+
+@pytest.mark.parametrize("verb", ["keep", "retain", "preserve"])
+def test_the_same_verb_can_name_an_ordinary_call(verb: str) -> None:
+    first = _FIRST.replace("transfer.payload", f"{verb}(transfer.payload)")
+    files = _files(first, _WRAP)
+    local = _catalog(_listing(first, _WRAP)).with_sources(files, expected_commit=_COMMIT)
+    second = _BOTH.split(" and where ")[1]
+    question = f"Where does Courier {verb} the transfer payload and where {second}"
+    assert local and local.shortlist(question, expected_commit=_COMMIT) == tuple(files)
+
+
+@pytest.mark.parametrize("word", ["intact", "together", "collecting", "combining", "when", "the"])
+def test_a_modifier_cannot_replace_the_missing_collection_name(word: str) -> None:
+    question = _BOTH.replace("receipts intact", word)
+    for first in (_COLLECT, _COLLECT.replace("receipts", word)):
+        catalog = _catalog(_listing(first, _WRAP))
+        files = _files(first, _WRAP)
+        read = Mock(return_value=files)
+        for local in (
+            catalog.defer_sources(read, expected_commit=_COMMIT),
+            catalog.with_sources(files, expected_commit=_COMMIT),
+        ):
+            assert local and not local.shortlist(question, expected_commit=_COMMIT)
+        read.assert_not_called()
+
+
+@pytest.mark.parametrize("key", ["a", "the", "under", "together", "entry"])
+def test_a_missing_key_or_one_word_root_leaves_the_checkout_unread(key: str) -> None:
+    second = _WRAP.replace("batch_number", key)
+    read = Mock(return_value=_files(_COLLECT, second))
+    local = _catalog(_listing(_COLLECT, second)).defer_sources(read, expected_commit=_COMMIT)
+    question = _BOTH.replace("a batch number", key)
+    assert local and not local.shortlist(question, expected_commit=_COMMIT)
+    read.assert_not_called()
+
+
+def test_a_compound_field_can_include_a_preposition() -> None:
+    second = _WRAP.replace("batch_number", "recorded_at")
+    files = _files(_COLLECT, second)
+    local = _catalog(_listing(_COLLECT, second)).with_sources(files, expected_commit=_COMMIT)
+    question = _BOTH.replace("a batch number", "recorded at")
+    assert local and local.shortlist(question, expected_commit=_COMMIT) == tuple(files)
+
+
+@pytest.mark.parametrize("article", ["a ", "the ", ""])
+def test_the_same_field_cannot_be_the_wrapped_value_and_the_key(article: str) -> None:
+    read = Mock(return_value=_files(_COLLECT, _WRAP))
+    local = _catalog(_listing(_COLLECT, _WRAP)).defer_sources(read, expected_commit=_COMMIT)
+    question = _BOTH.replace("wrap entries under a ", f"wrap batch number under {article}")
+    assert local and not local.shortlist(question, expected_commit=_COMMIT)
+    read.assert_not_called()

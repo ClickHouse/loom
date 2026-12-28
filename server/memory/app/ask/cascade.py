@@ -531,10 +531,10 @@ async def _audit_answer(
     """After the answer is final: the answer-vs-citation judge (inline or
     deferred), the citation fallback, the premise and contradiction notes,
     and the precedent store, which keeps no answer of an ask that read a raw
-    session turn (`read_turns`). Returns (verdict,
-    consistency note, premise note, the deferred judge run or None). The deferred
-    judge runs after the response, so it carries the answer's namespaces, `carried`,
-    itself (`endpoint_posture.carrying`)."""
+    session turn (`read_turns`). Returns (verdict, consistency note, premise
+    note, the deferred judge run or None). The deferred judge runs after the
+    response, so it carries the answer's namespaces, `carried`, itself
+    (`endpoint_posture.carrying`)."""
     from server.core import request_work as _rw
     from server.memory.domain import synth_policy as _policy
 

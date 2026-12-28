@@ -285,8 +285,8 @@ NO_DOCUMENT_CHANGE: Mapping[str, str] = {
         "an access list's group entry reads, and no document"
     ),
     "knowledge.suites.decision_label": (
-        "claims, labels, adjudicates or gives back the items of a measurement sample, which "
-        "it names by reference, and writes no document"
+        "claims, reads, labels, adjudicates or gives back the items of a measurement sample, "
+        "which it names by reference, and writes no document"
     ),
     "knowledge.suites.decision_sample": (
         "draws, reads or closes a measurement sample of the namespace's mined decisions and "

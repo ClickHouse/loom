@@ -1620,8 +1620,9 @@ upstream: Still true's confirm says which notes go, and a line above **Save** sa
 edit settles (opened with **Edit** from a group of the tab, it names the other upstreams
 the memory rests on). For an upstream replaced at another key, a ticked **Rest on {key}
 instead of {upstream}** re-points the edge first, so its next change is watched, and Still
-true's confirm names each re-point. **Verify** in the menu settles the notes and re-points
-nothing. When a re-point leaves the edge on the old key because other rows replaced it too,
+true's confirm names each re-point. An edit published before its save re-points at the
+publish's confirm, so a cancelled publish moves no edge. **Verify** in the menu settles the
+notes and re-points nothing. When a re-point leaves the edge on the old key because other rows replaced it too,
 the tab and the section offer **Rest on {key} too** for each of them. A row whose upstream
 notes could not be read says "Could not check what this rests on." A superseded memory's
 status names the row that superseded it.
@@ -3195,7 +3196,16 @@ Possibly stale terms is a team vocabulary term whose code changed since it was a
 last confirmed: it shows the term's name and its worst ref state ("Renamed", "Changed" or
 "Missing"), and opens Settings → Structure under **Possibly stale** with the focus on the
 term's row and its **What changed** open ([team vocabulary in the
-dashboard](team-vocabulary.md#in-the-dashboard)). Where the answer
+dashboard](team-vocabulary.md#in-the-dashboard)). A row under Memories whose items left is a
+memory that reads for nobody, as an item of its label left Loom: it shows who it is kept
+for ("kept in your own scope", a writer that names no person, or a person who left; nothing
+for a labelled one), its id, its state ("Kept" or "Labelled") and "reads for nobody", and
+opens nothing, since no drawer can show it. A row
+under Memories kept for people who left is a memory kept for a person who left: it shows
+the person, its id and "Person left", the person's first row also how many memories are
+kept for them, and opens nothing either. The card deletes neither: `loom worklist` prints
+the command that deletes each memory
+([labels](../architecture/labels.md#when-items-leave)). Where the answer
 lists the Corrections kind for the caller, the
 card also reads the newest correction and shows one line under the sections, whether or
 not anything waits: "Last correction:" with where it stands ("Interrupted", a closed
@@ -3834,11 +3844,16 @@ every role a bot is registered with: a role on a restricted namespace admits no 
 a live direct grant. The mappings, use, unmapped answers and delegations follow a platform
 admin's view too. Only a platform admin sets or clears a quota there, disables a bot
 (**Disable**, after a confirmation: its tokens are revoked and its next request is
-refused), and sees the `loom bot create` command, which offers `--read-only`,
-`--grants-only` and `--acting-for` once every replica enforces them. While a replica of the
-release before answers, an org admin's listing is refused, and the tab says bots are listed
-once every replica runs this release; any other refusal, such as an org that refuses the
-subject the token acts for, shows the server's reason.
+refused), sets **Keeps contexts apart** in an active bot's details (its confirm says what
+the flag costs and that saving the bot again ends its current tokens), and sees the
+`loom bot create` command, which offers `--read-only`, `--grants-only` and `--acting-for`
+once every replica enforces them. The switch saves the bot again with what the listing
+holds, so a bot that signs in with its own key, which the listing never holds, or that
+carries a flag or setting this build does not know, is changed with
+`loom bot create --replace` instead. While a replica of the release before answers, an
+org admin's listing is refused, and the tab says bots are listed once every replica runs
+this release; any other refusal, such as an org that refuses the subject the token acts
+for, shows the server's reason.
 
 ### The Review queue
 

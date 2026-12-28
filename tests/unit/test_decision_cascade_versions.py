@@ -8,7 +8,9 @@ whose version left the row cannot state, hands the whole key to the delete, a lo
 before any write holds the row, a version a standing review names stays, the purge waits
 while the mutation tables are behind while the row still moves off what goes, and the
 purge lag counts that wait from the removed document's removal, the writes run past the
-protection rule, a busy lease or a head moved since the read leaves the key,
+protection rule, a decision that goes whole notes the versions its remaining sources could
+have stated again purged once its delete took it out of every read, a busy lease or a head
+moved since the read leaves the key,
 an edge the whole decision's release turns live unmarks its versions under the lease, or
 under the one a privacy keep holds through its act, and before the version gate the whole
 decision is judged as before."""
@@ -29,6 +31,8 @@ from fastapi import HTTPException
 from server.core.errors import OverloadedError
 from server.memory.app import decision_cascade as dc
 from server.memory.app import decision_cascade_acts as acts
+from server.memory.app import decision_rederive
+from server.memory.domain import decision_rederive as rd
 from server.memory.domain import protection
 from server.memory.domain.decision_people import People, PersonRef
 from server.memory.domain.decision_versions import VersionRead
@@ -215,7 +219,11 @@ class _World:
         async def assert_set(org: str, ns: str, key: str, **kw: Any) -> None:
             self.calls.append(("relinked", key))
 
+        async def no_rows(org: str, key: Any) -> list[Any]:
+            return []  # no re-derivation row of the decision
+
         monkeypatch.setattr(acts, "review_lease", lease)
+        monkeypatch.setattr(acts.decision_rederive.store, "of_key", no_rows)
         monkeypatch.setattr(acts, "memory_rows_by_identity_keys", heads)
         monkeypatch.setattr(acts.decision_current, "key_edges", key_edges)
         monkeypatch.setattr(acts.decision_versions_read, "versions", read)
@@ -361,6 +369,105 @@ async def test_a_removal_that_leaves_no_version_hands_the_key_to_the_delete(
     )
     assert verdict == Verdict("delete", "retention")
     assert [call for call, _ in world.calls] == ["holding"]
+
+
+def _rederiving(monkeypatch: pytest.MonkeyPatch, q: decision_rederive.Queueing) -> list[Any]:
+    """`rederivable` answering `q`; what the decision's queue and whole delete note, in
+    order."""
+    noted: list[Any] = []
+
+    async def rederivable(*_a: Any) -> decision_rederive.Queueing:
+        return q
+
+    async def queue(org: str, key: Any, plan: Any, got: Any, cause: str) -> None:
+        noted.append(("queue", [s.record_id for s in plan.rederived]))
+
+    async def whole(org: str, key: Any, got: Any, cause: str) -> None:
+        noted.append(("whole", key, dict(got.sources), dict(got.purged), cause))
+
+    monkeypatch.setattr(acts.decision_rederive, "rederivable", rederivable)
+    monkeypatch.setattr(acts.decision_rederive, "queue", queue)
+    monkeypatch.setattr(acts.decision_rederive, "purged_whole", whole)
+    return noted
+
+
+@pytest.mark.parametrize("reason", [rd.NOTICE, rd.REMOVAL_CAP])
+async def test_a_decision_left_with_no_version_notes_its_restatable_ones_purged(
+    monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    """Fails when a decision whose one version the removal's pass purges, for want of a
+    notice on its remaining source or past the removal's cap, goes whole with no `purged`
+    row: the removal's receipt undercounts what it purged. The rows are kept for the
+    delete, which notes them with the verdict that deletes the decision."""
+    head = _head()
+    edges = [_edge("m.md", "states", ("v1",)), _edge("c.md", "restates", ("v1",))]
+    world = _World(monkeypatch, head, [_version("v1", 1, "active", (1,))])
+    world.stored = edges
+    q = decision_rederive.Queueing("rm-1", T0 + timedelta(hours=24), {}, {"v1": reason})
+    noted = _rederiving(monkeypatch, q)
+    batch = _batch(head, edges, gone={"m.md": "retention"})
+    verdict = await acts.act_versions(batch, KEY, Verdict("delete", "retention"), "", T0)
+    assert verdict == Verdict("delete", "retention")
+    assert noted == [] and batch.gone_whole == {KEY: q}
+    assert world.named("holding") == [0] and world.named("settle_versions") == []
+    await acts.note_gone_whole(batch, [(KEY, verdict)])
+    assert noted == [("whole", MKEY, {}, {"v1": reason}, "retention")]
+
+
+async def test_a_queued_version_whose_row_cannot_move_goes_whole_noted_gone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a version queued in the pass is left pending until its deadline once
+    the blacklist refuses the row's move and the decision goes whole."""
+    head = _head()
+    edges = [*EDGES, _edge("c.md", "restates", ("v2",))]
+    world = _World(monkeypatch, head, VERSIONS)
+    world.stored = edges
+    world.refusal = HTTPException(status_code=422, detail={"code": "BLACKLISTED"})
+    left = (("docs", "c.md"),)
+    q = decision_rederive.Queueing("rm-1", T0 + timedelta(hours=24), {"v2": left}, {})
+    noted = _rederiving(monkeypatch, q)
+    batch = _batch(head, edges, gone={"m.md": "retention"})
+    verdict = await acts.act_versions(batch, KEY, Verdict("delete", "retention"), "", T0)
+    assert verdict == Verdict("delete", "retention")
+    assert noted == [("queue", ["v2"])] and batch.gone_whole == {KEY: q}
+    assert world.named("purge_versions") == []
+    await acts.note_gone_whole(batch, [(KEY, verdict)])
+    assert noted[1:] == [("whole", MKEY, {"v2": left}, {}, "retention")]
+
+
+async def test_a_delete_notes_its_restatable_versions_only_once_out_of_every_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the versions a whole delete takes are noted purged before its phase 1
+    took the decision out of every read, so a stripped version is served as settled with
+    its review actions open, or noted for a key whose phase 1 did not land, or after the
+    purge that deletes their rows."""
+    head = _head()
+    other = "decision:k2"
+    batch = _batch(head, list(EDGES), gone={"m.md": "retention"})
+    q = decision_rederive.Queueing("rm-1", T0 + timedelta(hours=24), {"v2": ()}, {})
+    batch.gone_whole.update({KEY: q, other: q})
+    noted = _rederiving(monkeypatch, q)
+
+    async def retire(_batch: Any, deletes: Any) -> set[str]:
+        noted.append(("retire", [k for k, _v in deletes]))
+        return {KEY}
+
+    async def behind() -> bool:
+        noted.append(("purge",))
+        return True
+
+    monkeypatch.setattr(dc, "retire_for_privacy", retire)
+    monkeypatch.setattr(dc.decision_purge, "mutations_behind", behind)
+    verdict = Verdict("delete", "retention")
+    rows = [dc.Candidate(memory_key=k, memory_id=MID, edges=(), fresh=False) for k in (KEY, other)]
+    await dc._delete_batch(batch, [(r, verdict) for r in rows], T0, dc.SweepResult())
+    assert noted == [
+        ("retire", [KEY, other]),
+        ("whole", MKEY, {"v2": ()}, {}, "retention"),
+        ("purge",),
+    ]
 
 
 async def test_a_busy_lease_or_a_head_moved_since_the_read_leaves_the_key(

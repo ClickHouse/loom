@@ -36,6 +36,7 @@ run the build's turns and the read sites' own statements in the test's process.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import dataclasses
 import functools
@@ -94,6 +95,7 @@ from tests.integration._older_notes import lapsed_removal, make_older
 from tests.integration._payloads import _post, _Seed, _synth_payload, unsent
 from tests.integration._proven import held_sources as held_sources  # the fixture
 from tests.integration._resources import (
+    as_person,
     decided_nothing_for_a_writer,
     grant_rows,
     in_postgres,
@@ -1660,7 +1662,9 @@ def test_a_named_set_that_lists_namespace_a_counts_it_and_reads_nothing_of_it(
             for name in ("memory", "knowledge", "profile", "conversations")
             if (section := (out.get(name) or {}).get("results"))
         }
-        legs = [{k: v for k, v in leg.items() if k != "ms"} for leg in out["coverage"]["legs"]]
+        # `tier` is a time too: `cold` once a statement of the leg took long enough.
+        timed = ("ms", "tier")
+        legs = [{k: v for k, v in leg.items() if k not in timed} for leg in out["coverage"]["legs"]]
         return {"hits": hits, "legs": legs, "complete": out["coverage"].get("complete")}
 
     assert answer(seed.ns_a) == answer(f"no-such-{uuid.uuid4().hex[:8]}")
@@ -2125,6 +2129,114 @@ async def _two_mirrored_copies(base: str, org: str, ns: str, text: str) -> Any:
             tags=("source-id:" + copy.source,),
         )
     return copy
+
+
+async def _access_set_world(
+    mint: Any, label: str, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Any, dict[str, str]]:
+    """A mirrored source of a new org whose search reads its readers' access-set ranges,
+    and the tokens of ana, bo and cy, each a person with a verified email and a viewer of
+    the namespace. The caller writes the copies and moves them into their sets."""
+    from server.settings import settings
+    from tests.integration import _access_set_mirror as sets_world
+
+    org, ns = unique_org(label), f"team-{uuid.uuid4().hex[:6]}"
+    # Every reader's ranges are read, however much of this small mirror they cover.
+    monkeypatch.setattr(settings, "vector_access_set_fallback_share", 1.0)
+    await sets_world.people(org, ns, ("ana", "bo", "cy"))
+    m = await sets_world.registered(org, ns)
+    tokens = {p: sets_world.person(mint, org, ns, p) for p in ("ana", "bo", "cy")}
+    return m, tokens
+
+
+async def _mirror_search(
+    client: httpx.AsyncClient, m: Any, token: str, query: str
+) -> tuple[list[str], str]:
+    """A semantic search of the mirror's namespace: the documents served and the answer."""
+    body = {
+        "org": m.org,
+        "namespace": m.namespace,
+        "query": query,
+        "namespace_scope": "this",
+        "search_mode": "semantic",
+        "collapse_sections": False,
+        "top_k": 10,
+    }
+    answer = await _ok_in_process(client, token, "knowledge.search", body)
+    return [r["source_uri"] for r in answer["results"]], json.dumps(answer)
+
+
+@pytest.mark.usefixtures("ch_target_required")
+async def test_a_reader_whose_keys_meet_no_access_set_reads_no_copy_of_the_mirror(
+    mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a search read over the reader's access-set key ranges serves, or names, a
+    copy whose list leaves the reader out: cy, whom no list names and whose keys meet no
+    set, reads nothing of a mirror whose two copies are ana's and bo's, and neither of
+    those two reads the other's. The control: each reads their own copy."""
+    from server.knowledge.app import mirror_access_sets
+    from tests.integration import _access_set_mirror as sets_world
+    from tests.integration import _mirrored_copy
+
+    nonce = _canary()
+    text = f"{nonce} minutes of the harbour board"
+    async with _in_process.served(monkeypatch) as client:
+        m, tokens = await _access_set_world(mint_test_token, "leak-access-sets", monkeypatch)
+        sets = {}
+        for who in ("ana", "bo"):
+            access = sets_world.access([who])
+            await _mirrored_copy.document(
+                m.org,
+                m.mirror,
+                m.uri(f"gdrive:{who}-minutes"),
+                text,
+                title=f"Minutes for {who}",
+                access_json=access,
+                tags=(m.tag,),
+            )
+            sets[m.uri(f"gdrive:{who}-minutes")] = mirror_access_sets.set_of(access)
+        await sets_world.stamp(m, sets)
+        for who in ("ana", "bo"):
+            served, _answer = await _mirror_search(client, m, tokens[who], text)
+            assert served == [f"gdrive:{who}-minutes"], (who, served)
+        served, answer = await _mirror_search(client, m, tokens["cy"], text)
+        assert served == [] and nonce not in answer, answer
+        assert "-minutes" not in answer and m.mirror not in answer, answer
+
+
+@pytest.mark.usefixtures("ch_target_required")
+async def test_two_lists_in_one_access_set_admit_each_copy_to_its_own_list_alone(
+    mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an access set, not the copy's own list, decides who reads a copy: ana's
+    copy and bo's copy carry one set, whose row holds ana's keys, as two lists whose set
+    ids meet would. Ana's read finds both rows and she is served her own copy alone; bo
+    is never served or shown ana's, whether or not his own copy is found, which his
+    ranges miss and a whole read finds."""
+    from server.knowledge.app import mirror_access_sets
+    from tests.integration import _access_set_mirror as sets_world
+    from tests.integration import _mirrored_copy
+
+    nonce = _canary()
+    text = f"{nonce} minutes of the harbour board"
+    async with _in_process.served(monkeypatch) as client:
+        m, tokens = await _access_set_world(mint_test_token, "leak-access-set-shared", monkeypatch)
+        shared = mirror_access_sets.set_of(sets_world.access(["ana"]))
+        for who in ("ana", "bo"):
+            await _mirrored_copy.document(
+                m.org,
+                m.mirror,
+                m.uri(f"gdrive:{who}-minutes"),
+                text,
+                title=f"Minutes for {who}",
+                access_json=sets_world.access([who]),
+                tags=(m.tag,),
+            )
+        await sets_world.stamp(m, {m.uri(f"gdrive:{w}-minutes"): shared for w in ("ana", "bo")})
+        served, answer = await _mirror_search(client, m, tokens["ana"], text)
+        assert served == ["gdrive:ana-minutes"] and "bo-minutes" not in answer, answer
+        served, answer = await _mirror_search(client, m, tokens["bo"], text)
+        assert "gdrive:ana-minutes" not in served and "ana-minutes" not in answer, answer
 
 
 def _seed_tracker_teams(
@@ -2957,6 +3069,36 @@ def test_coverage_names_only_namespaces_the_caller_reads(
         assert not seed.leaked(r.text), f"{op}: {seed.leaked(r.text)}"
 
 
+async def test_an_already_registered_warning_names_no_namespace_its_caller_cannot_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the warning an add answers for an upstream other sources already read
+    names a namespace the caller does not read. Two central sources of one tenant, one in
+    the namespace the caller's token names and one in a namespace it does not: the warning
+    names the first and only counts the second, which appears nowhere in it."""
+    os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
+    from server.knowledge.app import source_covering
+    from server.knowledge.domain.sources import KnowledgeSource
+    from server.knowledge.store import sources as source_store
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "identity_provider", "")
+    org = unique_org("leak-registered")
+    tenant = f"notion:ws-{uuid.uuid4().hex[:8]}"
+    mine, hidden = f"reg-{uuid.uuid4().hex[:8]}", f"reg-hidden-{uuid.uuid4().hex[:8]}"
+    async with _in_process.stores():
+        for ns in (mine, hidden):
+            src = KnowledgeSource(org, ns, "wiki", "notion", str(uuid.uuid4()), tenant_key=tenant)
+            await source_store.insert_source(src)
+        with as_person("leak-reader", org, mine):
+            warning = await source_covering.warning_for(org, tenant)
+    assert warning is not None and warning.code == "already_registered"
+    assert [(r.namespace, r.name) for r in warning.registrations] == [(mine, "wiki")]
+    assert warning.hidden == 1
+    assert hidden not in warning.model_dump_json()
+
+
 def test_a_default_answer_set_names_no_namespace_its_reader_cannot_read(
     control_plane_url, seed, mint_test_token
 ) -> None:
@@ -2985,7 +3127,7 @@ def test_a_default_answer_set_names_no_namespace_its_reader_cannot_read(
     ):
         r = _post(control_plane_url, admin, op, {**at, **body})
         assert r.status_code == 200, f"{op} {r.status_code}: {r.text[:200]}"
-        if op in ACL_OPS:  # the creator's grant on the collection is one such change
+        if op in ACL_OPS:  # the new collection and its creator's grant are such changes
             acl_change_adopted()
     for name in (ns, col):
         r = _post(control_plane_url, admin, "namespace.get", {**at, "namespace": name})
@@ -13852,10 +13994,17 @@ def test_a_memory_graph_serves_no_other_users_row(control_plane_url, mint_test_t
 
     # The server reads the method row once its cached state of the org expires.
     wait_until(found_through_the_graph, max_wait=90, interval=2.0, description="u-b's row")
-    mine = search("u-a")
-    assert methods(mine) == ["hnsw"], mine["coverage"]
-    assert [h["memory_key"] for h in mine["results"]] in ([], ["ledger-u-a"])
-    assert nonce not in json.dumps(mine).replace(theirs, "")
+    # Another web process answers u-a from the state of the org it cached before the
+    # build: each answer on the way to the graph read is checked as the last one is.
+    deadline = time.monotonic() + 90
+    while True:
+        mine = search("u-a")
+        assert [h["memory_key"] for h in mine["results"]] in ([], ["ledger-u-a"])
+        assert nonce not in json.dumps(mine).replace(theirs, "")
+        if methods(mine) == ["hnsw"]:
+            break
+        assert time.monotonic() < deadline, mine["coverage"]
+        time.sleep(2.0)
 
 
 def test_a_chunk_graph_serves_no_other_users_row(
@@ -13930,10 +14079,16 @@ def test_a_chunk_graph_serves_no_other_users_row(
     )
     # The server reads the method row and the chunk build once its cached state expires.
     wait_until(lambda: theirs_found(True), max_wait=90, interval=2.0, description="u-b's chunk")
-    mine, read = search("u-a")
-    assert read, "u-a's search read no chunk graph"
-    assert {h["memory_key"] for h in mine["results"]} <= {"ledger-u-a"}, mine["results"]
-    assert nonce not in json.dumps(mine).replace(deep, "")
+    # As for a memory graph: each answer on the way to u-a's graph read is checked.
+    deadline = time.monotonic() + 90
+    while True:
+        mine, read = search("u-a")
+        assert {h["memory_key"] for h in mine["results"]} <= {"ledger-u-a"}, mine["results"]
+        assert nonce not in json.dumps(mine).replace(deep, "")
+        if read:
+            break
+        assert time.monotonic() < deadline, "u-a's search read no chunk graph"
+        time.sleep(2.0)
 
 
 def test_the_postings_leg_returns_no_row_of_another_scope(
@@ -27192,12 +27347,15 @@ _ASKED = "What changed in the renewal plan this week?"
 _CHAT = "/v1/assistant/chat/completions"
 # What differs between two answers to one question, by where it sits: the answer's or
 # event's own id and run id, and the `duration_ms` of a streamed `loom.model`,
-# `loom.context` or `loom.tool` event; the ids and timings its `completion` holds; and
-# how long each of an event's steps took.
+# `loom.context` or `loom.tool` event; the ids and timings its `completion` holds; how
+# long each of an event's steps took; and what a coverage leg says of the time its read
+# took (`timings._LEG_TIMES`): its `ms`, and the `tier` of a vector read, which is `cold`
+# once one of its statements took `vector_cold_read_ms`, whatever rows it served.
 _PER_ANSWER = {
     "": ("id", "run_id", "duration_ms"),
     "completion": ("run_id", "request_id", "duration_ms", "queue_ms"),
     "steps": ("duration_ms",),
+    "legs": ("ms", "tier"),
 }
 
 
@@ -27251,8 +27409,8 @@ def _echo(answers: dict[str, httpx.Response]) -> list[tuple[Any, ...]]:
 
 def _comparable(answers: dict[str, httpx.Response]) -> list[Any]:
     """Each surface's answer, every streamed event included, without the ids and timings
-    two answers never share: its own, its `completion`'s and those of an event's `steps`,
-    and no field of that name anywhere else."""
+    two answers never share: its own, its `completion`'s, those of an event's `steps` and
+    those of a coverage leg, and no field of that name anywhere else."""
 
     def bare(value: Any, under: str = "") -> Any:
         if isinstance(value, dict):
@@ -27910,7 +28068,7 @@ _SEAL_VERSION = 1_700_000_000_000_000_000
 
 
 async def _content_seal_rows(
-    client: Any, entry: Any, version: int, key_no: int, wrapped: bytes, enc: str
+    client: Any, entry: Any, version: int, key_no: int, wrapped: bytes, enc: bytes
 ) -> None:
     """A version's head and its one segment in `entry`'s namespace, as its writer stores
     them: the document key `wrapped` under the source key numbered `key_no`, the segment
@@ -27937,7 +28095,7 @@ async def _content_seal_rows(
     await client.insert("segments", [{**ids, "chunk": 0, "enc": enc}])
 
 
-def _content_sealed(entry: Any, key: Any) -> tuple[Any, bytes, str]:
+def _content_sealed(entry: Any, key: Any) -> tuple[Any, bytes, bytes]:
     """A document key for `entry`'s namespace, drawn as its writer draws one: the key, the
     key wrapped under the source key `key`, and a segment sealed under it at its own place."""
     from server.knowledge.domain import content_seal as cs
@@ -27945,7 +28103,7 @@ def _content_sealed(entry: Any, key: Any) -> tuple[Any, bytes, str]:
     wrap_key, _ = cs.subkeys(key)
     document = cs.new_document_key()
     at = cs.place("segments", "enc", entry.org_id, entry.ns_id, _SEAL_DOC, _SEAL_VERSION, 0)
-    enc = cs.seal("the board approved the merger", document, at)
+    enc = cs.seal_bytes("the board approved the merger", document, at)
     return document, cs.wrap(wrap_key, document), enc
 
 
@@ -27958,7 +28116,7 @@ async def _content_opened(client: Any, entry: Any) -> list[Any]:
     from server.knowledge.store import source_keys
 
     rows = await client.query_all(
-        "SELECT hex(h.wrapped_key) AS wrapped, h.key_no AS key_no, s.enc AS enc, "
+        "SELECT hex(h.wrapped_key) AS wrapped, h.key_no AS key_no, base64Encode(s.enc) AS enc, "
         "h.content_version AS version FROM heads AS h INNER JOIN segments AS s "
         "ON s.org_id = h.org_id AND s.ns_id = h.ns_id AND s.doc_key = h.doc_key "
         "AND s.content_version = h.content_version "
@@ -27976,7 +28134,7 @@ async def _content_opened(client: Any, entry: Any) -> list[Any]:
         wrap_key, _ = cs.subkeys(keys[(entry.namespace, cs.DIRECT, int(r["key_no"]))])
         try:
             document = cs.unwrap(wrap_key, bytes.fromhex(r["wrapped"]))
-            out.append(cs.unseal(r["enc"], document, at))
+            out.append(cs.unseal_bytes(base64.b64decode(r["enc"]), document, at))
         except cs.SealBroken as e:
             out.append(e)
     return out
@@ -28022,7 +28180,7 @@ async def test_a_content_row_of_one_org_opens_under_no_other_orgs_keys(
     document, _, enc = sealed[a]
     at = cs.place("segments", "enc", eb.org_id, eb.ns_id, _SEAL_DOC, _SEAL_VERSION, 0)
     with pytest.raises(cs.SealBroken):
-        cs.unseal(enc, document, at)
+        cs.unseal_bytes(enc, document, at)
     async with pg.transaction() as conn:
         theirs = await source_keys.read_keys(
             conn, b, [("private", cs.DIRECT, 1), ("team", cs.DIRECT, 1)]
@@ -28087,8 +28245,107 @@ async def test_a_content_term_only_unseen_documents_hold_changes_no_score(
     )
     hits = await store.leg(c, sql, params)
     assert {h.group_index for h in hits} == {0}
-    keys = {h.doc_key: h for h in hits}
-    assert documents.doc_key("listed") not in keys
+    keys = {h.doc_key8: h for h in hits}
+    assert postings.doc_key8(documents.doc_key("listed")) not in keys
     # A hidden chunk's hit says so, for the page to withhold.
-    assert keys[documents.doc_key("hidden")].hidden == 1
+    assert keys[postings.doc_key8(documents.doc_key("hidden"))].hidden == 1
     content_bm25.reset_cache()
+
+
+_TEXT_URI = "doc://board"
+
+
+async def _content_head(client: Any, entry: Any, version: int, key: tuple[int, Any]) -> Any:
+    """A head of `_TEXT_URI` at `version` in `entry`'s namespace holding a fresh document
+    key wrapped under the source key `key` (its number and key); the document key."""
+    from server.knowledge.domain import content_seal as cs
+
+    key_no, source_key = key
+    wrap_key, _ = cs.subkeys(source_key)
+    document = cs.new_document_key()
+    head = {
+        **_content_ids(entry, version),
+        "head_version": 1,
+        "state": "live",
+        "writer_bucket": 0,
+        "source_uri": _TEXT_URI,
+        "access_group": bytes(16),
+        "wrapped_key": cs.wrap(wrap_key, document),
+        "key_no": key_no,
+    }
+    await client.insert("heads", [head])
+    return document
+
+
+def _content_ids(entry: Any, version: int) -> dict[str, Any]:
+    from server.knowledge.domain import content_seal as cs
+
+    return {
+        "org_id": entry.org_id,
+        "ns_id": entry.ns_id,
+        "doc_key": cs.doc_address(_TEXT_URI),
+        "content_version": version,
+        "org": entry.org,
+        "namespace": entry.namespace,
+    }
+
+
+async def _content_text(
+    client: Any, entry: Any, version: int, key: tuple[int, Any], text: str
+) -> list[dict[str, Any]]:
+    """`text` as `_TEXT_URI`'s version `version` in `entry`'s namespace, as its writer
+    stores it: its head (`_content_head`) and its two chunks' segments sealed under the
+    head's document key. The segment rows."""
+    from server.knowledge.domain import segments as sg
+
+    document = await _content_head(client, entry, version, key)
+    half = len(text) // 2
+    found = sg.split(text, [sg.ChunkWindow(0, half), sg.ChunkWindow(half, len(text))])
+    ids = _content_ids(entry, version)
+    sealed = sg.seal(found, document, entry.org_id, entry.ns_id, ids["doc_key"], version)
+    rows = [{**ids, **r} for r in sealed]
+    await client.insert("segments", rows)
+    return rows
+
+
+async def test_a_content_namespace_reads_only_its_own_orgs_segments(
+    content_shards: _content_shards.Shards | None,
+) -> None:
+    """Two orgs with the same text at the same address and version on one pooled shard:
+    each reads its own text through `shard_segments.text_at`, org B never a version only org
+    A holds, and org A's segment rows copied into org B's namespace do not open there."""
+    if content_shards is None:
+        return
+    from server.core import content_directory, pg
+    from server.knowledge.domain import content_seal as cs
+    from server.knowledge.store import shard_segments, source_keys
+
+    a, b = unique_org("leak-text-a"), unique_org("leak-text-b")
+    shard = content_shards.pooled[0]
+    entries = {org: await _content_place(org, "team", shard) for org in (a, b)}
+    keys = {}
+    for org in (a, b):
+        async with pg.transaction() as conn:
+            made = await source_keys.writer_keys(conn, org, [("team", cs.DIRECT)])
+        keys[org] = made[("team", cs.DIRECT)]
+    client = await content_directory.client(shard)
+    text = "The board approved the merger. It closes once the regulator signs off."
+    for org in (a, b):
+        await _content_text(client, entries[org], _SEAL_VERSION, keys[org], text)
+    only_a = await _content_text(client, entries[a], _SEAL_VERSION + 1, keys[a], "It closed.")
+    now = {_TEXT_URI: (_SEAL_VERSION, False)}
+    later = {_TEXT_URI: (_SEAL_VERSION + 1, False)}
+    for org in (a, b):
+        read = await shard_segments.text_at(org, "team", now, columns=("content",))
+        assert read == {_TEXT_URI: {"content": text}}, org
+    assert await shard_segments.text_at(b, "team", later) == {}
+    # Org A's segments of that version, as stored, in org B's namespace under B's own head.
+    eb = entries[b]
+    await _content_head(client, eb, _SEAL_VERSION + 1, keys[b])
+    moved = {"org_id": eb.org_id, "ns_id": eb.ns_id, "org": eb.org, "namespace": eb.namespace}
+    await client.insert("segments", [{**r, **moved} for r in only_a])
+    with pytest.raises(cs.SealBroken):
+        await shard_segments.text_at(b, "team", later)
+    assert await shard_segments.text_at(a, "team", later) == {
+        _TEXT_URI: {"content": "It closed.", "content_preview": "It closed."}
+    }

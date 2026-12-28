@@ -181,9 +181,12 @@ from server.knowledge.app import (
     link_checks,
     mail_guard,
     mining_view,
+    mirror_readiness,
     mode_advice,
+    overlap,
     screening,
     source_access,
+    source_covering,
     source_draw,
     source_gates,
     source_items_view,
@@ -303,11 +306,56 @@ _SECRET_PURPOSE = "knowledge_sources.secret"
 _LINKS_NAMED = 10  # not a setting: a bound on one message
 SOURCES_LEASE_WAIT_S = 5.0  # not a setting: how long a caller waits for a namespace's sources lease
 _MIRRORED_REPO = "repo: a mirrored source's documents take no repository tag"
+# A connected or crawl source's mode keeps its copies in the mirror, read per item.
+_ACCESS_BY_MODE = (
+    "access: a connected or crawl source is always mirrored, each copy read by the readers "
+    "its upstream list admits; send access mirrored or leave it out"
+)
+# A shared add's `access: namespace` where its kind options keep the copies for members.
+_ACCESS_BY_OPTIONS = (
+    "access: namespace, but the kind options keep the private channels' or teams' copies, "
+    "or a participants audience's meetings, for their members; leave access out or send "
+    "mirrored"
+)
+# A per-item Drive add whose account the store does not tell who a file is shared with.
+_PERMISSIONS_UNREAD = (
+    "access: mirrored reads each file's permission list, and the store refuses the "
+    "credential's account the list of the newest file it listed; give the account a role "
+    "that may share the files, such as Editor, or leave access out"
+)
+# A shared add's `access: mirrored` on a kind whose release does not prove it keeps each
+# item's permission list, and the kind's own per-member path where it has one: a private
+# container's members, or a meeting's attendees.
+_CAPABILITY_MISSING = (
+    "access: mirrored needs a kind whose conformance run proves document_permissions, and "
+    "{kind}'s does not; {instead}leave access out to add it for every reader of the namespace"
+)
+_MEMBERS_INSTEAD = (
+    "set kind_options.{option}.access to members, which keeps each private copy for its "
+    "members, or "
+)
+_ATTENDEES_INSTEAD = (
+    "set config.audience to participants, which keeps each meeting for its attendees, or "
+)
+# A shared Drive source read per item: its turns keep their own sync state under the
+# namespace's mirror, which check, rotate, sync_now and a change of what it reads do not
+# read or clear, so its credential and what it reads change only by a new add. A removed
+# mirrored source keeps its name (`_require_free`), so that add takes another.
+_PER_ITEM_FIXED = (
+    "source {name!r} is read per item: check, rotate, sync_now and a change of its items, "
+    "file kinds, kind options or config do not serve it, and its sync passes keep it "
+    "current; to give it another credential or change what it reads, remove it with its "
+    "documents and add a new source under another name"
+)
 _CARD_AFTER_ADD = (
     "description, tags, item_descriptions, item_tags and authority are set with "
     "knowledge.source.update once the source is added"
 )
 _NO_KIND_OPTIONS = "kind_options: only a shared source of a native kind takes them"
+_DUPLICATE_SHARED = (
+    "duplicate_reason: only a source holding its own credential that Loom syncs records why "
+    "it is kept beside another registration of its upstream"
+)
 _RATE_ADMIN = "rate_budget is set by a namespace administrator"
 _RATE_CRAWL = (
     "rate_budget applies to a source Loom reads with its own client; a crawl source's "
@@ -628,13 +676,15 @@ async def _probe_new(
     *,
     private: bool = False,
     mining: bool,
+    per_item: bool = False,
 ) -> tuple[
     KnowledgeSourceProbe, list[dict[str, Any]], dict[str, Any], dict[str, Any], source_probes.Probe
 ]:
     """A new source's probe, its items and config as stored, the sync state it starts
     with (a slack source's channels stamped, whether it mines (`mining`) and its workspace
     in its config), and what the probe found as it found it. A slack source of private
-    channels (`private`) is probed as one."""
+    channels (`private`) is probed as one, and a source read per item (`per_item`) reads a
+    permission list, refused `permissions_unread` when the store refuses it."""
     if kind != "slack":
         # A recording probe reads the config as sent, so a user it refuses is named by the
         # index the request gave it; every add of the kind sends one.
@@ -642,8 +692,10 @@ async def _probe_new(
         # An attestation, if any, is the call's own: it covers every private repository.
         attested = bool(input.kind_options and input.kind_options.private_repositories_attested)
         rules = bool(input.kind_options and input.kind_options.board_rules)
-        probed = _probe_options(kind, probed, attested, projects_read=rules)
+        probed = _probe_options(kind, probed, attested, projects_read=rules, permissions=per_item)
         found, checked, items = await _probed(kind, items, probed, input.credential)
+        if found.permissions_unread:
+            raise BadConfigError(_PERMISSIONS_UNREAD, reason="permissions_unread")
         return _sample_answer(found, checked, kind, items), items, config, {}, found
     from server.knowledge.app import slack_sources
 
@@ -770,12 +822,16 @@ def _probe_options(
     attested: bool | Collection[int],
     *,
     projects_read: bool = False,
+    permissions: bool = False,
 ) -> dict[str, Any]:
     """`config` as a probe of the kind's items reads it: a github source's with the private
     repositories a person `attested` (GitHub's ids, or True for every one the call attests),
     the only private ones its sample may read (`source_probes.GITHUB_ATTESTED`), and
     whether it needs the projects read for board rules or for boards on items the probe
-    does not read (`source_probes.GITHUB_PROJECTS_READ`)."""
+    does not read (`source_probes.GITHUB_PROJECTS_READ`); a gdrive source's whether it
+    reads a file's permission list (`source_probes.GDRIVE_PERMISSIONS`)."""
+    if kind == "gdrive" and permissions:
+        return {**config, source_probes.GDRIVE_PERMISSIONS: True}
     if kind != "github":
         return config
     return {
@@ -981,19 +1037,23 @@ async def fresh_under_lease(src: KnowledgeSource, op: str) -> KnowledgeSource:
 def _require_served(src: KnowledgeSource) -> None:
     """This build's ops serve sources shown to every reader of the namespace, a slack or
     tracker source of private channels or teams kept for their members, and a recording
-    source whose meetings are kept for their attendees; its sync worker writes a mirrored
-    `gdrive` one into the mirror (`mirror_synced`), and a later build serves it."""
-    if not (
+    source whose meetings are kept for their attendees. A shared `gdrive` source read per
+    item is synced into the mirror (`mirror_synced`) and changed only by a new add
+    (`_PER_ITEM_FIXED`); any other `access` is a later build's."""
+    if (
         domain.served(src)
         or domain.slack_mirrored(src)
         or domain.linear_mirrored(src)
         or domain.recording_mirrored(src)
     ):
-        raise ValidationError(
-            f"source {src.name!r} is not served by this server yet (access "
-            f"{src.access!r}); retry once the deployment's upgrade completes",
-            code="SOURCE_NOT_SERVED",
-        )
+        return
+    if src.kind == "gdrive" and domain.mirror_synced(src):
+        raise ValidationError(_PER_ITEM_FIXED.format(name=src.name), code="SOURCE_NOT_SERVED")
+    raise ValidationError(
+        f"source {src.name!r} is not served by this server yet (access "
+        f"{src.access!r}); retry once the deployment's upgrade completes",
+        code="SOURCE_NOT_SERVED",
+    )
 
 
 async def require_source_admin(
@@ -1056,18 +1116,20 @@ def mirror_refusal(what: str, *, without_sign_in: str = "") -> BadConfigError | 
     """Why this deployment refuses `what`, a source or an assignment whose copies live in
     its namespace's mirror, or None where it takes it: with mirrored sources off it is
     refused (`mirrored_sources_off`), and without sign-in too where `without_sign_in` names
-    the reason, since a mirror's copies are read only by a reader who signed in. A kept
-    source's copies are read while sign-in is on, whatever the setting says. Each add,
-    update and assignment that needs a mirror reads it, and so do the list's
-    `linear_private_team_members` and `slack_private_channel_members`."""
+    the reason, since a mirror's copies are read only by a reader who signed in. Mirrored
+    sources are off while the switch is off or mirror readiness is not green
+    (`mirror_readiness.serving_now`). A kept source's copies are read while sign-in is on,
+    whatever the setting says. Each add, update and assignment that needs a mirror reads
+    it, and so do the list's `linear_private_team_members` and
+    `slack_private_channel_members`."""
     if without_sign_in and not settings.auth_actually_required():
         return BadConfigError(
             f"{what} needs sign-in; this deployment runs without auth", reason=without_sign_in
         )
-    if not settings.knowledge_mirrored_sources_enabled:
+    if not mirror_readiness.serving_now():
         return BadConfigError(
             f"{what} needs the namespace's mirror, and mirrored sources are off on this "
-            "deployment (knowledge_mirrored_sources_enabled)",
+            f"deployment ({mirror_readiness.why_off()})",
             reason=domain.REASON_MIRRORED_SOURCES_OFF,
         )
     return None
@@ -1250,7 +1312,7 @@ def _access_rule(
     rule = domain.access_rule(
         src,
         auth_on=settings.auth_actually_required(),
-        mirrors_on=bool(settings.knowledge_mirrored_sources_enabled),
+        mirrors_on=mirror_readiness.serving_now(),
         team_reads_on=bool(settings.knowledge_source_worker_team_reads_enabled),
         copies_on=bool(settings.knowledge_source_worker_copies_enabled),
     )
@@ -2396,10 +2458,10 @@ async def _fill_coverage(
     mirror_figures_shown: bool,
     sync_block_shown: Container[str],
     include_samples: bool = False,
-) -> None:
-    """Read the mirror once for progress, last good passes and unread items.
-    Only sources in `sync_block_shown` show their last good pass. Only inspect asks
-    for sampled items. The viewer must administer the namespace to see unread counts."""
+) -> source_passes.MirrorSide:
+    """Read the mirror once for progress, last good passes and unread items, and answer
+    that read. Only sources in `sync_block_shown` show their last good pass. Only inspect
+    asks for sampled items. The viewer must administer the namespace to see unread counts."""
     side = await source_passes.mirror_side(
         org, namespace, found, mirror_figures_shown=mirror_figures_shown
     )
@@ -2427,6 +2489,7 @@ async def _fill_coverage(
         entry.unread = unread.get(src.name)
         shown = covered[src.name]
         entry.progress, entry.last_good_pass = shown.progress, shown.last_good_pass
+    return side
 
 
 async def source_syncs(org: str, namespace: str) -> list[tuple[str, str, KnowledgeSourceSync]]:
@@ -2772,8 +2835,63 @@ async def handle_knowledge_source_inspect(
         await _fill_controls(src, output, views, viewer)
         await _fill_tiers([src], [output], viewer)
         output.archive_imports = await _archive_imports(src, viewer)
-        await _fill_inspected_coverage(src, output, detail, viewer, details=details)
+        side = await _fill_inspected_coverage(src, output, detail, viewer, details=details)
+        await _fill_overlaps(src, output, detail, side, details=details)
         return output
+
+
+async def _fill_overlaps(
+    src: KnowledgeSource,
+    output: KnowledgeSourceInspectOutput,
+    detail: Mapping[str, Any],
+    side: source_passes.MirrorSide,
+    *,
+    details: bool,
+) -> None:
+    """Inspect's `duplicate_reason`, `covered` and `overlaps` of `src`, to a caller shown
+    its details: the items a connected source of a kind that covers left to a central copy
+    at its last complete turn, None before such a turn counted them, and the items each
+    other registration of its upstream also holds (`overlap.shown`), from the sync state
+    its turns write them to: the namespace row's `detail`, or a mirrored source's own row
+    under its namespace's mirror. A count describes copies of both registrations, so a
+    shared source whose copies are read per item answers its overlaps only to a caller
+    shown a mirror's figures (`mirror_figures_shown`), from the row `side` holds, the
+    request's one read of the mirror (`_fill_inspected_coverage`). A connected source's
+    owner, who reads every copy of it, reads its row as that read does. A state that does
+    not read leaves them out and is noted."""
+    if not details:
+        return
+    output.duplicate_reason = src.duplicate_reason
+    if src.kind not in source_covering.TENANT_KINDS:
+        return
+    figures = mirror_figures_shown()
+    connected = src.credential_mode == "connected"
+    if not (connected or (source_covering.central(src) and (figures or counts_shown(src)))):
+        return
+    try:
+        if src.access == domain.MIRRORED_ACCESS:
+            if not figures:
+                side = await _owner_mirror_side(src)
+            if side.failed:
+                return  # `mirror_side` noted it
+            detail = side.states.get(src.source_id, {})
+        if connected:
+            covered = detail.get(source_covering.COVERED_KEY)
+            output.covered = covered if type(covered) is int else None
+        output.overlaps = await overlap.shown(src, detail, figures=figures)
+    except Exception as e:  # noqa: BLE001 — the overlap counts must not fail the source's inspect
+        degradations.partial("knowledge.source.inspect", "overlaps_unread", e)
+
+
+async def _owner_mirror_side(src: KnowledgeSource) -> source_passes.MirrorSide:
+    """The mirror side of `src`, a connected source, for its owner, who is shown its own
+    copies' figures: marked and private as `source_passes.mirror_side` reads it, and
+    sequential as the handler's own state read; empty while the namespace has no live
+    mirror and for a request that cannot be marked."""
+    with sequential_reads():
+        return await source_passes.mirror_side(
+            src.org, src.namespace, [src], mirror_figures_shown=True
+        )
 
 
 async def _boards_shown(src: KnowledgeSource, *, details: bool) -> dict[str, Any]:
@@ -2941,7 +3059,7 @@ async def _fill_inspected_coverage(
     viewer: _WorkerViewer,
     *,
     details: bool,
-) -> None:
+) -> source_passes.MirrorSide:
     """Inspect's `progress`, `last_good_pass` and `unread` (with its sampled items) of
     `src`, from the sync-state `detail` the handler read (`_inspected_states`), with
     sequential consistency as that read: inspect right after a turn shows the pass it
@@ -2949,7 +3067,7 @@ async def _fill_inspected_coverage(
     not read is read here once, only for a caller shown the source's counts or one whose
     unread record that row holds (an administrator of the namespace, of a source not every
     item of which is private). The mirror is read once for both, for a caller shown its
-    figures."""
+    figures, and that read is answered."""
     figures_shown = mirror_figures_shown()
     reread = not _inspect_reads_state(src, details) and (
         figures_shown
@@ -2960,7 +3078,7 @@ async def _fill_inspected_coverage(
         if reread:
             states = await store.read_states(src.org, src.namespace, {src.name: src.source_id})
             detail = _state_detail(states.get(src.name))
-        await _fill_coverage(
+        return await _fill_coverage(
             src.org,
             src.namespace,
             [src],
@@ -3200,10 +3318,14 @@ async def _add_admitted(
     sent = [f for f in ("items", "links") if getattr(input, f) is not None]
     config, items = _registration(input, kind, sent)
     _require_boards_within(kind, items)
+    if input.credential_mode != "shared" and input.access not in (None, domain.MIRRORED_ACCESS):
+        raise BadConfigError(_ACCESS_BY_MODE, reason="access")
     if input.repo.strip() and input.credential_mode != "shared":
         raise BadConfigError(_MIRRORED_REPO)
     if input.credential_mode != "shared" and catalog_admin.card_fields_sent(input):
         raise BadConfigError(_CARD_AFTER_ADD, reason="card_after_add")
+    if input.credential_mode != "shared" and input.duplicate_reason is not None:
+        raise BadConfigError(_DUPLICATE_SHARED, reason="duplicate_reason")
     options = sent_options(input.kind_options)
     if options and not kinds.takes_options(kind, input.credential_mode):
         raise BadConfigError(_NO_KIND_OPTIONS, reason="kind_options")
@@ -3319,9 +3441,12 @@ async def _add_shared(
     await require_source_admin(input.org, input.namespace)
     private = domain.private_access(kind, options)
     attendees = _recording_attendees(input, kind)
-    # Member access keeps each copy in the namespace's mirror, for the channel's or the
-    # team's current members, and a participants audience each meeting's for its attendees.
-    mirrored = private == "members" or attendees
+    members = private == "members" or attendees
+    per_item = _per_item_add(input, kind, members=members)
+    # Per-item access keeps each copy in the namespace's mirror for the readers its
+    # upstream list admits, member access for the channel's or the team's current
+    # members, and a participants audience each meeting's for its attendees.
+    mirrored = per_item or members
     choice, not_mined = await _add_mining(input, kind, options, mirrored=mirrored)
     if kind == "slack":
         await slack_sources.require_private_allowed(input, options)
@@ -3350,7 +3475,13 @@ async def _add_shared(
         stored = {**config, "backfill_days": backfill} if kind == "slack" else config
         await source_gates.require_fleet(
             max(
-                source_gates.gate_of(kind, items, options, stored),
+                source_gates.gate_of(
+                    kind,
+                    items,
+                    options,
+                    stored,
+                    access=domain.MIRRORED_ACCESS if per_item else None,
+                ),
                 source_gates.credential_gate(kind, input.credential),
             )
         )
@@ -3364,7 +3495,14 @@ async def _add_shared(
         else None
     )
     probe, items, config, initial, found = await _probe_new(
-        input, kind, items, config, backfill, private=bool(private), mining=choice.on
+        input,
+        kind,
+        items,
+        config,
+        backfill,
+        private=bool(private),
+        mining=choice.on,
+        per_item=per_item,
     )
     if attendees:
         _require_participants_readable(probe)
@@ -3372,6 +3510,7 @@ async def _add_shared(
         await slack_sources.require_one_audience(
             input.org, input.namespace, config["team_id"], private=bool(private), name=name
         )
+    tenant = await _added_tenant(kind, input.credential, config, op="knowledge.source.add")
     src = KnowledgeSource(
         org=input.org,
         namespace=input.namespace,
@@ -3389,6 +3528,8 @@ async def _add_shared(
         access=domain.MIRRORED_ACCESS if mirrored else domain.NAMESPACE_ACCESS,
         tier=tier,
         tier_override=tier_override,
+        tenant_key=tenant,
+        duplicate_reason=input.duplicate_reason or "",
     )
     src = _with_credential(src, input.credential)
     _require_governable_add(src, controls, rules)
@@ -3414,6 +3555,7 @@ async def _add_shared(
         card=card,
         applied=mining_defaults.applied(choice),
         mining_origin="" if not_mined else mining_defaults.source_origin(kind),
+        warnings=[w] if (w := await source_covering.warning_for(input.org, tenant)) else [],
         **shown,
     )
     if input.dry_run:
@@ -3429,6 +3571,53 @@ async def _add_shared(
     await _land_add(src, controls, rules, card_sent, initial, private=bool(private))
     catalog_admin.start_index(src)
     return out
+
+
+def _per_item_add(input: KnowledgeSourceAddInput, kind: str, *, members: bool) -> bool:
+    """Whether a shared add's copies are read per item because it sent `access: mirrored`,
+    checked before any store request. Where its kind options already keep its copies for
+    their members (`members`), `access` may only agree: `namespace` is refused (`reason:
+    access`) and `mirrored` adds nothing. Otherwise `mirrored` is refused with
+    `capability_missing` for a kind whose release does not prove it keeps each item's
+    permission list (`domain.mirror_capable`), and as `mirror_refusal` says while mirrored
+    sources are off or sign-in is not required. An add stored mirrored either way refuses
+    `repo`: a mirrored source's documents take no repository tag."""
+    if members:
+        if input.access == domain.NAMESPACE_ACCESS:
+            raise BadConfigError(_ACCESS_BY_OPTIONS, reason="access")
+    elif input.access != domain.MIRRORED_ACCESS:
+        return False
+    elif not domain.mirror_capable(kind):
+        instead = ""
+        if option := domain.PRIVATE_OPTION.get(kind):
+            instead = _MEMBERS_INSTEAD.format(option=option)
+        elif kind == "recording":
+            instead = _ATTENDEES_INSTEAD
+        raise BadConfigError(
+            _CAPABILITY_MISSING.format(kind=kind, instead=instead), reason="capability_missing"
+        )
+    elif refused := mirror_refusal(
+        "access: mirrored", without_sign_in=domain.REASON_MIRRORED_SOURCES_OFF
+    ):
+        raise refused
+    if input.repo.strip():
+        raise BadConfigError(_MIRRORED_REPO)
+    return not members
+
+
+async def _added_tenant(kind: str, credential: str, config: dict[str, Any], *, op: str) -> str:
+    """The tenant key a source added or rotated with `credential` keeps
+    (`source_covering`): '' for a kind that reports none and when the upstream does not
+    answer, which `op` notes (`tenant_unread`): an add then checks no other registration,
+    and the source's next turn that ends ok learns it."""
+    if kind not in source_covering.TENANT_KINDS:
+        return ""
+    try:
+        tenant = await source_covering.tenant_id(kind, credential, config)
+    except Exception as e:  # noqa: BLE001 — an unanswered tenant must not refuse the add
+        degradations.partial(op, "tenant_unread", e)
+        return ""
+    return source_covering.key_of(kind, tenant)
 
 
 async def _land_add(
@@ -4139,6 +4328,14 @@ async def _rotate(
         # A credential that reads no participants would write each later copy for its
         # host and groups alone.
         _require_participants_readable(probe)
+    # A shared source's tenant is its credential's: a token of another workspace may pass
+    # the probe.
+    shared = src.credential_mode == "shared"
+    tenant = (
+        await _added_tenant(src.kind, input.credential, config, op="knowledge.source.rotate")
+        if shared
+        else ""
+    )
     async with sources_lease(input.org, input.namespace):
         # The probe ran outside the lease: the source may have been removed, or removed
         # and added again as another source this credential was not probed against.
@@ -4159,10 +4356,12 @@ async def _rotate(
         from server.knowledge.app.source_push import retire
 
         await retire(fresh)
-        # Only the credential changes; every other column is carried forward, and a
-        # slack source's config is written back, which an older build's rewrite lost.
+        # Only the credential and the tenant it reads change; every other column is
+        # carried forward, and a slack source's config is written back, which an older
+        # build's rewrite lost.
         if fresh.kind == "slack":
             fresh = dataclasses.replace(fresh, config={**fresh.config, **config})
+        fresh = dataclasses.replace(fresh, tenant_key=tenant)
         await store.insert_source(_with_credential(fresh, input.credential))
         await _stop_revoked_clock(fresh)
     return KnowledgeSourceRotateOutput(name=src.name, probe=probe, rotated_at=_now_iso())
@@ -4475,10 +4674,12 @@ async def _set_alone(
 ) -> KnowledgeSourceUpdateOutput | None:
     """The answer of a change set in a call of its own, beside only its dry run and its
     confirm: the `reads_as` mapping, the discovery switch, the recheck age, the group
-    evidence, a source's mining options or an assigned source's mining switch. None when
-    the call sends none of them."""
+    evidence, a source's mining options, an assigned source's mining switch or the
+    duplicate reason. None when the call sends none of them."""
     if input.reads_as is not None:
         return await _set_reads_as(src, input, input.reads_as)
+    if input.duplicate_reason is not None:
+        return await _set_duplicate_reason(src, input, input.duplicate_reason)
     if input.discover_org_wide is not None:
         return await _set_discovery(src, input, input.discover_org_wide)
     if input.recheck_after_s is not None:
@@ -5060,6 +5261,24 @@ async def _set_recheck_age(
         fresh = await fresh_under_lease(src, "knowledge.source.update")
         if fresh.recheck_after_s != seconds:
             await store.insert_source(dataclasses.replace(fresh, recheck_after_s=seconds))
+    return KnowledgeSourceUpdateOutput(name=fresh.name, **await card_update_registration(fresh))
+
+
+async def _set_duplicate_reason(
+    src: KnowledgeSource, input: KnowledgeSourceUpdateInput, reason: str
+) -> KnowledgeSourceUpdateOutput:
+    """Set why the source is kept beside another registration of its upstream ('' clears
+    it), sent with no other change, for a namespace administrator, under the sources
+    lease; a value the source holds writes nothing. Only a source holding its own
+    credential that Loom syncs takes one."""
+    domain.changed_alone(input, ("duplicate_reason",), reason="duplicate_reason_alone")
+    if src.credential_mode != "shared" or domain.is_worker_source(src):
+        raise BadConfigError(_DUPLICATE_SHARED, reason="duplicate_reason")
+    await require_source_admin(input.org, input.namespace)
+    async with sources_lease(input.org, input.namespace):
+        fresh = await fresh_under_lease(src, "knowledge.source.update")
+        if fresh.duplicate_reason != reason:
+            await store.insert_source(dataclasses.replace(fresh, duplicate_reason=reason))
     return KnowledgeSourceUpdateOutput(name=fresh.name, **await card_update_registration(fresh))
 
 
@@ -7244,6 +7463,17 @@ def _option_audit(input: KnowledgeSourceAddInput | KnowledgeSourceUpdateInput) -
     return found
 
 
+def _access_audit(response: Mapping[str, Any]) -> dict[str, str]:
+    """Who reads a shared add's copies, as stored, from the rule its answer states: every
+    reader of the namespace, or the readers each item's list or a private container's
+    members admit (mirrored); {} for an answer that states none."""
+    rule = response.get("access_rule")
+    if not rule:
+        return {}
+    wide = rule["reader_policy"] == domain.POLICY_COLLECTION_WIDE
+    return {"access": domain.NAMESPACE_ACCESS if wide else domain.MIRRORED_ACCESS}
+
+
 def _override_audit() -> dict[str, Any]:
     """The tier override the call granted (`environment_tier.override_audit`: its reason
     as a digest, never the text); {} for none."""
@@ -7310,6 +7540,7 @@ def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> d
         "config": response["config"],
         "mine_decisions": _added_switch(input, response),
         "dry_run": input.dry_run,
+        **_access_audit(response),
         **_card_audit(input),
         **_option_audit(input),
         **tier,

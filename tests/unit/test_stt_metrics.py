@@ -19,7 +19,14 @@ from server.core import org_registry
 from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError
 from server.core.leases import LeaseLost
-from server.knowledge.app import extractors, ingest_jobs, ingest_run, private_sync
+from server.knowledge.app import (
+    connected_accounts,
+    extractors,
+    ingest_jobs,
+    ingest_run,
+    media_sources,
+    private_sync,
+)
 from server.knowledge.app.extractors import (
     ExtractionFailed,
     ExtractorBusy,
@@ -178,6 +185,12 @@ def test_an_answered_or_a_busy_call_names_its_outcome_on_its_span(
     ]
 
 
+def _raised_from(e: Exception, cause: Exception) -> Exception:
+    """`e` as `raise e from cause` leaves it."""
+    e.__cause__ = cause
+    return e
+
+
 @pytest.mark.parametrize(
     ("error", "outcome"),
     [
@@ -189,6 +202,8 @@ def test_an_answered_or_a_busy_call_names_its_outcome_on_its_span(
         (ExtractorUnavailable("m"), "unavailable"),
         (SourceReadFailed("m"), "source_read"),
         (SourceSizeMismatch("m"), "source_read"),
+        (media_sources.SourceBusy(), "source_busy"),
+        (_raised_from(SourceReadFailed("m"), connected_accounts.NotServing()), "source_busy"),
         (LeaseLost(), "lease_lost"),
         (JobFailed("too_large", "m"), "too_large"),
         (RuntimeError("defect"), "error"),

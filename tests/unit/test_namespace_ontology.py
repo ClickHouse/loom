@@ -3851,6 +3851,71 @@ async def test_a_seed_relation_the_org_hides_is_listed_off_with_the_orgs_version
     ]
 
 
+async def test_a_copy_of_a_seed_relation_the_org_hides_is_not_followed(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when a follow, dry run or not, drops the namespace's copy of a seed relation
+    the org hides, which would leave the relation applying nowhere here, or is refused in
+    words other than the org's hide, which only an org admin's show undoes."""
+    await _register(name="blocks", inverse="unblocked_by")
+    await _inherited("hide", namespace=ontology_layers.ORG_LAYER, name="blocks")
+    clock[0] += timedelta(minutes=1)
+    read = await _read_term("relation_verb", "blocks")
+    assert (read.org_hidden, read.copy_of, read.status) == (True, "seed", "accepted")
+    stored = len(table.ch.inserted("namespace_ontology"))
+    for dry_run in (True, False):
+        with pytest.raises(ValidationError) as refused:
+            await _inherited(
+                "follow",
+                name="blocks",
+                if_match_sha256=read.sha256,
+                if_match_inherited_sha256=read.inherited_sha256,
+                dry_run=dry_run,
+            )
+        assert (refused.value.extra["reason"], refused.value.extra["field"]) == (
+            "not_inherited",
+            "name",
+        )
+        assert refused.value.message == (
+            "Not changed: blocks is hidden at org acme; an org admin shows it with "
+            "org.set_inherited_ontology."
+        )
+    assert len(table.ch.inserted("namespace_ontology")) == stored
+
+
+async def test_a_register_keeps_a_shown_copy_of_a_seed_relation_the_org_hides(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when a register that sends the seed's relation fields back over the namespace's
+    copy of a seed relation the org hides, dry run or not, stores the row that follows the
+    seed, which leaves the relation applying nowhere here, or when one over a copy hidden
+    here, which already applies nowhere, is refused."""
+    await _register(name="blocks", inverse="unblocked_by")
+    await _register(name="caused_by", inverse="led_to")
+    await _inherited("hide", name="caused_by")
+    for name in ("blocks", "caused_by"):
+        await _inherited("hide", namespace=ontology_layers.ORG_LAYER, name=name)
+    clock[0] += timedelta(minutes=1)
+    stored = len(table.ch.inserted("namespace_ontology"))
+    for dry_run in (True, False):
+        with pytest.raises(ValidationError) as refused:
+            await _register(name="blocks", inverse="blocked_by", dry_run=dry_run)
+        assert (refused.value.extra["reason"], refused.value.extra["field"]) == (
+            "not_inherited",
+            "name",
+        )
+        assert refused.value.message == (
+            "Not registered: blocks is hidden at org acme, and eng's copy is the only way it "
+            "applies here; keep a relation field that differs from the seed's, or hide it with "
+            'namespace.set_inherited_ontology {action: "hide"} to leave it off. An org admin '
+            "shows it with org.set_inherited_ontology."
+        )
+    assert len(table.ch.inserted("namespace_ontology")) == stored
+    assert (await _register(name="caused_by", inverse="causes")).written
+    caused_by = await _read_term("relation_verb", "caused_by")
+    assert (caused_by.copy_of, caused_by.hidden, caused_by.off_at_org) == (None, True, "hidden")
+
+
 async def test_a_register_over_a_seed_relation_the_org_hides_names_no_namespace_action(
     table: Ontology, fleet: list[int], clock: list[datetime]
 ) -> None:
@@ -3889,6 +3954,37 @@ async def test_a_register_over_a_seed_relation_the_org_hides_names_no_namespace_
         listed.inherited_sha256,
     )
     assert saved.layer_effect == "follows"
+
+
+@pytest.mark.parametrize(("org_inverse", "inverse"), [(None, "causes"), ("led_to", "led_to")])
+async def test_a_register_under_a_seed_relation_the_org_uses_answers_the_orgs_version(
+    table: Ontology, fleet: list[int], clock: list[datetime], org_inverse: str | None, inverse: str
+) -> None:
+    """Fails when a register of a seed relation the org uses for memory facts, and in the
+    second case copies with an inverse of its own, answers `previous` or `entry` other than
+    as the list serves the term before and after the save: read over the seed alone, with
+    memory facts not used, the seed's inverse, or no org version, so an undo would send
+    back a state the namespace never held."""
+    org = ontology_layers.ORG_LAYER
+    await _inherited("use_for_memory_facts", namespace=org, name="caused_by")
+    if org_inverse is not None:
+        await _register(namespace=org, name="caused_by", inverse=org_inverse)
+    clock[0] += timedelta(minutes=1)
+    listed = await _read_term("relation_verb", "caused_by")
+    saved = await _register(name="caused_by", description="Ours.")
+    assert saved.written
+    assert [(r["name"], r["status"]) for r in table.final() if r["namespace"] == "eng"] == [
+        ("caused_by", "follows"),
+    ]
+    caused_by = await _read_term("relation_verb", "caused_by")
+    assert (saved.previous, saved.entry) == (listed, caused_by)
+    assert (saved.entry.description, saved.entry.memory_facts, saved.entry.inverse) == (
+        "Ours.",
+        True,
+        inverse,
+    )
+    assert saved.entry.inherited_sha256 == listed.inherited_sha256 != "absent"
+    assert (saved.entry.copy_of, saved.layer_effect) == (None, "follows")
 
 
 def _draft_writes(name: str) -> tuple[Any, Any]:

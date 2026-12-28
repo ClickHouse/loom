@@ -51,6 +51,7 @@ from server.memory.domain.memory_import import (
     repeat_outcome,
     skip_reasons,
 )
+from server.memory.domain.set_chunk_session import SetChunks
 from server.memory.store import categories
 from server.observability import audit
 
@@ -79,13 +80,15 @@ _STORED_AS: dict[str, Reason] = {
 
 
 class _Answer(NamedTuple):
-    """An entry's outcome, its reason, for an identity_duplicate the key holding it, and
-    for a refused entry why, as its bulk result's `next` says it."""
+    """An entry's outcome, its reason, for an identity_duplicate the key holding it, for a
+    refused entry why, as its bulk result's `next` says it, and for a written one what its
+    row's chunk step did with its text (on a dry run, would do)."""
 
     outcome: Outcome
     reason: Reason
     held_by: str = ""
     message: str = ""
+    chunks: SetChunks = SetChunks()
 
 
 async def handle_memory_import(input: MemoryImportInput) -> MemoryImportOutput:
@@ -124,7 +127,7 @@ async def handle_memory_import(input: MemoryImportInput) -> MemoryImportOutput:
     answers, labelled = await _write(input, keys, first, skip)
     results: list[_MemoryImportResult] = []
     for i, key in enumerate(keys):
-        outcome, reason, held_by, message = answers[key]
+        outcome, reason, held_by, message, _ = answers[key]
         label = labelled.get(key) if first[key] == i else None
         stored = outcome == "written" and not input.dry_run
         if first[key] != i:
@@ -145,7 +148,9 @@ async def handle_memory_import(input: MemoryImportInput) -> MemoryImportOutput:
     await _categorize(input, results, category_ids, stored_links, linkable=linkable)
     # Only the first entry of a key is labelled; a repeat is answered as it was.
     applied = sum(input.entries[i].labels is not None for k, i in first.items() if k in labelled)
-    out = _output(input, results, labels_applied=applied)
+    out = _output(
+        input, results, labels_applied=applied, chunks=[a.chunks for a in answers.values()]
+    )
     out.applied = labels.per_item_applied(labelled.values())
     return out
 
@@ -232,6 +237,8 @@ async def _write(
         conflict_check_cap=len(pending),
         # A re-run must not reinforce the same rows again, so no run reinforces any.
         reinforce=False,
+        # A long item is found by the passages past its excerpt too, as a memory.set value is.
+        chunk_long_values=True,
     )
     proposed = set(bulk.proposed)
     for i, result in zip(pending, bulk.written, strict=True):
@@ -253,7 +260,8 @@ def _entry_outcome(
     is stored as a proposal, whatever its verdict."""
     verdict = result.conflict_verdict
     if result.version:
-        return _Answer("written", "proposed" if proposed else _STORED_AS.get(verdict, ""))
+        reason: Reason = "proposed" if proposed else _STORED_AS.get(verdict, "")
+        return _Answer("written", reason, chunks=result._set_chunks)
     if verdict in REFUSED:
         return _Answer("refused", _CHECK_OF[verdict], message=result.next)
     if verdict in LABEL_REFUSALS:
@@ -345,10 +353,15 @@ async def _categorize(
 
 
 def _output(
-    input: MemoryImportInput, results: list[_MemoryImportResult], *, labels_applied: int
+    input: MemoryImportInput,
+    results: list[_MemoryImportResult],
+    *,
+    labels_applied: int,
+    chunks: list[SetChunks],
 ) -> MemoryImportOutput:
-    """The response: the totals, each entry's result and how many entries' `labels` were
-    applied."""
+    """The response: the totals, each entry's result, how many entries' `labels` were
+    applied, and how many written texts had chunks stored and of those were clipped
+    (`chunks`, one per text the import answered)."""
     counts = Counter(r.outcome for r in results)
     return MemoryImportOutput(
         totals=_MemoryImportTotals(
@@ -366,4 +379,6 @@ def _output(
         ),
         skipped_protected=[r.key for r in results if r.reason == PROTECTED],
         labels_applied=labels_applied,
+        chunked=sum(c.chunked for c in chunks),
+        clipped=sum(c.clipped for c in chunks),
     )

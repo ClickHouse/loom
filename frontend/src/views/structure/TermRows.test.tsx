@@ -226,6 +226,34 @@ it("offers no action on a seed relation the org hides and says it applies nowher
   }
 });
 
+// Fails if the row of a copy of a seed relation the org hides offers Follow the seed, which
+// would leave the relation applying nowhere here and which the server refuses, or does not
+// say that the org's hide stops at the copy.
+it("says a copy of a seed relation the org hides keeps applying here, with no Follow the seed", async () => {
+  const copy: OntologyEntry = {
+    ...shadowed,
+    name: "caused_by",
+    inverse: "cause_of",
+    reserved: false,
+    shadowed: false,
+    memory_facts: false,
+    memory_facts_own: false,
+    org_hidden: true,
+  };
+  renderRow(copy);
+  expect(screen.getByText("Org acme hides caused_by; team's copy keeps applying here.")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Actions for caused_by" }));
+  expect((await screen.findAllByRole("menuitem")).map((i) => i.textContent)).toEqual([
+    "Use for memory facts",
+    "Hide in team",
+  ]);
+  cleanup();
+  // Hidden here too, the copy applies nowhere: the row says only that it is a copy.
+  renderRow({ ...copy, status: "tombstoned", hidden: true });
+  expect(screen.queryByText(/keeps applying here/)).toBeNull();
+  expect(screen.getByText("team's copy")).toBeInTheDocument();
+});
+
 // Fails if a follow of a term the org retired offers no way to keep it: a save of it makes
 // the org's last version the namespace's own term.
 it("offers making a term the org retired the namespace's own", async () => {

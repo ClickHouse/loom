@@ -632,9 +632,12 @@ Who can find the copies is set when the source is added, and an update never cha
 Member access keeps the copies in the namespace's mirror, so the operator also sets
 `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED=true` once every Loom client and hook declares
 session protection ([mirrored sources](../architecture/document-sources.md#the-session-rule)).
-Off, a members add is refused with `mirrored_sources_off` (`members_need_auth` without
-sign-in), and `knowledge.source.list` answers `slack_private_channel_members: false`, so
-the dashboard offers namespace access alone. A source added before keeps its turns.
+Member access serves once mirror readiness is green as well, which `loom doctor` prints
+([mirror readiness](../architecture/document-sources.md#mirror-readiness)). Off, or while
+readiness is not green, a members add is refused with `mirrored_sources_off`
+(`members_need_auth` without sign-in), and `knowledge.source.list` answers
+`slack_private_channel_members: false`, so the dashboard offers namespace access alone.
+A source added before keeps its turns.
 
 ```bash
 loom knowledge source add --namespace research --name research-chat --kind slack \

@@ -1,4 +1,5 @@
 /** `errorFromResponse` picks the class by HTTP status, as the Python SDK's `from_response` does for a code it does not register. */
+import { inspect } from "node:util";
 import { describe, expect, it } from "vitest";
 import {
   AnswerAlreadyStarted,
@@ -6,6 +7,7 @@ import {
   BackendUnavailable,
   classed,
   connectFailed,
+  DelegationRequired,
   errorFromResponse,
   IdempotentConflict,
   IdempotentInProgress,
@@ -144,6 +146,16 @@ describe("errorFromResponse", () => {
     const wait = classed(new TimeoutError("still running", { op: "knowledge.ingest_status" }), "capacity", true);
     expect([wait.category, wait.retryable]).toEqual(["capacity", true]);
     expect(wait.detail).toEqual({});
+  });
+});
+
+describe("DelegationRequired", () => {
+  it("prints within the depth left to it when logged inside another value", () => {
+    const err = new DelegationRequired("show them consentLink", "https://loom.example/consent", {
+      detail: { held: { by: "group" } },
+    });
+    expect(inspect({ call: { err } }, { depth: 1 })).toBe("{ call: { err: [DelegationRequired] } }");
+    expect(inspect({ err }, { depth: 1 })).toContain("detail: [Object]");
   });
 });
 

@@ -166,9 +166,10 @@ SERVE_WAIT_SECONDS: Final = 30.0
 # How often a clustered namespace's clusters are counted.
 # not a setting: it paces a background count, and bounds no resource
 MAINTENANCE_INTERVAL_SECONDS: Final = 3_600
-# The end of the worker's pass kept for the upkeep: the `ivf` builds, which run before
-# it, stop this long before the pass's budget (`vector_ivf_build.Pass.spent`), so a
-# build under way never leaves a split waiting.
+# The end of the worker's pass kept for the upkeep: the method-move checks
+# (`vector_method_move`) and the `ivf` builds, which run before it, stop this long before
+# the pass's budget ends (`upkeep_deadline`), so a check or a build under way never
+# leaves a split waiting.
 # not a setting: a share of the pass's own budget
 UPKEEP_SECONDS: Final = 20.0
 # not a setting: clusters split in one generation, which bounds a split's statements
@@ -188,6 +189,12 @@ COUNTED_AT: Final = "counted_at"
 FRESH_ROWS: Final = "fresh_rows"
 OVERSIZED: Final = "oversized"
 SWITCHED_AT: Final = "switched_at"
+
+
+def upkeep_deadline(started: float) -> float:
+    """When the turns of a worker's pass begun at `started` (`time.monotonic()`) that run
+    before the upkeep stop, leaving it the end of the pass's budget (`UPKEEP_SECONDS`)."""
+    return started + build.PASS_BUDGET_SECONDS - UPKEEP_SECONDS
 
 
 def lease_name(org: str, namespace: str) -> str:
@@ -971,17 +978,16 @@ def _due(p: _Pass, org: str, namespace: str) -> bool:
 
 
 async def run_once(after: build.AfterPass) -> dict[str, int]:
-    """One pass over every clustered namespace, after the `ivf` builds and the copy
-    count over the same state read and the same orgs that take work
-    (`build.AfterPass`), inside the worker's pass budget: each split under way goes on,
-    whatever the state of its build or the namespace's method (one moved off `ivf` and
-    `hnsw` would keep its copies under both ids), and each settled namespace due a count,
-    one whose move away from `ivf` keeps its clusters serving among them (`settled`),
-    has its recorded clusters re-centred, then is counted, its rows of no cluster
-    assigned and its oversized clusters split. A namespace whose lease another holder
-    keeps waits for the next pass. The largest fresh tier of the settled namespaces goes
-    to `loom.vector_ivf.fresh_rows`. Its outcomes are named `maintenance.<outcome>`; with
-    no namespace it reads nothing."""
+    """One pass over every clustered namespace, after the `ivf` builds over the same
+    state read and the same orgs that take work (`build.AfterPass`), inside the worker's
+    pass budget: each split under way goes on, whatever the state of its build or the
+    namespace's method (one moved off `ivf` and `hnsw` would keep its copies under both
+    ids), and each settled namespace due a count, one whose move away from `ivf` keeps
+    its clusters serving among them (`settled`), has its recorded clusters re-centred,
+    then is counted, its rows of no cluster assigned and its oversized clusters split. A
+    namespace whose lease another holder keeps waits for the next pass. The largest fresh
+    tier of the settled namespaces goes to `loom.vector_ivf.fresh_rows`. Its outcomes are
+    named `maintenance.<outcome>`; with no namespace it reads nothing."""
     if not after.states or after.refused is None or budget.switched_off():
         return {}
     set_query_tag(QUERY_TAG)
