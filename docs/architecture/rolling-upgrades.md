@@ -25052,6 +25052,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `deploy/helm/loom/rules/tests/vector-index.test.yaml` the rule; the mixed-version
       gate does not check this rule.
 
+1006. **The list a first answer ordered by date stores holds its `links_expand` leg and
+      the namespaces its coverage view listed** (no migration; no field added). A
+      `search.query` ordered by date that N answers stores the list of its next
+      documents once its coverage is finished; N-1, the build before this rule, stores
+      it before the answer's expansion runs. So of the `legs` rule 1004 says that list
+      holds, N's holds the answer's `links_expand` leg when its expansion was not
+      searched whole and, of each leg's `namespaces`, those the answer's coverage view
+      listed, the rest counted in `namespaces_more`, as the list a cut parks and the one
+      a page stores do; N-1's holds no `links_expand` leg and every name of each leg.
+      Either build serves a page of either list as rule 1004 says, so the pages of one
+      listing differ by the build that answered its first page: after N's, every page
+      restates a `links_expand` leg that answer did not search whole and none restates a
+      namespace its view cut to a count; after N-1's, a page lists its own
+      `links_expand` leg alone and, asked in the full view, can name a namespace the
+      first answer's summary view cut. The list's shape is the same on both builds and
+      nothing else is stored, so a rollback needs no step.
+      `tests/unit/test_parked_recent.py` checks N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

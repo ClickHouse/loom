@@ -810,7 +810,7 @@ async def test_a_listing_no_budget_cut_parks_the_legs_it_did_not_search_whole(
     """A listing no budget cut names the page of its next documents itself. Fails when
     the list of that page holds none of the legs the answer did not search whole or
     holds one it searched, or when the search's handler stores the list with another
-    coverage than its sections'."""
+    coverage than the answer's, which it is handed."""
     cov = Coverage(
         complete=True,
         summary="",
@@ -871,6 +871,137 @@ async def test_a_page_after_one_that_fit_its_budget_restates_the_lists_legs(
         ("conversations", "partial", "fanout_limit", ["ops", "labs"], 0),
     ]
     assert third.coverage.complete is False
+
+
+class _FirstAnswer:
+    """A listing's first answer through `search.query`'s handler: its sections answer the
+    legs `legs` and one document with more to follow, and its expansion, when the call
+    asks for one, answers `expanded`; `marked` says the request read mirrored items.
+    `private` holds, for each list stored, whether it was stored as private work."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, legs: list[LegCoverage]) -> None:
+        self.expanded: LegCoverage | None = None
+        self.marked = False
+        self.private: list[bool] = []
+        request = RepoSearchRequest(_scoped(), None, "", 0.0)
+
+        async def build(call: SearchInput, **_k: Any) -> Any:
+            return dataclasses.replace(
+                plan_of(call),
+                order="recent",
+                view=call.coverage,
+                knowledge=(request, ReadPlan(ORG)),
+            )
+
+        async def sections(plan_: Any, deadline: Any) -> tuple[dict[str, Any], Coverage]:
+            cov = Coverage(complete=True, summary="", legs=[leg.model_copy() for leg in legs])
+            section = {"results": [_document("r1", "doc://a")], "next_cursor": CURSOR}
+            return {"knowledge": section}, cov
+
+        async def expanding_for(call: SearchInput, plan_: Any) -> Any:
+            return None if call.expand is None else SimpleNamespace(applied=())
+
+        async def decorate(
+            org: str, namespace: str, expanding: Any, hits: list[dict[str, Any]], **_k: Any
+        ) -> LegCoverage | None:
+            return None if expanding is None else self.expanded
+
+        async def store(ch: Any, **row: Any) -> str:
+            self.private.append(codes_only())
+            return await stored(ch, **row)
+
+        stored = search_pages.store_page
+        monkeypatch.setattr(search_pages, "store_page", store)
+        monkeypatch.setattr(handler, "build_plan", build)
+        monkeypatch.setattr(handler, "search_sections", sections)
+        monkeypatch.setattr(handler, "expanding_for", expanding_for)
+        monkeypatch.setattr(handler, "mirror_marked", lambda: self.marked)
+        monkeypatch.setattr(handler, "_record_gap_miss", lambda *_a: None)
+        monkeypatch.setattr(handler.links_expand, "decorate", decorate)
+        monkeypatch.setattr(parked_reads, "scope_digest", lambda request: "scope-1")
+
+
+def _page_of(row: dict[str, Any]) -> tuple[str, int, dict[str, Any]]:
+    """The first page of the list `row` stores, as the store reads it back."""
+    return (search_pages.page_blob_key(row["content"]), 0, row["blob"])
+
+
+async def test_a_three_page_listing_restates_its_first_answers_links_expand_leg(
+    monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
+) -> None:
+    """A first answer ordered by date stores the list of its next documents once its
+    coverage is finished, its `links_expand` leg added. Fails when that list holds no
+    `links_expand` leg for an expansion that ran out of time, so the page after it
+    answers its own expansion searched and itself complete; when the third page, which
+    reads the list the second stored, restates no such leg; or when the list of a
+    request that read mirrored items is stored outside private work, or another's
+    inside it."""
+    documents = LegCoverage(leg="knowledge", state="searched", hits=1)
+    held = {"links_expand": {"state": "cut_off", "reason": "deadline"}}
+    expand = {"links": {"relations": ["fixes"]}}
+    cut_off = LegCoverage(leg="links_expand", state="cut_off", reason="deadline", hits=0)
+    first = _FirstAnswer(monkeypatch, [documents])
+    first.expanded = cut_off
+    answer = await handler.handle_search(_call(expand=expand))
+    assert answer.coverage is not None and answer.coverage.complete is False
+    assert [(leg.leg, leg.state) for leg in answer.coverage.legs] == [
+        ("knowledge", "searched"),
+        ("links_expand", "cut_off"),
+    ]
+    [row] = blobs
+    assert row["blob"].get("legs") == held and first.private == [False]
+    named = answer.model_dump(mode="json")["knowledge"]["cut"]["next"]["arguments"]["page"]
+    assert search_pages.parse_handle(named) == _page_of(row)[:2]
+
+    # Each page expands the documents it lists itself, whole.
+    _Listing(monkeypatch)
+    first.expanded = LegCoverage(leg="links_expand", state="searched", hits=1)
+    for stored in (2, 3):
+        page = await parked.search_query_recent_page(_call(), _page_of(blobs[-1]))
+        assert page is not None and page.coverage is not None
+        assert [(leg.leg, leg.state, leg.reason, leg.hits) for leg in page.coverage.legs] == [
+            ("knowledge", "searched", None, 1),
+            ("links_expand", "cut_off", "deadline", 1),
+        ]
+        assert page.coverage.complete is False
+        assert len(blobs) == stored and blobs[-1]["blob"].get("legs") == held
+
+    first.expanded, first.marked = cut_off, True
+    await handler.handle_search(_call(expand=expand))
+    assert first.private[-1] is True and blobs[-1]["blob"].get("legs") == held
+
+
+async def test_a_listings_page_names_no_namespace_its_first_answers_view_cut(
+    monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
+) -> None:
+    """A first answer ordered by date stores the list of its next documents with the
+    namespaces its coverage view lists, as a cut does. Fails when the list of an answer
+    in the summary view holds a namespace that view cut to a count, so its page, asked
+    in the full view, names one the first answer did not; or when the list of an answer
+    in the full view loses a name."""
+    names = [f"collection-{i:02d}-of-the-archive" for i in range(60)]
+    legs = [
+        LegCoverage(leg="knowledge", state="searched", hits=1),
+        fanout_leg("conversations", names, hits=0),
+    ]
+    _FirstAnswer(monkeypatch, legs)
+    answer = await handler.handle_search(_call())
+    assert answer.coverage is not None
+    [listed] = [leg for leg in answer.coverage.legs if leg.leg == "conversations"]
+    shown, more = listed.namespaces or [], listed.namespaces_more
+    assert len(shown) < len(names) and len(shown) + (more or 0) == len(names)
+    [row] = blobs
+    held = row["blob"]["legs"]["conversations"]
+    assert (held.get("namespaces") or [], held.get("namespaces_more")) == (shown, more)
+    _Listing(monkeypatch)
+    page = await parked.search_query_recent_page(_call(coverage="full"), _page_of(row))
+    assert page is not None and page.coverage is not None
+    [restated] = [leg for leg in page.coverage.legs if leg.leg == "conversations"]
+    assert (restated.state, restated.reason) == ("partial", "fanout_limit")
+    assert (restated.namespaces or [], restated.namespaces_more) == (shown, more)
+
+    await handler.handle_search(_call(coverage="full"))
+    assert blobs[-1]["blob"]["legs"]["conversations"]["namespaces"] == names
 
 
 async def test_a_listings_page_names_only_the_namespaces_its_caller_reads_when_it_is_served(

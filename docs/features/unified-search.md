@@ -477,7 +477,10 @@ An answer names the call that reads more in a `next`, which a client makes as it
   scope among them, or the sources and namespaces it reads changed, since the first page: the pages may then miss or
   repeat a document. Write times hold whole seconds, so a write in the second the first page was read counts. A source
   removed since the first page is no longer listed, and its name is not refused. A page whose search past the last document listed fails names no next page, and its
-  coverage names the documents unavailable: run the search again.
+  coverage names the documents unavailable: run the search again. The pages of such a search list what its first answer
+  did not search whole as a `cut.next` page does, the `links_expand` leg of its [linked items](#linked-items) among
+  them, with the namespaces that answer's coverage view listed
+  ([parked continuation](../reference/read-envelope.md#parked-continuation)).
 
 A page is readable for `LOOM_SEARCH_PAGE_TTL_S` seconds (1,800 by default), and only by the caller who made it. A page
 that is unknown, expired or made by another caller answers no hits with `abstain_code: "page_expired"` and runs no

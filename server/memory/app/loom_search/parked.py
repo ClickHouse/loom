@@ -821,9 +821,11 @@ async def continue_listing(
     answering `call`, to name the page of its next documents (`cut`), when any follow.
     Written here, not at a budget cut, so a call with no budget pages too; a cut of the
     reply parks its own blob with the same cursor and leaves this one to expire. The
-    blob holds each leg of `coverage`, the answer's, that it did not search whole
-    (`_unsearched_legs`), as a cut's does, so the page it names restates them. A blob
-    that cannot be stored fails the read, which would otherwise say the listing ended."""
+    blob holds each leg of `coverage`, the finished block of the answer or page that
+    names it, that it did not search whole (`_unsearched_legs`), as a cut's does, so the
+    page it names restates them: a first answer's `links_expand` leg among them, and of
+    a leg's namespaces those the block's view lists. A blob that cannot be stored fails
+    the read, which would otherwise say the listing ended."""
     if note.cursor is None:
         return
     blob = _recent_blob(note, [], 0, _unsearched_legs(coverage))
