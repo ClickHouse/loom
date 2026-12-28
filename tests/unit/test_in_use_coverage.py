@@ -369,10 +369,12 @@ PG_EXEMPT: dict[str, str] = {
     ),
     "loom.content_deliveries": "a content send in flight; a random token and a lease end",
     "loom.content_namespaces": (
-        "the content directory's row of a name: its numeric id and shards, no content. It "
-        "outlives the name's content, so reading it would keep every placed name in use. The "
-        "erasure step that will give the name a fresh id (`content_directory.renumber`) is "
-        "not built yet, so a later owner has the earlier id until then"
+        "the content directory's row of a name: its numeric id and shards, no content. The "
+        "server registers no creation hook, so no name has a row to inherit until a "
+        "deployment switches to content shards. The erasure step that gives a name a fresh "
+        "id (`content_directory.renumber`) is not built yet and must exist before that "
+        "switch. The row outlives the name's content, so reading it would keep every placed "
+        "name in use"
     ),
     "loom.suites_backfill": "the boot copy's one row: the last namespace its walk copied",
     "loom.chunk_vector_state": (
