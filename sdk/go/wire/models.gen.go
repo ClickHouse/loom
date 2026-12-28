@@ -6843,6 +6843,7 @@ type ConversationGetInput struct {
 	ThreadID        Optional[string] `json:"thread_id,omitempty"`
 	Ref             Optional[string] `json:"ref,omitempty"`
 	Window          *int64           `json:"window,omitempty"`
+	Mode            *string          `json:"mode,omitempty"`
 	MaxChars        *int64           `json:"max_chars,omitempty"`
 	IncludeMessages *bool            `json:"include_messages,omitempty"`
 	Limit           *int64           `json:"limit,omitempty"`
@@ -12478,9 +12479,10 @@ type KeepCallArguments struct {
 
 // KeptCount is a model used by Loom operations.
 type KeptCount struct {
-	Count  *int64  `json:"count,omitempty"`
-	Capped *bool   `json:"capped,omitempty"`
-	Link   *string `json:"link,omitempty"`
+	Count      *int64  `json:"count,omitempty"`
+	Capped     *bool   `json:"capped,omitempty"`
+	Namespaces *int64  `json:"namespaces,omitempty"`
+	Link       *string `json:"link,omitempty"`
 }
 
 // KeptIn is a model used by Loom operations.
@@ -16694,10 +16696,11 @@ type KnowledgeSourceWorkerUnlinkOutput = WorkerUnlinkOutput
 
 // KnowledgeSourceWorkerWordResult is a model used by Loom operations.
 type KnowledgeSourceWorkerWordResult struct {
-	Word    string  `json:"word"`
-	Outcome string  `json:"outcome"`
-	Reason  *string `json:"reason,omitempty"`
-	Fixture *string `json:"fixture,omitempty"`
+	Word                string         `json:"word"`
+	Outcome             string         `json:"outcome"`
+	Reason              *string        `json:"reason,omitempty"`
+	Fixture             *string        `json:"fixture,omitempty"`
+	EnumerationComplete Optional[bool] `json:"enumeration_complete,omitempty"`
 }
 
 // KnowledgeSuitesAddDraftInput is the request to knowledge.suites.add_draft.
@@ -20564,6 +20567,7 @@ type MemoryListInput struct {
 	PinnedOnly        *bool                      `json:"pinned_only,omitempty"`
 	ConflictedOnly    *bool                      `json:"conflicted_only,omitempty"`
 	UndecidedOnly     *bool                      `json:"undecided_only,omitempty"`
+	KeptOnly          *bool                      `json:"kept_only,omitempty"`
 	DeletedOnly       *bool                      `json:"deleted_only,omitempty"`
 	Fields            *[]string                  `json:"fields,omitempty"`
 	KnownVersion      json.RawMessage            `json:"known_version,omitempty"`
@@ -21921,6 +21925,7 @@ type MemorySetFromMessagesInput struct {
 	CountUserCorrections   *bool                                `json:"count_user_corrections,omitempty"`
 	ServedKeys             *[]string                            `json:"served_keys,omitempty"`
 	MaxTokens              *int64                               `json:"max_tokens,omitempty"`
+	ExtractProfile         Optional[string]                     `json:"extract_profile,omitempty"`
 	JudgeExtraction        *bool                                `json:"judge_extraction,omitempty"`
 	RecordSchema           Optional[map[string]json.RawMessage] `json:"record_schema,omitempty"`
 	MemoryKey              Optional[string]                     `json:"memory_key,omitempty"`
@@ -30999,6 +31004,7 @@ type SpeakerNameSuggestion struct {
 	Label      string                    `json:"label"`
 	Sources    []SpeakerSuggestionSource `json:"sources"`
 	SampleTurn string                    `json:"sample_turn"`
+	UpstreamID *string                   `json:"upstream_id,omitempty"`
 }
 
 // SpeakerNamingDecision is a model used by Loom operations.
@@ -34004,10 +34010,11 @@ type WithheldTarget struct {
 
 // WordView is a model used by Loom operations.
 type WordView struct {
-	Declared bool             `json:"declared"`
-	Proven   bool             `json:"proven"`
-	ProvenAt Optional[string] `json:"proven_at,omitempty"`
-	Reason   *string          `json:"reason,omitempty"`
+	Declared            bool             `json:"declared"`
+	Proven              bool             `json:"proven"`
+	ProvenAt            Optional[string] `json:"proven_at,omitempty"`
+	Reason              *string          `json:"reason,omitempty"`
+	EnumerationComplete Optional[bool]   `json:"enumeration_complete,omitempty"`
 }
 
 // WorkerAccountChoice is a model used by Loom operations.

@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Collection, Iterable, Mapping
+from dataclasses import replace
 from datetime import datetime, timedelta
 from types import MappingProxyType
 from typing import Any, Final, Literal
@@ -87,6 +88,11 @@ log = logging.getLogger(__name__)
 CONTRACT_V2: Final = "contract_v2"
 # The word that says the server stores the contract a done commit declares.
 CONTRACT_DECLARED: Final = "contract_declared"
+# A claim lists the word `person_listing` among its `server_features`, and a worker sends
+# that word only then, once every live process runs this migration: an older build's
+# report parser reads a report that names the word as unreadable, and its commit model
+# refuses the word.
+PERSON_LISTING_MIGRATION: Final = 503
 REPORT_KEY: Final = "qualification"  # the stored report, in the sync detail
 # {digest, contract}: the contract the last done commit declared, and the digest it was
 # stored for.
@@ -96,7 +102,8 @@ CONTRACT_KEY: Final = "declared_contract"
 # reports in a row ran out of time.
 TRIED_KEY: Final = "qualify_tried"
 # not a setting: the most a stored report takes as JSON, which the commit model's bounds
-# keep every report under (a unit test holds it), so the state row stays small.
+# keep every report of the fourteen words under (a unit test holds it), so the state row
+# stays small.
 MAX_REPORT_BYTES: Final = 8192
 # not a setting: a digest a turn reported on is not asked for again sooner, so a report
 # that was not stored, or failed on what a later run may not meet, costs one run a day.
@@ -307,14 +314,18 @@ def proves_permissions(report: KnowledgeSourceWorkerQualification) -> bool:
     return any(r.word == PERMISSIONS and r.outcome == "proven" for r in report.results)
 
 
-def _held(result: KnowledgeSourceWorkerWordResult, probe: WordResult | None) -> dict[str, str]:
+def _held(result: KnowledgeSourceWorkerWordResult, probe: WordResult | None) -> dict[str, Any]:
     """The stored form of a result; a `document_permissions` pass is the leak probe's
-    outcome, held as failed while no probe ran."""
+    outcome, held as failed while no probe ran, and a proven `person_listing` keeps its
+    flag."""
     if result.word == PERMISSIONS and result.outcome == "proven":
         if probe is None:
             return {"word": result.word, "outcome": "failed", "reason": LEAK_PROBE_PENDING}
         return {"word": result.word, "outcome": probe.outcome, "reason": probe.reason}
-    return {"word": result.word, "outcome": result.outcome, "reason": result.reason}
+    held: dict[str, Any] = {"word": result.word, "outcome": result.outcome, "reason": result.reason}
+    if result.enumeration_complete is not None:
+        held["enumeration_complete"] = result.enumeration_complete
+    return held
 
 
 def report_json(
@@ -357,18 +368,25 @@ def requalify_of(detail: Mapping[str, Any], profile_digest: str) -> Mapping[str,
     return None
 
 
-def _unjudged(stored: Mapping[str, Any]) -> frozenset[str]:
-    """The words the stored report holds failed by a run that could not judge them: a
-    reader's transient error, such as an upstream rate limit, or a credential a person
-    must reconnect, the deadline, a harness that could not run or fixtures it could not
-    read (`_unjudged_failure`), and a `document_permissions` pass no leak probe judged,
-    none having run, as for a source read namespace-wide or a turn whose claim a build
-    without the probe answered, or its own reads having failed. None says anything of the
-    upstream, so the word is stored unproven and owes nothing."""
+def _unjudged(stored: Mapping[str, Any], words: frozenset[str]) -> frozenset[str]:
+    """The words of `words` the stored report does not judge: one it holds no result for,
+    as a worker leaves out `person_listing` for a claim that did not list the word, and
+    one failed by a run that could not judge it: a reader's transient error, such as an
+    upstream rate limit, or a credential a person must reconnect, the deadline, a harness
+    that could not run or fixtures it could not read (`_unjudged_failure`), and a
+    `document_permissions` pass no leak probe judged, none having run, as for a source
+    read namespace-wide or a turn whose claim a build without the probe answered, or its
+    own reads having failed. None says anything of the upstream, so the word is stored
+    unproven and owes nothing."""
+    results = {r["word"]: r for r in stored["results"]}
     return frozenset(
-        r["word"]
-        for r in stored["results"]
-        if r["outcome"] == "failed" and (r["reason"] in _UNPROBED or _unjudged_failure(r["reason"]))
+        word
+        for word in words
+        if (r := results.get(word)) is None
+        or (
+            r["outcome"] == "failed"
+            and (r["reason"] in _UNPROBED or _unjudged_failure(r["reason"]))
+        )
     )
 
 
@@ -404,12 +422,13 @@ def _requalified(
     held = requalify_of(before, profile_digest)
     owed = set(held.get("words") or ()) if held is not None else set()
     proven = proven_words(after[REPORT_KEY], profile_digest)
-    last, unjudged = _last_proven(before, profile_digest), _unjudged(after[REPORT_KEY])
+    last = _last_proven(before, profile_digest)
+    unjudged = _unjudged(after[REPORT_KEY], last)
     owed |= last - unjudged
     owed -= proven
     if not mirrored:
         owed.discard(PERMISSIONS)
-    after[PROVEN_KEY] = {"digest": profile_digest, "words": sorted(proven | (last & unjudged))}
+    after[PROVEN_KEY] = {"digest": profile_digest, "words": sorted(proven | unjudged)}
     if not owed:
         after.pop(REQUALIFY_KEY, None)
         return
@@ -564,11 +583,9 @@ def _pending(caps: Capabilities, claimed: Iterable[Word]) -> Capabilities:
 
 
 def shown(caps: Capabilities) -> Capabilities:
-    """`caps` without its reasons, for a reader who is no admin."""
-    states = {
-        word: WordState(state.declared, state.proven, state.proven_at)
-        for word, state in caps.words.items()
-    }
+    """`caps` without its reasons, for a reader who is no admin. Whether enumeration is
+    complete is a fact of the proof, not of the report, so every reader sees it."""
+    states = {word: replace(state, reason="") for word, state in caps.words.items()}
     return Capabilities(MappingProxyType(states), caps.spec_digest)
 
 

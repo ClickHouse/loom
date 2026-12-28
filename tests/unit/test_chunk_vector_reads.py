@@ -91,10 +91,10 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("server/knowledge/app/lexical_leg.py", "_CHUNK_DISTANCE"): _KEYED_SHADOW,
     ("server/knowledge/store/near_duplicates.py", "_page_chunks"): _SHADOW,
     ("server/knowledge/store/near_duplicates.py", "_section_chunks"): _SHADOW,
-    # The vector leg's scan, the rewrite leg's among them, and the audience count's.
+    # The vector leg's scan, the rewrite leg's among them, and the scan both audience
+    # counts send: the cut's of its unfilled shadows and the label count's.
     ("server/knowledge/app/search.py", "nearest_rows"): _SHADOW,
-    ("server/knowledge/app/search.py", "_cut_scan"): _SHADOW,
-    ("server/knowledge/app/search.py", "_label_nearest"): _SHADOW,
+    ("server/knowledge/app/search.py", "_nearest_keys"): _SHADOW,
     ("server/knowledge/store/vector_copy.py", "COPY_REVISION"): _COPY_MOVE,
     ("server/knowledge/store/vector_copy.py", "COPY_REVISION_FLAGGED"): _COPY_MOVE,
     ("server/knowledge/store/vector_copy.py", "COPY_REVISION_RELABELLED"): _COPY_MOVE,

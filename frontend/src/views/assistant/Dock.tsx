@@ -325,7 +325,7 @@ export function DockBody() {
     <div className="flex flex-col flex-1 min-h-0">
       {showHistory && !owner ? (
         // No owner (a whoami that names no subject): nothing is saved.
-        <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3">
+        <div className="relative flex-1 min-h-0 overflow-y-auto px-4 py-3">
           <p className="assistant-column text-sm text-text-muted">{NOT_SAVED}</p>
         </div>
       ) : showHistory && owner ? (
@@ -347,7 +347,7 @@ export function DockBody() {
       ) : (
         <>
           {/* It scrolls when the starters fill it; the padding keeps their focus rings whole. */}
-          <div className="px-4 pt-3 pb-2 min-h-0 overflow-y-auto">
+          <div className="relative px-4 pt-3 pb-2 min-h-0 overflow-y-auto">
             <div className="assistant-column space-y-3">
               {reason ? (
                 <ReasonBody reason={reason} starters={startersShown} onTryAgain={() => void tryAgain()} />
@@ -494,7 +494,7 @@ function History({
   // a write to the index in another tab.
   const entries = listConversations(owner, readable);
   return (
-    <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3">
+    <div className="relative flex-1 min-h-0 overflow-y-auto px-4 py-3">
       <div className="assistant-column space-y-3">
         {entries.length === 0 ? (
           <p className="text-sm text-text-muted">No chats saved here yet.</p>

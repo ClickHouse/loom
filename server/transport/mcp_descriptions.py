@@ -1844,7 +1844,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "conversation.get": (
         "Fetch a past conversation by thread_id, or the turns around a search hit's "
-        "`ref` (`window` turns each side)."
+        "`ref` (`window` turns each side). Use mode='sketch' for a sample with refs "
+        "within one text budget (`max_chars`)."
     ),
     "conversation.import": (
         "Import one historical chat turn with its original timestamp and `imported` provenance."
@@ -3336,8 +3337,8 @@ CONTEXT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "WHAT: Search the team's memory, documents, past conversations, issues and source "
         f"catalogue in one call. {EMPTY_RESULT_RULE}\n"
         "WHEN: Before answering what the team knows, decided or wrote about a topic.\n"
-        "WHEN NOT: A document whose address you hold is read with knowledge.get; a count of "
-        "documents matching text is insights.query; a catalogue hit's live operation runs "
+        "WHEN NOT: Read a document by address with knowledge.get. "
+        "{text_count}A catalogue hit's live operation runs "
         "with live.query.\n"
         "RETURNS: Each section's hits with ref, evidence, text_range and next; coverage "
         f"names what was and was not searched. {READ_BY_ADDRESS} {UNCONFIRMED_LEADS}\n"
@@ -3564,10 +3565,8 @@ ASSISTANT_TOOL_DESCRIPTIONS["knowledge.inspect"] = TOOL_DESCRIPTIONS["knowledge.
 )
 
 TOOL_DESCRIPTIONS["insights.catalog"] = (
-    "List the tables `insights.query` can read: each column with its type and "
-    "meaning, how to read the table correctly (one live row per key, or one row "
-    "per event), and the caps a statement runs under. Call it before writing "
-    "SQL for `insights.query`."
+    "List the analysis tables, column types, meanings and statement limits. "
+    "The catalog is available even when the deployment disables SQL."
 )
 TOOL_DESCRIPTIONS["live.query"] = (
     "Run approved live operations and get current rows from a namespace's live "
@@ -3595,9 +3594,10 @@ TOOL_DESCRIPTIONS["insights.sql_access"] = (
 )
 TOOL_DESCRIPTIONS["insights.query"] = (
     "Run one read-only SQL SELECT (or WITH) over the tables `insights.catalog` "
-    "lists, for questions no other read answers: counts, rankings and trends "
-    "over memories, conflicts, usage, documents and the request ledger. It "
-    "reads only this namespace's rows, deleted and replaced versions excluded "
+    "lists when the server sets `LOOM_CH_ANALYSIS_ENABLED=true`. Use for "
+    "counts, rankings and trends over memories, conflicts, usage, documents "
+    "and the request ledger. It reads only this namespace's rows, deleted "
+    "and replaced versions excluded "
     "(FINAL is applied for you), and returns at most `limit` rows: aggregate "
     "rather than page. A statement over a cap fails with the cap it hit; add "
     "a time or key filter. Cite the answer's `sql_digest` with the statement. "

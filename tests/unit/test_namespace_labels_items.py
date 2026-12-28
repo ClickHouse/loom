@@ -14,17 +14,17 @@ and its own rows alone checks them, and a copy such a read then serves still mar
 read that serves no item and counts checks every set's items for its count apart, letting
 none in and checking none of a shadow whose namespace the audience cut, and names no count
 when its label sets cannot be read, a shadow is capped or a set that carries items is
-refused for a grant the gate could not verify, but in a shadow whose namespace the audience
-cut; an unverified answer (marked the server's), a failed check, no check, an unread item
-set and a set past the request's item bound admit nothing: the first four leave the scope
-`items_unchecked`, a set past the bound, which is not loaded, `items_past_bound`, and a
-list's refusal and a retired item neither. The bound counts the item rows a request loaded,
-once a load succeeds, a count's loads within a bound of their own, and a set that does not
-fit refuses itself alone; a memo apart has a bound of its own; a shadow lets in at most
-`SHADOW_IDS_BOUND_MAX` sets that carry items, the item sets load in parts that each fit a
-form field, or as bigints from Postgres, and the statement that finds the caller's own sets
-sends its ids in such parts too, and asks once per request and writer of a set, also from
-scopes built at once."""
+refused for a grant the gate could not verify, except in a shadow whose namespace the
+audience cut; an unverified answer (marked the server's), a failed check, no check, an
+unread item set and a set past the request's item bound admit nothing: the first four
+leave the scope `items_unchecked`, a set past the bound, which is not loaded,
+`items_past_bound`, and a list's refusal and a retired item neither. The bound counts the
+item rows a request loaded, once a load succeeds, a count's loads within a bound of their
+own, and a set that does not fit refuses itself alone; a memo apart has a bound of its
+own; a shadow lets in at most `SHADOW_IDS_BOUND_MAX` sets that carry items, the item sets
+load in parts that each fit a form field, or as bigints from Postgres, and the statement
+that finds the caller's own sets sends its ids in such parts too, and asks once per
+request and writer of a set, also from scopes built at once."""
 
 from __future__ import annotations
 

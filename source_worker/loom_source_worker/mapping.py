@@ -80,9 +80,10 @@ _Address = Annotated[
 PathSpec = _Path | _JsonPath
 # The list of items in a result: empty, or `$`, when the result is itself the list.
 _ItemsPath = Annotated[tuple[_Name, ...], Field(max_length=8)] | _JsonPath
-_CREDENTIAL_HEADERS = frozenset({"authorization", "proxy-authorization", "cookie"})
+# The credential headers, lowercased, which the worker alone sets.
+CREDENTIAL_HEADERS: Final = frozenset({"authorization", "proxy-authorization", "cookie"})
 # An HTTP header's name.
-_Header = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9-]{1,64}$")]
+HeaderName = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9-]{1,64}$")]
 
 
 class _Model(BaseModel):
@@ -151,7 +152,7 @@ class HttpCall(_Model):
 
     @model_validator(mode="after")
     def _coherent(self) -> HttpCall:
-        if any(name.lower() in _CREDENTIAL_HEADERS for name in self.headers):
+        if any(name.lower() in CREDENTIAL_HEADERS for name in self.headers):
             raise ValueError("a call names no credential header: the worker adds it")
         if self.body is not None and self.method != "POST":
             raise ValueError("only a POST carries a body")
@@ -365,8 +366,8 @@ class ApiVersion(_Model):
     # The alphabet a qualification report writes an API version in, so the version
     # a report names is the mapping's own.
     value: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9._:-]{1,64}$")]
-    request_header: _Header | None = None
-    header: _Header | None = None
+    request_header: HeaderName | None = None
+    header: HeaderName | None = None
     path: _JsonPath | None = None
     binding: Literal["list", "fetch"] | None = None
     server_info: bool = False
@@ -378,7 +379,7 @@ class ApiVersion(_Model):
         if (self.header is not None) + (self.path is not None) + self.server_info != 1:
             raise ValueError("api_version: one of header, path and server_info reports it")
         named = self.request_header
-        if named is not None and named.lower() in _CREDENTIAL_HEADERS:
+        if named is not None and named.lower() in CREDENTIAL_HEADERS:
             raise ValueError("api_version: a request header names no credential")
         if self.server_info and named is not None:
             raise ValueError("api_version: a protocol server's session sends no version header")

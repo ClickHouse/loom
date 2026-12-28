@@ -7,7 +7,7 @@ import re
 from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
-from loom import file_conflicts, file_result_uses
+from loom import file_conflicts, file_keyed_records, file_result_uses
 from loom.file_intent import paired_locations
 from loom.file_selection import _EXCLUSION, _OTHER_INTENT, _locations, _ordered_anchors
 from loom.file_tail import TailIndex, tail_request
@@ -141,7 +141,7 @@ class Handoff(NamedTuple):
     target: _Span
     retained: bytes = b""
     conflicts: tuple[bytes, ...] = ()
-    use: file_result_uses.Use | None = None
+    use: file_result_uses.Use | file_keyed_records.Records | None = None
 
 
 def _body(
@@ -320,10 +320,19 @@ def pair_paths(query: str, links: tuple[Handoff, ...], terms: _Terms) -> tuple[s
         }
         return _locations(query, choices.pop()) if len(choices) == 1 else ()
     if links and (flow := file_result_uses.request(query, terms)):
+        if isinstance(flow, file_keyed_records.Request):
+            pairs = {
+                (e.target.path, e.caller.path)
+                for e in links
+                if isinstance(e.use, file_keyed_records.Records) and flow.matches(e.use)
+            }
+            return _locations(flow.query, pairs.pop()) if len(pairs) == 1 else ()
         matches = {
             (e.target.path, e.caller.path)
             for e in links
-            if e.use and flow.names(e.target.declaration, terms) and flow.matches(e.use)
+            if isinstance(e.use, file_result_uses.Use)
+            and flow.names(e.target.declaration, terms)
+            and flow.matches(e.use)
         }
         return _locations(query, matches.pop()) if len(matches) == 1 else ()
     if not links or not (req := _request(query, terms)):

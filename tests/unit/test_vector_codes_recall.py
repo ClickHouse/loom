@@ -1534,7 +1534,9 @@ def test_the_mirror_set_read_ranks_only_the_reader_s_sets() -> None:
     assert "WHERE {' AND '.join(terms)}" in sent
     # At the documents multiplier, as knowledge_copy's probe reads.
     assert "vector_search_settings(limit=count, table=COPY_TABLE)" in sent
-    assert copy_repo._SET_RANGES.startswith("(namespace, set_id) IN {set_ranges:")
+    assert '_key_ranges(ranges, "set_ranges")' in sent
+    term, _bound = copy_repo._key_ranges([("mirror", 1)], "set_ranges")
+    assert term.startswith("(namespace, set_id) IN {set_ranges:")
     searched = "server/knowledge/app/source_search.py"
     ranged = _function_source(searched, "_ranged")
     assert "if any(r.fallback for r in ranges.values())" in ranged
@@ -1572,7 +1574,7 @@ def test_the_unprobed_entries_hold_their_reasons() -> None:
         "fetch_entity_summaries": "LIMIT 1 BY",
         "edge_rows": "AND entity_text IN (SELECT entity_text FROM top_ents)",
         "level_nearest": "{LEX_SCORE} = {{level:Float64}}",
-        "set_candidates": "terms = [*where, _SET_RANGES, _OF_SOURCES]",
+        "set_candidates": "terms = [*where, in_ranges, _OF_SOURCES]",
     }
     for site in (*vcr.SKIPPED_SHAPES, *vcr.BOUNDED_READS):
         if site.function != "nearest_sql":
@@ -1593,26 +1595,29 @@ def test_the_unprobed_entries_hold_their_reasons() -> None:
     # builds on, at the scan's LIMIT, without the term that leaves withheld copies out.
     # Both hand that scope their `shadows_only`, so the count's pass over the readable
     # shadows alone reads the rows the scan's pass over them reads.
-    cut, copied, label = vcr.SAME_STATEMENT_READS
+    cut, copied = vcr.SAME_STATEMENT_READS
     scan = _function_source(cut.file, "nearest_rows")
     counted = _function_source(cut.file, cut.function)
-    labelled = _function_source(label.file, label.function)
     for part in (
         "cosineDistance(embedding, {{q:Array(Float32)}}) AS distance",
         "FROM loom.chunks",
         "ORDER BY distance ASC",
         "LIMIT {{top_k:UInt32}}",
     ):
-        assert part in scan and part in counted and part in labelled, part
-    # The label count reads the shadows' rows the audience withheld, under the scan's scope
-    # and at its LIMIT, at full precision where a brute-force request's scans read so.
-    assert "_common_where(_with_cut(q), withheld=True)" in labelled
-    assert "quantized = False if q.brute_force else None" in labelled
-    assert 'limit=int(q.top_k), quantized=quantized, table="loom.chunks"' in labelled
+        assert part in scan and part in counted, part
     # The count reads at full precision where the scan of those namespaces does.
     assert 'limit=int(q.top_k), quantized=False if exact else None, table="loom.chunks"' in counted
+    # The cut's scan of the readable shadows and the label count both send that statement;
+    # the label count reads the shadows' rows the audience withheld, under the scan's scope
+    # and at its LIMIT, at full precision where a brute-force request's scans read so.
+    labelled = _function_source(cut.file, "_label_nearest")
+    assert "_common_where(q, withheld=True)" in labelled and "q = _with_cut(q)" in labelled
+    assert "_nearest_keys(q, ch, where, params, exact=q.brute_force)" in labelled
+    assert "_nearest_keys(q, ch, where, params, exact=exact)" in _function_source(
+        cut.file, "_cut_scan"
+    )
     for caller, callee in (
-        (cut.function, "cut_where"),
+        ("_cut_scan", "cut_where"),
         ("cut_where", "_common_where"),
         ("_scan", "_scanned"),
         ("_scanned", "_held_where"),

@@ -66,9 +66,10 @@ UPSTREAM_KINDS = USER_ID_KINDS
 # selection keeps or leaves them as it does a name, so a listed document always has one.
 UNNAMED = "(unnamed)"
 # How one of the person's upstream ids was found: beside the person's email on a stored
-# item or on a participant whose stored identity holds its person key (S10), by a chat
+# item or on a participant whose stored identity holds its person key (S10), by a
+# code-host, tracker or wiki source's user directory under the email, by a chat
 # workspace's member lookup of the email, or given in the request.
-Step = Literal["email", "slack_id", "supplied"]
+Step = Literal["email", "directory", "slack_id", "supplied"]
 # What the person is to a listed document: a speaker of a meeting or chat, the author of a
 # written item's body, a commenter on it, or a participant with no turn of their own.
 DocRole = Literal["authored", "commented", "spoke", "participant"]
@@ -142,6 +143,28 @@ def resolve(
     for ident in supplied:
         found[ident] = MatchedId(CHAT_KIND, ident, "supplied")
     return found
+
+
+def resolve_item_ids(
+    supplied: Iterable[tuple[str, str]],
+    stored: Collection[tuple[str, str]],
+    listed: Collection[tuple[str, str]],
+) -> tuple[MatchedId, ...]:
+    """The person's user ids of the kinds whose items key their authors by one, each
+    (kind, id) once with the step that found it: each id given (`supplied`), in its order,
+    which keeps `supplied` wherever else it was found; then each one a participant whose
+    stored identity holds an email's person key holds (S10, `stored`, step `email`); then
+    each one a source's user directory holds under an email (`listed`, step `directory`),
+    each step by kind and id. An id both found keeps `email`."""
+    found = {(kind, ident): MatchedId(kind, ident, "supplied") for kind, ident in supplied}
+    steps: tuple[tuple[Collection[tuple[str, str]], Step], ...] = (
+        (stored, "email"),
+        (listed, "directory"),
+    )
+    for ids, step in steps:
+        for kind, ident in sorted(ids):
+            found.setdefault((kind, ident), MatchedId(kind, ident, step))
+    return tuple(found.values())
 
 
 class PersonKeys(Protocol):
@@ -1184,6 +1207,7 @@ __all__ = [
     "removed_turn_keys",
     "resembles",
     "resolve",
+    "resolve_item_ids",
     "role_of",
     "runs_record",
     "selected_runs",

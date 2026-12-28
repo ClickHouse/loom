@@ -22,7 +22,7 @@ dependencies = [
 [project.optional-dependencies]
 stt = [
   "av>=19.1,<20",          # decoding; the image builds it from source on a decoders-only LGPL FFmpeg
-  "httpx>=0.28,<0.29",     # the openai_compatible backend's one client, in the service process
+  "httpx>=0.28,<0.30",     # the openai_compatible backend's one client, in the service process
   "numpy>=2.5,<3",
   "onnx-asr>=0.13,<0.14",  # the transducer runtime; its feature extraction is part of what a profile runs
   "onnxruntime==1.32.0",

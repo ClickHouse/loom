@@ -409,6 +409,9 @@ async def _step_llm_extract(
     if not _is_session_capture(state):
         await _read_ontology(state)
 
+    # A live default may change while later segments wait for a slot.
+    profile = state.extract_profile or settings.memory_extract_profile
+
     async def _one(seg_messages: list[dict[str, Any]], last: list[dict[str, Any]] | None) -> Any:
         types_block, types_input = await _offer_blocks(state, seg_messages)
         return await extract_from_messages(
@@ -439,6 +442,7 @@ async def _step_llm_extract(
             agent_learnings=_agent_learnings_on(state),
             coding_session=_is_session_capture(state),
             fix_record=activity is not None,
+            extract_profile=profile,
         )
 
     async def _facts() -> list[tuple[int, Any]]:

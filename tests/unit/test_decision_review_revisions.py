@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from datetime import date, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pydantic
@@ -155,6 +156,8 @@ class _People:
             "proposal_id": "p1",
             "base_record_id": base,
             "record_json": json.dumps(PROPOSED),
+            # No class: a build without the column stored it.
+            "source_class": "",
             "said_at": SAID,
             "doc_namespace": "ns",
             "source_uri": "mail://thread-9",
@@ -602,7 +605,7 @@ async def test_a_reviewers_version_keeps_the_class_its_record_is_read_by(
     stores a copied class, under a row a write in Loom replaced, declares none for the
     version it writes: the version keeps the record's text and would store it as written
     in Loom. A record written in Loom, and one that stores no class, declare none under
-    such a row."""
+    such a row. The revision accepted here stores no class of its own."""
     _classed(people, row="asserted", record=record)
     declared = _declared(people, monkeypatch)
     if action == "accept":
@@ -612,6 +615,104 @@ async def test_a_reviewers_version_keeps_the_class_its_record_is_read_by(
         fields = CorrectFields(outcome="Keep the cache")
         await _review(BEN, "correct", if_match_sha256=SHA, fields=fields)
     assert declared == [written]
+
+
+@pytest.mark.parametrize(
+    ("stated", "held", "written"),
+    [
+        ("external", "asserted", "external"),
+        ("derived", "asserted", "derived"),
+        ("external", "derived", "external"),
+        ("derived", "derived", "derived"),
+        ("external", "imported", "imported"),
+        ("derived", "imported", "imported"),
+        ("external", "external", "external"),
+        ("derived", "external", "external"),
+        ("imported", "external", "imported"),
+        ("", "asserted", None),
+        ("", "derived", "derived"),
+        ("", "imported", "imported"),
+        ("", "external", "external"),
+        ("observed", "asserted", None),
+    ],
+)
+async def test_an_accepted_revision_stores_the_strictest_class_of_its_statement_and_its_decision(
+    people: _People,
+    monkeypatch: pytest.MonkeyPatch,
+    stated: str,
+    held: str,
+    written: str | None,
+) -> None:
+    """An accepted revision declares, for the version it writes, the strictest of the
+    class its proposal stores and the decision's, as the same statement written as a
+    version does (`decision.kept_class`). `stated` is the class the proposal stores,
+    `held` the class of the decision's row and record. A document's proposal that stores
+    no class, or a class of Loom's own text that no write may declare, adds none: the
+    version declares the decision's class alone. Fails when the version declares another
+    class."""
+    from server.memory.app import decision
+    from server.memory.domain.provenance import is_declarable
+
+    _classed(people, row=held, record=held)
+    declared = _declared(people, monkeypatch)
+    people.propose(source_class=stated)
+    await _decide(BEN, "accept")
+    assert declared == [written]
+    decided = SimpleNamespace(source_class=held)
+    own = stated if is_declarable(stated) else None
+    assert written == decision.kept_class(own, decided, decided)
+
+
+async def test_an_accepted_revision_of_a_class_loom_does_not_know_is_stored_imported(
+    people: _People, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A class the proposal stores that Loom does not know is read as `imported`, as
+    such a class on the row or the record is (`provenance.strictest_of`). Fails when the
+    accept declares the decision's class alone."""
+    _classed(people, row="asserted", record="asserted")
+    declared = _declared(people, monkeypatch)
+    people.propose(source_class="mirrored")
+    await _decide(BEN, "accept")
+    assert declared == ["imported"]
+
+
+async def test_an_accepted_revision_of_a_pull_request_that_stores_no_class_is_stored_external(
+    people: _People, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A proposal that stores no class names its statement's class by its source: a pull
+    request's statement declares `external` at most, so its accept adds `external`.
+    Fails when such an accept declares the decision's class alone."""
+    _classed(people, row="asserted", record="asserted")
+    declared = _declared(people, monkeypatch)
+    people.propose(source_class="", source_uri="pr:github.com/acme/shop#7")
+    await _decide(BEN, "accept")
+    assert declared == ["external"]
+
+
+async def test_an_accepted_revision_of_a_pull_request_keeps_the_class_it_stores(
+    people: _People, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pull request's proposal that stores a class is accepted with that class: a
+    trusted author's statement declares `derived`. Fails when the accept reads the
+    address before the stored class and adds `external`."""
+    _classed(people, row="asserted", record="asserted")
+    declared = _declared(people, monkeypatch)
+    people.propose(source_class="derived", source_uri="pr:github.com/acme/shop#7")
+    await _decide(BEN, "accept")
+    assert declared == ["derived"]
+
+
+async def test_a_correction_declares_no_class_of_a_pending_revision(
+    people: _People, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a reviewer's correction, which writes no source's text, declares for
+    its version the class of the pending revision it does not accept."""
+    _classed(people, row="asserted", record="asserted")
+    declared = _declared(people, monkeypatch)
+    people.propose(source_class="external")
+    fields = CorrectFields(outcome="Keep the cache")
+    await _review(BEN, "correct", if_match_sha256=SHA, fields=fields)
+    assert declared == [None]
 
 
 @pytest.mark.parametrize(

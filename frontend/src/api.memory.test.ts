@@ -178,6 +178,12 @@ describe("listMemories", () => {
     expect(await listBody({})).not.toHaveProperty("undecided_only");
     expect(await listBody({ undecidedOnly: false })).not.toHaveProperty("undecided_only");
   });
+
+  it("asks for the reader's kept rows only when the Kept for you status is on", async () => {
+    expect((await listBody({ keptOnly: true })).kept_only).toBe(true);
+    expect(await listBody({})).not.toHaveProperty("kept_only");
+    expect(await listBody({ keptOnly: false })).not.toHaveProperty("kept_only");
+  });
 });
 
 describe("verifyMemory", () => {

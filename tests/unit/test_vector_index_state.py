@@ -1218,10 +1218,10 @@ async def test_a_shadow_keeps_no_build_method_or_slot_row(monkeypatch: pytest.Mo
 
 
 @needs_clickhouse
-def test_the_copy_backfill_lists_no_shadow() -> None:
+def test_the_copy_backfill_lists_a_shadow_too() -> None:
     """`COPY_NAMESPACES`, the back-fill's walk order and the upgrade check's list, names
-    every namespace holding live vectors of the model but a derived shadow, whose chunks
-    the copy never holds."""
+    every namespace holding live vectors of the model, a derived shadow too, whose copy
+    the daily count's fill completes (`shadow_copy.fill`)."""
     rows = [("docs", "a", "m"), ("docs", "b", "m"), ("docs~derived", "a", "m"), ("wiki", "a", "x")]
     insert = (
         "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, embedding_model, "
@@ -1232,7 +1232,7 @@ def test_the_copy_backfill_lists_no_shadow() -> None:
         )
     )
     got = run([EMBEDDINGS[0], ddl("chunks"), insert], vi.COPY_NAMESPACES, {"model": "m"})
-    assert [(r["namespace"], int(r["n"])) for r in got] == [("docs", 2)]
+    assert sorted((r["namespace"], int(r["n"])) for r in got) == [("docs", 2), ("docs~derived", 1)]
 
 
 async def test_the_document_callers_of_the_org_state_read_its_three_columns(
