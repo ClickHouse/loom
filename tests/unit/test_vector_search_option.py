@@ -3470,7 +3470,7 @@ async def test_the_mirror_scope_is_a_documents_scope_alone(world: World) -> None
 
 
 async def test_the_status_lists_the_mirrored_sources_read_only(world: World) -> None:
-    world.mirror, world.mirror_chunks = _MIRROR, 1234
+    world.mirror, world.mirror_chunks, world.platform = _MIRROR, 1234, True
 
     answer = await _status()
 
@@ -3505,6 +3505,16 @@ async def test_a_namespace_with_no_rows_of_its_own_lists_its_mirror_alone(world:
         _no_mirror_name(answer)
     world.mirror = ""
     assert all(not c.scopes for c in (await _status()).classes)
+
+
+async def test_a_namespaces_admin_reads_no_count_of_the_mirrored_sources(world: World) -> None:
+    """The count would tell of copies whose lists leave the admin out."""
+    world.mirror, world.mirror_chunks = _MIRROR, 1234
+
+    scope = _scope(await _status(), scope="mirror")
+
+    assert scope.rows is None
+    assert set(scope.refused) == {"hnsw", "ivf"}
 
 
 async def test_a_viewer_reads_the_mirrored_sources_without_sizes_or_refusals(
