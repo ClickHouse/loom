@@ -1542,7 +1542,10 @@ class PreconditionFailedError(LoomServerError):
     an outbound host setting that leaves `enforce` with no allowlist entry,
     `knowledge_source_max_documents` above 200,000, `erasure_keep_out_max_entries` above
     10,000, `audit_reads_required` other than `off`): set or reset it once the rollout
-    ends.
+    ends. It answers a change that turns `knowledge_mirrored_sources_enabled` on with
+    `reason: "mirror_readiness_red"`, `setting` and `red` (the readiness prerequisites that
+    are not green) while mirror readiness is not green: the switch is read at startup, so
+    once readiness is green set `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` and restart.
     A confirmed widening (`knowledge.source.worker_assign` from `mirrored` to
     `namespace`, `knowledge.source.update` with a `reads_as` mapping that adds a target)
     answers it with `reason: "preview_required"` when sent without the `preview_sha256` of

@@ -4436,7 +4436,7 @@
           "maximum": 1000000,
           "minimum": 1,
           "type": "integer",
-          "description": "Postings the lexical leg on a content shard reads of a query term in a namespace: down to the impact bucket where the namespace's posting counts reach this many, and in that bucket up to a document-key cut-off (docs/architecture/content-shards.md#the-lexical-leg)."
+          "description": "Postings the lexical leg on a content shard reads of a query term in a namespace, heaviest first: about this many, up to twice as many (docs/architecture/content-shards.md#the-lexical-leg)."
         },
         "knowledge_content_lexical_widen_below_share": {
           "default": 0.3,
@@ -4942,7 +4942,7 @@
         "knowledge_mirrored_sources_enabled": {
           "default": false,
           "type": "boolean",
-          "description": "Require protected automatic session capture and persist deployment privacy state. Off does not lift protection while the deployment latch remains set."
+          "description": "Require protected automatic session capture and persist deployment privacy state. Off does not lift protection while the deployment latch remains set. Mirrored sources serve while it is on and mirror readiness is green (`loom doctor`)."
         },
         "knowledge_mode_advice_cache_repeat_share": {
           "default": 0.3,

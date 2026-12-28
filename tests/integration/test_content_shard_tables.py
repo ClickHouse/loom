@@ -2,21 +2,26 @@
 database the test makes and drops (docs/architecture/content-shards.md): the runner applies
 the set once per database under that database's ledger and leaves the cell's tables alone,
 refuses a self-managed database on two hosts before it makes any table, and sets each
-table's merge figure again on every run; every statement on a shard runs with the condition
-cache off and under sequential consistency; `heads` and `vectors` write compact parts whose
-forced lightweight deletes write patch parts; a pass run's `pass_sets` partition drops with
-no mutation and a done `hold_waits` row is deleted by key; an original is kept in parts of
-at most 64 MiB and streams back whole; a moved table whose key puts other columns ahead of
-`doc_key` reads a document's rows through its skip index on `doc_key`; and a namespace's
-reads open only its partition, a keyed `vectors` read reads one range of its granule, and
-over a stream of merged batches a key of an old version falls in at most two parts of
-`segments` or `vectors`. Under the ClickHouse-only authority no content database exists."""
+table's merge figure again on every run; the files applied from empty leave each table as
+the generated schema has it, each erasure census row's predicates read its table, and a
+shard made before the lexical layout takes it while `postings` and `term_df` are empty and
+refuses it, dropping nothing, while either holds a row; every statement on a shard runs with
+the condition cache off and under sequential consistency; `heads`, `vectors` and
+`chunk_terms` write compact parts whose forced lightweight deletes write patch parts; a pass
+run's `pass_sets` partition drops with no mutation and a done `hold_waits` row is deleted by
+key; an original is kept in parts of at most 64 MiB and streams back whole; a moved table
+whose key puts other columns ahead of `doc_key` reads a document's rows through its skip
+index on `doc_key`; and a namespace's reads open only its partition, a keyed `vectors` read
+reads one range of its granule, and over a stream of merged batches a key of an old version
+falls in at most two parts of `segments` or `vectors`. Under the ClickHouse-only authority
+no content database exists."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import os
+import re
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
@@ -26,7 +31,10 @@ import pytest
 from scripts.codegen import content_schema
 from server.core import ch, pg
 from server.core.schema import content_migrate
+from server.erasure.store import census
+from server.knowledge.store import content_postings as store
 from server.settings import settings
+from tests.integration._resources import ch_client_from_env
 
 pytestmark = [
     pytest.mark.destructive,
@@ -160,6 +168,131 @@ async def test_every_statement_on_a_shard_runs_as_a_decision(ch_client: Any, sha
     assert {(cache, consistency) for _, cache, consistency in rows} == {("0", "1")}
 
 
+def _type(definition: str) -> str:
+    """A column's type from its definition in `content_schema`: the text before its default
+    or codec."""
+    return re.split(r" DEFAULT | CODEC\(", definition)[0]
+
+
+async def test_the_tables_are_the_generated_schemas(ch_client: Any, shard: str) -> None:
+    """Applied from empty, the files leave each table as `schemas/content_schema.sql` has it:
+    its columns in order with their types, its sort key, partition key and engine."""
+    found = {
+        table: (str(engine), str(key), str(partition))
+        for table, engine, key, partition in ch_client.query(
+            "SELECT name, engine, sorting_key, partition_key FROM system.tables "
+            "WHERE database = {db:String} AND name != '_migrations'",
+            parameters={"db": shard},
+        ).result_rows
+    }
+    want = content_schema.tables()
+    assert set(found) == set(want)
+    for table, definition in want.items():
+        engine, key, partition = found[table]
+        assert engine == definition.clause("ENGINE =").split("(")[0], table
+        assert key == definition.clause("ORDER BY").strip("()"), table
+        assert partition == definition.clause("PARTITION BY"), table
+        columns = ch_client.query(
+            "SELECT name, type FROM system.columns WHERE database = {db:String} "
+            "AND table = {t:String} ORDER BY position",
+            parameters={"db": shard, "t": table},
+        ).result_rows
+        assert [(str(n), str(t)) for n, t in columns] == [
+            (n, _type(d)) for n, d in definition.columns.items()
+        ], table
+        granularity = definition.settings.get("index_granularity")
+        if granularity:
+            query = _create_query(ch_client, shard, table)
+            assert f"index_granularity = {granularity}," in query, table
+    # The lexical layout: postings by level and the first 8 bytes of the document key, term
+    # counts by the same level, and each chunk's terms at vectors' granularity.
+    assert found["postings"][1] == "org_id, ns_id, term, level, doc_key8, content_version, chunk"
+    assert found["term_df"][1] == "org_id, ns_id, term, level"
+    assert found["chunk_terms"][1] == "content_version, org_id, ns_id, doc_key, chunk"
+
+
+# Every parameter a content census predicate binds.
+_CENSUS_PARAMS = {
+    "ns_id": 5,
+    "org_id": 1,
+    "ns": "docs",
+    "uid": "u-1",
+    "person_addresses": [],
+    "person_asserters": [],
+    "person_keys": [],
+    "spellings": [],
+}
+
+
+def test_every_census_predicate_reads_its_table(shard: str) -> None:
+    """Each content census row's namespace and user predicates run on its table as the
+    shard holds it: a posting's user predicate reads the heads' keys cut to 8 bytes."""
+    client = ch_client_from_env(database=shard)
+    try:
+        heads = (
+            "INSERT INTO heads (org_id, ns_id, doc_key, content_version, user_id) "
+            f"SELECT 1, 5, {_DOC_KEY.format(n='number')}, number, 'u-' || toString(number % 2)"
+            " FROM numbers(4)"
+        )
+        client.command(heads)
+        client.command(
+            "INSERT INTO postings (org_id, ns_id, term, level, doc_key8, content_version) "
+            f"SELECT 1, 5, 7, 0, {store.DOC_KEY8.format(_DOC_KEY.format(n='number'))}, number"
+            " FROM numbers(4)"
+        )
+        for row in census.CONTENT_SHARD_SUBSTRATES:
+            table = row.table.removeprefix("content.")
+            where = " AND ".join(f"({p})" for p in (row.ns_pred, row.user_pred) if p)
+            sql = f"SELECT count() FROM {table} WHERE {where}"
+            found = client.query(sql, parameters=_CENSUS_PARAMS).result_rows[0][0]
+            # The user's two heads and their postings; no other table holds a row here.
+            want = 2 if table in ("heads", "postings") else 0
+            assert found == want, (table, found)
+    finally:
+        client.close()
+
+
+# A row of each table the lexical layout makes again, in the layout before it.
+_OLD_ROWS = {
+    "postings": "(org_id, ns_id, term, bucket, doc_key, content_version, chunk) "
+    "VALUES (1, 5, 7, 0, toFixedString('k', 16), 1, 0)",
+    "term_df": "(org_id, ns_id, term, bucket, chunks, postings) VALUES (1, 5, 7, 0, 1, 1)",
+}
+
+
+async def test_a_shard_with_postings_or_term_counts_refuses_the_lexical_layout(
+    ch_client: Any,
+) -> None:
+    """A shard migrated before the lexical layout takes it while `postings` and `term_df`
+    are empty, and refuses it, dropping nothing, while either holds a row."""
+    files = content_migrate.migration_files()
+    [layout] = [f.name for f in files if f.name.endswith("_lexical_layout.sql")]
+    database = f"cs_{uuid.uuid4().hex[:12]}"
+    try:
+        before = [f for f in files if f.name < layout]
+        await content_migrate.apply(settings.ch_host, int(settings.ch_port), database, before)
+        for table, row in _OLD_ROWS.items():
+            ch_client.command(f"INSERT INTO {database}.{table} {row}")
+            with pytest.raises(Exception, match="hold rows"):
+                await _migrate(database)
+            assert layout not in _ledger(ch_client, database)
+            count = ch_client.query(f"SELECT count() FROM {database}.{table}").result_rows
+            assert count == [(1,)], table
+            assert "bucket" in _create_query(ch_client, database, table)
+            assert "chunk_terms" not in _tables(ch_client, database)
+            ch_client.command(f"TRUNCATE TABLE {database}.{table}")
+        # Both empty: the layout applies, and leaves the tables as a shard made from empty.
+        assert await _migrate(database) == [f.name for f in files if f.name >= layout]
+        assert sorted(_ledger(ch_client, database)) == [f.name for f in files]
+        for table in ("postings", "term_df", "chunk_terms"):
+            want = content_schema.tables()[table].clause("ORDER BY")
+            assert f"ORDER BY {want}" in _create_query(ch_client, database, table), table
+        assert await _migrate(database) == []
+    finally:
+        ch_client.command(f"DROP DATABASE IF EXISTS {database} SYNC")
+        await ch.disconnect_content_shard_clients()
+
+
 @pytest.mark.parametrize(
     "hosts",
     [(("s1", "r0"), ("s1", "r1")), (("s1", "r0"), ("s2", "r0"))],
@@ -230,7 +363,7 @@ def test_the_settings_hold_and_heads_and_vectors_write_compact_parts(
     free = _free_entries(ch_client)
     for table in _tables(ch_client, shard) - {"_migrations"}:
         query = _create_query(ch_client, shard, table)
-        ceiling = (8 if table == "heads" else 4) << 30
+        ceiling = {"heads": 8, "postings": 128}.get(table, 4) << 30
         assert f"max_bytes_to_merge_at_max_space_in_pool = {ceiling}" in query, table
         assert f"number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free}" in query
         assert "primary_key_lazy_load = 0" in query, table
@@ -239,7 +372,7 @@ def test_the_settings_hold_and_heads_and_vectors_write_compact_parts(
         query = _create_query(ch_client, shard, table)
         assert f"merge_max_bytes_to_prewarm_cache = {ceiling << 30}" in query, table
         assert f"merge_total_max_bytes_to_prewarm_cache = {6 * ceiling << 30}" in query, table
-    for table in ("heads", "vectors"):
+    for table in ("heads", "vectors", "chunk_terms"):
         for _ in range(2):
             ch_client.command(
                 f"INSERT INTO {shard}.{table} (org_id, ns_id, doc_key, content_version) "
@@ -250,7 +383,7 @@ def test_the_settings_hold_and_heads_and_vectors_write_compact_parts(
         assert [kind for _, kind, _ in parts] == ["Compact"], (table, parts)
 
 
-@pytest.mark.parametrize("table", ["heads", "vectors"])
+@pytest.mark.parametrize("table", ["heads", "vectors", "chunk_terms"])
 def test_a_forced_lightweight_delete_writes_a_patch_part_a_merge_folds_in(
     ch_client: Any, shard: str, table: str
 ) -> None:

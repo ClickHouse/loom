@@ -41,7 +41,7 @@ from server.knowledge.api.models_access_explain import (
     KnowledgeAccessExplainInput,
     KnowledgeAccessExplainOutput,
 )
-from server.knowledge.app import copy_freshness, source_access
+from server.knowledge.app import copy_freshness, mirror_readiness, source_access
 from server.knowledge.domain import access_list, group_cap
 from server.knowledge.domain.access_explain import (
     ACCESS_CODES,
@@ -185,14 +185,12 @@ def _stopped(row: dict[str, Any]) -> bool:
     """Whether every read leaves out the copies of the source `row` names whatever their
     lists say: any mirrored source's while sign-in is off, since no read then serves a
     mirrored copy (`source_access._reads_mirrors`), and a connected or crawl source's
-    while mirrored sources are off, since the owner's standing and the crawl's shape that
-    a read checks (`source_access._eligible_sources`) need the setting on."""
+    while this replica serves no per-item path (`mirror_readiness.serving_now`), since the
+    owner's standing and the crawl's shape that a read checks
+    (`source_access._eligible_sources`) need it to."""
     if not settings.auth_actually_required():
         return True
-    return (
-        row["credential_mode"] in ("connected", "crawl")
-        and not settings.knowledge_mirrored_sources_enabled
-    )
+    return row["credential_mode"] in ("connected", "crawl") and not mirror_readiness.serving_now()
 
 
 async def _copies(org: str, namespace: str, item: str, *, every_source: bool) -> list[_Copy]:

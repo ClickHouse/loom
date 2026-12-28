@@ -3992,9 +3992,8 @@ class KnowledgeSettings(BaseModel):
     knowledge_bm25_capped_blocks_max: Annotated[int, LIVE] = Field(
         default=10_000, ge=1, le=1_000_000
     )
-    # Postings the lexical leg on a content shard reads of a query term in a namespace: down
-    # to the impact bucket where the namespace's posting counts reach this many, and in that
-    # bucket up to a document-key cut-off
+    # Postings the lexical leg on a content shard reads of a query term in a namespace,
+    # heaviest first: about this many, up to twice as many
     # (docs/architecture/content-shards.md#the-lexical-leg).
     knowledge_content_lexical_postings_per_term: Annotated[int, LIVE] = Field(
         default=1024, ge=1, le=1_000_000
@@ -4205,7 +4204,8 @@ class KnowledgeSettings(BaseModel):
     # is separate: it stays on for each provider whose connect_*_client_id is set.
     knowledge_source_self_service_enabled: Annotated[bool, LIVE] = True
     # Require protected automatic session capture and persist deployment privacy state.
-    # Off does not lift protection while the deployment latch remains set.
+    # Off does not lift protection while the deployment latch remains set. Mirrored
+    # sources serve while it is on and mirror readiness is green (`loom doctor`).
     knowledge_mirrored_sources_enabled: bool = False
     # Let an admin of a restricted namespace add a slack source that reads private
     # channels. Off refuses every private-channel option and stops private sources' turns.

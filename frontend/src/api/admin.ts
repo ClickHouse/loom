@@ -2159,13 +2159,32 @@ export interface ClickHouseFloor {
   admitted: boolean | null;
 }
 
-/** Mirrors `SettingsListOutput`. `clickhouse` and `notices` are absent from a server that
- *  does not report them. */
+/** Mirrors `MirrorPrerequisite`: one prerequisite of mirror readiness. */
+export interface MirrorPrerequisite {
+  name: string;
+  state: "green" | "red" | "unknown";
+  // What holds while it is green.
+  means: string;
+}
+
+/** Mirrors `MirrorReadiness`: whether per-item paths may serve once the mirrored sources
+ *  switch is on, with the line `loom doctor` prints for it. */
+export interface MirrorReadiness {
+  state: "green" | "red" | "unknown";
+  // Whether LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED is on in the answering process.
+  switch: boolean;
+  prerequisites: MirrorPrerequisite[];
+  summary: string;
+}
+
+/** Mirrors `SettingsListOutput`. `clickhouse`, `notices` and `mirror_readiness` are absent
+ *  from a server that does not report them. */
 export interface SettingsList {
   settings: SettingRow[];
   clickhouse?: ClickHouseFloor | null;
   /** What holds for a value in force, by setting, whoever set it. */
   notices?: SettingWarning[];
+  mirror_readiness?: MirrorReadiness | null;
 }
 
 /** POST /v1/admin/settings.list — every setting's value in force on the replica that answers. */

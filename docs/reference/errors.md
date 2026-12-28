@@ -372,6 +372,7 @@ as `audience_not_permitted`, come only in its OAuth error body and name no step.
 | `screen_text_too_long` | 422 | `VALIDATION_FAILED` | no | Screen the text in parts, or post nothing. | - |
 | `rollout_incomplete` | 503 | `OVERLOADED` | yes | Retry after `retry_after_s` seconds, or shortly when the body names none. | - |
 | `fleet_not_ready` | 409 | `PRECONDITION_FAILED` | no | Set the value once every replica runs this version. | - |
+| `mirror_readiness_red` | 409 | `PRECONDITION_FAILED` | no | Once mirror readiness is green, set LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED and restart. | - |
 | `bot_flags_pending` | 503 | `AUTH_UNAVAILABLE` | yes | Retry after `retry_after_s` seconds, or shortly when the body names none. | - |
 | `unknown_source` | 422 | `VALIDATION_FAILED` | no | Send one of the names the message lists, or leave `sources` out. | - |
 | `sources_without_section` | 422 | `VALIDATION_FAILED` | no | Add `knowledge`, `catalog` or `live` to `sections`, or leave `sources` and `kinds` out. | - |

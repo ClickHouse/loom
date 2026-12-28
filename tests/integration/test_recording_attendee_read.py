@@ -28,7 +28,12 @@ import pytest
 from tests.fixtures.recording_store import SCOPES, RecordingStore
 from tests.integration import _in_process
 from tests.integration._eventually import eventually, overrides_adopted
-from tests.integration._resources import auth_on_sync, seed_namespaces, unique_org
+from tests.integration._resources import (
+    auth_on_sync,
+    mirrored_sources_on,
+    seed_namespaces,
+    unique_org,
+)
 
 NS = "meetings"
 NAME = "team-calls"
@@ -138,7 +143,7 @@ def world(
     client = httpx.AsyncClient(transport=httpx.MockTransport(store.answer))
     monkeypatch.setattr(recording, "get_client", lambda: client)
     monkeypatch.setattr(source_ops, "credential_of", lambda src, *, warn=True: ZOOM_KEY)
-    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
+    mirrored_sources_on(monkeypatch)
     w = _World(control_plane_url, mint_test_token, ch_client, org, store)
     store.vtt = VTT.format(word=w.word)
     yield w

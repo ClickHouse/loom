@@ -2668,6 +2668,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "content.segments",
                 "content.document_blobs",
                 "content.postings",
+                "content.chunk_terms",
                 "content.vectors",
                 "content.vector_codes",
                 "content.access_groups",

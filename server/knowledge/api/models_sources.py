@@ -2442,8 +2442,9 @@ class KnowledgeSourceAccessRule(BaseModel):
     reader_policy: str
     # Why nobody reads an `unavailable` source: `auth_off` (the deployment requires no
     # sign-in, so no reader can be checked), `mirrored_sources_off`
-    # (LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED is off), or, for a source worker's
-    # registration, `worker_copies_off` (it keeps a copy and
+    # (LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED is off, or on while mirror readiness is not
+    # green on the answering replica, as during a rolling upgrade), or, for a source
+    # worker's registration, `worker_copies_off` (it keeps a copy and
     # LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED is off) or `worker_paused` (it is
     # paused); '' for another policy.
     reason: str = ""
@@ -3339,11 +3340,13 @@ class KnowledgeSourceListOutput(AudienceEcho):
     # False otherwise. Whether the namespace is restricted is namespace.get's classification.
     slack_private_channels: bool = False
     # Whether a slack source of private channels may keep them for each channel's members
-    # here (sign-in and LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED); False otherwise.
+    # here (sign-in, LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED and mirror readiness green);
+    # False otherwise.
     slack_private_channel_members: bool = False
     # Whether this deployment lets a linear source keep private teams for their members
-    # (sign-in and LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED) and the caller may add sources
-    # here; False otherwise. The kind option is private_teams access members.
+    # (sign-in, LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED and mirror readiness green) and the
+    # caller may add sources here; False otherwise. The kind option is private_teams access
+    # members.
     linear_private_team_members: bool = False
     revoked_sources: list[KnowledgeSourceRevoked] = Field(
         default_factory=list,
