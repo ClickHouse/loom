@@ -2295,10 +2295,11 @@ receipt removed, altered or moved across windows after its window closed is a br
   replicas, one quorum insert and its check, each under the delete's deadline class, so
   marking a large scope is bounded by its largest hour. The insert and the check read the
   scope's receipts of the months the slice touches; the marker's select takes the delete's
-  own predicate, so it uses the same `_lc` indexes as the delete. Each insert goes without a deduplication
-  token: a token names each block by its index, so a retry after a cut attempt would drop
-  as many of its own blocks, whatever rows they hold, while without one the retry writes
-  every marker again and the recount's distinct set absorbs the duplicates. After each
+  own predicate, so it uses the same `_lc` indexes as the delete. Each insert goes
+  without a deduplication token: a token names each block by its index, so a retry after
+  a cut attempt would drop as many of its own blocks, whatever rows they hold, while
+  without one the retry writes every marker again and the recount's distinct set absorbs
+  the duplicates. After each
   insert a read counts the slice's receipts in the scope whose hash no `erased` or
   `revoked` marker of the slice's hours holds. It reads the tables, not the insert's rows
   written, which cannot show a receipt the insert missed, and only the markers of the
