@@ -192,10 +192,9 @@ export function ApplyFileDialog({
   const form = reverted ? shown : controls;
   // The changes a plan makes with the table's choices, which Apply and its reach confirm count.
   const changes = (p: OntologyPlan) => p.rows.filter((r) => writes(r, choices)).length;
-  // The status line's sentence for a plan: its counts, or that the file changes nothing. The
-  // counts end with a period, so a screen reader reads a sentence after them on its own.
+  // The status line's sentence for a plan: its counts, or that the file changes nothing.
   const planSentence = (p: OntologyPlan) =>
-    reviewable(p) ? `${planSummary(p)}.` : docsText("ui.structure.review.nothing", { namespace: where });
+    reviewable(p) ? planSummary(p) : docsText("ui.structure.review.nothing", { namespace: where });
 
   // `retried`: a busy plan goes once more after the server's wait.
   const replan = async (c: Controls, retried = false): Promise<void> => {

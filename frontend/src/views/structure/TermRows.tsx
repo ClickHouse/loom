@@ -482,7 +482,9 @@ export const TermRow = memo(function TermRow({
         {relation && e.shadowed && (
           <p className="m-0 mt-1 text-xs">
             {reserved
-              ? docsText("ui.structure.relation_shadowed", { name })
+              ? isOrgScope(scope)
+                ? docsText("ui.structure.relation_shadowed_org", { org: scope.org, name })
+                : docsText("ui.structure.relation_shadowed", { name })
               : lost.length > 0
                 ? docsText("ui.structure.relation_alias_shadowed", { spellings: lost.join(", ") })
                 : docsText("ui.structure.relation_spelling_shadowed", { name })}

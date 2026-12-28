@@ -84,6 +84,10 @@ function show(applyReason: string | null = null, at = scope) {
   return { onApplied, onClose };
 }
 
+// A plan with no answer, which ends as a fetch does when its signal aborts.
+const stalled: typeof planOntology = (_at, _r, opts) =>
+  new Promise((_answer, fail) => opts?.signal?.addEventListener("abort", () => fail(opts.signal?.reason)));
+
 async function upload(name = "ontology.yaml", text = DOCUMENT) {
   const input = screen.getByLabelText("loom-ontology/1 file", { selector: "input" });
   await userEvent.upload(input, new File([text], name));
@@ -500,7 +504,7 @@ describe("ApplyFileDialog", () => {
     // The table holds the refused plan, with the moved term as a conflict.
     const refused = planSummary(plan([moved]));
     expect(screen.getByRole("status", { name: "" }).textContent).toBe(
-      `${refused}. The options are back to those of this preview. 1 term changed in Loom after this preview.`,
+      `${refused} The options are back to those of this preview. 1 term changed in Loom after this preview.`,
     );
   });
 
@@ -741,7 +745,7 @@ describe("ApplyFileDialog", () => {
     expect(await screen.findByText("Could not check the file.")).toBeInTheDocument();
     expect(prune).toBeChecked();
     expect(screen.getByRole("status", { name: "" }).textContent).toBe(
-      `${planSummary(pruned)}. The options are back to those of this preview.`,
+      `${planSummary(pruned)} The options are back to those of this preview.`,
     );
     await userEvent.click(screen.getByRole("button", { name: "Apply 2 changes" }));
     await waitFor(() => expect(applyOntology).toHaveBeenCalled());
@@ -914,13 +918,10 @@ describe("ApplyFileDialog", () => {
   // keeps its request open: the browser keeps sending a document of up to 2 MiB and waits for
   // an answer the dialog drops.
   it("cancels the request of a plan a later change replaces, and of the latest one as the dialog goes", async () => {
-    // A plan ends as a fetch does when its signal aborts.
-    const running: typeof planOntology = (_at, _r, opts) =>
-      new Promise((_answer, fail) => opts?.signal?.addEventListener("abort", () => fail(opts.signal?.reason)));
     vi.mocked(planOntology)
       .mockResolvedValueOnce(plan([ADD]))
-      .mockImplementationOnce(running)
-      .mockImplementationOnce(running);
+      .mockImplementationOnce(stalled)
+      .mockImplementationOnce(stalled);
     const dialog = (open: boolean) => (
       <>{open && <ApplyFileDialog scope={scope} applyReason={null} onApplied={vi.fn()} onClose={vi.fn()} />}</>
     );
@@ -937,6 +938,27 @@ describe("ApplyFileDialog", () => {
     expect(screen.queryByText("Could not check the file.")).toBeNull();
     rerender(dialog(false));
     expect(signal(2)?.aborted).toBe(true);
+  });
+
+  // Fails when a plan's request carries only the dialog's own signal, which drops the 60 s
+  // bound every read ends in, so a stalled server leaves the dialog on "Checking …". jsdom
+  // runs `AbortSignal.timeout` on its window's clock, which fake timers do not reach, so the
+  // bound is stubbed.
+  it("ends a plan that stalls after 60 s and says the file could not be checked", async () => {
+    vi.mocked(planOntology).mockImplementation(stalled);
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+    show();
+    await upload();
+    await waitFor(() => expect(planOntology).toHaveBeenCalled());
+    expect(timeout).toHaveBeenCalledWith(60_000);
+    const status = screen.getByRole("status", { name: "" });
+    expect(status.textContent).toBe("Checking ontology.yaml…");
+    act(() => deadline.abort(new DOMException("signal timed out", "TimeoutError")));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Could not check the file.");
+    expect(alert).toHaveTextContent("Loom didn't answer in time.");
+    expect(status.textContent).toBe("");
   });
 
   // Fails when the prune count is asked over a table whose Retire rows sort below the rows
@@ -1592,7 +1614,7 @@ describe("ApplyFileDialog", () => {
 
 describe("planSummary and appliedWords", () => {
   it("count every action and say what an apply changed", () => {
-    expect(planSummary(plan([REFUSED, ADD, SAME, SAME]))).toBe("Add 1 · Refused 1 · 2 same");
+    expect(planSummary(plan([REFUSED, ADD, SAME, SAME]))).toBe("Add 1 · Refused 1 · 2 same.");
     const notes = { field: "usage_notes", result: "x" };
     expect(
       appliedWords({ rows: [ADD, { ...CHANGE, fields: [notes] }], applied: { written: 2, skipped: [] } }, "billing"),
