@@ -76,7 +76,7 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
-from server.core.slots import acquire_slot
+from server.core.slots import acquire_slot, enter_slot
 from server.core.sql_comments import LEADING_COMMENTS
 from server.core.sql_literal import sql_string
 from server.core.tenant_pool import TenantPool, current_key, no_reserve, share_reserve
@@ -2446,17 +2446,6 @@ class CHClient:
         await self._guard_schema("raw_bytes", sql, "read")
         return bytes(await self._with_retry("raw_bytes", _q, cls="read"))
 
-    async def _acquire_stream_slot(self, key: str) -> None:
-        """One of the `STREAM_SLOTS` for `key`, waited for up to `ch_pool_wait_ms` (0: until
-        one is free), or 503 OVERLOADED. A method of its own: inside `raw_stream` the name
-        `settings` is the statement's."""
-        wait_ms = int(settings.ch_pool_wait_ms)
-        if not await self._stream_slots.enter(wait_ms / 1000.0 if wait_ms > 0 else None, key):
-            raise OverloadedError(
-                "every streaming read of this process is busy; retry shortly",
-                retry_after_s=_POOL_RETRY_AFTER_S,
-            )
-
     @asynccontextmanager
     async def raw_stream(
         self,
@@ -2499,7 +2488,7 @@ class CHClient:
         self._ensure_state()
         await self._guard_schema("raw_stream", sql, "read")
         key = current_key()
-        await self._acquire_stream_slot(key)
+        await enter_slot(self._stream_slots, key, "streaming read")
         try:
             stream = await self._retry_ladder("raw_stream", _open, cls="read")
             async with stream:
