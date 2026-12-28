@@ -81,7 +81,8 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   erasure alone: of every other open erasure it writes the restored row, where that row
   would still run, as `failed` with REPLAY_PENDING_REASON (`ledger.leave_to_reconcile`)
   and writes nothing to Postgres, where the ledger row is left as it is; the run after
-  the hold is placed again requeues it.
+  the hold is placed again requeues it, or a later erasure of the same scope ends its
+  wait when it completes (`saga._end_waits`).
 - After a Postgres restore, before either runs, the refusal rows the captures of each
   erasure the other store lists recorded, or of one it records as abandoned since the
   point or left pending by a replay, are copied back from ClickHouse's
@@ -378,9 +379,10 @@ def entry_from_journal(
     receipt carries the saga's requester, urgency, times, completed steps and mirror mark,
     as given; the request record carries the requester and urgency too, which an earlier
     build's leaves out. `_request` reads either missing, and so a requester both records
-    name by its digest (`governance_journal.text_field`). With no receipt the erasure did
-    not complete: the entry's `completed_at` is None, and its request time is the request
-    record's commit, since the saga writes that record as it starts."""
+    name by its digest (`governance_journal.text_field`). With no receipt the erasure is
+    read as one that did not complete: the entry's `completed_at` is None, and its request
+    time is the request record's commit, since the saga writes that record as it
+    starts."""
     body = request.get("body") or {}
     done = (receipt or {}).get("body") or {}
     completed = done.get("completed_at")

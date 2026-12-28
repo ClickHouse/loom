@@ -1568,16 +1568,19 @@ async def _prepared(
 ) -> tuple[PreparedText | write_outcome.Settled, LinkPlan | None]:
     """The draft text screened, chunked and embedded as its publish writes it, no claim
     taken, or how the write path settled it, with nothing embedded; and the draft's links
-    resolved again (`_links`), which the prepared write carries. The draft stores every
-    value its own write held masked (`screening.draft_text`); a placeholder its text keeps
-    from an earlier revision is found again, so its chunk stays unembedded."""
+    resolved again (`_links`), which the prepared write carries. The width is asked first
+    (`writes.chunk_embedder`), before the screen and the links read the store. The draft
+    stores every value its own write held masked (`screening.draft_text`); a placeholder
+    its text keeps from an earlier revision is found again, so its chunk stays
+    unembedded."""
     from server.knowledge.app import writes
 
+    embedder = await writes.chunk_embedder()
     body, screened = await writes.screened_body(await _body(draft))
     links = await _links(body)
     p = await writes.prepare_text(
         body,
-        embedder=await writes.chunk_embedder(),
+        embedder=embedder,
         route="knowledge.upsert",
         stamp=_author_stamp(draft),
         links=links,

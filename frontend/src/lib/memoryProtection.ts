@@ -272,3 +272,7 @@ async function turnOn(id: Place, stop: AbortSignal): Promise<boolean> {
   }
   return stored || lost;
 }
+
+/** What a create says of a name that already existed: the call wrote that namespace's
+ *  settings, as the Audit log words it. */
+export const existedLine = (namespace: string): string => `${namespace} already exists: its settings were changed`;

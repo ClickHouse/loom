@@ -5077,6 +5077,7 @@
               "agent_id",
               "valid_at",
               "valid_to",
+              "ttl_seconds",
               "namespace",
               "if_record_version",
               "derived_from_run",

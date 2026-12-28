@@ -47,7 +47,14 @@ from server.core.datetimes import as_aware_utc, parse_iso_aware, to_whole_ms, ut
 from server.core.errors import BackendUnavailableError
 from server.knowledge.app import catalog_tags, conformance, slack_sources
 from server.knowledge.app.catalog_tags import Owner
-from server.knowledge.domain import catalog_card, contract_choice, modes, slack, slack_follow
+from server.knowledge.domain import (
+    catalog_card,
+    contract_choice,
+    modes,
+    slack,
+    slack_follow,
+    source_containers,
+)
 from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain.kinds.linear import TEAMS_STATE, team_held
 from server.knowledge.domain.source_contract import (
@@ -71,6 +78,7 @@ from server.knowledge.domain.sources import (
     reads_issues,
     sync_of_state,
 )
+from server.knowledge.domain.sync_health import ok_stamp
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import source_access as access_store
 from server.knowledge.store import sources as source_store
@@ -284,12 +292,23 @@ def clocks_of(
     listing start (`listed_at`); discoverability, which no source has yet; deletion from
     the last complete listing (a worker's last verified turn), which always withholds for
     mirrored and worker copies, and for a native source under its card's
-    `deletion_action`."""
+    `deletion_action`. The content clock of a source whose turns record containers runs
+    from its last ok turn (else the last sync), or its earliest live container's time
+    when earlier. A turn whose one container failed ends ok but incomplete, so the last
+    complete turn would stop while any one fails, however recently each was read, and the
+    failing one already holds that time back; a failed turn moves neither time, so a
+    source whose every container stopped falls behind while its turns fail."""
     worker = is_worker_source(src)
     mirrored = src.access != NAMESPACE_ACCESS
     bounds = bounds_for(src)
     written = synced_at(src, detail)
-    content_at = written if worker else parse_iso_aware(detail.get("last_complete_at")) or written
+    if worker:
+        content_at = written
+    elif source_containers.CONTAINERS in detail:
+        ok_at = parse_iso_aware(ok_stamp(detail)) or written
+        content_at = source_containers.source_synced_through(ok_at, detail)
+    else:
+        content_at = parse_iso_aware(detail.get("last_complete_at")) or written
     deletion_at = written if worker else parse_iso_aware(detail.get("full_listed_at"))
     evidence: dict[ClockName, tuple[datetime | None, int, bool]] = {
         "content": (content_at, bounds.content_s, True),

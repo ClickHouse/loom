@@ -1,13 +1,17 @@
 /**
  * An org-scope confirm's words above its reach: a memory-facts action says its dry run's
  * consequence, whichever path asks, below any lead the caller gives, and neither is dropped.
- * A dry run's refusal throws as the change's own; any other failure as a reach not read.
+ * A dry run's refusal throws as the change's own; any other failure as a reach not read,
+ * whose toast offers Retry when the caller gives one.
  */
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ORG_LAYER, type Reach } from "../../api/structure";
 import { confirmAction } from "../../components/ConfirmDialog";
+import { ToastViewport } from "../../components/Toast";
 import { ApiError } from "../../lib/errors";
-import { confirmReach, ReachUnread, reachConfirmed } from "./ReachConfirm";
+import { act, cleanup, render, screen, within } from "../../test/rtl";
+import { confirmReach, ReachUnread, reachConfirmed, toastDryRunFailed } from "./ReachConfirm";
 
 vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true) }));
 
@@ -16,7 +20,10 @@ const reach: Reach = { namespaces: 14, copied: { total: 0, names: [] }, hidden: 
 const consequence = "caused_by is no longer used for memory facts in org acme; facts keep their verb.";
 const ORG = { org: "acme", namespace: ORG_LAYER };
 
-afterEach(() => vi.clearAllMocks());
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
 
 const asked = () => vi.mocked(confirmAction).mock.calls[0][0].message;
 
@@ -80,5 +87,42 @@ describe("reachConfirmed", () => {
     });
     expect(checking.mock.calls).toEqual([[true], [false]]);
     expect(confirmAction).not.toHaveBeenCalled();
+  });
+});
+
+describe("toastDryRunFailed", () => {
+  const lost = new TypeError("Failed to fetch");
+  const said = "Could not check where blocks reaches. Nothing was saved.";
+
+  // Fails if a failed dry run whose control is still on the page (a row action, the term
+  // dialog's Save) offers a second retry beside it.
+  it("offers no action without a retry", () => {
+    render(<ToastViewport />);
+    act(() => toastDryRunFailed(said, lost));
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent(`${said} Lost connection to Loom.`);
+    expect(within(alert).queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  // Fails if the failed dry run of an Undo, whose toast left as it ran, drops the caller's
+  // Retry, its focus, or the `onLeave` that gives the focus back when the toast is dismissed.
+  it("offers the caller's Retry, focused, and runs its onLeave when dismissed", async () => {
+    render(<ToastViewport />);
+    const run = vi.fn();
+    const onLeave = vi.fn();
+    const raise = () =>
+      act(() => toastDryRunFailed(said, lost, { action: { label: "Retry", run, focus: true }, onLeave }));
+    raise();
+    let alert = screen.getByRole("alert");
+    expect(within(alert).getByRole("button", { name: "Retry" })).toHaveFocus();
+    await userEvent.click(within(alert).getByRole("button", { name: "Dismiss notification" }));
+    expect(onLeave).toHaveBeenCalledTimes(1);
+    expect(run).not.toHaveBeenCalled();
+    raise();
+    alert = screen.getByRole("alert");
+    await userEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(onLeave).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

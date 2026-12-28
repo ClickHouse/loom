@@ -60,24 +60,14 @@ def _rendered(messages: list[dict[str, Any]]) -> slack.Rendered:
 
 
 def _row(**over: Any) -> dict[str, Any]:
-    return {
-        "source_id": SID,
-        "retention_days": 0,
-        "retention_scope": "",
-        "follow_store": 0,
-        "recording_links": 0,
-        "optout_reaction": "",
-        "secret_policy": "",
-        "secret_allow_patterns": [],
-        "exclude_authors": ["answer_app"],
-        "bot_threads_exclude": 1,
-        "bot_threads_keep_channels": [CID],
-        "bot_threads_keep_authors": [ALERTS_BOT, ANA],
-        "backfill_days": None,
-        "disclosure": "",
-        "version": 3,
-        **over,
-    }
+    """The controls row the store builds for a source whose rule keeps `CID` and two
+    authors, with `over` written over its columns."""
+    from server.knowledge.store import source_controls as store
+
+    rule = BotThreads(True, keep_channels=(CID,), keep_authors=(ALERTS_BOT, ANA))
+    src = KnowledgeSource(org="o", namespace="n", name="chat", kind="slack", source_id=SID)
+    row = store.controls_row(src, Controls(SID, bot_threads=rule), "", actor="ana", version=3)
+    return {**row, **over}
 
 
 # ---- what a bot-only thread is -------------------------------------------------------

@@ -30,6 +30,9 @@ import {
   commentsChoice,
   addFileType,
   DEFAULT_FILE_TYPES,
+  containerLabel,
+  containerLine,
+  containersShownLine,
   DEFAULT_INCLUDE,
   detailsHidden,
   credentialLabel,
@@ -47,6 +50,7 @@ import {
   NO_IDENTITY_SOURCE_LINE,
   noIdentitySource,
   hasExclusionList,
+  heldPartitionLines,
   isRolling,
   rollingChoice,
   rollingDaysValid,
@@ -62,6 +66,7 @@ import {
   mediaKindsNotice,
   parseFileTypes,
   kindLabel,
+  laggingLine,
   databaseIds,
   meetingIds,
   missingScopeLine,
@@ -648,6 +653,24 @@ describe("a held retirement", () => {
     );
   });
 
+  // Fails when a held partition is not named with its own counts, when the pooled documents
+  // read as a partition with an empty name, or when a line stays once nothing is held.
+  it("each held partition has a line of its own counts", () => {
+    const parts = {
+      ...HELD,
+      held_partitions: [
+        { partition: "", absent: 10, copies: 30 },
+        { partition: "eu-west", absent: 50, copies: 50 },
+      ],
+    };
+    expect(heldPartitionLines(parts)).toEqual([
+      "Held: documents of small or no partitions (10 of 30 documents absent)",
+      "Held: partition eu-west (50 of 50 documents absent)",
+    ]);
+    expect(heldPartitionLines({ ...parts, absent_held: 0 })).toEqual([]);
+    expect(heldPartitionLines(HELD)).toEqual([]);
+  });
+
   // Fails when a source that holds nothing, or one a server a release behind lists, says
   // a retirement is held.
   it("nothing held gives no line", () => {
@@ -699,6 +722,39 @@ describe("a held retirement", () => {
     expect(acceptAbsentDescription("notes", { absent_held: 1, copies: 0 })).toBe(
       `The last full listing of notes no longer names 1 document. ${does}`,
     );
+  });
+});
+
+describe("a source's containers", () => {
+  // Fails when a Linear project, which its turn knows by id alone, reads as a bare id, or
+  // when a channel's or a repository's name gains a prefix.
+  it("a Linear project is named by its id, a channel and a repository by their names", () => {
+    expect(containerLabel("linear", "0b6d7a52")).toBe("project 0b6d7a52");
+    expect(containerLabel("slack", "design")).toBe("design");
+    expect(containerLabel("github", "acme/api")).toBe("acme/api");
+  });
+
+  // Fails when a row names no container, or when a server a release behind, which sends
+  // no `lagging_container`, gets a "behind" line.
+  it("the row names the container behind longest, and nothing when none is", () => {
+    expect(laggingLine({ kind: "slack", sync: { lagging_container: "design" } })).toBe("Behind: design");
+    expect(laggingLine({ kind: "linear", sync: { lagging_container: "0b6d7a52" } })).toBe("Behind: project 0b6d7a52");
+    expect(laggingLine({ kind: "github", sync: { lagging_container: "acme/api" } })).toBe("Behind: acme/api");
+    expect(laggingLine({ kind: "slack", sync: { lagging_container: "" } })).toBe("");
+    expect(laggingLine({ kind: "slack", sync: {} })).toBe("");
+  });
+
+  // Fails when the ids shown read as all the container's given-up documents.
+  it("a container's given-up documents list five ids and say there are more", () => {
+    const ids = ["a", "b", "c", "d", "e"];
+    expect(containerLine({ failing_items: 7, failing_item_ids: ids })).toBe("7 given up: a, b, c, d, e, …");
+    expect(containerLine({ failing_items: 2, failing_item_ids: ["a", "b"] })).toBe("2 given up: a, b");
+    expect(containerLine({ failing_items: 0, failing_item_ids: [] })).toBe("");
+  });
+
+  it("a table that lists every container says nothing of the rest", () => {
+    expect(containersShownLine(50, 73)).toBe("Showing 50 of 73 containers; failing and behind first");
+    expect(containersShownLine(3, 3)).toBe("");
   });
 });
 

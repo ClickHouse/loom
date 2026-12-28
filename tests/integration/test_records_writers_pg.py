@@ -674,6 +674,46 @@ async def test_records_with_no_key_are_queried_from_clickhouse(stores: str, ch_c
     assert [r.record_id for r in out.rows] == [keyed.record_id]
 
 
+async def test_a_record_past_its_valid_to_is_served_only_about_a_time_inside_it(
+    stores: str, ch_client: Any
+) -> None:
+    """Under Postgres a head written with `ttl_seconds` stores the write time plus it as its
+    `valid_to` and is served until then. A head whose `valid_to` has passed is not served
+    with no time field, but its record is about a world time inside its interval, and the
+    next write of its key takes `if_record_version: "absent"` and keeps nothing of it."""
+    org = unique_org("recwrite")
+    await _schema(org)
+    held = await h.handle_memory_record_write(
+        _write(org, name="Acme", rating="5").model_copy(update={"ttl_seconds": 3600})
+    )
+    end = await pg.fetchval(
+        "SELECT valid_to FROM loom.records WHERE org = $1 AND record_id = $2::uuid",
+        org,
+        held.record_id,
+    )
+    assert abs(end - (datetime.now(UTC) + timedelta(hours=1))) <= timedelta(seconds=30)
+    ended = await h.handle_memory_record_write(
+        _write(org, name="Globex", rating="4").model_copy(
+            update={"valid_at": NOW - timedelta(hours=2), "valid_to": NOW - timedelta(hours=1)}
+        )
+    )
+    query = MemoryRecordQueryInput(org=org, namespace=NS, schema_name="vendor")
+
+    out = await h.handle_memory_record_query(query)
+    assert [r.record_id for r in out.rows] == [held.record_id]
+    past = await h.handle_memory_record_query(
+        query.model_copy(update={"as_of": NOW - timedelta(minutes=90)})
+    )
+    assert [r.record_id for r in past.rows] == [ended.record_id]
+
+    again = await h.handle_memory_record_write(
+        _write(org, name="Globex", rating="3").model_copy(update={"if_record_version": "absent"})
+    )
+    assert (again.superseded_record_id, again.fold) == ("", {})
+    out = await h.handle_memory_record_query(query)
+    assert sorted(r.record_id for r in out.rows) == sorted([held.record_id, again.record_id])
+
+
 # ---------------------------------------------------------------- the first boot's copy
 
 

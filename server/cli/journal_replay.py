@@ -32,11 +32,12 @@ is removed. A selected record is made again in the store that was restored:
 - an erasure through `erasure_replay.replay` under its `erasure.receipt`'s requester and
   times, then its residue census on a deployment with no Postgres authority, where a
   speaker erasure finds its decisions again (`discover`) from its preview record; one with
-  no receipt did not complete, and is left to the recovery worker (`erasure_replay.requeue`)
-  when its request record was committed less than 88 days before the run's start, five
-  for a session erasure (`ledger_sql.resumed`), but for one the reconcile names for a new
-  request, which is skipped; a redaction through `replay_redaction`; a `memory.clear`
-  through `bulk_tombstone_scope` bounded by the clear's time;
+  no receipt is read as one that did not complete, and is left to the recovery worker
+  (`erasure_replay.requeue`) when its request record was committed less than 88 days
+  before the run's start, five for a session erasure (`ledger_sql.resumed`), but for one
+  the reconcile names for a new request, which is skipped; a redaction through
+  `replay_redaction`; a `memory.clear` through `bulk_tombstone_scope` bounded by the
+  clear's time;
 - under the Postgres authority after a ClickHouse restore, a removal whose ClickHouse rows
   are all projections the republication rewrites from their Postgres heads (`REPUBLISHED`)
   is carried by it;

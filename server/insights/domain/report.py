@@ -39,7 +39,9 @@ _FUNCTIONS = (
     "arraySort",
 )
 _OPERATORS = ("=", "!=", "<>", "<", ">", "<=", ">=", "LIKE")
+# not a setting: the parser's bound on the tokens of one request's report text
 _MAX_TOKENS = 1024
+# not a setting: the parser's bound on the fields one report selects
 _MAX_COLUMNS = 96
 
 type Value = int | float | str

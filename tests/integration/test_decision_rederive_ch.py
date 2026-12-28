@@ -107,7 +107,7 @@ def _mining_off_and_spent(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(mining, "mines", lambda *_a, **_k: False)
     monkeypatch.setattr(mining, "switch_of", lambda *_a, **_k: False)
-    monkeypatch.setattr(mining_spend, "today", spent)
+    monkeypatch.setattr(mining_spend, "for_day", spent)
 
 
 async def _ledger(org: str, removal_id: str) -> list[Any]:

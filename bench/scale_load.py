@@ -65,6 +65,8 @@ from typing import Any
 
 import httpx
 
+from bench._gate import Verdict
+
 WORDS = (
     "alpha amber anchor apple arch atlas audit autumn badge basil beacon berry birch "
     "bridge bronze cabin canal candle canyon carbon cedar chalk cherry cipher citrus "
@@ -675,7 +677,7 @@ def op_reads(
     authority a write's inserts are sent by them, tagged `pg_lanes`, not by the op)."""
     r = ch.query(
         "SELECT count(), sum(read_bytes), max(memory_usage), countIf(type != 'QueryFinish'), "
-        "sum(ProfileEvents['OSCPUVirtualTimeMicroseconds']) "
+        "sum(ProfileEvents['OSCPUVirtualTimeMicroseconds']), sum(read_rows) "
         "FROM system.query_log WHERE type != 'QueryStart' "
         "AND (startsWith(log_comment, {op:String}) "
         "OR ({flushes:Bool} AND startsWith(log_comment, 'pg_lanes'))) "
@@ -695,6 +697,7 @@ def op_reads(
         "max_statement_memory_mib": round(int(r[2] or 0) / 2**20, 1),
         "failed_statements": int(r[3]),
         "clickhouse_cpu_ms_per_call": round(int(r[4] or 0) / n / 1000, 2),
+        "read_rows_per_call": round(int(r[5] or 0) / n),
     }
 
 
@@ -1091,6 +1094,47 @@ async def open_loop(
     return r.skipped, r.took_s
 
 
+async def saturated_qps(
+    send: Callable[[], Awaitable[None]],
+    rates: Sequence[float] = (1, 2, 4, 8, 16, 32),
+    seconds: float = 60.0,
+    max_in_flight: int = 128,
+    clock: Callable[[], float] = time.perf_counter,
+) -> dict[str, Any]:
+    """The highest of `rates` (ascending, sends a second), each sent open loop for
+    `seconds`, whose p95 stays within twice the first rate's with no send skipped or
+    failed: the rate (0 when the first misses), the first rate's p95, and each rate's p95,
+    skipped and failed sends up to the first that misses. `clock` times each send, in
+    seconds."""
+    steps: list[dict[str, Any]] = []
+    best = 0.0
+    base: float | None = None
+    for rate in rates:
+        took: list[float] = []
+        failed = 0
+
+        async def one(_i: int, took: list[float] = took) -> None:
+            nonlocal failed
+            t = clock()
+            try:
+                await send()
+            except Exception:  # noqa: BLE001 — a failed send is counted and ends the climb
+                failed += 1
+                return
+            took.append((clock() - t) * 1000)
+
+        loop = await open_loop_at(schedule([(seconds, rate)]), max_in_flight, one, span_s=seconds)
+        p95 = _pct(took, 0.95)
+        steps.append(
+            {"rate": rate, "p95_ms": round(p95, 1), "skipped": loop.skipped, "failed": failed}
+        )
+        base = p95 if base is None else base
+        if loop.skipped or failed or not took or p95 > 2 * base:
+            break
+        best = rate
+    return {"qps": best, "base_p95_ms": round(base or 0.0, 1), "rates": steps}
+
+
 def rate_shortfall(r: LoopResult, tolerance: float = 0.05) -> str:
     """Why the loop is not open-loop evidence, or '': it started its sends more than
     `tolerance` below the schedule's rate."""
@@ -1133,7 +1177,7 @@ def bounded_samples(q: float, z: float = 1.96) -> int:
     return n
 
 
-def bar_verdict(samples: Sequence[float], q: float, bar: float) -> tuple[str, str]:
+def bar_verdict(samples: Sequence[float], q: float, bar: float) -> tuple[Verdict, str]:
     """The verdict of the `q` quantile of `samples` (milliseconds) against `bar`: pass
     when the interval's high end is within it, fail when its low end is past it,
     unresolved when the bar is inside it (so too few samples to bound the high end never

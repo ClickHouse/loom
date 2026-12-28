@@ -537,9 +537,10 @@ def test_qualify_a_revision_prints_its_words_and_whether_it_can_be_approved(
         "qualification: live at 2026-12-01 09:30 UTC (API version 2024-06)",
         "listing: proven 2026-12-01",
         "link_pattern https://wiki.example.com/p/{id}: proven 2026-12-01",
-        "approvable: yes; approve it with loom knowledge source assign, the source's "
-        f"assignment and --profile-digest {REVISION}, sent by the account that assigned the "
-        "source (--dry-run previews it)",
+        "approvable: yes; approve it with `loom knowledge source assign --namespace docs "
+        f"--name decks --profile-digest {REVISION} --server-url http://x --org acme` and the "
+        "rest of the source's assignment, sent by the account that assigned the source "
+        "(--dry-run previews it)",
     ]
     # A finished report that fails its link pattern is a result too: exit 0.
     failed = _revision(
@@ -861,6 +862,34 @@ def test_list_prints_contract_and_health_lines_only_when_served(
         "(bound 2 h); failures: 3 failed (item) · 12 failed (dependency) · 5 queued",
         "drive: health behind; last synced 2026-12-13 15:05 UTC; success age 3 h 5 min "
         "(bound 2 h); paused until 2026-12-13 16:00 UTC; failures: none",
+    ]
+
+
+def test_the_health_line_names_the_container_behind_longest(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    health = {
+        "last_synced_at": "2026-12-13T15:05:00Z",
+        "health": "behind",
+        "last_success_age_s": 11100,
+        "lag_bound_s": 7200,
+    }
+    served = {
+        "sources": [
+            _entry("chat", kind="slack", sync={**health, "lagging_container": "design"}),
+            _entry("tracker", kind="linear", sync={**health, "lagging_container": "0b6d7a52"}),
+            _entry("drive", sync={**health, "lagging_container": ""}),
+        ]
+    }
+    _serve(monkeypatch, {LIST: [(200, served)]})
+    assert run_source(["list", "--namespace", "docs", "--org", "acme"]) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == served
+    line = "health behind; last synced 2026-12-13 15:05 UTC; success age 3 h 5 min (bound 2 h)"
+    assert captured.err.splitlines() == [
+        f"chat: {line}, behind in design",
+        f"tracker: {line}, behind in project 0b6d7a52",
+        f"drive: {line}",
     ]
 
 

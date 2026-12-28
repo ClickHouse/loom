@@ -452,13 +452,33 @@ async def test_the_uploads_are_asked_for_by_their_empty_tag(
     """An upload carries no `source:` tag, so S4t reads its tag as '' and is asked for ''."""
     asked: list[list[str]] = []
 
-    async def top_labels(org: str, ns: str, **kw: Any) -> set[str]:
+    async def top_labels(org: str, ns: str, **kw: Any) -> list[tuple[str, str]]:
         asked.append(list(kw["source_tags"]))
-        return set()
+        return [("", "name:ana r.")]
 
     monkeypatch.setattr(speaker_matches, "top_labels", top_labels)
-    await docs.top_labels("acme", "eng", source_names=["", "Weekly"], per_source=5)
+    top = await docs.top_labels("acme", "eng", source_names=["", "Weekly"], per_source=5)
     assert asked == [["", "source:Weekly"]]
+    assert top == {"name:ana r.": {""}}
+
+
+async def test_a_label_read_from_several_sources_is_answered_with_each_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a label read from several sources in the one S4t is not answered with
+    each of their names: the suggestions tell a fully keyed source's label from another's
+    by them."""
+
+    async def top_labels(org: str, ns: str, **kw: Any) -> list[tuple[str, str]]:
+        return [
+            ("", "name:ana r."),
+            ("source:Weekly", "name:ana r."),
+            ("source:Weekly", "name:ben"),
+        ]
+
+    monkeypatch.setattr(speaker_matches, "top_labels", top_labels)
+    top = await docs.top_labels("acme", "eng", source_names=["", "Weekly"], per_source=5)
+    assert top == {"name:ana r.": {"", "Weekly"}, "name:ben": {"Weekly"}}
 
 
 async def test_s8_past_its_bound_in_one_namespace_leaves_only_that_one_unread(

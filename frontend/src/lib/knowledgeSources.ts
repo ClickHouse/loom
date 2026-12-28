@@ -102,6 +102,11 @@ export interface KnowledgeSourceSync {
   /** With `absent_held` above 0: the documents the source held when that listing was
    *  measured, an email thread once; 0 otherwise. Absent from an older server. */
   copies?: number;
+  /** With `absent_held` above 0, for a source whose worker puts its documents in
+   *  partitions: each partition whose documents were held, judged on its own,
+   *  `partition` "" for the pooled documents. Empty otherwise; absent from an older
+   *  server. */
+  held_partitions?: HeldPartition[];
   /** Only on an assigned source: true while it is not paused, its last turn ended ok or
    *  importing, and nobody verified it for more than a day; its copies are still stored.
    *  Absent from an older server. */
@@ -287,6 +292,37 @@ export interface KnowledgeSourceSync {
   /** The links its last turn's writes unfurled, by outcome (`fetched`, `capability_url`,
    *  `not_allowlisted`, `over_limit`, `failed`); absent when that turn unfurled none. */
   unfurl?: Record<string, number>;
+  /** Slack, Linear projects and GitHub only: the source's channels, projects or repositories,
+   *  failing and behind first, at most 50. Absent from an older server. */
+  containers?: KnowledgeSourceContainer[];
+  /** How many containers the source has, those not listed included. */
+  containers_total?: number;
+  /** The name of the container past the source's freshness bound longest (a Linear
+   *  project's id); "" when none is, and absent from an older server. */
+  lagging_container?: string;
+}
+
+/** One container of a source: a Slack channel, a Linear project or a GitHub repository, with
+ *  its own health. */
+export interface KnowledgeSourceContainer {
+  id: string;
+  /** A channel's name or a repository's owner/name; a Linear project's id. */
+  name: string;
+  /** ok · failing · rate_limited · no_access · stopped; a later server may send another. */
+  health: string;
+  /** A fixed code of why it is not ok; "" when ok. */
+  error: string;
+  /** Every change in it before this time is in Loom; "" before its first complete read. */
+  synced_through: string;
+  health_since: string;
+  /** When Loom first recorded it; one never read whole is behind from then. */
+  first_seen: string;
+  /** Sync turns in a row it failed. */
+  failures: number;
+  /** Its documents given up on (after three failed passes, or at once when refused or too
+   *  large), and the first five ids. */
+  failing_items: number;
+  failing_item_ids: string[];
 }
 
 /** How a source's last probe ended. A later server may send another. */
@@ -841,6 +877,9 @@ export interface KnowledgeSource {
    *  or absent to anyone else. */
   rules?: RuleOut[] | null;
   name: string;
+  /** The source's id, as `source.state_changed` webhook events name it; absent from an
+   *  older server. */
+  source_id?: string;
   kind: string;
   /** "shared", "connected", "crawl" or "worker"; a later build may write another, which
    *  this one serves no action for but Retire. A worker source is paused, resumed,
@@ -3229,6 +3268,24 @@ export const RETIREMENT_HELD = "Retirement held";
  *  (`sync.profile_changed`). */
 export const PROFILE_CHANGED = "Field profile changed: rewriting at next full pass";
 
+/** A partition of an assigned source whose absent documents were held. */
+export interface HeldPartition {
+  partition: string;
+  absent: number;
+  copies: number;
+}
+
+/** One line for each partition whose documents are held while a retirement is held: its
+ *  name, or the pooled documents, and how many of its documents the listing no longer
+ *  named. None for a source the share was judged on whole, and from an older server. */
+export function heldPartitionLines(sync: Pick<KnowledgeSourceSync, "absent_held" | "held_partitions">): string[] {
+  if (!((sync.absent_held ?? 0) > 0)) return [];
+  return (sync.held_partitions ?? []).map(
+    (p) =>
+      `Held: ${p.partition ? `partition ${p.partition}` : "documents of small or no partitions"} (${p.absent} of ${p.copies} documents absent)`,
+  );
+}
+
 /** What an assigned source's row says while a retirement is held: how many documents its
  *  last full listing no longer named, of how many, that they stay searchable, and what
  *  releases them. "" when none is held, and for a server that sends no count. */
@@ -3241,6 +3298,43 @@ export function absentHeldLine(sync: Pick<KnowledgeSourceSync, "absent_held" | "
   return one
     ? `${what} is no longer listed at the source. Loom kept it, because a listing that drops this many at once is not trusted. It stays searchable until a full sync lists it again or someone accepts the loss.`
     : `${what} are no longer listed at the source. Loom kept them, because a listing that drops this many at once is not trusted. They stay searchable until a full sync lists them again or someone accepts the loss.`;
+}
+
+/** The name a surface shows for a container of a source of `kind`: a Linear project by its
+ *  id, which is all its turn reads, and any other container (a channel, a repository) by its
+ *  name. */
+export function containerLabel(kind: string, name: string): string {
+  return kind === "linear" ? `project ${name}` : name;
+}
+
+/** A source row's line naming the container past its freshness bound longest; "" when none
+ *  is, and from an older server. */
+export function laggingLine(s: { kind: string; sync: Pick<KnowledgeSourceSync, "lagging_container"> }): string {
+  const name = s.sync.lagging_container ?? "";
+  return name ? `Behind: ${containerLabel(s.kind, name)}` : "";
+}
+
+/** The words of a container's health; a word a later server sends is shown as it is. */
+export const CONTAINER_HEALTH: Record<string, { text: string; state: "success" | "warning" | "danger" | "neutral" }> = {
+  ok: { text: "OK", state: "success" },
+  failing: { text: "Failing", state: "danger" },
+  rate_limited: { text: "Rate limited", state: "warning" },
+  no_access: { text: "No access", state: "danger" },
+  stopped: { text: "Stopped", state: "neutral" },
+};
+
+/** A container's documents given up on (after three failed passes, or at once when refused
+ *  or too large), with up to five ids; "" when none is. */
+export function containerLine(c: Pick<KnowledgeSourceContainer, "failing_items" | "failing_item_ids">): string {
+  if (!(c.failing_items > 0)) return "";
+  const ids = c.failing_item_ids.join(", ");
+  const more = c.failing_items > c.failing_item_ids.length ? ", …" : "";
+  return `${fmtInt(c.failing_items)} given up: ${ids}${more}`;
+}
+
+/** Under a containers table that lists fewer than the source has; "" when it lists all. */
+export function containersShownLine(shown: number, total: number): string {
+  return total > shown ? `Showing ${fmtInt(shown)} of ${fmtInt(total)} containers; failing and behind first` : "";
 }
 
 /** What an assigned source's row says while its copies are gone because nobody verified

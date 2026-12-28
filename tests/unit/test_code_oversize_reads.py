@@ -18,6 +18,7 @@ import pytest
 from server.code.app.index import denylist as dl
 from server.code.app.index import dependents, gitrepo, ingest, pass_commit, reconcile
 from server.code.app.index.gitrepo import BlobTooLarge, show_file
+from server.code.app.index.ingest_stats import FileIngestStats
 from server.code.app.index.pass_budget import CodeIngestResult
 from server.code.domain.git_blob import blob_sha
 from server.settings import settings
@@ -193,8 +194,11 @@ async def test_an_unread_oversize_file_gets_the_row_its_bytes_would(monkeypatch)
 async def test_an_unread_oversize_file_the_denylist_refuses_is_tombstoned(monkeypatch) -> None:
     gone: list[str] = []
 
-    async def tombstone(repo: Any, org: str, ns: str, *, path: str, embedding_model: str) -> None:
+    async def tombstone(
+        repo: Any, org: str, ns: str, *, path: str, embedding_model: str
+    ) -> FileIngestStats:
         gone.append(path)
+        return FileIngestStats(path=path)
 
     monkeypatch.setattr(ingest, "tombstone_file", tombstone)
     repo = _StubRepo()
@@ -346,8 +350,11 @@ async def test_an_oversize_file_is_refused_by_its_first_bytes_as_before(
 ) -> None:
     gone: list[str] = []
 
-    async def tombstone(repo: Any, org: str, ns: str, *, path: str, embedding_model: str) -> None:
+    async def tombstone(
+        repo: Any, org: str, ns: str, *, path: str, embedding_model: str
+    ) -> FileIngestStats:
         gone.append(path)
+        return FileIngestStats(path=path)
 
     monkeypatch.setattr(ingest, "tombstone_file", tombstone)
     monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 100)

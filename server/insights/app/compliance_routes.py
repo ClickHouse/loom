@@ -34,7 +34,7 @@ from starlette.requests import ClientDisconnect
 
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
-from server.core import governance_journal, leases, shielded
+from server.core import governance_journal, leases, shielded, tenant_pool
 from server.core.content_disposition import content_disposition
 from server.core.datetimes import iso_utc_ms, utc_now
 from server.core.errors import (
@@ -409,6 +409,9 @@ async def compliance_pack(
     started = time.monotonic()
     request_id = request_id_from(request.headers.get("X-Request-Id"))
     await admit_org(info, input.org, "export the evidence pack of")
+    # The pack works for one org and holds no tenant slot: its ClickHouse and Postgres
+    # units, the month streams of its body among them, count against that org.
+    tenant_pool.set_key(input.org)
     set_current_auth(info)
     bind_request("compliance.pack", request_id)
     try:

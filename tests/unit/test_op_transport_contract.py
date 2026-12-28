@@ -26,6 +26,7 @@ granted, and the member-write rule admits nobody. The one stored source is
 the worker assignment's, assigned the digest its body sends, so MCP's
 person-field check serves that body. The limiter is off (one
 namespace takes a call per op per test, and a bucket is not under test here).
+SQL is switched on, so MCP serves `insights.query` as on a deployment that runs it.
 The handlers are stubs.
 """
 
@@ -97,6 +98,8 @@ _BODIES: dict[str, dict[str, Any]] = {
     "memory.suggest_change": {"memory_key": "k", "value": "v"},
     # A decision names the suggestion by its fingerprint, 64 lower-case hex characters.
     "memory.change_request_decide": {"fingerprint": "a" * 64},
+    # A compaction names its slice by exactly one of a prefix, a text or a tail length.
+    "working_memory.compact": {"replace_prefix_chars": 1},
     # A publication request names its target; only a dry run leaves it out.
     "memory.publish_request": {"target": "t"},
     "run.grade": {"run_id": "r", "grade": "pass"},
@@ -482,6 +485,7 @@ def _patched_app(
         lambda op_name, *a: ratelimit.CallerCharge(None, None, op_name, "", None),
     )
     monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     monkeypatch.setattr(settings, "code_org", ORG)
     monkeypatch.setattr(settings, "code_namespace", NAMESPACE)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)

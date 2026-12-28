@@ -1549,18 +1549,20 @@ reads up to 200 completed erasures with open notices, on from where the last ful
 stopped. It settles each webhook notice by its delivery: `delivered`, or failed
 `webhook_missing` (the webhook was removed), `webhook_dead` (the delivery was given up)
 or `webhook_unknown` (no outcome within the 3 days the delivery records are kept from the
-notice's enqueue). It sends each notice still `pending`, one held for the rollout or one a
-build without the notify step completed past. The row is rewritten only while its
-`detail` reads as it did, so a run of the saga that wrote since keeps its own, and the
-pass logs and counts a row once it reads what the pass wrote. Two passes that overlap, as
-two colours do during a deploy, may both send an email a completed erasure left pending,
-as a crash just after the send may. `erasure.status` answers the notices as
-`owner_notices`, a person receipt's limited to the namespaces in the reader's view and a
-mirror receipt's without counts; a notice is no residue: the census leaves the outbox's
-notices out, and under the Postgres authority each is a job filed in namespace '' as
-`memory.erased` is. A restore's replay sends none again: the owner steps are no step it
-replays, and the Postgres ledger keeps a namespace erasure's `detail`, which a replay
-writes the request row again from, without the notices.
+notice's enqueue). It sends each notice still `pending`: one held for the rollout, one a
+build without the notify step completed past, or one on the row of an erasure whose wait
+for a reconcile a later erasure of the same scope ended. The owner of a source both
+erasures captured is told under each erasure's id, with the count that erasure captured.
+The row is rewritten only while its `detail` reads as it did, so a run of the saga that
+wrote since keeps its own, and the pass logs and counts a row once it reads what the pass
+wrote. Two passes that overlap, as two colours do during a deploy, may both send an email
+a completed erasure left pending, as a crash just after the send may. `erasure.status`
+answers the notices as `owner_notices`, a person receipt's limited to the namespaces in
+the reader's view and a mirror receipt's without counts; a notice is no residue: the
+census leaves the outbox's notices out, and under the Postgres authority each is a job
+filed in namespace '' as `memory.erased` is. A restore's replay sends none again: the
+owner steps are no step it replays, and the Postgres ledger keeps a namespace erasure's
+`detail`, which a replay writes the request row again from, without the notices.
 
 The card's `derived` flag says the source's documents are produced from Loom reads: every
 document it stores declares the namespaces it came from (`labels`) or a run whose reads

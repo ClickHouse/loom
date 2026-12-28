@@ -98,6 +98,7 @@ _NO_OPTIONS = {
     "install._cmd_remove": _SENTENCE,
     "install._install_claude_code_mcp": _SENTENCE,
     "install._install_one": _SENTENCE,
+    "install.main": _PROG,
     "install_hooks.<module>": _FILE,
     "install_hooks._load": _SENTENCE,
     "install_hooks._opencode_plugin": _FILE,

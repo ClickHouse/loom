@@ -73,6 +73,9 @@ COMPUTED_TARGETS = {
     ("server/core/store/governance_outbox.py", "<module>"): "the Postgres governance outbox",
     ("server/core/unconfirmed.py", "<module>"): "the Postgres unconfirmed markers",
     ("server/core/vectors/index/state.py", "sql"): "a vector index's state table",
+    ("server/core/vectors/index/state.py", "_scope_reset_sql"): (
+        "the reset rows of a vector index's state table, outside namespace retention"
+    ),
     ("server/core/vectors/index/state.py", "write_layered_sql"): "a vector index's state table",
     ("server/erasure/store/removal_markers.py", "_insert_sql"): (
         "the audit removal markers, outside namespace retention: each dropped at its own "
@@ -110,6 +113,10 @@ COMPUTED_TARGETS = {
     ("server/knowledge/store/blobs.py", "copy_held"): "document blobs",
     ("server/knowledge/store/chunks.py", "_record_supersessions"): "chunk supersessions",
     ("server/knowledge/store/datasets.py", "copy_snapshot"): "dataset rows",
+    ("server/knowledge/store/decision_mining.py", "ask_compare"): (
+        "the decision mining queue, outside namespace retention: another link scope's ask "
+        "writes each asked row again whole in its own (org, namespace)"
+    ),
     ("server/knowledge/store/decision_mining.py", "queue_ripe"): (
         "the decision mining queue, outside namespace retention: a held budget writes each "
         "pending or requeued ripe row again whole in its own (org, namespace)"

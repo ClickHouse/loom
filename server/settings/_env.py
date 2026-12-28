@@ -73,6 +73,7 @@ NON_SETTINGS_ENV = frozenset(
         "LOOM_COLOUR_PORT",
         "LOOM_CONFIG_FILE",
         "LOOM_CONNECT",
+        "LOOM_CONTENT_EMBEDDING_API_KEY",
         "LOOM_EMBEDDING_API_KEY",
         "LOOM_ENV_FILE",
         "LOOM_GRACEFUL_SHUTDOWN_S",

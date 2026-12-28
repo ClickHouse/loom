@@ -726,6 +726,10 @@ ALLOWED = {
     "server/core/governance_journal.py": (
         "the tables a removal path deletes from, and a record's user, no statement"
     ),
+    "server/core/label_scope.py": (
+        "names loom.conversations among the labelled tables; its user and tombstone tests "
+        "read loom.memory and the memory tables a point write keys, never a turn's"
+    ),
     "server/erasure/domain/scopes.py": "a scope's user column, which the steps match",
     "server/erasure/store/census.py": "the census counts rows by scope",
     "server/erasure/store/steps_ledgers.py": (

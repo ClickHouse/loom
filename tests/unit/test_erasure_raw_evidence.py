@@ -67,7 +67,10 @@ def test_user_scope_deletes_evidence_and_queue_by_user_id() -> None:
 
 def test_the_census_counts_each_raw_table_by_the_scope_its_step_deletes() -> None:
     """Fails when a raw table's census row counts every user's rows or reads a step name
-    as its predicate: `Substrate`'s fields are all strings, so a shifted field type-checks."""
+    as its predicate: `Substrate`'s fields are all strings, so a shifted field type-checks.
+    The user scope counts a user's rows in every namespace, a derived shadow's too, where a
+    capture that per-item reads attribute stores its turns under the user its facts are
+    kept for; the session scope counts the session's turns there as well."""
     by_table = {s.table: s for s in erasure_census._CENSUS}
     for table in ("loom.memory_evidence", "loom.memory_extraction_queue"):
         assert table in memory_steps._RAW_EVIDENCE_TABLES
@@ -75,9 +78,12 @@ def test_the_census_counts_each_raw_table_by_the_scope_its_step_deletes() -> Non
         sub = by_table[table]
         assert sub.predicate("namespace") == "namespace = {ns:String}", table
         assert sub.predicate("user_id") == "user_id = {uid:String}", table
-        assert sub.predicate("session") == (
-            "namespace = {ns:String} AND session_id = {sid:String}"
-        ), table
+        where = (
+            "namespace IN ({ns:String}, concat({ns:String}, '~derived'))"
+            if table == "loom.memory_evidence"
+            else "namespace = {ns:String}"
+        )
+        assert sub.predicate("session") == f"{where} AND session_id = {{sid:String}}", table
         assert {sub.ns_step, sub.user_step, sub.session_step} == {"raw_evidence.delete"}, table
 
 
