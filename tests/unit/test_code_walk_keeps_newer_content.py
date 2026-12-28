@@ -1,4 +1,4 @@
-"""A commit the walk reaches late leaves the files a newer commit already wrote.
+"""A commit the walk reaches late keeps the files a newer commit already wrote.
 
 The heal and the re-chunk write files at the head while the commit walk can be far behind
 it, so a walked commit writes only the files no descendant of it wrote. The history here: B
@@ -197,7 +197,7 @@ def test_each_stored_commit_is_asked_of_the_mirror_once(
     assert index.writes == [("ingest", "h.py")]
 
 
-def test_a_round_it_keeps_whole_moves_the_cursor_and_is_not_timed(
+def test_a_round_it_keeps_whole_moves_the_cursor_and_is_timed_by_no_files(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A kept round takes a read and no write; timing it by its files would teach the pass
@@ -214,6 +214,95 @@ def test_a_round_it_keeps_whole_moves_the_cursor_and_is_not_timed(
     _walk(index, git_dir, c["C"], entries, on_round=on_round, clock=pace)
     assert saved == [1, 2] and pace.timed == [0, 0, 1]
     assert index.writes == [("ingest", "h.py")]
+
+
+def test_the_pack_of_a_commit_counts_the_files_it_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pack lists the symbols of the files the commit wrote. A kept file's rows are a
+    later commit's, so the pack is told how many files it lists no symbols of."""
+    git_dir, c = _history(tmp_path)
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", False)
+    monkeypatch.setattr(settings, "code_closure_repair_enabled", False)
+
+    async def no_refresh(*a: Any) -> None:
+        pass
+
+    monkeypatch.setattr(pass_commit, "_refresh_unit_risk", no_refresh)
+    packs: list[dict[str, Any]] = []
+
+    async def build_pack(repo: Any, org: str, ns: str, **kw: Any) -> str:
+        packs.append(kw)
+        return "# pack"
+
+    class _Git:
+        def __getattr__(self, name: str) -> Any:
+            return getattr(gitrepo, name)
+
+        async def commit_subject(self, git_dir: str, sha: str) -> str:
+            return "Edit f (#7)"
+
+    class _Repo(_Index):
+        async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
+            pass
+
+    index = _Repo({"f.py": c["D"]})  # g.py has no row, so C's delete of it is written
+    landed = asyncio.run(
+        pass_commit._ingest_commit(
+            index,
+            "o",
+            "code-ns",
+            git_dir,
+            c["B"],
+            c["C"],
+            embedder=SimpleNamespace(model_name="m"),
+            llm=None,
+            describe=False,
+            prefixes=("",),
+            result=CodeIngestResult(),
+            build_pack=build_pack,
+            estimate_tokens=len,
+            build_row=lambda table, **kw: kw,
+            gitrepo=_Git(),
+            ingest_file=index.ingest_file,
+            tombstone_file=index.tombstone_file,
+        )
+    )
+    assert landed is None and index.writes == [("tombstone", "g.py")]
+    assert [(p["changed_paths"], p["unlisted_files"]) for p in packs] == [(["f.py", "g.py"], 1)]
+
+
+@pytest.mark.parametrize(
+    ("unlisted", "said"),
+    [
+        (0, ""),
+        (1, " · symbols of 1 file not listed: the index holds a later version"),
+        (2, " · symbols of 2 files not listed: the index holds a later version"),
+    ],
+)
+def test_a_pack_header_says_how_many_files_it_lists_no_symbols_of(unlisted: int, said: str) -> None:
+    from server.code.app.index.packs import build_pr_pack
+    from server.code.store.index import CodeRepo
+
+    class _NoRows:
+        async def query_all(self, *a: Any, **k: Any) -> list[Any]:
+            return []
+
+    pack = asyncio.run(
+        build_pr_pack(
+            CodeRepo(_NoRows()),  # type: ignore[arg-type]
+            "o",
+            "ns",
+            pr_number=7,
+            title="t",
+            commit_sha="c" * 40,
+            changed_paths=["f.py", "g.py"],
+            changed_symbols=[],
+            unlisted_files=unlisted,
+        )
+    )
+    header = f"merge commit: {'c' * 12} · files changed: 2 · symbols touched: 0"
+    assert pack.splitlines()[1] == header + said
 
 
 def test_a_mixed_round_reads_ahead_and_is_timed_by_the_files_it_writes(

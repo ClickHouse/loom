@@ -13,6 +13,7 @@ import pytest
 from server.code.app.index import gitrepo
 from server.code.app.index import review_brief as rb
 from server.code.app.index import review_brief_build as rbb
+from server.core import ch
 from server.observability import degradations
 
 
@@ -26,6 +27,8 @@ class _Repo:
         return "head"
 
     async def file_rows_for_paths(self, org: str, ns: str, paths: list[str]) -> Any:
+        # a heal's row from a moment ago may sit on another replica
+        assert ch.sequential_reads_active()
         if self.rows_error is not None:
             raise self.rows_error
         return {p: self.rows[p] for p in paths if p in self.rows}
@@ -151,21 +154,26 @@ def test_a_brief_whose_file_rows_hold_another_blob_is_served_unstored(
 
 
 @pytest.mark.parametrize(
-    "row", [_row("head", "b1"), _row("9" * 40, "")], ids=["the rows' commit", "no blob"]
+    ("path", "row"),
+    [
+        ("src/a.cpp", _row("head", "b1")),
+        ("src/a.cpp", _row("9" * 40, "")),
+        ("src/notes.md", _row("9" * 40, "b1")),
+    ],
+    ids=["the rows' commit", "no blob", "not graphed"],
 )
-def test_a_row_the_rows_commit_wrote_is_not_read_against_the_mirror(
-    monkeypatch: pytest.MonkeyPatch, row: dict[str, str]
+def test_a_row_left_unchecked_is_not_read_against_the_mirror(
+    monkeypatch: pytest.MonkeyPatch, path: str, row: dict[str, str]
 ) -> None:
     """The ingest's own brief reads the rows it just wrote at the merge, which hold its
-    blob: the mirror is not asked, nor about a row that names no blob."""
+    blob: the mirror is not asked, nor about a row that names no blob, nor about a file the
+    call graph is not built for, whose lines are never placed."""
 
     async def blob_ids_at(*a: Any) -> Any:
         raise AssertionError("asked")
 
     monkeypatch.setattr(gitrepo, "blob_ids_at", blob_ids_at)
-    repo, payload, notes = _build(
-        monkeypatch, git_ok=True, changed=["src/a.cpp"], rows={"src/a.cpp": row}
-    )
+    repo, payload, notes = _build(monkeypatch, git_ok=True, changed=[path], rows={path: row})
     assert [table for table, _ in repo.inserted] == ["code_review_briefs"] and notes == []
 
 

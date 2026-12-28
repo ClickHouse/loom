@@ -123,15 +123,24 @@ async def build_pr_pack(
     commit_sha: str,
     changed_paths: list[str],
     changed_symbols: list[dict[str, Any]],  # qualified_name/signature/path rows
+    unlisted_files: int = 0,
     token_budget: int = _DEFAULT_BUDGET_TOKENS,
 ) -> str:
     """Render the pack for one merged PR. All reads bounded; every section
-    degrades to absence rather than failing the pack."""
-    lines: list[str] = [
-        f"# PR #{pr_number}: {title}".strip(),
+    degrades to absence rather than failing the pack. `unlisted_files` counts the changed
+    files whose symbols are not among `changed_symbols`: the walk kept their rows, which a
+    later commit wrote (`newer_content`)."""
+    header = (
         f"merge commit: {commit_sha[:12]} · files changed: {len(changed_paths)}"
-        f" · symbols touched: {len(changed_symbols)}",
-    ]
+        f" · symbols touched: {len(changed_symbols)}"
+    )
+    if unlisted_files:
+        plural = "s" if unlisted_files != 1 else ""
+        header += (
+            f" · symbols of {unlisted_files} file{plural} not listed:"
+            " the index holds a later version"
+        )
+    lines: list[str] = [f"# PR #{pr_number}: {title}".strip(), header]
 
     # Order = what a reviewer cannot get from the diff itself, first. Budget
     # trimming drops sections from the bottom, so the file list — which the

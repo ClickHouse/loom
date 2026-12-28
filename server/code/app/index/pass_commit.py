@@ -103,7 +103,7 @@ async def _ingest_commit(
                 fail=True,
             )
             owed = {}
-    changed_paths, changed_symbols, file_stats, done = await _ingest_commit_files(
+    changed_paths, changed_symbols, file_stats, done, kept = await _ingest_commit_files(
         repo,
         org,
         ns,
@@ -163,6 +163,7 @@ async def _ingest_commit(
             commit_sha=sha,
             changed_paths=changed_paths,
             changed_symbols=changed_symbols,
+            unlisted_files=kept,
         )
         await repo.insert_rows(
             "code_context_packs",
@@ -217,19 +218,17 @@ async def _ingest_commit_files(
     clock: Any = None,
     on_round: Any = None,
     owed: dict[str, Any] | None = None,
-) -> tuple[list[str], list[dict[str, Any]], list[Any], int]:
-    """The commit's files, in rounds: each round's per-file
-    resolution reads are answered from two round-wide statements; the order
-    (headers first) and the per-file sequence are unchanged. Returns the
-    changed paths, the changed symbols (for the pack) and the per-file stats
-    (the commit's name-table delta) and how many of the
-    commit's files are durable. The first `skip` files landed
-    in an earlier pass; a round starts only if `clock` says it can finish
-    before the pass deadline, so the pass stops between rounds (each flushed)
-    and never dies holding unsaved work. With `owed`, each round's paths are
-    recorded there (`reconcile.owe_symbols`) before the round writes them. A
-    file whose live row a newer commit wrote is kept as it is (`newer_content`):
-    it counts as done and among the changed paths, which the risk refresh reads."""
+) -> tuple[list[str], list[dict[str, Any]], list[Any], int, int]:
+    """The commit's files, in rounds: each round's per-file resolution reads are answered
+    from two round-wide statements; the order (headers first) and the per-file sequence are
+    unchanged. Returns the changed paths, the changed symbols (for the pack), the per-file
+    stats (the commit's name-table delta), how many of the commit's files are durable and
+    how many it kept. The first `skip` files landed in an earlier pass; a round starts only
+    if `clock` says it can finish before the pass deadline, so the pass stops between rounds
+    (each flushed) and never dies holding unsaved work. With `owed`, each round's paths are
+    recorded there (`reconcile.owe_symbols`) before the round writes them. A file whose live
+    row a newer commit wrote is kept as it is (`newer_content`): it counts as done and among
+    the changed paths, which the risk refresh reads."""
     from server.code.app.index.round_reads import RoundReads, round_size, rounds
 
     changed_paths: list[str] = []
@@ -321,7 +320,7 @@ async def _ingest_commit_files(
             await on_round(done)  # the round is flushed: a kill now loses nothing
     changed_paths += [e.path for e in kept]  # the risk refresh reads their live rows
     _count_kept(result, ns, sha, kept)
-    return changed_paths, changed_symbols, file_stats, done
+    return changed_paths, changed_symbols, file_stats, done, len(kept)
 
 
 def _count_kept(result: CodeIngestResult, ns: str, sha: str, kept: list[Any]) -> None:

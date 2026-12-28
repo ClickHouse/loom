@@ -499,8 +499,8 @@ values are tried in this order:
     `no_match`; `symbols:code.impact:<error>` when it raised), and `symbols:<op>:<error>`
     for another read the section rests on that raised (`file_rows_for_paths`,
     `functions_for_paths`, `caller_counts`, `fan_in`, `git_diff`, `git_diff_since`,
-    `git_ls_tree`, `git_head:unread`, and `detect_lang` for a file read by its text whose
-    language rule's parse could not run);
+    `git_ls_tree`, `git_cat_file`, `git_head:unread`, and `detect_lang` for a file read by
+    its text whose language rule's parse could not run);
   - `symbols:unmapped_changes` for a changed source line in no function and placed on no
     definition that the brief does not exempt (below), and `symbols:new_side_unread` for
     a changed source file whose new side impact did not read to place the lines the diff
@@ -679,23 +679,23 @@ At most 50 such files of a brief are read, and a file is not placed when either 
 no file at its path, its change has more than 10,000 hunks, or the diff quotes its path (a
 name holding a quote, a backslash or a control character). Such a file whose lines are not
 placed, and every such file of an open PR, is `drifted`: the brief reads it as unread and
-places no line. So is a changed source file whose live row holds another blob than the file
-at the rows' commit: the reconcile's heal and the re-chunk write at the branch head while
-the ingest's walk is behind it, and a commit past the per-commit file cap leaves a file at
-an older blob, so its rows hold other lines. One `git cat-file --batch-check` reads those
-blobs, and a row the rows' commit wrote is not read against it. `degraded` then names
-`code_index: file_rows_drifted`, and the brief is served unstored until the rows catch up. A
-diff the caller sends (`pr_diff`) may name a base the mirror does not hold, so its drift is
-read off the blobs it names: a file is drifted when the old blob its `index` line names is
-not the file at the path its lines are placed on (its new path; its old one for a file the
-diff deletes) at the commit the rows are at (one `git ls-tree`). A file that arrives at its
-path (one the diff adds, or a rename's or a copy's new path) is drifted only when that
-commit holds another file there; with none, no row holds its lines. A file git names with no
-`index` line and no hunk (a rename, a copy or a mode change that changes no line) has no
-line to place, nor does a post-image sent with no diff. A file with hunks and no `index`
-line, as in a diff not made by git, is drifted, as is a file two sections of the diff change
-(a series of patches). A function the PR changes in a test file is not listed: it is no
-coverage obligation.
+places no line. So is a changed file in a language the call graph is built for whose live
+row holds another blob than the file at the rows' commit: the reconcile's heal and the
+re-chunk write at the branch head while the ingest's walk is behind it, and a commit past
+the per-commit file cap leaves a file at an older blob, so its rows hold other lines. One
+`git cat-file --batch-check` reads those blobs, and a row the rows' commit wrote is not read
+against it. `degraded` then names `code_index: file_rows_drifted`, and the brief is served
+unstored until the rows catch up. A diff the caller sends (`pr_diff`) may name a base the
+mirror does not hold, so its drift is read off the blobs it names: a file is drifted when
+the old blob its `index` line names is not the file at the path its lines are placed on (its
+new path; its old one for a file the diff deletes) at the commit the rows are at (one
+`git ls-tree`). A file that arrives at its path (one the diff adds, or a rename's or a
+copy's new path) is drifted only when that commit holds another file there; with none, no
+row holds its lines. A file git names with no `index` line and no hunk (a rename, a copy or
+a mode change that changes no line) has no line to place, nor does a post-image sent with no
+diff. A file with hunks and no `index` line, as in a diff not made by git, is drifted, as is
+a file two sections of the diff change (a series of patches). A function the PR changes in a
+test file is not listed: it is no coverage obligation.
 
 A host without the repository's mirror starts no git for a brief it builds from the ledger
 or from a posted post-image, and no clone. `degraded` names each read it did not make with

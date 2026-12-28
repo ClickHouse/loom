@@ -1769,8 +1769,8 @@ class MergedDiff:
     diff_failed: str
     # the namespace's indexed head (`git_head`); '' when unread
     head: str
-    # the changed source files that differ between the merge and the rows' commit, or whose
-    # rows hold another blob than the rows' commit (`_rows_off`)
+    # the changed source files that differ between the merge and the rows' commit, or
+    # graphed ones whose rows hold another blob than the file there (`_rows_drifted`)
     drifted: tuple[str, ...]
     # the `-U0` hunks since the merge of those of them whose lines can be placed
     since: dict[str, list[lines_since.Hunk]]
@@ -1793,12 +1793,12 @@ async def merged_diff(
     tests: bool = False,
 ) -> MergedDiff:
     """The merge's diff from its parent (`_merge_diff`), the indexed head, the changed files
-    that drifted between the merge and `rows_at`, the commit the index rows are at (else the
-    head), or whose rows hold another blob (`_rows_off`), and the hunks since the merge
-    of those it can place (`_hunks_since`). The drift of a test file is read only with
-    `tests`: the brief reads none as a subject. Every read that fails or is not made on a
-    host without the mirror (`git_dir` empty, `gap` why) is noted, so what it built is not
-    kept."""
+    that drifted and the hunks since the merge of those it can place (`_hunks_since`). A
+    file drifted when it differs between the merge and `rows_at`, the commit the index rows
+    are at (the head when blank), or when its live row holds another blob than the file at
+    that commit (`_rows_drifted`). The drift of a test file is read only with `tests`: the
+    brief reads none as a subject. Every read that fails or is not made on a host without
+    the mirror (`git_dir` empty, `gap` why) is noted, so what it built is not kept."""
     parent, diff, diff_failed = await _merge_diff(
         git_dir, merge_sha, parent_sha, changed=bool(changed_paths), gap=gap
     )
@@ -1807,7 +1807,7 @@ async def merged_diff(
     drifted, drift_failed = await _drift(
         git_dir, merge_sha, rows_at or head, paths, path_prefixes, gap, tests=tests
     )
-    off, off_failed = await _rows_off(
+    off, off_failed = await _rows_drifted(
         repo, org, ns, git_dir, rows_at or head, paths, path_prefixes, tests=tests
     )
     placeable = tuple(p for p in drifted if p not in off)
@@ -1816,13 +1816,13 @@ async def merged_diff(
         await _hunks_since(git_dir, merge_sha, rows_at or head, placeable) if diff else ({}, "")
     )
     return MergedDiff(
-        parent,
-        diff,
-        diff_failed,
-        head,
-        tuple(sorted({*drifted, *off})),
-        since,
-        drift_failed or off_failed or since_failed,
+        parent_sha=parent,
+        diff=diff,
+        diff_failed=diff_failed,
+        head=head,
+        drifted=tuple(sorted({*drifted, *off})),
+        since=since,
+        drift_failed=drift_failed or off_failed or since_failed,
     )
 
 
@@ -1874,7 +1874,7 @@ def _drift_paths(paths: list[str], prefixes: tuple[str, ...], *, tests: bool = F
     }
 
 
-async def _rows_off(
+async def _rows_drifted(
     repo: Any,
     org: str,
     ns: str,
@@ -1885,16 +1885,20 @@ async def _rows_off(
     *,
     tests: bool = False,
 ) -> tuple[set[str], str]:
-    """(the changed paths a drift read checks whose live file row holds another blob than
-    the file at `rows_at`; the read's failure, `failure_cause`). The heal and the re-chunk
-    write a file at the branch head while the walk is behind it, and a commit past the
-    per-commit file cap leaves a file at an older blob, so such a file's rows hold other
-    lines than `rows_at`'s: it is drifted, and noted so what was built over it is not kept
-    and a read after the rows catch up builds it again. A row `rows_at` wrote, or one that
-    names no blob, is not checked."""
-    from server.code.app.index import gitrepo
+    """(the changed graphed files a drift read checks whose live file row holds another blob
+    than the file at `rows_at`; the read's failure, `failure_cause`).
 
-    src = sorted(_drift_paths(paths, prefixes, tests=tests))
+    The heal and the re-chunk write a file at the branch head while the walk is behind it,
+    and a commit past the per-commit file cap leaves a file at an older blob. Such a file's
+    rows hold other lines than `rows_at`'s, so it is drifted and noted: what was built over
+    it is not kept, and a read after the rows catch up builds it again. A row `rows_at`
+    wrote, or one that names no blob, is not checked. Only graphed files are
+    (`is_graphed_path`): their lines are the ones placed, and a file with no language keeps
+    its old row, which no later write replaces."""
+    from server.code.app.index import gitrepo
+    from server.code.domain.index.verdicts import is_graphed_path
+
+    src = sorted(p for p in _drift_paths(paths, prefixes, tests=tests) if is_graphed_path(p))
     if not (src and git_dir and rows_at):
         return set(), ""
     try:
@@ -2161,7 +2165,7 @@ async def build_for_open(
             if sent
             else _drift(git_dir, base_sha, head, paths, path_prefixes, gap)
         )
-        off, off_failed = await _rows_off(repo, org, ns, git_dir, head, paths, path_prefixes)
+        off, off_failed = await _rows_drifted(repo, org, ns, git_dir, head, paths, path_prefixes)
         drifted, drift_failed = tuple(sorted({*drifted, *off})), drift_failed or off_failed
         diff_unread = bool(changed_paths) and not diff
         inp = BriefInputs(

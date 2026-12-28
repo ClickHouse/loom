@@ -1471,6 +1471,7 @@ async def test_worker_skips_dependents_when_both_settings_are_off(monkeypatch) -
 async def test_worker_counts_dependents_and_records_failures(monkeypatch) -> None:
     from server.code.app.index import pass_budget as ingest_budget
     from server.code.app.index import pass_commit as ingest_commit
+    from server.code.app.index.ingest_pass import pass_outcome
 
     monkeypatch.setattr(settings, "code_ingest_dependents_enabled", True)
     monkeypatch.setattr(settings, "code_closure_repair_enabled", True)
@@ -1483,7 +1484,9 @@ async def test_worker_counts_dependents_and_records_failures(monkeypatch) -> Non
         got.update(kw)
         return (
             d.ClosureRepairResult(resolved=3, ms=4),
-            d.DependentsResult(candidates=9, reingested=7, queued=2, edges_new=5, ms=11),
+            d.DependentsResult(
+                candidates=9, reingested=7, queued=2, edges_new=5, ms=11, kept_newer=1
+            ),
         )
 
     class _Git:
@@ -1516,6 +1519,7 @@ async def test_worker_counts_dependents_and_records_failures(monkeypatch) -> Non
         result.edges_new,
     ) == (3, 7, 2, 5)
     assert result.dependents_ms == 11 and result.closure_ms == 4 and result.errors == []
+    assert pass_outcome(result)["kept_newer_dependents"] == 1
 
     async def fail(*a, **k):
         raise RuntimeError("ch down")
