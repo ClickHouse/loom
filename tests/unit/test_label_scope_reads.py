@@ -647,6 +647,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.pg_memory:linkable_ids",
             "server.memory.store.pg_memory:sweep_erasure_evidence",
             "server.memory.store.pg_publish:held_document_keys",
+            "server.memory.store.records_copy:active_of_keys",
             "server.memory.store.records_copy:copy_fields_page",
             "server.memory.store.records_copy:copy_heads_page",
             "server.memory.store.records_copy:projection_keys_since",

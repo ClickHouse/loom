@@ -24324,7 +24324,37 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      forward. `tests/unit/test_pg_records.py` and `tests/unit/test_records_boot.py` check
      N's side; the mixed-version gate does not check this rule.
 
-984. **A restore's, a procedure fork's and an account's or a token's audit row names a
+984. **Under the Postgres authority each record head whose projection shows its version
+     with other label columns than its writer's row or than the label the head stores is
+     sent again once, after no process below migration 477 can still publish** (no
+     migration; a `loom.mode_step_passes` row, `records_relabelled`;
+     [labels](labels.md#every-rewrite-carries-them)). N's `record_relabel` worker starts
+     the walk once the newest beat of a process below migration 477
+     (`records_boot.RECORD_LABELS_MIGRATION`), stopped ones included, is older than a
+     live window and the shutdown drain (`instances.read_below`): every build at or above
+     it sends a record's label beside its rows (rule 952), and a publisher below it
+     decodes a relabel job without the label and inserts the row again with the defaults
+     at the same version, which `FINAL` keeps as the last insert. The walk records the
+     time it started, and skips the heads of an org that holds a `record.publish` job
+     enqueued before then, which a build below 477 may have enqueued and which carries no
+     label, until that job is gone; such a job holds back its own org alone. An N-1 at or
+     above 477 serving beside N does not hold the walk back, since its publish loop sends
+     N's relabel jobs with their label as N's does. N-1 runs no walk and reads no row of
+     `loom.mode_step_passes` but those of the steps it names, so the walk's row is
+     nothing to it. **Rollback**: the versions N sent keep their label columns, which N-1
+     reads, and the walk's row stays as it stands, so N goes on from its cursor once it
+     serves again. A build below migration 477 publishes its own writes with the
+     defaults, behind the walk's cursor too, a relabel job it claims lands with the
+     defaults, as rule 952 says of its jobs, and the jobs it enqueues postdate the walk's
+     start. So a pass of N that finds a beat of a process below 477 after the walk's
+     start, during the rollback or once N serves again, deletes the walk's row unless it
+     is marked passed, and the walk starts again from the first head at a new start once
+     no such process can still publish; the pass that would mark it passed checks once
+     more. After a walk that passed, the versions such a build published keep the
+     defaults until their record is written again. `tests/unit/test_record_relabel.py`
+     checks N's side; the mixed-version gate does not check this rule.
+
+985. **A restore's, a procedure fork's and an account's or a token's audit row names a
      namespace only to a caller who reads it, and a forked procedure's value does not say
      where its original is** (no migration; the `forked_from` of a forked procedure's
      value, the description of a namespace a restore creates, and the namespace and
