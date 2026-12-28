@@ -753,6 +753,18 @@ def _monotonic(
             report.add("I1", ref, f"hit {hit.key} at {hit.version} after version {w.version}")
 
 
+def _may_hold(ws: Sequence[Write], version: int) -> list[Write]:
+    """The writes of one key, in `order`, that a search document of it at `version` may
+    hold: the newest whose version is known up to that one (a copy with new entities has a
+    version above its write's), and each later one of unknown outcome or version that was
+    sent by then."""
+    known = [w for w in ws if w.version and w.version <= version]
+    if not known:
+        return []
+    opened = open_after(ws, known[-1])
+    return [known[-1], *(u for u in opened if (u.sent - 1.0) * 1e9 <= version)]
+
+
 def invariant_2(
     writes: Sequence[Write],
     erasures: Sequence[Erasure],
@@ -765,9 +777,8 @@ def invariant_2(
     by_sentinel = {w.sentinel: w for w in writes if w.sentinel}
     by_version = {(w.memory_id, w.version): w for w in writes if w.memory_id and w.version}
     by_key: dict[Ident, list[Write]] = defaultdict(list)
-    for w in sorted(writes, key=lambda w: w.version):
-        if w.version:
-            by_key[w.ident(w.merged_into or None)].append(w)
+    for w in sorted(writes, key=order):
+        by_key[w.ident(w.merged_into or None)].append(w)
     for e in erasures:
         if e.state == "failed":
             report.add("I2", f"erasure {e.id} ({e.scope_type})", f"failed: {e.failure_reason}")
@@ -793,18 +804,16 @@ def invariant_2(
                 name = f"{e.scope_type}:{f.table}"
                 report.derived[name] = report.derived.get(name, 0) + 1
     for v in snapshot.vectors:
-        w = by_version.get((v.memory_id, v.version))
-        if not v.memory_id:
-            # A ClickHouse search document names its key: it holds the newest write of the
-            # key up to its version, which a copy with new entities puts above the write's.
-            held = [w for w in by_key.get(v.ident(), ()) if w.version <= v.version]
-            w = held[-1] if held else None
-        if w is None:
+        # A ClickHouse search document names its key alone.
+        named = by_version.get((v.memory_id, v.version))
+        held = _may_hold(by_key.get(v.ident(), ()), v.version) if not v.memory_id else [named]
+        if not held or held[0] is None:
             continue
         for e in erasures:
-            if e.covers(w) and e.holds_row(v.row, v.table, snapshot.census.get(e.scope_type, [])):
+            covered = all(w is not None and e.covers(w) for w in held)
+            if covered and e.holds_row(v.row, v.table, snapshot.census.get(e.scope_type, [])):
                 report.add(
-                    "I2", f"erasure {e.id} {request_ref(w)}", f"vector row left in {v.table}"
+                    "I2", f"erasure {e.id} {request_ref(held[0])}", f"vector row left in {v.table}"
                 )
     for row in snapshot.unreadable:
         report.add("I2", row, "a sealed row in a table read as text")
