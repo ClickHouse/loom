@@ -897,6 +897,16 @@ def leg_query(vector: Sequence[float] | np.ndarray) -> LegQuery:
     return LegQuery(q, query_levels(q))
 
 
+@dataclass(frozen=True)
+class LegStatement:
+    """A statement of the leg: its text, its values, and the settings sent beside the text
+    (`_each_model_alone`), which a statement that composes it sends for the whole."""
+
+    sql: str
+    params: dict[str, Any]
+    settings: dict[str, Any]
+
+
 def _by_model(models: Sequence[str], expr: Callable[[int], str]) -> str:
     """`expr(i)` of the row's model, the `i`th of `models` (bound as `m<i>`). A statement
     that scores more than one model runs with `_each_model_alone(models)`."""
@@ -1041,15 +1051,14 @@ def leg_sql(
     coarse: int,
     shown: Collection[UUID] = (),
     after: Candidate | None = None,
-) -> tuple[str, dict[str, Any], dict[str, Any]]:
+) -> LegStatement:
     """The vector leg over `slices` of one shard: each slice's code rows the caller's
     bitmaps admit, scored against its model's query words, the best `keep` by code score,
     equal scores by key, past `after` when given. A slice that probes reads the code rows
     of its best `probes` lists, chosen from its newest complete generation's `coarse` best
     coarse lists' fine centres; one that does not, every code row of its newest complete
     generation, or of the untrained list while it has none. It reads `vector_codes`,
-    `vector_centres` and `access_principal_groups` and no table by key. Its text, its
-    values and the settings it runs with (`_each_model_alone`)."""
+    `vector_centres` and `access_principal_groups` and no table by key."""
     ns_ids = [s.ns_id for s in slices]
     if len(set(ns_ids)) < len(ns_ids):
         raise ValueError("a search reads a namespace under its serving model alone")
@@ -1109,21 +1118,19 @@ def leg_sql(
         f"AND ({' OR '.join(lists)}) AND {_readable_term(ns_ids)}{past} "
         "ORDER BY score DESC, ns_id, doc_key, content_version, chunk LIMIT {keep:UInt32}"
     )
-    return sql, params, _each_model_alone(models)
+    return LegStatement(sql, params, _each_model_alone(models))
 
 
 async def leg(
-    client: ch.ContentShardClient,
-    shard: int,
-    sql: str,
-    params: Mapping[str, Any],
-    run_with: Mapping[str, Any],
+    client: ch.ContentShardClient, shard: int, statement: LegStatement
 ) -> list[Candidate]:
-    """Run a statement `leg_sql` built, with its settings `run_with`, on `shard`'s client:
-    its rows as candidates, best first. A chunk coded again under another group is two rows
-    of one score until they merge, side by side. Its text carries the query, so the query
-    log keeps none of it."""
-    rows = await client.query_all(sql, dict(params), settings={**run_with, **LOG_TEXT_CUT})
+    """Run a statement `leg_sql` built, with its settings, on `shard`'s client: its rows as
+    candidates, best first. A chunk coded again under another group is two rows of one
+    score until they merge, side by side. Its text carries the query, so the query log
+    keeps none of it."""
+    rows = await client.query_all(
+        statement.sql, dict(statement.params), settings={**statement.settings, **LOG_TEXT_CUT}
+    )
     return [
         Candidate(
             shard,
@@ -1201,12 +1208,11 @@ async def slice_stats(
 
 def rescore_sql(
     org_id: int, candidates: Sequence[Candidate], queries: Mapping[str, LegQuery]
-) -> tuple[str, dict[str, Any], dict[str, Any]]:
+) -> LegStatement:
     """The rescoring of `candidates` of one shard: each one's `vectors` row under its model,
     read by key, content version first, as `vectors`' key leads, with the query's dot
-    product with its int8 values times its scale, its `hidden` flag and passage. Its text,
-    its values and the settings it runs with beside the keyed-read ones
-    (`_each_model_alone`)."""
+    product with its int8 values times its scale, its `hidden` flag and passage. Its
+    settings go beside the keyed-read ones."""
     models = sorted({c.model for c in candidates})
     keys = sorted({(c.content_version, c.ns_id, c.doc_key, c.chunk, c.model) for c in candidates})
     term, bound = ch_params.one_of(
@@ -1228,7 +1234,7 @@ def rescore_sql(
         "WHERE content_version IN {versions:Array(UInt64)} AND org_id = {org_id:UInt64} "
         f"AND {term} LIMIT 1 BY content_version, ns_id, doc_key, chunk, model"
     )
-    return sql, params, _each_model_alone(models)
+    return LegStatement(sql, params, _each_model_alone(models))
 
 
 async def rescore(
@@ -1242,9 +1248,9 @@ async def rescore(
     whose vector is gone, its version erased, has no answer."""
     if not candidates:
         return []
-    sql, params, run_with = rescore_sql(org_id, candidates, queries)
-    run_with = {**ch.SHARD_KEYED_READ, **run_with, **LOG_TEXT_CUT}
-    rows = await client.query_all(sql, params, settings=run_with)
+    statement = rescore_sql(org_id, candidates, queries)
+    settings = {**ch.SHARD_KEYED_READ, **statement.settings, **LOG_TEXT_CUT}
+    rows = await client.query_all(statement.sql, statement.params, settings=settings)
     by_key = {(c.ns_id, c.model, c.doc_key, c.content_version, c.chunk): c for c in candidates}
     out = []
     for r in rows:

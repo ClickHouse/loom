@@ -166,11 +166,11 @@ async def _leg(
     **kw: Any,
 ) -> list[Candidate]:
     queries = {"m": store.leg_query(query)}
-    sql, params, run_with = store.leg_sql(
+    statement = store.leg_sql(
         org, slices, queries, scope or _scope(ANA), keep=keep, coarse=coarse, **kw
     )
     client: Any = shard
-    return await store.leg(client, 1, sql, params, run_with)
+    return await store.leg(client, 1, statement)
 
 
 def _docs(found: Sequence[Candidate]) -> set[int]:
@@ -442,13 +442,13 @@ async def test_two_models_of_two_widths_score_and_rescore_side_by_side(shard: Sh
     client: Any = shard
     for probes in (0, 1):
         slices = [Slice(NS, "m", probes), Slice(MIRROR, "w", probes)]
-        sql, params, run_with = store.leg_sql(ORG, slices, queries, scope, keep=100, coarse=1)
-        found = await store.leg(client, 1, sql, params, run_with)
+        statement = store.leg_sql(ORG, slices, queries, scope, keep=100, coarse=1)
+        found = await store.leg(client, 1, statement)
         assert _docs(found) == {*range(6), *range(10, 16)}
         # Composed into another statement, the leg's settings go with the whole: a SETTINGS
         # clause inside a `WITH` item does not reach its expressions.
-        composed = f"WITH leg AS ({sql}) SELECT doc_key_hex FROM leg"
-        rows = await shard.query_all(composed, params, settings=run_with)
+        composed = f"WITH leg AS ({statement.sql}) SELECT doc_key_hex FROM leg"
+        rows = await shard.query_all(composed, statement.params, settings=statement.settings)
         assert {bytes.fromhex(r["doc_key_hex"]) for r in rows} == {c.doc_key for c in found}
         for c in found:
             n = int.from_bytes(c.doc_key, "big") % 10
@@ -553,17 +553,17 @@ def test_the_leg_reads_the_codes_centres_and_bitmaps_and_rescoring_the_vectors(
     config.write_text(_QUERY_LOG)
     query = store.leg_query(np.ones(DIM, dtype=np.float32))
     slices = [Slice(NS, "m", 0), Slice(MIRROR, "m", 12)]
-    sql, params, _ = store.leg_sql(ORG, slices, {"m": query}, _scope(ANA), keep=10, coarse=4)
-    assert sql.startswith(store.LEG) and _tables(config, sql, params) == _LEG_TABLES
+    leg = store.leg_sql(ORG, slices, {"m": query}, _scope(ANA), keep=10, coarse=4)
+    assert leg.sql.startswith(store.LEG) and _tables(config, leg.sql, leg.params) == _LEG_TABLES
     # The check catches a statement that reads a table by key, through a join too.
     for table in ("vectors", "heads", "segments"):
         joined = f" FROM vector_codes AS c LEFT JOIN {table} AS t ON t.doc_key = c.doc_key WHERE"
-        planted = sql.replace(" FROM vector_codes WHERE", joined)
-        assert _tables(config, planted, params) == {*_LEG_TABLES, table}
+        planted = leg.sql.replace(" FROM vector_codes WHERE", joined)
+        assert _tables(config, planted, leg.params) == {*_LEG_TABLES, table}
     candidate = Candidate(1, NS, "m", _doc(1), 101, 0, 3)
-    sql, params, _ = store.rescore_sql(ORG, [candidate], {"m": query})
-    assert _tables(config, sql, params) == {"vectors"}
-    assert "WHERE content_version IN" in sql
+    rescore = store.rescore_sql(ORG, [candidate], {"m": query})
+    assert _tables(config, rescore.sql, rescore.params) == {"vectors"}
+    assert "WHERE content_version IN" in rescore.sql
 
 
 class _Client:
@@ -593,10 +593,8 @@ async def test_the_leg_and_rescoring_cut_the_logged_text_and_rescoring_reads_by_
         "hidden_passage": 0,
     }
     client: Any = _Client([row])
-    sql, params, run_with = store.leg_sql(
-        ORG, [Slice(NS, "m", 0)], query, _scope(ANA), keep=5, coarse=4
-    )
-    [found] = await store.leg(client, 4, sql, params, run_with)
+    statement = store.leg_sql(ORG, [Slice(NS, "m", 0)], query, _scope(ANA), keep=5, coarse=4)
+    [found] = await store.leg(client, 4, statement)
     assert found == Candidate(4, NS, "m", _doc(1), 101, 0, 3)
     await store.rescore(client, ORG, [found], query)
     assert [s for _, s in client.sent] == [LOG_TEXT_CUT, {**ch.SHARD_KEYED_READ, **LOG_TEXT_CUT}]
@@ -607,9 +605,9 @@ async def test_the_leg_and_rescoring_cut_the_logged_text_and_rescoring_reads_by_
     alone = {"short_circuit_function_evaluation": "force_enable"}
     two = {**query, "w": query["m"]}
     slices = [Slice(NS, "m", 0), Slice(MIRROR, "w", 0)]
-    sql, params, run_with = store.leg_sql(ORG, slices, two, _scope(ANA), keep=5, coarse=4)
-    assert run_with == alone and "SETTINGS" not in sql
-    await store.leg(client, 4, sql, params, run_with)
+    statement = store.leg_sql(ORG, slices, two, _scope(ANA), keep=5, coarse=4)
+    assert statement.settings == alone and "SETTINGS" not in statement.sql
+    await store.leg(client, 4, statement)
     await store.rescore(client, ORG, [found, Candidate(4, MIRROR, "w", _doc(2), 102, 0, 3)], two)
     assert [s for _, s in client.sent[2:]] == [
         {**alone, **LOG_TEXT_CUT},
@@ -683,10 +681,8 @@ async def test_a_shards_bound_is_its_last_rows_score_when_it_filled_its_keep(
         clients.append(shard_id)
         return "client"
 
-    async def leg(
-        client: Any, shard: int, sql: str, params: Mapping[str, Any], run_with: Any
-    ) -> list[Any]:
-        assert params["keep"] == 2
+    async def leg(client: Any, shard: int, statement: store.LegStatement) -> list[Any]:
+        assert statement.params["keep"] == 2
         return [Candidate(shard, NS, "m", _doc(d), 1, 0, c) for d, c in rows]
 
     monkeypatch.setattr(content_directory, "search_client", search_client)

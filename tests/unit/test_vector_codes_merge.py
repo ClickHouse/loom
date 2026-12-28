@@ -164,9 +164,11 @@ async def test_no_forced_merge_starts_when_the_replicas_merges_cannot_be_read(
     monkeypatch.setattr(settings, "content_codes_merge_share", 0.01)
     with pytest.raises(RuntimeError, match="Code: 209"):
         await merge.forced_merge(5, [ENTRY])
-    assert ["clusterAllReplicas" in sql for sql in shard.sent[1:]] == [True]
-    assert not any("OPTIMIZE" in sql for sql in shard.sent)
-    # A server with no `default` cluster reads its own merges.
+    # The marks read, then the replicas' merges read, and no read of its own merges.
+    assert len(shard.sent) == 2 and "clusterAllReplicas" in shard.sent[1]
+
+
+async def test_a_server_with_no_default_cluster_reads_its_own_merges() -> None:
     shard = _Shard(CLUSTER_DOESNT_EXIST)
     client: Any = shard
     assert await store.code_partitions(client) == _FOUND
