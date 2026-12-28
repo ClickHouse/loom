@@ -23,7 +23,7 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 
 from server.core import governance_journal, jobs, org_registry, pg, pg_lease
-from server.core.ch import get_client, sequential_reads
+from server.core.ch import decision_reads, get_client, sequential_reads
 from server.core.ch_writes import async_insert_settings
 from server.core.datetimes import (
     as_aware_utc,
@@ -1579,16 +1579,18 @@ async def _retry_graph_projection(
     if not failure.payload.get(TRIPLES_INSERTED_AT):
         from server.memory.app.graph_holders import HOLDS_VALUE, versions_held
 
-        bulk_results = await _named_rows(bulk_input, bulk_results, ch=ch)
-        pairs = list(zip(bulk_input.entries, bulk_results, strict=True))
-        # By value: one bulk can revise a row twice, and only its last value is held.
-        held = await versions_held(
-            failure.org,
-            failure.namespace,
-            [(r.memory_id, value_sha256(e)) for e, r in pairs if r.memory_id],
-            ch=ch,
-            holder=HOLDS_VALUE,
-        )
+        # Decision statements: a row they miss resolves the failure with nothing written.
+        with decision_reads():
+            bulk_results = await _named_rows(bulk_input, bulk_results, ch=ch)
+            pairs = list(zip(bulk_input.entries, bulk_results, strict=True))
+            # By value: one bulk can revise a row twice, and only its last value is held.
+            held = await versions_held(
+                failure.org,
+                failure.namespace,
+                [(r.memory_id, value_sha256(e)) for e, r in pairs if r.memory_id],
+                ch=ch,
+                holder=HOLDS_VALUE,
+            )
         pairs = [(e, r) for e, r in pairs if (r.memory_id, value_sha256(e)) in held]
         if not pairs:
             return ""

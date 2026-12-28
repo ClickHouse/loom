@@ -623,6 +623,118 @@ async def test_a_write_whose_claim_fails_writes_no_link_and_its_replay_claims_ke
     assert await graph_support.applies("acme", "n")
 
 
+class _HeldLinks(_Links):
+    """`_Links` whose rows hold the values a fence asks about, but for the ones `revised`
+    names; what a write or a replay runs on it is kept as `_Links` keeps it."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, formats: _Formats) -> None:
+        from server.memory.app import edge_links, entity_resolution
+        from tests.unit.claims_fake import no_erasure
+
+        super().__init__(monkeypatch, formats)
+        self.revised: set[str] = set()
+
+        async def nothing(*_: Any, **__: Any) -> None:
+            return None
+
+        no_erasure(monkeypatch)
+        monkeypatch.setattr(edge_links, "get_client", lambda: self)
+        monkeypatch.setattr(edge_links, "end_overtaken_edges", nothing)
+        monkeypatch.setattr(entity_resolution, "resolve_entities_for_write", nothing)
+
+    async def query_all(
+        self, sql: str, params: Any = None, settings: Any = None
+    ) -> list[dict[str, Any]]:
+        versions = (params or {}).get("versions") or []
+        return [{"id": mid, "sha": sha} for mid, sha in versions if mid not in self.revised]
+
+    async def execute(self, sql: str, params: Any = None, settings: Any = None) -> None:
+        """A mark of a replayed failure."""
+
+    def pairs(self) -> list[tuple[str, str]]:
+        return [(r["entity_a"], r["entity_b"]) for r in self.rows.get("loom.entity_edges", [])]
+
+    def failures(self) -> list[dict[str, Any]]:
+        return self.rows.get("loom.memory_projection_failures", [])
+
+
+async def _point_set(key: str, memory_id: str, ents: list[str], *, high: bool = False) -> None:
+    from server.core.hashing import sha256_value
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app import set_commit
+
+    write = MemorySetInput(
+        org="acme", namespace="n", agent="bot", memory_key=key, value=" met ".join(ents)
+    )
+    await set_commit._project_set_entities_fail_open(
+        write,
+        memory_id=memory_id,
+        wait_visible=True,
+        ents=ents,
+        content_sha256=sha256_value(write.value),
+        high=high,
+    )
+
+
+def _keep_times_out_once(monkeypatch: pytest.MonkeyPatch, formats: _Formats) -> None:
+    from server.memory.store import graph_projections
+
+    left = ["once"]
+
+    async def keep(org: str, namespace: str, value: int, **kw: Any) -> None:
+        if left:
+            left.pop()
+            raise TimeoutError("the format was not kept in time")
+        await formats.keep(org, namespace, value, **kw)
+
+    monkeypatch.setattr(graph_projections, "keep_link_format", keep)
+
+
+@pytest.mark.relink_cursor
+@pytest.mark.parametrize("revised", [False, True])
+async def test_a_first_point_write_whose_format_was_not_kept_is_replayed_by_the_repair(
+    formats: _Formats, monkeypatch: pytest.MonkeyPatch, revised: bool
+) -> None:
+    # Fails when a memory.set whose claim failed leaves no record of its edges: no later
+    # write, extractor or relink pass writes them, so the pair is lost. Revised since, the
+    # row no longer states the pair, and the replay writes nothing.
+    from server.memory.app.projection_failures import _row_from_ch, retry_failures
+
+    other_id = "0b8e5f0e-6d0a-4a57-8a52-0d6f0c1a7b22"
+    ch = _HeldLinks(monkeypatch, formats)
+    _keep_times_out_once(monkeypatch, formats)
+    await _point_set("k1", ROW_ID, ["alice", "bob"])
+    assert ch.links() == 0 and ch.pairs() == []
+    (failed,) = ch.failures()
+    assert (failed["projection"], failed["source_operation"]) == ("entity_edges", "memory.set")
+    assert failed["memory_keys"] == ["k1"] and failed["error_type"] == "TimeoutError"
+
+    await _point_set("k2", other_id, ["carol", "dave"])
+    assert ch.pairs() == [("carol", "dave")] and len(ch.failures()) == 1
+
+    if revised:
+        ch.revised.add(ROW_ID)
+    (replayed,) = await retry_failures([_row_from_ch(failed)], ch=ch)
+    assert replayed.resolved and not replayed.error
+    linked = {(r["memory_id"], r["entity_a"]) for r in ch.rows["loom.entity_edge_rows"]}
+    if revised:
+        assert ch.pairs() == [("carol", "dave")] and linked == {(other_id, "carol")}
+    else:
+        assert ch.pairs() == [("carol", "dave"), ("alice", "bob")]
+        assert linked == {(other_id, "carol"), (ROW_ID, "alice")}
+
+
+@pytest.mark.relink_cursor
+async def test_a_high_rows_failed_point_projection_is_not_recorded(
+    formats: _Formats, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when the value or the entities of a 'high' row reach a failure's payload.
+    ch = _HeldLinks(monkeypatch, formats)
+    _keep_times_out_once(monkeypatch, formats)
+    await _point_set("k1", ROW_ID, ["alice", "bob"], high=True)
+    assert ch.links() == 0 and ch.failures() == []
+
+
 @pytest.mark.relink_cursor
 async def test_a_namespace_with_links_of_an_older_build_is_claimed_legacy_by_the_writer(
     formats: _Formats, monkeypatch: pytest.MonkeyPatch

@@ -60,7 +60,9 @@ async def project_memory_set_entities(
     `set_entities_for_projection(input, value)`, not mined again. The projection is
     fenced on that value: it writes only while the row still holds it, and ends its
     edges if the row changed meanwhile (`end_overtaken_edges`), which can find them
-    only once they are flushed (`wait_visible`).
+    only once they are flushed (`wait_visible`). A failed read or write of it is recorded
+    before it raises, for the projection repair to replay under the same test of the
+    value, but for a 'high' row, whose content no failure payload names.
     """
     from server.observability.otel import traced
 
@@ -95,21 +97,41 @@ async def project_memory_set_entities(
     # A revision that ran first closed what it dropped already: this value is not current.
     # A row made 'high' holds these edges only if it still names every entity.
     key = (str(input.agent), str(input.user_id), str(input.session_id), memory_key)
-    if not await graph_holders.rows_holding(
-        input.org,
-        input.namespace,
-        [(memory_id, content_sha256)],
-        ch=ch,
-        holder=graph_holders.edge_holder(ents),
-        key=key,
-    ):
-        return 0
-    with traced("entities.write_edges", entities=len(ents)):
-        # The edges store the names as written; the map only keeps reads current.
-        await asyncio.gather(
-            projections.write_entity_edges(bulk_like, [result], ch=ch, wait_visible=wait_visible),
-            entity_resolution.resolve_entities_for_write(input.org, input.namespace, ents, ch=ch),
-        )
+    try:
+        if not await graph_holders.rows_holding(
+            input.org,
+            input.namespace,
+            [(memory_id, content_sha256)],
+            ch=ch,
+            holder=graph_holders.edge_holder(ents),
+            key=key,
+        ):
+            return 0
+        with traced("entities.write_edges", entities=len(ents)):
+            # The edges store the names as written; the map only keeps reads current.
+            await asyncio.gather(
+                projections.write_entity_edges(
+                    bulk_like, [result], ch=ch, wait_visible=wait_visible
+                ),
+                entity_resolution.resolve_entities_for_write(
+                    input.org, input.namespace, ents, ch=ch
+                ),
+            )
+    except Exception as e:
+        # Nothing else writes these edges: the extractor passes over a row that has its
+        # entities, and the relink pass links only what a key link names.
+        if not high:
+            await record_input_projection_failure(
+                bulk_like,
+                projection="entity_edges",
+                error=e,
+                memory_keys=[memory_key],
+                payload=bulk_projection_payload(bulk_like, [result], error=e),
+                source_operation="memory.set",
+                source_resource_id=f"memory.set:{memory_id}",
+                ch=ch,
+            )
+        raise
     # Revised or retired while the edges were written: its close may have run before
     # they landed, so end the ones no live row names.
     version = (memory_id, memory_key, content_sha256)
