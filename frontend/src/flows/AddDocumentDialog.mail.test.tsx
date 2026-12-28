@@ -1,0 +1,139 @@
+/**
+ * Add document with a `.eml` or `.mbox` file: who its threads are for is asked for that
+ * file only, the mailbox picked goes as `mailbox` with its `mail_source`, and the finished
+ * job says how many threads it wrote.
+ */
+import { cleanup, render, screen, waitFor, within } from "../test/rtl";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api")>()),
+  knowledgeFormats: vi.fn(),
+  uploadKnowledgeFile: vi.fn(),
+  ingestKnowledge: vi.fn(),
+  knowledgeIngestStatus: vi.fn(),
+  liveRevision: vi.fn(),
+  listKnowledge: vi.fn(),
+  listCollections: vi.fn(),
+}));
+vi.mock("../api/knowledgeSources", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/knowledgeSources")>()),
+  listKnowledgeSources: vi.fn(),
+}));
+vi.mock("../components/Toast", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../components/Toast")>()),
+  toast: vi.fn(),
+  toastError: vi.fn(),
+}));
+import { ingestKnowledge, knowledgeFormats, knowledgeIngestStatus, liveRevision, uploadKnowledgeFile } from "../api";
+import { listKnowledgeSources } from "../api/knowledgeSources";
+import { toast } from "../components/Toast";
+import { ingestClock } from "../lib/fileIngest";
+import { axeViolations } from "../test/axe";
+import { AddDocumentDialog } from "./AddDocumentDialog";
+
+const realSleep = ingestClock.sleep;
+
+function mount() {
+  const onAdded = vi.fn();
+  render(<AddDocumentDialog open onOpenChange={vi.fn()} identity={{ org: "o", namespace: "n" }} onAdded={onAdded} />);
+  return { dialog: screen.getByRole("dialog"), onAdded };
+}
+
+async function pick(dialog: HTMLElement, name: string) {
+  await waitFor(() => expect(knowledgeFormats).toHaveBeenCalled());
+  const user = userEvent.setup({ applyAccept: false });
+  await user.upload(within(dialog).getByLabelText("Choose a file to upload"), new File(["From a@example.com"], name));
+  return user;
+}
+
+beforeEach(() => {
+  ingestClock.sleep = async () => {};
+  vi.mocked(knowledgeFormats).mockResolvedValue({
+    formats: [
+      { format: "text", extensions: ["txt"], media_types: ["text/plain"], available: true },
+      {
+        format: "mail",
+        extensions: ["eml", "mbox"],
+        media_types: ["application/mbox", "message/rfc822"],
+        available: true,
+      },
+    ],
+    max_upload_bytes: 1_000_000,
+    refused_extensions: [],
+    default_format: "text",
+  });
+  vi.mocked(listKnowledgeSources).mockResolvedValue({
+    sources: [{ name: "help-mail", mailboxes: [{ address: "help@example.com" }] }],
+    enabled: true,
+  } as never);
+  vi.mocked(uploadKnowledgeFile).mockResolvedValue({
+    upload_id: "up-1",
+    sha256: "",
+    size: 5,
+    filename: "help.mbox",
+    format: "mail",
+    expires_at: "",
+  });
+  vi.mocked(ingestKnowledge).mockResolvedValue({ ingestion_id: "job-1", state: "pending", source_uri: "help.mbox" });
+  vi.mocked(knowledgeIngestStatus).mockResolvedValue({
+    found: true,
+    ingestion_id: "job-1",
+    source_uri: "help.mbox",
+    state: "ready",
+    stage: "",
+    error_code: "",
+    error_message: "",
+    format: "mail",
+    coverage: { unit: "threads", threads: 2, not_own: 0, skipped_automated: 1 },
+    warnings: [],
+    chunks: 0,
+    revision: 0,
+  });
+  vi.mocked(liveRevision).mockResolvedValue(null);
+});
+afterEach(() => {
+  cleanup();
+  vi.resetAllMocks();
+  ingestClock.sleep = realSleep;
+});
+
+describe("AddDocumentDialog mail files", () => {
+  it("asks who a mail file's threads are for, and only for a mail file", async () => {
+    const { dialog } = mount();
+    const user = await pick(dialog, "help.mbox");
+    expect(within(dialog).getByRole("radio", { name: "Your own thread" })).toBeChecked();
+    expect(within(dialog).getByText("Only you can read a thread uploaded as your own")).toBeInTheDocument();
+    expect(await within(dialog).findByRole("radio", { name: "For mailbox" })).toBeInTheDocument();
+    expect(await axeViolations(dialog)).toEqual([]);
+    await user.upload(within(dialog).getByLabelText("Choose a file to upload"), new File(["notes"], "notes.txt"));
+    expect(within(dialog).queryByRole("radio", { name: "Your own thread" })).toBeNull();
+  });
+
+  it("sends the mailbox picked with its mail source and says how many threads were added", async () => {
+    const { dialog, onAdded } = mount();
+    const user = await pick(dialog, "help.mbox");
+    await user.click(await within(dialog).findByRole("radio", { name: "For mailbox" }));
+    await user.click(within(dialog).getByRole("button", { name: "Upload" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalled());
+    expect(vi.mocked(ingestKnowledge).mock.calls[0][1]).toMatchObject({
+      mailbox: "help@example.com",
+      mail_source: "help-mail",
+    });
+    expect(toast).toHaveBeenCalledWith(
+      "Added 2 threads from help.mbox (left out: 1 automated mail only)",
+      expect.anything(),
+    );
+  });
+
+  it("sends neither field for the uploader's own threads", async () => {
+    const { dialog, onAdded } = mount();
+    const user = await pick(dialog, "help.mbox");
+    await user.click(within(dialog).getByRole("button", { name: "Upload" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalled());
+    const sent = vi.mocked(ingestKnowledge).mock.calls[0][1];
+    expect(sent.mailbox).toBeUndefined();
+    expect(sent.mail_source).toBeUndefined();
+  });
+});

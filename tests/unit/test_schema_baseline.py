@@ -30,6 +30,7 @@ from server.knowledge.domain.item_links import SERVED_TEXT_MIGRATION
 from server.knowledge.domain.link_checks import LINK_CHECK_LABELS_MIGRATION, LINK_CHECKS_MIGRATION
 from server.knowledge.domain.live_chunks import RETIREMENTS_CARRIED_MIGRATION
 from server.knowledge.domain.mail_guard import MAIL_SOURCES_MIGRATION, MAIL_TERMS_MIGRATION
+from server.knowledge.domain.mail_ingest import MAIL_UPLOAD_MIGRATION
 from server.knowledge.domain.media import SOURCE_MEDIA_MIGRATION
 from server.knowledge.domain.mining import (
     COMPARE_ASKS_MIGRATION,
@@ -657,6 +658,7 @@ def test_the_journal_files() -> None:
         "523_evidence_import_user.sql",
         "524_evidence_import_keys.sql",
         "525_mail_terms_gate.sql",
+        "526_mail_upload_gate.sql",
     ]
 
 
@@ -709,6 +711,7 @@ def test_the_gate_constants_name_their_files() -> None:
     # An embedding rebuild waits for the fleet at the migration it carries retirements from.
     carried = f"{RETIREMENTS_CARRIED_MIGRATION}_chunk_retirements_under_chunk_labels.sql"
     assert (MIGRATIONS / carried).is_file()
+    assert (MIGRATIONS / f"{MAIL_UPLOAD_MIGRATION}_mail_upload_gate.sql").is_file()
 
 
 def test_the_catalogue_index_constant_names_its_file() -> None:

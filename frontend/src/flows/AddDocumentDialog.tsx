@@ -87,7 +87,19 @@ import {
 import { TranscriptionOptions } from "./addDocument/TranscriptionOptions";
 import { BatchUpload } from "./BatchUpload";
 import { FailedJob } from "./FailedJob";
-import { AllowPartial, IngestProgress, PickedFile, readableFormats, useKnowledgeFormatsRead } from "./FileIngest";
+import {
+  AllowPartial,
+  IngestProgress,
+  MAIL_FORMAT,
+  type MailChoice,
+  MailTargetPicker,
+  mailAddedLine,
+  mailFields,
+  PickedFile,
+  readableFormats,
+  useKnowledgeFormatsRead,
+  useMailTargets,
+} from "./FileIngest";
 
 interface Props {
   open: boolean;
@@ -306,6 +318,10 @@ export function AddDocumentDialog({
   // The options go with a file the server transcribes and nothing else: on any other it
   // names them as ignored, which would read as a server that does not take them.
   const optionsShown = mode === "file" && !!verdict && !verdict.refusal && isMediaJob(verdict);
+  // A mail file's threads go to a mailbox of a mail source, or are the uploader's own.
+  const mailShown = mode === "file" && !!verdict && !verdict.refusal && verdict.format === MAIL_FORMAT;
+  const mailTargets = useMailTargets(identity, open && mailShown);
+  const [mailChoice, setMailChoice] = useState<MailChoice>(null);
   const optionsErrors = optionsShown && optionsChecked ? transcriptionRefusals(transcriptionForm) : {};
   const optionsRefused = () => optionsShown && Object.keys(transcriptionRefusals(transcriptionForm)).length > 0;
   // A deployment that reads no document file takes pasted text: an Add opens on Paste text,
@@ -647,6 +663,7 @@ export function AddDocumentDialog({
           tags: tags(),
           allow_partial: allowPartial,
           transcription,
+          ...(mailShown ? mailFields(mailChoice) : {}),
           ...sourceFields(),
           ...guard,
         },
@@ -689,7 +706,9 @@ export function AddDocumentDialog({
   ): Promise<boolean> => {
     if (status.state === "ready" || status.state === "partial") {
       const what = `${adds ? "Added" : "Replaced"} ${uri}: revision ${status.revision}`;
-      if (isMediaJob(status)) finish(`${what}, ${transcribedLine(status)}.`);
+      if (status.format === MAIL_FORMAT)
+        finish(mailAddedLine(uri, status), status.state === "ready" ? undefined : "info");
+      else if (isMediaJob(status)) finish(`${what}, ${transcribedLine(status)}.`);
       else if (status.state === "ready") finish(what);
       else {
         const lost = status.coverage?.lost?.length ? ` (lost: ${status.coverage.lost.join(", ")})` : "";
@@ -1051,6 +1070,14 @@ export function AddDocumentDialog({
                 <p aria-live="polite" className="text-sm text-text-muted empty:mb-0">
                   {reading === null ? "" : `Reading the folder… ${reading} file${reading === 1 ? "" : "s"}`}
                 </p>
+                {mailShown && (
+                  <MailTargetPicker
+                    targets={mailTargets}
+                    value={mailChoice}
+                    onChange={setMailChoice}
+                    disabled={busy !== null}
+                  />
+                )}
                 {optionsShown && (
                   <TranscriptionOptions
                     value={transcriptionForm}

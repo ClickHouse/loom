@@ -12,6 +12,7 @@ import {
   cancelIngestion,
   type Identity,
   type KnowledgeFormats,
+  type KnowledgeIngestFields,
   type KnowledgeIngestStatus,
   listKnowledge,
 } from "../api";
@@ -350,6 +351,8 @@ const SENT: ReadonlySet<RowState> = new Set(["done", "partial", "working", "goes
 
 export interface BatchOptions {
   fields: { tags: string[]; allow_partial: boolean };
+  /** What one row's file takes beside `fields`: a mail file's mailbox and mail source. */
+  fieldsOf?: (row: BatchRow) => Pick<KnowledgeIngestFields, "mailbox" | "mail_source">;
   /** Sends no more files. A job already queued goes on, unless `cancelling` says the
    *  person stopped the batch, when its row cancels it. */
   signal: AbortSignal;
@@ -389,6 +392,7 @@ async function sendRow(start: BatchRow, opts: BatchOptions): Promise<void> {
         description: row.kept?.description ?? "",
         tags: [...new Set([...(row.kept?.tags ?? []), ...opts.fields.tags])],
         allow_partial: opts.fields.allow_partial,
+        ...opts.fieldsOf?.(row),
         // A new source publishes only while none is live: a second job for it (a retry
         // after a lost answer) fails instead of publishing twice. A replacement publishes
         // over whatever is live: the list serves no revision to guard it with (the one-file

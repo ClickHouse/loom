@@ -12,12 +12,16 @@ credential reach, refuses it until a person admin acknowledges the credential. A
 attestation or an acknowledgement from a service token over HTTP, or from a
 person's token over MCP, is refused 403 `person_only` and writes nothing. A thread of a
 mirrored mail source is stored with its list only when the list hashes to its mailbox's
-member report. Under the Postgres authority, the guard reads each person store that
+member report. A mail upload declared for a mailbox no mail source of the namespace names is
+refused 422 with its text, and one declared for none that holds no thread of the
+uploader's fails `mail_not_own`; neither writes a document. Under the Postgres authority, the guard reads each person store that
 authority holds (the SCIM users, the accounts and the alias rows) from its head."""
 
 from __future__ import annotations
 
+import hashlib
 import json
+import time
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -684,3 +688,108 @@ async def test_under_the_postgres_authority_each_person_store_is_read_on_its_hea
         assert facts.readable
         found = {a for a in (*held, free) if a in facts.person_forms}
         assert found == set(held)
+
+
+def _eml(sender: str, to: str) -> bytes:
+    """One message from `sender` to `to`, as a `.eml` file."""
+    return (
+        f"From: {sender}\r\nTo: {to}\r\nDate: Tue, 3 Feb 2026 09:00:00 +0000\r\n"
+        f"Subject: Launch plan\r\nMessage-ID: <{uuid.uuid4().hex}@example.com>\r\n"
+        "Content-Type: text/plain\r\n\r\nShall we launch on Monday?\r\n"
+    ).encode()
+
+
+def _mail_upload(base: str, token: str, org: str, data: bytes) -> str:
+    """`data` uploaded as a `.eml` file into the agent home; its upload id."""
+    r = httpx.post(
+        f"{base}/v1/knowledge.upload",
+        params={
+            "org": org,
+            "namespace": HOME,
+            "filename": "thread.eml",
+            "content_type": "message/rfc822",
+            "sha256": hashlib.sha256(data).hexdigest(),
+        },
+        content=data,
+        headers={"Authorization": f"Bearer {token}"},
+        timeout=30.0,
+    )
+    assert r.status_code == 201, r.text[:300]
+    assert r.json()["format"] == "mail"
+    return str(r.json()["upload_id"])
+
+
+def _documents_under(base: str, token: str, org: str, prefix: str) -> list[str]:
+    listed = _post(base, token, "knowledge.list", {"org": org, "namespace": HOME, "limit": 200})
+    assert listed.status_code == 200, listed.text[:400]
+    return [r["source_uri"] for r in listed.json()["rows"] if r["source_uri"].startswith(prefix)]
+
+
+def test_a_mail_upload_for_an_unnamed_mailbox_or_of_nobody_s_thread_writes_nothing(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a mail upload declared for a mailbox no mail source of the namespace names
+    is queued, or answered without its text, or when an upload for the uploader's own
+    threads that holds none of theirs publishes a document instead of failing
+    `mail_not_own`."""
+    base = control_plane_url
+    org, host, _worker, _writer = _home(base, mint_test_token, ch_client, worker_source_org, "mu")
+    shared = _box("help")
+    _assigned(base, host, org, shared)
+    person = mint_test_token(
+        org=org,
+        namespaces=[HOME],
+        roles=["writer"],
+        subject=_box("wes"),
+        is_service_account=False,
+        session_id=str(uuid.uuid4()),
+    )
+    other = _box("sales")
+    asked = _post(
+        base,
+        person,
+        "knowledge.ingest",
+        {
+            "org": org,
+            "namespace": HOME,
+            "upload_id": _mail_upload(base, person, org, _eml(shared, shared)),
+            "source_uri": "mail/unnamed",
+            "mailbox": other,
+            "mail_source": NAME,
+        },
+    )
+    assert asked.status_code == 422, asked.text[:400]
+    detail = asked.json()["detail"]
+    assert detail["reason"] == "mailbox_unnamed", detail
+    assert detail["message"] == (
+        f"Mail source {NAME} does not name {other}; `loom knowledge source inspect "
+        f"--namespace {HOME} --name {NAME}` lists its mailboxes"
+    )
+    nobody = _post(
+        base,
+        person,
+        "knowledge.ingest",
+        {
+            "org": org,
+            "namespace": HOME,
+            "upload_id": _mail_upload(base, person, org, _eml(_box("ana"), shared)),
+            "source_uri": "mail/own",
+        },
+    )
+    assert nobody.status_code == 200, nobody.text[:400]
+    job = nobody.json()["ingestion_id"]
+    status: dict[str, Any] = {}
+    for _ in range(120):
+        polled = _post(
+            base,
+            person,
+            "knowledge.ingest_status",
+            {"org": org, "namespace": HOME, "ingestion_id": job},
+        )
+        assert polled.status_code == 200, polled.text[:400]
+        status = polled.json()
+        if status["state"] not in ("pending", "processing"):
+            break
+        time.sleep(0.5)
+    assert (status["state"], status["error_code"]) == ("failed", "mail_not_own"), status
+    assert _documents_under(base, host, org, "mail/") == []

@@ -27077,6 +27077,8 @@ class KnowledgeIngestInput(TypedDict, total=False):
     agent: NotRequired[str]
     session_id: NotRequired[str]
     source_class: NotRequired[Optional[str]]
+    mailbox: NotRequired[str]
+    mail_source: NotRequired[str]
     recheck_hidden: NotRequired[bool]
 
 
@@ -27120,6 +27122,8 @@ class KnowledgeIngestBody(TypedDict, total=False):
     agent: NotRequired[str]
     session_id: NotRequired[str]
     source_class: NotRequired[Optional[str]]
+    mailbox: NotRequired[str]
+    mail_source: NotRequired[str]
     recheck_hidden: NotRequired[bool]
 
 

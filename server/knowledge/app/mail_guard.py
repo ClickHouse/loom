@@ -430,6 +430,12 @@ async def _card_mail(src: KnowledgeSource) -> str:
     return raw.get((src.name, src.source_id), "")
 
 
+async def config_of(src: KnowledgeSource) -> MailConfig | None:
+    """`src`'s mail fields as its card stores them, None for a source that is no mail
+    source; a card a later build wrote answers 503 `rollout_incomplete` (`stored_config`)."""
+    return stored_config(await _card_mail(src))
+
+
 async def claim_mailboxes(
     src: KnowledgeSource, detail: Mapping[str, Any]
 ) -> list[KnowledgeSourceWorkerMailbox] | None:

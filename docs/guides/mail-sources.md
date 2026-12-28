@@ -393,6 +393,84 @@ the address, with the attestation's purpose and owner in clear, and names the ad
 acted only as its actor, which the journal seals. The card keeps each attestation's
 purpose, owner and time, never who gave it.
 
+## Uploading mail
+
+An exported `.eml` or `.mbox` file becomes one document per thread in two steps:
+`POST /v1/knowledge.upload`, or the SDK's `knowledge.upload`, stores the file, and
+`knowledge.ingest` with its `upload_id` threads it ([mail
+uploads](../features/knowledge.md#mail-uploads)). For a mailbox of a mail source, send the
+mailbox and the source's name:
+
+```bash
+loom call knowledge.ingest --namespace support upload_id=<upload_id> \
+  source_uri=mail/help-2026.mbox mailbox=help@example.com mail_source=help-desk
+```
+
+- `source_uri` names the upload: each thread's address is under it, so uploading the file
+  again under the same `source_uri` rewrites the same threads, and a thread that did not
+  change answers `unchanged`.
+- An upload for a mailbox writes the threads as the source's own copies, under the
+  mailbox's rules ([The rules](#the-rules), [Senders](#senders), [Terms](#terms)). On a
+  mirrored source each thread takes the list the mailbox's synced threads carry, so the
+  upload waits for the source's next sync of the mailbox when its members changed or
+  nothing of it is synced yet: the job fails `mailbox_members_unknown` and writes
+  nothing. A mailbox the guard no longer admits fails it `mailbox_refused`.
+- With neither `mailbox` nor `mail_source`, the file is the uploader's own: each thread
+  keeps the messages one of their verified addresses sent or received, and it is read
+  only by its uploader. A file with no thread of theirs fails `mail_not_own`.
+
+In the dashboard, **Add document** shows **Who the threads are for** when the file, or
+a file of a folder or batch, is mail: **For mailbox**, with a mailbox of the namespace's
+mail sources, or **Your own thread**. Only a namespace admin is offered the mailboxes, so
+every other writer uploads their own threads; with no mail source the choice says to
+add one first. The job's coverage counts the threads written, the threads with no
+message of the uploader's (`not_own`) and the automated mail left out
+(`skipped_automated`).
+
+## Your own mail, live
+
+A person's own mailbox is never a source: the guard refuses it. Each person reads their
+own mail live instead, through a mapped registration whose search operation reads as
+`connected` ([mapped live operations](live-mapped-operations.md)):
+
+```json
+{
+  "live_ops": [
+    {
+      "name": "search_mail",
+      "description": "The caller's own mail whose text holds the words, newest first.",
+      "kind": "search",
+      "credential_mode": "connected",
+      "call": { "tool": "search_mail", "arguments": { "query": { "$param": "query" } } },
+      "result_path": "$.messages",
+      "parameters": {
+        "type": "object",
+        "properties": { "query": { "type": "string", "maxLength": 200 } },
+        "required": ["query"],
+        "additionalProperties": false
+      },
+      "golden": { "query": "launch" },
+      "columns": [
+        { "name": "sender", "path": "$.from" },
+        { "name": "subject", "path": "$.subject" },
+        { "name": "link", "path": "$.link" }
+      ],
+      "item": { "id": "link", "title": "subject", "url": "link" }
+    }
+  ]
+}
+```
+
+The registration may sit in a person's own collection or be shared with a team: each
+caller reads only their own mail, with their own account on the source worker. A call
+runs only in the person's own sign-in session or under their personal agent token with
+`live_accounts`; another token of theirs, a bot reading for them and a trusted caller
+acting for them read `skipped: owner`, and a bot's own token or a person with no account
+reads `skipped: identity`, sending nothing
+([credential modes](live-mapped-operations.md#credential-modes)). Nothing of an answer is
+stored: an answer cut to the reply keeps its rows only for its handle, read back by the
+same caller alone, until it expires or the caller is erased.
+
 ## What is kept
 
 `loom.person_address_history` keeps the org-salted hash

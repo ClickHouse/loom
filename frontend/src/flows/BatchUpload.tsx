@@ -30,7 +30,7 @@ import { invalidateSharedCollections } from "../lib/collectionPlaces";
 import { newCollectionReaders } from "../lib/collections";
 import { inTurn } from "../lib/inTurn";
 import { errorLine } from "../lib/errorWords";
-import { tagsFrom } from "../lib/fileIngest";
+import { fileVerdict, tagsFrom } from "../lib/fileIngest";
 import { formatBytesShort } from "../lib/format";
 import {
   afterPlacing,
@@ -44,7 +44,7 @@ import {
   placeFolders,
 } from "../lib/folderUpload";
 import { FailedJob } from "./FailedJob";
-import { AllowPartial } from "./FileIngest";
+import { AllowPartial, MAIL_FORMAT, type MailChoice, MailTargetPicker, mailFields, useMailTargets } from "./FileIngest";
 import { useFolderPlan } from "./useFolderPlan";
 
 /** Collections read only in part, in words. */
@@ -321,6 +321,11 @@ export function BatchUpload({
   const [page, setPage] = useState(1);
   const [tagsInput, setTagsInput] = useState(tags);
   const [allowPartial, setAllowPartial] = useState(partial);
+  // The mail files' threads go to a mailbox of a mail source, or are the uploader's own.
+  const isMail = (r: BatchRow) => fileVerdict(r.file, plannedWith).format === MAIL_FORMAT;
+  const mailShown = rows.some((r) => r.state !== "skipped" && isMail(r));
+  const mailTargets = useMailTargets(identity, mailShown);
+  const [mailChoice, setMailChoice] = useState<MailChoice>(null);
   const [running, setRunning] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [status, setStatus] = useState("");
@@ -575,6 +580,7 @@ export function BatchUpload({
     const final = new Map(begin.map((r) => [r.id, r]));
     await runBatch(begin, {
       fields: { tags, allow_partial: allowPartial },
+      fieldsOf: (r) => (isMail(r) ? mailFields(mailChoice) : {}),
       signal: c.signal,
       cancelling: () => cancelling.current,
       onRow: (row) => {
@@ -805,6 +811,7 @@ export function BatchUpload({
             onChange={setTagsInput}
             placeholder="reference, work"
           />
+          {mailShown && <MailTargetPicker targets={mailTargets} value={mailChoice} onChange={setMailChoice} />}
           <AllowPartial checked={allowPartial} onChange={setAllowPartial} />
         </>
       )}

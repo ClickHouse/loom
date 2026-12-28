@@ -2378,9 +2378,13 @@ def _ends_with_set_upkeep(turn: Turn) -> bool:
 async def _keep_sets(turn: Turn) -> None:
     """The access sets of the mirror the turn's copies live in kept after its last
     commit (`mirror_access_sets.upkeep`), under the turn's own lease, so no move of
-    the source's documents runs beside those of the audit, then that lease given up,
-    to the end even when the task is cancelled. The lease is never renewed: the audit's
-    moves end before it is about to lapse."""
+    the source's documents runs beside those of the audit, then, for a mail source, the
+    lists of the threads mail uploads wrote renewed from their mailboxes'
+    (`mail_ingest.keep_lists`), then that lease given up, to the end even when the task
+    is cancelled. The lease is never renewed: the audit's moves end before it is about to
+    lapse."""
+    from server.knowledge.app import mail_ingest  # it builds on this module
+
     src = turn.src
     assert turn.claimed_at is not None  # a retry of the last commit starts no upkeep
     # The lease's TTL runs from its taking, on the lease store's clock; this process's
@@ -2389,6 +2393,7 @@ async def _keep_sets(turn: Turn) -> None:
     lapses_at = time.monotonic() + settings.knowledge_source_sync_max_pass_seconds - age_s
     try:
         await mirror_access_sets.upkeep(src.org, turn.home, src.source_id, lapses_at=lapses_at)
+        await mail_ingest.keep_lists(turn, lapses_at=lapses_at)
     finally:
         await shielded(
             _release(domain.turn_lease_name(src.org, src.namespace, src.name), turn.holder),
@@ -2940,11 +2945,15 @@ async def _threads_listed(turn: Turn, rows: Sequence[Mapping[str, Any]]) -> list
     """Whether `stored` lists each of `rows` searchable, None for one it leaves out: an
     email thread is listed once, at its first part, searchable only while the copy of
     every later part is live, searchable and at the first part's revision, so the worker
-    sends the thread again when a cut or stopped write left any part unwritten. One read
-    of the later parts of the threads whose first part `rows` hold."""
+    sends the thread again when a cut or stopped write left any part unwritten. A thread a
+    mail upload wrote is never listed: no upstream holds it, so the worker would report
+    it absent, and it is the upload's to write again. One read of the later parts of the
+    threads whose first part `rows` hold."""
     src = turn.src
     firsts: dict[str, Mapping[str, Any]] = {}  # each later part's address: its first part
     for row in rows:
+        if row.get("uploaded"):
+            continue
         for n in range(1, email_thread.parts_of(_thread_place(row))):
             firsts[copy_uri(src, email_thread.part_id(row["document_id"], n))] = row
     current: set[str] = set()
@@ -2956,7 +2965,7 @@ async def _threads_listed(turn: Turn, rows: Sequence[Mapping[str, Any]]) -> list
     cut = {str(first["source_uri"]) for uri, first in firsts.items() if uri not in current}
     return [
         None
-        if email_thread.later_part(_thread_place(row))
+        if row.get("uploaded") or email_thread.later_part(_thread_place(row))
         else bool(row["searchable"]) and row["source_uri"] not in cut
         for row in rows
     ]

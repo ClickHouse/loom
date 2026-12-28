@@ -85,6 +85,7 @@ from server.knowledge.domain.live_chunks import (
     live_chunk_keys_sql,
     live_chunk_sql,
 )
+from server.knowledge.domain.mail_ingest import MAIL_UPLOAD_KEY
 from server.knowledge.domain.mcp_worker_source import decode_worker_source
 from server.knowledge.domain.recording_copies import SUMMARY_FORMAT
 from server.knowledge.domain.restore import RestoreRefused
@@ -3904,7 +3905,7 @@ _PARTITION = "JSONExtractString(metadata, 'source_partition')"
 # What a turn reads of a copy: its address, the host's document id, revision and
 # partition its metadata names, its document hash, and its item type with the part of a
 # thread it holds and, on a thread's first part, how many parts there are
-# (`_THREAD_KEYS`).
+# (`_THREAD_KEYS`), and whether a mail upload wrote it (`MAIL_UPLOAD_KEY`).
 _STORED_COLUMNS = (
     "source_uri, "
     "JSONExtractString(metadata, 'source_document_id') AS document_id, "
@@ -3914,7 +3915,8 @@ _STORED_COLUMNS = (
     "JSONExtractString(access_json, 'checked_at') AS access_checked_at, "
     "JSONExtractString(metadata, {item_type_key:String}) AS item_type, "
     "JSONExtractUInt(metadata, {part_key:String}) AS part, "
-    "JSONExtractUInt(metadata, {parts_key:String}) AS parts"
+    "JSONExtractUInt(metadata, {parts_key:String}) AS parts, "
+    f"JSONExtractString(metadata, '{MAIL_UPLOAD_KEY}') != '' AS uploaded"
 )
 
 
@@ -3930,6 +3932,7 @@ def _stored_copy(row: dict[str, Any]) -> dict[str, Any]:
         "item_type": str(row.get("item_type") or ""),
         "part": int(row.get("part") or 0),
         "parts": int(row.get("parts") or 0),
+        "uploaded": bool(row.get("uploaded")),
     }
 
 
@@ -4154,6 +4157,49 @@ async def count_mailbox_threads(
         },
     )
     return {str(r["mailbox"]): int(r["n"]) for r in rows}
+
+
+async def uploaded_threads(
+    org: str,
+    namespace: str,
+    source_id: str,
+    mailbox_sha256: str,
+    access_json: str,
+    limit: int,
+    *,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The live copies of the assigned source `source_id` at `namespace`
+    (`assigned_copies`) that a mail upload wrote for the mailbox whose hash is
+    `mailbox_sha256` (`MAIL_UPLOAD_KEY`) and whose list is not `access_json`: each one's
+    address, title, tags and metadata, at most `limit`, in address order. One statement;
+    a copy already at the list is not read."""
+    with sequential_reads():  # read after the turn's own writes of the mailbox's threads
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT source_uri, title, tags, metadata {_ASSIGNED_COPIES} "
+            "AND JSONExtractString(metadata, {upload_key:String}) = {mailbox:String} "
+            "AND access_json != {access_json:String} "
+            "ORDER BY source_uri LIMIT {limit:UInt32}",
+            params={
+                "org": org,
+                "ns": namespace,
+                "prefix": assigned_prefix(source_id),
+                "actor": SYNC_WORKER_ACTOR,
+                "upload_key": MAIL_UPLOAD_KEY,
+                "mailbox": mailbox_sha256,
+                "access_json": access_json,
+                "limit": limit,
+            },
+        )
+    return [
+        {
+            "source_uri": str(r["source_uri"]),
+            "title": str(r["title"]),
+            "tags": [str(t) for t in r["tags"]],
+            "metadata": json_object(str(r["metadata"] or "")),
+        }
+        for r in rows
+    ]
 
 
 async def count_assigned_copies(
@@ -4403,6 +4449,7 @@ __all__ = [
     "sync_copies",
     "trust_made",
     "upload_addresses",
+    "uploaded_threads",
     "worker_history_owners",
     "write_backfill_state",
     "write_erased",

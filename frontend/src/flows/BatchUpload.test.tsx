@@ -28,6 +28,10 @@ vi.mock("../lib/collectionPlaces", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/collectionPlaces")>()),
   invalidateSharedCollections: vi.fn(),
 }));
+vi.mock("../api/knowledgeSources", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/knowledgeSources")>()),
+  listKnowledgeSources: vi.fn(),
+}));
 vi.mock("../components/Toast", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../components/Toast")>()),
   toast: vi.fn(),
@@ -41,7 +45,9 @@ import {
   listKnowledge,
   uploadKnowledgeFile,
 } from "../api";
+import { listKnowledgeSources } from "../api/knowledgeSources";
 import { toast } from "../components/Toast";
+import { axeViolations } from "../test/axe";
 import { invalidateSharedCollections } from "../lib/collectionPlaces";
 import { type BatchRow, MAX_BATCH_FILES, REPEAT } from "../lib/batchIngest";
 import { ApiError } from "../lib/errors";
@@ -1864,5 +1870,85 @@ describe("BatchUpload", () => {
       await waitFor(() => expect(ingestKnowledge).toHaveBeenCalledTimes(201), { timeout: 10_000 });
       expect(new Set(vi.mocked(ingestKnowledge).mock.calls.map(([id]) => id.namespace))).toEqual(new Set(["col-q3"]));
     }, 30_000);
+  });
+
+  describe("mail files", () => {
+    const MAIL_FORMATS: KnowledgeFormats = {
+      ...FORMATS,
+      formats: [
+        ...FORMATS.formats,
+        {
+          format: "mail",
+          extensions: ["eml", "mbox"],
+          media_types: ["application/mbox", "message/rfc822"],
+          available: true,
+        },
+      ],
+    };
+    const mailEntries = () => [
+      { file: new File(["From a@example.com"], "help.mbox"), path: "" },
+      { file: new File(["x"], "notes.md"), path: "" },
+    ];
+
+    it("sends the mail file for the mailbox picked, and every other file without it", async () => {
+      vi.mocked(listKnowledgeSources).mockResolvedValue({
+        sources: [{ name: "help-mail", mailboxes: [{ address: "help@example.com" }] }, { name: "notes" }],
+        enabled: true,
+      } as never);
+      // In a landmark, as the dialog holds it.
+      render(
+        <main>
+          <BatchUpload
+            formatsRead
+            identity={{ org: "o", namespace: "n" }}
+            place="Support"
+            entries={mailEntries()}
+            formats={MAIL_FORMATS}
+            onAdded={() => {}}
+            onClose={() => {}}
+          />
+        </main>,
+      );
+      const user = userEvent.setup();
+      expect(screen.getByText("Only you can read a thread uploaded as your own")).toBeInTheDocument();
+      await user.click(await screen.findByRole("radio", { name: "For mailbox" }));
+      expect(screen.getAllByText("help@example.com (help-mail)").length).toBeGreaterThan(0);
+      expect(await axeViolations(document.body)).toEqual([]);
+      await user.click(await screen.findByRole("button", { name: "Upload 2 files to Support" }));
+      await waitFor(() => expect(ingestKnowledge).toHaveBeenCalledTimes(2));
+      const sent = new Map(vi.mocked(ingestKnowledge).mock.calls.map(([, o]) => [o.source_uri, o]));
+      expect(sent.get("help.mbox")).toMatchObject({ mailbox: "help@example.com", mail_source: "help-mail" });
+      expect(sent.get("notes.md")?.mailbox).toBeUndefined();
+    });
+
+    it("offers only the uploader's own thread when no mail source names a mailbox", async () => {
+      vi.mocked(listKnowledgeSources).mockResolvedValue({ sources: [{ name: "notes" }], enabled: true } as never);
+      // In a landmark, as the dialog holds it.
+      render(
+        <main>
+          <BatchUpload
+            formatsRead
+            identity={{ org: "o", namespace: "n" }}
+            place="Support"
+            entries={mailEntries()}
+            formats={MAIL_FORMATS}
+            onAdded={() => {}}
+            onClose={() => {}}
+          />
+        </main>,
+      );
+      expect(
+        await screen.findByText(
+          "To upload a team mailbox's mail, add its mail source first: From a spec, From a table or Push",
+        ),
+      ).toBeInTheDocument();
+      expect(screen.queryByRole("radio", { name: "For mailbox" })).not.toBeInTheDocument();
+      expect(screen.getByRole("radio", { name: "Your own thread" })).toBeChecked();
+      expect(await axeViolations(document.body)).toEqual([]);
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { name: "Upload 2 files to Support" }));
+      await waitFor(() => expect(ingestKnowledge).toHaveBeenCalledTimes(2));
+      expect(vi.mocked(ingestKnowledge).mock.calls.every(([, o]) => o.mailbox === undefined)).toBe(true);
+    });
   });
 });

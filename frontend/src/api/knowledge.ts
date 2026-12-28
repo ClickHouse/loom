@@ -1256,6 +1256,11 @@ export interface KnowledgeCoverage {
   extracted?: number;
   failed?: unknown[];
   lost?: string[];
+  /** A mail job's: the threads written, those none of the uploader's addresses took part
+   *  in, and those of automated mail alone. */
+  threads?: number;
+  not_own?: number;
+  skipped_automated?: number;
 }
 
 /** The document at `sourceUri`: as it is now, as recorded at `knownAsOf`, or one
@@ -2236,6 +2241,11 @@ export interface KnowledgeIngestFields extends RevisionGuard {
   source_modified_at?: string;
   /** An audio or video file's speech-to-text options; no effect on any other format. */
   transcription?: KnowledgeIngestTranscription;
+  /** A `.eml` or `.mbox` file's mailbox and the mail source that names it, sent together:
+   *  its threads become that source's. Neither: each thread of the uploader's is their
+   *  own, which only they read. No effect on any other format. */
+  mailbox?: string;
+  mail_source?: string;
 }
 
 /** `knowledge.ingest`'s `transcription`: how an audio or video file is transcribed. */
@@ -2271,6 +2281,7 @@ export async function ingestKnowledge(
     ...(opts.source_link ? { source_link: opts.source_link } : {}),
     ...(opts.source_modified_at ? { source_modified_at: opts.source_modified_at } : {}),
     ...(opts.transcription ? { transcription: opts.transcription } : {}),
+    ...(opts.mailbox && opts.mail_source ? { mailbox: opts.mailbox, mail_source: opts.mail_source } : {}),
     ...guardOf(opts),
   });
 }

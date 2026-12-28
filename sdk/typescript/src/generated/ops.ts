@@ -12293,6 +12293,8 @@ export interface KnowledgeIngestInput {
   agent?: string;
   session_id?: string;
   source_class?: string | null;
+  mailbox?: string;
+  mail_source?: string;
   recheck_hidden?: boolean;
 }
 

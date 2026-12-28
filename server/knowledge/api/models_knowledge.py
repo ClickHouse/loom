@@ -3204,9 +3204,9 @@ class KnowledgeIngestOptions(BaseModel):
 class KnowledgeIngestInput(BaseModel):
     """Extract an uploaded file (the extractor service parses it, the server
     checks what it returns; the server converts a transcript upload, `.vtt` or
-    `.transcript.json`, itself) and publish it as a document revision,
-    asynchronously: the answer names the job, and `knowledge.ingest_status`
-    follows it."""
+    `.transcript.json`, itself, and threads a `.eml` or `.mbox` upload into one
+    document a thread) and publish it as a document revision, asynchronously: the
+    answer names the job, and `knowledge.ingest_status` follows it."""
 
     org: str
     namespace: str
@@ -3216,7 +3216,9 @@ class KnowledgeIngestInput(BaseModel):
     # The document's stable identifier in the namespace; a later ingest of the same
     # source_uri publishes its next revision. A new document is not stored at a
     # `catalog://` address, a catalogue card's, or at an `entity:<kind>/<key>` address, an
-    # entity record's.
+    # entity record's. For a `.eml` or `.mbox` upload, the prefix of each thread
+    # document's address, so the same file ingested again under it rewrites the same
+    # threads.
     source_uri: str
     # Document title; empty takes the upload's file name, or for a `.transcript.json`
     # upload the file's own `title` when it has one. The secret screen masks it and the
@@ -3252,6 +3254,13 @@ class KnowledgeIngestInput(BaseModel):
     session_id: str = Field(default="", max_length=256)
     # `derived`, `external` or `imported` when the content is not the writer's own.
     source_class: str | None = None
+    # For a `.eml` or `.mbox` upload: the mailbox the mail came from, written as the
+    # threads of the mail source `mail_source`, which must name it. Without it, each
+    # thread one of the caller's verified addresses sent or received is written as the
+    # caller's own, which only the caller reads.
+    mailbox: str = Field(default="", max_length=320)
+    # The name of the mail source that names `mailbox`; required with `mailbox`.
+    mail_source: str = Field(default="", max_length=200)
     # Re-extract this live document from its stored original to check it for hidden text, in
     # place of an upload: nothing is published when the extracted text differs from the live
     # revision (the job fails `text_changed`). Writer role; for loom docs recheck-hidden.
@@ -3268,7 +3277,7 @@ class KnowledgeIngestOutput(BaseModel):
     source_uri: str
     namespace: str = ""
     # Arguments sent that have no effect on this upload (`transcription` on a file that
-    # is not audio or video).
+    # is not audio or video, `mailbox` and `mail_source` on a file that is not mail).
     ignored_args: list[str] = Field(default_factory=list)
 
 
@@ -3312,7 +3321,10 @@ class KnowledgeIngestStatusOutput(AudienceEcho):
     error_message: str = ""
     # The format the file was extracted as, empty before extraction.
     format: str = ""
-    # What the extraction covered (unit, total, extracted, failed, lost).
+    # What the extraction covered (unit, total, extracted, failed, lost). A `.eml` or
+    # `.mbox` upload's counts threads, and also `threads` (written or already held),
+    # `not_own` (other people's threads an upload of your own left out) and
+    # `skipped_automated` (threads of automated mail alone).
     coverage: dict[str, Any] | None = None
     # The extractor's warnings about the file.
     warnings: list[str] = Field(default_factory=list)
