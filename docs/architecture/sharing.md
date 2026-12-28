@@ -332,6 +332,9 @@ Under any other audience a read also leaves out:
   live sources' search operations of the namespaces read were searched, and a
   `live.query` call to a source that reads a person's account answers `skipped` with
   reason `audience`;
+- an earlier answer of `memory.ask` (`LOOM_MEMORY_ASK_PRECEDENTS`, or `precedents` in
+  the request): the ask serves no stored answer and stores none, as a stored answer
+  names no audience;
 - the legal hold fields of documents and sources, the holds a source's revocation purge
   names, and the holds the refusal of a write would name (`LEGAL_HOLD`), which a
   namespace's administrators read ([who sees a hold](legal-holds.md#who-sees-a-hold));

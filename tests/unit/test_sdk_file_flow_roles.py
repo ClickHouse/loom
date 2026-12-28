@@ -1082,3 +1082,19 @@ def test_a_lookup_needs_the_argument_named_by_the_operation(
     query = _PARAMETER.replace("body encoding", f"{name} encoding")
     files = {**_PARAMETERS, _DEST: code.replace("content", name)}
     _check(files, query, _ORDER if case == "unchanged" and kind == "keyword" else (), links=_LINK)
+
+
+@pytest.mark.parametrize("path", [_SRC, _DEST])
+def test_an_unrelated_field_does_not_change_a_direct_scaling_import(path: str) -> None:
+    files = dict(_UNITS)
+    files[_DEST] = (
+        files[_DEST]
+        .replace("from parcels import convert", "from .convert import total_items")
+        .replace("convert.total_items", "total_items")
+    )
+    files[path] += """
+class Totals:
+    def __init__(self, total_items):
+        self.total_items = total_items
+"""
+    _check(files, _TOTAL, _ORDER, links=_LINK)
