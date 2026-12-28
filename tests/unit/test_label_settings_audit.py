@@ -49,15 +49,15 @@ SCOPED = {
 
 
 def _read(readable: set[str], stored: str = STORED) -> Any:
-    answered = caller_audit_subject(EVENT, stored, readable_names=frozenset(readable))
+    answered = caller_audit_subject(EVENT, stored, org=ORG, readable_names=frozenset(readable))
     return json.loads(answered)
 
 
 def test_a_reader_of_every_label_namespace_gets_the_row_as_stored() -> None:
     # Byte for byte: no key is added, sorted or spaced again.
-    assert caller_audit_subject(EVENT, STORED, readable_names=frozenset(NAMES)) == STORED
+    assert caller_audit_subject(EVENT, STORED, org=ORG, readable_names=frozenset(NAMES)) == STORED
     more = frozenset({*NAMES, "other"})
-    assert caller_audit_subject(EVENT, STORED, readable_names=more) == STORED
+    assert caller_audit_subject(EVENT, STORED, org=ORG, readable_names=more) == STORED
 
 
 def test_a_label_namespace_the_reader_does_not_read_is_counted_never_named() -> None:
@@ -85,10 +85,10 @@ def test_a_label_namespace_the_reader_does_not_read_is_counted_never_named() -> 
 
 def test_a_reader_of_no_label_namespace_and_the_default_get_the_counts_alone() -> None:
     answers = (
-        caller_audit_subject(EVENT, STORED),
-        caller_audit_subject(EVENT, STORED, readable_names=frozenset({"other"})),
+        caller_audit_subject(EVENT, STORED, org=ORG),
+        caller_audit_subject(EVENT, STORED, org=ORG, readable_names=frozenset({"other"})),
         # The names `code.repos` lists to a caller are not names it reads.
-        caller_audit_subject(EVENT, STORED, listed_namespaces=frozenset(NAMES)),
+        caller_audit_subject(EVENT, STORED, org=ORG, listed_namespaces=frozenset(NAMES)),
     )
     for answered in answers:
         assert json.loads(answered) == {
@@ -132,13 +132,13 @@ def test_a_change_that_names_no_label_namespace_is_answered_as_stored(
     change: dict[str, Any],
 ) -> None:
     stored = json.dumps({"counts": COUNTS, **change})
-    assert caller_audit_subject(EVENT, stored) == stored
+    assert caller_audit_subject(EVENT, stored, org=ORG) == stored
 
 
 @pytest.mark.parametrize("stored", ["not json", "[1, 2]", '"legal"', "", "null"])
 def test_a_subject_that_is_not_an_object_is_withheld_whole(stored: str) -> None:
     for readable in (frozenset(), frozenset(NAMES)):
-        assert caller_audit_subject(EVENT, stored, readable_names=readable) == "{}"
+        assert caller_audit_subject(EVENT, stored, org=ORG, readable_names=readable) == "{}"
 
 
 @pytest.mark.parametrize("side", ['["legal"]', '"legal"', "null", "7"])
@@ -147,7 +147,7 @@ def test_a_subject_whose_side_is_not_an_object_is_withheld_whole(side: str) -> N
         f'{{"from": {side}, "to": {{"default_label": ["legal"]}}}}',
         f'{{"from": {{"default_label": ["legal"]}}, "to": {side}}}',
     ):
-        assert caller_audit_subject(EVENT, stored, readable_names=frozenset(NAMES)) == "{}"
+        assert caller_audit_subject(EVENT, stored, org=ORG, readable_names=frozenset(NAMES)) == "{}"
 
 
 def test_a_label_of_another_shape_names_only_what_the_reader_reads() -> None:
@@ -169,8 +169,8 @@ def test_a_label_of_another_shape_names_only_what_the_reader_reads() -> None:
 
 
 def test_another_event_naming_the_same_fields_is_answered_as_stored() -> None:
-    assert caller_audit_subject("memory.set", STORED) == STORED
-    assert caller_audit_subject("memory.set", "not json") == "not json"
+    assert caller_audit_subject("memory.set", STORED, org=ORG) == STORED
+    assert caller_audit_subject("memory.set", "not json", org=ORG) == "not json"
 
 
 async def test_the_row_the_writer_stores_is_the_row_a_reader_is_scoped(
@@ -201,7 +201,7 @@ async def test_the_row_the_writer_stores_is_the_row_a_reader_is_scoped(
     [(event, subject)] = emitted
     assert event == EVENT
     stored = json.dumps(subject)
-    assert caller_audit_subject(event, stored, readable_names=frozenset(NAMES)) == stored
+    assert caller_audit_subject(event, stored, org=ORG, readable_names=frozenset(NAMES)) == stored
     assert _read({"legal"}, stored) == {
         "from": {
             "default_label": ["legal"],

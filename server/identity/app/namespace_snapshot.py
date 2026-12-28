@@ -37,7 +37,7 @@ from server.identity.store import grants as grants_repo
 from server.identity.store import namespaces as namespaces_repo
 from server.memory.app import blacklist_guard
 from server.memory.app import snapshot_rows as memory_snapshot
-from server.memory.app.copy_rule_audit import audit_names
+from server.memory.app.copy_rule_audit import audit_names, held_names_shown
 from server.memory.app.namespace_types import declared_row
 from server.memory.app.provenance import writer_actor
 from server.memory.app.review_routes import refuse_non_person
@@ -142,19 +142,26 @@ async def handle_namespace_snapshot(
     # tail alike, with one check per source: for any other caller the row carries no
     # lineage, and a restore stores it as an uncopied row. The same check decides which
     # namespaces of a changed default label the tail names, whether it names the other
-    # end of a document move, and which namespaces a declassification dropped. A
-    # restricted namespace the caller reads is recorded as one the op named, as
-    # `audit.list` and `erasure.export` record it: a lineage or any of those rows can
-    # name it.
+    # end of a document move, the namespace an earlier restore's snapshot was taken from
+    # or the namespace of a forked procedure's original, and which namespaces a
+    # declassification dropped. A restricted namespace the caller reads is recorded as
+    # one the op named, as `audit.list` and `erasure.export` record it: a lineage or any
+    # of those rows can name it.
     named = await named_namespaces(
         input.org,
         [
             *(m.cross_promoted_from_namespace for m in [*memories, *labelled]),
-            *(name for event, subject in events for name in audit_names(event, subject)),
+            *(name for event, subject in events for name in audit_names(event, subject, input.org)),
         ],
         op="namespace.snapshot",
         transport="op",
     )
+    # The namespaces an account's, a token's or a consent's row lists as held are answered
+    # by the caller's read of the whole org, as `audit.list` and `erasure.export` answer
+    # them, beside the snapshot's own namespace, which its caller reads: for the tail
+    # alone, since a lineage is named by the viewer check.
+    held = await held_names_shown(input.org, events, op="namespace.snapshot")
+    told = named | held | {input.namespace}
     for m in [*memories, *labelled]:
         if m.cross_promoted_from_namespace and m.cross_promoted_from_namespace not in named:
             m.cross_promoted_from_namespace = m.cross_promoted_from_memory_id = ""
@@ -171,7 +178,7 @@ async def handle_namespace_snapshot(
             # caller: the tail leaves the server inside the snapshot, a file read later by
             # people no scope check saw.
             subject_json=caller_audit_subject(
-                event, subject, readable_names=named, withhold_items=True
+                event, subject, org=input.org, readable_names=told, withhold_items=True
             ),
         )
         for a, (event, subject) in zip(audit_rows, events, strict=True)
@@ -229,6 +236,23 @@ async def handle_namespace_snapshot(
         grants=grants,
         audit_tail=audit_tail,
     )
+
+
+def restore_audit_namespace(input: NamespaceRestoreInput, _response: Any) -> str:
+    """A restore's own audit row is filed under the target: a row is listed to the
+    readers of the namespace it is filed under, and the target is the one namespace the
+    gate admits the call in."""
+    return input.target_namespace
+
+
+def restore_audit_subject(input: NamespaceRestoreInput, _response: Any) -> dict[str, Any]:
+    """What a restore's own audit row records: the call as `audit.input_subject` shapes
+    it, less the org and the namespace its payload says it was taken from. The row the
+    handler writes under the target holds those two, in the fields a reader is answered
+    by who reads the namespace (`audit_naming.RESTORE_EVENT`)."""
+    subject = audit.input_subject(input)
+    kept = {k: v for k, v in subject["payload"].items() if k not in ("org", "source_namespace")}
+    return {**subject, "payload": kept}
 
 
 class _Restored(NamedTuple):
@@ -306,7 +330,6 @@ async def _write_target_row(
     """The restore's namespace row: a soft-deleted target reactivated, a missing one created
     for `caller`."""
     ch = get_client()
-    payload = input.payload
     if existing is not None and not bool(existing.get("active", False)):
         # A reactivated account's row of the router's email-to-org index, before it.
         reactivated = {**existing, "active": True, "updated_at": now}
@@ -332,7 +355,9 @@ async def _write_target_row(
         "org": input.org,
         "namespace": input.target_namespace,
         "owner_email": caller,
-        "description": f"Restored from {payload.org}/{payload.source_namespace}",
+        # Every member of the target reads it, so it says nothing of where the payload
+        # was taken: the restore's audit row names that, to a reader of it.
+        "description": "Restored from a snapshot",
         "tags": [],
         "active": True,
         "conflict_threshold": None,
@@ -367,7 +392,8 @@ async def handle_namespace_restore(
     """Apply a snapshot's payload to a target namespace. The target is
     auto-created if missing and the caller (a delegated token: the account
     that created it) becomes its admin; a collection is refused. One
-    provenance audit row records the source snapshot_id + namespace."""
+    provenance audit row records the source snapshot_id + namespace, which its readers
+    get by who reads that namespace (`audit_naming.NAMING_EVENTS`)."""
     import time as _time
 
     from server.observability import audit as _audit
@@ -510,7 +536,9 @@ async def handle_namespace_restore(
         counts["grants_expired"] = expired
 
     # The replay check reads this row: written strictly, so a restore that fails here is
-    # retried, not taken for done.
+    # retried, not taken for done. The payload is its caller's, and so is what it says of
+    # where it was taken: a reader of the row is answered the namespace only when it
+    # reads it, and one of another org never (`audit_naming.RESTORE_EVENT`).
     await _audit.emit_strict(
         event_type="namespace.restore",
         org=input.org,
