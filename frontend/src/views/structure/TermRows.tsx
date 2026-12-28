@@ -280,12 +280,14 @@ export const TermRow = memo(function TermRow({
           },
         ]
       : []),
-    // The namespace's copy of a decision relation's fields, dropped with a follow when it is
-    // shadowed.
+    // The scope's copy of a decision relation's fields, dropped with a follow when it is
+    // shadowed: at the org scope the copy is the org layer's.
     ...(reserved && e.shadowed
       ? [
           {
-            label: docsText("ui.structure.relation_drop_copy"),
+            label: isOrgScope(scope)
+              ? docsText("ui.structure.relation_drop_copy_org", { org: scope.org })
+              : docsText("ui.structure.relation_drop_copy"),
             danger: true,
             reason: inheritedReason,
             disabled: busy,

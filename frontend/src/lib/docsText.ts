@@ -767,6 +767,8 @@ export const DOCS_TEXT = {
   "ui.structure.relation_alias_shadowed":
     "Links read {spellings} as one of Loom's decision relations, not as this one. Edit this relation to give it another inverse or alias.",
   "ui.structure.relation_drop_copy": "Drop this namespace's copy",
+  // The org scope's: the copy is the org layer's.
+  "ui.structure.relation_drop_copy_org": "Drop org {org}'s copy",
   "ui.structure.relation_drop_copy_title": "Drop this namespace's copy of {name}?",
   "ui.structure.relation_drop_copy_body":
     "Links already ignore it. The copy's description and memory-facts use stay in this namespace.",
@@ -774,6 +776,7 @@ export const DOCS_TEXT = {
   "ui.structure.relation_drop_copy_body_org":
     "Links already ignore it. The copy's description and memory-facts use stay in org {org}.",
   "ui.structure.relation_dropped_copy": "Dropped this namespace's copy of {name}",
+  "ui.structure.relation_dropped_copy_org": "Dropped org {org}'s copy of {name}",
   "ui.structure.title_add": "Add term",
   "ui.structure.title_edit": "{kind} {name}",
   "ui.structure.kind": "Kind",
@@ -990,7 +993,7 @@ export const DOCS_TEXT = {
     "{file} is {size} MiB; the limit is {limit} MiB. Split it into parts and apply each without retiring terms not in the file, or each with its own earlier version.",
   "ui.structure.review.base_too_large":
     "{file} is {size} MiB; the limit is {limit} MiB. Pick an earlier version that holds only the terms the file holds.",
-  "ui.structure.review.file_busy_retrying": "Too many file checks in {namespace} right now; trying again in {s} s",
+  "ui.structure.review.file_busy_retrying": "Too many file checks in {namespace} right now; trying again in {s} s.",
   "ui.structure.review.file_busy": "Too many file checks in {namespace} right now; try again in {s} s",
   "ui.structure.review.plan_failed": "Could not check the file.",
   // After a re-plan that failed, following the sentence of the plan still shown: the controls
@@ -998,8 +1001,8 @@ export const DOCS_TEXT = {
   "ui.structure.review.plan_kept": "The options are back to those of this preview.",
   "ui.structure.review.apply_failed": "Could not apply the file.",
   "ui.structure.review.retry": "Retry",
-  "ui.structure.review.changed_since": "{n} terms changed in Loom after this preview",
-  "ui.structure.review.changed_since_one": "1 term changed in Loom after this preview",
+  "ui.structure.review.changed_since": "{n} terms changed in Loom after this preview.",
+  "ui.structure.review.changed_since_one": "1 term changed in Loom after this preview.",
   "ui.structure.review.applied": "Applied {n} changes.",
   "ui.structure.review.applied_one": "Applied 1 change.",
   "ui.structure.review.applied_used": "Extraction uses the new terms within a minute.",

@@ -98,7 +98,7 @@ export function confirmReach(
 /**
  * Whether a row action on the term `name`, or its Undo, goes ahead. At the org scope the
  * change reaches every namespace that inherits the term: its dry run (`preview`) says
- * where, and the person confirms that (`confirmReach`), after `lead`. In a namespace it
+ * where, and the person confirms that (`confirmReach`), after `ask.lead`. In a namespace it
  * reaches no other one and goes ahead unasked, with no dry run. A dry run refuses as the
  * change would, so a refusal, like any other failure, throws before anything is asked, for
  * the caller to say as it says the change's own. `checking` is told when the dry run
@@ -110,12 +110,12 @@ export async function reachConfirmed(
   action: ReachAction,
   preview: () => Promise<DryRun>,
   checking: (on: boolean) => void = () => {},
-  { lead, danger }: ReachLead = {},
+  ask: ReachLead = {},
 ): Promise<boolean> {
   if (!isOrgScope(scope)) return true;
   checking(true);
   const answer = await preview().finally(() => checking(false));
-  return confirmReach(name, answer, action, scopeWords(scope), { lead, danger });
+  return confirmReach(name, answer, action, scopeWords(scope), ask);
 }
 
 /** The confirm of an org-scope change of several terms in one apply, from the reach of its
