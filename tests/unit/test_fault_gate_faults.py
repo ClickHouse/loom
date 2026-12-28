@@ -5,6 +5,7 @@ the only entry of a table's log has not caught up."""
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 import threading
 from types import SimpleNamespace
@@ -178,3 +179,19 @@ async def test_the_hosted_f4_wait_leaves_failed_erasures_to_the_oracle(
     await hosted.HostedRunner.wait_f4_done(runner("failed", "failed"))
     with pytest.raises(GateError, match="2 erasures open"):
         await hosted.HostedRunner.wait_f4_done(runner("failed", "in_progress"))
+
+
+async def test_an_erasure_that_was_never_sent_ends_the_f4_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its saga is open for ever, so the wait names the error instead of timing out."""
+
+    async def unsent() -> None:
+        raise ModuleNotFoundError("no SDK")
+
+    for wait in (Runner.wait_f4_done, hosted.HostedRunner.wait_f4_done):
+        runner: Any = _wait(monkeypatch, org_deletions.DONE, "in_progress")
+        runner.background.append(asyncio.create_task(unsent()))
+        await asyncio.wait(runner.background)
+        with pytest.raises(GateError, match="an erasure stopped: .*no SDK"):
+            await wait(runner)

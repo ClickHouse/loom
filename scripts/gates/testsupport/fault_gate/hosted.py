@@ -884,6 +884,7 @@ class HostedRunner(Runner):
     async def wait_f4_done(self) -> None:
         end = time.monotonic() + 3000
         while pending := [e for e in self.wl.ledger.erasures if e.open()]:
+            self.check_background()
             if time.monotonic() > end:
                 if all(e.state == "failed" for e in pending):
                     return  # the oracle reports each as an I2 violation
