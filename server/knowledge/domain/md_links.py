@@ -13,7 +13,7 @@ from __future__ import annotations
 import posixpath
 import re
 from bisect import bisect_left, bisect_right
-from collections import defaultdict
+from collections import defaultdict, deque
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from urllib.parse import unquote
@@ -32,13 +32,18 @@ KNOWLEDGE_PREFIX = "knowledge:"
 _SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:")
 # An address with a host: its scheme and host, then its path up to a query or fragment.
 _URL = re.compile(r"(?P<root>[A-Za-z][A-Za-z0-9+.-]*://[^/?#]*)(?P<path>[^?#]*)")
+# Backslash escapes a delimiter in any of the three forms of a link title.
+_TITLE = r"""(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\((?:\\.|[^()\\\n])*\))"""
 _INLINE = re.compile(
     r"(!?)\[(?:[^\[\]\n]|\[[^\[\]\n]*\])*\]"  # text, one nested [..] allowed
     r"\(\s*(<[^<>\n]*>|[^\s()<>]+(?:\([^\s()<>]*\)[^\s()<>]*)*)"  # target, balanced (..) inside
-    r"(?:\s+(?:\"[^\"\n]*\"|'[^'\n]*'|\([^()\n]*\)))?\s*\)"  # optional title
+    rf"(?:\s+{_TITLE})?\s*\)"
 )
-# A destination that opens with `<` closes with `>`, else the line defines no link.
-_REFERENCE = re.compile(r"^ {0,3}\[(?!\^)([^\]\n]+)\]:[ \t]*(<[^<>\n]*>|[^<\s]\S*)")
+# A definition occupies a whole line. A title may itself look like a link.
+_REFERENCE = re.compile(
+    r"^ {0,3}\[(?!\^)([^\]\n]+)\]:[ \t]*(<[^<>\n]*>|[^<\s]\S*)"
+    rf"(?:[ \t]+{_TITLE})?\s*$"
+)
 _TICKS = re.compile(r"`+")
 # What the scan for hidden spans stops at: a backslash with the character it escapes, a
 # backtick run, a comment's `<!--`.
@@ -231,13 +236,13 @@ def _paragraphs(lines: Iterable[Line]) -> Iterator[list[Line]]:
 
 
 def _destinations(run: Sequence[Line]) -> Iterator[tuple[int, int]]:
-    """Offsets of destinations and titles within a paragraph, including those of images."""
+    """Reference definitions and inline destinations and titles, including those of images."""
     for _, offset, line in run:
         if "[" not in line:
             continue
         base = offset - run[0][1]
-        if ref := _REFERENCE.match(line):
-            yield base + ref.start(2), base + len(line)
+        if _REFERENCE.fullmatch(line):
+            yield base, base + len(line)
         else:
             for link in _INLINE.finditer(line):
                 yield base + link.start(2), base + link.end()
@@ -254,7 +259,7 @@ def _hidden_spans(run: Sequence[Line]) -> Iterator[tuple[int, int]]:
         return
     destinations = _destinations(run)
     dest = next(destinations, None)
-    runs: defaultdict[int, list[int]] = defaultdict(list)  # length -> starts, in order
+    runs: defaultdict[int, deque[int]] = defaultdict(deque)  # length -> starts, in order
     for m in _TICKS.finditer(text):
         runs[m.end() - m.start()].append(m.start())
     pos = 0
@@ -275,8 +280,9 @@ def _hidden_spans(run: Sequence[Line]) -> Iterator[tuple[int, int]]:
         elif mark[0][0] == "`":
             size = pos - start
             starts = runs[size]
-            i = bisect_left(starts, pos)
-            end = starts[i] + size if i < len(starts) else 0
+            while starts and starts[0] < pos:
+                starts.popleft()
+            end = starts[0] + size if starts else 0
         else:  # an escape: a run after it is one shorter
             continue
         if end:
@@ -316,10 +322,12 @@ def links(
     )
     for line_no, offset, line in prose:
         clean = masked[offset : offset + len(line)]
-        found = [(m.start(), m.group(2)) for m in _INLINE.finditer(clean) if not m.group(1)]
-        # Blanked text before the `[` is no indentation: only blanks as written are.
-        if (ref := _REFERENCE.match(clean)) and not line[: ref.start(1) - 1].strip():
-            found.append((ref.start(), ref.group(2)))
+        # A complete definition takes precedence over link syntax in its title.
+        # Blanking a comment or code span cannot turn prose into a definition.
+        if clean == line and (ref := _REFERENCE.fullmatch(line)):
+            found = [(ref.start(), ref.group(2))]
+        else:
+            found = [(m.start(), m.group(2)) for m in _INLINE.finditer(clean) if not m.group(1)]
         for col, written in found:
             raw = written[1:-1] if written.startswith("<") else written
             t = target(

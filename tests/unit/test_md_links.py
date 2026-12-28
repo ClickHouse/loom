@@ -253,6 +253,20 @@ def test_link_titles_do_not_open_spans(left: str, right: str, title: str) -> Non
     assert _raws(text) == shown == ["a.md", "b.md"]
 
 
+@pytest.mark.parametrize(
+    "title", [r'"Say \"hi\" <!--"', r"'Say \'hi\' <!--'", r"(Say \(hi\) <!--)"]
+)
+def test_escaped_title_delimiters_do_not_hide_the_next_link(title: str) -> None:
+    assert _raws(f"[a](a.md {title})\n[real](r.md) -->") == ["a.md", "r.md"]
+
+
+def test_a_reference_definition_holds_only_its_own_link() -> None:
+    assert _raws('[ref]: a.md "<!-- [bad](bad.md) -->"\n\nText [ref].') == ["a.md"]
+    assert _raws('[ref]: a.md "`[bad](bad.md)`"') == ["a.md"]
+    assert _raws("[a `]: b.md\n[x](x.md)\n`") == ["b.md", "x.md"]
+    assert _raws("[Note]: example <!-- [bad](bad.md) -->") == []
+
+
 def test_a_span_opened_before_an_apparent_link_can_end_in_its_title() -> None:
     assert _raws('a ` [x](x.md "end `") [y](y.md)') == ["y.md"]
 
