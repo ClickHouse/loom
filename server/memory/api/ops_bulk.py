@@ -46,6 +46,7 @@ memory_append_batch = Operation(
     idempotent=True,
     required_role=Role.WRITER,
     audit=False,  # Each committed revision carries its hash-only audit row.
+    per_item_only=True,
 )
 
 

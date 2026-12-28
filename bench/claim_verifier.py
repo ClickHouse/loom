@@ -41,9 +41,10 @@ bench/judge_configs.py names for it, from building the prompts to reading the re
     PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py run --spec SPEC \\
         --items ITEMS --answers ANSWERS --max-spend-usd USD --out DIR
     PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py gate --spec SPEC \\
-        --items ITEMS --judgments DIR/judgments.jsonl --a ARM --b ARM [--by cohort]
+        --items ITEMS --judgments DIR/judgments.jsonl --a ARM --b ARM [--by cohort] \\
+        [--from-run RUN]
     PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py answers --from-run RUN \\
-        --out ANSWERS
+        --items ITEMS --out ANSWERS
     PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py suite-body \\
         --judgments DIR/judgments.jsonl --suite NAME --revision N --content-sha256 HEX \\
         (--memory-key KEY | --source-uri URI) --model MODEL --out results.json
@@ -58,7 +59,9 @@ of that half, which the trust snapshot reads. Each answer is judged in one of th
 judge, for `loom suites submit`. `gate --by cohort` adds each cohort's gate after the
 pooled one; a cohort of fewer than goal_report's `min_units` items is reported, never
 gated, and only the pooled verdict sets the exit code. `answers` writes the answers of a
-`read_surface.py run` folder as `--answers` lines, from its trials and transcripts.
+`read_surface.py run` folder as `--answers` lines, from its trials and transcripts,
+leaving out the trials of an item whose gold no person wrote or verified; `gate
+--from-run` counts the run's trials that broke before an answer as broken runs.
 """
 
 from __future__ import annotations
@@ -465,6 +468,16 @@ def gold_evidence(item: Item) -> list[GoldEvidence]:
     return out
 
 
+def gold_refusal(item: Item) -> str:
+    """Why an answer to the item cannot be judged ("" when it can): no person wrote or
+    verified its gold, or that gold has no evidence or nothing to check an answer against."""
+    try:
+        require_people_gold([{"id": item.id, "gold": item.gold}])
+    except GoldProvenanceError as e:
+        return str(e)
+    return ""
+
+
 class AnswerRow(_Strict):
     answer_id: str = Field(pattern=f"^{DECLARED_ID.pattern}$")
     item_id: str = Field(min_length=1, max_length=128)
@@ -506,17 +519,38 @@ def read_answers(path: Path) -> list[AnswerRow]:
     return out
 
 
-def run_answers(folder: Path) -> tuple[list[AnswerRow], list[TrialRecord]]:
-    """A read-surface run folder's answers as `--answers` rows, and apart the trials that
-    broke before an answer. A trial only the run's label judge could not grade answered,
-    so it is a row. Its models are the plan's model, the one every request of the run is
-    sent to. ValueError names the file or the trial it cannot read."""
-    model = load_plan(folder / RUN_FILES["plan"]).model
-    rows, broken = [], []
+def run_trials(
+    folder: Path, items: Mapping[str, Item]
+) -> tuple[list[TrialRecord], list[TrialRecord], dict[str, str]]:
+    """A read-surface run folder's trials as the claim verifier reads them: those that
+    answered, those that broke before an answer, and by item why none of an item's trials
+    is judged (`gold_refusal`). A trial only the run's label judge could not grade
+    answered. ValueError names the file it cannot read, or a trial whose item `items`
+    lacks."""
+    refusals = {item.id: gold_refusal(item) for item in items.values()}
+    answered, broken, unjudged = [], [], {}
     for t in read_jsonl(folder / RUN_FILES["trials"], TrialRecord):
-        if t.broken and t.broken != JUDGE_FAILURE:
+        if t.case_id not in refusals:
+            raise ValueError(f"trial {t.prompt_id}: item {t.case_id} is not in --items")
+        if refusals[t.case_id]:
+            unjudged[t.case_id] = refusals[t.case_id]
+        elif t.broken and t.broken != JUDGE_FAILURE:
             broken.append(t)
-            continue
+        else:
+            answered.append(t)
+    return answered, broken, unjudged
+
+
+def run_answers(
+    folder: Path, items: Mapping[str, Item]
+) -> tuple[list[AnswerRow], list[TrialRecord], dict[str, str]]:
+    """The answered trials of `run_trials` as `--answers` rows, with its broken trials and
+    unjudged items. Each row's models are the plan's model, the one every request of the
+    run is sent to. ValueError names the file or the trial it cannot read."""
+    model = load_plan(folder / RUN_FILES["plan"]).model
+    answered, broken, unjudged = run_trials(folder, items)
+    rows = []
+    for t in answered:
         path = folder / RUN_FILES["transcripts"] / f"{t.prompt_id}.json"
         answer = _transcript_answer(path)
         if sha256_text(answer) != t.answer_sha256:
@@ -537,7 +571,7 @@ def run_answers(folder: Path) -> tuple[list[AnswerRow], list[TrialRecord]]:
             )
         except ValidationError as e:
             raise ValueError(f"trial {t.prompt_id}: {e}") from e
-    return rows, broken
+    return rows, broken, unjudged
 
 
 def _transcript_answer(path: Path) -> str:
@@ -1516,13 +1550,14 @@ def judgment_row(
 
 
 def input_lines(items: Mapping[str, Item], answers: Sequence[AnswerRow]) -> list[str]:
-    """Items whose gold no person wrote or verified, and answers the run cannot judge."""
-    lines = []
-    for item in items.values():
-        try:
-            require_people_gold([{"id": item.id, "gold": item.gold}])
-        except GoldProvenanceError as e:
-            lines.append(f"items: {e}")
+    """Answered items whose gold no person wrote or verified, and answers the run cannot
+    judge. An item no answer names is not judged, so its gold is not read."""
+    named = {a.item_id for a in answers}
+    lines = [
+        f"items: {why}"
+        for item in items.values()
+        if item.id in named and (why := gold_refusal(item))
+    ]
     seen: set[str] = set()
     answered: set[tuple[str, str, int]] = set()
     for a in answers:
@@ -1965,9 +2000,10 @@ def _refuse_judged_twice(path: str, rows_of: Mapping[str, Sequence[Mapping[str, 
 
 def gate(args: argparse.Namespace) -> int:
     """`gate`: arm B against arm A over one judgments file of one judge, under its trust
-    snapshot. ERROR answers are broken runs of their arm, never WRONG. Rows of other arms
-    are not compared. `--by cohort` adds each cohort's gate after the pooled one, whose
-    verdict alone sets the exit code."""
+    snapshot and the few-cluster rule. ERROR answers, and with `--from-run` the run's
+    trials that broke before an answer, are broken runs of their arm, never WRONG. Rows of
+    other arms are not compared. `--by cohort` adds each cohort's gate after the pooled
+    one, whose verdict alone sets the exit code."""
     try:
         rows = [row for _, row in _jsonl(Path(args.judgments))]
         rows_of = {arm: [r for r in rows if r.get("arm") == arm] for arm in (args.a, args.b)}
@@ -1993,7 +2029,9 @@ def gate(args: argparse.Namespace) -> int:
             raise ValueError(
                 f"{args.judgments} was judged by {judged}; --spec and --scoring describe {fp}"
             )
-        gold = _gold_of(read_items(Path(args.items)), {str(r["item_id"]) for r in compared})
+        items = read_items(Path(args.items))
+        gold = _gold_of(items, {str(r["item_id"]) for r in compared})
+        receipts = run_trials(Path(args.from_run), items)[1] if args.from_run else []
         ctx = judge_context(
             args,
             fingerprint=judged,
@@ -2005,10 +2043,10 @@ def gate(args: argparse.Namespace) -> int:
         )
     except (OSError, ValueError) as e:
         return _refused([str(e)])
-    result = _paired(args, rows_of, ctx)
+    result = _paired(args, rows_of, ctx, receipts)
     lines = [*result.lines(), *_arm_lines(rows_of, scoring.alpha)]
     if args.by:
-        lines += _cohort_lines(args, rows_of, ctx)
+        lines += _cohort_lines(args, rows_of, ctx, receipts)
     print("\n".join(lines))
     return GATE_EXIT[result.verdict]
 
@@ -2017,16 +2055,20 @@ def _paired(
     args: argparse.Namespace,
     rows_of: Mapping[str, Sequence[Mapping[str, Any]]],
     judge: JudgeContext,
+    receipts: Sequence[TrialRecord],
     *,
-    confirm_few_clusters: int = 0,
+    confirm_few_clusters: int = FEW_CLUSTERS,
 ) -> GateResult | WithheldResult:
     """Arm B against arm A over `rows_of`, an answer keyed by its item and trial and
-    clustered by its item. ERROR answers are broken runs of their arm."""
+    clustered by its item, under the few-cluster rule unless `confirm_few_clusters` is 0.
+    ERROR answers and the `receipts`, trials that broke before an answer, are broken runs
+    of their arm."""
     a, b = (rows_of[arm] for arm in (args.a, args.b))
     labels = [{(r["item_id"], r["trial"]): list(r["repeat_labels"]) for r in g} for g in (a, b)]
     broken = [
-        {(r["item_id"], r["trial"]): r["reason"] for r in g if r["label"] == "ERROR"}
-        for g in (a, b)
+        {(t.case_id, t.trial): t.broken for t in receipts if t.arm == arm}
+        | {(r["item_id"], r["trial"]): r["reason"] for r in rows_of[arm] if r["label"] == "ERROR"}
+        for arm in (args.a, args.b)
     ]
     return gate_from_args(
         args,
@@ -2044,36 +2086,44 @@ def _cohort_lines(
     args: argparse.Namespace,
     rows_of: Mapping[str, Sequence[Mapping[str, Any]]],
     judge: JudgeContext,
+    receipts: Sequence[TrialRecord],
 ) -> list[str]:
     """`--by cohort`: the gate of each cohort of the judgments, under the pooled gate's
-    judge and the few-cluster rule. A cohort of fewer than `RULES.min_units` items is
-    reported, never gated: it prints its interval and no verdict. No cohort changes the
+    judge and the few-cluster rule, with the receipts of the cohort's items. A cohort of
+    fewer than `RULES.min_units` items is reported, never gated: it prints its gate's lines
+    without a verdict, so the rule, which confirms a verdict, is off. No cohort changes the
     exit code, which the pooled verdict sets."""
     lines = ["by cohort, beside the pooled verdict, which alone sets the exit code:"]
     for cohort in sorted({str(r["cohort"]) for g in rows_of.values() for r in g}):
         of = {arm: [r for r in g if str(r["cohort"]) == cohort] for arm, g in rows_of.items()}
-        items = len({r["item_id"] for g in of.values() for r in g})
-        result = _paired(args, of, judge, confirm_few_clusters=FEW_CLUSTERS)
-        if items >= RULES.min_units:
-            lines += [f"cohort {cohort}: {items} items, gated"]
-            lines += [f"  {line}" for line in result.lines()]
+        item_ids = {r["item_id"] for g in of.values() for r in g}
+        gated = len(item_ids) >= RULES.min_units
+        result = _paired(
+            args,
+            of,
+            judge,
+            [t for t in receipts if t.case_id in item_ids],
+            confirm_few_clusters=FEW_CLUSTERS if gated else 0,
+        )
+        if gated:
+            lines.append(f"cohort {cohort}: {len(item_ids)} items, gated")
         else:
-            lines += [
-                f"cohort {cohort}: {items} items, below {RULES.min_units}: reported, not gated",
-                f"  {_reported(result)}",
-            ]
+            lines.append(
+                f"cohort {cohort}: {len(item_ids)} items, below {RULES.min_units}: reported, "
+                "not gated"
+            )
+        lines += [f"  {line}" for line in (result.lines() if gated else _reported(result))]
     return lines
 
 
-def _reported(result: GateResult | WithheldResult) -> str:
-    """A reported cohort's interval, or why it has none."""
+def _reported(result: GateResult | WithheldResult) -> list[str]:
+    """A reported cohort's gate lines without the verdict: its run health and its interval,
+    observed and, under a trust snapshot of the judge, judge-calibrated; or why it has
+    none."""
+    lines = [line for line in result.lines() if not line.lstrip().startswith("VERDICT")]
     if isinstance(result, WithheldResult):
-        return f"reported: no interval, withheld — {result.reason}"
-    return (
-        f"reported: n={result.n} accuracy A {100 * result.accuracy_a:.2f}  "
-        f"B {100 * result.accuracy_b:.2f}  delta {result.delta_pp:+.2f} pp  "
-        f"95% CI [{result.lb_pp:+.2f}, {result.ub_pp:+.2f}]"
-    )
+        lines.append(f"no interval: withheld — {result.reason}")
+    return lines
 
 
 def _trial_rule(answers_per_item: Collection[int]) -> str:
@@ -2130,7 +2180,9 @@ def suite_body(args: argparse.Namespace) -> int:
             "judge": judge,
         },
     }
-    Path(args.out).write_text(json.dumps(body, indent=1) + "\n", encoding="utf-8")
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(body, indent=1) + "\n", encoding="utf-8")
     counts = Counter(o["candidate"] for o in outcomes)
     print(
         f"wrote {args.out}: {len(outcomes)} cases, {counts['pass']} pass, {counts['fail']} fail, "
@@ -2141,18 +2193,27 @@ def suite_body(args: argparse.Namespace) -> int:
 
 
 def answers(args: argparse.Namespace) -> int:
-    """`answers`: a read-surface run folder's answers as an `--answers` file, with the
-    trials that broke before an answer listed apart. Nothing is written when a file of the
-    folder cannot be read or a transcript does not hold its trial's answer."""
+    """`answers`: a read-surface run folder's answers as an `--answers` file. The trials
+    that broke before an answer and the items whose answers cannot be judged are listed
+    apart. Nothing is written when a file cannot be read, a trial's item is not in
+    `--items`, or a trial's answer is not an `--answers` line."""
     try:
-        rows, broken = run_answers(Path(args.from_run))
+        items = read_items(Path(args.items))
+    except (OSError, ValueError) as e:
+        return _refused([str(e)])
+    try:
+        rows, broken, unjudged = run_answers(Path(args.from_run), items)
     except ValueError as e:
         return _refused([f"{args.from_run}: {e}"])
-    Path(args.out).write_text(
-        "".join(row.model_dump_json() + "\n" for row in rows), encoding="utf-8"
-    )
-    lines = [f"wrote {args.out}: {len(rows)} answers; broken trials left out: {len(broken)}"]
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("".join(row.model_dump_json() + "\n" for row in rows), encoding="utf-8")
+    lines = [
+        f"wrote {out}: {len(rows)} answers; broken trials left out: {len(broken)}; "
+        f"items not judged: {len(unjudged)}"
+    ]
     lines += [f"  arm {t.arm} item {t.case_id} trial {t.trial}: {t.broken}" for t in broken]
+    lines += [f"  {why}" for _, why in sorted(unjudged.items())]
     print("\n".join(lines))
     return 0
 
@@ -2281,10 +2342,22 @@ def _parser() -> argparse.ArgumentParser:
         f"{RULES.min_units} items prints its interval as reported, and only the pooled "
         "verdict sets the exit code",
     )
+    g.add_argument(
+        "--from-run",
+        default="",
+        help="the read_surface.py run folder the answers came from: its trials that broke "
+        "before an answer are broken runs of their arm",
+    )
     add_gate_arguments(g, repeats=False, credit=False, verdict=False)  # it prints the verdict
     _suite_body_parser(sub)
     a = sub.add_parser("answers", help="write a read_surface.py run's answers as --answers")
     a.add_argument("--from-run", required=True, help="the read_surface.py run folder")
+    a.add_argument(
+        "--items",
+        required=True,
+        help="the run's items: the trials of an item whose gold no person wrote or verified "
+        "are left out",
+    )
     a.add_argument("--out", required=True, help="the JSONL file the answers are written to")
     return ap
 

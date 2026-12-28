@@ -27,7 +27,7 @@ from server.core.label_scope import ItemRef
 from server.memory.app.extract import handler as X
 from server.memory.app.labels import Attribution
 from server.memory.domain import review_policy
-from server.memory.domain.labels import Claims, ItemEntry, ItemEvidence, principal_of
+from server.memory.domain.labels import Claims, ItemEntry, ItemEvidence, LabelSet, principal_of
 from server.memory.domain.review_policy import NamespaceRules
 from server.memory.domain.run_reads import BeginRow
 from server.memory.store import review_gate
@@ -46,6 +46,12 @@ def _answered(e: LoomServerError) -> dict[str, Any]:
     idempotent = memory_set_from_messages.idempotent
     body: dict[str, Any] = handler_failure_detail(e.to_detail(), e.status_code, idempotent)
     return body
+
+
+def _attribution(apart: bool, user_id: str) -> Attribution:
+    """What `labels.attribution_of` answers for a call whose facts are stored apart, under
+    `user_id`, with a label that carries an item set, or for one whose facts are not."""
+    return Attribution(LabelSet((), (), "person", "person", item_set_id=int(apart)), user_id)
 
 
 def _waiting(answer: bool, asked: list[tuple[str, ...]] | None = None) -> Any:
@@ -71,7 +77,7 @@ async def test_a_request_per_item_reads_attribute_is_served_inline(
     _set(monkeypatch, "supportbot")
 
     async def attribute(ctx: Any) -> Attribution:
-        return Attribution(attributed, "p1")  # kept under its person
+        return _attribution(attributed, "p1")  # kept under its person
 
     async def _enqueue(inp: Any, *, scope: Any, rule_agent: str = "") -> str:
         return "q-1"
@@ -221,7 +227,7 @@ async def test_an_attributed_capture_held_for_review_is_refused_before_anything_
     first."""
 
     async def attributed(_ctx: Any) -> Attribution:
-        return Attribution(True, "-")
+        return _attribution(True, "-")
 
     async def own(*_: Any) -> bool:
         return True
@@ -256,7 +262,7 @@ async def test_an_attributed_capture_the_review_rule_holds_is_refused_before_any
     is extracted in the request."""
 
     async def attributed(_ctx: Any) -> Attribution:
-        return Attribution(True, stored_under)
+        return _attribution(True, stored_under)
 
     async def read(_ch: Any, _org: str, namespaces: Any) -> dict[str, NamespaceRules]:
         return {n: NamespaceRules(rule) for n in namespaces}
@@ -291,7 +297,7 @@ async def test_an_attributed_capture_sent_to_the_queue_waits_for_its_session_s_q
     from server.settings import settings
 
     async def attributed(_ctx: Any) -> Attribution:
-        return Attribution(True, "p1")
+        return _attribution(True, "p1")
 
     asked: list[tuple[str, ...]] = []
     ran = _read_before_anything(monkeypatch, ItemEvidence())
@@ -327,7 +333,7 @@ async def test_an_attributed_capture_whose_review_rule_or_queue_is_unread_is_ret
     `retryable: true`."""
 
     async def attributed(_ctx: Any) -> Attribution:
-        return Attribution(True, "-")
+        return _attribution(True, "-")
 
     async def no_rule(_ch: Any, _org: str, namespaces: Any) -> dict[str, NamespaceRules]:
         return {n: NamespaceRules("") for n in namespaces}
@@ -356,7 +362,7 @@ async def test_an_attributed_capture_sent_inline_does_not_ask_the_queue(
     chose to extract it in the request, as an unattributed inline call is."""
 
     async def attributed(_ctx: Any) -> Attribution:
-        return Attribution(True, "p1")
+        return _attribution(True, "p1")
 
     asked: list[tuple[str, ...]] = []
     _read_before_anything(monkeypatch, ItemEvidence())

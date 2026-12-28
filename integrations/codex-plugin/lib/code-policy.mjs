@@ -40,13 +40,14 @@
 // 2.5 s; code.changed_paths 1.5 s and each git call 1.5 s. None runs into the
 // last moments before the caller's deadline.
 //
-// Side effects, all in $TMPDIR: the shared repository cache
+// In $TMPDIR: the shared repository cache
 // (lib/repo-scope.mjs); per-session denial budgets (the read-window cap,
 // symbol greps and each tracker search query's denial) and the whole files
 // whose lookup gave no declarations, with why (sessionStatePath
 // "shunt-cap"); the session's answered calls (sessionStatePath
 // "code-answers"); the committed part of a checkout's local set and the
 // server's changed paths ("code-local", "code-changed"); and the event spool.
+// Doctor reads recent reason counts from a private log under ~/.loom/state.
 
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -59,17 +60,17 @@ import {
   envSwitch,
   git,
   gitToplevel,
+  loomConfig,
   okBody,
   pathUnder,
   planeEnabled,
   postBoundedResult,
   redactHead,
   resolveServerUrl,
+  resolveToken,
 } from "./loom-client.mjs";
 import {
-  DEFAULT_MAX_LINES,
   DEFAULT_OUTLINE_BUDGET,
-  DEFAULT_READ_CAP,
   DEFINITION_KINDS,
   SYMBOL_GREP_DENIALS_PER_SYMBOL,
   UNCOUNTED_LINES,
@@ -81,6 +82,8 @@ import {
   readAnswer,
   readSpan,
   refusalText,
+  shuntLimits,
+  skipNoticeText,
   soleDefinition,
   spendCapBudget,
   symbolAnswer,
@@ -96,9 +99,19 @@ import {
 import { withoutTrailing } from "./end-strip.mjs";
 import { resolveTimeoutMs } from "./hook-bounds.mjs";
 import { lookupDue, readCache } from "./repo-due.mjs";
-import { resolveIndexedRepo, writeCache } from "./repo-scope.mjs";
+import { checkoutRemotes, resolveIndexedRepo, writeCache } from "./repo-scope.mjs";
 import { isCompoundCommand } from "./shell-command.mjs";
-import { readJsonFile, readSessionState, tmpStatePath, writeJsonFile, writeSessionState } from "./tmp-state.mjs";
+import {
+  readJsonFile,
+  readPrivateFile,
+  readSessionState,
+  removeFile,
+  tmpStatePath,
+  writeJsonFile,
+  writePrivateFile,
+  writeSessionState,
+} from "./tmp-state.mjs";
+import { durableStateDir } from "./attention.mjs";
 
 export * from "./code-contract.mjs";
 // A host that runs the policy in its own process (opencode/plugin.mjs) marks
@@ -205,9 +218,22 @@ const LOOKUP_BOUND_MS = 2000;
  *  bounds the git config call. Every request this process makes from here on
  *  names the call's session, prompt and tool call, save the posts of an
  *  inline flush (startInlineFlush), which name none. */
-export function indexedCheckout(call, deadline) {
+function startCheckout(call, deadline) {
   if (!checkouts.has(call)) checkouts.set(call, lookUpCheckout(call, deadline));
   return checkouts.get(call);
+}
+
+export function indexedCheckout(call, deadline) {
+  return startCheckout(call, deadline).then((found) => found?.repo ?? null);
+}
+
+/** Why `repo` is not an index the hook can answer from. */
+function missOf(root, repo) {
+  if (!resolveToken()) return { reason: "no_token", root };
+  if (!repo || repo.unresolved) return { reason: "unanswered", root };
+  if (repo.unreadable) return { reason: "unreadable", root };
+  const remote = checkoutRemotes(root)[0];
+  return remote ? { reason: "not_indexed", root, repo: remote.slug } : { reason: "no_remote", root };
 }
 
 async function lookUpCheckout(call, deadline) {
@@ -222,12 +248,97 @@ async function lookUpCheckout(call, deadline) {
     cwd: call.cwd,
   });
   const root = gitToplevel(call.cwd);
-  if (!root) return null;
+  if (!root) return { repo: null, miss: null };
   const off = !shuntOn() || repositoryOff(root, deadline);
   const repo = off
     ? readCache(root)
     : await resolveIndexedRepo(root, { timeoutMs: Math.min(LOOKUP_BOUND_MS, resolveTimeoutMs()) });
-  return repo?.indexed && repo.namespace ? { ...repo, root, off } : null;
+  if (repo?.indexed && repo.namespace) return { repo: { ...repo, root, off }, miss: null };
+  // The hook is off by choice: no notice and no tally for a lookup that was not asked.
+  if (off) return { repo: null, miss: null };
+  return { repo: null, miss: missOf(root, repo) };
+}
+
+const TALLY_FILE = "shunt-tally.log";
+const TALLY_BYTES = 128 * 1024;
+
+// One private append per call keeps concurrent hooks from overwriting each other.
+// Keep the previous log at rotation so the latest 1,000 decisions remain available.
+function checkoutKey(root) {
+  return crypto.createHash("sha256").update(root).digest("hex").slice(0, 16);
+}
+
+// Only rotation needs a claim. A concurrent hook can still append to either
+// generation, and a hook that saw a full file must check again after claiming.
+function rotateTally(file) {
+  const full = () => (fs.lstatSync(file, { throwIfNoEntry: false })?.size ?? 0) >= TALLY_BYTES;
+  if (!full()) return;
+  const claim = file + ".rotating";
+  try {
+    fs.closeSync(fs.openSync(claim, "wx", 0o600));
+  } catch {
+    // Recover on the next call if the rotator died holding its claim.
+    const held = fs.lstatSync(claim, { throwIfNoEntry: false });
+    if (held && Date.now() - held.mtimeMs > 60000) removeFile(claim);
+    return;
+  }
+  try {
+    if (full()) fs.renameSync(file, file + ".previous");
+  } finally {
+    removeFile(claim);
+  }
+}
+
+function noteTally(root, reasons) {
+  if (!reasons.length || !envSwitch("LOOM_SHUNT_REPORT", true)) return;
+  try {
+    const dir = durableStateDir();
+    const file = path.join(dir, TALLY_FILE);
+    const key = checkoutKey(root);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    rotateTally(file);
+    writePrivateFile(file, reasons.map((reason) => key + " " + reason + "\n").join(""), { append: true });
+  } catch {
+    // A missing count must never change a hook verdict.
+  }
+}
+
+/** The reasons for this checkout in the last 1,000 decisions across checkouts. */
+export function readCheckoutTally(root) {
+  if (!root) return {};
+  const file = path.join(durableStateDir(), TALLY_FILE);
+  const prefix = checkoutKey(root) + " ";
+  const counts = Object.create(null);
+  const lines = [];
+  for (const source of [file + ".previous", file]) {
+    try {
+      lines.push(...readPrivateFile(source).trimEnd().split("\n"));
+    } catch {
+      // Either log may be absent.
+    }
+  }
+  for (const line of lines.slice(-1000)) {
+    if (!line.startsWith(prefix)) continue;
+    const reason = line.slice(prefix.length);
+    if (/^[a-z_]{1,40}$/.test(reason)) counts[reason] = (counts[reason] || 0) + 1;
+  }
+  return counts;
+}
+
+function allowWithSkipNotice(call, miss) {
+  if (!miss) return ALLOW;
+  noteTally(miss.root, [miss.reason]);
+  if (!call.session_id || (call.client !== "claude-code" && call.client !== "codex")) return ALLOW;
+  const text = skipNoticeText(miss.reason, miss);
+  if (!text) return ALLOW;
+  // Parallel reads compete for one empty marker. No checkout path goes into the file.
+  const marker = tmpStatePath("shunt-skip", JSON.stringify([call.session_id, miss.root]), { ext: ".claim" });
+  try {
+    fs.closeSync(fs.openSync(marker, "wx", 0o600));
+  } catch {
+    return ALLOW;
+  }
+  return { action: "allow", events: [], notice: "Loom code index: " + text };
 }
 
 /** Per-session counts, {key: n}: three denial budgets, over-cap reads (the
@@ -787,10 +898,12 @@ export async function judge(call, ctx) {
   // fresh and waits for no lookup of its own.
   if (shell && !bulks.length && (!shuntOn() || !lookupDue(call.cwd))) return ALLOW;
   if (call.kind === "grep" && !envSwitch("LOOM_SHUNT_GREP", true)) return ALLOW;
-  const repo = await indexedCheckout(call, ctx.deadline);
+  const found = await startCheckout(call, ctx.deadline);
+  if (shell && !bulks.length) return ALLOW;
+  const repo = found?.repo ?? null;
   // No freshness stand-down: neither commit distance nor an overdue mirror
   // fetch turns the hook off; the unchanged check decides file by file.
-  if (!repo) return ALLOW;
+  if (!repo) return allowWithSkipNotice(call, found?.miss);
   const sessionId = sessionKey(call);
   const key = callKey(call);
   const answers = repo.off ? [] : recentAnswers(sessionId, Date.now());
@@ -811,8 +924,7 @@ export async function judge(call, ctx) {
     localState: () =>
       (local ??= localChanges(repo.root, repo, { deadline: ctx.deadline }).then((s) => (job.state = s))),
     mcpAnswers: () => (mcp ??= repo.off ? [] : mcpAnswersOf(sessionId, repo)),
-    maxLines: Number(process.env.LOOM_SHUNT_MAX_LINES || DEFAULT_MAX_LINES),
-    readWindow: Math.max(0, Number(process.env.LOOM_SHUNT_READ_CAP || DEFAULT_READ_CAP) || 0),
+    ...shuntLimits(process.env, loomConfig()),
   };
   let items;
   if (call.kind === "read") items = [await readItem(job, call)];
@@ -839,6 +951,10 @@ export async function judge(call, ctx) {
   }
   appendEvents(scope, call, events);
   sweepIdleSpools();
+  noteTally(
+    repo.root,
+    events.map((event) => (event.decision === "answered" ? "hit" : event.reason)),
+  );
   if (answer) return { action: "deny", text: answer.text, events, scope };
   if (rewrite) return { action: "rewrite", input: rewrite.input, events, scope };
   return { action: "allow", events, scope };

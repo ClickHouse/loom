@@ -237,7 +237,7 @@ def test_a_commit_records_an_oversize_file_without_reading_it(tmp_path, monkeypa
             embed_reuse_from="",
             denylist=None,
             result=result,
-            gitrepo=SimpleNamespace(show_file=show),
+            gitrepo=SimpleNamespace(show_file=show, is_ancestor=gitrepo.is_ancestor),
             ingest_file=ingest_file,
             tombstone_file=None,
         )

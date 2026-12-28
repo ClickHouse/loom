@@ -323,6 +323,7 @@ server/knowledge/app/outbound_screen.py::screen::1                              
 server/knowledge/app/outbound_screen.py::screen::timeout::1                            fail_closed  # a screen past outbound_screen_timeout_ms withholds the text as withheld.screen, or content.screen refuses it
 server/knowledge/app/overlap.py::_learned::1                                           logged_only_nonanswer  # the sync worker's tenant learning after a turn: an unlearned tenant is asked again after the next turn that ends ok
 server/knowledge/app/overlap.py::after_turn::1                                         logged_only_nonanswer  # the sync worker's overlap count after a turn: the sync state keeps the counts it held, which inspect shows
+server/knowledge/app/person_directory.py::_accounts::1                                 noted_by_caller  # a directory read that fails: the person preview names its sources under directory_unread (speaker_preview)
 server/knowledge/app/person_directory.py::member_names::1                              noted_by_caller  # an unanswered users.info: the person preview sets no_display_name on none of the member ids the pass left unnamed, and answers the workspace's chat sources as directory_unreadable
 server/knowledge/app/pg_delivery.py::_focus_anchors::1                                 write  # the anchor focus after a delivery; the reconcile's own paging reaches the documents later
 server/knowledge/app/pg_delivery.py::publish_due::1                                    logged_only_nonanswer  # the delivery worker's and restore CLI's pass; the delivery is retried
@@ -980,3 +981,8 @@ server/tracker/app/sources.py::handle_tracker_source_remove::1                  
 server/tracker/app/test_signal.py::_baseline::1                                        full_answer_fallback  # the live statement reads the window's baseline
 server/tracker/app/test_signal.py::_rollup_leg::1                                      full_answer_fallback  # the live read takes the whole window
 server/tracker/app/test_signal.py::_storm_leg::1                                       full_answer_fallback  # the live read takes every failing hour
+server/code/app/search_legs.py::_await_legs::suppress::1                               deadline  # draining cancelled leg tasks after the search budget cut
+server/knowledge/app/connected_accounts.py::stop_subjects::suppress::1                 logged_only_nonanswer  # best-effort cleanup of stopped owners before re-raising the original failure
+server/knowledge/app/source_push.py::_clean_up::suppress::timeout::1                   deadline  # cleanup runs within knowledge_source_push_cleanup_timeout_s
+server/tracker/app/patch_history.py::_git_rc::suppress::timeout::1                     deadline  # bounded reap of killed git subprocess
+server/llm/agent_http.py::_body_prefix::suppress::timeout::1                           deadline  # bounded read of an error response body's prefix

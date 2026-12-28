@@ -510,8 +510,10 @@ def test_every_op_by_id_that_stores_an_answer_notes_the_rows_namespace() -> None
     namespace for a caller who reads it, but admits the answer's asker and audience on
     none, so it keeps none either. `assistant.feedback.close` notes the answer's home
     namespace at admin, its own role; the reach its label's note asks is recorded with the
-    answer and asked again before a repeat is served. Whoever adds an op addressed by a
-    row's id that stores an answer decides what its repeat is checked on."""
+    answer and asked again before a repeat is served. `memory.publish_request` and
+    `memory.publish_decline` admit only a person's own call, which no check of a namespace
+    tells from another call of the same person, so they keep none. Whoever adds an op
+    addressed by a row's id that stores an answer decides what its repeat is checked on."""
     keeps = [
         op
         for op in ALL_OPERATIONS
@@ -544,6 +546,8 @@ def test_every_op_by_id_that_stores_an_answer_notes_the_rows_namespace() -> None
         "credentials.list",
         "delegation.revoke",
         "assistant.feedback.submit",
+        "memory.publish_request",
+        "memory.publish_decline",
     ):
         unkept = OPERATIONS_BY_NAME[name]
         assert (unkept.row_scoped, unkept.idempotent, unkept.replays) == (True, True, False), name

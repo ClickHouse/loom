@@ -124,7 +124,8 @@ async def _canonicals(
 
     rows = await memory_repo.canonical_rows_by_ids(org, namespaces, ids, scope=scope)
     # A high canonical is readable by key only: its duplicate is hidden with no substitute.
-    return {(r.namespace, r.canonical_id): r for r in rows if r.sensitivity != "high"}
+    # Keyed by target: a hit names it, while a labelled canonical is stored in the shadow.
+    return {(target_of(r.namespace), r.canonical_id): r for r in rows if r.sensitivity != "high"}
 
 
 async def _matching_canonicals(input: MemorySearchInput, rows: _Canon) -> _Canon:

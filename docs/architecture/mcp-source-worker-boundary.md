@@ -143,7 +143,8 @@ that generation and answers the new one. When another change landed first it ans
 profiles** dialog calls both operations for a collection administrator: it sends the
 generation it read as text, asks before each change and adds no check of its own.
 Approving is a person's decision, so `worker_approve` is served over HTTP, to the
-dashboard, the SDKs and the CLI, never over MCP.
+dashboard, the SDKs and the CLI, never over MCP, whose refusal names that dialog and
+`loom knowledge source worker-approve`.
 
 Both answer one `status`. `denied` covers every refusal of the caller, an unprovisioned
 mode or team access, and a collection that an unfinished namespace erasure may reach, so

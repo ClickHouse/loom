@@ -1,4 +1,4 @@
-"""`loom knowledge vector-search status|set`: the op body each command sends and what
+"""`loom knowledge vector-search status|set|report`: the op body each command sends and what
 it prints.
 
 A defect these fail on: a `set` without `--apply` that changes the method, an apply sent
@@ -9,13 +9,14 @@ set sent to the server, a `--json` that prints two documents or words the answer
 status that prints a class with no scope, drops a class default, a scope's warning or
 the org's budget line, a progress or cluster count printed where the answer holds none,
 a phase printed for a scope no build waits for, an older server's status read as a
-namespace with no vectors, a dry run that drops a figure or a warning's setting, a
-fallback-only set that sends a method (which would queue a failed build again), a set
-that names neither sent at all, a server that ignored the fallback sent the change or
-its apply read as a success, a documents scope line set to `hnsw` without its fallback,
-or one set to another method with it, and a copy line that prints figures or a time for
-a copy in a state other than `backfilling`, or a `backfilling` copy's line without its
-start time or its reason.
+namespace with no vectors or as the class asked for, a report a server does not serve
+read as a refusal alone, a report text that drops a page's notes, a dry run that drops a
+figure or a warning's setting, a fallback-only set that sends a method (which would queue
+a failed build again), a set that names neither sent at all, a server that ignored the
+fallback sent the change or its apply read as a success, a documents scope line set to
+`hnsw` without its fallback, or one set to another method with it, and a copy line that
+prints figures or a time for a copy in a state other than `backfilling`, or a
+`backfilling` copy's line without its start time or its reason.
 """
 
 from __future__ import annotations
@@ -28,10 +29,12 @@ from typing import Any
 
 import pytest
 
+from server.auth.unmapped_person import HEADER as UNMAPPED_HEADER
 from server.cli import knowledge_source
 from server.cli import knowledge_vector_search as cli
+from server.cli._client import not_applied_line
 from server.knowledge.domain.vector_search_option import duration_text, size
-from tests.unit.cli_notes import NOTED, NOTES
+from tests.unit.cli_notes import DEGRADED_NOTE, NOTED, NOTES
 
 Call = tuple[str, dict[str, Any]]
 ROOT = Path(__file__).resolve().parents[2]
@@ -267,17 +270,18 @@ def test_a_refused_dry_run_sends_no_write(
 
 
 @pytest.mark.parametrize("json_flag", [(), ("--json",)], ids=["text", "json"])
-def test_a_server_that_ignores_the_class_gets_no_apply(
+def test_set_apply_after_an_unapplied_dry_run_sends_no_write(
     server: _Server, capsys: pytest.CaptureFixture[str], json_flag: tuple[str, ...]
 ) -> None:
     """A server a release behind ignores `vector_class` and would set the documents
-    method: the command stops after the dry run, with one sentence and no note."""
+    method: the command stops after the dry run with the not-applied line, no note, and
+    1."""
     dry = _set_answer(True, ignored_args=["vector_class", "zz_field"])
     server.answers = [(200, dry), (200, _set_answer(False))]
-    assert _run("set", "hnsw", "--class", "memory", "--apply", *json_flag) == 2
+    assert _run("set", "hnsw", "--class", "memory", "--apply", *json_flag) == 1
     assert server == [(SET, _body(method="hnsw", vector_class="memory", dry_run=True))]
     printed = capsys.readouterr()
-    assert printed.err == "The server does not take vector_class yet; nothing was changed.\n"
+    assert printed.err == not_applied_line(["vector_class"]) + "\n"
     if json_flag:
         assert json.loads(printed.out) == dry
     else:
@@ -319,6 +323,25 @@ def test_a_documents_call_goes_through_whatever_the_server_ignores(server: _Serv
 
 
 # --- JSON ---
+
+
+@pytest.mark.parametrize("json_flag", [(), ("--json",)], ids=["text", "json"])
+def test_status_with_a_class_an_older_server_ignored_exits_1(
+    server: _Server, capsys: pytest.CaptureFixture[str], json_flag: tuple[str, ...]
+) -> None:
+    """A server that ignored `vector_class` did not answer for the class asked for: the
+    command prints what it answered, then the not-applied line in place of a note, and
+    fails."""
+    answer = _status(ignored_args=["vector_class", "zz_field"])
+    server.answers = [(200, answer)]
+    assert _run("status", "--class", "memory", *json_flag) == 1
+    printed = capsys.readouterr()
+    notes = [] if json_flag else ["not applied by the server: zz_field"]
+    assert printed.err.splitlines() == [*notes, not_applied_line(["vector_class"])]
+    if json_flag:
+        assert json.loads(printed.out) == answer
+    # Without --class nothing was sent that the server could ignore.
+    assert _run("status") == 0
 
 
 def test_status_json_prints_the_answer(server: _Server, capsys: pytest.CaptureFixture[str]) -> None:
@@ -818,11 +841,9 @@ def test_a_server_that_ignores_the_fallback_gets_no_apply(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
     server.answers = [(200, _set_answer(True, ignored_args=["fallback"]))]
-    assert _run("set", "--fallback", "copy", "--apply") == 2
+    assert _run("set", "--fallback", "copy", "--apply") == 1
     assert server == [(SET, _body(fallback="copy", dry_run=True))]
-    assert (
-        capsys.readouterr().err == "The server does not take fallback yet; nothing was changed.\n"
-    )
+    assert capsys.readouterr().err == not_applied_line(["fallback"]) + "\n"
 
 
 def test_an_apply_that_ignored_the_fallback_is_no_success(
@@ -861,6 +882,20 @@ def test_the_mirror_scope_is_sent_and_printed_as_mirrored_sources(
     assert cli.scope_line(mirrored) == (
         "mirrored sources: configured codes_first; serving codes_first; ready"
     )
+
+
+def test_the_derived_scope_is_sent_and_printed_as_the_derived_shadow(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--scope derived` names the namespace's derived shadow, sent as the scope id; the
+    status line names the scope in words, never the shadow's reserved name."""
+    server.answers = [(200, _set_answer(True))]
+    assert _run("set", "exact", "--scope", "derived") == 0
+    assert server == [(SET, _body(method="exact", scope="derived", dry_run=True))]
+    capsys.readouterr()
+
+    derived = _scope(scope="derived", configured="exact", serving="exact")
+    assert cli.scope_line(derived) == "derived shadow: configured exact; serving exact; ready"
 
 
 ENTRY: dict[str, Any] = {
@@ -988,21 +1023,30 @@ def test_report_every_org_sends_a_null_org(
 def test_report_all_reads_every_page_and_prints_one_document(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """The pages' `degraded` and `ignored_args` entries are merged sorted and once each,
+    and no note is printed as a line: the document holds them. A page names in
+    `ignored_args` only a request header the server did not honour."""
     sent = _report_server(
         monkeypatch,
-        _page(next_cursor="c1", degraded=["knowledge: watch_stale"]),
-        _page(entries=[MIRROR_ENTRY]),
+        _page(next_cursor="c1", degraded=["zz_part"]),
+        _page(
+            entries=[MIRROR_ENTRY],
+            degraded=["knowledge: watch_stale", "zz_part"],
+            ignored_args=[UNMAPPED_HEADER],
+        ),
     )
     args = _parse_report("--org", "acme", "--all", "--json")
     assert args.func(args) == 0
     assert [body.get("cursor") for _, body in sent] == [None, "c1"]
-    merged = json.loads(capsys.readouterr().out)
-    assert merged == {
+    printed = capsys.readouterr()
+    assert json.loads(printed.out) == {
         "entries": [ENTRY, MIRROR_ENTRY],
         "last_pass_at": "2026-01-01T00:05:00Z",
         "report_share": 0.8,
-        "degraded": ["knowledge: watch_stale"],
+        "degraded": ["knowledge: watch_stale", "zz_part"],
+        "ignored_args": [UNMAPPED_HEADER],
     }
+    assert printed.err == ""
 
 
 def test_report_prints_the_state_line_and_a_refusal(
@@ -1017,6 +1061,50 @@ def test_report_prints_the_state_line_and_a_refusal(
     args = _parse_report("--every-org")
     assert args.func(args) == 1
     assert capsys.readouterr().err.startswith("knowledge.vector_search_report → ")
+
+
+def test_the_report_text_ends_with_each_pages_notes_and_its_json_holds_them(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the report's text drops a note of any page it read, prints one twice
+    when two pages carry it, changes its standard output for pages that carry a part it
+    does not word, or drops the line it words for one of the report's own; when
+    `--json`, whose standard output is the page itself, prints the notes as lines; and
+    when the `--all --json` document holds a note key while no page does."""
+    clean = _page(next_cursor="c1"), _page(entries=[MIRROR_ENTRY])
+    _report_server(monkeypatch, *clean)
+    args = _parse_report("--org", "acme", "--all", "--json")
+    assert args.func(args) == 0
+    assert not {"degraded", "ignored_args"} & set(json.loads(capsys.readouterr().out))
+    _report_server(monkeypatch, *clean)
+    args = _parse_report("--org", "acme", "--all")
+    assert args.func(args) == 0
+    plain = capsys.readouterr()
+    assert plain.out and plain.err == ""
+    # The first page's own note, a note both carry, and the last page's own.
+    _report_server(
+        monkeypatch,
+        clean[0] | {"degraded": ["zz_first", "zz_part"]},
+        clean[1] | {"degraded": ["zz_part"], "ignored_args": [UNMAPPED_HEADER]},
+    )
+    assert args.func(args) == 0
+    assert capsys.readouterr() == (
+        plain.out,
+        f"degraded: zz_first\n{DEGRADED_NOTE}\nnot applied by the server: {UNMAPPED_HEADER}\n",
+    )
+    _report_server(monkeypatch, _page(degraded=["knowledge: watch_stale"]))
+    args = _parse_report("--org", "acme")
+    assert args.func(args) == 0
+    printed = capsys.readouterr()
+    assert printed.out.splitlines()[0] == (
+        "Partial: the threshold watch last completed a pass at 2026-01-01T00:05:00Z."
+    )
+    assert printed.err == "degraded: knowledge: watch_stale\n"
+    _report_server(monkeypatch, _page(degraded=["zz_part"]))
+    args = _parse_report("--org", "acme", "--json")
+    assert args.func(args) == 0
+    printed = capsys.readouterr()
+    assert json.loads(printed.out) == _page(degraded=["zz_part"]) and printed.err == ""
 
 
 THRESHOLD: dict[str, Any] = {
@@ -1036,6 +1124,23 @@ THRESHOLD: dict[str, Any] = {
     "flags": ["method_threshold_passed"],
     "evaluated_at": "2026-01-01T00:00:00Z",
 }
+
+
+@pytest.mark.parametrize(
+    "detail",
+    [{"code": "UNKNOWN_OP", "message": "no such operation", "did_you_mean": []}, "Not Found"],
+)
+def test_report_against_a_server_without_the_op_exits_1(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], detail: object
+) -> None:
+    """A server without the op answers 404 `UNKNOWN_OP`, and an older build its
+    transport's 404, which names no Loom code."""
+    _report_server(monkeypatch, {"detail": detail}, status=404)
+    args = _parse_report("--org", "acme")
+    assert args.func(args) == 1
+    assert capsys.readouterr().err.splitlines()[-1] == knowledge_source.UNSERVED_LINE.format(
+        op=cli.REPORT_OP
+    )
 
 
 def test_status_prints_the_threshold_line_of_a_reported_scope(
@@ -1132,3 +1237,16 @@ def test_a_scope_whose_move_waits_for_its_recall_check_names_the_phase() -> None
         "cost": None,
     }
     assert cli._report_rows(1, moving)[2] == f"      {sentence}"
+
+
+def test_a_derived_scope_reads_as_the_derived_shadow_with_the_other_sentence() -> None:
+    """A report row of a derived shadow names it as the status line does, and one with
+    no recommendation ends with the sentence of a scope with no phase or refusal: only
+    memory's `derived` takes no set, and the report words no class."""
+    derived = ENTRY | {"scope": "derived", "scope_kind": "derived", "recommended": [], "cost": None}
+    rows = cli._report_rows(1, derived)
+    assert rows[0].startswith(" 1  memory  acme/support  derived shadow  ")
+    assert rows[2] == f"      {cli.no_recommendation('', None, None)}"
+    held = THRESHOLD | {"recommended": []}
+    (line,) = cli.threshold_line(_scope(scope="derived", threshold=held))
+    assert line.endswith(f"CPU per search. {cli.no_recommendation('', None, None)}")

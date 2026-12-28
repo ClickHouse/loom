@@ -578,9 +578,9 @@ async def _consequence(input: NamespaceSetInheritedOntologyInput, term: Term, af
         )
     if bool(term.memory_facts) == bool(after.memory_facts):
         if input.namespace == ORG_LAYER:
-            # At the org layer only a Stop using of a relation it holds no row of keeps the use
-            # (a Use of a used one changes nothing), and the org op has no
-            # inherit_memory_facts to give the choice back with.
+            # At the org layer only a Stop using of a relation it holds no row of keeps the use (a
+            # Use of a used one changes nothing), and the org op has no inherit_memory_facts to give
+            # the choice back with.
             return _TEXT["stays_org"].format(**words)
         # the org layer's row of a seed relation chooses its use, the seed where it holds none
         chooser = "the seed" if after.inherited is None else f"org {input.org}"

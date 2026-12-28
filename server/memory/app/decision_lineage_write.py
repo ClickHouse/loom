@@ -92,6 +92,7 @@ from server.memory.domain.lineage import (
     MemoryKey,
     Quote,
 )
+from server.memory.domain.provenance import DeclaredSourceClass
 from server.memory.domain.quote_turns import said_time, speaker_person_keys
 from server.memory.domain.search_types import hit_row_key, names_row
 from server.memory.domain.trust import row_content_sha256
@@ -880,7 +881,7 @@ async def _place(
             )
             payload = version_payload(inp, people, target.record, said_at=said)
             if where == "proposal":
-                written = await _propose(ctx, target, payload, said, quotes)
+                written = await _propose(ctx, target, payload, said, quotes, inp.source_class)
             else:
                 written = await _write_version(
                     target, inp, people, said, names, history=where == "history"
@@ -1100,13 +1101,16 @@ async def _propose(
     payload: dict[str, Any],
     said: datetime,
     quotes: tuple[Quote, ...],
+    source_class: DeclaredSourceClass | None,
 ) -> str | None:
     """Store the change, the record `payload`, as a proposal over the target's current
     version: pending when it was said after every pending proposal of the key (ingest
     time breaking a tie), which turn `superseded` first, so the key never holds two; else
     `superseded` at once. Answers its id; None, with nothing stored, when a pending
     proposal moved since its read (the caller reads the target again). A record the
-    blacklist refuses raises before anything is written, as its current version would."""
+    blacklist refuses raises before anything is written, as its current version would.
+    The proposal stores the class its statement declares (`source_class`, '' for none),
+    so an accept stores its version as `write_version` stores one the statement writes."""
     from server.memory.app.decision import check_version_blacklist
 
     org = ctx.org
@@ -1123,6 +1127,7 @@ async def _propose(
         proposal_id=str(uuid.uuid4()),
         base_record_id=target.record_id,
         record_json=json.dumps(payload, sort_keys=True, default=str),
+        source_class=source_class or "",
         said_at=said,
         doc_namespace=ctx.doc_namespace,
         source_uri=ctx.source_uri,

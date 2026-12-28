@@ -65,7 +65,7 @@ _BY_DOC_KEY = {
 
 
 async def _migrate(database: str) -> list[str]:
-    return await content_migrate.apply(settings.ch_host, int(settings.ch_port), database)
+    return await content_migrate.apply_at(settings.ch_host, int(settings.ch_port), database)
 
 
 @pytest.fixture
@@ -138,11 +138,11 @@ async def test_two_shard_databases_each_hold_their_tables_under_their_own_ledger
         await ch.disconnect_content_shard_clients()
 
 
-async def test_every_run_sets_the_merge_figure_to_the_members_pool(
+async def test_every_run_sets_the_merge_figure_to_the_writer_services_pool(
     ch_client: Any, shard: str
 ) -> None:
     free = _free_entries(ch_client)
-    # A table made on a member of another pool keeps its figure until a run sets it again.
+    # A table made on a service of another pool keeps its figure until a run sets it again.
     other = 2 if free == 1 else 1
     ch_client.command(
         f"ALTER TABLE {shard}.vectors MODIFY SETTING "
@@ -272,7 +272,7 @@ async def test_a_shard_with_postings_or_term_counts_refuses_the_lexical_layout(
     database = f"cs_{uuid.uuid4().hex[:12]}"
     try:
         before = [f for f in files if f.name < layout]
-        await content_migrate.apply(settings.ch_host, int(settings.ch_port), database, before)
+        await content_migrate.apply_at(settings.ch_host, int(settings.ch_port), database, before)
         for table, row in _OLD_ROWS.items():
             ch_client.command(f"INSERT INTO {database}.{table} {row}")
             with pytest.raises(Exception, match="hold rows"):

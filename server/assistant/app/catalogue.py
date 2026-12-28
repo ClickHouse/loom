@@ -2,7 +2,7 @@
 repository document sets and approved composite reads its namespaces hold, as
 `knowledge.catalog` serves them to the answer's token. The cards decide whether the answer
 runs in corpus mode (`corpus_of`), and a corpus answer's system block lists those of a
-corpus type (`corpus.CORPUS_CARDS`) beside the guide of each of its namespaces (`guide`)
+corpus type (`corpus.CORPUS_CARDS`) beside the guide of each of its namespaces (`guides`)
 and the facet fields its sources declare (`facet_fields`), which also decide whether it
 may count by facet. Its registration cards list the live operations the answer offers
 (`context.live_offer`), and its composite cards the approved composite reads it offers
@@ -165,20 +165,24 @@ def _partial(reply: Mapping[str, Any]) -> bool:
     )
 
 
-async def guide(org: str, namespace: str) -> str | None:
-    """The namespace's guide as its readers read it ('' when it has none), kept for
-    `_CONTEXT_TTL_S`; None when it could not be read, which is not kept."""
-    if (kept := _guides.get((org, namespace))) is not None:
-        return kept
-    started = time.monotonic()
-    with query_tag("assistant.guide.read"):
-        try:
-            text = (await namespace_guide.current_guide(org, namespace)).content
-        except Exception as e:  # noqa: BLE001 — an unread guide leaves a line in the answer, never fails it
-            log.info("assistant guide unread: %s", error_summary(e))
-            return None
-    _guides.put((org, namespace), text, started=started)
-    return text
+async def guides(org: str, namespaces: Sequence[str]) -> list[str | None]:
+    """Each of `namespaces`' guides as its readers read it ('' when it has none), in
+    order, each kept for `_CONTEXT_TTL_S`. Those not kept are read in one statement, so a
+    set of any size takes one round trip; None for each of them when it fails, which is
+    not kept."""
+    texts = {ns: kept for ns in namespaces if (kept := _guides.get((org, ns))) is not None}
+    if unread := [ns for ns in namespaces if ns not in texts]:
+        started = time.monotonic()
+        with query_tag("assistant.guide.read"):
+            try:
+                found = await namespace_guide.current_guides(org, unread)
+            except Exception as e:  # noqa: BLE001 — an unread guide leaves a line in the answer, never fails it
+                log.info("assistant guides unread: %s", error_summary(e))
+                return [texts.get(ns) for ns in namespaces]
+        for ns in unread:
+            texts[ns] = found.get(ns, "")
+            _guides.put((org, ns), texts[ns], started=started)
+    return [texts[ns] for ns in namespaces]
 
 
 async def facet_fields(org: str, namespaces: Sequence[str]) -> tuple[str, ...] | None:
@@ -208,4 +212,4 @@ def corpus_of(catalogue: CatalogueRead) -> bool:
     )
 
 
-__all__ = ["CatalogueRead", "corpus_of", "facet_fields", "guide", "read"]
+__all__ = ["CatalogueRead", "corpus_of", "facet_fields", "guides", "read"]
