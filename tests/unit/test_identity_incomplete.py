@@ -104,6 +104,8 @@ def test_exactly_these_ops_pass_a_scoped_token_on_its_best_role() -> None:
     # and a source's check) name no namespace; the writes stay unscoped-only.
     # The static agent guide (mentor.guide) and the shipped docs (help.*) name no
     # namespace.
+    # The starter vocabularies Loom ships (namespace.list_ontology_starters) name no
+    # namespace: the handler reads no store and answers every caller the same documents.
     # Collections are listed and made by grant, not by a namespace the call
     # names; a scoped token reaches them no further than its claim.
     # The deployment's incidents name no namespace; the handler reads the org's
@@ -161,6 +163,7 @@ def test_exactly_these_ops_pass_a_scoped_token_on_its_best_role() -> None:
         "namespace.leave",
         "namespace.list_accessible",
         "namespace.list_mine",
+        "namespace.list_ontology_starters",
         "namespace.mark_seen",
         "namespace.register",
         "namespace.restore",
