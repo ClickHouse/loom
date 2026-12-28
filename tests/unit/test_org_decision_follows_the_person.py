@@ -811,10 +811,12 @@ async def test_a_link_writes_no_revocation(
 # ---- where the decision is asked --------------------------------------------------
 
 # The functions that ask the decision for a token (`refuses_auth`): authentication's
-# check past the token, which asks the token's own org unless its caller passes one, and
-# the one gate that asks the org a call names.
+# check past the token, which asks the token's own org unless its caller passes one, a held
+# write's admission, which checks the stored token again in the token's own org, and the one
+# gate that asks the org a call names.
 _ASKS_FOR_A_TOKEN = {
     ("server/auth/jwt.py", "check_admitted"),
+    ("server/memory/app/held_admission.py", "_claims_refusal"),
     ("server/auth/authz.py", "_check_provisioning"),
 }
 # The callers of `check_admitted`, each with the token it verified: authentication, and
@@ -880,14 +882,15 @@ def _calls() -> dict[str, list[tuple[str, str, ast.Call]]]:
 
 def test_another_org_is_asked_about_a_token_in_one_place() -> None:
     """Fails when a new caller asks the decision of another org by a name: a call of
-    `refuses_auth` outside authentication's `check_admitted` and the provisioning gate,
-    one there that passes an org other than its caller's, `check_admitted`'s org not
-    defaulting to none, a call of `check_admitted` outside authentication and the MCP
-    listen stream's recheck, one with another token than the one its caller verified, or
-    one that passes an org outside authentication or other than its fallback for a token
-    of no one org, a call of `refuses_subject` outside the listed own-org callers or one
-    that passes a token's org or issue time, a decision built elsewhere, or
-    `refuses_auth` not passing the token's org and issue time."""
+    `refuses_auth` outside authentication's `check_admitted`, a held write's admission and
+    the provisioning gate, one in `check_admitted` that passes an org other than its
+    caller's or one in the admission that passes anything but the stored token,
+    `check_admitted`'s org not defaulting to none, a call of `check_admitted` outside
+    authentication and the MCP listen stream's recheck, one with another token than the
+    one its caller verified, or one that passes an org outside authentication or other
+    than its fallback for a token of no one org, a call of `refuses_subject` outside the
+    listed own-org callers or one that passes a token's org or issue time, a decision
+    built elsewhere, or `refuses_auth` not passing the token's org and issue time."""
     calls = _calls()
     assert {(f, fn) for f, fn, _ in calls["refuses_auth"]} == _ASKS_FOR_A_TOKEN
     admitting = [c for f, fn, c in calls["refuses_auth"] if fn == "check_admitted"]
@@ -896,6 +899,8 @@ def test_another_org_is_asked_about_a_token_in_one_place() -> None:
     }
     assert {ast.unparse(c.args[0]) for c in admitting} == {"auth"}
     assert not [c for c in admitting if c.args[1:]]
+    (held,) = [c for _, fn, c in calls["refuses_auth"] if fn == "_claims_refusal"]
+    assert [ast.unparse(a) for a in held.args] == ["auth"] and not held.keywords
     assert inspect.signature(check_admitted).parameters["org"].default is None
     assert {(f, fn) for f, fn, _ in calls["check_admitted"]} == _ADMITS
     tokens = {ast.unparse(c.args[0]) if c.args else "" for _, _, c in calls["check_admitted"]}

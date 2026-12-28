@@ -29,7 +29,7 @@ from server.memory.api.models_bulk import MemoryAppendBatchInput
 from server.memory.api.models_labels import KeptIn
 from server.memory.app import blacklist_guard, bulk_rows, bulk_set, run_reads
 from server.memory.domain.labels import ItemEntry, ItemEvidence, LabelSet, Resolved
-from server.memory.store import identity_key, pg_memory, pg_publish
+from server.memory.store import identity_key, pg_held, pg_memory, pg_publish
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clock_fake import ManualClock
@@ -100,6 +100,7 @@ class _Authority:
             AsyncMock(side_effect=AssertionError("entity lookup")),
         )
         monkeypatch.setattr(pg_memory, "capture", AsyncMock(return_value=({}, 0)))
+        monkeypatch.setattr(pg_held, "held_keys", AsyncMock(return_value=set()))
         monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", self.read_heads)
         monkeypatch.setattr(blacklist_guard, "find_match", self.find_match)
         monkeypatch.setattr(blacklist_guard, "note_hit", AsyncMock())
@@ -132,10 +133,13 @@ class _Authority:
         admission: pg_memory.Admission,
         idempotent: bool,
         documents: list[dict[str, Any]],
+        carry_held: bool,
+        supersedes_held: list[Any],
     ) -> pg_memory.Committed:
         self.commit_attempts += 1
         assert idempotent
         assert not documents  # an episodic append embeds nothing to stage
+        assert carry_held and supersedes_held == []  # a write held since the read lands over it
         assert admission.recheck is not None
         for key in [*map(identity_key, rows), *admission.head_keys]:
             admission.recheck(key, self.locked_heads.get(key))
@@ -577,6 +581,24 @@ async def test_existing_live_or_deleted_head_refuses_the_entire_append(
     assert authority.commit_attempts == 0
     assert authority.rows == {}
     assert authority.lookup[key] is head
+
+
+@pytest.mark.asyncio
+async def test_a_key_a_write_is_held_to_refuses_the_entire_append(
+    authority: _Authority, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write held to a key counts as written: the append refuses as over a head."""
+    held_keys = AsyncMock(return_value={"second"})
+    monkeypatch.setattr(pg_held, "held_keys", held_keys)
+
+    with pytest.raises(ValidationError, match="have a write held to them"):
+        await bulk_set.handle_memory_append_batch(_input(("first", "hello"), ("second", "again")))
+
+    held_keys.assert_awaited_once_with(
+        ("test", "personal", "cursor", "u", "s"), ["first", "second"]
+    )
+    assert authority.commit_attempts == 0
+    assert authority.rows == {}
 
 
 @pytest.mark.asyncio

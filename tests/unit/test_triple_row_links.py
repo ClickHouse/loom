@@ -281,6 +281,7 @@ async def test_a_merge_states_its_relations_without_reconciling_the_row(monkeypa
         memory_id="new",
         stored_apart=False,
         noted=Noted([], None),
+        replay=False,
     )
     result = SimpleNamespace(existing_memory_id="m1", merge_scope="", peers=[], refines=[])
     out = await set_commit._set_merge(w, None, None, result, [])

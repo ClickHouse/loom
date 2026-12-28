@@ -179,7 +179,7 @@ def test_every_write_feeding_head_read_is_strong() -> None:
     guarded = [
         _mw._set_fetch_existing,
         set_commit._set_merge,
-        memory.handle_memory_delete,
+        memory._delete_lookup,
         memory._delete_version_locked,
         memory._touch,
         update_mod.handle_memory_update,

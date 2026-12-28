@@ -624,6 +624,7 @@ def test_check_open_names_a_value_under_the_signing_root_or_under_none(
         named = f"! {entry.table}.{entry.column}: does not open under the sealing root: {key}"
         assert named in captured.out
         assert captured.out.count("does not open under the sealing root:") == 1
+        assert cli.HELD_REFUSED not in captured.out
         assert "✗ stored values remain that do not open under the sealing root" in captured.err
         assert FEED_NOT_CHECKED in captured.out
     assert store.inserted == [] and store.executed == []
@@ -806,6 +807,126 @@ def test_check_open_names_the_sessions_not_under_a_sealing_root(
     assert counts == Counter({"loom.oauth_state.upstream_refresh": 1})
 
 
+def test_check_open_and_the_count_read_the_held_writes_under_the_postgres_authority(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A held write's signing key identity is no registry entry but a stored value: under
+    the Postgres authority one an earlier release sealed under the signing root is named
+    and counted; under ClickHouse-only no held write is read."""
+    from server.core import pg
+    from server.memory.store import pg_held
+
+    purpose = pg_held.SIGNING_PURPOSE
+    old = _fernet(purpose, SIGNING).encrypt(b'{"kid": "k1"}').decode()
+    rows = [
+        {"org": "o", "held_id": "a", "sealed": old},
+        {"org": "o", "held_id": "b", "sealed": seal(purpose, '{"kid": "k2"}')},
+    ]
+    asked: list[int | None] = []
+
+    async def held(page: int, limit: int | None = None) -> AsyncIterator[dict[str, Any]]:
+        asked.append(limit)
+        for row in rows[:limit]:
+            yield row
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        assert "information_schema.columns" in sql, sql
+        return [{"table_name": "memory_held_writes", "column_name": "principal"}]
+
+    monkeypatch.setattr(pg_held, "sealed_signings", held)
+    assert asyncio.run(cli.check_open(Store())) == (Counter(), {}) and asked == []
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    counts, named = asyncio.run(cli.check_open(Store()))
+    assert named == {cli.HELD_WRITES: ["o/a"]} and counts == Counter({cli.HELD_WRITES: 1})
+    assert asyncio.run(cli.stored_roots(Store())) == (Counter({"none": 1, "sealing": 1}), False)
+    assert asked == [None, cli._SCAN_MAX + 1]
+
+
+def test_check_open_says_a_held_write_it_names_is_not_entered_again(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the check an upgrade runs names a held write and leaves the operator to
+    enter it again, which no one can: its admission refuses it and its writer sends it
+    again."""
+    from server.auth import keyring
+    from server.core import mode_steps, pg
+    from server.memory.store import pg_held
+
+    old = _fernet(pg_held.SIGNING_PURPOSE, SIGNING).encrypt(b'{"kid": "k1"}').decode()
+
+    async def held(page: int, limit: int | None = None) -> AsyncIterator[dict[str, Any]]:
+        yield {"org": "o", "held_id": "a", "sealed": old}
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        assert "information_schema.columns" in sql, sql
+        return [{"table_name": "memory_held_writes", "column_name": "principal"}]
+
+    async def passed(*_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(keyring, "require_copied", passed)
+    monkeypatch.setattr(mode_steps, "require_passed", passed)
+    monkeypatch.setattr(pg_held, "sealed_signings", held)
+    store = Store()
+    monkeypatch.setattr(cli, "run_control_connected", lambda go, **_: asyncio.run(go(store)))
+    assert cli._cmd_reseal(_args(check_open=True)) == 1
+    out = capsys.readouterr().out
+    named = f"! {cli.HELD_WRITES}: does not open under the sealing root: o/a\n"
+    assert named + cli.HELD_REFUSED in out
+
+
+def test_the_held_writes_read_takes_only_what_is_left_of_the_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A bounded read counts the ClickHouse values before the held writes against its bound,
+    and the held writes against what the sessions' refresh grants after them may take."""
+    from server.core import pg
+    from server.memory.store import pg_held
+
+    entry = next(e for e in SCANNED if e.table not in cli._IN_POSTGRES and not e.pg_head)
+    store = Store()
+    row = {k: f"{k}-1" for k in entry.key} | {"active": True, entry.column: _value(entry)}
+    store.put(entry.table, row)
+    sealed = seal(pg_held.SIGNING_PURPOSE, '{"kid": "k1"}')
+    asked: dict[str, list[int | None]] = {"held": [], "grants": []}
+
+    async def held(page: int, limit: int | None = None) -> AsyncIterator[dict[str, Any]]:
+        asked["held"].append(limit)
+        for held_id in ["a", "b"][:limit]:
+            yield {"org": "o", "held_id": held_id, "sealed": sealed}
+
+    async def grants(limit: int | None = None) -> AsyncIterator[dict[str, Any]]:
+        asked["grants"].append(limit)
+        for grant in [_grant("g", 1_900_000_000)][:limit]:
+            yield grant
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        assert "information_schema.columns" in sql, sql
+        return [
+            {"table_name": "memory_held_writes", "column_name": "principal"},
+            {"table_name": "oauth_state", "column_name": "upstream_refresh"},
+        ]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(pg_held, "sealed_signings", held)
+    monkeypatch.setattr(cli, "_pg_grants", grants)
+    read = asyncio.run(_collect(cli._stored_values(store, 2)))
+    assert [e for e, *_ in read] == [entry, pg_held.SIGNING_COLUMN]
+    assert asked == {"held": [1], "grants": []}
+    read = asyncio.run(_collect(cli._stored_values(store, 4)))
+    assert [e for e, *_ in read] == [
+        entry,
+        pg_held.SIGNING_COLUMN,
+        pg_held.SIGNING_COLUMN,
+        cli._GRANTS,
+    ]
+    assert asked == {"held": [1, 3], "grants": [1]}
+
+
 def test_check_open_counts_past_the_keys_it_names_and_says_the_sessions_lapse(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -822,6 +943,7 @@ def test_check_open_counts_past_the_keys_it_names_and_says_the_sessions_lapse(
         "! loom.oauth_state.upstream_refresh: does not open under the sealing root: "
         "session_refresh/a, session_refresh/b, and 1 more\n" + cli.GRANTS_LAPSE
     ) in out
+    assert cli.HELD_REFUSED not in out
 
 
 def test_check_open_says_the_sessions_lapse_only_under_the_postgres_authority(

@@ -162,6 +162,30 @@ def test_every_trigger_on_a_carried_table_is_known() -> None:
     assert on_carried == set(cp.KNOWN_TRIGGERS)
 
 
+def test_each_column_a_trigger_on_a_carried_table_sets_is_left_out_of_the_check() -> None:
+    """A row trigger the copy fires sets its column to this deployment's value, which no
+    longer matches the source's, so the row-hash check skips it (`STAMPED`): an ended
+    erasure's `end_recorded_at`, on this Postgres's clock."""
+    sql = migrated_sql()
+    bodies = dict(
+        re.findall(r"FUNCTION loom\.(\w+)\(\) RETURNS trigger.*?\$\$(.*?)\$\$", sql, re.S)
+    )
+    triggers = re.findall(
+        r"CREATE TRIGGER \w+\s+[^;]*?\bON loom\.(\w+)[^;]*?EXECUTE FUNCTION loom\.(\w+)\(\)",
+        sql,
+        re.S,
+    )
+    stamped: dict[str, set[str]] = {}
+    for table, function in triggers:
+        columns = set(re.findall(r"NEW\.(\w+)\s*:=", bodies[function]))
+        if table in cp.CARRIED and columns:
+            stamped.setdefault(table, set()).update(columns)
+    assert stamped == {"erasure_ledger": {"end_recorded_at"}}
+    assert stamped == {table: set(columns) for table, columns in cp.STAMPED.items()}
+    for table, columns in stamped.items():
+        assert columns <= cp._rewritten(table, {}, None), table
+
+
 def test_the_job_kinds_left_behind_are_the_ones_whose_bytes_stay_at_the_source() -> None:
     assert set(cp.LEFT_JOB_KINDS) == {transfer_jobs.KIND, scip_jobs.KIND, paths_jobs.KIND}
     assert "kind <> ALL($2)" in cp.where("jobs")
@@ -255,7 +279,9 @@ def test_every_sealed_carried_column_is_sealed_again() -> None:
     in_ch = {c.table.removeprefix("loom.") for c in STORED if not c.path}
     assert set(sealed) == (in_pg | in_ch) & cp.CARRIED
     # A value sealed at a JSON path inside a column is not sealed again: no carried table
-    # holds one, or the copy would land it sealed under the source's root.
+    # holds one, or the copy would land it sealed under the source's root. An undecided held
+    # write's signing key identity, sealed at a path the registries leave out
+    # (`pg_held.SIGNING_COLUMN`), refuses the copy instead (`OWED`).
     at_path = {c.table for c in (*STORED_PG, *STORED) if c.path}
     assert not {t.removeprefix("loom.") for t in at_path} & cp.CARRIED
     assert set(sealed) == {
@@ -346,6 +372,29 @@ async def test_the_security_mirror_owed_counts_every_org_and_the_rest_the_absorb
     assert all(
         "org = ANY($1)" in sql for table, sql in src.asked.items() if table != "mirror_deliveries"
     )
+
+
+async def test_a_held_write_refuses_the_last_pass_and_a_decided_one_is_carried() -> None:
+    """Only the source's workers decide a held write, so one still held refuses the copy
+    (`OWED`); a decided one is carried with its verdict, so `memory.held_status` answers for
+    it here."""
+
+    class Source:
+        def __init__(self) -> None:
+            self.asked = ""
+
+        async def fetchval(self, sql: str, *args: Any) -> int:
+            if '"loom"."memory_held_writes"' not in sql:
+                return 0
+            self.asked = sql
+            return 1
+
+    src = Source()
+    assert await cp.owed(src, ["acme"]) == {
+        "writes held for their admission (memory_held_writes)": 1
+    }
+    assert src.asked.endswith("WHERE org = ANY($1) AND verdict = 'held'")
+    assert "memory_held_writes" in cp.CARRIED
 
 
 async def test_the_orgs_of_a_postgres_source_are_its_postgres_namespaces() -> None:

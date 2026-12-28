@@ -586,6 +586,7 @@ async def test_a_merge_reinforces_the_row_merged_into_only_when_asked(
         new_sha="sha",
         stored_apart=False,
         noted=Noted([], None),
+        replay=False,
     )
     verdict = SimpleNamespace(existing_memory_id="m0", merge_scope="", peers=[], refines=[])
     out = await set_commit._set_merge(w, None, None, verdict, [])

@@ -9,12 +9,13 @@ caller's view, and
 `code.why`, `code.catch_up`, `code.draft_doc` and `code.draft_targets`, whose
 `repo` names a repository whose code namespace their handler authorizes.
 
-`memory.get_by_id`, `memory.update_by_id`, `memory.redact`, `erasure.status`,
-`blacklist.remove` and `delegation.revoke` carry no `namespace` field: the id
-names the row, and the handler finds the row's namespace and checks it
-(`row_in_scope`, or `row_reach` on each namespace a consent names);
-`memory.apply_everywhere` and `memory.verify` read their `namespace` only with
-a key, and `decision.review` names a decision by id alone.
+`memory.get_by_id`, `memory.update_by_id`, `memory.held_status`,
+`memory.redact`, `erasure.status`, `blacklist.remove` and `delegation.revoke`
+carry no `namespace` field: the id names the row, and the handler finds the
+row's namespace and checks it (`row_in_scope`, or `row_reach` on each namespace
+a consent names); `memory.apply_everywhere` and `memory.verify` read their
+`namespace` only with a key, and `decision.review` names a decision by id
+alone.
 `assistant.feedback.submit` names an answer's run by id: the stored answer row
 admits its asker and its audience, and the handler checks any other caller on
 the answer's home namespace and on every namespace it read.
@@ -79,6 +80,7 @@ _ROW_SCOPED = [
     "live.query",
     "memory.apply_everywhere",
     "memory.get_by_id",
+    "memory.held_status",
     "memory.instructions_plan",
     "memory.instructions_sync",
     "memory.publish_decline",
@@ -295,6 +297,7 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
     # delegation.revoke in the function that tells who the caller revokes as,
     # memory.get_by_id in the handler its op calls for the code state,
     # memory.instructions_plan in the function its handler runs under the per-item ceiling,
+    # memory.update_by_id in the write path its holding op handler wraps,
     # assistant.feedback.submit in the function that reads the run's answer row, and
     # memory.publish_request in the function that reads the row as the caller does.
     from server.assistant.app import feedback
@@ -325,7 +328,9 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
         "memory.get_by_id": memory_handlers.handle_memory_get_by_id,
         "memory.instructions_plan": instructions_plan._instructions_plan,
         "memory.publish_request": publish_requests._own_kept_row,
+        "memory.update_by_id": update_mod.handle_memory_update_by_id,
     }
+    assert _op("memory.update_by_id").handler is update_mod.handle_memory_update_by_id_op
     for name in _ROW_SCOPED:
         src = inspect.getsource(gated_in.get(name, _op(name).handler))
         assert any(g in src for g in gates), name

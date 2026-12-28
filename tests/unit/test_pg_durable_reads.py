@@ -30,7 +30,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 _NOT_READS = {
     "pg_memory": {
         "encode_row", "sparse_row", "slim_row", "bfloat16_bytes", "decode_row", "encode_audit",
-        "decode_audit", "protection",
+        "decode_audit", "decode_head", "protection",
         "heads_unchanged", "write_recheck",
         "unchanged", "policy_scopes", "policy_part", "deleted_kind_record",
         "embedded", "newer_copy", "commit_versions", "complete", "complete_each", "hand_over",

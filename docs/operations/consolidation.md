@@ -396,7 +396,8 @@ vector search once the worker's walk over every memory reaches them, one slice o
      from whoever asked for the erasure, since the ledger keeps none in the clear;
      `erasure.list` with `person_email` finds a person's erasures by an email.
    - Under the Postgres memory authority, a selected namespace has documents waiting for
-     publication, or the upgrade's one-time steps have not passed (`loom migrate` runs
+     publication or held writes waiting for their verdict (the bundle carries committed
+     memories only), or the upgrade's one-time steps have not passed (`loom migrate` runs
      them).
 2. Stop writes to the source, and let the work it queued finish: captures waiting in the
    capture inbox (`SELECT count() FROM loom.capture_inbox WHERE org = 'acme'` reads 0),
@@ -404,7 +405,9 @@ vector search once the worker's walk over every memory reaches them, one slice o
    rows at the moment each section is read. An erasure requested while the export reads
    refuses the export at its end, which removes what it wrote. One the source runs after
    the export does not reach the bundle: export again, or run the same erasure on the
-   target once the import finishes.
+   target once the import finishes. Under the Postgres memory authority, keep the org active
+   on the source until the `held_admission` worker has decided its held writes: no pass
+   takes an inactive org's writes, and the export refuses while any waits.
 3. Export, on the source:
 
    ```bash

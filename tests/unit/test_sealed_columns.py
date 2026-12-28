@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from server.core.sealed_columns import REMOVAL_BY_KIND, STORED, STORED_PG, SealedColumn
+from server.memory.store import pg_held
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.schema_ddl import column_names
 
@@ -55,7 +56,7 @@ def _label(entry: SealedColumn) -> str:
     return f"{entry.table}.{entry.column}"
 
 
-@pytest.mark.parametrize("entry", [*STORED, *STORED_PG], ids=_label)
+@pytest.mark.parametrize("entry", [*STORED, *STORED_PG, pg_held.SIGNING_COLUMN], ids=_label)
 def test_each_entry_is_a_kind_with_its_scope_or_says_why_it_is_none(entry: SealedColumn) -> None:
     if entry.listed:
         assert entry.kind is not None and not entry.why_unlisted, _label(entry)
@@ -74,7 +75,7 @@ def test_a_clickhouse_entry_names_its_tables_columns(entry: SealedColumn) -> Non
         assert sorted(set(_named(entry)) - _pg_columns(entry.table)) == []
 
 
-@pytest.mark.parametrize("entry", STORED_PG, ids=_label)
+@pytest.mark.parametrize("entry", [*STORED_PG, pg_held.SIGNING_COLUMN], ids=_label)
 def test_a_postgres_entry_names_its_tables_columns(entry: SealedColumn) -> None:
     assert _pg_columns(entry.table), f"no {entry.table} in schemas/pg_migrations"
     assert sorted(set(_named(entry)) - _pg_columns(entry.table)) == []
@@ -170,8 +171,12 @@ async def test_the_reseal_reads_past_the_rows_in_force(monkeypatch: pytest.Monke
         filters.append(where)
         return 0, []
 
+    async def no_held_writes(*, dry_run: bool, page: int) -> tuple[int, list[str]]:
+        return 0, []
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(cli, "_reseal_pg_table", reseal_table)
+    monkeypatch.setattr(pg_held, "reseal_signing", no_held_writes)
     await cli.reseal_postgres(dry_run=True)
     assert filters and not any(e.in_force in f for e in STORED_PG if e.in_force for f in filters)
 

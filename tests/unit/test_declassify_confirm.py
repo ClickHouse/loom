@@ -316,6 +316,28 @@ async def test_a_memory_row_left_in_the_shadow_answers_nothing(
     assert await declassify_places.place("acme", "team", _row(5), label, lambda: None) is None
 
 
+@pytest.mark.parametrize(
+    "head", [None, SimpleNamespace(version=4, tombstoned_at=_GONE, source_trace="")]
+)
+async def test_a_memory_row_moved_to_the_target_carries_the_writes_held_to_its_key(
+    monkeypatch: pytest.MonkeyPatch, head: Any
+) -> None:
+    """Fails when the row a declassification moves to the target supersedes a write held to
+    its key, over no version there or a deleted one: committed first, the held write would
+    have superseded the row in the shadow, and committed after, revised it, so the key
+    serves the held write either way."""
+    _written(monkeypatch, head)
+    sent: list[dict[str, Any]] = []
+
+    async def insert(rows: Any, read: Any, **kw: Any) -> None:
+        sent.append(kw)
+
+    monkeypatch.setattr(declassify_places.memory_repo, "insert_versions_over_heads", insert)
+    label = LabelSet(entries=(), reach_removed=(), writer_rule="person", writer_kind="person")
+    assert await declassify_places.place("acme", "team", _row(5), label, lambda: None)
+    assert [kw.get("carry_held") for kw in sent] == [True]
+
+
 @pytest.mark.parametrize("moved", [None, ("memory.written", {"memory_key": "k1"})])
 async def test_a_disclosure_announces_the_row_it_moved_to_the_target(
     monkeypatch: pytest.MonkeyPatch, moved: Any

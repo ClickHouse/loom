@@ -285,6 +285,44 @@ async def test_a_sweep_deletes_the_other_orgs_rows_and_leaves_a_fenced_orgs(
             await sweeper.close()
 
 
+# A held write's verdict past the sweep's keep window of one hour.
+_OLD_VERDICT = (
+    "INSERT INTO loom.memory_held_writes (org, held_id, namespace, agent, user_id, session_id, "
+    "memory_key, operation, request, principal, actor, source_class, content_sha256, "
+    "base_seq, reason, verdict, verdict_at) VALUES ($1, gen_random_uuid(), 'ns', 'a', '-', "
+    "'-', 'k', 'memory.set', '{}', '{}', 'w', 'direct', '', 0, 'r', 'admitted', "
+    "now() - interval '2 hours')"
+)
+
+
+@pytest.mark.asyncio
+async def test_the_held_verdict_sweep_leaves_a_fenced_orgs_verdicts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The held writes' verdict sweep deletes many orgs' verdicts in one statement: it leaves
+    those of an org the fence would refuse, and takes them once the org is held again."""
+    from server.memory.store import pg_held_admission
+
+    async with _cell() as (dsn, admin):
+        await admin.execute(
+            cell_triggers.create_statement("memory_held_writes", cell_triggers.FENCE_TRIGGER)
+        )
+        sweeper = await _session(dsn)
+        monkeypatch.setattr(pg, "fetchval", sweeper.fetchval)
+        try:
+            await admin.execute(_OLD_VERDICT, "x")
+            for state in ("moving", "sealed", "moved", "incoming"):
+                await admin.execute(_STATE, "x", state)
+                await admin.execute(_OLD_VERDICT, "y")
+                assert await pg_held_admission.sweep_verdicts(1, 10) == 1, state
+                left = await admin.fetch("SELECT org FROM loom.memory_held_writes")
+                assert [r["org"] for r in left] == ["x"], state
+            await admin.execute(_STATE, "x", "held")
+            assert await pg_held_admission.sweep_verdicts(1, 10) == 1
+        finally:
+            await sweeper.close()
+
+
 _OUTBOX_ROW = (
     "INSERT INTO loom.governance_outbox (org, record_id, committed_at, kind, effect, filed_on, "
     "change_id, body) VALUES ($1, gen_random_uuid(), $2, 'memory.delete', 'restrictive', "

@@ -588,6 +588,7 @@ async def test_a_revision_by_id_withdraws_once_it_lands(monkeypatch: pytest.Monk
             None,
             searchable=True,
             high=False,
+            overwrites_held=False,
             record=record,
             op="memory.update_by_id",
             own=True,

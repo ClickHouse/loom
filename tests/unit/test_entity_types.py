@@ -960,6 +960,7 @@ async def test_a_merge_types_the_writers_own_row_unless_the_write_is_stored_apar
         stored_apart=apart,
         memory_row={"entities": ["acme corp"]},
         noted=write_notes.Noted([], {"acme": "account"}),
+        replay=False,
     )
     verdict = SimpleNamespace(existing_memory_id=ROW, merge_scope="", peers=[], refines=[])
     out = await set_commit._set_merge(w, None, None, verdict, [])  # type: ignore[arg-type]

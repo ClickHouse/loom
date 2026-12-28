@@ -124,6 +124,7 @@ from server.memory.domain.webhook_events import EventType
 from server.memory.store import (
     conflict_candidates,
     identity_key,
+    pg_held,
     pg_memory,
     pg_publish,
     protection_gate,
@@ -229,6 +230,13 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
     ]
     beside = [other_name(k) for k in keys] if state.retry.protected or state.strict_append else []
     try:
+        # A batch of proposals carries the writes held to its keys, so it reads none.
+        if pg.enabled() and not state.review:
+            # Before the heads: a write held to a key and admitted since is in that read.
+            state.held_write_keys = await pg_held.held_keys(
+                (input.org, input.namespace, input.agent, input.user_id, input.session_id),
+                [entry.memory_key for entry in input.entries],
+            )
         # Full rows (a revision carries every column forward), with sequential
         # consistency: the answer decides skip, pin and version per entry. A deleted head
         # comes in the same read: a write goes above it too.
@@ -1129,6 +1137,9 @@ async def _commit_batch(
         # there between the judgement and the write makes the commit judge again.
         others = tuple(other_name(identity_key(r)) for r in state.memory_rows)
         admission.head_keys = admission.absent_keys = others
+    # A write held to a key since an append's read, or to a proposal's key, lands over the
+    # new row.
+    carries = state.strict_append or state.review
     deadline = state.retry.start()
     while True:
         try:
@@ -1138,6 +1149,8 @@ async def _commit_batch(
                 admission=admission,
                 idempotent=True,
                 documents=state.embedding_rows,
+                carry_held=carries,
+                supersedes_held=[] if carries else [identity_key(r) for r in state.memory_rows],
             )
             break
         except AdmissionMoved as moved:
@@ -1945,8 +1958,11 @@ async def _append_apart(input: MemoryBulkSetInput, state: _BulkWriteState) -> No
 def _require_whole_append(input: MemoryBulkSetInput, state: _BulkWriteState) -> None:
     if not state.strict_append:
         return
-    if state.existing_rows or state.deleted_heads:
-        raise ValidationError("memory.append_batch keys must not already exist")
+    if state.existing_rows or state.deleted_heads or state.held_write_keys:
+        # A write held to a key counts as written, as for the paths that leave a key alone.
+        raise ValidationError(
+            "memory.append_batch keys must not already exist or have a write held to them"
+        )
     if (
         len(state.memory_rows) != len(input.entries)
         or any(result.version == 0 for result in state.results)

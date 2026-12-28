@@ -794,6 +794,7 @@ async def test_the_cell_wide_sweeps_leave_out_the_orgs_a_move_fences(
     """Fails when a retention sweep's delete, or the read its delete or due age follows,
     holds no leave-out of the orgs a move fences: the fence would refuse a multi-org delete
     whole on one of their rows, on every pass while the move lasts."""
+    from contextlib import asynccontextmanager
     from datetime import date, timedelta
 
     from server.auth import pg_retention_sweep as auth_sweep
@@ -803,7 +804,7 @@ async def test_the_cell_wide_sweeps_leave_out_the_orgs_a_move_fences(
     from server.erasure.store import pg_ledger
     from server.identity.workers import pg_retention_sweep as identity_sweep
     from server.knowledge.workers import pg_retention_sweep as knowledge_sweep
-    from server.memory.store import pg_journal
+    from server.memory.store import pg_held_admission, pg_journal, refusals
     from server.memory.workers import pg_retention_sweep as memory_sweep
     from server.tasks.workers import pg_retention_sweep as task_sweep
 
@@ -842,6 +843,23 @@ async def test_the_cell_wide_sweeps_leave_out_the_orgs_a_move_fences(
     await check("erasure_ledger", pg_ledger.sweep(10))
     await check("memory_redactions", pg_journal.trim_redactions(timedelta(days=1)))
     await check("code_coverage_watches", pg_coverage_watches.expire())
+
+    @asynccontextmanager
+    async def transaction() -> Any:
+        yield recorded
+
+    async def unlocked(*_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(pg, "transaction", transaction)
+    # The writers' refusal locks, which the erasure sweep takes before it deletes, name no
+    # table.
+    monkeypatch.setattr(refusals, "lock_postgres", unlocked)
+    await check(
+        "memory_held_writes",
+        pg_held_admission.sweep_erased(10),
+        pg_held_admission.sweep_verdicts(1, 10),
+    )
     assert missing == []
 
 

@@ -837,3 +837,77 @@ async def test_a_batch_reads_its_namespace_row_from_the_head_under_postgres(
     await bulk_set._bulk_namespace_row(batch, state)
     assert (state.namespace_row or {}).get("default_conflict_policy") == "auto_reinforce"
     assert len(asked) == 1 and "FROM loom.namespaces" in asked[0]
+
+
+async def test_a_restatement_of_a_key_a_write_is_held_to_is_written() -> None:
+    # Under Postgres, a key a write is held to (`held_write_keys`) is written even when the
+    # entry restates the stored row: its commit moves the head, which supersedes the held
+    # write, as a memory.set restatement's does. Without one the entry writes nothing.
+    from server.memory.app.bulk_rows import _bulk_skip_gate
+
+    state = _stored(k=("K1", "s0"))
+    assert _bulk_skip_gate(NS(memory_key="k"), "s0", state, None)
+    assert state.skipped_unchanged == 1
+    state = _stored(k=("K1", "s0"))
+    state.held_write_keys = {"k"}
+    _entry(state, "k", "K1", "s0")  # passes the skip gate and builds its row
+    assert await _settle(state, {}) == set()  # and the replay lands it over the stored row
+    assert state.skipped_unchanged == 0
+
+
+def test_an_agents_restatement_of_a_protected_memory_a_write_is_held_to_writes_nothing() -> None:
+    # In a batch the protection rule judges (`people_only`), an entry restating a memory a
+    # person pinned writes nothing though a write is held to its key: the commit carries
+    # that write, which its own admission judges, and the row would only refuse the batch.
+    # Over a memory nobody protects, or in a batch the rule does not judge, it is written.
+    from server.memory.app.bulk_rows import _bulk_skip_gate
+    from tests.unit.memory_rows import memory_head
+
+    for people_only, pinned_by, skipped in [
+        (True, "", True),
+        (True, "agent", False),
+        (False, "", False),
+    ]:
+        state = _stored(k=("K1", "s0"))
+        state.held_write_keys = {"k"}
+        state.people_only = people_only
+        head = memory_head(org="o", namespace="n", memory_key="k", pinned=1, pinned_by=pinned_by)
+        state.existing_rows = {"k": head}
+        assert _bulk_skip_gate(_said("k"), "s0", state, None) is skipped
+
+
+async def test_a_judged_return_to_a_protected_text_after_a_kept_out_entry_writes_nothing() -> None:
+    # The second entry of a key a write is held to, back at the stored row once the first
+    # (the same text at another sensitivity) is kept out, settles over the stored row. In a
+    # batch the rule judges, over a memory a person pinned, it writes nothing, as the skip
+    # gate leaves a first restatement: the commit carries the held write, and the row would
+    # only refuse the batch. Over a memory an agent pinned it lands, superseding the held
+    # write.
+    from tests.unit.memory_rows import memory_head
+
+    for pinned_by, unchanged in [("", {1}), ("agent", set())]:
+        state = _stored(k=("K1", "s0"))
+        state.held_write_keys, state.people_only = {"k"}, True
+        head = memory_head(org="o", namespace="n", memory_key="k", pinned=1, pinned_by=pinned_by)
+        state.existing_rows, state.existing_pinned = {"k": head}, {"k": True}
+        _entry(state, "k", "K1", "s0", sensitivity="low")
+        _entry(state, "k", "K1", "s0")
+        assert await _settle(state, {0: NS(verdict="rejected", peers=[])}) == unchanged
+
+
+def test_a_new_key_a_write_is_held_to_is_not_folded_into_a_peer() -> None:
+    # A new key whose bytes another key of the identity holds folds into that keeper and
+    # writes nothing, unless a write is held to the key: that one is written.
+    from server.memory.app.bulk_rows import Keeper, _bulk_skip_gate
+
+    state = _stored(keeper=("O1", "s0"))
+    assert _bulk_skip_gate(
+        NS(memory_key="k", valid_to=None), "s0", state, Keeper("keeper", "O1", ())
+    )
+    assert state.identity_duplicates == {"k": "keeper"}
+    state = _stored(keeper=("O1", "s0"))
+    state.held_write_keys = {"k"}
+    assert not _bulk_skip_gate(
+        NS(memory_key="k", valid_to=None), "s0", state, Keeper("keeper", "O1", ())
+    )
+    assert state.identity_duplicates == {}

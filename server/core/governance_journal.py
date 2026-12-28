@@ -1041,6 +1041,15 @@ _PATHS: dict[str, PathRule] = {
         ),
         governance=GOVERNANCE_TABLES,
     ),
+    "held_admission.drop": PathRule(
+        "housekeeping",
+        frozenset({"pg:loom.memory_held_writes"}),
+        "worker",
+        reason=(
+            "deletes a held write, never committed, that an erasure covers or whose memory an "
+            "erasure or a decision purge removed, each of which recorded its removal"
+        ),
+    ),
     "pg.delivery": PathRule(
         "housekeeping",
         _MEMORY | _DOCUMENTS | {"loom.shared", "loom.shared_versions"},
@@ -1064,6 +1073,7 @@ _PATHS: dict[str, PathRule] = {
                 "pg:loom.memory_journal",
                 "pg:loom.memory_redactions",
                 "pg:loom.memory_vector_stage",
+                "pg:loom.memory_held_writes",
                 "pg:loom.knowledge_deliveries",
                 "pg:loom.knowledge_jobs",
                 "pg:loom.knowledge_published",
@@ -1080,11 +1090,11 @@ _PATHS: dict[str, PathRule] = {
         "worker",
         reason=(
             "drops Postgres rows past their keep window: copies ClickHouse holds, settled "
-            "deliveries, published texts past the restore horizon, finished jobs, expired "
-            "replay keys, uploads and offload heads, run-read records and their item entries "
-            "past their expiry (a reply writing a record's run key drops its expired records "
-            "too), and conversation heads and ended tasks past their retention, which a "
-            "restore brings back past it again"
+            "deliveries, published texts past the restore horizon, finished jobs, held writes' "
+            "verdicts, expired replay keys, uploads and offload heads, run-read records and "
+            "their item entries past their expiry (a reply writing a record's run key drops its "
+            "expired records too), and conversation heads and ended tasks past their retention, "
+            "which a restore brings back past it again"
         ),
     ),
     "entity.record_expiry": PathRule(

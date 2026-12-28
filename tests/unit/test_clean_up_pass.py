@@ -21,7 +21,7 @@ from server.memory.app.apply import mirror as search_mirror
 from server.memory.app.auto_resolution import EVENT_TYPE
 from server.memory.domain.clean_up import Group, ReportRow
 from server.memory.domain.record_kinds import CLEAN_UP_TAKEN
-from server.memory.store import MemoryRow, next_version
+from server.memory.store import MemoryRow, next_version, pg_held_admission
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.observability import audit
 from server.settings import settings
@@ -364,6 +364,26 @@ async def test_a_turn_cancelled_mid_mirror_still_records_the_failed_mirrors(
     assert json.loads(failure["payload"])["items"] == [
         [list(identity_key(world.heads[first])), world.heads[first].version, "demote"]
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_write_held_over_a_memory_it_expires_keeps_the_expiry_it_kept(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pass picks a memory by what it holds, so it commits as the expiry pass does
+    (`pg_held_admission.applying_expiry`): a write held over the memory keeps the expiry it
+    kept, as it would had it committed first, and does not land expired."""
+    applying: list[str | None] = []
+
+    async def insert(rows: Any, heads: Any, **kw: Any) -> None:
+        applying.append(pg_held_admission._expiring.get())
+        await world.insert(rows, heads, **kw)
+
+    monkeypatch.setattr(clean_up_pass.memory_repo, "insert_versions_over_heads", insert)
+    world.memory("deploy")
+    await clean_up_pass.run()
+    assert applying == [""]
+    assert world.expired() == ["deploy"]
 
 
 @pytest.mark.asyncio

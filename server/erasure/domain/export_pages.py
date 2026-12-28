@@ -40,18 +40,23 @@ USER_SECTIONS: Final = (
     "agent_events",
     "audit_log",
 )
+# The writes held for a later admission and their verdicts: a per-user section after the
+# others, which only the Postgres memory authority holds.
+HELD: Final = "held_writes"
+PER_USER_SECTIONS: Final = (*USER_SECTIONS, HELD)
 # What a person erasure's preview found of the person.
 PERSON_SECTIONS: Final = ("items", "derived_rows", "decisions", "added_rows")
 RECEIPTS: Final = "read_receipts"
-EXPORT_SECTIONS: Final = (*PERSON_SECTIONS, *USER_SECTIONS, RECEIPTS)
+EXPORT_SECTIONS: Final = (*PERSON_SECTIONS, *PER_USER_SECTIONS, RECEIPTS)
 
 
-def sections_of(scope_type: str, *, per_user: bool) -> tuple[str, ...]:
+def sections_of(scope_type: str, *, per_user: bool, held: bool) -> tuple[str, ...]:
     """The sections an export of `scope_type` holds, in answer order. `per_user`: a
-    `speaker` export holds the per-user sections too."""
+    `speaker` export holds the per-user sections too; `held`: they end with `HELD`."""
+    user = PER_USER_SECTIONS if held else USER_SECTIONS
     if scope_type != "speaker":
-        return (*USER_SECTIONS, RECEIPTS)
-    return (*PERSON_SECTIONS, *(USER_SECTIONS if per_user else ()), RECEIPTS)
+        return (*user, RECEIPTS)
+    return (*PERSON_SECTIONS, *(user if per_user else ()), RECEIPTS)
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,8 +152,10 @@ def decode(text: str, scope: Sequence[str], *, now: float, ttl_s: int, last: str
 
 __all__ = [
     "EXPORT_SECTIONS",
+    "HELD",
     "OP",
     "PERSON_SECTIONS",
+    "PER_USER_SECTIONS",
     "RECEIPTS",
     "USER_SECTIONS",
     "Cursor",

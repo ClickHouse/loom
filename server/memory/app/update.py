@@ -27,6 +27,7 @@ from server.core.errors import (
     ChecksRequiredError,
     IdempotentConflictError,
     PreconditionFailedError,
+    ProviderUnavailableError,
 )
 from server.core.hashing import served_content_sha256
 from server.core.hashing import sha256_value as _content_sha256
@@ -50,6 +51,7 @@ from server.memory.app import (
     disclose_row,
     graph_holders,
     graph_write_marks,
+    held_writes,
     labels,
     pin_guard,
     restates,
@@ -93,7 +95,14 @@ from server.memory.domain.resolved_head import stale_hash_refusal
 from server.memory.domain.sensitivity import receipt_hash
 from server.memory.domain.temporal_sql import SERVED_STATUSES, past_end
 from server.memory.domain.trust import attests, row_content_sha256
-from server.memory.store import early_admission, key_write_lock, pg_memory, protection_gate
+from server.memory.store import (
+    early_admission,
+    key_write_lock,
+    pg_held_admission,
+    pg_memory,
+    pg_publish,
+    protection_gate,
+)
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import AdmissionContendedError, ContendedBeforeCommitError
@@ -234,8 +243,15 @@ async def _supersede_and_probe(
     await after_write.await_followups(jobs)
 
 
+async def handle_memory_update_by_id_op(input: MemoryUpdateByIdInput) -> MemoryUpdateByIdOutput:
+    """The `memory.update_by_id` op: the update, holding a revision that can be held
+    (`held_writes`)."""
+    with pg_publish.watching():
+        return await handle_memory_update_by_id(input, holds=True)
+
+
 async def handle_memory_update_by_id(
-    input: MemoryUpdateByIdInput, *, in_namespace: str | None = None
+    input: MemoryUpdateByIdInput, *, in_namespace: str | None = None, holds: bool = False
 ) -> MemoryUpdateByIdOutput:
     """Update a memory's `value` by memory_id. Re-uses the existing
     memory_key + identity tuple; writes a new ReplacingMergeTree row
@@ -246,7 +262,8 @@ async def handle_memory_update_by_id(
     in-process caller read the row in, written there and in no other holder of the id.
     Returns updated=False when memory_id doesn't resolve to a live row. A share's dry
     run (`per_item_outcome: labelled` with `dry_run`) answers the share's per-item parts
-    after its checks, with updated=False, and stores nothing.
+    after its checks, with updated=False, and stores nothing. With `holds` (the op's), a
+    revision `held_writes` can hold is held instead of failing.
     """
     import server.memory.store as memory_repo
     from server.memory.app.id_namespace import (
@@ -300,20 +317,27 @@ async def handle_memory_update_by_id(
     if shared is not None and input.dry_run:
         # The share's answer as it would be stored, after the checks its write runs first,
         # and nothing stored.
-        _refuse_unrevisable(input, existing, op="memory.update_by_id")
+        await _refuse_unrevisable(input, existing, op="memory.update_by_id")
         return MemoryUpdateByIdOutput(updated=False, dry_run=True, **share.answer(shared))
     if shared is not None:
         input.char_limit = shared.char_limit
     (noted,) = await write_notes.for_writes(input.org, namespace, [_stated(input, existing)])
     notes, input._types = noted.notes, noted.types
-    with _value_carried(input.value is not None):
-        out = await _update_live_row(
-            input,
-            existing,
-            ch,
-            op="memory.update_by_id",
-            relabel=None if shared is None else shared.columns,
-        )
+    # No later than the update judges whether `existing` expired (`_refuse_blind_revival`).
+    judged_at = naive_utc_now()
+    try:
+        with _value_carried(input.value is not None):
+            out = await _update_live_row(
+                input,
+                existing,
+                ch,
+                op="memory.update_by_id",
+                relabel=None if shared is None else shared.columns,
+            )
+    except ProviderUnavailableError as e:  # an update reaches no admission deadline
+        if not holds:
+            raise
+        return await held_writes.hold_update_by_id(input, existing, e, judged_at)
     if not out.updated:
         return _no_live_row()
     if shared is not None:
@@ -651,12 +675,15 @@ def _update_embedding_row(
     )
 
 
-def _refuse_unrevisable(input: Any, existing: MemoryRow, *, op: str) -> None:
+async def _refuse_unrevisable(
+    input: Any, existing: MemoryRow, *, op: str, pipeline: bool = False
+) -> None:
     """The checks a revision of `existing` runs before it reads or writes anything more: a
-    lock on its value, an expired row revised without `revive`, a stale hash precondition."""
+    lock on its value, an expired row revised without `revive`, a stale hash precondition
+    or one over held writes (`check_update_precondition`, which `pipeline` passes on)."""
     _lock.assert_unlocked(existing, "value", op=op)
     _refuse_blind_revival(input, existing)
-    check_update_precondition(input, existing)
+    await check_update_precondition(input, existing, pipeline=pipeline)
 
 
 def _refuse_blind_revival(input: Any, existing: MemoryRow) -> None:
@@ -686,10 +713,16 @@ def _refuse_blind_revival(input: Any, existing: MemoryRow) -> None:
         )
 
 
-def check_update_precondition(input: Any, existing: MemoryRow) -> None:
-    """Optimistic concurrency: the live row's hash must match before accepting."""
+async def check_update_precondition(
+    input: Any, existing: MemoryRow, *, pipeline: bool = False
+) -> None:
+    """Optimistic concurrency: the live row's hash must match before accepting, and no
+    write may be held to its key (`held_writes.refuse_condition_over_held`) unless the
+    revision is Loom's own (`pipeline`), which carries the held writes over it."""
     if not input.if_match_sha256:
         return
+    if not pipeline:
+        await held_writes.refuse_condition_over_held(existing)
     current_sha = served_content_sha256(existing.value)
     if current_sha != input.if_match_sha256:
         raise stale_hash_refusal(existing, current_sha)
@@ -1145,6 +1178,7 @@ async def _update_live_row(
                 files=files,
                 owed_ok=owed_ok,
                 relabel=relabel,
+                same_head=same_head,
             )
 
 
@@ -1253,6 +1287,7 @@ async def _land_revision(
     *,
     searchable: bool,
     high: bool,
+    overwrites_held: bool,
     record: Callable[[], Awaitable[None]],
     op: str,
     own: bool,
@@ -1272,7 +1307,16 @@ async def _land_revision(
     pending = None
     if pg.enabled():
         pending = await _land_committed(
-            existing, memory_row, emb_rows, policy, ch, high=high, record=record, op=op, own=own
+            existing,
+            memory_row,
+            emb_rows,
+            policy,
+            ch,
+            high=high,
+            overwrites_held=overwrites_held,
+            record=record,
+            op=op,
+            own=own,
         )
     else:
         await _land_inserted(
@@ -1346,6 +1390,7 @@ async def _land_committed(
     ch: Any,
     *,
     high: bool,
+    overwrites_held: bool,
     record: Callable[[], Awaitable[None]],
     op: str,
     own: bool,
@@ -1360,7 +1405,14 @@ async def _land_committed(
 
     keyed = await _commits_key(own)
     async with fenced_once_committed(_fence, op=op, ch=ch) as answer:
-        committed = await _commit_revision(existing, memory_row, emb_rows, policy, own=keyed)
+        committed = await _commit_revision(
+            existing,
+            memory_row,
+            emb_rows,
+            policy,
+            overwrites_held=overwrites_held,
+            own=keyed,
+        )
         answer.mark_committed()
         try:
             return await _publish_revision(committed)
@@ -1432,17 +1484,19 @@ async def _commit_revision(
     emb_rows: list[dict[str, Any]],
     policy: dict[tuple[str, str], int] | None,
     *,
+    overwrites_held: bool,
     own: bool,
 ) -> pg_memory.Committed:
     """Under Postgres: the version row committed over the very head the write read
     (`heads_unchanged`, as `_insert_revision` checks it on ClickHouse) and the policy its
     guard ran at, owing its document (the commit decides the old vectors' retirement from
-    the head it replaces). Nothing reaches ClickHouse unless it commits: a head or a
-    policy that moved rolls the commit back and raises `ContendedBeforeCommitError`.
-    `own`: the caller's revision, which commits the request's idempotency key with it, so
-    a resend whose answer was lost replays it (`idempotency._committed_hit`)."""
+    the head it replaces). Nothing reaches ClickHouse unless it commits: a head or a policy
+    that moved rolls the commit back and raises `ContendedBeforeCommitError`.
+    `overwrites_held`: the commit supersedes the key's held writes; otherwise it carries
+    their base to the new head (`_overwrites_held` decides which). `own`: the caller's
+    revision, which commits the request's idempotency key with it, so a resend whose answer
+    was lost replays it (`idempotency._committed_hit`)."""
     from server.memory.app import pg_admission
-    from server.memory.store import pg_publish
 
     owed = pg_memory.SEARCH_DOC if emb_rows else 0
     try:
@@ -1455,6 +1509,8 @@ async def _commit_revision(
             ),
             idempotent=own,
             documents=emb_rows,
+            carry_held=not overwrites_held,
+            supersedes_held=[identity_key(memory_row)] if overwrites_held else [],
         )
     except (pg_memory.AdmissionMoved, pg_memory.HeadMoved):
         raise ContendedBeforeCommitError(
@@ -1467,8 +1523,6 @@ async def _commit_revision(
 
 async def _publish_revision(committed: pg_memory.Committed) -> pg_lease.PublicationPending | None:
     """A committed revision published with its search document: the failure, as pending."""
-    from server.memory.store import pg_publish
-
     try:
         await pg_publish.publish(committed)
     except pg_lease.PublicationPending as e:
@@ -1585,6 +1639,22 @@ async def _standing_behind(existing: MemoryRow, new_sha: str, *, pipeline: bool)
     return _Standing(columns, attested, held)
 
 
+async def _overwrites_held(
+    input: Any, existing: MemoryRow, *, pipeline: bool, same_head: bool
+) -> bool:
+    """Whether the revision supersedes the writes held to its key: a caller's that sends a
+    value with no condition does; any other carries them to the new head. Sent to a derived
+    shadow, one that would supersede answers 409 while a write is held to the target's key,
+    and a held update's replay there is superseded instead
+    (docs/architecture/storage-authority.md#held-writes)."""
+    overwrites = not (pipeline or same_head or input.if_match_sha256) and input.value is not None
+    if overwrites and is_shadow(existing.namespace):
+        if held_writes.replays_update_of(existing):
+            raise pg_held_admission.HeldNotAdmitted("superseded")
+        await held_writes.refuse_condition_over_held(existing)
+    return overwrites
+
+
 async def _write_revision(
     input: Any,
     existing: MemoryRow,
@@ -1595,6 +1665,7 @@ async def _write_revision(
     files: Sequence[str] | None = None,
     owed_ok: bool = False,
     relabel: Mapping[str, Any] | None = None,
+    same_head: bool = False,
 ) -> MemoryUpdateByIdOutput:
     """The write half shared by memory.update_by_id and memory.update: lock, expiry/revive, hash
     precondition, char cap, blacklist, one new version row, its audit row, embedding refresh,
@@ -1604,10 +1675,14 @@ async def _write_revision(
     (`revise_as_pipeline`), which may give the row's `files`; a caller's keeps them. With
     `owed_ok`, its `clear` revision that owes the resolver a judgement keeps the owed mark.
     `relabel`: the label columns the row stores in place of its own, a share's
-    (`share.prepare`)."""
+    (`share.prepare`). `same_head`: the revision is conditional on the version its caller
+    read (`revise_fetched_row`), so it carries the writes held to the key."""
     import server.memory.store as memory_repo
 
-    _refuse_unrevisable(input, existing, op=op)
+    await _refuse_unrevisable(input, existing, op=op, pipeline=pipeline)
+    overwrites_held = await _overwrites_held(
+        input, existing, pipeline=pipeline, same_head=same_head
+    )
 
     # Above the head it revises: one written on a replica whose clock is ahead included.
     new_version = version_over(existing)
@@ -1723,6 +1798,7 @@ async def _write_revision(
         ch,
         searchable=searchable,
         high=sensitivity == "high",
+        overwrites_held=overwrites_held,
         record=functools.partial(
             _record_revision,
             memory_row,
@@ -1734,17 +1810,16 @@ async def _write_revision(
         own=not pipeline,
     )
     follows: list[Follow] = []
-
-    def follow() -> None:
-        # After the revision's own relations, so the follow sees the successor they state.
-        follow_beside_response(
-            org=input.org,
-            namespace=existing.namespace,
-            pairs=follows,
-            op=op,
-            agent=str(existing.agent),
-            user_id=str(existing.user_id),
-        )
+    # Called after the revision's own relations, so the follow sees the successor they state.
+    follow = functools.partial(
+        follow_beside_response,
+        org=input.org,
+        namespace=existing.namespace,
+        pairs=follows,
+        op=op,
+        agent=str(existing.agent),
+        user_id=str(existing.user_id),
+    )
 
     try:
         # Its version was drawn when the write began: a slow write indexes its own BM25 stats

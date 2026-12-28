@@ -283,6 +283,7 @@ async def test_conditional_update_rereads_the_head_under_the_lock(
         files: Any = None,
         owed_ok: bool = False,
         relabel: Any = None,
+        same_head: bool = False,
     ) -> str:
         written.append(existing)
         return "ok"

@@ -159,7 +159,9 @@ async def test_register_commits_the_types_and_every_read_answers_from_postgres(
         assert await conflicts._resolve_threshold(org, "team", "fact", ns_row=ns_row) == 0.5
         assert await conflicts._resolve_threshold(org, "team", "note", ns_row=ns_row) == 0.9
         new_row = SimpleNamespace(org=org, namespace="team", clear_expiry=False, ttl_seconds=None)
-        expires = await write._set_expiry(new_row, None, _done(WriteConfig()), "fact")
+        expires = await write._set_expiry(
+            new_row, None, _done(WriteConfig()), "fact", datetime(2030, 1, 1), None
+        )
         assert expires is not None
         assert timedelta(days=29) < expires - datetime.now(UTC) <= timedelta(days=30)
         await client.query_one("SELECT 1 AS one")  # the tag reaches the log

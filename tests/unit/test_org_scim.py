@@ -380,7 +380,7 @@ async def test_a_store_read_of_a_subjects_revocations_takes_the_orgs_own(
 ) -> None:
     asked: list[tuple[list[str], Any]] = []
 
-    async def stored(keys: list[str], anywhere: Any = ()) -> list[dict[str, Any]]:
+    async def stored(keys: list[str], anywhere: Any = (), **_: Any) -> list[dict[str, Any]]:
         asked.append((keys, list(anywhere)))
         key = revocation.org_scim_key("acme", "ana")
         return [{"jti": key, "issued_before": None}] if key in keys else []

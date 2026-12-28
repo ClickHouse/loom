@@ -240,17 +240,25 @@ async def stored(key: str) -> dict[str, Any] | None:
     return None if row is None else _row(row)
 
 
-async def rows_of(keys: Sequence[str], anywhere: Sequence[str] = ()) -> list[dict[str, Any]]:
-    """The unexpired rows of `keys`, and those of the revocations of the subjects
-    `anywhere` in every org."""
+async def rows_of(
+    keys: Sequence[str], anywhere: Sequence[str] = (), *, as_of: int | None = None
+) -> list[dict[str, Any]]:
+    """The rows of `keys`, and those of the revocations of the subjects `anywhere` in every
+    org, unexpired now, or with `as_of` (unix seconds) those in force at that time or later,
+    lapsed or not."""
     kinds, stored_keys = _pairs(keys)
-    where, args = _IN_KEYS, [kinds, stored_keys]
+    where = _IN_KEYS
+    args: list[Any] = [kinds, stored_keys]
     if anywhere:
         where = f"({where} OR ({_IN_ORG_KINDS} AND {_IN_ORG_SUBJECT} = ANY($3::text[])))"
         args.append([pg.escape_text(s) for s in anywhere])
+    lapse = _UNEXPIRED
+    if as_of is not None:
+        args.append(as_of)
+        lapse = f"expires_at >= to_timestamp(${len(args)})"
     rows = await pg.fetch(
         "SELECT kind, key, issued_before, revoked_by, revoked_at, expires_at "
-        f"FROM loom.revoked_tokens WHERE {where} AND {_UNEXPIRED}",
+        f"FROM loom.revoked_tokens WHERE {where} AND {lapse}",
         *args,
     )
     return [_row(r) for r in rows]

@@ -130,12 +130,13 @@ def test_the_read_lists_at_most_its_bound_and_says_more_exist(monkeypatch) -> No
 def test_under_postgres_the_read_counts_the_authoritys_heads(monkeypatch) -> None:
     """Under the Postgres authority the person's tokens are read first, each creator on the
     column the server lowers and each lineage lowered in Python, as lowerUTF8 lowers them,
-    then the heads are counted by the writer in their stored row, with the same visibility:
-    a writer folded under "C", and one longer in bytes than in characters, which that fold
-    may leave a capital in, read once if its fold matches a pattern of a spelling or a token
-    and lowered in Python, so a writer is matched as lowerUTF8 matches it whatever the
-    database's locale. The count binds the writers Python matched and reads at most one
-    namespace past the list's bound; a user id Postgres cannot store sends nothing."""
+    then the heads are counted by the writer in their stored row, and the writes held for a
+    later admission by theirs, a key once, with the same visibility: a writer folded under
+    "C", and one longer in bytes than in characters, which that fold may leave a capital in,
+    read once if its fold matches a pattern of a spelling or a token and lowered in Python,
+    so a writer is matched as lowerUTF8 matches it whatever the database's locale. The count
+    binds the writers Python matched and reads at most one namespace past the list's bound;
+    a user id Postgres cannot store sends nothing."""
     seen: list[tuple[str, tuple[object, ...]]] = []
     tokens = [
         {"sa_subject": "sa:mine", "created_by_folded": "bén@adm.test", "lineage": ["BÉN@adm.test"]},
@@ -156,7 +157,7 @@ def test_under_postgres_the_read_counts_the_authoritys_heads(monkeypatch) -> Non
         seen.append((sql, args))
         if "FROM loom.service_accounts" in sql:
             return tokens
-        if "SELECT DISTINCT" in sql:
+        if " AS writer FROM " in sql:
             # The person under a capital beyond ASCII, a token of theirs, and another
             # person whose fold matches the same pattern.
             return [
@@ -179,11 +180,6 @@ def test_under_postgres_the_read_counts_the_authoritys_heads(monkeypatch) -> Non
     # Every token made by a spelling or below one, revoked or expired too.
     assert made == writes_left._PG_TOKENS_MADE and made_args == (ORG, spellings)
     assert "revoked_at" not in made and "expires_at" not in made
-    actor = "row->>'actor'"
-    wide = f"octet_length({actor}) > length({actor})"
-    assert f"SELECT DISTINCT {actor} AS writer FROM loom.memory_current" in wide_sql
-    assert f"user_id <> $2 AND {wide} AND " in wide_sql
-    assert wide_sql.endswith(f'lower({actor} COLLATE "C") LIKE ANY($3::text[])')
     kinds = ("", "human:", "human:user:", "process:")
     assert wide_args == (
         ORG,
@@ -191,13 +187,28 @@ def test_under_postgres_the_read_counts_the_authoritys_heads(monkeypatch) -> Non
         # The names that have a pattern: an ASCII name without `k` has none.
         [*(f"{kind}b_n@adm.test" for kind in kinds), "process:sa:b_n-bot"],
     )
-    assert "FROM loom.memory_current" in sql and "user_id <> $2" in sql
-    assert "tombstoned_at" not in sql  # a deleted head keeps its text: it counts
-    subject = f"regexp_replace({actor}, '^(human:(user:)?|process:)', '')"
-    assert f'lower({subject} COLLATE "C") = ANY($3::text[])' in sql
-    assert f'lower({actor} COLLATE "C") = ANY($4::text[])' in sql
-    assert f" OR {actor} = ANY($5::text[]))" in sql
-    assert sql.endswith(" GROUP BY namespace ORDER BY namespace LIMIT $6")
+    # A key held beside its head, or held twice, counts once: the keys are a UNION.
+    assert sql.startswith("SELECT namespace, count(*) AS n FROM (SELECT namespace, ")
+    assert sql.endswith(") AS k GROUP BY namespace ORDER BY namespace LIMIT $6")
+    assert "UNION ALL" not in sql and "tombstoned_at" not in sql  # a deleted head counts
+    reads = (
+        ("row->>'actor'", "loom.memory_current WHERE org = $1 AND user_id <> $2"),
+        ("actor", "loom.memory_held_writes WHERE org = $1 AND user_id <> $2 AND verdict = 'held'"),
+    )
+    wide_reads, key_reads = wide_sql.split(" UNION "), sql.split(" UNION ")
+    for (actor, rows), wide_read, key_read in zip(reads, wide_reads, key_reads, strict=True):
+        wide = f"octet_length({actor}) > length({actor})"
+        assert wide_read == (
+            f"SELECT {actor} AS writer FROM {rows} AND {wide} "
+            f'AND lower({actor} COLLATE "C") LIKE ANY($3::text[])'
+        )
+        subject = f"regexp_replace({actor}, '^(human:(user:)?|process:)', '')"
+        assert (
+            f"SELECT namespace, agent, user_id, session_id, memory_key FROM {rows} "
+            f'AND (lower({subject} COLLATE "C") = ANY($3::text[]) '
+            f'OR lower({actor} COLLATE "C") = ANY($4::text[]) OR {actor} = ANY($5::text[])) '
+            "AND NOT (namespace = ANY($7::text[])) AND "
+        ) in key_read
     for statement in (wide_sql, sql):  # no fold under the locale
         assert statement.count("lower(") == statement.count('COLLATE "C")')
     assert args == (
@@ -233,7 +244,7 @@ def test_under_postgres_names_without_a_pattern_skip_the_wide_read(monkeypatch) 
     assert left == ([("team-x", 2)], False)
     [(made, made_args), (sql, args)] = seen
     assert made == writes_left._PG_TOKENS_MADE and made_args == (ORG, [USER])
-    assert "SELECT DISTINCT" not in sql
+    assert " AS writer FROM " not in sql
     assert args[2:6] == ([USER], ["process:sa:mine"], [], writes_left.NAMESPACES_MAX + 1)
 
 
@@ -254,7 +265,7 @@ def test_under_postgres_a_wide_writer_counts_before_the_namespaces_are_cut(monke
     async def _fetch(sql, *args):
         if "FROM loom.service_accounts" in sql:
             return []
-        if "SELECT DISTINCT" in sql:
+        if " AS writer FROM " in sql:
             return [{"writer": wide}]
         # The heads `a-first` holds count only when the writer is bound.
         first = [{"namespace": "a-first", "n": 1}] if wide in args[4] else []

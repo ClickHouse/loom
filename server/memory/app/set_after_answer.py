@@ -141,13 +141,15 @@ def answers_before_verdict(w: _SetWrite) -> bool:
     row under it; a deleted head counts as none) that answers at its commit (not over a
     profile section, `_answers_at_commit`), not pinned, not a proposal, no precondition, a
     value its excerpt holds whole (no chunks), no ask for the verdict (`wait_for_verdict`, a
-    dry run), and fewer than `memory_set_verdict_steps_max` writes admitted on this process
-    (`_admitted`)."""
+    dry run), not the replay of a held write, whose commit records the verdict its admission
+    reports (`_SetWrite.replay`), and fewer than `memory_set_verdict_steps_max` writes
+    admitted on this process (`_admitted`)."""
     input = w.input
     live_head = w.head is not None and w.head.tombstoned_at is None
     return not (
         (pg.enabled() and (live_head or not _answers_at_commit(w)))
         or w.stored_apart
+        or w.replay
         or input.relations
         or input.pinned
         or input.proposed

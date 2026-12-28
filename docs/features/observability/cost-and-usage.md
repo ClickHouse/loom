@@ -50,6 +50,7 @@ flowchart LR
    counters. Work done for saved memories also names the agent, user, session and run
    that caused it, where the memory or the request names them: `worker.extraction_queue`
    (one row for each replay of a deferred `memory.set_from_messages` that spent),
+   `worker.held_admission` (one for each admission of a held write that spent),
    `worker.observe_extract` (one for each session distilled), `worker.set_verdict` (the
    embedding of a `memory.set` that
    [answered before its verdict](../memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)),

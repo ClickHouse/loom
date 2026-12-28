@@ -28,7 +28,7 @@ from server.memory.api.models_crud import (
     MemoryRestoreInput,
     MemoryRestoreOutput,
 )
-from server.memory.app import blacklist_guard, graph_write_marks, pin_guard, webhooks
+from server.memory.app import blacklist_guard, graph_write_marks, held_writes, pin_guard, webhooks
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.excerpt import build_excerpt, readable_excerpt
 from server.memory.store import key_write_lock, pg_memory
@@ -127,6 +127,7 @@ async def _insert_restore(
             documented=[owes_document],
             policy=policy,
             on_commit=on_commit,
+            carry_held=True,  # a write held since the restore's read lands over the row
         )
         graph_write_marks.note_rows([row])  # the row holds its pairs again
     except ChecksRequiredError as e:
@@ -258,6 +259,9 @@ async def _restore_superseded(input: MemoryRestoreInput, ch: Any) -> MemoryResto
             existing.tombstoned_at is not None
             or str(existing.status) != "superseded"
             or (input.if_superseded_by and existing.superseded_by != input.if_superseded_by)
+            # A write held to the key counts as written, as a live key does: the Undo leaves
+            # it alone.
+            or await held_writes.has_held_write(existing)
         ):
             return MemoryRestoreOutput(
                 restored=False, memory_id=str(existing.memory_id), version=int(existing.version)
@@ -778,13 +782,14 @@ async def handle_memory_restore(input: MemoryRestoreInput) -> MemoryRestoreOutpu
                 memory_id=str(row.get("memory_id") or ""),
                 version=int(row.get("version") or 0),
             )
-        if existing.redacted_at is not None:
-            # Deleted, then redacted: a restore would bring back only the placeholder.
+        # Deleted, then redacted: a restore would bring back only the placeholder. A write
+        # held to the key counts as written: a restore leaves a live key alone.
+        if existing.redacted_at is not None or await held_writes.has_held_write(existing):
             return MemoryRestoreOutput(
                 restored=False,
                 memory_id=str(existing.memory_id),
                 version=int(existing.version),
-                redacted=True,
+                redacted=existing.redacted_at is not None,
             )
         status = await _status_before_delete(existing, ch=ch)
         new_version = version_over(existing, drawn)

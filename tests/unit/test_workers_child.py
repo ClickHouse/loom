@@ -770,13 +770,16 @@ async def test_the_child_signs_on_the_keyring_it_read_and_refuses_on_one_it_coul
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("child_stubs")
 async def test_the_child_starts_no_grant_watermark_and_no_label_scope_loader(monkeypatch) -> None:
-    """Fails when the child's start installs the label scope loader or reads or follows the
-    grant watermark: it serves no request, and its caches live on their own bounds."""
+    """Fails when the child's start installs the label scope loader where no held-write
+    admission runs (off the Postgres authority; `_install_admission_state` installs it where
+    that worker runs), or reads or follows the grant watermark: it serves no request, and
+    its caches live on their own bounds."""
     from server import worker_main
     from server.auth import namespace_labels
     from server.core import grant_cache, pg_listen
 
     called: list[str] = []
+    monkeypatch.setattr(worker_main.pg, "enabled", lambda: False)
 
     def _spy(name: str) -> Callable[..., None]:
         return lambda *_a, **_k: called.append(name)
@@ -800,6 +803,20 @@ def test_the_child_is_not_the_keyrings_root_recorder(monkeypatch) -> None:
     monkeypatch.setattr(leader, "_CURRENT", child.ChildLease())
     monkeypatch.setattr(settings, "deployment", True)
     assert keyring._is_leader() is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("child_stubs")
+async def test_the_child_installs_what_the_held_admission_reads(monkeypatch) -> None:
+    """Fails when the child's start leaves out `worker_main._install_admission_state`, the
+    label scope loader the held-write admission's replays read through."""
+    from server import worker_main
+
+    installed: list[bool] = []
+    monkeypatch.setattr(worker_main, "_install_admission_state", lambda: installed.append(True))
+    tasks = await worker_main._start_services(object())
+    await _stop(tasks)
+    assert installed == [True]
 
 
 @pytest.mark.asyncio

@@ -1260,7 +1260,7 @@ def _write(**input: Any) -> Any:
         "if_match_sha256": None,
         "wait_for_verdict": False,
     }
-    return NS(input=NS(**(base | input)), head=None, stored_apart=False)
+    return NS(input=NS(**(base | input)), head=None, stored_apart=False, replay=False)
 
 
 @pytest.mark.parametrize(
@@ -1272,8 +1272,10 @@ def _write(**input: Any) -> Any:
         _write(dry_run=True),
         _write(if_match_sha256="0" * 64),
         _write(wait_for_verdict=True),
-        NS(input=_write().input, head=None, stored_apart=True),
+        NS(input=_write().input, head=None, stored_apart=True, replay=False),
         _write(value="Releases ship on Tuesdays. " * 200),
+        # A held write's replay: its admission reports the verdict its commit records.
+        NS(input=_write().input, head=None, stored_apart=False, replay=True),
     ],
     ids=[
         "relations",
@@ -1284,10 +1286,13 @@ def _write(**input: Any) -> Any:
         "wait",
         "stored_in_a_shadow",
         "chunked_value",
+        "held_write_replay",
     ],
 )
 def test_only_an_ordinary_write_answers_before_its_verdict(write: Any) -> None:
-    over_a_live_key = NS(input=_write().input, head=_existing_row(), stored_apart=False)
+    over_a_live_key = NS(
+        input=_write().input, head=_existing_row(), stored_apart=False, replay=False
+    )
     assert set_after_answer.answers_before_verdict(_write())
     assert set_after_answer.answers_before_verdict(over_a_live_key)
     assert not set_after_answer.answers_before_verdict(write)

@@ -95,7 +95,11 @@ async def _memory(
         **labels.label_columns(label),
     )
     try:
-        await memory_repo.insert_versions_over_heads([new], [head], ch=ch, exact=True)
+        # A write held to the key lands over the new version (`carry_held`): committed
+        # before or after the declassification, the held write is what the key serves.
+        await memory_repo.insert_versions_over_heads(
+            [new], [head], ch=ch, exact=True, carry_held=True
+        )
     except AdmissionContendedError:
         return None
     landed()

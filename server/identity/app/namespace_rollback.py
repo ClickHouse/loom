@@ -100,6 +100,18 @@ def _naive_utc(ts: datetime) -> datetime:
     return ts.replace(microsecond=0)
 
 
+async def _before_planning(input: NamespaceRollbackInput) -> None:
+    """Refuse a rollback that applies while writes held to its keys wait for their verdict,
+    then wait until the namespace's writes are published."""
+    if not input.dry_run:
+        # Before the plan's barrier: a write decided before this read is a commit the plan
+        # reads, or none, and one held after it runs beside the rollback, as a commit does.
+        await memory_rollback.refuse_held_writes(input.org, input.namespace, input.memory_keys)
+    # A key written just before is planned too. A rollback that applies also waits for the
+    # search documents: each stub keeps the resolver mark of the vector row it replaces.
+    await memory_rollback.wait_published(input.org, input.namespace, documents=not input.dry_run)
+
+
 async def handle_namespace_rollback(
     input: NamespaceRollbackInput,
 ) -> NamespaceRollbackOutput:
@@ -132,9 +144,7 @@ async def handle_namespace_rollback(
     # Inclusive to the microsecond: a version recorded inside `as_of`'s microsecond is kept.
     version_at = record_bound_ns(as_of)
 
-    # A key written just before is planned too. A rollback that applies also waits for the
-    # search documents: each stub keeps the resolver mark of the vector row it replaces.
-    await memory_rollback.wait_published(input.org, input.namespace, documents=not input.dry_run)
+    await _before_planning(input)
     ch = get_client()
     earliest = await memory_rollback.earliest_version(
         input.org, input.namespace, retention_days=retention_days, now=now, ch=ch

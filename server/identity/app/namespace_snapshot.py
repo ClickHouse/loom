@@ -273,8 +273,9 @@ class _Restored(NamedTuple):
 async def _restore_payload(input: NamespaceRestoreInput, version_base: int) -> _Restored:
     """Check the restored rows before the namespace or its grants change: the label each
     is stored with (`memory_snapshot.restore_plan`), what the columns can hold, the
-    blacklist, the org's memories limit and the required suites. The texts the target's
-    writers deleted are read after both are written (`memory_snapshot.refuse_forgotten`)."""
+    blacklist, the org's memories limit, the required suites and the writes held to the
+    keys of the rows it stores in the derived shadow. The texts the target's writers
+    deleted are read after both are written (`memory_snapshot.refuse_forgotten`)."""
     payload = input.payload
     memories, erased = await memory_snapshot.without_erased(
         input.org, input.target_namespace, [*payload.memories, *payload.labelled_memories]
@@ -314,6 +315,7 @@ async def _restore_payload(input: NamespaceRestoreInput, version_base: int) -> _
     # Last: a refused restore leaves the target's namespace row, its grants and its
     # memory as they were, and writes no audit row, so the same snapshot restores later.
     await memory_snapshot.refuse_held(rows, ch=get_client())
+    await memory_snapshot.refuse_held_writes(input.org, input.target_namespace, rows)
     # The rows' item sets, label sets and removal entries, before any row: each refuses
     # alone.
     written = [plan_of[memory_snapshot.row_key(r)] for r in rows]

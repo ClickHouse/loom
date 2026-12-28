@@ -346,7 +346,8 @@ class MemoryCrossPromoteInput(BaseModel):
     once the call answers. A 'high' or episodic copy gets no search document, as from
     memory.set, and no search returns it. A profile copy gets none either, and
     loom_search's profile leg finds it as it finds any profile section. The copy is
-    labelled as memory.copy_to labels it.
+    labelled as memory.copy_to labels it, and refused where that copy is: in the derived
+    shadow while a write is held to its key in the target.
     """
 
     from_org: str = Field(..., description="Source namespace's org.")
@@ -396,7 +397,10 @@ class MemoryCopyToInput(BaseModel):
     by (namespace, memory_key), the way the dashboard holds a memory. The copy is labelled
     as the caller's write into the target that read the memory: it carries the source
     namespace's default label and every label and removal the memory carries, and a copy
-    whose label names a namespace is stored in the target's derived shadow.
+    whose label names a namespace is stored in the target's derived shadow. Under the
+    Postgres authority such a copy answers 409 `PRECONDITION_FAILED` (`reason:
+    "held_write"`) while a write is held to its key in the target under its identity: send
+    it again once `memory.get` of that key as that user answers no `held_version`.
     Non-destructive: the source stays; the target records cross_promoted_from_* lineage
     and is embedded in the call under the deployment's embedder, so a search finds it
     once the call answers. A 'high' or episodic copy gets no search document, as from memory.set,

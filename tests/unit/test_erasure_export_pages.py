@@ -33,9 +33,22 @@ SCOPE = ep.cursor_scope("ops@example.com", ORG, "user_id", "u1", "ops@example.co
 
 
 def test_a_person_export_holds_the_per_user_sections_only_when_asked() -> None:
-    assert ep.sections_of("user_id", per_user=False) == (*ep.USER_SECTIONS, ep.RECEIPTS)
-    assert ep.sections_of("speaker", per_user=False) == (*ep.PERSON_SECTIONS, ep.RECEIPTS)
-    assert ep.sections_of("speaker", per_user=True) == ep.EXPORT_SECTIONS
+    user = (*ep.USER_SECTIONS, ep.RECEIPTS)
+    assert ep.sections_of("user_id", per_user=False, held=False) == user
+    assert ep.sections_of("speaker", per_user=False, held=True) == (
+        *ep.PERSON_SECTIONS,
+        ep.RECEIPTS,
+    )
+    assert ep.sections_of("speaker", per_user=True, held=True) == ep.EXPORT_SECTIONS
+
+
+def test_the_held_writes_end_the_per_user_sections_when_held() -> None:
+    assert ep.sections_of("namespace", per_user=False, held=True) == (
+        *ep.USER_SECTIONS,
+        ep.HELD,
+        ep.RECEIPTS,
+    )
+    assert ep.HELD not in ep.sections_of("speaker", per_user=True, held=False)
 
 
 def test_a_cursor_reads_back_under_its_own_scope_alone() -> None:

@@ -189,6 +189,10 @@ def _namespace_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(conflicts, "_allowlisted_keys", allowlisted)
 
 
+# When a write judges its head's expiry; these write over none.
+_NOW = datetime(2030, 1, 1)
+
+
 def _new_row(memory_type: str = "fact") -> Any:
     return SimpleNamespace(
         org="acme", namespace="team", memory_type=memory_type, clear_expiry=False, ttl_seconds=None
@@ -216,10 +220,10 @@ async def test_a_failed_type_read_refuses_the_expiry(
     assert cfg.type_config is None and cfg.threshold == 0.9 and cfg.policy == "auto_reinforce"
     for task in (cfg, WriteConfig(type_config=namespace_types._EMPTY, memory_type="note")):
         with pytest.raises(pg.PgPoolBusyError) as e:
-            await write._set_expiry(_new_row(), None, _done(task), "fact")
+            await write._set_expiry(_new_row(), None, _done(task), "fact", _NOW, None)
         assert (e.value.status_code, e.value.code) == (503, "OVERLOADED")
     db.busy = False
-    expires = await write._set_expiry(_new_row(), None, _done(cfg), "fact")
+    expires = await write._set_expiry(_new_row(), None, _done(cfg), "fact", _NOW, None)
     assert expires is not None
     assert timedelta(days=29) < expires - datetime.now(UTC) <= timedelta(days=30)
 
@@ -271,7 +275,9 @@ async def test_clickhouse_only_falls_back_on_every_failed_read(
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     assert await namespace_types.get_type_config("a", "n", "fact") == namespace_types._EMPTY
     assert await namespace_types.list_type_configs("a", "n") == []
-    assert await write._set_expiry(_new_row(), None, _done(WriteConfig()), "fact") is None
+    assert (
+        await write._set_expiry(_new_row(), None, _done(WriteConfig()), "fact", _NOW, None) is None
+    )
     flat = [" ".join(sql.split()) for sql in ch.sql]
     assert flat == [_CH_TYPE, _CH_TYPES, _CH_TYPE]
 
