@@ -145,7 +145,7 @@ def _validate_check(name: str, params: dict[str, Any]) -> str:
     bound in `params`."""
     from server.identity.app import namespace_validate as nv
 
-    return nv.check_sql(name, LabelScope(targets=("n",)), params)
+    return nv._filled(nv._CHECKS[name][2], LabelScope(targets=("n",)), params)
 
 
 def _memory(*rows: str) -> _LocalCH:

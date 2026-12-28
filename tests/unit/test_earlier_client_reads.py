@@ -3,20 +3,20 @@
 An HTTP call that names no build at or above its client's entry and sends no
 `include_per_item` on one of `client_build.EARLIER_AUTOMATIC_READS` serves every item its
 check admits and only the caller's own per-item rows, and counts what it leaves out. A code
-answer's lessons and personalization and a namespace check's samples are memory rows: each
-read renders its label scope on `loom.memory`, and a check's embedding side on
-`loom.memory_embeddings`, so the caller's own row of a set that carries items is served and
-another writer's row of it is left out, and a shadow row's links are read under the
-shadow's name. These reads report on a namespace's rows or read beside a code answer, so
-none reads a version an open publication request lets in. Each of these ops counts from its start
-(`per_item_scope.counted`) and its answer carries the `include_per_item` entry, which counts
-the documents of the label sets whose other writers' rows its scopes leave out. A tracker
-record has no writer of its own, so the tracker reads, on `loom.documents`, serve no
-per-item record under `own` and count it.
+answer's lessons, the path hint that ranks its files for them and its personalization, and
+a namespace check's samples are memory rows: each read renders its label scope on
+`loom.memory`, and a check's embedding side on `loom.memory_embeddings`, so the caller's own
+row of a set that carries items is served and another writer's row of it is left out, and a
+shadow row's links are read under the shadow's name. These reads report on a namespace's
+rows or read beside a code answer, so none reads a version an open publication request lets
+in. Each of these ops counts from its start (`per_item_scope.counted`) and its answer
+carries the `include_per_item` entry, which counts the documents of the label sets whose
+other writers' rows its scopes leave out. A tracker record has no writer of its own, so the
+tracker reads, on `loom.documents`, serve no per-item record under `own` and count it.
 
-A defect these fail on: an earlier client's lesson, personalized path or sample of its own
-labelled row left out or reported unlinked, another writer's served, a labelled tracker
-record served, an answer with no entry, a report or code read that reads a requested
+A defect these fail on: an earlier client's lesson, hinted or personalized path or sample of
+its own labelled row left out or reported unlinked, another writer's served, a labelled
+tracker record served, an answer with no entry, a report or code read that reads a requested
 version, or a check statement that fails under the scope."""
 
 from __future__ import annotations
@@ -52,7 +52,8 @@ from server.core.label_scope import ItemRef, ItemsChecked, LabelScope, Requested
 from server.core.per_item_scope import Applied, CensusClass, Items, RequestFacts, Rows
 from server.identity.app import namespace_validate
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
-from server.memory.app import code_link_reads, code_unlinked, for_file
+from server.memory.api.models_for_file import MemoryForFileInput
+from server.memory.app import code_link_reads, code_unlinked, for_file, path_lessons
 from server.memory.app import code_plane_reads as lessons
 from server.memory.app.code_link_reads import inputs_hash
 from server.memory.store import code_links, code_plane_reads, dedup
@@ -204,6 +205,50 @@ def _rows(*, embedded: bool = False) -> LocalCH:
         item_link_rows.insert_sql("loom.memory_embeddings", _embeddings(embedded=embedded)),
         item_link_rows.insert_sql("loom.memory_code_links", _LINKS),
     )
+
+
+def _hint_rows() -> LocalCH:
+    """`ROWS` with a link of each, checked at commit `c1` and found as its memory says."""
+    links = [link | {"state": "fresh", "checked_commit": "c1"} for link in _LINKS]
+    return LocalCH(
+        ddl("memory"),
+        ddl("memory_code_links"),
+        item_link_rows.insert_sql("loom.memory", [_memory(mid, *row) for mid, row in ROWS.items()]),
+        item_link_rows.insert_sql("loom.memory_code_links", links),
+    )
+
+
+def _code_repository(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each row's links live in `CODE`, the repository its tag names."""
+    monkeypatch.setattr(memory_links, "trunk_namespace", lambda org, ns: ns if ns == CODE else "")
+    monkeypatch.setattr(
+        memory_links, "namespace_for_tags", lambda org, tags: CODE if f"repo:{CODE}" in tags else ""
+    )
+
+
+async def _hinted() -> set[str]:
+    """The files of `ROWS` a code answer at commit `c1` that returns `f` in each reads first
+    for a current lesson (`path_lessons.paths_with_matched_links`)."""
+    paths = [_files(key)[0] for key, _, _, _ in ROWS.values()]
+    source = path_lessons.SourceSpans({}, {path: {"c1"} for path in paths})
+    symbols = {path: {"f"} for path in paths}
+    return await path_lessons.paths_with_matched_links(
+        ORG, [NS], CODE, paths, symbols, source, timeout_s=60
+    )
+
+
+async def _listed(path: str) -> list[str]:
+    """The keys of the rows a code answer's lessons list for `path` (`for_file.listing_rows`)."""
+    rows, _skipped = await for_file.listing_rows(
+        MemoryForFileInput(org=ORG, namespace=NS, path=path)
+    )
+    return [r["memory_key"] for r in rows]
+
+
+async def _unguided(org: str, rows: list[dict[str, Any]], **_: Any) -> dict[str, Any]:
+    for row in rows:
+        row["use_guidance"] = None
+    return {}
 
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="no clickhouse binary")
@@ -375,10 +420,7 @@ async def test_a_symbols_lessons_serve_the_callers_own_labelled_row(
 
     monkeypatch.setattr(code_links, "_default_client", lambda: ch)
     monkeypatch.setattr(code_plane_reads, "_default_client", lambda: ch)
-    monkeypatch.setattr(memory_links, "trunk_namespace", lambda org, ns: ns if ns == CODE else "")
-    monkeypatch.setattr(
-        memory_links, "namespace_for_tags", lambda org, tags: CODE if f"repo:{CODE}" in tags else ""
-    )
+    _code_repository(monkeypatch)
     monkeypatch.setattr(memory_links, "indexed_head", head)
     monkeypatch.setattr(code_link_reads, "readable_namespaces", readable)
     monkeypatch.setattr(lessons, "_definitions_at", no_definitions)
@@ -405,6 +447,22 @@ async def test_a_searchs_personalization_reads_the_callers_own_labelled_files(
         lambda: code_plane_reads.user_file_paths(ORG, USER, [NS], scope=WHOLE_NAMESPACE, ch=_rows())
     )
     assert paths == ["mine.py", "plain.py"]
+    _counted_both(entry)
+
+
+@needs_clickhouse
+async def test_a_path_hint_ranks_the_file_of_the_callers_own_labelled_lesson(
+    world: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A code answer reads the lessons of the files a path hint ranks first: those with a
+    current lesson at the code it returns. A shadow row's link carries the shadow's name.
+    Fails when the hint reads the links under the namespace's name alone, where the caller's
+    own labelled lesson has none, or ranks a file by another writer's row of the set."""
+    ch = _hint_rows()
+    monkeypatch.setattr(code_links, "_default_client", lambda: ch)
+    _code_repository(monkeypatch)
+    hinted, entry = await _served(_hinted)
+    assert hinted == {"mine.py", "plain.py"}
     _counted_both(entry)
 
 
@@ -547,9 +605,9 @@ async def test_no_report_or_code_read_reads_a_version_a_request_lets_in(
 ) -> None:
     """A holder of an open publication request reads the version it names of another
     writer's row, `theirs`, on a read of the live heads (the control). A finding's evidence,
-    a duplicate ring, the code checks, a code answer's lessons and a code search's
-    personalization report on a namespace's rows or read beside a code answer, and read
-    `plain` alone. Fails when one of them reads `theirs`."""
+    a duplicate ring, the code checks, a code answer's lessons of a symbol and of a file, its
+    path hint and a code search's personalization report on a namespace's rows or read
+    beside a code answer, and read `plain` alone. Fails when one of them reads `theirs`."""
     requested = RequestedRow(THEIRS, 21, _sha(THEIRS), NS)
     label = LabelScope(
         targets=(NS,), shadows={SHADOW: (24,)}, requested={SHADOW: (requested,)}, org=ORG
@@ -560,7 +618,10 @@ async def test_no_report_or_code_read_reads_a_version_a_request_lets_in(
 
     monkeypatch.setattr(label_scope, "_loader", load)
     monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(for_file, "guided_file_rows", _unguided)
+    _code_repository(monkeypatch)
     ch = _rows()
+    hint_ch = _hint_rows()
     ring = [
         _memory(THEIRS, "theirs", SHADOW, 21, OTHER, status="duplicate", duplicate_of=PLAIN),
         _memory(PLAIN, "plain", NS, 0, OTHER, status="duplicate", duplicate_of=THEIRS),
@@ -594,6 +655,10 @@ async def test_no_report_or_code_read_reads_a_version_a_request_lets_in(
             ORG, USER, [NS], scope=WHOLE_NAMESPACE, ch=ch
         )
         assert paths == ["plain.py"]
+        monkeypatch.setattr(for_file, "get_client", lambda: ch)
+        assert (await _listed("theirs.py"), await _listed("plain.py")) == ([], ["plain"])
+        monkeypatch.setattr(code_links, "_default_client", lambda: hint_ch)
+        assert await _hinted() == {"plain.py"}
 
 
 # --- A tracker record ------------------------------------------------------------------------

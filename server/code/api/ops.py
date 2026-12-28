@@ -254,6 +254,16 @@ def _beside_lessons(shape: ReplyShape) -> ReplyShape:
 # beside it.
 _DEFAULT_BESIDE_LESSONS = _beside_lessons(DEFAULT_SHAPE)
 
+
+def _counted_with_lessons(
+    handler: result_lessons.Handler, paths_of: result_lessons.PathsOf
+) -> result_lessons.Handler:
+    """`handler` with the lessons of the files `paths_of` names
+    (`result_lessons.WithLessons`), counting from its start what the request's scope leaves
+    out (`per_item_scope.counted`)."""
+    return per_item_scope.counted(result_lessons.WithLessons(handler, paths_of))
+
+
 OPERATIONS: list[Operation] = [
     Operation(
         name="code.search",
@@ -311,9 +321,7 @@ OPERATIONS: list[Operation] = [
         name="code.callers",
         input_model=CodeCallersInput,
         output_model=CodeCallersOutput,
-        handler=per_item_scope.counted(
-            result_lessons.WithLessons(handle_code_callers, result_lessons.edge_paths)
-        ),
+        handler=_counted_with_lessons(handle_code_callers, result_lessons.edge_paths),
         idempotent=True,
         required_role=Role.VIEWER,
         session_content_fields=_WORKING_TREE,
@@ -324,9 +332,7 @@ OPERATIONS: list[Operation] = [
         maturity="experimental",
         input_model=CodeCallersInput,
         output_model=CodeCallersOutput,
-        handler=per_item_scope.counted(
-            result_lessons.WithLessons(handle_code_callees, result_lessons.edge_paths)
-        ),
+        handler=_counted_with_lessons(handle_code_callees, result_lessons.edge_paths),
         idempotent=True,
         required_role=Role.VIEWER,
         session_content_fields=_WORKING_TREE,
@@ -337,9 +343,7 @@ OPERATIONS: list[Operation] = [
         session_content=True,
         input_model=CodeImpactInput,
         output_model=CodeImpactOutput,
-        handler=per_item_scope.counted(
-            result_lessons.WithLessons(handle_code_impact, result_lessons.impact_paths)
-        ),
+        handler=_counted_with_lessons(handle_code_impact, result_lessons.impact_paths),
         idempotent=True,
         required_role=Role.VIEWER,
         reply_shape=_DEFAULT_BESIDE_LESSONS,
@@ -498,9 +502,7 @@ OPERATIONS: list[Operation] = [
         name="code.grep",
         input_model=CodeGrepInput,
         output_model=CodeGrepOutput,
-        handler=per_item_scope.counted(
-            result_lessons.WithLessons(handle_code_grep, result_lessons.grep_paths)
-        ),
+        handler=_counted_with_lessons(handle_code_grep, result_lessons.grep_paths),
         idempotent=True,
         required_role=Role.VIEWER,
         reply_shape=_DEFAULT_BESIDE_LESSONS,
@@ -511,9 +513,7 @@ OPERATIONS: list[Operation] = [
         session_content=True,
         input_model=CodeReadInput,
         output_model=CodeReadOutput,
-        handler=per_item_scope.counted(
-            result_lessons.WithLessons(handle_code_read, result_lessons.read_paths)
-        ),
+        handler=_counted_with_lessons(handle_code_read, result_lessons.read_paths),
         idempotent=True,
         required_role=Role.VIEWER,
         # the bundle is fitted to the reply budget as it is read (`bundle.budget_for`)
@@ -542,9 +542,7 @@ OPERATIONS: list[Operation] = [
         session_content=True,
         input_model=CodeEnclosingInput,
         output_model=CodeEnclosingOutput,
-        handler=per_item_scope.counted(
-            result_lessons.WithLessons(handle_code_enclosing, result_lessons.enclosing_paths)
-        ),
+        handler=_counted_with_lessons(handle_code_enclosing, result_lessons.enclosing_paths),
         idempotent=True,
         required_role=Role.VIEWER,
         reply_shape=_DEFAULT_BESIDE_LESSONS,
@@ -555,9 +553,7 @@ OPERATIONS: list[Operation] = [
         session_content=True,
         input_model=CodeOutlineInput,
         output_model=CodeOutlineOutput,
-        handler=per_item_scope.counted(
-            result_lessons.WithLessons(handle_code_outline, result_lessons.outline_paths)
-        ),
+        handler=_counted_with_lessons(handle_code_outline, result_lessons.outline_paths),
         idempotent=True,
         required_role=Role.VIEWER,
         reply_shape=_DEFAULT_BESIDE_LESSONS,

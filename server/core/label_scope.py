@@ -396,12 +396,12 @@ def newest_label(order: str = "version") -> str:
     return ", ".join(f"argMax({c}, {order}) AS {c}" for c in ("reach_removed", "label_set_id"))
 
 
-def newest_writer(table: str) -> str:
-    """The writer of a group's newest version on `table`, which names it
+def newest_writer() -> str:
+    """The writer of a group's newest version of `loom.memory`, the one table that names it
     (`OWN_ACTOR_COLUMNS`), under its column's name: an argMax read whose HAVING tests the
-    condition rendered on `table` selects it beside `newest_label`, where an own-row term
-    tests it."""
-    column = OWN_ACTOR_COLUMNS[table]
+    condition rendered on `loom.memory` selects it beside `newest_label`, where an own-row
+    term tests it."""
+    column = OWN_ACTOR_COLUMNS["loom.memory"]
     return f"argMax({column}, version) AS {column}"
 
 

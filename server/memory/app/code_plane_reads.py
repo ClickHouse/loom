@@ -165,7 +165,7 @@ async def lessons_for_symbol(
     _note_lessons(served)
     rows = {str(r["mid"]): r for r in served}
     # a link of a row the read left out (another writer's in a shadow) names nothing
-    matched = [m for m in matched if m[0]["memory_id"] in rows]
+    matched = [(a, state, hint) for a, state, hint in matched if a["memory_id"] in rows]
     # a place in the trunk repository is named only to a caller who may read it
     names_trunk = any(
         (on_trunk and a["deps_changed"]) or relocation(_on_branch(a, state))
@@ -214,20 +214,26 @@ async def lessons_for_symbol(
     ]
 
 
+async def lesson_names(org: str, namespaces: Sequence[str]) -> list[str]:
+    """The names a lesson read of `namespaces` may serve a row under (`served_excerpts`):
+    the namespaces and each shadow of them the request reads on loom.memory, with no
+    version an open publication request lets in. A shadow row's links carry the shadow's
+    name, so the links of the lessons are read under these."""
+    label = label_scope.without_requested(await label_scope.scope(org, namespaces))
+    return label_scope.read_names(label, table="loom.memory")
+
+
 async def _lesson_links(
     org: str, trunk: str, paths: Sequence[str], namespaces: Sequence[str]
 ) -> list[LinkRow]:
     """The live links of `trunk` on `paths`, those there before a move or made there
-    included, of the memories of `namespaces` and of each shadow of them whose rows the
-    lesson read (`served_excerpts`) may serve: a shadow row's links carry the shadow's
-    name."""
-    label = label_scope.without_requested(await label_scope.scope(org, namespaces))
+    included, of the memories the lesson read may serve (`lesson_names`)."""
     return await links_store.for_paths(
         org,
         [trunk],
         list(paths),
         include_former=True,
-        namespaces=label_scope.read_names(label, table="loom.memory"),
+        namespaces=await lesson_names(org, namespaces),
     )
 
 

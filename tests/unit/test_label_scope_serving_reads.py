@@ -299,7 +299,9 @@ async def _selecting(ch: RecordingCH) -> list[str]:
     built = [records._DEPARTED_STATES, records._DECISION_HISTORY_VERSIONS]
     built += [record_reads._ANONYMOUS_RECORDS]
     filled = [label_scope.fill(sql, label, {}) for sql in built]
-    filled.append(namespace_validate.check_sql("divergent_status", label, {}))
+    filled.append(
+        namespace_validate._filled(namespace_validate._CHECKS["divergent_status"][2], label, {})
+    )
     query = MemoryRecordQueryInput(org=ORG, namespace=NS, schema_name="s")
     as_of = [
         record_query._build_record_query_at(query, 1, world, label)[0]

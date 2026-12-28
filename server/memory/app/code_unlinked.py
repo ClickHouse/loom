@@ -84,7 +84,7 @@ class _Pass:
 class _Revisions:
     """Under Postgres, how far the link pass has read a namespace: its cursor, the rescan
     entries of the namespace and of its org, the cell-wide backfill, and the seq of the
-    head of each memory asked about that lives in it."""
+    head of each memory asked about."""
 
     def __init__(
         self,
@@ -99,6 +99,7 @@ class _Revisions:
 
     @classmethod
     async def read(cls, org: str, namespace: str, heads: list[dict[str, Any]]) -> _Revisions:
+        """The progress over `namespace`, with the seq of each of `heads`, its rows."""
         names = [seq_key(org, namespace), rescan_key(org, namespace), rescan_key(org), "backfill"]
         with sequential_reads():  # a cursor moved or an entry written on another replica
             found = await code.named_worker_cursors(names, namespace=code.MEMORY_CURSOR_NS)
@@ -107,9 +108,7 @@ class _Revisions:
             SeqCursor.from_json(seq) if seq else SeqCursor(),
             [rescan_after(found[n]) for n in names[1:3] if n in found],
             json.loads(found.get("backfill") or "{}"),
-            await pg_memory.head_seqs(
-                org, namespace, [str(h["mid"]) for h in heads if h["namespace"] == namespace]
-            ),
+            await pg_memory.head_seqs(org, namespace, [str(h["mid"]) for h in heads]),
         )
 
     def has_read(self, org: str, memory: dict[str, Any]) -> bool:
@@ -154,11 +153,16 @@ async def unlinked(
             for h in heads
         }
         readable = await readable_namespaces(org, set(named.values()) - {""})
-    names = sorted({str(h["namespace"]) for h in heads})
+    of_name: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for h in heads:
+        of_name[str(h["namespace"])].append(h)
     made: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for a in await store.link_states(org, names, [m for m, c in named.items() if c in readable]):
+    in_reach = [m for m, c in named.items() if c in readable]
+    for a in await store.link_states(org, sorted(of_name), in_reach):
         made[a["mid"]].append(a)
-    reads: dict[str, _Pass | _Revisions] = {}
+    # The pass's progress, read once it is asked about: under Postgres one per namespace.
+    passed: _Pass | None = None
+    revisions: dict[str, _Revisions] = {}
     for h in heads:
         cns = named[h["mid"]]
         row = {"memory_key": str(h["memory_key"]), "memory_id": str(h["mid"])}
@@ -173,11 +177,15 @@ async def unlinked(
             waits = "index" if any(a["qualified_name"] == AWAITING_INDEX for a in mine) else "trunk"
             out[PENDING].append(row | {"waits_for": waits})
             continue
-        # Under Postgres the pass's progress is kept per namespace; otherwise it is one.
-        name = str(h["namespace"]) if pg.enabled() else ""
-        if name not in reads:
-            reads[name] = await (_Revisions.read(org, name, heads) if name else _Pass.read())
-        if not reads[name].has_read(org, h):
+        read: _Pass | _Revisions
+        if pg.enabled():
+            name = str(h["namespace"])
+            if name not in revisions:
+                revisions[name] = await _Revisions.read(org, name, of_name[name])
+            read = revisions[name]
+        else:
+            read = passed = passed or await _Pass.read()
+        if not read.has_read(org, h):
             out[PENDING].append(row | {"waits_for": "link_pass"})
         else:
             out[FILE_NOT_INDEXED if h.get("files") else NAME_UNRESOLVED].append(row)

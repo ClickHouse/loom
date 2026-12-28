@@ -514,13 +514,6 @@ _CONTRACT: dict[str, RuleContract] = {
 }
 
 
-def check_sql(name: str, label: label_scope.LabelScope, params: dict[str, Any]) -> str:
-    """The statement of the check `name` (`_CHECKS`) under `label`, every value bound in
-    `params`, as `_validate` runs it: how a caller outside this module fills one, since
-    `label_scope.fill` refuses the places only `_filled` renders."""
-    return _filled(_CHECKS[name][2], label, params)
-
-
 def _filled(sql: str, label: label_scope.LabelScope, params: dict[str, Any]) -> str:
     """`sql`, a statement of `_CHECKS`, with `label`'s condition at each of its places,
     every value bound in `params`: rendered on loom.memory, whose own rows name their
@@ -538,7 +531,7 @@ def _filled(sql: str, label: label_scope.LabelScope, params: dict[str, Any]) -> 
             label, params, prefix="le", table="loom.memory_embeddings"
         )
         sql = sql.replace("/*embedded_label*/", embedded)
-    writer = f", {label_scope.newest_writer('loom.memory')}" if label.reads_labels else ""
+    writer = f", {label_scope.newest_writer()}" if label.reads_labels else ""
     return label_scope.fill(
         sql.replace("/*newest_writer*/", writer), label, params, table="loom.memory"
     )

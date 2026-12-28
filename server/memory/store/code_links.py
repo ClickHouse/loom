@@ -12,7 +12,7 @@ from datetime import datetime
 from typing import Any, TypedDict, cast, get_origin, get_type_hints
 
 from server.code.domain.anchor_rows import FollowRow
-from server.core import governance_journal, label_scope, pg, pg_registry
+from server.core import governance_journal, label_scope, naming, pg, pg_registry
 from server.core.ch_params import chunks, fitting
 from server.core.datetimes import naive_utc_now
 from server.core.final_reads import keyed_by_index
@@ -373,7 +373,8 @@ async def path_hint_links(
     until: float,
 ) -> list[dict[str, Any]]:
     """Current-revision metadata of the links at a definition in the files of one source
-    response, with what `code_change.standing` reads."""
+    response, with what `code_change.standing` reads, of the memories of `namespaces`, the
+    names their rows live in (a shadow row's links carry the shadow's)."""
     if not revisions or fitting(revisions) != revisions:
         return []
     return await _path_hint_rows(
@@ -403,11 +404,21 @@ async def path_hint_links(
 async def path_hint_heads(
     org: str, candidates: list[tuple[str, str]], *, until: float
 ) -> list[dict[str, Any]]:
-    """Eligible memory heads for the hint, without reading their values."""
+    """Eligible memory heads for the hint, without reading their values: those of
+    `candidates`, each a (namespace, memory_id) under the name its row lives in, that the
+    request's label scope of their targets serves on loom.memory (a shadow row the caller
+    wrote included), no version an open publication request lets in among them, as the
+    lesson read beside the code answer reads them."""
     if not candidates or fitting(candidates) != candidates:
         return []
     params: dict[str, Any] = {"org": org, "candidates": candidates}
-    names = await label_scope.where(params, org=org, targets={ns for ns, _ in candidates})
+    names = await label_scope.where(
+        params,
+        org=org,
+        targets={naming.target_of(ns) for ns, _ in candidates},
+        table="loom.memory",
+        requested=False,
+    )
     return await _path_hint_rows(
         f"""
         SELECT namespace, user_id, toString(memory_id) AS mid,
