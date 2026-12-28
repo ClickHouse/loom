@@ -377,8 +377,6 @@ PIPELINE_ACTORS: Final = frozenset(
         "process:erasure",
         # The rewrite of a document whose held value an admin released or purged.
         "process:held-values",
-        # The label sets a retired source's items are re-pointed under (`labels.REPOINT_ACTOR`).
-        "process:items-repoint",
         "process:knowledge-chunk-terms",
         "process:knowledge-vector-index",
         "process:knowledge-write",

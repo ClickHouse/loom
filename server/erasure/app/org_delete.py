@@ -320,20 +320,33 @@ async def _logs_held(work: _Pass, orgs: list[str]) -> _Logs:
     except Exception as e:  # noqa: BLE001 — an unread directory holds the batch, not the pass
         return _logs_failed(orgs, e)
     left = work.left_s()
-    if not ids or left <= 0:
-        return _Logs({}, ids.values())
+    if not ids:
+        return _Logs({})
+    if left <= 0:
+        return _logs_later(ids.values())
     try:
         async with asyncio.timeout(left) as pass_ends:
             return _Logs(await org_scope.count_batch_logs(ids))
     except Exception as e:  # noqa: BLE001 — unread batch logs hold their orgs, not the pass
         if pass_ends.expired():
-            return _Logs({}, ids.values())
+            return _logs_later(ids.values())
         return _logs_failed(ids.values(), e)
 
 
-def _logs_failed(unread: Collection[str], e: Exception) -> _Logs:
-    log.warning("org_delete: counting %s failed: %s", org_scope.BATCH_LOGS, e)
-    why = f"the count of {org_scope.BATCH_LOGS} failed: {caller_text(e)}"
+def _logs_later(unread: Collection[str]) -> _Logs:
+    log.info(
+        "org_delete: the pass's time ran out before %s was counted; %d org(s) wait for the "
+        "next pass: %s",
+        org_scope.BATCH_LOGS,
+        len(unread),
+        ", ".join(repr(org) for org in sorted(unread)[:5]),
+    )
+    return _Logs({}, unread)
+
+
+def _logs_failed(unread: Collection[str], e: Exception, what: str = "count") -> _Logs:
+    log.warning("org_delete: the %s of %s failed: %s", what, org_scope.BATCH_LOGS, e)
+    why = f"the {what} of {org_scope.BATCH_LOGS} failed: {caller_text(e)}"
     return _Logs({}, unread, why)
 
 
@@ -344,7 +357,8 @@ async def _counted(batch: list[Deletion], logs: _Logs, failed: str = "") -> list
     why = "; ".join(w for w in (failed, logs.why) if w)
     for record in batch:
         if why and record.org in logs.unread:
-            then = _LOGS_FIRST if logs.why else _CLEAR_FIRST
+            firsts = ((failed, _CLEAR_FIRST), (logs.why, _LOGS_FIRST))
+            then = "; ".join(advice for cause, advice in firsts if cause)
             _another_round(record, {"failed": why}, why, then=then)
             await store.save(record)
     return [r for r in batch if r.org not in logs.unread]
@@ -378,6 +392,11 @@ async def _delete_tables(work: _Pass, orgs: list[str]) -> tuple[bool, str, _Logs
         except MutationFailed as e:
             log.error("org_delete: the delete on %s failed: %s", table, e)
             finished, failed = False, f"the delete on {table} failed"
+        except Exception as e:
+            if table != org_scope.BATCH_LOGS:
+                raise
+            # It reads the directory again: a failure holds the orgs with rows there.
+            logs = _logs_failed(held, e, "delete")
     return finished, failed, logs
 
 

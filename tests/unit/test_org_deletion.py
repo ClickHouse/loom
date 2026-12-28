@@ -1705,16 +1705,40 @@ async def test_an_unread_content_directory_costs_every_org_of_the_step_a_round(
     assert [(r.step, r.rounds) for r in store.records.values()] == [(step, 1), (step, 1)]
 
 
-async def test_batch_logs_uncounted_for_want_of_time_cost_no_round(
+async def test_a_directory_read_that_fails_at_the_delete_holds_only_the_orgs_with_batch_logs(
     job: tuple[_Store, _Tables], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the delete's own read of the directory ends the pass."""
+    store, chs = job
+    _Unread(monkeypatch, chs)
+
+    async def held(_ids: dict[int, str]) -> dict[str, int]:
+        return {"acme": 2}
+
+    async def away(*_a: Any, **_kw: Any) -> None:
+        raise RuntimeError("the directory is away")
+
+    monkeypatch.setattr(org_scope, "count_batch_logs", held)
+    monkeypatch.setattr(org_scope, "delete_orgs", away)
+    _at(store, "delete", "acme", "beta")
+    await org_delete.run(600)
+    acme, beta = store.records["acme"], store.records["beta"]
+    assert (acme.step, acme.rounds, beta.step, beta.rounds) == ("delete", 1, "count", 0)
+
+
+async def test_batch_logs_uncounted_for_want_of_time_cost_no_round(
+    job: tuple[_Store, _Tables],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Fails when an org is charged for time other orgs took, or the count's statements,
     each within the pass's time left, together run past it."""
     store, chs = job
     logs = _Unread(monkeypatch, chs)
     _at(store, "count", "acme", "beta")
-    await org_delete.run(0)  # the pass's time is spent
-    assert logs.counts == 0
+    with caplog.at_level("INFO"):
+        await org_delete.run(0)  # the pass's time is spent
+    assert logs.counts == 0 and "wait for the next pass: 'acme'" in caplog.text
     assert (store.records["acme"].step, store.records["acme"].rounds) == ("count", 0)
     assert store.records["beta"].step == "done"  # it holds no batch logs to count
     logs.fault = "hang"
@@ -1742,6 +1766,7 @@ async def test_a_stuck_org_names_the_failed_delete_and_the_unread_batch_logs(
     assert "the delete on loom.memory failed" in why
     assert "the count of loom.content_batch_logs failed" in why
     assert "fix the failing replica sync" in caplog.text
+    assert "clear that delete first" in caplog.text
 
 
 async def test_one_orgs_failed_erase_stops_no_other_org(

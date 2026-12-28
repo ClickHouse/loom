@@ -114,8 +114,9 @@ def take_wait_s(found: leases.WriterRow | None) -> float:
 # not land, its mark, log, heads and second mark, the wait for them, and the closing record.
 # Left out: a batch that first opens the bucket's epoch (its placement row, the close of the
 # epoch before and the epoch), and the client's retries of a send. An org's deletion counts
-# the batch logs a pass or more after it deletes them, so it finds a row such a batch lands
-# in between, and its next round deletes it.
+# the batch logs `ch_timeout_write_s` or more after it deletes them, so it finds a row such a
+# batch lands in between, and its next round deletes it. With that setting at 0 the count
+# follows the delete at once, and a row later still leaves with the table's TTL.
 _LAST_SENDS: Final = 8
 
 
