@@ -397,6 +397,7 @@ _RAW_MUTATIONS = {
     "server/insights/store/audit_markers.py": _INVENTORY,
     "server/knowledge/app/state_restore.py": _INVENTORY,
     "server/knowledge/app/state_retention.py": _INVENTORY,
+    "server/knowledge/store/access_sets.py": _INVENTORY,
     "server/knowledge/store/blobs.py": _INVENTORY,
     "server/knowledge/store/catalog.py": _INVENTORY,
     "server/knowledge/store/chunk_terms.py": _INVENTORY,
