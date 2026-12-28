@@ -28,10 +28,13 @@ CASES = (
 )
 
 # Each profile's job timeout in .github/workflows/fault-gate.yml, past its budget.
-JOB_TIMEOUT_MIN = {"postgres": 220, "clickhouse": 205, "lite": 80, "content": 125}
+JOB_TIMEOUT_MIN = {"postgres": 230, "clickhouse": 215, "lite": 80, "content": 135}
 # The preload of the replicated profiles: its 100,000 memories and 20,000 chunks took 15
 # minutes with six CPUs for the whole deployment, and a runner has four.
 PRELOAD_MIN = 25
+# An oracle of the replicated profiles: on a runner it took 10.6 minutes, 5 of them to read
+# back the preload's 5,000 documents, one a call.
+ORACLE_MIN = 14
 # A worker pass deadline the org stop wait can wait out within F4.
 MAX_DEADLINE_S = 900.0
 # The lease TTL's floor (catalog: supervisor_lease_ttl_s ge=24); two terms are 48 s.
@@ -270,11 +273,11 @@ def _postgres(victim: int) -> tuple[Phase, ...]:
             ),
         ),
         Phase("quiesce 1", 10, (Step("quiesce"),)),
-        Phase("oracle 1", 9, (Step("oracle"),)),
+        Phase("oracle 1", ORACLE_MIN, (Step("oracle"),)),
         _leakage(),
         _f4(registry=True),
         Phase("quiesce 2", 10, (Step("quiesce"),)),
-        Phase("oracle 2", 10, (Step("oracle"),)),
+        Phase("oracle 2", ORACLE_MIN, (Step("oracle"),)),
         Phase("teardown", 2),
     )
 
@@ -326,7 +329,7 @@ def _clickhouse(victim: int) -> tuple[Phase, ...]:
             ),
         ),
         Phase("quiesce 1", 10, (Step("quiesce"),)),
-        Phase("oracle 1", 9, (Step("oracle"),)),
+        Phase("oracle 1", ORACLE_MIN, (Step("oracle"),)),
         _f4(registry=False),
         Phase("quiesce 2", 10, (Step("quiesce"),)),
         Phase(
@@ -334,7 +337,7 @@ def _clickhouse(victim: int) -> tuple[Phase, ...]:
             16,
             (Step("restart_bc", args={"workers": "off"}), Step("leakage")),
         ),
-        Phase("oracle 2", 10, (Step("oracle"),)),
+        Phase("oracle 2", ORACLE_MIN, (Step("oracle"),)),
         Phase("teardown", 2),
     )
 
@@ -351,9 +354,9 @@ def _content(_: int) -> tuple[Phase, ...]:
         Phase("preload", PRELOAD_MIN, (Step("preload"), Step("workload_start"))),
         *(case.phase for case in content_cases.CASES.values()),
         Phase("quiesce", 10, (Step("quiesce"),)),
-        Phase("oracle 1", 10, (Step("oracle"),)),
+        Phase("oracle 1", ORACLE_MIN, (Step("oracle"),)),
         _leakage(),
-        Phase("oracle 2", 10, (Step("oracle"),)),
+        Phase("oracle 2", ORACLE_MIN, (Step("oracle"),)),
         Phase("teardown", 2),
     )
 
