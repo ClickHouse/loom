@@ -659,7 +659,8 @@ async def revoke_subject(input: RevokeSubjectInput, info: Admin) -> dict[str, An
             )
         except aliases.TooManySpellings as e:
             raise PreconditionFailedError(
-                f"{e}: the subject as written is revoked, an email under its lower case "
+                f"more than {aliases.WHOLE_TIE_ROWS} pairs of handle and address name this "
+                "subject: the subject as written is revoked, an email under its lower case "
                 "too, and no spelling the directory pairs with it; revoke each of those "
                 "handles and addresses by its exact spelling"
             ) from e

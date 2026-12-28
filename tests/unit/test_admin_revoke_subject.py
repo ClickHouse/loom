@@ -1048,14 +1048,17 @@ def test_a_subject_more_pairs_name_than_the_read_takes_is_revoked_as_written(
 
 def test_the_route_refuses_a_subject_more_pairs_name_than_the_read_takes(store: _Store) -> None:
     """Fails when the route answers such a subject with anything but 409
-    `PRECONDITION_FAILED`, when the answer does not say what is revoked and what to send
-    next, or when a token of the subject as written still verifies."""
+    `PRECONDITION_FAILED`, when the answer does not say the bound, what is revoked and
+    what to send next, or when a token of the subject as written still verifies."""
+    from server.auth import aliases
+
     _named_past_the_whole_read(store)
     body = {"org": "acme", "subject": "Lee@Acme.io"}
     answer = _client_answering_errors().post("/v1/admin/revoke_subject", json=body)
     detail = answer.json()["detail"]
     assert (answer.status_code, detail["code"]) == (409, "PRECONDITION_FAILED")
     assert detail["retryable"] is False
+    assert f"more than {aliases.WHOLE_TIE_ROWS} pairs" in detail["message"]
     assert "the subject as written is revoked" in detail["message"]
     assert "by its exact spelling" in detail["message"]
     assert sorted(store.revoked()) == sorted(_in_acme(s) for s in ("Lee@Acme.io", "lee@acme.io"))
