@@ -1952,9 +1952,10 @@ exist:
   platform admin those are every namespace but the restricted namespaces, repositories
   and collections it does not read and the namespaces whose default label the request
   does not hold; `admin.users` leaves the memberships of the same restricted and
-  labelled namespaces out. The scope is resolved once per read for these names and no
-  name takes a viewer check. A scope that cannot be read withholds every name but the
-  row's own namespace and marks the request.
+  labelled namespaces out. The scope is resolved once per read, for the names a row lists
+  besides the namespace it is filed under, and not for rows that list no other; no name
+  takes a viewer check. A scope that cannot be read withholds every name but the row's
+  own namespace and marks the request.
 - A user's export matches the user id in the subject its caller is answered.
   `erasure.export` of a `user_id` scope reads the audit rows whose stored subject holds
   the id as a substring, answers each by the rules above, and serves a row only when a

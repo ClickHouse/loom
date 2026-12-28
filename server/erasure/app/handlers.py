@@ -797,7 +797,13 @@ async def _as_the_caller_reads(
     shown = await audit_label.served(org, [str(r.get("subject")) for r in aud_rows])
     aud_rows = [r for r, kept in zip(aud_rows, shown, strict=True) if kept]
     events = [(str(r.get("event_type")), str(r.get("subject"))) for r in aud_rows]
-    readable = await readable_names(org, events, op="erasure.export", ledger_rows=evt_rows)
+    readable = await readable_names(
+        org,
+        events,
+        op="erasure.export",
+        ledger_rows=evt_rows,
+        filed_under=[str(r.get("namespace")) for r in aud_rows],
+    )
     listed = await listed_namespaces(org, events)
     # The admins a label settings change names, only to an admin of the row's namespace.
     admin_of = await administered_namespaces(

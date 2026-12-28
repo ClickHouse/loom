@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from server.auth.context import admitted, resolve_org_scope
@@ -100,6 +100,7 @@ async def readable_names(
     *,
     op: str,
     ledger_rows: Iterable[Mapping[str, Any]] = (),
+    filed_under: Sequence[str] | None = None,
 ) -> frozenset[str]:
     """The namespaces of `org` the caller reads among those the audit rows of `rows`
     name (`audit_names`: a copy's source, a label settings change's label namespaces, a
@@ -113,18 +114,24 @@ async def readable_names(
     that cannot be made leaves its namespace out, so its name and counts are withheld.
     Rows of other events, and a name of another org, cost no check. The namespaces an
     account's, a token's or a consent's row lists as held are answered by the caller's
-    read of the whole org instead (`held_names_shown`), resolved once for the rows
-    given."""
+    read of the whole org instead (`held_names_shown`, which takes `filed_under`),
+    resolved once for the rows given."""
     rows = list(rows)
     named = [
         *(name for event, subject in rows for name in audit_names(event, subject, org)),
         *(source for row in ledger_rows for source in _ledger_sources(row, org)),
     ]
     readable = await named_namespaces(org, named, op=op, transport="op")
-    return readable | await held_names_shown(org, rows, op=op)
+    return readable | await held_names_shown(org, rows, op=op, filed_under=filed_under)
 
 
-async def held_names_shown(org: str, rows: Iterable[tuple[str, str]], *, op: str) -> frozenset[str]:
+async def held_names_shown(
+    org: str,
+    rows: Iterable[tuple[str, str]],
+    *,
+    op: str,
+    filed_under: Sequence[str] | None = None,
+) -> frozenset[str]:
     """The namespaces the audit rows of `rows` list as held by an account, a token or a
     consent (`held_namespaces`) that the caller's read of the whole org shows: the scope
     of an `audit.list` that names no namespace (`resolve_org_scope`), which lists each of
@@ -137,16 +144,25 @@ async def held_names_shown(org: str, rows: Iterable[tuple[str, str]], *, op: str
     Each reader of the rows also tells a row the namespace it is filed under: a caller
     is served the row as a reader of that namespace, which the gate admits it on and its
     read of the whole org can leave out, and a token minted on one namespace is filed
-    under it and lists it.
+    under it and lists it. `filed_under` names that namespace for each row, in the rows'
+    order, and the scope is not asked about it for that row; without `filed_under` it is
+    asked about every namespace a row lists.
 
     The scope is resolved once per call, beside any read of it that scoped the rows, and
     the names take one statement that reads no table for each parameter's worth of them
-    (`context.admitted`); rows that list none cost neither. A scope that cannot be read
-    shows none and marks the request, so the names are withheld and the answer still
-    goes out."""
+    (`context.admitted`); rows that list no namespace but the one they are filed under
+    cost neither. A scope that cannot be read shows none and marks the request, so the
+    names are withheld and the answer still goes out."""
     from server.auth.fail_closed import note_answered_unverified
 
-    held = {name for event, subject in rows for name in held_namespaces(event, subject, org)}
+    rows = list(rows)
+    filed = [""] * len(rows) if filed_under is None else filed_under
+    held = {
+        name
+        for (event, subject), own in zip(rows, filed, strict=True)
+        for name in held_namespaces(event, subject, org)
+        if name != own
+    }
     if not held:
         return frozenset()
     try:

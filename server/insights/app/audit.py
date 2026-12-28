@@ -238,7 +238,9 @@ async def _caller_rows(org: str, page: list[audit_repo.AuditRow]) -> list[AuditL
     shown = await audit_label.served(org, [r.subject for r in page])
     page = [r for r, kept in zip(page, shown, strict=True) if kept]
     events = [(r.event_type, r.subject) for r in page]
-    readable = await readable_names(org, events, op="audit.list")
+    readable = await readable_names(
+        org, events, op="audit.list", filed_under=[r.namespace for r in page]
+    )
     listed = await listed_namespaces(org, events)
     # The admins a label settings change names, only to an admin of the row's namespace.
     admin_of = await administered_namespaces(
