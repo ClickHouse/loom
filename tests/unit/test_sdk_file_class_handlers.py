@@ -124,6 +124,7 @@ def test_failure_and_start_check_are_independent(error: str, pattern: str, repor
         ("utf-8", "ascii"),
         ("latin-1", "UTF_8"),
         ("latin-1", "unknown-codec"),
+        ("latin-1", "iso88591"),
         ('text = self.title.decode("latin-1")', 'text = self.body.decode("latin-1")'),
         ('text = self.title.decode("latin-1")', 'other = self.title.decode("latin-1")'),
         ("UnicodeDecodeError", "LookupError"),
@@ -215,3 +216,70 @@ def test_classes_in_another_directory_cannot_supply_a_missing_owner() -> None:
     files = {_PAIR[0]: _COPY, _PAIR[1]: _RETRY, "lib/other.py": _RETRY}
     catalog = _catalog(_listing(files))
     assert not catalog.source_paths_for(_READING, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    ["test for a match at the start of the text", "test whether the input starts with a match"],
+)
+def test_the_verb_test_still_means_a_check_with_two_compound_names(pattern: str) -> None:
+    first = _CATCH.replace("Reader", "ItemReader")
+    second = _PATTERN.replace("Predicate", "TextPredicate")
+    left = _FAILURE.replace("Reader", "ItemReader")
+    right = "where does TextPredicate " + pattern
+    _check(left + " and " + right + "?", first, second, _PAIR)
+    _check(right + " and " + left + "?", first, second, _PAIR[::-1])
+    _check(left + " and " + right.replace("test ", "test  ") + "?", first, second, _PAIR)
+    _check(left + " and " + right.replace("test ", "write tests for ") + "?", first, second, ())
+
+
+def test_a_passive_request_cannot_be_used_as_an_observation() -> None:
+    files = {_PAIR[0]: _CATCH, _PAIR[1]: _PATTERN, "lib/helper.py": "class Helper:\n    pass\n"}
+    catalog = _catalog(_listing(files))
+    question = "The definition of Helper must be included. " + _CHECKS
+    assert not catalog.source_paths_for(question, expected_commit=_COMMIT)
+    reader = Mock(side_effect=AssertionError)
+    lazy = catalog.defer_sources(reader, expected_commit=_COMMIT)
+    assert lazy and not lazy.shortlist(question, expected_commit=_COMMIT)
+    reader.assert_not_called()
+
+
+@pytest.mark.parametrize("operand", ["None", "True", "0", "42", "self", "other"])
+def test_only_a_method_input_supports_the_prefix_check(operand: str) -> None:
+    _check(_CHECKS, _CATCH, _PATTERN.replace("match(value)", f"match({operand})"), ())
+
+
+def test_a_typed_input_is_still_an_argument() -> None:
+    _check(_CHECKS, _CATCH, _PATTERN.replace("self, value", "self, value: str"), _PAIR)
+
+
+def test_an_earlier_exit_cannot_support_a_later_operation() -> None:
+    _check(
+        _READING,
+        _COPY.replace("record.title =", "return record\n        record.title ="),
+        _RETRY,
+        (),
+    )
+    _check(_READING, _COPY, _RETRY.replace("try:", "raise ValueError()\n            try:"), ())
+    _check(_CHECKS, _CATCH.replace("try:", "return None\n        try:"), _PATTERN, ())
+    _check(
+        _CHECKS,
+        _CATCH,
+        _PATTERN.replace("if self.pattern", "return value\n        if self.pattern"),
+        (),
+    )
+
+
+def test_compound_names_do_not_erase_a_conflicting_codec() -> None:
+    query = "Our title uses ASCII. " + _READING.replace("Importer", "BlobImporter").replace(
+        "Record", "LogRecord"
+    )
+    _check(
+        query, _COPY.replace("Importer", "BlobImporter"), _RETRY.replace("Record", "LogRecord"), ()
+    )
+
+
+def test_a_report_can_describe_a_code_as_input() -> None:
+    query = "Our reader accepts characters after a valid code. " + _CHECKS
+    _check(query, _CATCH, _PATTERN, _PAIR)
+    _check("The source code must be included. " + _CHECKS, _CATCH, _PATTERN, ())

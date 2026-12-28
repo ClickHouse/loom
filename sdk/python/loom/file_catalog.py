@@ -350,9 +350,9 @@ class FileCatalog:
         paths = self.shortlist(query, expected_commit=self.commit)
         if paths:
             command = source_command(query, self._owners)
-            if file_class_operands.needs_verification(self, command) or file_class_handlers.request(
+            if file_class_operands.needs_verification(
                 self, command
-            ):
+            ) or file_class_handlers.needs_verification(self, command):
                 return ()
         return paths
 
