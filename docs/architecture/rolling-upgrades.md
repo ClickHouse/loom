@@ -25426,6 +25426,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       either issued reads on the other. Nothing is stored, so a rollback needs no step.
       `tests/unit/test_link_filters.py` and `tests/unit/test_search_link_terms.py` check
       N's side; the mixed-version gate does not check this rule.
+1023. **A `memory.ask` for an audience that narrows the read serves no stored answer and
+      stores none** (no migration; no wire change; `LOOM_MEMORY_ASK_PRECEDENTS`, off by
+      default). N computes no precedent key for such an ask, so it reads no row of
+      `loom.memory_ask_precedents` for it and writes none. N-1 computes one from the
+      question and the request's shape, which holds an audience only where the body
+      names it, so with the setting on N-1 serves and stores an answer for an audience
+      that the `X-Loom-Audience` header or the token names under the key of the same
+      ask made for the caller alone. Where content reads are made for an audience, keep
+      the setting off until every server is on N. The rows N-1 stored need no change: N
+      serves one only to an ask no audience narrows, and each ends at a write to a
+      namespace it read or at its age. A rollback needs no step.
+      `tests/unit/test_memory_ask_precedents.py` checks N's side; the mixed-version
+      gate does not check this rule.
 
 ## What checks them
 

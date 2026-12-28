@@ -973,7 +973,9 @@ probation holds or that can no longer be classed. A chunk of the window is not c
 again before retrieval: an answer stored from one is served there until a write to a
 namespace it read, or `LOOM_MEMORY_ASK_PRECEDENTS_FAST_MAX_AGE_HOURS`, ends it. An ask
 that shows source passages (`bodies: "source"`) neither serves a stored answer nor stores
-one, whatever the setting. A stored answer is served only to an ask made under the
+one, whatever the setting, and neither does an ask for an audience that narrows the read
+([reading for an audience](../../architecture/sharing.md#reading-for-an-audience)): a
+stored answer names no audience. A stored answer is served only to an ask made under the
 setting it was stored under. An `external` turn is held out of synthesis as well, by the
 class its evidence row stores, since no attestation covers an evidence row, wherever an
 ask reads raw conversation turns beside its memories: among the source turns opened

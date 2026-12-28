@@ -228,9 +228,13 @@ async def _ask_precedent(
     input: MemoryAskInput, llm: Any, settings: Any, *, held_out: bool
 ) -> tuple[str, str, dict[str, LabelScope] | None]:
     """(precedent key, request-shape digest, the label scopes the shape was hashed from);
-    '', '' and None when precedent reuse is off. `held_out` is the probation hold the ask
-    read (`ask_shape_sha256`)."""
-    if not (_precedents_on(input, settings) and llm is not None):
+    '', '' and None when precedent reuse is off, and for an audience that narrows the read:
+    a stored answer names no audience, and one named by the header or by the token is no
+    field of the shape, so the caller's answer would be served for it and its answer to
+    the caller. `held_out` is the probation hold the ask read (`ask_shape_sha256`)."""
+    from server.auth import reach as auth_reach
+
+    if not (_precedents_on(input, settings) and llm is not None) or auth_reach.narrowed():
         return "", "", None
     from server.memory.domain.precedents import precedent_key
 

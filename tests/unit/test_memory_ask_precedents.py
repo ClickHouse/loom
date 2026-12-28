@@ -533,6 +533,29 @@ async def test_an_ask_with_run_notes_neither_stores_nor_reuses_a_precedent(
 
 
 @pytest.mark.asyncio
+async def test_an_ask_for_an_audience_that_narrows_neither_reuses_nor_stores_a_precedent(
+    prec_env,
+) -> None:
+    """A stored answer names no audience, and one named by the header or by the token is
+    no field of the request's shape. An audience that is the person read as narrows
+    nothing, so its ask shares the caller's precedent."""
+    from server.auth import reach
+
+    group = reach.Reach(org="o", audience=reach.Audience("group", "eng", "group:eng"))
+    own = reach.Reach(org="o", person="ana", audience=reach.Audience("user", "ana", "user:ana"))
+    with reach.bound(group):
+        narrowed = await _ask()
+    assert narrowed.source == "synthesized" and prec_env.inserts == []
+    alone = await _ask()
+    assert alone.source == "synthesized" and len(prec_env.inserts) == 1
+    with reach.bound(group):
+        again = await _ask()
+    assert again.source == "synthesized" and len(prec_env.inserts) == 1
+    with reach.bound(own):
+        assert (await _ask()).source == "precedent"
+
+
+@pytest.mark.asyncio
 async def test_an_answer_a_fallback_served_is_no_precedent(
     prec_env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
