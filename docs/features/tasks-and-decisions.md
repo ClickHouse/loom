@@ -1631,8 +1631,9 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   with the section, the quotes that ground it and the document's revision
   ([decision lineage](../architecture/decision-lineage.md)). The edge keeps up to six quotes, the outcome's first,
   each with its character range in the document when it is found there. In a meeting transcript or a Slack
-  conversation, each quote also takes the turn holding its first character, from the turn map of the document's
-  revision: the speaker, the time it was said, the offset into its recording file and the message's permalink come
+  conversation, each quote also takes the turn holding its first character (words the text holds more than once
+  are taken where a turn first says them, never in a section heading that repeats them), from the turn map of the
+  document's revision: the speaker, the time it was said, the offset into its recording file and the message's permalink come
   from that map, never from the model ([where a decision came from](#where-a-decision-came-from)). A map that cannot
   be read, or a text served with passages hidden from the run, leaves the quotes without turns. The run reads the extractor's rows of a document
   through those edges, pairing an edge with a row only when the edge names the row's `memory_id`. A failed edge write,
