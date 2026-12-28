@@ -19,9 +19,11 @@ from server.core.field_classes import (
     FIELD_CLASSES_MIGRATION,
     MASKED,
     MIN_TERM_CHARS,
+    SCANNED_SPELLING_CHARS_MAX,
     Cut,
     Declaration,
     Held,
+    MaskedText,
     OrgClasses,
     Terms,
     check_defined,
@@ -177,13 +179,40 @@ def test_the_longest_fragment_of_any_spelling_wins_an_edge() -> None:
 
 def test_a_long_value_costs_no_more_than_its_length() -> None:
     """No fragment of a spelling is built ahead: a cell of hundreds of thousands of
-    characters (a live cell) is one spelling, and a window over it scans it once."""
+    characters (a live cell) is one spelling, a window over it scans it once, and a text
+    that holds the value whole reads `masked` whole."""
     value = "x" * 300_000 + " end"
     terms = Terms.of([("contact", value)])
     assert list(terms.spellings) == [value]
-    assert terms.mask(f"call {value}").text == f"call {MASKED}"
+    assert terms.mask(f"call {value}") == MaskedText(
+        MASKED, ((0, len(value) + 5),), frozenset({"contact"})
+    )
     assert terms.mask("x end and more", cut=Cut.BOTH).text == f"{MASKED} and more"
     assert terms.mask("and more xxxxx", cut=Cut.BOTH).text == f"and more {MASKED}"
+
+
+def test_a_text_that_holds_a_value_longer_than_the_scan_bound_reads_masked_whole() -> None:
+    """A text that holds a spelling longer than SCANNED_SPELLING_CHARS_MAX reads `masked`
+    whole, one range counted under the class of the longest spelling it holds, wherever
+    the spelling stands in it. A spelling of that length, and a text that holds no longer
+    one, are masked by their occurrences."""
+    long = " ".join(["ACME-7"] * 147)
+    value = "ACME-7 " * 146 + "AB"
+    assert len(long) == 1028 and len(value) == 1024 == SCANNED_SPELLING_CHARS_MAX
+    customer = frozenset({"customer_id"})
+    terms = Terms.of([("customer_id", long)])
+    assert terms.mask(f"about {long} now") == MaskedText(MASKED, ((0, 1038),), customer)
+    assert Terms.of([("customer_id", value)]).mask(f"about {value} now") == MaskedText(
+        f"about {MASKED} now", ((6, 1030),), customer
+    )
+    # The longest spelling the text holds gives the class.
+    beside = Terms.of([("customer_id", long), ("contact", "North")])
+    assert beside.mask(f"North of {long}") == MaskedText(MASKED, ((0, 1037),), customer)
+    # The bound reads what the text holds, before any word edge.
+    assert terms.mask(f"x{long}") == MaskedText(MASKED, ((0, 1029),), customer)
+    # It applies only to a text that holds the long spelling.
+    both = Terms.of([("customer_id", long), ("customer_id", "ACME-7")])
+    assert both.mask("about ACME-7 now") == MaskedText(f"about {MASKED} now", ((6, 12),), customer)
 
 
 def test_offsets_hold_where_lower_case_takes_two_characters_for_one() -> None:
@@ -400,3 +429,9 @@ def test_a_part_on_a_cut_side_inside_a_value_adds_no_class() -> None:
     terms = Terms.of([("customer_id", "ACME North"), ("contact", "North Region")])
     m = terms.mask("North Region is", cut=Cut.BOTH)
     assert (m.text, m.cuts, m.classes) == (f"{MASKED} is", ((0, 12),), {"contact"})
+
+
+def test_an_occurrence_and_a_part_of_one_extent_count_the_occurrence() -> None:
+    terms = Terms.of([("customer_id", "ACME North"), ("contact", "North")])
+    m = terms.mask("North is", cut=Cut.START)
+    assert (m.text, m.cuts, m.classes) == (f"{MASKED} is", ((0, 5),), {"contact"})

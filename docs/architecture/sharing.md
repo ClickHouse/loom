@@ -578,7 +578,8 @@ hidden value:
   a fetch, a list's `drafts` and a draft decision's answer; a fetch that answers a
   mirrored copy serves no draft;
 - in a live leg's rows, every cell under a column or JSON key of the field's name, a list
-  as `["masked"]` there too, and each other string by the row's own hidden values;
+  as `["masked"]` there too, and each other string by the row's own hidden values, whole
+  when it holds one longer than 1,024 characters;
 - in the entity record `knowledge.get` of an `entity:` address serves, as in a live row,
   under the names the record's namespace hides: an identity attribute whose name, or the
   column of the catalogue's live operation it is read from, is the field's reads

@@ -32,6 +32,9 @@ MAX_GRANT_CLASSES: Final = 32  # not a setting: the classes one grant lists
 # not a setting: a value shorter than this masks its own cell and never the text around it,
 # where it would replace parts of ordinary words
 MIN_TERM_CHARS: Final = 3
+# not a setting: the longest value a stored record holds (an attribute of an entity
+# record; a facet value is shorter), so a text of a stored item never reads whole by it
+SCANNED_SPELLING_CHARS_MAX: Final = 1_024
 # schemas/migrations/393_grant_field_classes.sql: no class is written until every live
 # replica runs it, so no older build drops or serves one.
 FIELD_CLASSES_MIGRATION: Final = 393
@@ -291,8 +294,9 @@ class Terms:
         on each side `cut` names the fragment of a spelling the text begins or ends with
         there. A whole value (a title, a tag, a cell) has no cut side, so a short word that
         happens to start or end a value is left in it. Occurrences and fragments that
-        share a character are replaced as one range (`_merged`), so no part of a spelling
-        that overlaps another is left beside it."""
+        share a character are replaced as one range (`_merged`). A text that holds a
+        spelling longer than SCANNED_SPELLING_CHARS_MAX is replaced whole
+        (`_occurrences`)."""
         if not text:
             return MaskedText(text)
         if self.whole:
@@ -322,13 +326,17 @@ class Terms:
         stop, class) in text order: at each start the longest, also at a start inside
         another occurrence. The spellings the text holds go in one alternation, longest
         first, inside a lookahead: a lookahead takes no character, so the scan tries every
-        start. The pattern holds no repeat, so a start costs at most the summed length of
-        those spellings and the scan at most the text's length times that sum: linear in
-        the text for the values an item stores, each a label of bounded length
-        (`VALUE_CHARS_MAX` of the facets)."""
+        start. A text that holds a spelling longer than SCANNED_SPELLING_CHARS_MAX is
+        answered as one range, the whole text under the class of the longest spelling it
+        holds, and no pattern is compiled. The pattern holds no repeat, so a start costs at
+        most the summed length of the spellings scanned, each at most
+        SCANNED_SPELLING_CHARS_MAX, and the scan at most the text's length times that
+        sum."""
         present = sorted((s for s in self.spellings if s in lowered), key=lambda s: (-len(s), s))
         if not present:
             return []
+        if len(present[0]) > SCANNED_SPELLING_CHARS_MAX:
+            return [(0, len(text), self.spellings[present[0]])]
         pattern = re.compile(
             r"(?<!\w)(?=((?:" + "|".join(map(re.escape, present)) + r")(?!\w)))", re.IGNORECASE
         )
