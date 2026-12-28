@@ -7,8 +7,10 @@ together, one statement each for the sources of the page that mine; a source who
 is off waits for nothing and spends nothing, and a read that fails leaves its figures at 0,
 noted, rather than failing the list or inspect. The counts are read once every live
 process runs the decision mining worker (DECISION_MINING_MIGRATION), before which an older
-process mines in its sync pass and none of them is kept. A source whose documents are
-never mined is served why, its other fields left at their zero values.
+process mines in its sync pass and none of them is kept. A chat source's channels waiting
+for the notice that names mining are taken from its answer's channels, read from the same
+sync state. A source whose documents are never mined is served why, its other fields left
+at their zero values.
 """
 
 from __future__ import annotations
@@ -18,14 +20,18 @@ from collections.abc import Awaitable, Collection, Mapping, Sequence
 
 from server.core.datetimes import utc_now
 from server.knowledge.api.models_sources import (
+    KnowledgeSourceChannel,
     KnowledgeSourceMiningExcluded,
+    KnowledgeSourceMiningNotice,
     KnowledgeSourceMiningSelected,
     KnowledgeSourceMiningValue,
     KnowledgeSourceMiningView,
 )
 from server.knowledge.app.mining_budget import utc_day
+from server.knowledge.app.source_notices import notice_sha256
 from server.knowledge.domain import mining, mining_defaults
 from server.knowledge.domain.mail_guard import SHAPE as EMAIL_SHAPE
+from server.knowledge.domain.slack import MINING_PENDING_NOTICE
 from server.knowledge.domain.source_controls import MiningOptions, mining_options
 from server.knowledge.domain.sources import KnowledgeSource, is_assigned
 from server.knowledge.store import decision_mining as mining_store
@@ -40,6 +46,7 @@ async def views(
     names: Mapping[str, Mapping[str, str]],
     counts: Mapping[str, mining_store.Counts] | None,
     mail: Collection[str] | None,
+    waiting: Mapping[str, KnowledgeSourceMiningNotice],
     *,
     op: str,
 ) -> dict[str, KnowledgeSourceMiningView]:
@@ -47,10 +54,11 @@ async def views(
     options, `Controls.mining_json`); `names` holds, by source name, the name the caller is
     shown for each container id of its items, `counts`, by source id, the documents
     waiting of the sources that mine (None for no such source, and before the fleet mark,
-    when no spend or discovery state is read), and `mail` the ids of the mail sources,
-    whose cards hold mail fields (None when the cards were unread: an assigned source's
-    origin, which its card's shape decides, and the default reason that names it are then
-    left empty). A failed read is noted for `op`."""
+    when no spend or discovery state is read), `mail` the ids of the mail sources, whose
+    cards hold mail fields (None when the cards were unread: an assigned source's origin,
+    which its card's shape decides, and the default reason that names it are then left
+    empty), and `waiting`, by source name, its channels waiting for the notice that names
+    mining (`pending_notice`). A failed read is noted for `op`."""
     # It imports the sources module, which imports this one.
     from server.knowledge.app.decision_mining import backfilling
 
@@ -115,8 +123,23 @@ async def views(
             discovering=sid in starting,
             quiet_period_s=options.quiet_s(settings.knowledge_mining_quiet_period_seconds),
             quiet_period_default=options.quiet_period_s is None,
+            pending_notice=waiting.get(src.name),
         )
     return out
+
+
+def pending_notice(
+    channels: Sequence[KnowledgeSourceChannel], notice: str
+) -> KnowledgeSourceMiningNotice | None:
+    """The channels of a source's answer that are read and wait for a notice that names
+    mining (status MINING_PENDING_NOTICE), as the caller is shown them, with the SHA-256 of
+    the source's `notice`, the one to post in each; None when none waits."""
+    ids = [c.id for c in channels if c.status == MINING_PENDING_NOTICE]
+    if not ids:
+        return None
+    return KnowledgeSourceMiningNotice(
+        count=len(ids), channels=ids, notice_sha256=notice_sha256(notice)
+    )
 
 
 async def _or_empty[T](read: Awaitable[T], empty: T, op: str) -> T:
@@ -128,4 +151,4 @@ async def _or_empty[T](read: Awaitable[T], empty: T, op: str) -> T:
         return empty
 
 
-__all__ = ["views"]
+__all__ = ["pending_notice", "views"]

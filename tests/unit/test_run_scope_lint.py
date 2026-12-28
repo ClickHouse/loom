@@ -4,9 +4,9 @@ A run-scope leak has one shape: a leg builds its own WHERE list instead of
 sharing the fact leg's `_build_where`, so `run_id` never reaches it. This
 lint finds every function in the retrieval and search packages and the tag
 filter whose SQL reads loom.memory_embeddings, loom.memory_chunks or
-loom.session_summaries and requires it to (a) mention `run_id`, (b) build its
-predicates through `_build_where`, or (c) be on the explicit allow-list below
-with a reason.
+loom.session_summaries and requires it to (a) test `run_id` in a predicate of its
+own, (b) build its predicates through `_build_where`, or (c) be on the explicit
+allow-list below with a reason.
 """
 
 from __future__ import annotations
@@ -23,6 +23,9 @@ MODULES = (
     APP / "search_tag_filter.py",
 )
 _READ = re.compile(r"FROM\s+loom\.(memory_embeddings|memory_chunks|session_summaries)\b")
+# A run test the function writes: `run_id = {run_id:String}`, under any alias. A column
+# it selects or a comment that names the run is no test.
+_RUN_TEST = re.compile(r"\brun_id\s*=\s*\{")
 
 # Functions that read a memory-plane table and may legitimately carry no run
 # predicate, by name, or as `path:name` (the path under server/memory/app) for a name
@@ -41,6 +44,10 @@ ALLOW: dict[str, str] = {
     ),
     "_probe_key_reuse": "the key-axis corpus-shape probe: key reuse over the whole namespace, no rows read out",
     "_chunk_candidates_sql": "receives the chunk leg's predicates (run included) as a string",
+    "_chunk_neighbor_sql": (
+        "the neighbour windows of the chunks the leg served: its predicate is "
+        "_chunk_identity_pred's terms, which join the bounds `read_bounds` builds (run included)"
+    ),
     "_chunk_graph_sql": "stage 1 over the chunks a graph proposed: receives the chunk leg's predicates (run included) as a string",
     "_chunk_overlap_join": (
         "the entity-overlap join over the parents' embedding rows: joined onto chunks the "
@@ -48,6 +55,11 @@ ALLOW: dict[str, str] = {
     ),
     "_chunk_stage2_one_trip_sql": "receives the chunk leg's predicates (run included) as a string; both union branches carry them",
     "key_match_sql": "composes the key-match arm's `where` list built in _rows_for_ns (run included)",
+    "key_match_component_sql": (
+        "the key-match arm over the pooled keys: composes the same `where` list as "
+        "key_match_sql (run included, from _key_match_where); its inner read selects "
+        "`run_id` for that test"
+    ),
     "key_match_precheck_sql": (
         "a keys-only existence probe (`SELECT 1 … LIMIT 1` over memory_key) "
         "scoped by the same org/namespace identity predicate as the key-match arm it guards; "
@@ -118,7 +130,7 @@ def test_every_memory_plane_reader_is_run_scoped_or_allow_listed() -> None:
     leaks = []
     for key, (_m, seg) in sorted(reads.items()):
         name = key.split(":", 1)[1]
-        scoped = "run_id" in seg or "_build_where(" in seg
+        scoped = bool(_RUN_TEST.search(seg)) or "_build_where(" in seg
         if not scoped and name not in ALLOW and key not in ALLOW:
             leaks.append(key)
     assert not leaks, (

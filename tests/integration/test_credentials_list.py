@@ -455,7 +455,8 @@ def _connection_id() -> str:
 
 
 def _sealed_back(purpose: str, plain: str, *, days: int) -> str:
-    """`plain` sealed under the root in force, its token dated `days` back."""
+    """`plain` sealed under the token signing secret, which no root opens, its token dated
+    `days` back: its head dates it all the same."""
     from server.core import secrets_at_rest
     from server.settings import settings
 

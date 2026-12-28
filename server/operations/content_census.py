@@ -1346,6 +1346,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_sources:KnowledgeSourceMailboxEvidence.credential_scope": "enum",
     "server.knowledge.api.models_sources:KnowledgeSourceMiningExcluded.facet": "config",
     "server.knowledge.api.models_sources:KnowledgeSourceMiningExcluded.values": "config",
+    "server.knowledge.api.models_sources:KnowledgeSourceMiningNotice.channels": "id",
     "server.knowledge.api.models_sources:KnowledgeSourceMiningSelected.field": "enum",
     "server.knowledge.api.models_sources:KnowledgeSourceMiningView.not_mined": "server_text",
     "server.knowledge.api.models_sources:KnowledgeSourceMiningView.origin": "enum",

@@ -258,9 +258,11 @@ JSON-RPC error frame but show a tool result to the model:
   HTTP `detail` plus `status`, and `retry_after_s` when the HTTP response would
   have carried `Retry-After`. Every refusal body, these included, carries `category` and
   `retryable` as over HTTP. The text starts with the code, and the reason in parentheses
-  when the body names one, and ends with `Next:` and the body's next step when it has one
-  ([refusal reasons](#refusal-reasons)), except from `assistant.ask`, whose next step
-  stands on a line of its own ([assistant errors](#the-error-envelope-over-http)). Invalid
+  when the body names one. `Next:` and the body's next step, when it has one, follow the
+  message ([refusal reasons](#refusal-reasons)), except from `assistant.ask`, whose next
+  step stands on a line of its own (the assistant's bullet under
+  [the error envelope](#the-error-envelope-over-http)). The last line is the class in
+  words, such as `(auth: do not retry unchanged)` ([MCP errors](./mcp.md#errors)). Invalid
   arguments get a message that names each field error, each unknown key with the field it
   most likely meant, the required and optional arguments and one corrected example call.
 - **Transport failures stay JSON-RPC errors**: parse error `-32700`, invalid
@@ -303,7 +305,7 @@ column says whether the same call can pass later with nobody acting. The body's
 answered `retryable: false`, since the call may have written, unless the refusal says
 itself that the call stored nothing ([the error envelope](#the-error-envelope-over-http)),
 so `rollout_incomplete` is answered both ways. Over MCP the refusal's text starts
-`CODE (reason)` and ends `Next:` and the step; an op that names its own step
+`CODE (reason)`, then the message, `Next:` and the step; an op that names its own step
 (`assistant.ask`) puts it on a line of its own in place of the row's, in the text and in a
 JSON-RPC error's message, so each names the one step the HTTP body carries. The SDK class
 column names the class the Python, TypeScript, Ruby, Go and Rust SDKs raise for the

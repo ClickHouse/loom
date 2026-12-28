@@ -189,7 +189,9 @@ def _restore_memory_row(ch_client: Any, org: str, written: datetime) -> None:
 
 
 @pytest.mark.skipif(
-    pg.enabled(), reason="ClickHouse-only: the Postgres authority's case is the one below"
+    pg.enabled(),
+    reason="ClickHouse-only: test_a_postgres_restore_erases_again_under_the_receipts_requester "
+    "covers the Postgres authority",
 )
 async def test_a_clickhouse_restore_erases_again_from_the_journals_receipt(
     journalled: None, ch: CHClient, ch_client: Any, monkeypatch: pytest.MonkeyPatch
