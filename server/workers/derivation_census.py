@@ -133,6 +133,11 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "no_content",
             "recounts the label removal summary, an estimate beside the rows",
         ),
+        "record_relabel": (
+            "carries",
+            "publishes a record head again at its version with the label columns of its "
+            "writer's memory row, which every Postgres read of the head judges it by",
+        ),
         "keeper_sweep": ("no_content", _SWEEP),
         "org_directory_sync": ("no_content", _DIRECTORY),
         "org_backfill": ("no_content", _DIRECTORY),
