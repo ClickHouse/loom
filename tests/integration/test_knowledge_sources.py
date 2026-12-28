@@ -818,7 +818,8 @@ def test_a_name_whose_kept_sync_documents_are_live_is_refused(
 ) -> None:
     org, ns = repository.org, repository.ns
     name = repository.name()
-    seed_source(ch_client, org, ns, name)
+    # Attested, so not rolling: its removal keeps its documents rather than purging them.
+    seed_source(ch_client, org, ns, name, kind_options=ATTESTED)
     synced = _document(ch_client, repository, name, "worker:knowledge-source-sync")
     _document(ch_client, repository, name, "human:someone")  # a caller's own tagged document
     seen = _post(

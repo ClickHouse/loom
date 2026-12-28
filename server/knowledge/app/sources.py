@@ -223,6 +223,7 @@ from server.knowledge.domain import (
     rate_budget,
     recording_scope,
     reference_rules,
+    rolling,
     source_containers,
 )
 from server.knowledge.domain import mail_guard as mail_rules
@@ -260,6 +261,7 @@ from server.knowledge.domain.mcp_worker_source import (
 )
 from server.knowledge.domain.org_identity import ORG_IDENTITY_MIGRATION
 from server.knowledge.domain.removal_request import requester_of
+from server.knowledge.domain.removals import SOURCE_REMOVED
 from server.knowledge.domain.slack_archive import ARCHIVE_KINDS
 from server.knowledge.domain.source_contract import PERSON_LISTING
 from server.knowledge.domain.source_links import (
@@ -564,6 +566,33 @@ def options_shown(src: KnowledgeSource, *, shown: bool = True) -> dict[str, Any]
     return {
         "kind_options": KnowledgeSourceKindOptions(**opts),
         "author_tag_types": sorted(kinds.author_types(src)),
+    }
+
+
+def _purged_on_removal(src: KnowledgeSource) -> bool:
+    """Whether removing `src` purges every copy it wrote once the fleet finishes such a
+    purge: an active rolling source."""
+    return src.active and rolling.rolling_of(src) is not None
+
+
+async def _removals_purge(srcs: Sequence[KnowledgeSource]) -> bool:
+    """Whether every live process finishes a removed rolling source's purge
+    (TERMS_ATTESTATION_MIGRATION), read once from the process's fleet cache, and only
+    when one of `srcs` is such a source."""
+    if not any(_purged_on_removal(s) for s in srcs):
+        return False
+    return await instances.fleet_at_cached(domain.TERMS_ATTESTATION_MIGRATION)
+
+
+def _terms_shown(src: KnowledgeSource, *, shown: bool, purge: bool) -> dict[str, Any]:
+    """An entry's `terms_attested_at`, to a caller `shown` the items, and
+    `removal_purges`: whether removing the source deletes every copy it wrote, an active
+    rolling source's when the fleet finishes such a purge (`purge`, `_removals_purge`)."""
+    stored = src.kind_options.get(rolling.ATTESTATION_KEY) if shown else None
+    at = stored.get("at") if isinstance(stored, Mapping) else None
+    return {
+        "terms_attested_at": at if isinstance(at, str) else "",
+        "removal_purges": purge and _purged_on_removal(src),
     }
 
 
@@ -1169,13 +1198,57 @@ def mirror_refusal(
     return None
 
 
-def _update_options(src: KnowledgeSource, sent: Mapping[str, Any]) -> dict[str, Any]:
+_TERMS_AFTER_ADD = (
+    "kind_options.terms_attestation: record a terms attestation on the source once it is added"
+)
+
+
+def _attests_terms(kind: str, sent: Mapping[str, Any]) -> bool:
+    """Whether a call sends a terms attestation, recorded or withdrawn, to a source of a
+    kind that takes one; a kind that takes none refuses the key as unknown
+    (`kinds.parse_kind_options`)."""
+    return rolling.ATTESTATION_KEY in sent and (
+        kinds.option_spec(kind, rolling.ATTESTATION_KEY) is not None
+    )
+
+
+def _require_org_admin(org: str) -> None:
+    """Refuse a terms attestation from a caller who is not an org admin of `org` in its
+    own right (`authz.org_wide_admin`: no namespace-scoped, delegated or impersonated
+    token), who also administers the namespace (the update's own check): the content
+    owner's permission lifts the terms for every reader of the source."""
+    auth = current_auth()
+    if auth is not None and not authz.org_wide_admin(auth, org):
+        raise AuthInsufficientError(
+            "an org admin who administers the namespace records a terms attestation",
+            reason="org_admin_required",
+        )
+
+
+def _update_sent(
+    src: KnowledgeSource, options: KnowledgeSourceKindOptions | None
+) -> dict[str, Any]:
+    """The kind options an update sends, a terms attestation refused first to a caller
+    who is not an org admin, before the config change's probe reaches the upstream."""
+    sent = sent_options(options)
+    if _attests_terms(src.kind, sent):
+        _require_org_admin(src.org)
+    return sent
+
+
+def _update_options(
+    src: KnowledgeSource, sent: Mapping[str, Any], mine_decisions: bool | None
+) -> dict[str, Any]:
     """The kind options an update leaves `src` with: `sent` parsed over the stored ones,
-    a tracker source's private-team options refused first. Its lifecycle options are
-    checked on the items the update leaves (`_commit_update`)."""
+    a tracker source's private-team options refused first, and mining turned on
+    (`mine_decisions`) refused on them (`_require_mined`), since a terms attestation sent
+    beside it can lift the window. Its lifecycle options are checked on the items the
+    update leaves (`_commit_update`)."""
     if src.kind == "linear":
         _require_private_teams_unchanged(sent)
-    return kinds.parse_kind_options(src.kind, sent, prior=src.kind_options)
+    options = kinds.parse_kind_options(src.kind, sent, prior=src.kind_options)
+    _require_mined(dataclasses.replace(src, kind_options=options), mine_decisions)
+    return options
 
 
 def _require_private_teams_unchanged(sent: Mapping[str, Any]) -> None:
@@ -2137,6 +2210,7 @@ async def handle_knowledge_source_list(
         admin_role=viewer.admin,
         op="knowledge.source.list",
     )
+    purge = await _removals_purge(found)  # each entry's `removal_purges`, read once
     rated: list[KnowledgeSource] = []  # the sources whose budget the caller may be shown
     shown_details: list[bool] = []  # per source, whether the caller is shown its details
     synced: set[str] = set()  # the sources whose sync block the caller is shown
@@ -2187,6 +2261,7 @@ async def handle_knowledge_source_list(
                 discover_org_wide=s.discover_org_wide,
                 repo=s.repo,
                 **options_shown(s, shown=details),
+                **_terms_shown(s, shown=details, purge=purge),
                 worker=registration.worker,
                 excluded=len(_shown_exclusions(s, excluded)),
                 card=cards.summaries.get(s.name),
@@ -2235,15 +2310,14 @@ async def handle_knowledge_source_list(
         input.org, found, entries, views, synced, counts, mail, op="knowledge.source.list"
     )
     applied = await _fill_unresolved(input, found, entries)
-    # The sources whose sync counts the caller is shown.
-    counted = {s.name for s, d in zip(found, shown_details, strict=True) if d and domain.served(s)}
     await _fill_listed_profiles(
         input.org,
         input.namespace,
         found,
         entries,
         sync_details,
-        counted,
+        # The sources whose sync counts the caller is shown.
+        {s.name for s, d in zip(found, shown_details, strict=True) if d and domain.served(s)},
         admin=lambda: viewer.admin(found[0]),
     )
     return await _list_answer(input, found, entries, applied, viewer, now)
@@ -2864,6 +2938,7 @@ async def handle_knowledge_source_inspect(
             identity_kind=src.identity_kind if src.identity_stream else "",
             repo=src.repo,
             **options_shown(src, shown=details),
+            **_terms_shown(src, shown=details, purge=await _removals_purge([src])),
             worker=registration.worker,
             assignment=_own_assignment(src, assignment),
             exclusions=[
@@ -3428,6 +3503,8 @@ async def _add_admitted(
     options = sent_options(input.kind_options)
     if options and not kinds.takes_options(kind, input.credential_mode):
         raise BadConfigError(_NO_KIND_OPTIONS, reason="kind_options")
+    if _attests_terms(kind, options):
+        raise BadConfigError(_TERMS_AFTER_ADD, reason="kind_options")
     # On an add each option set is one sent: the gate reads the same keys.
     options = kinds.parse_kind_options(kind, options, prior={})
     if notion_kind.UNSHARE_BOUND.key in options:
@@ -4137,8 +4214,9 @@ async def sources_leases(
 
 async def _require_free(org: str, namespace: str, name: str, *, owner_subject: str = "") -> None:
     """Refuse a taken name, a full namespace, a name an earlier source's live documents
-    still carry, and the name of a removed assignment whose copies are still queued
-    for retirement (SOURCE_RETIRING)."""
+    still carry, the name of a removed assignment whose copies are still queued for
+    retirement (SOURCE_RETIRING), and that of a removed source whose copies a revocation
+    purge is deleting (`_require_unpurged`)."""
     with sequential_reads():
         if await store.get_source(org, namespace, name) is not None:
             raise ValidationError(
@@ -4205,6 +4283,10 @@ async def _require_free(org: str, namespace: str, name: str, *, owner_subject: s
             "they are gone",
             code="SOURCE_DELETE_PENDING",
         )
+    # Live documents left or not: the purge walks the retired copies too, which a new row
+    # of the name hides from it. A removed assignment's copies go by its id, never the name.
+    if earlier is not None and not freed:
+        await _require_unpurged(org, namespace, name, earlier)
     if documents:
         raise ValidationError(
             f"the removed source {name!r} kept its documents ({documents} left); "
@@ -4212,6 +4294,21 @@ async def _require_free(org: str, namespace: str, name: str, *, owner_subject: s
             "cannot be undone, before the name is reused; or register the source under "
             "another name",
             code="SOURCE_DOCUMENTS_KEPT",
+        )
+
+
+async def _require_unpurged(org: str, namespace: str, name: str, earlier: KnowledgeSource) -> None:
+    """Refuse the name of a removed source whose copies a pending revocation purge deletes
+    for good (SOURCE_DELETE_PENDING), with no removal of them to ask for: the refusal lasts
+    while the purge entry is pending, which names its due time."""
+    found = await revocation_queue.of_sources(org, namespace, [earlier.source_id])
+    entry = found.get(earlier.source_id)
+    if entry is not None and entry.state == "pending":
+        raise ValidationError(
+            f"copies of the removed source {name!r} are being purged (due by "
+            f"{entry.due_by.isoformat()}); register the new source under another name, or "
+            "once the purge ends",
+            code="SOURCE_DELETE_PENDING",
         )
 
 
@@ -4705,6 +4802,18 @@ def _require_unshare_held(bound_s: int, smallest: int, listing: int) -> None:
     raise source_draw.cadence_refusal(smallest, f"unshare_bound_s: {why}", binds=binds)
 
 
+def _require_unserved_update(src: KnowledgeSource, input: KnowledgeSourceUpdateInput) -> None:
+    """The checks of an update of a source this build does not serve as namespace-wide
+    (mirrored, connected, crawl or worker: not `domain.served`), made before its credential
+    mode's branch: mining turned on, judged on the kind options it holds (a served source's
+    is judged on those the update leaves it, `_update_options`); a worker source, refused;
+    and a `repo`, which a source kept in the mirror does not take."""
+    _require_mined(src, input.mine_decisions)
+    _require_native(src)
+    if input.repo is not None:
+        raise BadConfigError(_MIRRORED_REPO)
+
+
 async def _update(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput
 ) -> KnowledgeSourceUpdateOutput:
@@ -4740,10 +4849,8 @@ async def _update(
         # mining turned on included, is refused as one (SOURCE_WORKER_OWNED), and of a
         # native source as a change of its own (`paused_alone`).
         return await _set_paused(src, input, input.paused)
-    _require_mined(src, input.mine_decisions, input.kind_options)
-    _require_native(src)
-    if input.repo is not None and not domain.served(src):
-        raise BadConfigError(_MIRRORED_REPO)
+    if not domain.served(src):
+        _require_unserved_update(src, input)
     # Before the crawl and connected branches, which take no such field.
     if input.recording_links is not None and src.kind != "recording":
         raise BadConfigError("recording_links applies to a recording source")
@@ -4764,9 +4871,9 @@ async def _update(
         from server.knowledge.app import slack_sources
 
         return await slack_sources.update(src, input)
+    sent = _update_sent(src, input.kind_options)
     config = await _config_change(src, input.config) if input.config is not None else None
-    sent = sent_options(input.kind_options)
-    options = _update_options(src, sent)
+    options = _update_options(src, sent, input.mine_decisions)
     if sent:
         await _require_kind_options_settable(src, sent, options)
     repo = await _source_repo(input.org, input.repo) if input.repo is not None else None
@@ -5921,18 +6028,13 @@ def _with_mining(
 def _require_mined(
     src: KnowledgeSource,
     mine_decisions: bool | None,
-    kind_options: KnowledgeSourceKindOptions | None,
     *,
     options: KnowledgeSourceMiningOptions | None = None,
 ) -> None:
     """Refuse turning mining on, or setting mining `options`, for a source whose documents
-    are never mined (`mining.refuse`), a native source judged with the `kind_options` the
-    call sends."""
-    if not mine_decisions and options is None:
-        return
-    if domain.served(src):
-        merged = {**src.kind_options, **sent_options(kind_options)}
-        src = dataclasses.replace(src, kind_options=merged)
+    are never mined (`mining.refuse`), judged on the kind options `src` holds: an update
+    judges a native source on the ones it leaves it with, once they are parsed
+    (`_update_options`)."""
     mining.refuse(mining.refusal(src), mine_decisions, options is not None)
 
 
@@ -5968,7 +6070,7 @@ async def _set_mining(
     )
     sent = input.mining
     await require_source_admin(input.org, input.namespace)
-    _require_mined(src, input.mine_decisions, None, options=sent)
+    _require_mined(src, input.mine_decisions, options=sent)
     if sent is not None:
         _require_select_fields(src, sent)
     await source_controls.require_controls_fleet(assigned=domain.is_assigned(src))
@@ -6452,7 +6554,7 @@ async def handle_knowledge_source_remove(
                 # Before the retired row: the worker reads the change to remove every copy
                 # for good, and reads none as a restorable retirement.
                 at, change = await _write_removal_change(src, worker, reason, requester, stamp)
-            copies = await _removed_copies(src, queued=pending_delete) if worker else ""
+            copies = await _removal_copies(src, stamp, worker=worker, queued=pending_delete)
             retired = domain.retired(src, pending_delete)
             from server.knowledge.app.source_push import retire
 
@@ -6490,6 +6592,38 @@ async def handle_knowledge_source_remove(
         documents_withheld=withheld and change is not None,
         change_id=change.change_id if change is not None else "",
     )
+
+
+# `copies` of a removal that queued the purge of a rolling source's copies.
+_PURGING = "purging"
+
+
+async def _removal_copies(src: KnowledgeSource, at: datetime, *, worker: bool, queued: bool) -> str:
+    """A removal's `copies`: `purging` once it queued the purge of a rolling source's
+    copies, else a worker source's word ("" for any other source). Called before the row
+    is retired, the last time the source's mode reads as it was."""
+    if await _queue_rolling_purge(src, at):
+        return _PURGING
+    return await _removed_copies(src, queued=queued) if worker else ""
+
+
+async def _queue_rolling_purge(src: KnowledgeSource, at: datetime) -> bool:
+    """Queue the purge of every copy a rolling source wrote, as its terms keep none once it
+    is removed, the bound counting from the removal at `at`; True when queued. Called
+    under the sources lease before the row is retired, so the mode the purge is decided by
+    is read while the source is active, and a crash leaves no removed rolling source
+    without its entry; the leg cancels the entry of a removal that failed before it
+    retired the row, which it finds still active. Nothing for an inactive row, a source
+    that is not rolling, or until every live process finishes such an entry without
+    reading the removed source's mode again (TERMS_ATTESTATION_MIGRATION): the rolling
+    sweep removes the copies of a source removed before that at their expiry age."""
+    if not _purged_on_removal(src):
+        return False
+    if not await machines.fleet_at(ch.get_client(), domain.TERMS_ATTESTATION_MIGRATION):
+        return False
+    from server.knowledge.app import revocation_purge  # it imports this module
+
+    return await revocation_purge.queue(src, cause=SOURCE_REMOVED, learned_at=at)
 
 
 async def _source_to_remove(input: KnowledgeSourceRemoveInput, name: str) -> KnowledgeSource:
@@ -7837,6 +7971,7 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
         # emoji name, never a person.
         attested["optout_reaction"] = optout
     options = sent_options(input.kind_options)  # the options the call set, with their values
+    terms = _terms_audit(options.pop(rolling.ATTESTATION_KEY, None))
     return {
         "org": input.org,
         "namespace": input.namespace,
@@ -7847,10 +7982,28 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
         "mine_decisions": input.mine_decisions,
         **({} if input.recording_links is None else {"recording_links": input.recording_links}),
         **({"kind_options": options} if options else {}),
+        **terms,
         **_attestation_audit(input.kind_options, response),
         **{k: v for k in ("boards_added", "boards_removed") if (v := response.get(k))},
         **paused,
         **attested,
+    }
+
+
+def _terms_audit(sent: Mapping[str, Any] | None) -> dict[str, Any]:
+    """The one record of a terms attestation a call sent: recorded with its reference and
+    the SHA-256 the source keeps of it (the registry keeps no text), or withdrawn; {} for
+    none."""
+    if sent is None:
+        return {}
+    reference = str(sent.get("reference") or "")
+    recorded = bool(reference.strip())
+    return {
+        "terms_attestation": {
+            "action": "recorded" if recorded else "withdrawn",
+            "reference": reference if recorded else "",
+            "sha256": sha256_text(reference) if recorded else "",
+        }
     }
 
 
