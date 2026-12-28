@@ -54,6 +54,8 @@ DEPENDENTS = {
     "loom.memory": (("loom.memory_embeddings", True),),
     "loom.documents": (("loom.chunks", False),),
 }
+# The head tables whose retired row keeps a tombstone under its name.
+TOMBSTONED = frozenset({"loom.memory", "loom.working_memory"})
 
 
 async def _run_read_r1(w: World, run: str) -> dict[str, str]:
@@ -88,12 +90,18 @@ async def _item_sets(w: World, label_sets: Sequence[int]) -> set[int]:
     return {int(r["item_set_id"]) for r in rows}
 
 
+def _live(table: str) -> str:
+    """The condition that leaves out a tombstone of `table`: a block a write moves into
+    the shadow leaves one under the target."""
+    return " AND tombstoned_at IS NULL" if table in TOMBSTONED else ""
+
+
 async def _heads(w: World, table: str, column: str, value: str) -> list[tuple[str, list[str]]]:
-    """The namespace and label (without incarnations) of each stored row of `table` whose
-    `column` is `value`."""
+    """The namespace and label (without incarnations) of each live stored row of `table`
+    whose `column` is `value`."""
     rows = await w.store.query_all(
         f"SELECT namespace, input_namespaces FROM {table} FINAL"
-        f" WHERE org = {{org:String}} AND {column} = {{v:String}}"
+        f" WHERE org = {{org:String}} AND {column} = {{v:String}}{_live(table)}"
         " SETTINGS select_sequential_consistency = 1",
         {"org": w.org, "v": value},
     )
@@ -107,15 +115,23 @@ def _names(entries: Sequence[str]) -> list[str]:
 async def _label_sets(
     w: World, table: str, column: str, value: str, *, final: bool = True
 ) -> list[int]:
-    """The label set of each stored row of `table` whose `column` is `value`, read with
-    FINAL when `final`."""
+    """The label set of each live stored row of `table` whose `column` is `value`, read
+    with FINAL when `final`."""
     rows = await w.store.query_all(
         f"SELECT label_set_id FROM {table}{' FINAL' if final else ''}"
-        f" WHERE org = {{org:String}} AND {column} = {{v:String}}"
+        f" WHERE org = {{org:String}} AND {column} = {{v:String}}{_live(table)}"
         " SETTINGS select_sequential_consistency = 1",
         {"org": w.org, "v": value},
     )
     return [int(r["label_set_id"]) for r in rows]
+
+
+async def _before(w: World, case: StoreCase) -> None:
+    """The calls `case` builds on, made before the run's read and declared as content from
+    outside Loom, so they store what x is served: x does not read `r1`, and reads a block
+    its run's read labelled as missing, where a replace finds nothing to revise."""
+    for op, body in case.before:
+        await w.ok(w.x, op, {"namespace": NS, **body, "labels": []})
 
 
 async def _served(w: World, token: str, case: StoreCase) -> bool:
@@ -135,9 +151,8 @@ async def test_a_bots_write_after_a_restricted_read_is_stored_labelled(
     op: str,
 ) -> None:
     w, case = world, STORE_CASES[op]
+    await _before(w, case)
     sent = await _run_read_r1(w, f"store-{op.replace('.', '-')}")
-    for before, body in case.before:
-        await w.ok(w.x, before, {"namespace": NS, **body}, **sent)
     reply = await w.ok(w.x, op, {"namespace": NS, **case.body}, **sent)
     answer = case.answer(reply)
     assert (answer["label_checked"], answer["input_namespaces"]) == (True, [R1]), reply
@@ -167,9 +182,8 @@ async def test_a_bots_write_after_an_item_read_carries_the_item(
     op: str,
 ) -> None:
     w, case = world, STORE_CASES[op]
+    await _before(w, case)
     sent, item = await _run_read_item(w, f"item-{op.replace('.', '-')}")
-    for before, body in case.before:
-        await w.ok(w.x, before, {"namespace": NS, **body}, **sent)
     reply = await w.ok(w.x, op, {"namespace": NS, **case.body}, **sent)
     answer = case.answer(reply)
     held = answer["withheld"]
