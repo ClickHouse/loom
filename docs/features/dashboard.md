@@ -852,9 +852,10 @@ boxes, the namespaces its admin reads besides the namespace or collection itself
 their namespace list and the collections they read, one shared with them through a parent
 collection, a group or everyone included, read the first time the tab is shown. They are
 grouped as Collections and Personal and working namespaces and named as the Library names
-them, with a filter above a long list. A stored member in neither list stays ticked,
-marked "not in your namespaces"; an org admin's namespace list holds the namespaces they
-belong to or opened, so a namespace they read only through the org is marked too. For an
+them, with a filter above a long list; each group shows its ticked names and the first
+100 others, and says how many more the filter finds. A stored member in neither list stays
+ticked, marked "not in your namespaces"; an org admin's namespace list holds the namespaces
+they belong to or opened, so a namespace they read only through the org is marked too. For an
 admin who reads more than 10,000 collections the tab says only the first 10,000 are
 listed, and a stored collection past them is not marked. Once the set reaches the server's
 limit, the namespace or collection itself counted, every unticked box is unavailable under
@@ -864,10 +865,10 @@ through `namespace.register` or `collection.settings_set`; until every replica r
 release that stores it, a save is refused with the upgrade's words, and a server a release
 behind that ignores the field is said, the change kept. Where `namespace.get` served the
 set filtered to the members the caller reads, as it does to the owner completing a
-namespace's registration, who manages it without administering it, and to an admin whose
-admin check it could not read, the set is locked under "Only an admin of the namespace
-changes this set." ("Only an admin of the collection changes this set." on a
-collection's).
+namespace's registration, who manages it without administering it, to an admin whose
+admin check it could not read, and to an admin under an audience that narrows the request,
+the set is locked under "Only an admin of the namespace changes this set." ("Only an admin
+of the collection changes this set." on a collection's).
 
 On both, General's **Archived since** and **Use instead** set the date the namespace or
 collection is [archived](knowledge.md#archived-sources) from and the namespaces that
@@ -926,6 +927,12 @@ Governance's **Decision categories** lists, comma-separated, the categories deci
 changes** sends it. Empty, the row names the defaults it reads as, and **Use the
 defaults** empties a list. A change applies to decisions mined from then on. Anyone but an
 admin reads the list locked, and **Use the defaults** says that only an admin changes it.
+
+Governance's **Mine uploads**, Off or On, sets whether decisions are
+[mined from the namespace's uploads](knowledge.md#mining-uploads); **Save changes** sends
+it. Its help says what is mined and that the spend counts against the deployment's daily
+mining budget and shows on Health under the uploads' name. Anyone but an admin reads it
+locked, and its help says that only an admin changes it.
 
 The **General** tab of a namespace you manage changes its description, visibility, spend
 caps, join rule and capture consent. On a memory namespace it also sets the
@@ -3639,7 +3646,15 @@ with the same badges; a badge whose read fails is hidden.
 
 **Health** answers two questions, one tab each. **Is it working** holds what an admin acts
 on: **Background workers** (for a platform admin), **Writes not fully indexed** (the
-projection failures, for an org admin) and **Repairs**. **Is it good** holds the quality of
+projection failures, for an org admin), **Decision mining spend** (for an org admin) and
+**Repairs**. **Decision mining spend** reads the ledger once for the org: what mining
+decisions from each source cost today and over the last 7 days, in UTC, and its
+**Document runs** (the worker's ledger rows: one per run on a document that spent, a failed
+try's included, whatever model calls it made), with an **All sources** row first, a
+namespace's uploads as `Uploaded files in <namespace>`
+([mining uploads](knowledge.md#mining-uploads)) and "Removed source" for a source the
+registry no longer names ([mining budget](knowledge.md#a-sources-mining-budget-and-selection)).
+**Is it good** holds the quality of
 what is stored: **Extraction quality**, **How agents use memory** (the operation mix of
 agents' calls, for an org admin; the calls the dashboard and Ask AI make for a person are
 not counted, and the section says so), **This namespace's memory** and, once the namespace
@@ -3658,9 +3673,9 @@ journal](../architecture/governance-journal.md#verification)). A platform or org
 on **Is it working**, anyone else on **Is it good**, and only the open tab's sections read.
 The address carries a tab picked other than the one the page opens on (`?tab=good` or
 `?tab=working`), and a value that names no tab or section leaves the address as the page
-opens; `?tab=` naming a section (`workers`,
-`projections`, `repairs`, `extraction`, `opmix`, `namespace` or `consolidations`) opens its
-tab scrolled to it, and `?tab=repairs` also unfolds the repairs.
+opens; `?tab=` naming a section (`workers`, `projections`, `mining_spend`, `repairs`,
+`extraction`, `opmix`, `namespace` or `consolidations`) opens its tab scrolled to it, and
+`?tab=repairs` also unfolds the repairs.
 
 **Sources** (`?tab=sources`) shows to an org or platform admin and to anyone who
 administers a namespace; for anyone else `?tab=sources` opens the page's home tab, **Is it

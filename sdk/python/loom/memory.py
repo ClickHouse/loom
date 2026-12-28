@@ -1328,7 +1328,7 @@ class MemoryClient:
         coalesced or not.
 
         The response also carries the write-time conflict verdict (`conflict_verdict`: clear |
-        merge | duplicate | conflict | refines, or `pending` for a new key whose check runs
+        merge | duplicate | conflict | refines, or `pending` for a write whose check runs
         after the answer and lands on the row's `status`; `wait_for_verdict=True` waits for
         it), the `peers` it was reached against (`memory_id`, `memory_key`, `excerpt`,
         `valid_at`, `similarity`), a `next` hint naming the op to reach for

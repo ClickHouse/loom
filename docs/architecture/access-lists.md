@@ -323,7 +323,11 @@ the keys its page covers, and counts no gap of a key it leaves out in its covera
 list counts the rows it leaves out, where the profile and a snapshot count the documents
 of theirs. A list of a namespace whose label scope under that scope reads no set that
 carries items counts nothing and answers no entry, and a count that fails names no
-number while the list still answers.
+number while the list still answers. Under `false`, `memory.list`, `memory.bulk_get`,
+`memory.keys` and `memory.export_evidence` serve no row that carries items, the caller's
+own included. A person's export (`erasure.export`) reads no shadow for a `user_id` scope,
+and for a `speaker` scope serves the per-item rows of `derived_rows`, `decisions` and
+`added_rows` only when its `rows` are `admitted`.
 
 A request that serves the caller's own rows of the items its check admits, the keyed read
 of an earlier release's client, leaves out the other writers' rows of those sets, and

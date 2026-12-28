@@ -25,9 +25,8 @@ import { LoomStore } from "../../src/integrations/langgraph.js";
 import { LoomMemoryStorage } from "../../src/integrations/mastra-memory.js";
 import { LoomMemoryStore } from "../../src/integrations/strands.js";
 import { type AutomaticPerItem, KEPT_WRITE_WARNING } from "../../src/per-item.js";
+import { apiKey, baseUrl, recorded, type Sent } from "./recorded.js";
 
-const baseUrl = process.env.LOOM_BASE_URL ?? "";
-const apiKey = process.env.LOOM_API_KEY ?? "";
 const org = process.env.LOOM_ORG ?? "dev";
 const namespace = process.env.LOOM_NAMESPACE ?? "store-per-item-test";
 const keptToken = process.env.LOOM_KEPT_TOKEN ?? "";
@@ -35,38 +34,6 @@ const keptNamespace = process.env.LOOM_KEPT_NAMESPACE ?? "";
 const keptUser = process.env.LOOM_KEPT_USER ?? "";
 
 const SETTINGS: AutomaticPerItem[] = ["own", false, true];
-
-// One op request: its op, its read mark, the include_per_item it sent ("-" for none) and the
-// answer's ignored_args.
-type Sent = { op: string; read: string | null; perItem: unknown; ignored: string[] };
-
-/** An Agent at `setting` whose op requests are recorded in `sent` as each answer arrives. */
-function recorded(name: string, setting: AutomaticPerItem) {
-  const sent: Sent[] = [];
-  const fetch = async (url: string, init: RequestInit) => {
-    const response = await globalThis.fetch(url, init);
-    const op = new URL(url).pathname.split("/v1/").pop() ?? "";
-    if (init.method === "POST" && /^[a-z_]+(\.[a-z_]+)+$/.test(op)) {
-      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
-      const answer = response.ok ? ((await response.clone().json()) as { ignored_args?: string[] }) : {};
-      sent.push({
-        op,
-        read: new Headers(init.headers).get("X-Loom-Read"),
-        perItem: body.include_per_item ?? "-",
-        ignored: answer.ignored_args ?? [],
-      });
-    }
-    return response;
-  };
-  const agent = new Agent(org, namespace, name, {
-    baseUrl,
-    apiKey,
-    consumer: "ts-sdk-integ",
-    automaticPerItem: setting,
-    fetch,
-  });
-  return { agent, sent };
-}
 
 /**
  * Each op of `reads` was sent, and each request of one carried the mark and `setting`, which
@@ -86,7 +53,7 @@ function expectMarked(sent: Sent[], setting: AutomaticPerItem, reads: string[]) 
 
 describe.skipIf(!baseUrl || !apiKey)("framework stores read back their own rows on live Loom", () => {
   it.for(SETTINGS)("the LangGraph.js store reads back its items (%s)", async (setting) => {
-    const { agent, sent } = recorded("store-per-item-langgraph", setting);
+    const { agent, sent } = recorded(org, namespace, "store-per-item-langgraph", setting);
     const store = new LoomStore(agent);
     const ns = [`lgjs-${randomUUID()}`, "alice"];
     await store.put(ns, "prefs", { seat: "aisle", meal: "vegetarian" });
@@ -103,7 +70,7 @@ describe.skipIf(!baseUrl || !apiKey)("framework stores read back their own rows 
   });
 
   it.for(SETTINGS)("the Strands store finds what it added (%s)", async (setting) => {
-    const { agent, sent } = recorded("store-per-item-strands", setting);
+    const { agent, sent } = recorded(org, namespace, "store-per-item-strands", setting);
     // The case's own tag, which the store writes and searches under.
     const store = new LoomMemoryStore(agent, { honourAbstain: false, tags: [`case:${randomUUID()}`] });
     const fact = `Alice prefers aisle seats on the ${randomUUID().slice(0, 8)} flight`;
@@ -115,7 +82,7 @@ describe.skipIf(!baseUrl || !apiKey)("framework stores read back their own rows 
   });
 
   it.for(SETTINGS)("the Mastra storage reads back its threads (%s)", async (setting) => {
-    const { agent, sent } = recorded("store-per-item-mastra", setting);
+    const { agent, sent } = recorded(org, namespace, "store-per-item-mastra", setting);
     const resourceId = `mastra-${randomUUID()}`;
     const storage = new LoomMemoryStorage(agent, { resourceId, storeId: "per-item" });
     const createdAt = new Date("2025-01-01T00:00:00Z");
@@ -132,7 +99,7 @@ describe.skipIf(!baseUrl || !apiKey)("framework stores read back their own rows 
   });
 
   it.for(SETTINGS)("a session reads back its transcript and resumes (%s)", async (setting) => {
-    const { agent, sent } = recorded("store-per-item-session", setting);
+    const { agent, sent } = recorded(org, namespace, "store-per-item-session", setting);
     // Recording conversations is a namespace admin's switch.
     await agent.call("conversation.set_logging", { enabled: true });
     const session = agent.session(`thread-${randomUUID()}`, { userId: "alice", flushEvery: 0 });

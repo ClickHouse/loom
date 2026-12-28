@@ -838,6 +838,9 @@ class _MemorySearchHit(
     _kept_warning: bool = False
     # A chunk made into its row's hit shows the chunk's type, not the row's.
     _chunk_typed: bool = False
+    # A chunk shows its own type. A source passage can carry a stricter class
+    # and never carries the fact's attestation. A later page checks the fact.
+    _row_fact: tuple[str, str, str, bool] | None = None
     # Private: for a hit whose text repeats other rows, whether one of them is an `external`
     # row no attestation covers (`SearchHit.repeats_unattested_external`), which probation
     # reads in place of the hit's class and `verified`; set, true or false, on every hit

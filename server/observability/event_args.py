@@ -732,6 +732,8 @@ _RESTRICTED = "_restricted"
 # The entry that names each field a row withholds by its mark, with its length
 # (`project_args`).
 WITHHELD_KEY = "_withheld"
+# The entry that holds the digest of a call's arguments (`project_args`).
+DIGEST_KEY = "_sha256"
 
 
 def namespace_is_restricted(org: str, namespace: str) -> bool:
@@ -1002,7 +1004,7 @@ def project_args(raw: Any, model: type[BaseModel] | None) -> dict[str, str]:
         # The identity keys are columns of the row, never part of the map.
         stripped = {k: v for k, v in sent.items() if k not in IDENTITY_KEYS}
         if stripped:
-            out["_sha256"] = _digest(_canonical(stripped))
+            out[DIGEST_KEY] = _digest(_canonical(stripped))
         if lengths := _numeric_map({str(k): n for k, n in withheld.items()}):
             out[WITHHELD_KEY] = lengths
         for key in sorted(stripped):
@@ -1780,6 +1782,10 @@ UNSERVED_LISTS: dict[str, dict[str, str]] = {
         "own.refs": "the identity column and scope the view's definition names",
         "others.refs": "the identity column and scope the view's definition names",
     },
+    "memory.chain": {
+        "edges": "the links between the shown nodes, each naming two of them",
+        "suggested": "the pending suggestions about the shown nodes, apart from the path",
+    },
     "facts.traverse": {
         "hubs": "the entities the walk reported but did not expand",
         "identity": _IDENTITY,
@@ -2164,6 +2170,7 @@ def marked_request_args(args: dict[str, str]) -> dict[str, str]:
 __all__ = [
     "COUNTED_KEYS",
     "COVERAGE_OPS",
+    "DIGEST_KEY",
     "IDENTIFIER_KEYS",
     "IDENTITY_KEYS",
     "NAME_LIST_KEYS",

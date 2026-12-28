@@ -147,8 +147,8 @@ def identity(control_plane_url: str, mint_test_token: Callable[..., str]) -> Ide
     return build
 
 
-def _agent(name: str, **identity: Any) -> Agent:
-    return Agent(agent=name, mentor_brief=False, auto_run=False, **identity)
+def _agent(name: str, *, base_url: str, **identity: Any) -> Agent:
+    return Agent(agent=name, base_url=base_url, mentor_brief=False, auto_run=False, **identity)
 
 
 @pytest.mark.parametrize("setting", SETTINGS)

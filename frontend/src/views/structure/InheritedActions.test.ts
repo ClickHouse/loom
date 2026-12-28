@@ -51,6 +51,13 @@ describe("inheritedActions", () => {
     ["a copy", { copy_of: "seed" as const }, ["follow", "use_for_memory_facts", "hide"]],
     ["a pending copy", { copy_of: "seed" as const, status: "pending" as const }, ["follow", "hide"]],
     ["a hidden term", { status: "tombstoned" as const, hidden: true, copy_of: "seed" as const }, ["show"]],
+    // The server refuses every action on it until the org shows it: no Use, Hide or Show.
+    ["a relation the org hides", { status: "tombstoned" as const, off_at_org: "hidden" as const }, []],
+    [
+      "a relation hidden here and at the org",
+      { status: "tombstoned" as const, hidden: true, off_at_org: "hidden" as const },
+      [],
+    ],
     ["a seed term of no memory-facts use", { kind: "entity_type" as const, memory_facts: null }, ["hide"]],
   ])("offers %s its changes in order", (_, extra, actions) => {
     expect(inheritedActions(entry(extra))).toEqual(actions);

@@ -966,6 +966,52 @@ First steps:
   superseded, rejected, deleted, expired or past its stated validity, or its outcome is
   recorded. The entry then names the next oldest at the next read.
 
+## LoomDecisionMiningBudgetSpent
+
+A source's decisions have waited for its mining budget longer than
+`knowledge_mining_queue_alert_days` (3 by default), for 15 minutes (gauge
+`loom.decision.mining.sources_queued_past_alert`). Each source mines within a daily
+budget in USD, `knowledge_source_mining_daily_budget_usd` unless the source sets its own.
+Once the day's spend reaches it, the `decision_mining` worker queues the source's ripe
+documents instead of mining them, and mines them on a later UTC day, newest said first.
+The pass of the process that runs the sharded workers' deployment-wide part counts the
+sources whose budget is spent and that have had a document queued that long. The server
+compares the time with the live setting, so the rule reads no setting. A source with
+budget left is not counted, since its queued documents are being mined, so the alert ends
+at the start of a UTC day and fires again once that day's budget is spent with documents
+still queued that long. A source paused at a budget of 0 is not counted. Nothing is
+dropped while the alert fires: the queued documents are mined once the budget allows.
+
+First steps:
+
+- The `decision_mining` worker's log line "sources with documents queued for a spent
+  budget past the alert days, by org/source", written by that process at each pass that
+  counts any, names each org and source, at most 20.
+- `knowledge.source.list` gives each source's queued documents in
+  `sync.mining_queued`, and a read's coverage gives them in `mining_queued` of the
+  source's entry.
+- Health's **Decision mining spend** section (Is it working) shows what each source spent
+  today and over the last 7 days, in UTC.
+
+Remedies: raise the source's daily budget, or narrow what it mines, with
+`loom call knowledge.source.update` and `mining`. Only the fields sent change:
+
+```bash
+loom call knowledge.source.update namespace=team name=support 'mining:={"daily_budget_usd": 50}'
+loom call knowledge.source.update namespace=team name=support 'mining:={"select": {"channels": ["C0DESIGN1"]}}'
+```
+
+`reset` returns a field to the deployment's value, or a selection or exclusion list to
+none. Documents a narrower selection leaves out are skipped at their next choice, and the
+queued ones the budget then allows are mined.
+
+A source id the log line names that `knowledge.source.list` does not hold is a namespace's
+uploads, which Health and `cost.summary` name `Uploaded files in <namespace>`
+([mining uploads](../features/knowledge.md#mining-uploads)). No source row holds them, so
+the update above does not apply: they always spend the deployment's budget. Raise
+`knowledge_source_mining_daily_budget_usd`, which every source that sets no budget of its
+own takes too, or turn the namespace's `mine_uploads` off.
+
 ## LoomCatalogCardProbeFailing
 
 One or more active sources have a card whose examples last failed, for 30 minutes (gauge

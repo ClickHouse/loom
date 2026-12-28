@@ -1404,45 +1404,74 @@ extractor writes a candidate under its own key, it places it among its own decis
 that scope (`server/memory/app/decision_lineage_write.py`). Another writer's decision is
 never a target, nor is one a person marked wrong (a Contract no source revives), nor a key
 this document already holds an edge on, so a document mined again never restates itself
-and costs no model call. A document whose decisions carry removals (the label derived
-from it, [labels](labels.md#derivation-legs)) is placed only onto a decision whose row
-carries every one of them, so its edge, version or proposal reaches no reader its label
-leaves out, and is compared with no decision of another link scope. A decision the
-document is one of several sources of, whose row lacks one of them, is left as it stands
-(`deferred`): its edge is neither refreshed nor given a change.
+and costs no model call. Mining is a derivation leg ([labels](labels.md#derivation-legs)):
+every row a candidate writes carries one label, derived from its document's served row and
+every decision the model is shown beside it (`CandidateReads`), so a decision read under a
+removal passes the removal on to what the candidate writes. A candidate is placed only
+onto a decision whose row carries every removal of its document's label and of the other
+decisions shown, so its edge, version or proposal reaches no reader its label leaves out;
+what the target alone passes on, its own readers pass already. A candidate whose label
+carries a removal that no link scope holds is compared with no decision of another link
+scope. A decision the document is one of several sources of, or a decision of the
+document's own that the run leaves as it is (frozen, or holding an outcome), whose row
+lacks one of the document's removals, is left as it stands (`deferred`): its edge is
+neither refreshed nor given a change.
 
 1. **Search.** The decision under the candidate's own key, then the five closest by
    meaning whose active record is the extractor's and names the candidate's scope, each
-   ranked by the extractor's own row. They are taken from one `memory.search` over every
+   ranked by the extractor's own row. A decision a person marked wrong, or whose row
+   lacks a removal of the document's label, is left out before the five are taken, so it
+   holds no place a target could. They are taken from one `memory.search` over every
    writer's decisions, cosine alone, which the extractor's check for a frozen
    restatement under another key reads too (`CandidateHits`), so a candidate is
    searched once. When that search comes back full with fewer than five of the
    extractor's decisions, other writers' decisions may have crowded them out, and a
    second search over the extractor's decisions alone finds them.
-2. **Classify.** One model call (`LINEAGE_SYSTEM`, billed as the support check) reads the
+2. **Label.** The model is shown the closest decision found, the one under the
+   candidate's own key when there is one, and each farther one that passes on nothing
+   past it and the document (`_shown`): a farther decision that would add a removal is
+   left for a second call (step 3), so it never keeps the candidate off a closer one that
+   lacks the removal. Before the model reads them, the decisions shown join the
+   candidate's label: one that passes on nothing the document and the decisions read
+   before do not costs no derivation; else the label is derived again from all of them
+   (`decision_label`). A joined label that names a namespace shows the model none of them,
+   and the candidate is new. One that cannot be read yet (`derivation_pending`), or that
+   carries removals before every live build keeps them on a decision's record, defers the
+   candidate with no model call as a label wait (`ExtractReport.label_wait`), which the
+   mining worker waits out with no try counted, as it waits out its document's. Since the
+   run made its other model calls first, such a wait counts a try once the document has
+   waited for that label `failures.GIVE_UP_PASSES` times in a row at its revision, and a
+   wait for the fleet mark is mined again only once the mark holds.
+3. **Classify.** One model call (`LINEAGE_SYSTEM`, billed as the support check) reads the
    candidate's statement and passages beside each found decision's statement and answers
    `same`, `changes` or `different` for each, with the passages that show it. A verdict
    counts only when every passage it cites is found in the source's window; the most
-   similar decision with a counted `same` or `changes` is the target. A lost call or a
-   reply that cannot be read leaves the candidate for the next mining (`deferred`), and
-   a call the org's hold refuses stops the run's writes, so the run retires nothing.
-3. **Decide under the lease.** The target is read again under its review lease
+   similar decision with a counted `same` or `changes` whose row carries every removal it
+   owes (`_owed`: those of the document's label, and each removal of the joined label that
+   another decision shown passes on) is the target. When there is none and step 2 left
+   farther decisions out, a second call shows the model those, after they join the label
+   as at step 2, and a target among them owes the removals that every other decision
+   shown in either call passes on; so a candidate that restates such a decision is not
+   written beside it. A lost call or a reply that cannot be read leaves the candidate for
+   the next mining (`deferred`), and a call the org's hold refuses stops the run's
+   writes, so the run retires nothing.
+4. **Decide under the lease.** The target is read again under its review lease
    (`decision_review.review_lease`): its row, its writer, its active record, its edges and
-   who wrote its current text. A target gone, rewritten by another writer, marked wrong
-   or holding another active record than the one the model judged since the search
-   defers the candidate, and so does a busy lease. So does a stored edge of this document
-   that a fresh edge never replaces (refused, erasure-stamped or kept), before anything is
-   written. A history version or a proposal whose record the blacklist refuses is refused
-   as its current version's memory row would be, before anything is written. A history
-   version lands only once the version said before it is closed at its said time, over
-   the version read. The edge is written last, with the check flags a mined edge of its
-   origin gets, found in the record it supports, and read back: one that did not land
-   (this document's stored edge moved since its read) defers the candidate. A version or
-   proposal is audited once written either way, the audit row saying whether its edge
-   landed. A deferral that a mining of the same revision may settle (a reply that cannot
-   be read, a busy lease, a target or this document's edge that moved since its read) is
-   reported as a transient refusal too (a `dropped` line), so the source's sync mines the
-   document again rather than waiting for a new revision.
+   who wrote its current text. A target gone, rewritten by another writer, marked wrong,
+   short of a removal it owes or holding another active record than the one the model
+   judged since the search defers the candidate, and so does a busy lease. So does a
+   stored edge of this document that a fresh edge never replaces (refused, erasure-stamped
+   or kept), before anything is written. A history version or a proposal whose record the
+   blacklist refuses is refused as its current version's memory row would be, before
+   anything is written. A history version lands only once the version said before it is
+   closed at its said time, over the version read. The edge is written last, with the
+   check flags a mined edge of its origin gets, found in the record it supports, and read
+   back: one that did not land (this document's stored edge moved since its read) defers
+   the candidate. A version or proposal is audited once written either way, the audit row
+   saying whether its edge landed. A deferral that a mining of the same revision may
+   settle (a reply that cannot be read, a busy lease, a target or this document's edge
+   that moved since its read) is reported as a transient refusal too (a `dropped` line),
+   so the mining worker mines the document again rather than waiting for a new revision.
 
 | Verdict, target                                                               | What the extractor writes                                                                                                                                                                                                                    | Report action |
 | ----------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
@@ -1757,24 +1786,47 @@ run revises or gives a new current version, as it is written, said when its quot
 a decision the run leaves standing (unchanged, its outcome known, stated again or given
 an earlier version) as its active version stands, said when that version was. A decision
 the run flags as contradicted, defers, proposes a change to or leaves to a person is not
-compared and sends no set, so its mark stays for a mining that leaves it standing. On a
-`same` or `changes` verdict the candidate stays its own decision, with its own source
-alone, and the one of the two whose current version was said later (the candidate on a
-tie) owns a `restates` or `revises` link to the other
-(`decision_lineage_write.scope_match`). The search in the other namespace keeps none of
-the candidate's words in its trace, and the link is sent with the owner's whole set once
-the candidate is written. A comparison that could not be made (the link scopes unread, a
-namespace that could not be searched, a lost model call or an unreadable reply) is
-deferred as a placement is: a new decision is left unwritten and a decision compared
-again keeps its set back, and the run is refused, so a mining of the same revision
-compares it. A scope link that is not sent is a refused write of the run, and the
-candidate's own set is not sent either: the source's sync mines the document again, and
-that run finds the decision with no `decided_in` from it and compares it again. That mark
-holds only until a set holding the document's `decided_in` is sent: another document's
-mining that restates the decision or places a version onto it, or a cascade act on it,
-before the document is mined again sends one, and the decision is then not compared
-again. A link counts one `loom.decision.lineage` with outcome `linked` once it is in the
-set sent.
+compared and sends no set, so its mark stays for a mining that leaves it standing. A
+candidate whose label carries a removal a link scope holds, taken from a decision
+compared with that scope before, is still compared: comparing passes the same removal
+on. A decision there that carries a removal some other namespace than the candidate's
+holds is left out before the closest are taken; a removal the candidate's namespace
+holds passes nothing on to a row there. The others join the candidate's label one by one
+before the model reads them, most similar first, and no label is derived for a decision
+past the five shown (`_scope_shown`): a namespace that not every reader of the
+candidate's namespace reads would make the label name it, so its decisions are not
+shown, and they keep the candidate off no other namespace's. For each namespace shown
+the label takes its removal and the candidate's rows carry it, so a link never brings
+what the model read there to a reader of the candidate it would not reach, and once that
+namespace's reach is removed the candidate needs it too. A decision compared again that
+the run does not write after the comparison (left as it is: frozen, or holding an
+outcome; or one the document is one of several sources of) takes no such removal: a
+namespace whose join would add one its row lacks is left out as well, so it is compared
+only with the namespaces whose removals it carries already. One of the document's own
+that the run would leave unchanged is compared before that is settled, as its active
+version stands, and revised with the removals the comparison passes on. A label that
+cannot be derived or kept yet shows the model none of them: the comparison is a label
+wait (`RecordReport.label_wait`), the candidate is written, or left as it is, with no
+set sent, and the next mining finds it with no `decided_in` from the document and
+compares it again. Before every live build keeps a decision's removals, every such
+comparison waits ([rolling upgrades](rolling-upgrades.md), rule 930). On a `same` or
+`changes` verdict the candidate stays its own decision, with its own source alone, and
+the one of the two whose current version was said later (the candidate on a tie) owns a
+`restates` or `revises` link to the other (`decision_lineage_write.scope_match`). The
+search in the other namespace keeps none of the candidate's words in its trace, and the
+link is sent with the owner's whole set once the candidate is written. A comparison that
+could not be made (the link scopes unread, a namespace that could not be searched, a
+lost model call or an unreadable reply) is deferred as a placement is: a new decision is
+left unwritten and a decision compared again keeps its set back, and the run is refused,
+so a mining of the same revision compares it. Unread link scopes defer only a candidate
+whose label carries no removal. A scope link that is not sent is a refused write of the
+run, and the candidate's own set is not sent either: the decision mining worker mines
+the document again, and that run finds the decision with no `decided_in` from it and
+compares it again. That mark holds only until a set holding the document's `decided_in`
+is sent: another document's mining that restates the decision or places a version onto
+it, or a cascade act on it, before the document is mined again sends one, and the
+decision is then not compared again. A link counts one `loom.decision.lineage` with
+outcome `linked` once it is in the set sent.
 
 **Who reads them.** A links read (`knowledge.get` with `links`) serves a decision end
 only where the reader reads the decision: in a namespace of the reader's own whose rows
@@ -1813,7 +1865,9 @@ node keyed by namespace, key and version: a decision of another scope serves its
 rows there, read and labelled as the walk's rows are, and names its `namespace`; a
 version serves the decision's mined row with that version's outcome as its text, and
 names its `version_id`. A link's sentence names a decision end by its mined row, which
-holds the link, not by a newer row of another writer at the key. A version's outcome
+holds the link, not by a newer row of another writer at the key, and the end's node shows
+that row: where the key holds more live rows than a node shows, it takes the place of the
+oldest of the newer ones. A version's outcome
 passes the checks `memory.history` applies to its statement: the versions are read again,
 without their sources (`decision_versions_read.versions`), with the key's current life
 (`past_time.served_lives`: the head check and the erasure fence, read in the caller's

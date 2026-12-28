@@ -664,6 +664,17 @@ each extra allows. Python 3.11 installs every direct requirement, including the 
 at its lower bound. A Haystack release inside `haystack-ai>=3.5,<4` is installed on
 the next run. The extras are not in `uv.lock`.
 
+The `autogen` extra cannot go into `.venv`: `autogen-core` pins a `protobuf` below the one
+the server needs. AutoGen's case in `tests/integration/test_sdk_per_item_recall.py` runs
+the client in an interpreter whose path holds a private target of the extra and the
+standard library alone, and skips unless `LOOM_AUTOGEN_CLIENT` names that target:
+
+```bash
+target="$(mktemp -d)"
+uv pip install --python .venv/bin/python --target "$target" './sdk/python[autogen]'
+LOOM_AUTOGEN_CLIENT="$target" pytest tests/integration/test_sdk_per_item_recall.py -k autogen
+```
+
 ## How tests skip
 
 A test whose environment is missing skips with a reason; it never fails for a missing

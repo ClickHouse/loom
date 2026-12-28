@@ -133,6 +133,11 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "no_content",
             "recounts the label removal summary, an estimate beside the rows",
         ),
+        "record_relabel": (
+            "carries",
+            "publishes a record head again at its version with the label columns of its "
+            "writer's memory row, which every Postgres read of the head judges it by",
+        ),
         "keeper_sweep": ("no_content", _SWEEP),
         "org_directory_sync": ("no_content", _DIRECTORY),
         "org_backfill": ("no_content", _DIRECTORY),
@@ -268,6 +273,10 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "tombstones a removed document still live, keeping its label columns, then "
             "deletes its versions",
         ),
+        "content_recount": (
+            "no_content",
+            "writes a content shard's term counts and clears its recount marks, no labelled table",
+        ),
         "knowledge_source_governance": (
             "carries",
             "retires documents past retention and retags copies in versions that keep their "
@@ -276,8 +285,8 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         "decision_mining": (
             "union",
             "mines decisions from a source's documents, each labelled with the label derived "
-            "from its document's served row (labels.derive_label); a mirrored source is never "
-            "mined",
+            "from its document's served row and the decisions its placement read "
+            "(labels.derive_label); a mirrored source is never mined",
         ),
         "decision_cascade": (
             "carries",
@@ -398,7 +407,8 @@ DERIVATION_LEGS: Final[tuple[DerivationLeg, ...]] = (
         "_mine_one",
         "labels",
         "mines one document through `decision_extract.extract_document`, which labels each "
-        "decision it writes from the document's served row (`labels.derive_label`)",
+        "decision it writes from the document's served row and the decisions its placement "
+        "showed the model (`labels.derive_label`)",
     ),
     DerivationLeg(
         "copy_rule_runs",

@@ -31,10 +31,10 @@ import { Loading, SectionHeading } from "../components/ui";
 import { TabTrigger } from "../components/ui/TabTrigger";
 import type { BudgetAlertsHandle } from "./NamespaceBudgetAlerts";
 import type { PolicyControlsHandle, RereadOr, ReviewPolicy, WriterProposals } from "./NamespacePolicyControls";
-import { AnswersTab } from "./namespaceSettings/AnswersTab";
 import { GeneralTab } from "./namespaceSettings/GeneralTab";
 import type { Hold } from "./namespaceSettings/fields";
 import { GovernanceTab } from "./namespaceSettings/GovernanceTab";
+import { SettingRows } from "./namespaceSettings/SettingRows";
 import { readOnlySections, SETTINGS_TAB_TITLE, tabsShown, type SettingsTab } from "./namespaceSettings/tabs";
 import { VectorSearchTab } from "./namespaceSettings/VectorSearchTab";
 
@@ -362,8 +362,9 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
   const body = (t: SettingsTab, info: NamespaceInfo) => {
     if (t === "answers")
       return answersShown ? (
-        <AnswersTab
+        <SettingRows
           key={`answers:${openKey}`}
+          tab="answers"
           subject={subject}
           info={info}
           admin={admin}

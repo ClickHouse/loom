@@ -961,6 +961,20 @@ def test_an_org_in_the_source_s_directory_with_no_namespace_keeps_it_serving() -
     assert row["state"] == "copied"
 
 
+@pytest.mark.parametrize("namespaces", [False, True])
+def test_an_org_with_only_the_row_a_start_gave_it_there_keeps_the_source_serving_if_used(
+    namespaces: bool,
+) -> None:
+    """dev holds the row the source's start gives each configured org
+    (`consolidate_ch.is_start_row`): with no namespace that shows no use of it, so the
+    absorb of every org the source holds fences it whole; with one, dev keeps it serving."""
+    src = _Source(["initech", "dev"] if namespaces else ["initech"], {"dev": "active"})
+    src.rows["dev"] |= {"origin": "config", "version": 1}
+    _fence(src, ["initech"])
+    (row,) = src.inserts["deployment_moves"]
+    assert row["state"] == ("copied" if namespaces else "moved")
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 def test_a_release_counts_from_when_the_source_was_recorded_copied_on_the_table() -> None:
     """`_released_since` on the table's own definition: a source row released before the
@@ -2513,11 +2527,15 @@ def test_a_first_pass_another_deployment_s_claim_refuses_leaves_no_claim(
     d's source and that pass's claim. The pass, which reads d2's claim once its own is
     written, deletes its own and refuses: no absorb of d's whole source reads as begun, so
     a run of some of its orgs is not sent to it. Once d2's absorb landed it names nothing
-    here, and the pass claims and records its orgs."""
+    here, and the pass claims and records its orgs, deleting the directory row a start gave
+    each: until it lands no write here finds their row (`consolidate_ch.STARTED`)."""
     kept = KeptCH(
         tmp_path,
         ddl("move_partitions"),
         ddl("deployment_moves"),
+        ddl("org_directory"),
+        "INSERT INTO loom.org_directory (org, origin, version) VALUES "
+        "('acme', 'config', 1), ('sandbox', 'config', 1), ('hooli', 'config', 1)",
         "INSERT INTO loom.move_partitions (move_id, table_name, partition_id, source_parts) "
         """VALUES ('absorb:d2:sandbox', '', 'claim', '["sandbox"]')""",
         "INSERT INTO loom.deployment_moves (move_id, role, source, state, updated_at) VALUES "
@@ -2536,10 +2554,21 @@ def test_a_first_pass_another_deployment_s_claim_refuses_leaves_no_claim(
         instance_absorb._Telemetry(None, None),
     )
     landing = instance_absorb._Landing(checked, ["acme", "sandbox"], "absorb:d:*", None, None)  # type: ignore[arg-type]
+
+    def directory() -> list[tuple[str, int]]:
+        return [
+            (r["org"], r["version"])
+            for r in asyncio.run(
+                kept.query_all("SELECT org, version FROM loom.org_directory ORDER BY org, version")
+            )
+        ]
+
     with pytest.raises(instance_absorb.AbsorbRefused, match="names sandbox from deployment d2"):
         landing._track_orgs({}, False, lambda line: None)
     assert cc.recorded(client, "loom", "absorb:d:*") == {}
     assert cc.begun_absorbs(client, "loom", "absorb:d:") == {}
+    # Refused before its checks passed: nothing deleted.
+    assert directory() == [("acme", 1), ("hooli", 1), ("sandbox", 1)]
     instance_absorb._refuse_beside_whole(checked)
     d2 = absorbs_here.Unlanded("absorb:d2:sandbox", ("sandbox",), "http://team-b:8123/loom")
     assert absorbs_here.unlanded_in(client, "loom") == [d2] and d2.deployment == "d2"
@@ -2549,8 +2578,15 @@ def test_a_first_pass_another_deployment_s_claim_refuses_leaves_no_claim(
         "'2030-01-01 00:01:00')"
     )
     assert absorbs_here.unlanded_in(client, "loom") == []
-    landing._track_orgs({}, False, lambda line: None)
+    lines: list[str] = []
+    landing._track_orgs({}, False, lines.append)
     assert cc.recorded_orgs(cc.recorded(client, "loom", "absorb:d:*")) == ["acme", "sandbox"]
+    # The start's rows of the two orgs, and no other org's, named by the pass.
+    assert directory() == [("hooli", 1)]
+    assert lines == [
+        "  deleted the directory row a start gave acme, sandbox here: org.update and "
+        "org.admin.add refuse them until the absorb lands them or lets them go"
+    ]
     own = absorbs_here.Unlanded("absorb:d:*", ("acme", "sandbox"), "")
     assert absorbs_here.unlanded_in(client, "loom") == [own]
     # The claim is no unit of what the passes recorded.

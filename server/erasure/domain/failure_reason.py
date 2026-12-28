@@ -15,6 +15,8 @@ Pure and I/O-free.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from typing import Any
 
 from server.code.domain.audit_names import NAMING_OPS, scoped_audit_subject
 from server.core.audit_label import without_items, without_labels
@@ -147,6 +149,41 @@ def caller_audit_subject(
     if cut == parsed[field]:
         return subject
     return json.dumps({**parsed, field: cut}, sort_keys=True)
+
+
+def kept_as_stored(stored: str, answered: str) -> str:
+    """The part of an answered subject (`caller_audit_subject`) that its stored row holds
+    at the same place, a line each: the name of every field the stored object has, the
+    values the answer did not change and, of a list, the items the stored list holds. A
+    subject answered as stored is itself; one that is no JSON object and is answered
+    otherwise keeps nothing.
+
+    A user's `erasure.export` matches a user id against this text, so neither a word only
+    the answer holds (`withheld` for a run's counts, a count of the names left out) nor a
+    name only the stored row holds matches one. A line is JSON text, which holds no raw
+    line break, so no id matches across two of them."""
+    if answered == stored:
+        return answered
+    try:
+        was, now = json.loads(stored), json.loads(answered)
+    except ValueError:
+        return ""
+    if not (isinstance(was, dict) and isinstance(now, dict)):
+        return ""
+    return "\n".join(_kept(was, now))
+
+
+def _kept(was: Any, now: Any) -> Iterator[str]:
+    """`kept_as_stored`'s lines of `now`, an answered value, beside `was`, the stored one."""
+    if isinstance(was, dict) and isinstance(now, dict):
+        for name, value in now.items():
+            if name in was:
+                yield json.dumps(name)
+                yield from _kept(was[name], value)
+    elif isinstance(was, list) and isinstance(now, list):
+        yield from (json.dumps(item, sort_keys=True) for item in now if item in was)
+    elif now == was:
+        yield json.dumps(now, sort_keys=True)
 
 
 def _copy_subject(event_type: str, subject: str, readable_names: frozenset[str]) -> str:

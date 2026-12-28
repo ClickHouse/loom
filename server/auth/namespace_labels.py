@@ -89,7 +89,7 @@ from server.core import (
     request_work,
     set_ids,
 )
-from server.core.background import gather_or_cancel
+from server.core.background import gather_or_cancel, retrieve_task
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.label_scope import (
@@ -739,12 +739,9 @@ _ScopeKey = tuple[str, tuple[str, ...] | None, Rows, Hashable]
 scope_memo: ContextVar[tuple[object, dict[_ScopeKey, LabelScope]] | None] = ContextVar(
     "loom_label_scopes", default=None
 )
-# The gate's answer for each label namespace the current request's scopes asked about, by
-# (org, namespace, the request's reach): its scopes over other targets ask it no second
-# time (`_admission`). Bound and started again with `scope_memo`.
-reach_memo: ContextVar[dict[tuple[str, str, Any], bool | None] | None] = ContextVar(
-    "loom_label_reach", default=None
-)
+# The gate's checks of the label namespaces the current request's scopes asked about, which
+# its scopes share (`_admission`). Bound and started again with `scope_memo`.
+reach_memo: ContextVar[GateChecks | None] = ContextVar("loom_label_reach", default=None)
 
 
 # The login handle each address a request reads as stands for, by (org, address): the
@@ -792,7 +789,7 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
     if bound is None or bound[0] is not auth:
         bound = (auth, {})
         scope_memo.set(bound)
-        reach_memo.set({})
+        reach_memo.set(GateChecks())
     memo = bound[1]
     key = scope_key(org, targets)
     found = memo.get(key)
@@ -1359,7 +1356,7 @@ def _log_sets_cut(org: str) -> None:
         )
 
 
-async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
+async def _with_shadows(org: str, scope: LabelScope, *, check_items: bool = False) -> LabelScope:
     """`scope` with each target's shadow label sets the request may read (`shadows`): a set is
     readable when the request's reach holds every entry of it at the namespace's current
     incarnation (`label_scope.set_admitted`) and, for a set that carries items, when
@@ -1386,14 +1383,20 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
     a namespace a set names whose grant the gate could not verify holds no set naming it;
     either way the scope says so (`shadows_unread`), and the removal part of `scope` is
     kept. The kept person entries the readable sets carry, those read on the reader's own
-    rows alone included, are noted in `kept_person_entries`."""
+    rows alone included, are noted in `kept_person_entries`.
+    `check_items` checks the sets that carry items whatever the mode, for a caller that
+    reads only `per_item` (`scope_with_items`): a scope whose shadows hold none is returned
+    with no shadow read."""
     targets = [t for t in scope.targets or () if not naming.is_reserved_name(t)]
     if not targets:
         return scope
     try:
         sets = await shadow_sets(org, [naming.shadow_of(t) for t in targets])
         loaded = {shadow: held.ids for shadow, held in sets.items()}
-        if not any(held.sets for held in sets.values()):
+        to_read = [s for held in sets.values() for s in held.sets]
+        if check_items:
+            to_read = [s for s in to_read if s.item_set_id]
+        if not to_read:
             return replace(scope, loaded=loaded)
         entries = {e for held in sets.values() for s in held.sets for e in s.entries}
         named = {
@@ -1418,8 +1421,9 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
         for shadow, held in sets.items()
     }
     mode = label_scope.request_mode()
-    checks = mode is not Rows.NONE and (
-        per_item_scope.current().items is Items.ADMITTED or _own_rows_alone()
+    checks = check_items or (
+        mode is not Rows.NONE
+        and (per_item_scope.current().items is Items.ADMITTED or _own_rows_alone())
     )
     per_item, own_only, checked = (
         await _per_item_sets(org, entered, with_items=mode is Rows.OWN)
@@ -1494,6 +1498,62 @@ async def sets_by_id(org: str, shadow: str, ids: Collection[int]) -> dict[int, t
         set_ids.u64(int(r["label_set_id"])): tuple(str(e) for e in r["input_namespaces"] or ())
         for r in rows
     }
+
+
+async def sets_with_items(org: str, targets: Iterable[str]) -> dict[str, frozenset[int]]:
+    """Each derived shadow of `targets` with its loaded label sets that carry items
+    (`shadow_sets`, this process's copy), whatever the request holds; a shadow with none is
+    absent. What a count picks its left-out rows by, key-only, before `scope_with_items`
+    checks the items of the sets those rows carry; none for a request with no caller,
+    which `scope_with_items` admits to none. Raises what the read raises."""
+    from server.auth.context import current_auth
+
+    shadows = [naming.shadow_of(t) for t in targets if not naming.is_reserved_name(t)]
+    if current_auth() is None or not shadows:
+        return {}
+    held = await shadow_sets(org, shadows)
+    return {
+        shadow: ids
+        for shadow, loaded in held.items()
+        if (ids := frozenset(s.label_set_id for s in loaded.sets if s.item_set_id))
+    }
+
+
+async def scope_with_items(
+    org: str, targets: Iterable[str], *, sets: frozenset[tuple[str, int]] | None = None
+) -> LabelScope:
+    """The request's scope over `targets` as a read that lets in rows whose label carries
+    items would take it, whatever `per_item_ceiling` the caller runs under: the removal
+    part (`unheld`, `summary_unread`) and, in `per_item`, each shadow's label sets that
+    carry items whose every entry the request holds and whose every item's list admits it
+    (`_with_shadows`); with `sets`, the `(shadow, label set id)` pairs a count's rows
+    carry, only those (`PerItemScope.checked_sets`), so no other set's items are loaded or
+    checked. For a surface that reads under a `none` ceiling and counts, for its caller
+    alone, the rows it left out, judged by those sets and the removal part
+    (`label_scope.removals_admit`). The items' lists are checked for the caller even where
+    the op serves no per-item content (an instructions plan), as a count that serves none
+    checks them (`label_scope.counting_items`): the request is not marked as one that read
+    a mirror, and nothing is noted on the running read, so the count records no read of an
+    item. `per_item` is empty for a request with no caller, and when the label state or a
+    grant cannot be read."""
+    from server.auth.context import current_auth
+
+    names = tuple(sorted({t for t in targets if not naming.is_reserved_name(t)}))
+    auth = current_auth()
+    if auth is None or not names:
+        return LabelScope(targets=names)
+    narrowed = (
+        nullcontext()
+        if sets is None
+        else per_item_scope.bound(replace(per_item_scope.current(), checked_sets=sets))
+    )
+    try:
+        with code_entries_once(), label_scope.counting_items(), narrowed:
+            removals = await _scope(auth, org, names, await _removals(org))
+            return await _with_shadows(org, removals, check_items=True)
+    except Exception as e:  # noqa: BLE001 — an unread grant counts no row
+        log.warning("label scope of org %s unread: %s", log_value(org), error_summary(e))
+        return LabelScope(targets=names)
 
 
 async def _per_item_sets(
@@ -1616,9 +1676,10 @@ async def _read_own_sets(
 @dataclass(slots=True)
 class ItemMemo:
     """What the current request loaded of item sets, by (org, item set id), and learned of
-    items, by org and the per-item scope the check ran under (`item_view`): whether each
-    item's list admits it, and the items a collection limit refuses it though their lists
-    admit it, each with the limit's name (`clamped`). `own_sets` holds, by org and writer,
+    items, by org and the per-item scope the check ran under (`item_view`, which keeps a
+    check for a count apart): whether each item's list admits it, and the items a
+    collection limit refuses it though their lists admit it, each with the limit's name
+    (`clamped`). `own_sets` holds, by org and writer,
     whether each (shadow, label set id) the request asked of holds a row the writer wrote
     (`_holding_own_rows`). `loaded` counts the item rows the request charged to
     `LABEL_ITEM_ROWS_LOADED_MAX`. `lock` is held across one scope's bound, load and check,
@@ -1667,12 +1728,19 @@ def renew_items_memo() -> None:
 def item_view() -> Hashable:
     """What of the request's per-item scope a scope's item checks depend on: the items it
     serves, the limits that clamp them, whether it checks rows' items alone, which marks
-    nothing, and the label sets it checks (`per_item_scope.current`). A read that checks
-    items under another scope than its request's (a snapshot reading its caller's own
-    rows, a profile render) is answered neither by nor into what the request's scope
+    nothing, and the label sets it checks (`per_item_scope.current`), and whether it checks
+    for a count that serves no item (`label_scope.counts_items`). A read that checks items
+    under another scope than its request's (a snapshot reading its caller's own rows, a
+    profile render, a count) is answered neither by nor into what the request's scope
     learned."""
     scope = per_item_scope.current()
-    return (scope.items, scope.clamp, scope.checks_rows, scope.checked_sets)
+    return (
+        scope.items,
+        scope.clamp,
+        scope.checks_rows,
+        scope.checked_sets,
+        label_scope.counts_items(),
+    )
 
 
 def _memo() -> ItemMemo:
@@ -1866,10 +1934,12 @@ async def _checked(
     whose list admits it but a collection limit refuses it, each with the limit's name
     (`label_scope.ItemsChecked`). The check the knowledge plane installs
     (`label_scope.install_item_check`) runs once for the items the request has not checked
-    yet, and its answer holds for the rest of the request. No installed check, a check
-    that could not verify and one that fails (a failed read of the limits among them)
-    admit none, and the request's per-item count then names no number
-    (`per_item_scope.note_uncounted`). `read` as `items_admitted` takes it."""
+    yet, and its answer holds for the rest of the request; a check for a count
+    (`label_scope.counts_items`) keeps its answers apart (`item_view`), so no read serves a
+    row by one. No installed check, a check that could not verify and one that fails (a
+    failed read of the limits among them) admit none, and the request's per-item count then
+    names no number (`per_item_scope.note_uncounted`). `read` as `items_admitted` takes
+    it."""
     from server.auth.fail_closed import note_answered_unverified
 
     wanted = set(items)
@@ -1924,7 +1994,7 @@ def _audience_hides_a_person(entries: Iterable[str], admit: AdmitContext) -> boo
     )
 
 
-# The namespaces one admission, or one dry run's targets, asks the gate about at once.
+# Gate checks run at once for one request's label scopes, or for one dry run's targets.
 # not a setting: one request's fan-out; the client pools bound the total
 _GATE_CHECKS_AT_ONCE: Final = 16
 
@@ -1943,29 +2013,39 @@ async def _admission(
     withheld from it (`LabelScope.uncounted`). The checks decide which rows a read may
     show, not a namespace the call acts on, so none is kept for a repeat of the call
     (`request_work.handler_checks_unnoted`). Within a request the gate is asked once per
-    namespace (`reach_memo`), whatever scope asks. With `needs_persons` (a set may name a
-    person), the context also says whom the request reads as, its bot, its audience
-    (`_person_context`) and its writer identity (`reader_identity.writer_identity`).
-    Beside it, whether the gate could not verify one of `names`, in this call or earlier
-    in the request."""
-    from server.auth import authz, reader_identity
+    namespace (`reach_memo`), whatever scope asks: scopes built at the same time share the
+    check in flight, which runs while any of them awaits it (`_awaited`). A check that
+    raised or was cancelled fails the scopes awaiting it, and the next scope that needs it
+    asks again. With `needs_persons` (a set may name a person), the context also says whom
+    the request reads as, its bot, its audience (`_person_context`) and its writer identity
+    (`reader_identity.writer_identity`). Beside it, whether the gate could not verify one
+    of `names`, in this call or earlier in the request."""
+    from server.auth import reader_identity
     from server.auth.context import current_auth
     from server.auth.fail_closed import note_answered_unverified
-    from server.core.background import bounded_gather
 
     memo = reach_memo.get()
     bound = reach.current()
-    known = {} if memo is None else memo
-    asked = sorted(n for n in names if (org, n, bound) not in known)
-    with request_work.handler_checks_unnoted():
-        verdicts = await bounded_gather(
-            _GATE_CHECKS_AT_ONCE, (authz.row_reach(org, n) for n in asked)
-        )
-    for name, verdict in zip(asked, verdicts, strict=True):
-        if verdict is None:
-            note_answered_unverified()
-        known[(org, name, bound)] = verdict
-    held = [n for n in sorted(names) if known[(org, n, bound)]]
+    gate = GateChecks() if memo is None else memo
+    checks: dict[str, _GateCheck] = {}
+    for name in sorted(names):
+        key = (org, name, bound)
+        check = gate.started.get(key)
+        if check is None or _failed(check.task):
+            # shared: another leg's scope may await the check, so it runs outside the asking
+            # scope's best-effort claim, cut and read budget
+            task = asyncio.create_task(
+                _gate_check(org, name, gate.slots), context=ch.shared_context()
+            )
+            task.add_done_callback(retrieve_task)
+            check = gate.started[key] = _GateCheck(task)
+        checks[name] = check
+    answers = await _awaited(list(checks.values()))
+    verdicts = dict(zip(checks, answers, strict=True))
+    unverified = None in verdicts.values()
+    if unverified:
+        note_answered_unverified()
+    held = [name for name, verdict in verdicts.items() if verdict]
     incarnations = await facts(org, held)
     auth = current_auth()
     reader, bot, audience = (
@@ -1980,7 +2060,59 @@ async def _admission(
         audience=audience,
         writer=reader_identity.writer_identity(auth, bot_family=bot) if needs_persons else "",
     )
-    return admit, any(known[(org, n, bound)] is None for n in names)
+    return admit, unverified
+
+
+@dataclass
+class _GateCheck:
+    """The gate's check of one label namespace for a request, and how many of its scopes
+    await it now."""
+
+    task: asyncio.Task[bool | None]
+    waiting: int = 0
+
+
+@dataclass
+class GateChecks:
+    """The gate's checks a request's label scopes share, by (org, namespace, the request's
+    reach), and the slots they take turns on, whichever scope started them."""
+
+    started: dict[tuple[str, str, Any], _GateCheck] = field(default_factory=dict)
+    slots: asyncio.Semaphore = field(
+        default_factory=lambda: asyncio.Semaphore(_GATE_CHECKS_AT_ONCE)
+    )
+
+
+async def _awaited(checks: list[_GateCheck]) -> list[bool | None]:
+    """The answers of `checks`. A scope that stops waiting (its leg cut at a deadline, or
+    another of its checks raised) leaves each check to the scopes still awaiting it, and
+    cancels those no scope awaits any longer."""
+    for check in checks:
+        check.waiting += 1
+    try:
+        return await asyncio.gather(*(asyncio.shield(check.task) for check in checks))
+    finally:
+        for check in checks:
+            check.waiting -= 1
+            if not check.waiting:
+                check.task.cancel()
+
+
+async def _gate_check(org: str, namespace: str, slots: asyncio.Semaphore) -> bool | None:
+    """`authz.row_reach` on (org, namespace), holding one of `slots`. Unnoted
+    (`handler_checks_unnoted`): a repeat of the call need not still reach the namespace."""
+    from server.auth import authz
+
+    async with slots:
+        with request_work.handler_checks_unnoted():
+            return await authz.row_reach(org, namespace)
+
+
+def _failed(task: asyncio.Task[bool | None]) -> bool:
+    """Whether `task` raised, was cancelled or is being cancelled: no scope joins it."""
+    return task.cancelling() > 0 or (
+        task.done() and (task.cancelled() or task.exception() is not None)
+    )
 
 
 async def _person_context(

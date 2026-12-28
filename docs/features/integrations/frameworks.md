@@ -49,6 +49,17 @@ Strands' `add`, in Python; LangGraph.js's `put`, Mastra's `LoomMemoryStorage` an
 that names a namespace the run read, or the target's `label_person_writes` setting,
 raises.
 
+Attribution follows the run, the session and the token: a write carries the per-item items
+that its run, its MCP session's run and its token or sign-in session read, the last within
+[`LOOM_LABELS_TOKEN_RUN_WINDOW_S`](../../reference/configuration.md)
+([per-item reads and attribution](../../architecture/labels.md#per-item-reads-and-attribution)).
+So when a client reads through its agent's token and saves through another, its saves
+that share no run or agent session with those reads fall outside the technical guarantee:
+Loom cannot tie them to those reads, and they carry none of the items the agent read
+([what per-item protection covers](../../architecture/security.md#what-per-item-protection-covers)).
+A client that saves through its agent's own token keeps those saves attributed within that
+window, or within a run or MCP session they share.
+
 Any other framework that can call an HTTP endpoint or an MCP server uses Loom directly:
 see [agent integration](../../guides/agent-integration.md) and
 [MCP clients](./mcp-clients.md).

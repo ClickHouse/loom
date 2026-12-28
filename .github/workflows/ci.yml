@@ -1161,8 +1161,9 @@ jobs:
     # seconds in tests/shard_weights.json that end inside this limit (`_FIT`, with its
     # arithmetic). The unlatched part's steps take about 40 minutes with its setup. The
     # isolation part runs its named files against its servers in turn, about 75 minutes
-    # with its setup (its auth-on step about 60 of them), and then the analyzer corpus and
-    # the steps after it, about 10.
+    # with its setup (its auth-on step about 60 of them), then the analyzer corpus and the
+    # steps after it, about 10. Its TypeScript, AutoGen and CrewAI recall steps add about 5
+    # to those, each under a limit of its own (16 minutes together).
     timeout-minutes: ${{ matrix.part == 'isolation' && 120 || 60 }}
     strategy:
       fail-fast: false
@@ -1286,8 +1287,9 @@ jobs:
         id: migrate
         run: python -m server.cli migrate
       # the TypeScript rename fixture's tests run under Node's type stripping (22.18 or
-      # later) in whichever part holds them, and isolation drives the TypeScript stores'
-      # kept save from the framework stores' cases
+      # later) in whichever part holds them, and the isolation part runs the TypeScript
+      # memory recalls of the per-item recall cases and drives the TypeScript stores' kept
+      # save from the framework stores' cases
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -1735,7 +1737,35 @@ jobs:
         run: |
           python -c 'import langchain_core.tools.retriever'
           pytest -q tests/integration/test_sdk_per_item_recall.py::test_a_knowledge_retriever_serves_the_copy_only_when_the_client_asks
-          pytest -q tests/integration/test_sdk_per_item_recall.py::test_framework_recalls_read_as_the_client_asks
+          pytest -q tests/integration/test_sdk_per_item_recall.py::test_a_memory_retriever_reads_as_the_client_asks
+      # The TypeScript memory recalls and AutoGen's over the same rows, served in this process
+      # on a loopback port to a client in another process: vitest in node, and this
+      # interpreter run with -S -P, whose path then holds the SDK's autogen extra in a private
+      # target and the standard library alone, since the server's environment needs a later
+      # protobuf than autogen-core allows. Without its packages a case would skip, not fail:
+      # the recall step runs only after the install step succeeded, and starts with
+      # AutoGen's import check, which also fails on a target that does not import under -S.
+      - name: Install the TypeScript SDK and the AutoGen client in a private target
+        id: recall_clients
+        if: matrix.part == 'isolation' && !cancelled() && steps.auth_on.outcome == 'success'
+        run: |
+          npm --prefix sdk/typescript ci --no-audit --no-fund
+          uv pip install --python "$PWD/.venv/bin/python" \
+            --target "$RUNNER_TEMP/loom-autogen-client" './sdk/python[autogen]'
+      - name: TypeScript and AutoGen memory recall per-item reads (auth on)
+        if: >-
+          matrix.part == 'isolation' && !cancelled()
+          && steps.recall_clients.outcome == 'success'
+        timeout-minutes: 6
+        env:
+          LOOM_AUTH_REQUIRED: "true"
+          LOOM_BASE_URL: http://localhost:7778
+          LOOM_AUTOGEN_CLIENT: ${{ runner.temp }}/loom-autogen-client
+        run: |
+          PYTHONPATH="$LOOM_AUTOGEN_CLIENT" python -S -P -c 'import autogen_core, loom.integrations.autogen'
+          pytest -q \
+            tests/integration/test_sdk_per_item_recall.py::test_the_typescript_memory_recalls_read_as_the_client_asks \
+            tests/integration/test_sdk_per_item_recall.py::test_autogen_s_memory_recall_reads_as_the_client_asks
       # The framework stores' reads of their own rows, a save kept for its person's and a
       # labelled one's among them, with the SDK's OpenAI Agents, Agno and Haystack extras in a
       # private target, outside the server's environment, and the TypeScript SDK's
@@ -1798,6 +1828,27 @@ jobs:
       - name: analyzer statement corpus
         if: matrix.part == 'isolation' && steps.migrate.outcome == 'success' && !cancelled()
         run: pytest tests/analyzer -q
+      # CrewAI's memory recall over the rows drawn from a copy, served in this process on a
+      # loopback port to a SyncAgent that runs its own loop. The crewai extra installs beside
+      # the server with uv.lock's versions as constraints, so a resolution that would change
+      # a package of the server's environment fails the step. It adds packages no other step
+      # should see, so this step comes last. The import check comes first: without the extra
+      # the case would skip, not fail.
+      - name: CrewAI memory recall per-item reads (auth on)
+        if: matrix.part == 'isolation' && !cancelled() && steps.auth_on.outcome == 'success'
+        timeout-minutes: 10
+        env:
+          LOOM_AUTH_REQUIRED: "true"
+          LOOM_BASE_URL: http://localhost:7778
+          CREWAI_DISABLE_TELEMETRY: "true"
+        run: |
+          uv export --frozen --no-hashes --no-emit-project --extra dev --extra code \
+            -o "$RUNNER_TEMP/server-locked.txt"
+          uv pip install --python "$PWD/.venv/bin/python" \
+            --constraints "$RUNNER_TEMP/server-locked.txt" \
+            -r <(python scripts/gates/sdk_extra_requirements.py crewai)
+          python -c 'import crewai.memory.unified_memory'
+          pytest -q tests/integration/test_sdk_per_item_recall.py::test_a_crew_s_memory_recall_reads_as_the_client_asks
       - name: Upload server log on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -2452,6 +2503,7 @@ jobs:
           tests/integration/test_content_directory_pg.py
           tests/integration/test_content_source_keys_pg.py
           tests/integration/test_access_groups_pg.py
+          tests/integration/test_content_postings_pg.py
           tests/integration/test_namespace_registry_columns.py
           tests/integration/test_namespace_grants_head_pg.py
           tests/integration/test_grant_expiry.py

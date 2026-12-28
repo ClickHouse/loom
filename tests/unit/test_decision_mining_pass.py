@@ -21,12 +21,16 @@ import pytest
 from server.core import leases
 from server.core.ch import sequential_reads_active
 from server.core.errors import ModelCallRefused
+from server.core.hashing import sha256_document_text
 from server.knowledge.app import decision_mining as dm
 from server.knowledge.domain import failures, mining
 from server.knowledge.domain import source_controls as controls_domain
+from server.knowledge.domain.recording_copies import SUMMARY_FORMAT
 from server.knowledge.domain.sources import (
+    LIVE_CARDS_ACTOR,
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
+    REPO_DOCUMENTS_ACTOR,
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
     copy_tag,
@@ -46,6 +50,8 @@ NS = "docs"
 DECKS = "00000000-0000-4000-8000-0000000000d1"
 NOTES = "00000000-0000-4000-8000-0000000000d2"
 CHAT = "00000000-0000-4000-8000-0000000000c1"
+# The instant the pass's clock reads (`utc_now`), fixed for the run; the row versions are
+# the wall clock's, as the store's are, so they follow it.
 NOW = datetime.now(UTC)
 _META = (
     "source_revision",
@@ -82,6 +88,9 @@ def _chat() -> KnowledgeSource:
     return KnowledgeSource(org=ORG, namespace=NS, name="chat", kind="slack", source_id=CHAT)
 
 
+_QUEUED_SPENT = ("queued", mining.QUEUED_SPENT)
+
+
 class _Table:
     """`loom.decision_mining` read FINAL: the newest version of each key."""
 
@@ -97,7 +106,7 @@ class _Table:
                 self.rows[(org, *r.key)] = r
 
     async def ripe_batch(
-        self, org: str, ids: Any, now: datetime, limit: int, **_: Any
+        self, org: str, ids: Any, now: datetime, limit: int, *, spent: Any = (), **_: Any
     ) -> list[MiningRow]:
         self.ripe_reads += 1
         found = sorted(
@@ -107,6 +116,7 @@ class _Table:
                 if o == org
                 and r.source_id in ids
                 and r.state in mining_store.OPEN_STATES
+                and not (r.state == "queued" and r.source_id in spent)
                 and r.ripe_at <= now
             ),
             key=lambda r: (
@@ -146,6 +156,11 @@ class _Table:
                 failed=sum(r.state == "failed" for r in rows),
                 last_mined_at=max((r.mined_at for r in rows if r.mined_at), default=None),
                 reason=max(told, key=lambda r: r.version).reason if told else "",
+                queued=sum(r.state == "queued" for r in rows),
+                queued_since=min(
+                    (r.version for r in rows if (r.state, r.reason) == _QUEUED_SPENT),
+                    default=0,
+                ),
             )
         return out
 
@@ -158,6 +173,38 @@ class _Table:
             if (o, s) in wanted and r.state == "waiting"
         ]
         return held.count("pending_notice"), held.count("no_entry")
+
+    def _rewrite(self, org: str, sid: str, match: Any, version: int, **change: Any) -> None:
+        for key, r in list(self.rows.items()):
+            if key[:2] == (org, sid) and match(r):
+                self.rows[key] = dataclasses.replace(
+                    r, version=max(r.version + 1, version), **change
+                )
+
+    async def queue_ripe(
+        self, org: str, sid: str, now: datetime, reason: str, version: int, **_: Any
+    ) -> None:
+        self._rewrite(
+            org,
+            sid,
+            lambda r: (
+                (r.state == "pending" or (r.state == "queued" and r.reason != reason))
+                and r.ripe_at <= now
+            ),
+            version,
+            state="queued",
+            reason=reason,
+        )
+
+    async def reopen(self, org: str, sid: str, reasons: Any, version: int, **_: Any) -> None:
+        self._rewrite(
+            org,
+            sid,
+            lambda r: r.state == "skipped" and r.reason in reasons,
+            version,
+            state="pending",
+            reason="",
+        )
 
     def of(self, uri: str, source_id: str = DECKS) -> MiningRow:
         return self.rows[(ORG, source_id, NS, uri)]
@@ -182,6 +229,8 @@ class _World:
         # Each write's version, as the store's: nanoseconds of the wall clock.
         self.clock = 0
         self.fleet = True
+        # Whether every live build keeps a decision's removals (`decision_gates`).
+        self.removals_ready = True
         self.busy: set[str] = set()
         self.off: Any = frozenset()
         self.no_model = ""
@@ -195,6 +244,28 @@ class _World:
         self.running = 0
         self.most = 0
         self.gate: asyncio.Event | None = None
+        # What each document's run spends, as its calls' accumulator totals it.
+        self.doc_usd = 0.0
+        # (org, namespace, source id, kind, usd, calls, day) for each spend row written.
+        self.spend: list[tuple[str, str, str, str, float, int, Any]] = []
+        self.spend_fails: Exception | None = None
+        self.spend_reads: list[tuple[Any, list[tuple[str, str]]]] = []
+        # (document namespace, address) -> facet -> values.
+        self.facets: dict[tuple[str, str], dict[str, list[str]]] = {}
+        self.facet_reads: list[str] = []
+        # (document namespace, address) -> (revision, state) of its derivation record, for
+        # one that is not `current` at its document's revision.
+        self.derived: dict[tuple[str, str], tuple[int, str]] = {}
+        # The sources queued past the alert days the last pass published; None for none.
+        self.queued_past: int | None = None
+        # How far the clock the pass reads is past NOW: the pass's clock moves only by it,
+        # so a run that crosses a UTC midnight reads the same days.
+        self.shift = timedelta(0)
+        # org -> the namespaces whose uploads are mined (`mine_uploads`).
+        self.uploads: dict[str, list[str]] = {}
+        # The orgs a pass's picks leave out (`org_registry.work_refused`); None while this
+        # process may pick nothing.
+        self.refused: list[str] | None = []
 
     def write(
         self,
@@ -224,6 +295,30 @@ class _World:
             "source_revision": revision,
             "source_item_type": item_type,
             "source_modified_at": (said or NOW - timedelta(days=1)).isoformat(),
+            **kw,
+        }
+
+    def upload(
+        self, uri: str, *, tags: tuple[str, ...] = (), text: str = "standup", **kw: Any
+    ) -> None:
+        """A person's upload of a meeting transcript at `uri` with `text`: no `source:` tag
+        and no source revision; a new write of it, its text the same or not, takes the next
+        revision."""
+        self.clock = max(self.clock + 1, time.time_ns())
+        before = self.docs.get((NS, uri))
+        self.docs[(NS, uri)] = {
+            "source_uri": uri,
+            "version": self.clock,
+            "revision": (before["revision"] + 1) if before else 1,
+            "content_sha256": sha256_document_text(f"{uri}\n{text}"),
+            "tags": list(tags),
+            "actor": "human:ana@acme.com",
+            "author_kind": kw.pop("author_kind", ""),
+            "ingested_at": NOW,
+            "gone": False,
+            "live": True,
+            "source_item_type": "meeting_transcript",
+            "ingested_format": "transcript",
             **kw,
         }
 
@@ -271,7 +366,7 @@ def mining_world(monkeypatch: pytest.MonkeyPatch) -> _World:
     from server.knowledge.app import slack_sources
     from server.knowledge.app import sources as source_ops
     from server.llm import customer
-    from server.memory.app import decision_extract
+    from server.memory.app import decision_extract, decision_gates
     from server.memory.domain.provenance import pipeline_actor_var
     from server.observability import budget, cost_accumulator, events, metrics
     from server.workers import cost_event
@@ -284,8 +379,11 @@ def mining_world(monkeypatch: pytest.MonkeyPatch) -> _World:
         assert migration == mining.DECISION_MINING_MIGRATION
         return w.fleet
 
-    async def refused() -> list[str]:
-        return []
+    async def refused() -> list[str] | None:
+        return w.refused
+
+    async def removals_ready() -> bool:
+        return w.removals_ready
 
     async def active() -> list[KnowledgeSource]:
         return list(w.sources)
@@ -373,6 +471,20 @@ def mining_world(monkeypatch: pytest.MonkeyPatch) -> _World:
             if n == ns and tag in d["tags"] and uri > after and not d["gone"]
         )[:page]
 
+    async def upload_addresses(org: str, ns: str, after: str, page: int) -> list[str]:
+        w.pages.append(("uploads", after))
+        return sorted(
+            uri
+            for (n, uri), d in w.docs.items()
+            if n == ns and mining.is_upload(d["tags"], d["actor"]) and uri > after and not d["gone"]
+        )[:page]
+
+    async def upload_homes() -> dict[str, list[str]]:
+        return {org: list(nss) for org, nss in w.uploads.items() if nss}
+
+    async def uploads_mined(org: str, ns: str) -> bool:
+        return ns in w.uploads.get(org, [])
+
     async def read_states(org: str, ns: str, names: Any, **_: Any) -> dict[str, Any]:
         return {n: dict(w.states[n]) for n in names if n in w.states}
 
@@ -403,6 +515,8 @@ def mining_world(monkeypatch: pytest.MonkeyPatch) -> _World:
             if w.gate is not None:
                 await w.gate.wait()
             cost_accumulator.report_llm("m", 10, 5)
+            if w.doc_usd:
+                cost_accumulator.report_charge("m", w.doc_usd)
         finally:
             w.running -= 1
         answer = w.answer
@@ -424,13 +538,45 @@ def mining_world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def after_mined(*a: Any) -> None:
         return None
 
+    async def spend_today(org: str, keys: Any, day: Any, **_: Any) -> dict[str, float]:
+        w.spend_reads.append((day, sorted(keys)))
+        out: dict[str, float] = {}
+        for o, ns, sid, kind, usd, _calls, d in w.spend:
+            if (o, d) == (org, day) and (ns, sid) in keys and kind in dm.mining_spend.BUDGETED:
+                out[sid] = out.get(sid, 0.0) + usd
+        return out
+
+    async def spend_add(org: str, ns: str, sid: str, day: Any, spends: Any, **_: Any) -> None:
+        if w.spend_fails is not None:
+            raise w.spend_fails
+        w.spend += [(org, ns, sid, kind, usd, calls, day) for kind, (usd, calls) in spends.items()]
+
+    async def items_facets(org: str, items: Any, *, limit: int, field: str, **_: Any) -> Any:
+        w.facet_reads.append(field)
+        return {i: {field: w.facets[i][field]} for i in items if field in w.facets.get(i, {})}
+
+    async def derivation_records(org: str, ns: str, uris: Any, **_: Any) -> dict[str, Any]:
+        found = {}
+        for uri in uris:
+            if (doc := w.docs.get((ns, uri))) is not None:
+                revision, state = w.derived.get((ns, uri), (doc["revision"], "current"))
+                found[uri] = SimpleNamespace(revision=revision, state=state)
+        return found
+
+    def queued_past(n: int) -> None:
+        w.queued_past = n
+
     store = dm.source_store
     for target, name, fn in [
         (dm.instances, "fleet_at_cached", fleet),
+        (decision_gates, "removals_ready", removals_ready),
         (dm.org_registry, "work_refused", refused),
         (store, "all_active_sources", active),
         (store, "get_source", get_source),
         (store, "page_addresses", page_addresses),
+        (store, "upload_addresses", upload_addresses),
+        (dm.upload_mining, "homes", upload_homes),
+        (dm.upload_mining, "mines", uploads_mined),
         (store, "read_states", read_states),
         (store, "write_state", write_state),
         (controls_store, "read_controls_across", controls_across),
@@ -448,6 +594,14 @@ def mining_world(monkeypatch: pytest.MonkeyPatch) -> _World:
         (mining_store, "ripe_batch", w.table.ripe_batch),
         (mining_store, "forget", w.table.forget),
         (mining_store, "held_counts", w.table.held_counts),
+        (mining_store, "queue_ripe", w.table.queue_ripe),
+        (mining_store, "reopen", w.table.reopen),
+        (dm.mining_spend, "today", spend_today),
+        (dm.mining_spend, "add", spend_add),
+        (dm.document_facets, "items_facets", items_facets),
+        (dm.item_links, "derivation_records", derivation_records),
+        (dm.metrics_gauges, "set_decision_mining_queued_past", queued_past),
+        (dm, "utc_now", lambda: NOW + w.shift),
         (source_ops, "sources_lease", sources_lease),
         (source_ops, "current_native_source", current),
         (slack_sources, "follow_states", follow),
@@ -470,6 +624,7 @@ def _known(world: _World) -> None:
     world.mined.clear()
     world.scans.clear()
     world.pages.clear()
+    world.spend_reads.clear()
 
 
 # --- Gates ---
@@ -690,7 +845,7 @@ def test_a_document_not_searchable_yet_waits_with_no_try_and_backs_off(world: _W
         world.run()
         row = world.table.of("u1")
         assert (row.state, row.reason, row.tries) == ("waiting", "not_searchable", 0)
-        waits.append(round((row.ripe_at - datetime.now(UTC)).total_seconds() / 60))
+        waits.append(round((row.ripe_at - dm.utc_now()).total_seconds() / 60))
         # Chosen again once the wait is over.
         world.table.rows[(ORG, DECKS, NS, "u1")] = dataclasses.replace(row, ripe_at=NOW)
     assert waits == [1, 2, 4] and world.mined == []
@@ -747,6 +902,30 @@ def test_a_deferred_org_s_rows_wait_with_why_and_no_try(world: _World, why: str)
     version = row.version
     world.run()
     assert world.table.of("u1").version == version
+
+
+def test_the_cap_is_read_for_the_workers_own_share_and_closed_when_unread(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the worker reads the whole cap, which leaves requests none of it, when
+    it reads the namespace's spend and not its own, or when a cap that cannot be read
+    counts as not reached."""
+    from server.observability import budget
+
+    asked: list[tuple[str, str, dict[str, Any]]] = []
+
+    async def over(org: str, ns: str, **kw: Any) -> bool:
+        asked.append((org, ns, kw))
+        return False
+
+    monkeypatch.setattr(budget, "namespace_over_cap", over)
+    monkeypatch.setattr(settings, "knowledge_source_sync_cap_share", 0.4)
+    _known(world)
+    world.write("u1")
+    world.run()
+    assert world.uris_mined() == ["u1"]
+    own = {"operation": "worker.decision_mining", "share": 0.4, "fail_open": False}
+    assert asked == [(ORG, NS, own)]
 
 
 def test_a_failed_try_counts_and_is_given_up_after_its_passes(world: _World) -> None:
@@ -858,6 +1037,114 @@ def test_a_wait_of_a_document_s_own_label_leaves_the_source_to_mine_the_rest(
         1,
     )
     assert world.table.of("u2").state == "mined"
+
+
+def _candidate_waits(world: _World, **kw: Any) -> None:
+    """u1 and u2 written; each run of u1 reads its windows, writes its other candidates and
+    leaves one whose found decisions' label cannot be derived yet, with `kw` besides."""
+    _known(world)
+    world.write("u1", said=NOW - timedelta(hours=1))
+    world.write("u2", said=NOW - timedelta(hours=2))
+
+    def answer(uri: str) -> ExtractReport | None:
+        if uri != "u1":
+            return None
+        wait = {"label_wait": "derivation_pending", "label_wait_own": True}
+        return ExtractReport(uri, False, windows=1, **wait, **kw)
+
+    world.answer = answer
+
+
+def test_a_candidates_label_wait_counts_a_try_only_past_its_passes(world: _World) -> None:
+    """Fails when a run that wrote its other candidates and left one whose found decisions'
+    label cannot be derived yet counts a try at once: three such passes would give the
+    document up until it is written again. Fails too when such waits never count one: a
+    wait that does not clear would pay for the document's model calls every wait."""
+    _candidate_waits(world)
+    for _ in range(failures.GIVE_UP_PASSES):
+        assert world.run().failed == 0
+        row = world.table.of("u1")
+        assert (row.state, row.reason, row.tries) == ("waiting", "label:derivation_pending", 0)
+        # Chosen again once the wait is over.
+        world.table.rows[(ORG, DECKS, NS, "u1")] = dataclasses.replace(row, ripe_at=NOW)
+    assert world.run().failed == 1
+    row = world.table.of("u1")
+    assert (row.state, row.reason, row.tries) == ("pending", "label:derivation_pending", 1)
+    assert world.uris_mined().count("u1") == failures.GIVE_UP_PASSES + 1
+
+
+@pytest.mark.parametrize("before", ["not_searchable", "pending_notice", "label:rollout_incomplete"])
+def test_a_candidates_label_wait_counts_no_wait_for_another_reason_before_it(
+    world: _World, before: str
+) -> None:
+    """Fails when a candidate's label wait counts the row's earlier waits at its revision
+    for its chunks, a notice or the fleet mark, which made no model call: its first wait
+    after them would count a try, and three such would give the document up until it is
+    written again."""
+    _candidate_waits(world)
+    world.docs[(NS, "u1")]["live"] = False
+    world.run()  # u1 waits for its chunks at its revision
+    world.docs[(NS, "u1")]["live"] = True
+    row = world.table.of("u1")
+    world.table.rows[(ORG, DECKS, NS, "u1")] = dataclasses.replace(
+        row, reason=before, waits=failures.GIVE_UP_PASSES + 2, ripe_at=NOW
+    )
+    assert world.run().failed == 0
+    row = world.table.of("u1")
+    assert (row.state, row.reason, row.tries, row.waits) == (
+        "waiting",
+        "label:derivation_pending",
+        0,
+        1,
+    )
+
+
+@pytest.mark.parametrize("stop", ["write_stopped", "held"])
+def test_a_candidates_label_wait_hides_no_stop_of_the_same_run(world: _World, stop: str) -> None:
+    """Fails when a candidate's label wait settles a run whose writes stopped (the lease was
+    lost: the next document's model calls would run with its writes refused) or whose
+    model calls the org's hold refused (the hold would not be kept)."""
+    if stop == "write_stopped":
+        _candidate_waits(world, write_stopped=True)
+    else:
+        _candidate_waits(world, held=ModelCallRefused("busy", hold_s=600.0))
+    world.run()
+    assert world.uris_mined() == ["u1"]
+    reasons = {r.reason for r in world.table.rows.values()}
+    assert reasons == ({""} if stop == "write_stopped" else {"held"})
+
+
+def test_a_row_waiting_for_the_fleet_is_mined_again_only_once_every_build_keeps_removals(
+    world: _World,
+) -> None:
+    """Fails when a document whose label waited for every live build to keep removals is
+    mined again before that: each pass would pay for its model calls and wait again."""
+    _known(world)
+    world.write("u1")
+    world.removals_ready = False
+
+    def answer(uri: str) -> ExtractReport:
+        wait = {"label_wait": "rollout_incomplete", "label_wait_own": True}
+        return ExtractReport(uri, False, windows=1, **wait)
+
+    world.answer = answer
+    world.run()
+    row = world.table.of("u1")
+    world.table.rows[(ORG, DECKS, NS, "u1")] = dataclasses.replace(row, ripe_at=NOW)
+    world.run()
+    row = world.table.of("u1")
+    assert world.uris_mined() == ["u1"]
+    assert (row.state, row.reason, row.tries, row.waits) == (
+        "waiting",
+        "label:rollout_incomplete",
+        0,
+        2,
+    )
+    world.removals_ready = True
+    world.answer = None
+    world.table.rows[(ORG, DECKS, NS, "u1")] = dataclasses.replace(row, ripe_at=NOW)
+    world.run()
+    assert world.uris_mined() == ["u1", "u1"] and world.table.of("u1").state == "mined"
 
 
 def test_at_most_its_concurrency_of_an_org_s_sources_mine_at_once(world: _World) -> None:
@@ -984,7 +1271,7 @@ def test_a_batch_chosen_before_the_lease_is_mined_once_whichever_process_holds_i
         heads = await dm._heads(ORG, rows)
         for _ in range(2):  # one after the other, on the same batch
             clock = dm.PassClock.starting(600.0)
-            await dm._mine_source(m, rows, heads, None, clock, dm.MiningPassResult())
+            await dm._mine_source(m, None, {}, rows, heads, clock, dm.MiningPassResult())
 
     asyncio.run(two_processes())
     assert world.uris_mined() == ["u1"] and world.table.of("u1").state == "mined"
@@ -1440,3 +1727,200 @@ def test_a_chat_document_waits_for_its_channel_s_notice(world: _World) -> None:
     reasons = sorted(r.reason for r in world.table.rows.values() if r.state == "waiting")
     assert reasons == ["no_entry", "pending_notice"]
     assert world.gauge[-1] == (1, 1)
+
+
+# --- Uploads ---
+
+UPLOADS = mining.uploads_source_id(ORG, NS)
+
+
+def test_a_namespace_s_uploads_mine_as_one_source_of_their_own(world: _World) -> None:
+    """Fails when a namespace with `mine_uploads` on does not mine its uploads with no
+    source registered, mines a source's copy as an upload, or books the work, the spend or
+    the row anywhere but the namespace's uploads id."""
+    world.sources = []
+    world.uploads = {ORG: [NS]}
+    world.upload("standup.vtt", tags=("meeting",))
+    world.write("copy", src=_drive())  # a copy whose source does not mine
+    world.doc_usd = 0.25
+    result = world.run()
+    # Backfilled over the namespace's uploads, then mined in the same pass.
+    assert world.pages == [("uploads", "")]
+    [(uri, actor, attribution)] = world.mined
+    assert (uri, actor) == ("standup.vtt", SYNC_WORKER_ACTOR)
+    assert (attribution.org, attribution.namespace) == (ORG, NS)
+    row = world.table.of("standup.vtt", UPLOADS)
+    # Ripe at once: a meeting is no thread. Mined at the upload's stored text.
+    assert (row.namespace, row.origin, row.state, row.mined_revision) == (
+        NS,
+        "meeting",
+        "mined",
+        world.docs[(NS, "standup.vtt")]["content_sha256"],
+    )
+    assert [k[1] for k in world.table.rows] == [UPLOADS]
+    assert {(ns, sid) for _o, ns, sid, *_rest in world.spend} == {(NS, UPLOADS)}
+    assert [(r["namespace"], r["operation"]) for r in world.cost_rows] == [
+        (NS, "worker.decision_mining")
+    ]
+    assert result.mined == 1
+    # Where the backfill stands is kept in the namespace, which its erasure reaches, and no
+    # counts are kept for the uploads: no source row lists them.
+    assert world.state[(ORG, NS, f"decision_mining/backfill/{UPLOADS}")] == ""
+    assert asyncio.run(dm.kept_counts(ORG, [mining.uploads_source(ORG, NS)])) == {}
+
+
+def test_an_org_whose_only_mining_is_its_uploads_is_backfilled_again_once_on_again(
+    world: _World,
+) -> None:
+    """Fails when the discovery state of an org whose only mining is a namespace's uploads
+    is cleared while they mine, so each pass backfills them again, or outlives the switch
+    going off, so uploads turned on again mine before their backlog is known again."""
+    world.sources = []
+    world.uploads = {ORG: [NS]}
+    world.upload("a.vtt")
+    world.run()
+    world.run()
+    assert world.pages == [("uploads", "")]
+    world.uploads = {}
+    world.run()
+    assert world.cursor[f"discovery/{ORG}"] == ""
+    world.upload("b.vtt")
+    world.uploads = {ORG: [NS]}
+    world.pages.clear()
+    world.run()
+    assert world.pages == [("uploads", "")]
+    assert world.uris_mined() == ["a.vtt", "b.vtt"]
+
+
+@pytest.mark.parametrize("refused", [[ORG], None], ids=["org_refused", "nothing_picked"])
+def test_an_org_whose_only_mining_is_its_uploads_keeps_its_state_while_refused(
+    world: _World, refused: list[str] | None
+) -> None:
+    """Fails when a pass that may not act on an org whose only mining is its uploads (the
+    org suspended or deleting, or this process picking nothing) clears its discovery state,
+    so the uploads are backfilled again from their first address once it takes work."""
+    world.sources = []
+    world.uploads = {ORG: [NS]}
+    world.upload("a.vtt")
+    world.run()
+    known = world.cursor[f"discovery/{ORG}"]
+    world.refused = refused
+    world.run()
+    assert world.cursor[f"discovery/{ORG}"] == known
+    world.refused = []
+    world.upload("b.vtt")
+    world.run()
+    assert world.pages == [("uploads", "")]
+    assert world.uris_mined() == ["a.vtt", "b.vtt"]
+
+
+def test_a_machine_authored_upload_takes_no_row(world: _World) -> None:
+    """Fails when an agent's, a bot's or a summary's write with no `source:` tag, found by
+    the backfill or by the scan, becomes a row of the uploads, which would take a person's
+    upload's place in the batch a pass chooses."""
+    world.sources = []
+    world.uploads = {ORG: [NS]}
+    world.upload("agent.md", author_kind="agent")
+    world.upload("standup.vtt")
+    world.run()
+    world.upload("bot.md", author_kind="bot")
+    world.upload("summary.md", ingested_format=SUMMARY_FORMAT)
+    result = world.run()
+    assert world.uris_mined() == ["standup.vtt"]
+    assert [k[3] for k in world.table.rows] == ["standup.vtt"]
+    assert (result.discovered, result.skipped) == (0, 0)
+
+
+def test_an_upload_written_again_with_new_text_is_mined_again(world: _World) -> None:
+    """Fails when an upload, which records no source revision, is never mined again after a
+    new text, or is mined again by a rewrite of its tags alone or by its same text stored at
+    a new revision (a rechunk, a reindex or the file sent again)."""
+    world.sources = []
+    world.uploads = {ORG: [NS]}
+    _known(world)
+    world.upload("standup.vtt")
+    world.run()
+    d = world.docs[(NS, "standup.vtt")]
+    world.clock = max(world.clock + 1, time.time_ns())
+    world.docs[(NS, "standup.vtt")] = {**d, "version": world.clock, "tags": ["reviewed"]}
+    world.run()
+    world.upload("standup.vtt")
+    world.run()
+    assert world.uris_mined() == ["standup.vtt"]
+    world.upload("standup.vtt", text="standup, corrected")
+    world.run()
+    assert world.uris_mined() == ["standup.vtt", "standup.vtt"]
+    assert world.table.of("standup.vtt", UPLOADS).mined_revision == sha256_document_text(
+        "standup.vtt\nstandup, corrected"
+    )
+
+
+def test_uploads_mine_beside_a_source_of_the_same_namespace(world: _World) -> None:
+    """Fails when the scan gives a source's copy to the uploads or an upload to the
+    source, or one lease covers both."""
+    world.uploads = {ORG: [NS]}
+    _known(world)
+    world.write("u1")
+    world.upload("standup.vtt")
+    world.run()
+    assert sorted(world.uris_mined()) == ["standup.vtt", "u1"]
+    assert world.table.of("u1").state == "mined"
+    assert world.table.of("standup.vtt", UPLOADS).state == "mined"
+    world.busy.add(dm.lease_name(ORG, UPLOADS))
+    world.upload("standup.vtt", text="standup, corrected")
+    world.write("u1", revision="r2")
+    world.run()
+    assert world.uris_mined()[2:] == ["u1"]
+    assert world.table.of("standup.vtt", UPLOADS).state == "pending"
+
+
+def test_a_repository_file_or_a_schema_card_is_no_upload(world: _World) -> None:
+    """Fails when the backfill or the scan takes a document the code index wrote from a
+    repository's Markdown file, or a live source's schema card, for an upload: neither
+    carries a `source:` tag."""
+    world.sources = []
+    world.uploads = {ORG: [NS]}
+    repo_file = ("source-kind:repo_file", "repo:r1")
+    world.upload("repo/r1/README.md", tags=repo_file, actor=REPO_DOCUMENTS_ACTOR)
+    world.upload("live-card:sales:db.orders", actor=LIVE_CARDS_ACTOR)
+    world.upload("standup.vtt")
+    world.run()
+    world.upload("repo/r1/README.md", tags=repo_file, actor=REPO_DOCUMENTS_ACTOR)
+    world.upload("live-card:sales:db.orders", actor=LIVE_CARDS_ACTOR)
+    world.run()
+    assert world.uris_mined() == ["standup.vtt"]
+    assert [k[3] for k in world.table.rows] == ["standup.vtt"]
+
+
+def test_a_namespace_without_the_switch_mines_no_upload(world: _World) -> None:
+    _known(world)
+    world.upload("standup.vtt")
+    world.run()
+    assert world.mined == [] and world.table.rows == {}
+
+
+def test_turning_the_switch_off_stops_the_uploads_and_on_again_backfills_them(
+    world: _World,
+) -> None:
+    """Fails when a namespace whose switch went off mid-pass mines its next upload, or one
+    turned on again is not backfilled again."""
+    world.uploads = {ORG: [NS]}
+    _known(world)
+    world.upload("a.vtt", source_modified_at=(NOW - timedelta(hours=1)).isoformat())
+    world.upload("b.vtt", source_modified_at=(NOW - timedelta(hours=2)).isoformat())
+
+    def flip(uri: str) -> None:
+        world.uploads = {}
+
+    world.answer = flip
+    world.run()
+    assert world.uris_mined() == ["a.vtt"]
+    assert world.table.of("b.vtt", UPLOADS).state == "pending"
+    world.answer = None
+    world.run()
+    assert world.uris_mined() == ["a.vtt"]
+    world.uploads = {ORG: [NS]}
+    world.pages.clear()
+    world.run()
+    assert world.pages == [("uploads", "")]
+    assert world.uris_mined() == ["a.vtt", "b.vtt"]

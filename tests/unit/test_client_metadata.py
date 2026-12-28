@@ -329,6 +329,23 @@ def test_a_document_is_kept_for_its_max_age_within_the_bounds(
     assert client_metadata._lifetime(cache_control) == kept
 
 
+@pytest.mark.parametrize(
+    ("cache_control", "kept"),
+    [
+        ("max-age=120", 120),
+        ("max-age=600", 300),
+        ("max-age=99999999999999999999", 300),
+    ],
+)
+def test_a_document_is_kept_at_most_the_bound_the_operator_sets(
+    cache_control: str, kept: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the upper bound is a constant: a document would be kept past the
+    `oauth_client_metadata_max_age_s` an operator set below the default."""
+    monkeypatch.setattr(settings, "oauth_client_metadata_max_age_s", 300)
+    assert client_metadata._lifetime(cache_control) == kept
+
+
 async def test_a_document_is_served_kept_for_its_answers_lifetime_then_asked_again(
     host: Host, monkeypatch: pytest.MonkeyPatch
 ) -> None:

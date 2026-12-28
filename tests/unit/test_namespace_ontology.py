@@ -3811,6 +3811,86 @@ async def test_a_save_over_a_seed_relation_hidden_since_it_was_read_is_told_who_
     )
 
 
+async def test_a_seed_relation_the_org_hides_is_listed_off_with_the_orgs_version(
+    table: Ontology, fleet: list[int], clock: list[datetime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a seed relation the org hides, which the namespace stores no row of, is
+    listed with no org version or without `off_at_org`, so Structure names no last change
+    on its row and offers its actions, or when an action on it is taken: it applies
+    nowhere here until an org admin shows it. A change sent over a read from before the
+    hide is told who hid it first."""
+    before = await _read_term("relation_verb", "blocks")
+    _as(monkeypatch, "ann@example.com")
+    await _inherited("hide", namespace=ontology_layers.ORG_LAYER, name="blocks")
+    _as(monkeypatch, "bob@example.com")
+    clock[0] += timedelta(minutes=1)
+    read = await _read_term("relation_verb", "blocks")
+    assert (read.origin, read.sha256, read.off_at_org) == ("seed", "absent", "hidden")
+    assert (read.inherited_updated_at, read.inherited_updated_by) == (T0, "ann@example.com")
+    assert read.inherited_sha256 not in (None, before.inherited_sha256)
+    stale = before.inherited_sha256 or "absent"
+    with pytest.raises(PreconditionFailedError) as moved:
+        await _inherited("hide", name="blocks", if_match_inherited_sha256=stale)
+    assert (moved.value.extra["reason"], moved.value.extra["changed_by"]) == (
+        "inherited_entry_moved",
+        "ann@example.com",
+    )
+    for action in ("hide", "use_for_memory_facts"):
+        with pytest.raises(ValidationError) as refused:
+            await _inherited(action, name="blocks", if_match_inherited_sha256=read.inherited_sha256)
+        assert (refused.value.extra["reason"], refused.value.extra["field"]) == (
+            "not_inherited",
+            "name",
+        )
+    assert refused.value.message == (
+        "Not changed: blocks is hidden at org acme; an org admin shows it with "
+        "org.set_inherited_ontology."
+    )
+    assert [r["namespace"] for r in table.ch.inserted("namespace_ontology")] == [
+        ontology_layers.ORG_LAYER
+    ]
+
+
+async def test_a_register_over_a_seed_relation_the_org_hides_names_no_namespace_action(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when a register that sends back the hidden status the list serves for the
+    org's hide, or a show of the namespace's own hide under it, is told to hide or show
+    the relation in the namespace, which namespace.set_inherited_ontology refuses
+    (`not_inherited`), or when one that leaves the status out is refused, or answered as
+    applying while the list serves it off for the org's hide."""
+    await _inherited("hide", name="caused_by")
+    for name in ("blocks", "caused_by"):
+        await _inherited("hide", namespace=ontology_layers.ORG_LAYER, name=name)
+    clock[0] += timedelta(minutes=1)
+    listed = await _read_term("relation_verb", "blocks")
+    for name, status in (("blocks", "tombstoned"), ("caused_by", "accepted")):
+        with pytest.raises(ValidationError) as refused:
+            await _register(name=name, description="Ours.", status=status)
+        assert refused.value.extra["reason"] == "inherited_term"
+        assert refused.value.message == (
+            f"Not registered: {name} is hidden at org acme, and a register does not change "
+            f"its status: leave status out to save eng's fields. An org admin shows it with "
+            "org.set_inherited_ontology."
+        )
+    saved = await _register(name="blocks", description="Ours.")
+    assert saved.written
+    assert [(r["name"], r["status"]) for r in table.final() if r["namespace"] == "eng"] == [
+        ("blocks", "follows"),
+        ("caused_by", "tombstoned_follows"),
+    ]
+    # stored for the org's show, and off here until then
+    blocks = await _read_term("relation_verb", "blocks")
+    assert (blocks.description, blocks.off_at_org) == ("Ours.", "hidden")
+    # the answer serves both versions as the list does, the org's hide and version included
+    assert (saved.previous, saved.entry) == (listed, blocks)
+    assert (saved.entry.status, saved.entry.inherited_sha256) == (
+        "tombstoned",
+        listed.inherited_sha256,
+    )
+    assert saved.layer_effect == "follows"
+
+
 def _draft_writes(name: str) -> tuple[Any, Any]:
     """The accept and the reject of a tune draft of entity type `name`, as the register
     reads each."""
