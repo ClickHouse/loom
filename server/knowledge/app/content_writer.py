@@ -585,7 +585,7 @@ def _raise_first(answers: Iterable[object]) -> None:
 async def ready(b: Bucket, wait_s: float) -> None:
     """Wait out `b`'s take, then start its epoch: WriterStarting when that is more than
     `wait_s` away, once `b`'s release began, which may already have let the row go to a
-    holder that waits for nothing, or when `b` was let go or lost before it started."""
+    holder that waits for nothing, or when its lease was lost before it started."""
     if b.stopping:
         raise WriterStarting(_ttl() / 6)
     left = b.starts_at - time.monotonic()
@@ -594,7 +594,7 @@ async def ready(b: Bucket, wait_s: float) -> None:
     if left > 0:
         await asyncio.sleep(left)
     if not b.started:
-        if b.stopping or not b.lease.held:
+        if not b.lease.held:
             raise WriterStarting(_ttl() / 6)
         await _sends_over(b)
         await _start(b)

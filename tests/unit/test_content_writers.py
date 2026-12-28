@@ -1759,8 +1759,8 @@ async def test_a_write_whose_bucket_was_handed_over_before_it_took_the_lock_star
         b = await real_take(org, namespace, bucket)
         # A handover asked for once the take landed runs before the write that waited for
         # the take takes the bucket's lock.
-        handed = await cw.hand_over(b.name, "operation", uuid.uuid4(), HOLDER_ADDRESS)
-        assert handed is not None and handed[0] == 41
+        answer = await cw.hand_over(b.name, "operation", uuid.uuid4(), HOLDER_ADDRESS)
+        assert answer is not None and answer[0] == 41
         return b
 
     monkeypatch.setattr(leases, "hand_over_writer_row", hand_over_row)
