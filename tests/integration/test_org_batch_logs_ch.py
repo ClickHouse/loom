@@ -26,7 +26,7 @@ async def test_an_org_deletion_deletes_and_counts_its_own_batch_logs_alone(
     async def content_org_ids(orgs: list[str]) -> dict[int, str]:
         return {ids[o]: o for o in orgs}
 
-    monkeypatch.setattr(org_scope, "_content_org_ids", content_org_ids)
+    monkeypatch.setattr(org_scope, "content_org_ids", content_org_ids)
     ch = get_client()
     await ch.connect()
     # Now, or the table's TTL drops the rows.
@@ -44,12 +44,13 @@ async def test_an_org_deletion_deletes_and_counts_its_own_batch_logs_alone(
         }
         for org, version in ((gone, 1), (gone, 2), (kept, 1))
     ]
-    table, both = org_scope.BATCH_LOGS, [gone, kept]
+    table = org_scope.BATCH_LOGS
+    names = {i: org for org, i in ids.items()}
     await ch.insert(table, rows)
     try:
-        assert await org_scope.count_orgs(table, both) == {gone: 2, kept: 1}
+        assert await org_scope.count_batch_logs(names) == {gone: 2, kept: 1}
         await org_scope.delete_orgs(table, "MergeTree", [gone], wait_s=60)
-        assert await org_scope.count_orgs(table, both) == {kept: 1}
+        assert await org_scope.count_batch_logs(names) == {kept: 1}
         assert await org_scope.delete_running(table) is None
     finally:
-        await org_scope.delete_orgs(table, "MergeTree", both, wait_s=60)
+        await org_scope.delete_orgs(table, "MergeTree", [gone, kept], wait_s=60)

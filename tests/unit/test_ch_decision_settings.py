@@ -1747,13 +1747,7 @@ async def _org_batch_logs_count(client: _SettingsRecorder) -> None:
     """The same count under the Postgres authority of an org with content writers, whose
     batch logs it counts by the org's id in the content directory, outside the job's own
     decision reads as in them."""
-
-    async def ids(_sql: str, _orgs: list[str]) -> list[dict[str, Any]]:
-        return [{"org": "acme", "org_id": 7}]
-
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(pg, "fetch", ids)
-        await org_scope.count_orgs(org_scope.BATCH_LOGS, ["acme"], ch=client)  # type: ignore[arg-type]
+    await org_scope.count_batch_logs({7: "acme"}, ch=client)  # type: ignore[arg-type]
     assert any("content_batch_logs" in sql for sql, _ in client.sent)
 
 

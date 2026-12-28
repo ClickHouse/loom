@@ -70,6 +70,7 @@ DELETE_SITES: dict[str, str] = {
     "server.core.jobs:sweep_expired": "pg.retention_sweep",
     "server.core.jobs:withdraw": "store.settled",
     "server.erasure.store.hold_waits:delete_done": "store.settled",
+    "server.erasure.app.org_delete:_delete_tables": "org.delete",
     "server.erasure.store.org_scope:_batch_sql": "org.delete",
     "server.erasure.store.org_scope:_delete_batch_logs": "org.delete",
     "server.erasure.store.outside_rows:delete_namespace": "erasure.request",

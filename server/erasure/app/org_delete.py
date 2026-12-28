@@ -18,11 +18,12 @@ keeps its place. A pass takes the steps in order:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.auth import local_orgs, tenancy
 from server.core import (
@@ -34,7 +35,7 @@ from server.core import (
     org_registry,
     pg,
 )
-from server.core.ch import decision_reads, statement_timeout
+from server.core.ch import decision_reads
 from server.core.errors import GovernanceOutboxUnavailable, caller_text
 from server.core.listed_names import quoted_name
 from server.erasure.app import backends
@@ -301,39 +302,58 @@ async def _erase_one(record: Deletion) -> bool:
     return True
 
 
-class _LogsUnread(Exception):
-    """The content writers' batch logs were not counted; its cause says why."""
+class _Logs(NamedTuple):
+    """The batch-log rows of the orgs of a step (`_logs_held`)."""
+
+    held: dict[str, int]
+    # The orgs whose rows were not counted, and why; '' when the pass's time ran out.
+    unread: Collection[str] = ()
+    why: str = ""
 
 
-async def _held(work: _Pass, table: str, orgs: list[str]) -> dict[str, int]:
-    """`org_scope.count_orgs`. The batch logs' count, whose replica sync may fail or hang
-    where every other table's count answers, runs in the pass's time left, and raises
-    `_LogsUnread` when it fails."""
-    if table != org_scope.BATCH_LOGS:
-        return await org_scope.count_orgs(table, orgs)
+async def _logs_held(work: _Pass, orgs: list[str]) -> _Logs:
+    """The batch-log rows of `orgs`, counted within the pass's time left. Only an org the
+    content directory holds an id of has any, so a failed count or replica sync leaves those
+    alone unread, and a failed read of the directory all of `orgs`."""
     try:
-        with statement_timeout(max(work.left_s(), 1)):
-            return await org_scope.count_orgs(table, orgs)
-    except Exception as e:
-        raise _LogsUnread from e
+        ids = await org_scope.content_org_ids(orgs)
+    except Exception as e:  # noqa: BLE001 — an unread directory holds the batch, not the pass
+        return _logs_failed(orgs, e)
+    left = work.left_s()
+    if not ids or left <= 0:
+        return _Logs({}, ids.values())
+    try:
+        async with asyncio.timeout(left) as pass_ends:
+            return _Logs(await org_scope.count_batch_logs(ids))
+    except Exception as e:  # noqa: BLE001 — unread batch logs hold their orgs, not the pass
+        if pass_ends.expired():
+            return _Logs({}, ids.values())
+        return _logs_failed(ids.values(), e)
 
 
-async def _logs_failed(batch: list[Deletion], unread: _LogsUnread) -> None:
-    """Count a round for each org of `batch`, and save it: whether it holds batch logs is
-    not known, so it stays at its step."""
-    why = unread.__cause__ or unread
-    log.warning("org_delete: counting %s failed: %s", org_scope.BATCH_LOGS, why)
-    text = f"the count of {org_scope.BATCH_LOGS} failed: {caller_text(why)}"
+def _logs_failed(unread: Collection[str], e: Exception) -> _Logs:
+    log.warning("org_delete: counting %s failed: %s", org_scope.BATCH_LOGS, e)
+    why = f"the count of {org_scope.BATCH_LOGS} failed: {caller_text(e)}"
+    return _Logs({}, unread, why)
+
+
+async def _counted(batch: list[Deletion], logs: _Logs, failed: str = "") -> list[Deletion]:
+    """The orgs of `batch` whose batch logs were counted, which go on. Every other stays at
+    its step, with a round counted and saved for the count's failure or for `failed`, a
+    delete's of the same pass; with neither, the pass's time ran out and it counts none."""
+    why = "; ".join(w for w in (failed, logs.why) if w)
     for record in batch:
-        _another_round(record, {"failed": text}, text)
-        await store.save(record)
+        if why and record.org in logs.unread:
+            then = _LOGS_FIRST if logs.why else _CLEAR_FIRST
+            _another_round(record, {"failed": why}, why, then=then)
+            await store.save(record)
+    return [r for r in batch if r.org not in logs.unread]
 
 
-async def _delete_tables(work: _Pass, orgs: list[str]) -> tuple[bool, str]:
-    """The delete of each table that holds rows of `orgs`: whether every one is done, and
-    why one failed. The batch logs, which `org_scope.org_tables` lists last, raise
-    `_LogsUnread` when they cannot be counted, so no other table's delete is skipped."""
-    finished, failed = True, ""
+async def _delete_tables(work: _Pass, orgs: list[str]) -> tuple[bool, str, _Logs]:
+    """The delete of each table that holds rows of `orgs`: whether every one is done, why
+    one failed, and the batch logs' count."""
+    finished, failed, logs = True, "", _Logs({})
     for table, engine in (await org_scope.org_tables()).items():
         if work.left_s() <= 0:
             finished = False
@@ -344,7 +364,11 @@ async def _delete_tables(work: _Pass, orgs: list[str]) -> tuple[bool, str]:
             if reason:  # ClickHouse retries it; each pass that finds it failing is a round
                 failed = f"the delete on {table} keeps failing: {reason}"
             continue
-        held = await _held(work, table, orgs)
+        if table == org_scope.BATCH_LOGS:
+            logs = await _logs_held(work, orgs)
+            held = logs.held
+        else:
+            held = await org_scope.count_orgs(table, orgs)
         if not held:
             continue
         try:
@@ -354,7 +378,7 @@ async def _delete_tables(work: _Pass, orgs: list[str]) -> tuple[bool, str]:
         except MutationFailed as e:
             log.error("org_delete: the delete on %s failed: %s", table, e)
             finished, failed = False, f"the delete on {table} failed"
-    return finished, failed
+    return finished, failed, logs
 
 
 async def _delete(work: _Pass) -> int:
@@ -369,10 +393,9 @@ async def _delete(work: _Pass) -> int:
     if not batch:
         return waiting
     orgs = [r.org for r in batch]
-    try:
-        finished, failed = await _delete_tables(work, orgs)
-    except _LogsUnread as e:
-        await _logs_failed(batch, e)
+    finished, failed, logs = await _delete_tables(work, orgs)
+    batch = await _counted(batch, logs, failed)
+    if not batch:
         return waiting
     if finished:
         try:
@@ -408,6 +431,13 @@ _COPY_FIRST = (
 _MARKER_FIRST = (
     "fix the failing read of loom.authority_copy first (the warning before this line gives "
     "its error), then `loom org erase` runs it again"
+)
+
+
+_LOGS_FIRST = (
+    "fix the failing replica sync or count of loom.content_batch_logs, or the read of "
+    "loom.content_orgs, first (the warning before this line gives its error), then "
+    "`loom org erase` runs it again"
 )
 
 
@@ -497,16 +527,20 @@ async def _count(work: _Pass) -> None:
         return
     orgs = [r.org for r in batch]
     left: dict[str, dict[str, int]] = {org: {} for org in orgs}
+    logs = _Logs({})
     with decision_reads():  # a short count closes a deletion with rows live
         tables = [*await org_scope.org_tables(), "loom.instance_transfer_orgs"]
         for table in tables:
-            try:
-                held = await _held(work, table, orgs)
-            except _LogsUnread as e:
-                await _logs_failed(batch, e)
-                return
+            if table == org_scope.BATCH_LOGS:
+                logs = await _logs_held(work, orgs)
+                held = logs.held
+            else:
+                held = await org_scope.count_orgs(table, orgs)
             for org, n in held.items():
                 left[org][table] = n
+    batch = await _counted(batch, logs)
+    if not batch:
+        return
     # A pass reading a replica the delete had not reached may have copied some back.
     try:
         copy = await authority_copy.marker()

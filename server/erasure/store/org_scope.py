@@ -20,7 +20,7 @@ source worker accounts are revoked at their workers before the first batch.
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 from urllib.parse import quote
 
@@ -82,7 +82,7 @@ ORG_STEP: dict[str, str] = {
     "loom.instance_transfer_parts": "instance_transfers.drop",
     # No erasure step of the census: keyed by the content directory's numeric org id, it is
     # listed last by `org_tables` under the Postgres authority, and the job's coalesced
-    # delete and count reach it by that id.
+    # delete (`delete_orgs`) and its count (`count_batch_logs`) reach it by that id.
     BATCH_LOGS: "org_scope.delete_orgs",
 }
 
@@ -599,8 +599,6 @@ async def count_orgs(
     Sequential: a row another replica acknowledged counts. A security mirror is read for
     these orgs alone, whose deliveries step 3 deleted, so its barrier passes at once."""
     ch = ch or _default_client()
-    if table == BATCH_LOGS:
-        return await _count_batch_logs(orgs, ch)
     with sequential_reads(), pg_mirrors.reading(pg_mirrors.orgs(orgs)):
         rows = await ch.query_all(
             f"SELECT org, count() AS n FROM {table} WHERE org IN {{orgs:Array(String)}} "
@@ -654,7 +652,7 @@ async def delete_orgs(
             )
 
 
-async def _content_org_ids(orgs: Sequence[str]) -> dict[int, str]:
+async def content_org_ids(orgs: Sequence[str]) -> dict[int, str]:
     """Each of `orgs` with a content namespace, by its id in the content directory, which an
     org's deletion keeps (`PG_ORG_KEPT`)."""
     rows = await pg.fetch(
@@ -663,12 +661,12 @@ async def _content_org_ids(orgs: Sequence[str]) -> dict[int, str]:
     return {int(r["org_id"]): str(r["org"]) for r in rows}
 
 
-async def _count_batch_logs(orgs: Sequence[str], ch: _CHClient) -> dict[str, int]:
-    """The batch-log rows each of `orgs` holds, every acknowledged one counted
-    (`ch_writes.read_acknowledged`)."""
-    ids = await _content_org_ids(orgs)
-    if not ids:
-        return {}
+async def count_batch_logs(
+    ids: Mapping[int, str], *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """The batch-log rows of each org of `ids` (`content_org_ids`) that holds any, every
+    acknowledged one counted (`ch_writes.read_acknowledged`)."""
+    ch = ch or _default_client()
     with decision_reads():  # a short count closes a deletion with rows live
         found = await read_acknowledged(ch, BATCH_LOGS)
         rows = await ch.query_all(
@@ -684,7 +682,7 @@ async def _delete_batch_logs(orgs: Sequence[str], ch: _CHClient, wait_s: float) 
     """One lightweight delete of every batch-log row of `orgs`, whose payloads hold their
     documents' rows (docs/architecture/content-writers.md#the-batch-log), waited for up to
     `wait_s`."""
-    if ids := await _content_org_ids(orgs):
+    if ids := await content_org_ids(orgs):
         await run_lightweight_delete(
             BATCH_LOGS,
             where=f"org_id IN {{org_ids:Array(UInt64)}} AND {_MARK}",
