@@ -1632,7 +1632,7 @@ async def test_only_shared_parent_directories_can_be_ignored(directory: str) -> 
     assert await deferred._check_preview(query, "org", "code-a", preview) == (other, owner)
 
 
-@pytest.mark.parametrize("name", ["User", "UserAccount", "Account"])
+@pytest.mark.parametrize("name", ["User", "UserAccount", "Account", "Path", "Reference", "Caller"])
 @pytest.mark.parametrize("other", [_TWO, "src/load_balance.py"])
 async def test_class_names_and_action_words_do_not_ask_for_callers(name: str, other: str) -> None:
     cat, files, preview = _shared_preview(other, second=name)
@@ -1642,3 +1642,28 @@ async def test_class_names_and_action_words_do_not_ask_for_callers(name: str, ot
     assert local and deferred
     assert local._check_preview(query, "org", "code-a", preview) == (_ONE,)
     assert await deferred._check_preview(query, "org", "code-a", preview) == (_ONE,)
+
+
+@pytest.mark.parametrize(
+    "owner,other,where",
+    [
+        (_ONE, "west.py", "in the project root"),
+        ("src/legacy/east.py", _TWO, "directly in the src root"),
+        (_ONE, "west.py", "in the top level"),
+        (_ONE, "west.py", "in the parent"),
+    ],
+)
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_a_parent_location_can_have_no_distinct_path_component(
+    owner: str, other: str, where: str, reverse: bool
+) -> None:
+    cat, files, preview = _shared_preview(other, owner=owner, caller=True)
+    if reverse:
+        preview["results"].reverse()
+    expected = (owner, other) if reverse else (other, owner)
+    query = _ASK.replace("the balance", f"the balance {where}")
+    local = cat.with_sources(files, expected_commit=_PIN)
+    deferred = cat.defer_sources(lambda *_: files, expected_commit=_PIN)
+    assert local and deferred
+    assert local._check_preview(query, "org", "code-a", preview) == expected
+    assert await deferred._check_preview(query, "org", "code-a", preview) == expected

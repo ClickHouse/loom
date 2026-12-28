@@ -596,16 +596,17 @@ def confirmed_paths(
         anchors != {role.name for role in roles}
         # A decision about whether to act still belongs to its named
         # class. Other targets can require the second file.
-        or any(hit[0].lower() != "whether" for hit in OTHER_CLASS_TARGET.finditer(query))
-        or _ALSO.search(query)
+        or any(hit[0].lower() != "whether" for hit in OTHER_CLASS_TARGET.finditer(context))
+        or _ALSO.search(context)
         or re.search(
             r"\b(?:call\w*|invok\w*|invocations?|usages?|use\w*|using|refer\w*|consum\w*|"
-            r"includ\w*|sites?|dependen\w*|alongside|plus|together|with)\b",
+            r"includ\w*|sites?|dependen\w*|together|with|"
+            r"roots?|top[ -]?level|parents?|siblings?|directly)\b",
             context,
             re.I,
         )
         or _SCOPE.search(re.sub(r"\bin (?:an?|the) ", " ", query, flags=re.I))
-        or _SEPARATE.search(query)
+        or _SEPARATE.search(context)
         or _OTHER_OWNER.search(query)
         or _OTHER_INTENT.search(query)
     ):
