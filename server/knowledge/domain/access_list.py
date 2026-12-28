@@ -34,7 +34,7 @@ DISCOVERABILITY_MIGRATION = 310
 # once every live process runs it, as `discoverability`; a shared source's add with
 # `access: mirrored` waits for the same mark, since an older build stores that add for
 # every reader of the namespace.
-LIST_ORIGIN_MIGRATION = 496
+LIST_ORIGIN_MIGRATION = 497
 
 
 def _is_str_list(values: Any) -> bool:

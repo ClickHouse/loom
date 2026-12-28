@@ -24792,7 +24792,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_decision_rederive.py` and `tests/unit/test_decision_removal.py` check
      N's side; the mixed-version gate does not check this rule.
 
-998. **A list's origin and a shared source added per item** (`496_list_origin_gate.sql`,
+998. **A list's origin and a shared source added per item** (`497_list_origin_gate.sql`,
      no statement; `access_list.LIST_ORIGIN_MIGRATION`). N-1 reads an access list that
      holds `origin` as unread, so a mirror copy whose list holds it would admit nobody on
      N-1; and N-1 takes no `access` on `knowledge.source.add`, so it names the field in

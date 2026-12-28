@@ -6748,7 +6748,7 @@ def test_a_snapshot_restores_on_the_other_build_with_its_label_entries(
     assert bool(base.labelled) is bool(head.labelled) is carried
 
 
-_ORIGIN_GATE = "496_list_origin_gate.sql"
+_ORIGIN_GATE = "497_list_origin_gate.sql"
 _MIRRORS_OFF = (422, {"code": "BAD_CONFIG", "reason": "mirrored_sources_off"})
 _PROBE_REFUSED = (422, {"code": "CREDENTIAL_REFUSED"})
 
