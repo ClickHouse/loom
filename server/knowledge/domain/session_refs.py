@@ -303,8 +303,9 @@ def distinct_turns(
 ) -> list[SessionHit]:
     """The first `limit` of `hits`, in order, whose words no earlier kept hit nearly
     repeats, at most `per_session` of one (namespace, session) (None for any number) and
-    none whose text is `held`. A repeat takes no place and is counted on the hit it repeats
-    (`collapsed`), as far as the walk to `limit` meets it. Words are compared as
+    none whose text is `held`: a held turn is neither served nor counted, so no count tells
+    of a turn the reader may not see. A repeat takes no place and is counted on the hit it
+    repeats (`collapsed`), as far as the walk to `limit` meets it. Words are compared as
     `_content_token_set` reads them, so turns that differ only in numbers are repeats; a
     turn of fewer than four words never is one."""
     taken: Counter[tuple[str, str]] = Counter()
@@ -314,6 +315,8 @@ def distinct_turns(
     for hit in hits:
         if len(kept) == limit:
             break
+        if held(hit.content):
+            continue
         said = _content_token_set(hit.content)
         repeated = next(
             (
@@ -328,8 +331,6 @@ def distinct_turns(
             continue
         session = (hit.namespace, hit.session_id)
         if per_session is not None and taken[session] == per_session:
-            continue
-        if held(hit.content):
             continue
         taken[session] += 1
         kept.append(hit)

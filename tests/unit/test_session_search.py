@@ -629,6 +629,24 @@ async def test_a_held_turn_stands_for_no_other(world: World) -> None:
     assert [(h.session_id, h.collapsed) for h in page.hits] == [("t2", 0)]
 
 
+@pytest.mark.parametrize("held_first", [True, False])
+async def test_a_held_repeat_is_not_counted_on_the_turn_it_repeats(
+    world: World, held_first: bool
+) -> None:
+    """A count that includes it would tell the reader a turn they may not see exists."""
+    text = (
+        "rotate the deploy key before release staging preview package build service"
+        " process folder multiple extra words long phrase"
+    )
+    assert ss.reads_high(f"{text} {OPENAI_KEY}") and not ss.reads_high(text)
+    world.turns = [
+        ("ns", "seen", "m1", "user", 2, text),
+        ("ns", "held", "m1", "user", 3 if held_first else 1, f"{text} {OPENAI_KEY}"),
+    ]
+    page = await ss.search(_q("deploy"))
+    assert [(h.session_id, h.collapsed) for h in page.hits] == [("seen", 0)]
+
+
 async def test_saved_messages_are_each_served(world: World) -> None:
     world.turns = [
         ("ns", "t1", f"m{n}", "user", 5 - n, "always run the full build before a release")

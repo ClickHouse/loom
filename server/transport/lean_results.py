@@ -41,6 +41,7 @@ from server.core.read_envelope import Coverage
 from server.knowledge.api.models_discussion import DiscussionHit, Turn
 from server.knowledge.app.hit_evidence import is_default_next
 from server.knowledge.domain import mark_notes
+from server.knowledge.domain.session_refs import REF_PREFIX
 from server.memory.api.models_loom_search import TRACKER_ITEM_LISTS, DecisionQuoteHit
 from server.memory.domain import prompt_fence
 from server.memory.domain.lineage import citation_prefix
@@ -110,10 +111,6 @@ DIAGNOSTIC_KEYS: frozenset[str] = frozenset(
 # whose words ranking scored only the newest months says so (`lexical_truncated`).
 KEEP_WHEN_SET: frozenset[str] = frozenset({"body_truncated", "lexical_truncated"})
 
-# Counts left off when 0: a past-session turn says how many near-repeats it stands for only
-# when it stands for some.
-DROP_WHEN_ZERO: frozenset[str] = frozenset({"collapsed"})
-
 # Keys whose empty value still carries meaning to a reader (a list that is
 # empty says "none"), so they survive the empty-value drop.
 KEEP_EMPTY: frozenset[str] = frozenset(
@@ -146,6 +143,18 @@ def _drops_stage(payload: dict[str, Any]) -> bool:
     return "said_by" in payload and payload.get("stage") != "undecided"
 
 
+def _stands_alone(row: dict[str, Any]) -> bool:
+    """Whether `row` is a past-session turn (`_ConversationHit`) no near-repeat was folded
+    into: its `collapsed` count says nothing. Read off the hit's own fields, so a `collapsed`
+    a caller stored in a value of its own stays, and `False` is no count."""
+    return (
+        type(row.get("collapsed")) is int
+        and row["collapsed"] == 0
+        and str(row.get("ref", "")).startswith(REF_PREFIX)
+        and {"thread_id", "said", "match"} <= row.keys()
+    )
+
+
 def _has_memory_address(row: dict[str, Any]) -> bool:
     """A projected memory.get can omit the ID. A miss or unchanged read has no writer."""
     if row.get("unchanged"):
@@ -159,8 +168,9 @@ def _has_memory_address(row: dict[str, Any]) -> bool:
 
 def lean(payload: Any, *, top: bool = False) -> Any:
     """The trimmed copy of `payload`: diagnostic keys removed at every depth, a
-    KEEP_WHEN_SET flag kept only when true, a DROP_WHEN_ZERO count left off at 0, empty
-    values dropped (except the KEEP_EMPTY collections), order kept.
+    KEEP_WHEN_SET flag kept only when true, the repeat count of a past-session turn left
+    off at 0 (`_stands_alone`), empty values dropped (except the KEEP_EMPTY collections),
+    order kept.
     At the `top` level an empty list survives whatever its key: `inbox.list`
     with no inboxes must not answer `{}`, or the model cannot tell "none" from
     "broken". A non-empty `degraded` is kept at the top only: a section's copy
@@ -168,12 +178,13 @@ def lean(payload: Any, *, top: bool = False) -> Any:
     if isinstance(payload, dict):
         out: dict[str, Any] = {}
         drop_stage = _drops_stage(payload)
+        stands_alone = _stands_alone(payload)
         for k, v in payload.items():
             if (
                 k in DIAGNOSTIC_KEYS
                 or (k == "degraded" and not (top and v))
                 or (k in KEEP_WHEN_SET and v is not True)
-                or (k in DROP_WHEN_ZERO and v == 0)
+                or (stands_alone and k == "collapsed")
                 or (drop_stage and k in _STAGE_KEYS)
             ):
                 continue
