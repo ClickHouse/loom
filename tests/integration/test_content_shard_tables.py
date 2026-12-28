@@ -5,7 +5,9 @@ refuses a self-managed database on two hosts before it makes any table, and sets
 table's merge figure again on every run; the files applied from empty leave each table as
 the generated schema has it, each erasure census row's predicates read its table, and a
 shard made before the lexical layout takes it while `postings` and `term_df` are empty and
-refuses it, dropping nothing, while either holds a row; every statement on a shard runs with
+refuses it, dropping nothing, while either holds a row; a shard made before `postings` took
+granularity 2,048 refuses it, dropping nothing, while `postings` holds a row, and takes it
+with those rows once they are copied aside and back; every statement on a shard runs with
 the condition cache off and under sequential consistency; `heads`, `vectors` and
 `chunk_terms` write compact parts whose forced lightweight deletes write patch parts; a pass
 run's `pass_sets` partition drops with no mutation and a done `hold_waits` row is deleted by
@@ -207,6 +209,7 @@ async def test_the_tables_are_the_generated_schemas(ch_client: Any, shard: str) 
     # The lexical layout: postings by level and the first 8 bytes of the document key, term
     # counts by the same level, and each chunk's terms at vectors' granularity.
     assert found["postings"][1] == "org_id, ns_id, term, level, doc_key8, content_version, chunk"
+    assert "index_granularity = 2048," in _create_query(ch_client, shard, "postings")
     assert found["term_df"][1] == "org_id, ns_id, term, level"
     assert found["chunk_terms"][1] == "content_version, org_id, ns_id, doc_key, chunk"
 
@@ -287,6 +290,75 @@ async def test_a_shard_with_postings_or_term_counts_refuses_the_lexical_layout(
         for table in ("postings", "term_df", "chunk_terms"):
             want = content_schema.tables()[table].clause("ORDER BY")
             assert f"ORDER BY {want}" in _create_query(ch_client, database, table), table
+        assert await _migrate(database) == []
+    finally:
+        ch_client.command(f"DROP DATABASE IF EXISTS {database} SYNC")
+        await ch.disconnect_content_shard_clients()
+
+
+# Postings in the lexical layout's columns, over a few granules at either granularity.
+_POSTINGS = (
+    "INSERT INTO {db}.postings (org_id, ns_id, term, level, doc_key8, content_version, chunk, "
+    "term_count, chunk_length, group_index) "
+    "SELECT 1, 5, number % 3, number % 1024, sipHash64(number), number, 0, 1 + number % 4, "
+    "100 + number % 50, number % 7 FROM numbers(6144)"
+)
+# The operator's step on a refused shard (docs/architecture/content-shards.md#the-schema):
+# the rows aside, the files applied on the empty table, the rows back.
+_ASIDE = (
+    "CREATE TABLE {db}.postings_kept AS {db}.postings",
+    "INSERT INTO {db}.postings_kept SELECT * FROM {db}.postings",
+    "TRUNCATE TABLE {db}.postings",
+)
+_BACK = (
+    "INSERT INTO {db}.postings SELECT * FROM {db}.postings_kept",
+    "DROP TABLE {db}.postings_kept",
+)
+
+
+def _postings(ch_client: Any, database: str) -> list[Any]:
+    return list(ch_client.query(f"SELECT * FROM {database}.postings ORDER BY ALL").result_rows)
+
+
+def _granules(ch_client: Any, database: str) -> int:
+    """The granules of `postings` a read of the namespace's postings starts from."""
+    sql = f"SELECT * FROM {database}.postings WHERE org_id = 1 AND ns_id = 5"
+    return int(_indexes(ch_client, sql)["PrimaryKey"]["Initial Granules"])
+
+
+async def test_a_shard_with_postings_refuses_granularity_2048_until_they_are_set_aside(
+    ch_client: Any,
+) -> None:
+    """A shard migrated before `postings` took granularity 2,048 refuses it, dropping
+    nothing, while `postings` holds a row, and takes it with every row once the rows are
+    copied aside and back."""
+    files = content_migrate.migration_files()
+    [step] = [f.name for f in files if f.name.endswith("_postings_granularity.sql")]
+    database = f"cs_{uuid.uuid4().hex[:12]}"
+    try:
+        before = [f for f in files if f.name < step]
+        await content_migrate.apply(settings.ch_host, int(settings.ch_port), database, before)
+        assert "index_granularity = 1024," in _create_query(ch_client, database, "postings")
+        ch_client.command(_POSTINGS.format(db=database))
+        rows = _postings(ch_client, database)
+        assert len(rows) == 6144
+        # One part of 6,144 rows: six granules of 1,024.
+        assert _granules(ch_client, database) == 6
+        with pytest.raises(Exception, match="postings hold rows"):
+            await _migrate(database)
+        assert step not in _ledger(ch_client, database)
+        assert "index_granularity = 1024," in _create_query(ch_client, database, "postings")
+        assert _postings(ch_client, database) == rows
+        for statement in _ASIDE:
+            ch_client.command(statement.format(db=database))
+        assert await _migrate(database) == [f.name for f in files if f.name >= step]
+        for statement in _BACK:
+            ch_client.command(statement.format(db=database))
+        assert "index_granularity = 2048," in _create_query(ch_client, database, "postings")
+        assert _postings(ch_client, database) == rows
+        # The same rows in three granules of 2,048.
+        assert _granules(ch_client, database) == 3
+        assert sorted(_ledger(ch_client, database)) == [f.name for f in files]
         assert await _migrate(database) == []
     finally:
         ch_client.command(f"DROP DATABASE IF EXISTS {database} SYNC")
