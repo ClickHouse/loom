@@ -27,7 +27,7 @@ import types
 import unittest.mock
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
-from contextvars import ContextVar
+from contextvars import Context, ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -2940,24 +2940,21 @@ def _auth_context_left_as_found() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _request_repo_left_as_found() -> Iterator[None]:
-    """Start every test with no request repository, client, lineage or branch, and put
-    back what was there: a sync test that publishes one writes the main thread's context,
-    and every later test's search, context.pack and for_file would then leave out what
-    that repository's instruction file carries, or serve another line's scoped rows."""
+    """Set every ContextVar of `request_repo` (found by type, so a new one too) to its
+    default before each test and put back what it held after: a sync test or fixture that
+    publishes a request header writes the main thread's context, which every later test on
+    the worker reads."""
     from server.memory.domain import request_repo
 
+    empty = Context()  # a ContextVar reads its default here
     tokens = [
-        (var, var.set(""))
-        for var in (
-            request_repo._REQUEST_REPO,
-            request_repo._REQUEST_CLIENT,
-            request_repo._REQUEST_LINEAGE,
-            request_repo._REQUEST_BRANCH,
-        )
+        var.set(empty.run(var.get))
+        for var in vars(request_repo).values()
+        if isinstance(var, ContextVar)
     ]
     yield
-    for var, token in reversed(tokens):
-        var.reset(token)
+    for token in reversed(tokens):
+        token.var.reset(token)
 
 
 @pytest.fixture(autouse=True)
