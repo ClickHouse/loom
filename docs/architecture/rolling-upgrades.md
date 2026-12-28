@@ -25556,8 +25556,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1027. **An assistant connection's worklist answer that lists no rows leaves out each kind's
       null counts on N, and over the tool result bound carries kinds as their counts** (no
-      migration, no stored form changed; `?toolset=assistant` alone): where a
-      `namespace.worklist` answer lists no rows, N's result leaves out each of
+      migration, no stored form changed; `?toolset=assistant` alone): where the
+      `namespace.worklist` op lists no rows, N's result leaves out each of
       `groups_total`, `open_conflicts`, `open_total` and `paused_reason` that is null. It
       keeps every kind's `reason`, `settle_op`, `settle_role` and `listing_role` where the
       answer then fits the tool result bound; where it does not, N carries kinds without
