@@ -1,0 +1,120 @@
+"""An encoder must test the reported inputs in an order that explains the result."""
+
+from __future__ import annotations
+
+from unittest.mock import Mock
+
+import pytest
+
+from tests.unit.test_sdk_file_handoffs import _REV, _catalog, _check
+
+_SOURCE = """def encode_xml(xml):
+    return xml
+
+def encode_json(json):
+    return json
+
+def encode_text(text):
+    return text
+
+def encode_message(text=None, json=None, xml=None):
+    if text is not None:
+        return encode_text(text)
+    elif xml is not None:
+        return encode_xml(xml)
+    elif json is not None:
+        return encode_json(json)
+    return None
+"""
+_PATH = "lib/writer.py"
+_FILES = {_PATH: _SOURCE, "lib/other.py": "def display_message(): pass\n"}
+_REPORT = "Our message arrived as XML even though we supplied both JSON and XML. "
+_ACTION = "Which branch chooses the body to encode?"
+_ASK = _REPORT + _ACTION
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _ASK,
+        _ASK.replace("JSON and XML", "XML and JSON"),
+        _ASK.replace(
+            "branch chooses the body to encode", "function selects the input that gets encoded"
+        ),
+        "My sample message came back as plain text although I provided both XML and plain text. "
+        + _ACTION,
+        "I passed JSON and XML for a message but only got the XML back. Which branch decides which value to encode?",
+        "We set both plain text and XML for a mock message and received plain text. " + _ACTION,
+    ],
+)
+def test_precedence_comes_from_the_branches_not_the_parameter_order(query: str) -> None:
+    _check(_FILES, query, (_PATH,), links=())
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("xml is not None", "xml"),
+        ("xml is not None", "xml is None"),
+        ("encode_xml(xml)\n    elif", "encode_xml(json)\n    elif"),
+        ("encode_json(json)\n    return None", "encode_text(json)\n    return None"),
+        ("if text is not None:", "if json is not None:"),
+        ("elif xml", "elif text"),
+        ("json=None", "json=False"),
+        ("if text", "xml = None\n    if text"),
+        ("return encode_xml(xml)", "encode_xml(xml)"),
+        ("return encode_text(text)", "return encode_text(text, strict=True)"),
+        ("def encode_message", "@wrap\ndef encode_message"),
+        ("def encode_json", "@wrap\ndef encode_json"),
+        ("def encode_message", "encode_xml=encode_json\ndef encode_message"),
+        ("def encode_message", "def encode_message(xml): pass\ndef encode_message"),
+    ],
+)
+def test_check_argument_and_call_must_agree(old: str, new: str) -> None:
+    assert old in _SOURCE
+    _check({**_FILES, _PATH: _SOURCE.replace(old, new)}, _ASK, (), links=())
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _ASK.replace("arrived as XML", "arrived as JSON"),
+        _ASK.replace("arrived as XML", "arrived as text"),
+        _ASK.replace("JSON and XML", "XML and XML"),
+        _ASK.replace("message", "envelope"),
+        _ASK.replace("JSON and", "HTML and"),
+        _ASK.replace("encode?", "encode in the sample module?"),
+        _ASK.replace("to encode", "to log"),
+        _ASK + " Where is the caller?",
+    ],
+)
+def test_other_subjects_results_and_extra_questions_do_not_qualify(query: str) -> None:
+    _check(_FILES, query, (), links=())
+
+
+def test_missing_helper_and_duplicate_owners_do_not_require_a_checkout() -> None:
+    for sources in (
+        {**_FILES, _PATH: _SOURCE.replace("def encode_json", "def pack_json")},
+        {**_FILES, "lib/duplicate.py": _SOURCE},
+    ):
+        catalog = _catalog(sources, ())
+        reader = Mock(side_effect=AssertionError)
+        lazy = catalog.defer_sources(reader, expected_commit=_REV)
+        assert lazy and not lazy.shortlist(_ASK, expected_commit=_REV)
+        reader.assert_not_called()
+
+
+def test_stale_helper_bounds_do_not_confirm_precedence() -> None:
+    catalog = _catalog(_FILES, ())
+    local = catalog.with_sources(
+        {**_FILES, _PATH: "\n" + _SOURCE.removesuffix("\n")}, expected_commit=_REV
+    )
+    assert local
+    assert not local.shortlist(_ASK, expected_commit=_REV)
+
+
+def test_a_matching_function_name_cannot_verify_the_first_input() -> None:
+    query = "We set both plain text and XML for a mock message and received plain text. " + _ACTION
+    files = {**_FILES, _PATH: _SOURCE.replace("if text is not None:", "if text is None:")}
+    assert _catalog(files, ()).shortlist(query, expected_commit=_REV) == (_PATH,)
+    _check(files, query, (), links=())

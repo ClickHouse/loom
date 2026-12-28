@@ -1,0 +1,158 @@
+"""Match a reported output to the order of optional inputs in a Python encoder."""
+
+from __future__ import annotations
+
+import ast
+import re
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, NamedTuple
+
+from loom.file_intent import sentences
+from loom.file_lookups import _body, _function, _params
+from loom.file_selection import _OTHER_INTENT, _locations
+from loom.file_validators import _bindings, _digest
+
+if TYPE_CHECKING:
+    from loom.file_catalog import FileCatalog
+
+_SUBJECT = r"(?:a|an|the|my|our) (?:mock |sample )?(?P<subject>[a-z]+)"
+_FORMAT = r"(?:plain text|[a-z]+)"
+_OPTIONS = (
+    r"(?:i|we) (?:supplied|provided|passed|set) (?:both )?"
+    rf"(?P<a>{_FORMAT}) and (?P<b>{_FORMAT})"
+)
+_SELECTED = rf"(?P<chosen>{_FORMAT})"
+_OUTCOME = re.compile(
+    rf"{_SUBJECT} (?:came back|arrived|was encoded|was returned) as {_SELECTED} "
+    rf"(?:although|even though) {_OPTIONS}"
+)
+_INPUTS = re.compile(
+    rf"{_OPTIONS} for {_SUBJECT} (?:and|but) (?:only )?"
+    rf"(?:got|received) (?:the )?{_SELECTED}(?: back)?"
+)
+_CHOICE = re.compile(
+    r"(?:which|what) (?:branch|function|condition) (?:selects|chooses|decides|determines) "
+    r"(?:the|which) (?:body|format|input|value) (?:to encode|that (?:gets|is) encoded)"
+)
+
+
+class Site(NamedTuple):
+    path: str
+    encoder: str
+    order: tuple[bytes, ...]
+
+
+def _format(value: str) -> str:
+    return "text" if value == "plain text" else value
+
+
+def paths(
+    catalog: FileCatalog, query: str, sites: tuple[Site, ...] | None = None
+) -> tuple[str, ...] | None:
+    if len(query) > 256 or "encod" not in query.lower() or _OTHER_INTENT.search(query):
+        return None
+    parts = sentences(re.sub(" +", " ", query))
+    if len(parts) != 2 or parts[0].asked or not _CHOICE.fullmatch(parts[1].action.lower()):
+        return None
+    report = _OUTCOME.fullmatch(parts[0].lower) or _INPUTS.fullmatch(parts[0].lower)
+    if not report or not all(m.path.endswith(".py") for m in catalog._modules):
+        return None
+    a, b, chosen = map(_format, report.group("a", "b", "chosen"))
+    if a == b or chosen not in (a, b):
+        return ()
+    encoder = "encode_" + report["subject"]
+    rows = catalog._owners.get(encoder, ())
+    if len(rows) != 1 or rows[0].kind != "function":
+        return ()
+    path = rows[0].path
+    if any(
+        not any(
+            row.path == path and row.kind == "function"
+            for row in catalog._owners.get("encode_" + arg, ())
+        )
+        for arg in (a, b)
+    ):
+        return ()
+    if sites is not None:
+        left, right = _digest(chosen), _digest(b if chosen == a else a)
+        if not any(
+            site.path == path
+            and site.encoder == encoder
+            and left in site.order
+            and right in site.order
+            and site.order.index(left) < site.order.index(right)
+            for site in sites
+        ):
+            return ()
+    return _locations(query, (path,))
+
+
+def _order(fn: ast.FunctionDef) -> tuple[str, ...]:
+    """Every guarded return must pass the tested parameter to its own encoder."""
+    params = _params(fn)
+    if (
+        not 2 <= len(params) <= 16
+        or len(fn.args.defaults) != len(params)
+        or not all(isinstance(d, ast.Constant) and d.value is None for d in fn.args.defaults)
+    ):
+        return ()
+    body = _body(fn)
+    if not body:
+        return ()
+    branches: list[ast.stmt] = body[:1]
+    order: list[str] = []
+    while len(branches) == 1 and isinstance(step := branches[0], ast.If):
+        match step:
+            case ast.If(
+                test=ast.Compare(ast.Name(arg), [ast.IsNot()], [ast.Constant(None)]),
+                body=[ast.Return(ast.Call(ast.Name(helper), [ast.Name(value)], []))],
+            ) if (
+                arg in params
+                and arg == value
+                and helper == "encode_" + arg
+                and helper not in params
+            ):
+                if arg in order:
+                    return ()
+                order.append(arg)
+                branches = step.orelse
+            case _:
+                return ()
+    return tuple(order) if len(order) == len(params) else ()
+
+
+def sites(
+    catalog: FileCatalog, sources: Mapping[str, str], trees: dict[str, ast.Module]
+) -> tuple[Site, ...]:
+    if not sources:
+        return ()
+    by_path: dict[str, list[str]] = {}
+    for name, rows in catalog._owners.items():
+        if name.startswith("encode_") and len(rows) == 1 and rows[0].kind == "function":
+            by_path.setdefault(rows[0].path, []).append(name)
+    found = []
+    for path, names in by_path.items():
+        if not 3 <= len(names) <= 64 or path not in sources or "None" not in sources[path]:
+            continue
+        try:
+            if path not in trees:
+                trees[path] = ast.parse(sources[path])
+        except (SyntaxError, ValueError, OverflowError, RecursionError):
+            continue
+        tree = trees[path]
+        counts = _bindings(tree, namespace_only=True)
+        if counts["*"]:
+            continue
+        helpers = {
+            name: fn
+            for name in names
+            if counts[name] == 1
+            and (fn := _function(catalog, tree, path, name))
+            and not fn.decorator_list
+        }
+        for name, fn in helpers.items():
+            if (order := _order(fn)) and all(
+                "encode_" + arg in helpers and "encode_" + arg != name for arg in order
+            ):
+                found.append(Site(path, name, tuple(_digest(arg) for arg in order)))
+    return tuple(found)
