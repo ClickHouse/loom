@@ -513,6 +513,36 @@ async def test_a_preload_the_server_refuses_fails_the_run(
     await load.client.close()
 
 
+async def test_a_document_the_server_refuses_in_a_bulk_call_fails_the_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """knowledge.bulk_add answers 200 with each refused entry's reason. An entry that
+    declares no labels, or goes with a token that read another namespace, is refused so."""
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    added: list[tuple[str, dict[str, Any], str]] = []
+
+    async def call(_url: str, op: str, body: dict[str, Any], **kw: Any) -> Answer:
+        entries = body["entries"]
+        if op == "memory.bulk_set":
+            made = [{"memory_key": e["memory_key"], "version": 1} for e in entries]
+            return Answer(200, {"written": made})
+        added.extend((body["namespace"], e, kw["writes_in"]) for e in entries)
+        why = {"code": "VALIDATION_FAILED", "reason": "derivation_required"}
+        return Answer(
+            200,
+            {
+                "written": [],
+                "outcomes": [{"source_uri": e["source_uri"], "refused": why} for e in entries],
+            },
+        )
+
+    monkeypatch.setattr(load.client, "call", call)
+    with pytest.raises(RuntimeError, match="200 VALIDATION_FAILED derivation_required"):
+        await load.preload(16, 100, 1, lambda _plan: [])
+    await load.client.close()
+    assert added and all(e["labels"] == [] and token == ns for ns, e, token in added)
+
+
 async def test_the_preload_writes_in_every_scope_a_fault_erases(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -540,7 +570,11 @@ async def test_the_preload_writes_in_every_scope_a_fault_erases(
             erasure = Erasure(1, scope_type, org, value, math.inf)
             held = {w.op for w in load.ledger.writes if erasure.covers(w)}
             assert held >= {"conversation.append"}, value
-            assert scope_type == "session" or held >= {"memory.set", "memory.bulk_set"}, value
+            assert scope_type == "session" or held >= {
+                "memory.set",
+                "memory.update_by_id",
+                "memory.bulk_set",
+            }, value
             assert scope_type != "namespace" or "knowledge.upsert" in held, value
 
 

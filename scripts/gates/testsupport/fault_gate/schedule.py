@@ -540,6 +540,7 @@ def hosted(seed: int, oracle_min: float, lease_ttl_s: int) -> tuple[Phase, ...]:
                 Step("wait_pods_ready", closes="F5.web"),
                 Step("delete_holder_pod", 120, opens="F5.holder", after="delivery_pass"),
                 Step("wait_pods_ready", closes="F5.holder"),
+                Step("wait_holder"),
             ),
         ),
         Phase(
