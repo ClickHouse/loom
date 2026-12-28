@@ -1281,6 +1281,13 @@ SET_RECALL_VECTORS: Final = (
     "IN {keys:Array(Tuple(UInt64, String, UInt32, UInt64))} "
     "LIMIT 1 BY set_id, source_uri, chunk_idx, doc_version"
 )
+# The models of a shadow's copy rows that a cluster id holds: those whose rows the retire
+# of its clusters moves back into the fresh tier, of every model, as a delete outside
+# the clusters lease looks for a clustered row of any (`vector_recentre.CLUSTERS_HELD`).
+CLUSTERED_MODELS: Final = (
+    f"SELECT DISTINCT embedding_model FROM {COPY_TABLE} "
+    "WHERE org = {org:String} AND namespace = {ns:String} AND cid != 0"
+)
 _SHADOW_NEAREST = (
     "SELECT source_uri, chunk_idx, doc_version, "
     f"cosineDistance(embedding, {{q:Array(Float32)}}) AS distance FROM {COPY_TABLE} "
@@ -1304,6 +1311,18 @@ async def set_sizes(
     for r in rows:
         out.setdefault(int(r["set_id"]), {})[int(r["cid"])] = int(r["n"])
     return out
+
+
+async def clustered_models(org: str, shadow: str, *, ch: _CHClient | None = None) -> list[str]:
+    """The models of the shadow's copy rows a cluster id holds (`CLUSTERED_MODELS`), read
+    with sequential consistency: a rewrite may have inserted them on another replica."""
+    with own_write_reads(), statement_timeout(FILL_SECONDS):
+        rows = await (ch or _default_client()).query_all(
+            CLUSTERED_MODELS,
+            params={"org": org, "ns": shadow},
+            settings={"max_execution_time": FILL_SECONDS},
+        )
+    return sorted(str(r["embedding_model"]) for r in rows)
 
 
 async def sample_set(

@@ -18,6 +18,7 @@ import sys
 import types
 import typing
 import uuid
+from collections.abc import AsyncIterator
 from dataclasses import replace
 from typing import Any
 
@@ -1072,17 +1073,33 @@ async def _vector_copy_split(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _shadow_clusters(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of a derived shadow's clusters (`shadow_clusters`): its copy rows by
-    label set and cluster, a rewrite batch of one clustered set, a recall check's sample
-    of one set and its sampled vectors again by key, and the set's nearest rows within
-    the ranges a reader of that set alone reads, exact over set 0 and the set, or codes
-    first over set 0 and the set's probed clusters."""
+    label set and cluster, a training sample of one set, streamed, a rewrite batch of
+    one clustered set, the models a cluster id holds rows of, which the retire moves
+    back into the fresh tier, a recall check's sample of one set and its sampled vectors
+    again by key, and the set's nearest rows within the ranges a reader of that set
+    alone reads, exact over set 0 and the set, or codes first over set 0 and the set's
+    probed clusters."""
+    from unittest import mock
+
     from server.knowledge.store import vector_copy as C
+
+    async def streamed(
+        _client: Any, sql: str, params: dict[str, Any], _layout: Any, **_: Any
+    ) -> AsyncIterator[Any]:
+        # The recorder has no raw_stream: the statement is recorded, and no row read.
+        for row in await ch.query_all(sql, params):
+            yield row
 
     shadow = shadow_of(NS)
     await C.set_sizes(ORG, shadow, model=MODEL, ch=ch)
+    with mock.patch.object(C.ch_stream, "fixed_rows", streamed):
+        await C.sample_set(
+            ORG, shadow, model=MODEL, dim=8, set_id=3, rows=10, of=100, seed=1, ch=ch
+        )
     await C.rewrite_rows(
         ORG, shadow, model=MODEL, ids=(5, 6), after=(3, 0, "", 0, 0), rows=8, within_set=True, ch=ch
     )
+    await C.clustered_models(ORG, shadow, ch=ch)
     await C.set_recall_sample(ORG, shadow, model=MODEL, set_id=3, vectors=10, of=100, seed=1, ch=ch)
     await C.set_recall_vectors(ORG, shadow, model=MODEL, keys=[(3, "a.md", 0, 1)], ch=ch)
     exact = c["exact"]

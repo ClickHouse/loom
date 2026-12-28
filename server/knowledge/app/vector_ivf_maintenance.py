@@ -99,12 +99,12 @@ as the build's rewrite moves them.
 
 **A derived shadow** (`naming.shadow_of`) keeps its clusters under its target's scope
 `derived` (`shadow_clusters`), trained within its label sets, and takes its own clusters
-lease. Every erasure that reaches its copy rows, every one its `recentre` row records
-and every user erasure that finds it serving or building where the user wrote a
-document drops them under that lease before the rows go (`drop_shadow_clusters`): its
-target's `generation/documents/derived` row names none, and every centroid of the scope
-is deleted, so reads take the shadow's label sets whole and its build trains again. No
-split or assignment runs in a shadow.
+lease. Every erasure that reaches its copy rows, every one its `recentre` row records,
+every user erasure that finds it serving or building where the user wrote a document
+and every re-verify of one that holds a row the saga left drops them under that lease
+before the rows go (`drop_shadow_clusters`): its target's `generation/documents/derived`
+row names none, and every centroid of the scope is deleted, so reads take the shadow's
+label sets whole and its build trains again. No split or assignment runs in a shadow.
 
 The counts land in the namespace's `maintenance` row (`fresh_rows`, `oversized`), which
 the status reads; the `generation` row has writers outside the lease, which a count
@@ -896,10 +896,14 @@ async def _reverify_in(
     `whole` when given, while its centroids were all taken before the census, else those
     holding a row of `left` under each of `models`. Whether it ended (False: it waits
     for the next run), or the re-centre that stopped at the hold's budget, which the next
-    hold goes on from (`stopped`)."""
+    hold goes on from (`stopped`). A derived shadow's clusters are dropped before the
+    rows go (`_erase_shadow`), as an erasure drops them."""
     async with clusters_lease(org, namespace, wait_s=ERASURE_WAIT_SECONDS) as mine:
         if not mine:
             return False
+        if naming.is_shadow(namespace):
+            await _erase_shadow(org, namespace, delete, models, vector_recentre.Due())
+            return True
         spent = _hold_budget()
         serving, detail = await generation_row(org, namespace)
         read = whole is None or not serving
@@ -1260,15 +1264,15 @@ async def rewrite_batch(
     namespace: str,
     *,
     model: str,
-    cents: ivf.Centroids,
+    cents: ivf.Centroids | None,
     ids: tuple[int, int],
     rows: list[dict[str, Any]],
     deadline: float = math.inf,
 ) -> list[copy_repo.RewriteKey]:
-    """Insert `rows` again, each under its nearest cluster of `cents` and its band; the
-    keys of their former rows, which the caller deletes by literal key and former
-    cluster. [] with nothing written when the clusters are found past `deadline`
-    (`time.monotonic()`).
+    """Insert `rows` again, each under its nearest cluster of `cents` and its band, or
+    with no `cents` in the fresh tier (cluster 0, band 0); the keys of their former rows,
+    which the caller deletes by literal key and former cluster. [] with nothing written
+    when the clusters are found past `deadline` (`time.monotonic()`).
 
     A row whose key a cluster of `ids` holds already, which a pass stopped before its
     delete was applied moved, is not inserted again (`copy_repo.rewritten_keys`). The row
@@ -1276,7 +1280,7 @@ async def rewrite_batch(
     deleted (`drop_unheld`)."""
     keys = [copy_repo.copy_key(r) for r in rows]
     cids, held = await asyncio.gather(
-        asyncio.to_thread(ivf.assign_rows, [r["embedding"] for r in rows], cents),
+        _assigned(rows, cents),
         copy_repo.rewritten_keys(org, namespace, model=model, ids=ids, keys=keys),
     )
     if time.monotonic() > deadline:
@@ -1284,11 +1288,20 @@ async def rewrite_batch(
     inserted = [
         (r, key, cid) for r, key, cid in zip(rows, keys, cids, strict=True) if key not in held
     ]
+    band = cents.band if cents is not None else 0
     await copy_repo.insert_copy_rows(
-        [vector_copy.rewritten(r, cid, cents.band) for r, _key, cid in inserted]
+        [vector_copy.rewritten(r, cid, band) for r, _key, cid in inserted]
     )
     await drop_unheld(org, namespace, model=model, moved=[(key, cid) for _r, key, cid in inserted])
     return keys
+
+
+async def _assigned(rows: Sequence[Mapping[str, Any]], cents: ivf.Centroids | None) -> list[int]:
+    """Each row's nearest cluster of `cents`, off the event loop; the fresh tier with
+    none."""
+    if cents is None:
+        return [0] * len(rows)
+    return await asyncio.to_thread(ivf.assign_rows, [r["embedding"] for r in rows], cents)
 
 
 async def drop_unheld(

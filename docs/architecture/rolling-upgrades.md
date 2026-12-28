@@ -25806,10 +25806,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       every live process to run 490 (`vector_copy.SHADOW_CLUSTERS_MIGRATION`), answering
       `rollout_incomplete` until then, and N's index worker trains, moves and serves no
       shadow's clusters while a process below 490 is live (`shadow_clusters.run_once`).
-      A rollback to N-1 after a shadow was clustered needs a step first: set the scope
-      back to a scan and let N's index worker retire the clusters (the `generation` row
-      names none, then every centroid of the scope is deleted), since N-1's erasure
-      would leave them and its deletes of that shadow's rows would fail.
+      A rollback to N-1 after a shadow was clustered needs a step first, before any N-1
+      process starts: set the scope back to a scan and wait for N's index worker to empty
+      the target's `build/documents/derived` row. The retire names no generation in the
+      `generation` row, then moves every row of the shadow a cluster id holds, of any
+      model, back into the fresh tier, and once ClickHouse applied the deletes of their
+      former rows deletes every centroid of the scope and empties the build row; it does
+      not run once a process below 490 is live. Without the step N-1's erasure would
+      leave the centroids, and its deletes of the shadow's rows, a write's own chunks of
+      a document an erasure removed among them, would fail on a row under a cluster id.
       `tests/unit/test_shadow_clusters.py` and
       `tests/unit/test_vector_search_derived_scope.py` check N's side, and
       `tests/integration/test_derived_shadow_methods.py` and

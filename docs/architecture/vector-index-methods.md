@@ -737,6 +737,10 @@ no state row is written under the shadow's name.
 
 The build runs in the index worker's pass, after the `ivf` builds and before the
 clustered copies' upkeep, once the shadow's copy is filled for the serving model. It
+takes a slot of `vector_index_builds_in_flight` and `vector_index_builds_in_flight_per_org`
+as a namespace's build does, and every index's pass counts it there while it trains,
+moves rows or checks them (`IndexSpec.side_builds`); with the slots taken it waits
+`queued`, oldest first, and a generation the shadow serves goes on serving. It
 trains each set under the shadow's clusters lease, moves each clustered set's rows into
 its nearest cluster of the set's run as the documents build moves a namespace's, reading
 each clustered set as a key range of its own and no row of a set read whole, moves each
@@ -754,8 +758,10 @@ a build failed. Rows move only
 while the `generation` row names no generation and has named none for the search hold
 (`build.unread_after_ms`), so a read that routes by the clusters served before misses no
 moved row; a ready shadow begins again once a set not clustered reaches the threshold or
-a clustered set's fresh tier outgrows its clusters, from the hourly look. A writer puts
-a shadow's rows in the fresh tier (`cid` 0), which every routed read of a set reads.
+a clustered set's fresh tier outgrows its clusters, from the hourly look. A rebuild that
+leaves no set to cluster is ready as one cluster, and every generation the shadow served
+is deleted once no read routes by it. A writer puts a shadow's rows in the fresh tier
+(`cid` 0), which every routed read of a set reads.
 
 A search of a filled shadow whose method is `ivf` and whose row names a generation reads
 set 0 whole and each clustered set the reader holds within the set's fresh tier, its
@@ -764,14 +770,18 @@ emptied clusters and the clusters nearest the query, clamped at the scan thresho
 does not hold is read in no range. Brute force, a filter, an unread state or centroids,
 and a shadow with no generation read the sets whole. An erasure that reaches the
 shadow's copy rows, a user erasure that finds the shadow serving or building where the
-user wrote a document, and a recorded delete an erasure finds, drop the shadow's
-clusters under its lease before its rows go (`vector_ivf_maintenance.drop_shadow_clusters`):
-the `generation` row names none and every centroid of the scope is deleted, and the
-build trains again. A recorded delete otherwise moves each centroid to the mean of the
-rows its id holds, as a new generation with the same ids. A target whose shadow's method
-is set off `ivf` has its generation named in no row and, once no read routes by it, its
-centroids deleted and its build row emptied. Nothing of it runs while a process below
-migration 490 is live ([rolling upgrades](rolling-upgrades.md), the rule of migration 490).
+user wrote a document, a recorded delete an erasure finds, and `loom erasure-re-verify
+--resume` of a shadow that holds a row the saga left drop the shadow's clusters under
+its lease before its rows go (`vector_ivf_maintenance.drop_shadow_clusters`): the
+`generation` row names none and every centroid of the scope is deleted, and the build
+trains again. A recorded delete otherwise moves each centroid to the mean of the rows
+its id holds, as a new generation with the same ids. A target whose shadow's method is
+set off `ivf` has its generation named in no row and, once no read routes by it, every
+row of the shadow a cluster id holds, of any model, moved back into the fresh tier;
+once ClickHouse applied the deletes of their former rows, its centroids are deleted and
+its build row emptied, and no row of the shadow is left under a cluster id. Nothing of
+it runs while a process below migration 490 is live ([rolling
+upgrades](rolling-upgrades.md), the rule of migration 490).
 
 ## The upgrade
 

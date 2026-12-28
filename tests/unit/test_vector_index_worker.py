@@ -539,6 +539,8 @@ class _CH:
             return [{"replica": "ch-1", "bytes": self.cache_used}]
         if sql == _UPKEEP_SLOTS and set(p["slots"]) == set(shadow_clusters.SLOTS):
             return []  # no shadow is clustered
+        if sql == _UPKEEP_SLOTS and p["slots"] == list(DOCUMENT_INDEX.side_builds):
+            return []  # the builds in flight: no shadow's build is under way
         if sql == _UPKEEP_SLOTS:
             assert set(p["slots"]) <= _READ_SLOT_NAMES
             return []  # an `hnsw` build holds none of the clusters' slots

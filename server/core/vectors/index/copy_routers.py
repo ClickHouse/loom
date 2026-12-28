@@ -24,11 +24,12 @@ from collections.abc import Awaitable, Callable
 from typing import Final
 
 from server.core.logging_config import log_value
+from server.core.ttl_cache import TtlCache
 from server.core.vectors.index import budget, ivf, methods, vector_centroids
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import VectorClass
 from server.core.vectors.index.domain import IVF, IndexSpec
-from server.core.vectors.index.router_cache import RouterCache
+from server.core.vectors.index.router_cache import ROUTER_CACHE_SECONDS, RouterCache
 
 # The centroids this process keeps, in bytes, of every class. A generation holds at most
 # TRAIN_SAMPLE_BYTES / 2 / SAMPLE_PER_CLUSTER float32 values (`ivf.clusters_for` caps
@@ -40,10 +41,13 @@ ROUTER_CACHE_BYTES: Final = 1 << 30
 Key = tuple[str, str, str, str, str, str]
 
 _routers: RouterCache[Key, ivf.Centroids] = RouterCache(
-    "vector.ivf_routers",
-    maxsize=4096,
-    weigh=lambda c: int(c.matrix.nbytes),
-    maxweight=ROUTER_CACHE_BYTES,
+    TtlCache(
+        ROUTER_CACHE_SECONDS,
+        name="vector.ivf_routers",
+        maxsize=4096,
+        weigh=lambda c: 0 if c is None else int(c.matrix.nbytes),
+        maxweight=ROUTER_CACHE_BYTES,
+    )
 )
 
 

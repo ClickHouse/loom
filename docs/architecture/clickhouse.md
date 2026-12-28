@@ -1898,7 +1898,9 @@ calls ready meanwhile. The next pass of each counts those graphs and holds every
 build until there is room.
 
 The builds in flight are counted over the deployment's `build` rows: a `building` row of
-an index that has never been ready holds a slot. A build that begins with nothing to
+an index that has never been ready holds a slot, and so does a `clustering` or
+`verifying` row of a clustered copy's build, a derived shadow's under its target among
+them (`IndexSpec.side_builds`). A build that begins with nothing to
 drop (no row, `off` or `queued`) waits `queued` past `vector_index_builds_in_flight`, or
 `vector_index_builds_in_flight_per_org` for its org, and the pass takes queued builds
 oldest first by `queued_at`, after the ready, catching up, building and held ones. A

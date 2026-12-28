@@ -32,17 +32,12 @@ UNREAD_SECONDS: Final = 5.0
 
 
 class RouterCache[K: Hashable, V]:
-    """The routers of one kind of read, by key, up to `maxweight` bytes as `weigh` counts
-    a loaded one."""
+    """The routers of one kind of read, by key, kept in `held`: a cache of
+    ROUTER_CACHE_SECONDS that weighs a none as 0, built at module level under its own
+    name, as every process cache is (`ttl_cache.CACHE_NAMES`)."""
 
-    def __init__(self, name: str, *, maxsize: int, maxweight: int, weigh: Callable[[V], int]):
-        self._held: TtlCache[K, V | None] = TtlCache(
-            ROUTER_CACHE_SECONDS,
-            name=name,
-            maxsize=maxsize,
-            weigh=lambda v: 0 if v is None else weigh(v),
-            maxweight=maxweight,
-        )
+    def __init__(self, held: TtlCache[K, V | None]):
+        self._held = held
         self._loads: SingleFlight[K, V | None] = SingleFlight()
 
     def clear(self) -> None:
