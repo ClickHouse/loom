@@ -530,6 +530,11 @@ _PERSON_REFUSALS = [
         {"reason": "person_only", "refused_action": "mailbox_attestation"},
         "attestation_person_only",
     ),
+    (
+        "collection_wide_ack",
+        {"reason": "person_only", "refused_action": "collection_wide_ack"},
+        "acknowledgement_person_only",
+    ),
 ]
 
 

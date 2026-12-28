@@ -130,7 +130,8 @@ def test_a_listed_source_states_who_reads_its_copies(
     assert seen.status_code == 200, seen.text
     # A shared-credential source of folders: every reader of the namespace reads every
     # copy, and a later pass brings in what the folders then hold. It is not mirrored, so
-    # no access list's age bounds a read.
+    # no access list's age bounds a read. Its upstream restricts items per person, and no
+    # person acknowledged it, so it takes an acknowledgement it lacks.
     assert entry["access_rule"] == {
         "reader_policy": "collection_wide",
         "reason": "",
@@ -140,6 +141,10 @@ def test_a_listed_source_states_who_reads_its_copies(
         "permission_lag_bound_s": None,
         "recheck_after_s": None,
         "capped": False,
+        "acknowledged_at": None,
+        "reader_count": None,
+        "acknowledgement": "ack_due",
+        "public_grant": False,
     }
     assert seen.json()["access_rule"] == entry["access_rule"]
 
@@ -482,6 +487,37 @@ def test_a_recording_add_for_attendees_alone_needs_mirrored_sources(
         detail = out.json()["detail"]
         assert (detail["code"], detail["reason"]) == ("BAD_CONFIG", "mirrored_sources_off")
     listed = _post(mirrored_off_url, "knowledge.source.list", {"org": org, "namespace": "notes"})
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["sources"] == []
+
+
+@pytest.mark.parametrize(
+    ("audience", "access"),
+    [("participants", "namespace"), ("namespace", "mirrored")],
+    ids=["participants-namespace", "namespace-mirrored"],
+)
+def test_a_recording_add_whose_access_differs_from_its_audience_is_refused(
+    control_plane_url: str, audience: str, access: str
+) -> None:
+    """A recording source's readers follow its config.audience: an add, or its dry run,
+    whose access names other readers is refused before the store is asked and stores
+    nothing."""
+    org = unique_org("ksrc")
+    body = {
+        "org": org,
+        "namespace": "notes",
+        "name": "team-calls",
+        "kind": "recording",
+        "config": {"provider": "zoom", "ids": ["85746065432"], "audience": audience},
+        "access": access,
+        "credential": "{}",
+    }
+    for dry_run in (True, False):
+        out = _post(control_plane_url, "knowledge.source.add", {**body, "dry_run": dry_run})
+        assert out.status_code == 422, out.text
+        detail = out.json()["detail"]
+        assert (detail["code"], detail["reason"]) == ("BAD_CONFIG", "access_audience_mismatch")
+    listed = _post(control_plane_url, "knowledge.source.list", {"org": org, "namespace": "notes"})
     assert listed.status_code == 200, listed.text
     assert listed.json()["sources"] == []
 

@@ -59213,6 +59213,7 @@
                 "retention_scope",
                 "rule_json",
                 "follow_store",
+                "collection_wide_ack",
                 "dry_run",
                 "profile_file",
                 "mining",
@@ -59400,7 +59401,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "Who reads the copies, chosen here and kept by every update: namespace, every reader of the namespace; mirrored, only the readers each copy's upstream permission list admits, for a kind whose release proves it keeps them (gdrive); observed, only the readers who presented their own account and whose last listing held the item, for a kind whose release proves it lists per person. Left out: namespace, or what the kind's private options set",
+               "help": "Who reads the copies, chosen here and kept by every update: namespace, every reader of the namespace; mirrored, only the readers each copy's upstream permission list admits, for a kind whose release proves it keeps them (gdrive, and recording with config.audience participants); observed, only the readers who presented their own account and whose last listing held the item, for a kind whose release proves it lists per person. Left out: namespace, or what the kind's private options set. A recording source's access follows its config.audience: leave it out or send the matching one (another is refused access_audience_mismatch)",
                "metavar": null
               },
               {
@@ -59663,6 +59664,21 @@
               },
               {
                "option_strings": [
+                "--collection-wide-ack"
+               ],
+               "dest": "collection_wide_ack",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The ack_hash the add's --dry-run printed: acknowledges what the source exposes to every reader of its collection and the readers it counted",
+               "metavar": "HASH"
+              },
+              {
+               "option_strings": [
                 "--dry-run"
                ],
                "dest": "dry_run",
@@ -59673,7 +59689,7 @@
                "nargs": 0,
                "type": null,
                "required": false,
-               "help": "Probe and store nothing",
+               "help": "Probe and store nothing; prints the Who reads offers --access takes and the hash --collection-wide-ack takes",
                "metavar": null
               },
               {
@@ -60076,6 +60092,8 @@
                 "class_rps",
                 "no_rate_budget",
                 "recheck_after_s",
+                "collection_wide_ack",
+                "upstream_rights",
                 "profile_file",
                 "dry_run",
                 "apply",
@@ -60957,6 +60975,39 @@
               },
               {
                "option_strings": [
+                "--collection-wide-ack"
+               ],
+               "dest": "collection_wide_ack",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The ack_hash the update's --dry-run printed: acknowledges what the source exposes to every reader of its collection and the readers it counted",
+               "metavar": "HASH"
+              },
+              {
+               "option_strings": [
+                "--upstream-rights"
+               ],
+               "dest": "upstream_rights",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "per_item",
+                "none"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Of a worker, push or table source read by every reader of the namespace: whether its upstream restricts items per reader (per_item, which then needs --collection-wide-ack) or not (none)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
                 "--profile-file"
                ],
                "dest": "profile_file",
@@ -60982,7 +61033,7 @@
                "nargs": 0,
                "type": null,
                "required": false,
-               "help": "With --profile-file: preview the change and write nothing (the default)",
+               "help": "With --profile-file: preview the change and write nothing (the default); alone, or with --upstream-rights: print the acknowledgement the source takes now and the hash --collection-wide-ack takes",
                "metavar": null
               },
               {
@@ -61719,6 +61770,8 @@
                 "mining",
                 "mining",
                 "preview_sha256",
+                "collection_wide_ack",
+                "upstream_rights",
                 "dry_run"
                ]
               }
@@ -62219,6 +62272,39 @@
               },
               {
                "option_strings": [
+                "--collection-wide-ack"
+               ],
+               "dest": "collection_wide_ack",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The ack_hash the assignment's --dry-run printed: acknowledges what the source exposes to every reader of its collection and the readers it counted",
+               "metavar": "HASH"
+              },
+              {
+               "option_strings": [
+                "--upstream-rights"
+               ],
+               "dest": "upstream_rights",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "per_item",
+                "none"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Of a worker, push or table source read by every reader of the namespace: whether its upstream restricts items per reader (per_item, which then needs --collection-wide-ack) or not (none)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
                 "--dry-run"
                ],
                "dest": "dry_run",
@@ -62229,7 +62315,7 @@
                "nargs": 0,
                "type": null,
                "required": false,
-               "help": "Preview the assignment and write nothing",
+               "help": "Preview the assignment and write nothing; prints the Who reads offers --access takes and the hash --collection-wide-ack takes",
                "metavar": null
               }
              ]
@@ -67154,7 +67240,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "The scope: '' for the whole namespace (default), private or shared for memory, agent:<agent> for one agent's conversations, derived for the namespace's derived shadow (exact or codes_first for documents and conversations; memory's follows the memory scan), mirror for the namespace's mirrored sources, which take no method",
+               "help": "The scope: '' for the whole namespace (default), private or shared for memory, agent:<agent> for one agent's conversations, derived for the namespace's derived shadow (exact or codes_first for documents and conversations, and ivf for documents; memory's follows the memory scan), mirror for the namespace's mirrored sources, which take no method",
                "metavar": null
               },
               {
@@ -84046,6 +84132,514 @@
           }
          ]
         },
+        "move": {
+         "prog": "loom cell move",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": [
+            "move_cmd"
+           ]
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [],
+           "dest": "move_cmd",
+           "action": "_SubParsersAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": "A...",
+           "type": null,
+           "required": true,
+           "help": null,
+           "metavar": null,
+           "subcommands": {
+            "plan": {
+             "prog": "loom cell move plan",
+             "usage": null,
+             "description": null,
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.cell_move:cmd_plan"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "org",
+                "to",
+                "source_env",
+                "router"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The org to move",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--to"
+               ],
+               "dest": "to",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "This cell's name (LOOM_CELL)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--source-env"
+               ],
+               "dest": "source_env",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The env file of the cell that holds the org (the user's own, mode 0600)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--router"
+               ],
+               "dest": "router",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The router's URL (default: LOOM_CELL_ROUTER_URL)",
+               "metavar": null
+              }
+             ]
+            },
+            "precopy": {
+             "prog": "loom cell move precopy",
+             "usage": null,
+             "description": null,
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.cell_move:cmd_precopy"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "org",
+                "to",
+                "source_env",
+                "router"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The org to move",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--to"
+               ],
+               "dest": "to",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "This cell's name (LOOM_CELL)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--source-env"
+               ],
+               "dest": "source_env",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The env file of the cell that holds the org (the user's own, mode 0600)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--router"
+               ],
+               "dest": "router",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The router's URL (default: LOOM_CELL_ROUTER_URL)",
+               "metavar": null
+              }
+             ]
+            },
+            "abort": {
+             "prog": "loom cell move abort",
+             "usage": null,
+             "description": null,
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.cell_move:cmd_abort"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "org",
+                "to",
+                "source_env",
+                "statement_timeout",
+                "router"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The org to move",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--to"
+               ],
+               "dest": "to",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "This cell's name (LOOM_CELL)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--source-env"
+               ],
+               "dest": "source_env",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The env file of the cell that holds the org (the user's own, mode 0600)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--statement-timeout"
+               ],
+               "dest": "statement_timeout",
+               "action": "_StoreAction",
+               "default": 3600.0,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "builtins:float",
+               "required": false,
+               "help": "The deadline in seconds of each ClickHouse statement, which may delete one whole partition of the org's rows (default 3600)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--router"
+               ],
+               "dest": "router",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The router's URL (default: LOOM_CELL_ROUTER_URL)",
+               "metavar": null
+              }
+             ]
+            },
+            "status": {
+             "prog": "loom cell move status",
+             "usage": null,
+             "description": null,
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.cell_move:cmd_status"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "org",
+                "router"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The org to move",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--router"
+               ],
+               "dest": "router",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The router's URL (default: LOOM_CELL_ROUTER_URL)",
+               "metavar": null
+              }
+             ]
+            }
+           },
+           "aliases_of": {
+            "plan": "loom cell move plan",
+            "precopy": "loom cell move precopy",
+            "abort": "loom cell move abort",
+            "status": "loom cell move status"
+           },
+           "choices_help": [
+            {
+             "dest": "plan",
+             "help": "Check what moving the org needs; change nothing.",
+             "metavar": "plan"
+            },
+            {
+             "dest": "precopy",
+             "help": "Copy the org's rows; refused in this build.",
+             "metavar": "precopy"
+            },
+            {
+             "dest": "abort",
+             "help": "End the org's open move and delete its copy here.",
+             "metavar": "abort"
+            },
+            {
+             "dest": "status",
+             "help": "Print the org's moves and this cell's copied units.",
+             "metavar": "status"
+            }
+           ]
+          }
+         ]
+        },
         "prepare": {
          "prog": "loom cell prepare",
          "usage": null,
@@ -84710,6 +85304,7 @@
         "which": "loom cell which",
         "remove": "loom cell remove",
         "place": "loom cell place",
+        "move": "loom cell move",
         "prepare": "loom cell prepare",
         "attach": "loom cell attach",
         "restore": "loom cell restore",
@@ -84755,6 +85350,11 @@
          "dest": "place",
          "help": "Place an org in this cell and record its tenancy.",
          "metavar": "place"
+        },
+        {
+         "dest": "move",
+         "help": "Move an org's rows from another cell into this one.",
+         "metavar": "move"
         },
         {
          "dest": "prepare",

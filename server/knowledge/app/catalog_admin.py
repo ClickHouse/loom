@@ -49,7 +49,7 @@ from server.knowledge.app import (
     mode_advice,
 )
 from server.knowledge.domain import catalog_card as card
-from server.knowledge.domain import contract_choice
+from server.knowledge.domain import contract_choice, exposure
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.card_tag_state import OwnerState, source_state_key, tags_pending
 from server.knowledge.domain.catalog_card import CardFields, LintFinding
@@ -129,6 +129,9 @@ class Cards:
     # The contract columns each card's row holds, which the contract view reads; never
     # served as they are.
     contracts: dict[str, CardContract] = dataclasses.field(default_factory=dict)
+    # The sources whose card names mail, which a worker source's acknowledgement counts
+    # (`collection_wide_ack.card_state`).
+    mailed: set[str] = dataclasses.field(default_factory=set)
 
 
 def _fields(row: Mapping[str, Any] | None) -> CardFields:
@@ -658,6 +661,8 @@ async def cards_of(
         out.summaries[name].tags_pending = pending.get(name)
         out.summaries[name].lifecycle = archive
         out.contracts[name] = contract_choice.card_contract(row)
+        if row is not None and exposure.names_mail(row.get("mail")):
+            out.mailed.add(name)
     return out
 
 

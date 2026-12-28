@@ -778,6 +778,7 @@ async def test_a_single_request_answered_200_with_a_body_not_json_fails_at_once(
     with pytest.raises(github_issues.NotJson) as failed:
         await github_issues.repository(_inst(), REPO)
     assert failed.value.status == 200 and str(failed.value) == "github repository: body is not JSON"
+    assert len(fake.requests) == 1
 
 
 # -- whether issues still exist, and one issue's own lookup -----------------------------------

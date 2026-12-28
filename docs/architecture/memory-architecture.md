@@ -706,11 +706,12 @@ through the exception write. On ClickHouse the resolver renews
 the existing write lease. On Postgres the key lock still covers one commit.
 A separate review lease keeps other resolvers out between commits. An exception
 write that fails leaves the active rows available for another comparison.
-For two sessions of the same key, **Allow both** keeps the links and returns
-both rows to active status. If a third memory puts both back in conflict,
-the resolver checks their version histories. Active links in both directions
-within the current assertions preserve the decision about that pair. A
-change to either claim starts a new comparison.
+When two sessions of the same key disagree, **Allow both** removes the
+links between them. The resolver checks the version history before
+comparing those sessions again. Earlier flags in both directions, since
+each session last asserted its value, show that the missing links are a
+decision. This also protects a pair that has active links in both
+directions. A change to either claim starts a new comparison.
 
 The resolver selects peers using the current memory type. If a change to the
 scope invalidates the selection, it tries again even when the search found no

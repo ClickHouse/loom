@@ -618,8 +618,8 @@ def test_doctor_names_the_class_near_its_bound_from_the_override_in_force(
     assert line["detail"] == (
         "10m admitted; bound used: vectors 10,000,000; observed 8,500,000 (85%); documents "
         "400,000 of 1,000,000; namespaces 2,300 of 10,000; past 80% of its vectors bound; the "
-        "next class needs the 100m class run on the reference shape "
-        "(docs/benchmarks/running.md), then set capacity_class to 100m"
+        "next class needs the 100m class runs, one per memory authority, on the reference "
+        "shape (docs/benchmarks/running.md), then set capacity_class to 100m"
     )
     # The class is the stored override's, read before the size, and this process keeps
     # its own settings: the CLI's environment still says ''.
@@ -719,8 +719,8 @@ def test_doctor_passes_with_no_class_admitted_and_names_the_run_of_the_class_it_
     assert (code, line["grade"]) == (0, "PASS")
     assert line["detail"] == (
         "no capacity class admitted: published SLOs read not_admitted until a class run admits "
-        "one; the 100m class run on the reference shape (docs/benchmarks/running.md), then set "
-        "capacity_class to 100m"
+        "one; the 100m class runs, one per memory authority, on the reference shape "
+        "(docs/benchmarks/running.md), then set capacity_class to 100m"
     )
     # Above 100m too: the class it fits is not built.
     observed.class_vectors = 150_000_000

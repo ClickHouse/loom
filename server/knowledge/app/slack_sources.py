@@ -74,6 +74,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateOutput,
 )
 from server.knowledge.app import (
+    collection_wide_ack,
     mirrors,
     source_controls,
     source_gates,
@@ -441,7 +442,7 @@ def _by(rules: Sequence[Rule]) -> str:
 async def _auth(credential: str) -> slack.SlackAuth:
     """The token's auth.test, a refusal answered as a probe's (CREDENTIAL_REFUSED,
     SOURCE_UNREACHABLE)."""
-    with source_ops._store_refusals():
+    with source_ops.store_refusals():
         try:
             return await slack.auth_test(slack.parse_credential(credential))
         except slack.VendorError as e:
@@ -582,7 +583,7 @@ async def probe_for_add(
     private channels (`private`) checks its token's private scopes and refuses a channel
     that is not private."""
     channels = channel_items(items)
-    with source_ops._store_refusals():
+    with source_ops.store_refusals():
         found = await source_probes.probe("slack", {}, credential, items=channels, private=private)
     require_channels_readable(found, [i["id"] for i in channels])
     config = {"backfill_days": backfill_days, "team_id": found.found_config["team_id"]}
@@ -1264,7 +1265,7 @@ async def _change(
         return change
     probed = new + [{"type": "channel", "id": i} for i in again]
     credential = source_ops._stored_credential(src)
-    with source_ops._store_refusals():
+    with source_ops.store_refusals():
         found = await source_probes.probe(
             "slack", config, credential, items=probed, private=domain.private_slack(src)
         )
@@ -1470,7 +1471,8 @@ async def _write(
     its config copy, and asks for a full pass when it moves a channel's read floor down. A
     changed propose item asks for a turn as the follow item does, and a removed one
     clears its state; the follow keys the propose item reads too stay while it is held
-    (`slack_follow.cleared_state`)."""
+    (`slack_follow.cleared_state`). An acknowledged source whose added channels name a new
+    root is stamped due (`collection_wide_ack.regrown`)."""
     async with source_ops.sources_lease(src.org, src.namespace):
         # The probe ran outside the lease: what it checked holds only for the source as
         # it was read, so a source another change moved meanwhile is retried.
@@ -1498,6 +1500,8 @@ async def _write(
             # Set on the options as they are now, as a switch is.
             options = {**fresh.kind_options, **change.options}
             updated = dataclasses.replace(updated, kind_options=options)
+        # A channel added to an acknowledged source widens what every reader reads.
+        updated = collection_wide_ack.regrown(fresh, updated)
         columns = ("items", "config", "mine_decisions", "repo", "kind_options")
         if any(getattr(updated, c) != getattr(fresh, c) for c in columns):
             # A slack source's credential never moves column: every other one is carried.

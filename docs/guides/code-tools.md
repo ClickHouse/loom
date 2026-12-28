@@ -270,6 +270,23 @@ For example, a question can name `send_batch` and describe the packet
 encoder it calls. If several pairs match, use live search. The extra
 read and response bytes apply only when you ask for links.
 
+A fresh listing can omit all requested links if the graph read times out.
+For a complete Python listing of at most 1 MiB, the source catalog can
+still check a call between two modules in the same package. It checks the
+indexed declarations, the import and how the caller uses the result.
+For example, a caller can check a sequence before recording a type error
+or pass a converted value to a form encoder. The check uses the checkout
+you supplied and adds no links to the catalog. An explicit empty list,
+partial link data or a directory filter disables this check.
+
+These are static locations. The client does not run the package. It
+checks direct imports and visible base classes, including simple aliases.
+A class decorator or an explicit metaclass on the class or a visible base
+rules out a match. So can a direct write such as `setattr(self, key, value)`
+or an assignment that gives another name to `self.__dict__`. This check
+cannot follow arbitrary aliases, generated classes or changes at runtime.
+Use live search when the client cannot establish the call.
+
 In a JavaScript or TypeScript listing, the same option can also locate a
 nested function by its enclosing name. For example, if `factory` declares
 `readFrame`, try `catalog.shortlist("factory.readFrame", expected_commit=sha)`.
@@ -516,6 +533,25 @@ optional root and a fallback directory. The caller must join the root
 with the queue label when the root is present and use the fallback
 when it is `None`. The check skips helpers with more than 128 statements,
 direct aliases or repeated tests on the same expression.
+
+In a Python-only catalog with `include_links=True`, describe the trailing
+delimiter and whether the query or fragment is missing or empty.
+For example, “A trailing hash
+sign remains in the URL with no values. How does the parser distinguish
+an empty fragment from a missing one, and where does that difference
+affect the bytes returned for the URL?” The client checks how the
+parser preserves a missing value and how a method adds the delimiter
+before encoding. The catalog must contain just one eligible call from
+a constructor to a function whose name includes `parse`. The function must
+be in a different file. The constructor must store its result in an
+instance attribute. For a constructor that parses only strings, the
+suggestion applies to the string branch. Other branches may copy an
+existing value. The parser must return a `NamedTuple` defined in its
+module. When the parser reads keyword options, the constructor must
+forward them. The client checks direct writes and simple comparisons
+against literal keys. A nested check that rejects a key or a bulk
+update can prevent a suggestion. Inspect the source for computed keys,
+changes in helpers and the values passed at runtime.
 
 For a Python helper that returns an argument to a second call, name
 the input and both operations. For example, “The thumbnail image looks

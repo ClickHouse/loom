@@ -35,24 +35,27 @@ deleted (`store.delete_superseded`).
 
 Then the source's current listings are read back whole, grouped by address, in one
 streamed statement (`store.current_addresses`), and the wait of each item they do not
-hold is dropped. An item only one presenter lists, or one the kind reports private to
-one person, is held back unstored unless the source offers the single-presenter opt-in
-and that presenter took it. Every other item's presenter set is interned
-(`store.write_sets`) before any copy names it. Every stored copy's list is then brought,
-with no embedding and only where it changed, to its item's set, or to unread, which
-admits nobody, while no current listing holds the item or holds it only held back; a
-copy whose revision changed takes only what its stored list and its set both admit
-until its fetch writes the set. Only then is each listed item synced as the kind's sync
-syncs it (`sync.sync_item`): a copy at the listed revision is skipped unless it is not
-searchable, marked to be fetched again or read too soon after its revision for the kind
-(`ListingAdapter.refetch`), and every other item is fetched once, through the first
-presenter that listed it, and written as the kind's sync writes it, with what its
-composition left out, so the pass's bound stops fetches and never a list. A pass whose
-fetches all ran retires every copy no current listing holds, or holds only held back:
-every copy once nobody presents. A listing of nothing where the last one listed items
-fails and stays out of the current listings, so it retires nothing. The presenter rows
-are written under the namespace's sources lease, each only when no present or stop wrote
-it since the pass read it, so a person's own act always wins.
+hold is dropped. An item a collection-wide source of the same upstream holds in the
+source's own collection is covered (`source_covering.cover_for`): it is not stored, a
+copy stored before is retired, and the pass counts it. An item only one presenter lists,
+or one the kind reports private to one person, is held back unstored unless the source
+offers the single-presenter opt-in and that presenter took it. Every other item's
+presenter set is interned (`store.write_sets`) before any copy names it. Every stored
+copy's list is then brought, with no embedding and only where it changed, to its item's
+set, or to unread, which admits nobody, while no current listing holds the item or holds
+it only held back or covered; a copy whose revision changed takes only what its stored
+list and its set both admit until its fetch writes the set. Only then is each listed item
+synced as the kind's sync syncs it (`sync.sync_item`): a copy at the listed revision is
+skipped unless it is not searchable, marked to be fetched again or read too soon after
+its revision for the kind (`ListingAdapter.refetch`), and every other item is fetched
+once, through the first presenter that listed it, and written as the kind's sync writes
+it, with what its composition left out, so the pass's bound stops fetches and never a
+list. A pass whose fetches all ran retires every copy no current listing holds, or holds
+only held back or covered: every copy once nobody presents. A listing of nothing where
+the last one listed items fails and stays out of the current listings, so it retires
+nothing. The presenter rows are written under the namespace's sources lease, each only
+when no present or stop wrote it since the pass read it, so a person's own act always
+wins.
 """
 
 from __future__ import annotations
@@ -83,6 +86,7 @@ from server.knowledge.app import (
     native_write,
     observed_cadence,
     presenters,
+    source_covering,
     source_draw,
 )
 from server.knowledge.app import source_sync as sync
@@ -95,6 +99,7 @@ from server.knowledge.domain.kinds import ListedItem, NativeDocument
 from server.knowledge.domain.sources import KnowledgeSource, is_observed, stored_uri
 from server.knowledge.store import presenters as store
 from server.observability import metrics, metrics_gauges
+from server.settings import settings
 
 log = logging.getLogger(__name__)
 
@@ -116,9 +121,23 @@ KIND_STATE: Final = "observed_listing"
 STANDINGS_FROM: Final = "standings_from"
 
 
-# A source's in-process listing record is published while a pass recorded it within
-# this many sync intervals; a removed source drops out after it.
-_RECORD_INTERVALS: Final = 3
+# While this process runs a source's turns, the source's listing record stays published
+# through passes that hold the source's turns or skip it, for this many sync gaps (a pass
+# and the interval after it, `_record_window_s`); a source the process no longer turns
+# (removed, paused, or mirrored on a process without the deployment lease) drops out at the
+# next publication.
+_RECORD_PASSES: Final = 3  # not a setting: counted in sync passes, whose length an operator sets
+
+
+def _record_window_s() -> int:
+    """Seconds a source's listing record stays published while this process runs its
+    turns: `_RECORD_PASSES` times the sum of knowledge_source_sync_interval_seconds and
+    knowledge_source_sync_max_pass_seconds."""
+    gap = (
+        settings.knowledge_source_sync_interval_seconds
+        + settings.knowledge_source_sync_max_pass_seconds
+    )
+    return _RECORD_PASSES * gap
 
 
 def _due(row: store.PresenterRow, cadence_s: int, now: datetime) -> bool:
@@ -168,6 +187,8 @@ class _Pass:
     rows: dict[str, store.PresenterRow]
     listing: PassBudget
     standings_from: int = 0
+    # What decides the items a collection-wide copy covers; None covers none.
+    cover: source_covering.Cover | None = None
     standing: dict[str, bool | None] = field(default_factory=dict)
     accesses: dict[str, CheckedAccess | None] = field(default_factory=dict)
     ended: Counter[str] = field(default_factory=Counter)
@@ -220,7 +241,8 @@ ROLLOUT_NOTE: Final = "listing waits until every Loom process runs this version"
 
 async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> sync.TurnResult:
     """An observed source's sync turn: its listing pass, run in its namespace's mirror
-    (`run_pass`), from where the last pass's standings reads stopped. `state` is the
+    (`run_pass`), from where the last pass's standings reads stopped, with the items it
+    left to a collection-wide copy counted (`source_covering.COVERED_KEY`). `state` is the
     namespace row, which holds only its sync request; the turn's own state is under the
     mirror. While not every live process runs `observed.LISTING_MIGRATION`, the turn
     lists nothing and ends incomplete with ROLLOUT_NOTE: a process whose erasure knows
@@ -236,7 +258,10 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
             result.complete = False
             mirror_turn.note(result, ROLLOUT_NOTE)
             return result
-        await run_pass(src, run, result, standings_from=_standings_from(detail))
+        cover = await source_covering.cover_for(src, detail)
+        await run_pass(src, run, result, standings_from=_standings_from(detail), cover=cover)
+        if cover is not None:
+            result.kind_state[source_covering.COVERED_KEY] = cover.covered
     return result
 
 
@@ -249,16 +274,22 @@ def _standings_from(detail: Mapping[str, Any]) -> int:
 
 
 async def run_pass(
-    src: KnowledgeSource, run: sync.Pass, result: sync.TurnResult, *, standings_from: int = 0
+    src: KnowledgeSource,
+    run: sync.Pass,
+    result: sync.TurnResult,
+    *,
+    standings_from: int = 0,
+    cover: source_covering.Cover | None = None,
 ) -> None:
     """One listing pass of the observed `src`, which names its mirror: admit, list, store
     and retire (the module's docstring), recording what it did in `result`; the standings
-    of the presenters whose listing is not due are read from `standings_from` on."""
+    of the presenters whose listing is not due are read from `standings_from` on, and
+    `cover` decides the items a collection-wide copy covers (None covers none)."""
     adapter = observed_cadence.adapter_for(src)
     # What the copies this pass writes left out, by type: replaced each pass.
     result.kind_state[SKIPPED_BLOCKS] = {}
     rows = {r.person: r for r in await store.source_rows(src.org, src.source_id)}
-    p = _Pass(src, adapter, run, result, rows, _listing_part(run), standings_from)
+    p = _Pass(src, adapter, run, result, rows, _listing_part(run), standings_from, cover)
     copies = await sync.stored_copies_with_room(src, result)
     recorded = max(
         (r.listing_requests for r in rows.values() if observed.joined(r.state)), default=0
@@ -561,13 +592,14 @@ class _Counts:
 
 async def _store_current(p: _Pass, copies: Mapping[str, dict[str, str]]) -> _Counts:
     """Store what the source's current listings hold, read once
-    (`store.current_addresses`): drop the wait of every item none holds, intern the sets
-    of the items not held back, bring every stored copy's list to its item's set
-    (`_Plan`), sync each listed item (`_sync_listed`), then retire every stored copy the
-    listings do not hold. Every list is written before any fetch, whatever the fetches
-    meet: a fetch the pass's bound or a hold refuses stops the syncing alone, and leaves
-    the retirements to a later pass. `copies`: the searchable stored copies by item id.
-    The counts of what each presenter's listing holds."""
+    (`store.current_addresses`): drop the wait of every item none holds, leave the items
+    a collection-wide copy covers (`_uncovered`), intern the sets of the others not held
+    back, bring every stored copy's list to its item's set (`_Plan`), sync each listed
+    item (`_sync_listed`), then retire every stored copy the listings do not hold. Every
+    list is written before any fetch, whatever the fetches meet: a fetch the pass's bound
+    or a hold refuses stops the syncing alone, and leaves the retirements to a later pass.
+    `copies`: the searchable stored copies by item id. The counts of what each
+    presenter's listing holds."""
     counts = _Counts()
     current = await store.current_addresses(p.src.org, p.src.source_id)
     p.result.documents_seen = len(current)
@@ -575,7 +607,8 @@ async def _store_current(p: _Pass, copies: Mapping[str, dict[str, str]]) -> _Cou
     listed_ids = {p.adapter.item_id(a.address) for a in current}
     p.result.waits = {k: v for k, v in p.result.waits.items() if k in listed_ids}
     offered = observed.single_presenter_offered(p.src)
-    kept = [a for a in current if not _held_back(p, a, counts, offered=offered)]
+    uncovered = await _uncovered(p, current)
+    kept = [a for a in uncovered if not _held_back(p, a, counts, offered=offered)]
     sets = {a.set_id: a.presenters for a in kept}
     for step in itertools.batched(sets.items(), SETS_PER_STEP):
         await _interned(p, dict(step))
@@ -653,6 +686,26 @@ async def _synced(p: _Pass, plan: _Plan, copies: Mapping[str, dict[str, str]]) -
         if not await _sync_listed(p, a, uri, target, copies):
             return False
     return True
+
+
+async def _uncovered(
+    p: _Pass, current: Sequence[observed.ListedAddress]
+) -> list[observed.ListedAddress]:
+    """The addresses of `current` no collection-wide copy covers, decided a page at a time
+    before any is held back (`Cover.prefetch`): a covered item is counted and not stored,
+    and, since it joins no stored item, a copy stored before is retired with the absent
+    ones."""
+    if p.cover is None or not current:
+        return list(current)
+    uris = {a.address: stored_uri(p.src, a.address) for a in current}
+    await p.cover.prefetch(uris.values())
+    kept: list[observed.ListedAddress] = []
+    for a in current:
+        if await p.cover.covers(uris[a.address]):
+            p.cover.leave("")  # its stored copy is retired with the absent ones
+        else:
+            kept.append(a)
+    return kept
 
 
 async def _gone(_item_id: str) -> bool:
@@ -894,24 +947,27 @@ def _record(p: _Pass) -> None:
     )
 
 
-def publish(active: Sequence[KnowledgeSource]) -> None:
+def publish(running: Sequence[KnowledgeSource]) -> None:
     """Publish the observed sources' gauges from what their turns in this process
-    recorded, for those still among `active`: presenters by state and the largest share
-    of stale presenters, by kind; and add the listing requests recorded since the last
-    publication. A source no turn recorded within a few intervals drops out."""
-    live = {s.source_id for s in active if is_observed(s)}
-    oldest = time.time() - _RECORD_INTERVALS * observed_cadence.cadence_floor_s()
-    for source_id in [k for k, r in _recorded.items() if k not in live or r.at < oldest]:
-        _recorded.pop(source_id, None)
+    recorded, for those among `running`, the sources whose turns this process runs:
+    presenters by state and the largest share of stale presenters, by kind; and add the
+    listing requests recorded since the last publication, those of a source that drops
+    out included. A source outside `running`, or whose record is older than
+    `_record_window_s`, drops out."""
+    live = {s.source_id for s in running if is_observed(s)}
+    oldest = time.time() - _record_window_s()
     states: dict[tuple[str, str], int] = Counter()
     stale: dict[str, float] = {}
     for source_id, r in list(_recorded.items()):
+        if r.requests:
+            metrics.record_observed_listing_requests(r.kind, r.requests)
+        if source_id not in live or r.at < oldest:
+            del _recorded[source_id]
+            continue
+        _recorded[source_id] = dataclasses.replace(r, requests=0)
         for state, n in r.states.items():
             states[(r.kind, state)] += n
         stale[r.kind] = max(stale.get(r.kind, 0.0), r.stale_ratio)
-        if r.requests:
-            metrics.record_observed_listing_requests(r.kind, r.requests)
-            _recorded[source_id] = dataclasses.replace(r, requests=0)
     metrics_gauges.set_observed_presenters(dict(states), stale)
 
 

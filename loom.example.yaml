@@ -5069,7 +5069,10 @@ settings:
 
   # Seconds between sync passes while there are sources. Also the hold: a turn a sync
   # request started that wrote and retired nothing keeps a change notification from
-  # starting the source's next turn for this long. [restart]
+  # starting the source's next turn for this long. A github source lists each selected
+  # board at every turn of a pass, and at a turn a hint or a sync request starts once
+  # the board's last listing is this old; board listings share the installation's
+  # GraphQL budget with its comment and pull request reads. [restart]
   # knowledge_source_sync_interval_seconds: 900
 
   # A source is behind once its last sync is older than its sync interval times this
@@ -5091,10 +5094,10 @@ settings:
   # extraction and 30 for its writes before the deadline. [restart]
   # knowledge_source_sync_max_pass_seconds: 600
 
-  # The smallest page a source's listing asks for after a page failed with a server
-  # error or no answer, or, in a GitHub listing, with a body that is not JSON, or, in a
-  # source worker's mapped listing, with an answer too large to read; at this size a
-  # failing page is asked again at the same size. [live]
+  # The smallest page a source's listing asks for after a page failed (a server error or
+  # no answer; in a GitHub listing also a body that is not JSON; in a source worker's
+  # mapped listing also an answer too large to read); at this size a failing page is
+  # asked again at the same size. [live]
   # knowledge_page_size_floor: 1
 
   # Times one failing listing page is asked again, each at half the size before and
@@ -8105,9 +8108,10 @@ settings:
   # tenant_max_concurrent_held: 256
 
   # Share of each per-process pool (request and held slots, body bytes, uploads,
-  # ClickHouse slots) that only orgs holding at most an eighth of that share may take; a
-  # Postgres web process adds 2 such connections beside pg_pool_max_size. 0 = none.
-  # [live]
+  # ClickHouse and document bucket slots, and the pools listed with them in
+  # docs/architecture/failure-and-recovery.md) that only orgs holding at most an eighth
+  # of that share may take; a Postgres web process adds 2 such connections beside
+  # pg_pool_max_size. 0 = none. [live]
   # tenant_pool_reserve: 0.0
 
   # The rate of an upstream budget with no declared, header or learned limit, requests a

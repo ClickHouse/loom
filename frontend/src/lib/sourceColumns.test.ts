@@ -92,7 +92,7 @@ describe("a source's list columns", () => {
     });
     expect(columns.mode).toBe("index");
     expect(columns.progress).toBe("1,200 of ~3,000 documents so far");
-    expect(columns.who_reads).toBe("Per provider permissions");
+    expect(columns.who_reads).toBe("Per item");
   });
 
   // Fails when a source with one data set does not show the rung it is read at, or one
@@ -247,15 +247,33 @@ describe("a source's list columns", () => {
   });
 
   it.each([
-    ["collection_wide", "Everyone here"],
-    ["owner_only", "Its owner"],
-    ["current_team_access", "Its owner and linked members"],
-    ["presenters_listed", "Presenters who can open it"],
+    ["collection_wide", "Collection-wide"],
+    ["owner_only", "Own account"],
+    ["current_team_access", "Own account"],
+    ["presenters_listed", "Observed"],
     ["unavailable", "Nobody for now"],
     ["toString", "—"],
   ])("word who reads a %s source in a few words", (reader_policy, words) => {
     const access_rule = { reader_policy, reason: "", stores_copy: true, later_matches: false, limits: [] };
     expect(text({ ...SOURCE, access_rule }).who_reads).toBe(words);
+  });
+
+  // Fails when a collection-wide source a person acknowledged does not name the readers
+  // it counted and when, as the source card does.
+  it("word an acknowledged collection-wide source with its readers and date", () => {
+    const at = "2026-12-01T09:30:00Z";
+    const access_rule = {
+      reader_policy: "collection_wide",
+      reason: "",
+      stores_copy: true,
+      later_matches: true,
+      limits: [],
+      reader_count: 12,
+      acknowledged_at: at,
+    };
+    expect(text({ ...SOURCE, access_rule }).who_reads).toBe(
+      `Collection-wide · 12 readers · acknowledged ${listTimeTitle(at)}`,
+    );
   });
 
   // Fails when a reader who administers nothing sees a Rate column the server answers

@@ -2133,7 +2133,56 @@ nothing, does not wait ([rolling upgrades](../architecture/rolling-upgrades.md),
 source with its documents while this release serves: an older build cannot read its
 `access`.
 
+## Conflict resolver handover
+
+This step applies when moving from a build that leaves two sessions of one key linked
+after **Allow both** to one that removes both links. A resolver that still depends on
+those links can reopen the comparison or retire a memory the reviewer kept. The
+[full stop from 1.4](#the-full-stop-from-14) already drains those workers.
+
+Before rolling the first replica, pause `conflicts.resolve` and `conflicts.bulk_accept`
+over HTTP and MCP on every deployment sharing the stores. Wait for admitted calls to
+finish. Replace all processes that can run the resolver, including standby workers and
+combined servers. Let their in-flight passes finish and verify the old processes have
+exited. The schema version can stay the same, so a new replica reporting ready does
+not prove that the old leader stopped. Resume decisions once only the new build
+handles them and can run the resolver. If the calls cannot be isolated, stop all old
+processes before starting the new build.
+
+For a rollback after any such decision, drain decisions and resolver passes again.
+Keep `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED=false` on every older process that can run
+the worker until a build that recognises the decision takes over. A combined server
+with that setting also stops queuing new writes for the resolver. If those checks must
+continue, roll forward with the corrected resolver.
+
+## Collection-wide acknowledgements
+
+Migration 514 marks the first release that keeps a person's acknowledgement of a source
+read by every reader of its collection ([acknowledging a collection-wide
+source](../features/knowledge.md#acknowledging-a-collection-wide-source)). Until every
+live replica runs it, an add or assignment that needs one and carries no valid hash is
+stored with the acknowledgement due and `applied` naming it, except a shared `notion` add
+that names no path, which is refused 422 `permission_path_missing` ([a shared page
+store's paths](../features/knowledge.md#a-shared-page-stores-paths)); no grant is checked
+or stamped, and no join turns into a request; from then on a person's add needs the hash
+its dry run answered, and a grant that adds readers past a source's count is renewed in
+its own confirm. An older replica names `collection_wide_ack` and `upstream_rights` in
+`ignored_args`, and would run a grant's `dry_run` for real, so the dashboard sends that
+only after this release refused the grant ([rolling
+upgrades](../architecture/rolling-upgrades.md), rule 1044). No step is needed. Sources
+added before the upgrade keep no acknowledgement and are not refused: an admin
+acknowledges one with **Renew** on its card, or
+`loom knowledge source update --namespace <ns> --name <source> --dry-run`, then
+`--collection-wide-ack` with the printed hash. A rollback leaves the acknowledgements in
+each source's options until an older build rewrites the source, which drops them from a
+source holding its own credential, and from a worker source on an assignment that changes
+it. Such a source reads as never acknowledged, a worker source as `declaration_due`, until
+its admin declares and renews it after the next upgrade.
+
 ## Upgrade procedure
+
+Before replacing replicas, check whether the
+[conflict resolver handover](#conflict-resolver-handover) applies.
 
 Upgrading to the first release after 1.4 does not roll: it is
 [a full stop](#the-full-stop-from-14), which replaces the deploy of steps 3 and 4.
@@ -3774,6 +3823,9 @@ change no row: each of these steps is a person's call through an operation, with
 audit.
 
 ## Rollback
+
+For a build that still needs both links to recognise **Allow both**, follow the
+[conflict resolver handover](#conflict-resolver-handover) before restarting workers.
 
 From the first release after 1.4 back to 1.4, roll back as
 [the full stop](#the-full-stop-from-14) says: restore the backup taken during the stop.

@@ -20,7 +20,7 @@ from datetime import datetime
 from typing import Any, Final
 
 from server.core import ch
-from server.core.ch_writes import quorum_async_insert_settings
+from server.core.ch_writes import quorum_async_insert_settings, read_acknowledged
 from server.settings import settings
 
 TABLE: Final = "loom.content_batch_logs"
@@ -142,15 +142,8 @@ async def newest_below(
     client: ch.CHClient, org_id: int, ns_id: int, bucket: int, below: int
 ) -> Log | None:
     """The bucket's newest row below head version `below`, read so it sees every row a
-    writer was acknowledged: under sequential consistency on SharedMergeTree, after the
-    replica read fetched every part on ReplicatedMergeTree, where quorum inserts made in
-    parallel give no sequentially consistent read."""
-    found, _ = await engine(client)
-    extra: dict[str, Any] = {}
-    if found.startswith("Replicated"):
-        await client.execute(f"SYSTEM SYNC REPLICA {TABLE} LIGHTWEIGHT")
-    else:
-        extra = {"select_sequential_consistency": 1}
+    writer was acknowledged (`ch_writes.read_acknowledged`)."""
+    extra = await read_acknowledged(client, TABLE)
     rows = await client.query_all(
         _NEWEST_BELOW,
         {"org_id": org_id, "ns_id": ns_id, "bucket": bucket, "below": below},

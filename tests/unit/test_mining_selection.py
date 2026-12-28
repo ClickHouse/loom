@@ -43,7 +43,7 @@ from tests.unit.test_decision_mining_pass import NOW, _known, _World
 from tests.unit.test_decision_mining_pass import NS as HOME
 from tests.unit.test_decision_mining_pass import ORG as MINED_ORG
 from tests.unit.test_decision_mining_pass import world as world  # the fixture
-from tests.unit.test_knowledge_sources import ATTESTED, FOLDER, NS, ORG, _Governed, _Store
+from tests.unit.test_knowledge_sources import ACK, ATTESTED, FOLDER, NS, ORG, _Governed, _Store
 from tests.unit.test_knowledge_sources import _add as add_input
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
 from tests.unit.test_knowledge_sources import governed as governed  # the fixture
@@ -420,8 +420,13 @@ def test_an_assigned_source_sets_its_switch_and_options_together(
 # --- knowledge.source.add ---
 
 
-# A page store source: never rolling, so it may mine.
-PAGES = {"kind": "notion", "config": {"page_ids": ["01234567-89ab-cdef-0123-456789abcdef"]}}
+# A page store source: never rolling, so it may mine. Its permission path is an
+# acknowledgement, which a call no person sends stores due.
+PAGES = {
+    "kind": "notion",
+    "config": {"page_ids": ["01234567-89ab-cdef-0123-456789abcdef"]},
+    "collection_wide_ack": ACK,
+}
 
 
 def _add(**kw: Any) -> Any:

@@ -6,9 +6,9 @@ source is registered in. To a caller whose access there does not include the cla
 item holds under it, at any revision, in every content field of the answer
 (`server.operations.content`). A model nested in an answer that names another item (a
 link's node, a replacing document) is masked by that item's values, a link's edge by the
-values of the items it records, its two ends, every other item the link found at its other
-end's address and every item that asserts the link, taken together, and a derived link's
-`projected` by the item it was read from, the link's end.
+values of the items it records, its two ends, every other item the link found at the
+address of either end and every item that asserts the link, taken together, and a derived
+link's `projected` by the item it was read from, the link's end.
 A mirrored copy is masked as its namespace's, a derived shadow as its target's. Masking
 runs before the answer is built, so nothing recorded from an answer holds a hidden value. A
 read whose masking cannot be decided refuses (`FieldClassesUnavailable`); the answer of a
@@ -675,8 +675,8 @@ async def mask_document(org: str, out: KnowledgeGetOutput, stored: Item) -> None
 async def mask_graph(org: str, out: KnowledgeGetOutput) -> None:
     """Mask the graph of an answer of several documents, whose items are masked as each is
     read: each node by its own item, and each edge once, by the items it records
-    (`GraphEdge._masked_under`: its two ends, every other item its link found at its
-    other end's address and every item that asserts its link) joined (`_Walk.joined`),
+    (`GraphEdge._masked_under`: its two ends, every other item its link found at the
+    address of either end and every item that asserts its link) joined (`_Walk.joined`),
     but a derived link's `projected` by the item stored where it was read from
     (`_Walk.values_of`). The values of the nodes' and the edges' items come from one
     read."""

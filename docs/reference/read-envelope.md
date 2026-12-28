@@ -402,6 +402,9 @@ not finish inside the fan-out's deadline. Except for a symbol-shaped question or
 refused `pattern`, the count is a lower bound on what the search would have read there
 whenever the vector leg would fill its pool of 200, and otherwise for a search without
 `expand` ([audiences and code](../architecture/sharing.md#audiences-and-code)).
+A `live.query` reply also counts one under `audience` for each `live` part of a composite
+call that the audience cut
+([running a composite read](../features/knowledge.md#running-a-composite-read)).
 
 `label` counts the rows of a namespace's derived shadow that a read under an audience
 left out for their label: one that names a namespace the caller reads and the audience
@@ -447,15 +450,22 @@ caller nothing:
 | `namespace` | The collection that holds it, which the caller reads.                                                    |
 | `link`      | `connect_to_read` only: the dashboard's Connected accounts page for the source's kind. Absent otherwise. |
 
+`connect_to_read` names each observed source in a collection the search reads that the
+caller's person does not present to, and only for a person's own sign-in session or a
+token that reads as the person who minted it: a bot, a service token, a delegated call
+and one acting for someone else get no such note.
+
 A note carries no item of the source, no title and no count, and a source is listed once
 per reason. Either list makes the answer incomplete. `recheck_unavailable` names only hits
 the answer serves: each was admitted by its stored access list and is served as last
 synced, so it leaves `complete` alone, and a hit the recheck found the caller can no
-longer read is dropped with no trace in coverage. An answer served from several searches
-follows one rule per search. Under a code scope, `search.query` and `knowledge.search`
-carry the notes of the scoped repository's search beside the base search's whenever the
-repository search answered, whether or not one of its hits is served, so a repository
-source the caller must connect to read is named even when that search found nothing.
+longer read is dropped with no trace in coverage. A hit of an observed source in one of
+the first `rechecked` places is always named: no credential of the source rechecks it. An
+answer served from several searches follows one rule per search. Under a code scope,
+`search.query` and `knowledge.search` carry the notes of the scoped repository's search
+beside the base search's whenever the repository search answered, whether or not one of
+its hits is served, so a repository source the caller must connect to read is named even
+when that search found nothing.
 With `glossary`, `knowledge.search` carries the notes of the glossary's pass beside the
 ordinary search's once a passage of the pass is served.
 

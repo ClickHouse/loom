@@ -5,8 +5,9 @@ presenters, and who reads an observed source's copies.
 A defect these fail on: a stopped row or a state this build does not know counted toward
 the cap, a renumbered migration the add's fleet gate would wait on, an access word the
 contract does not name, an observed source read by the whole namespace or served with
-mirrored sources off, and its rows in the mirror keyed by its name, which a source added
-again under it would share.
+mirrored sources off, its rule silent on the items held until one presenter opts in or
+on a listing its kind's live verdict does not prove complete, and its rows in the mirror
+keyed by its name, which a source added again under it would share.
 """
 
 from __future__ import annotations
@@ -16,10 +17,14 @@ import hashlib
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
+
+import pytest
 
 from server.knowledge.domain import observed
 from server.knowledge.domain import sources as domain
+from server.knowledge.domain.native_proof import NativePersonListing
 from server.knowledge.domain.source_contract import ACCESS_WORDS
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
@@ -89,6 +94,30 @@ def test_an_observed_source_is_read_by_its_listing_presenters() -> None:
     assert domain.has_home(homed) and domain.home(homed)[0] == "support.mirror"
 
 
+@pytest.mark.parametrize(
+    ("verdict", "limits"),
+    [
+        (None, (domain.LIMIT_ENUMERATION_INCOMPLETE, domain.LIMIT_SINGLE_PRESENTER_ITEMS_HELD)),
+        (
+            NativePersonListing(proven=True, reason="", enumeration_complete=False),
+            (domain.LIMIT_ENUMERATION_INCOMPLETE, domain.LIMIT_SINGLE_PRESENTER_ITEMS_HELD),
+        ),
+        (
+            NativePersonListing(proven=True, reason="", enumeration_complete=True),
+            (domain.LIMIT_SINGLE_PRESENTER_ITEMS_HELD,),
+        ),
+    ],
+    ids=["no_verdict", "incomplete", "complete"],
+)
+def test_an_observed_rule_states_its_limits(
+    monkeypatch: pytest.MonkeyPatch, verdict: NativePersonListing | None, limits: tuple[str, ...]
+) -> None:
+    kinds = {} if verdict is None else {"notion": verdict}
+    monkeypatch.setattr(domain, "NATIVE_PERSON_LISTING", MappingProxyType(kinds))
+    assert _rule().limits == limits
+    assert _rule(mirrors_on=False).limits == ()
+
+
 def test_an_observed_source_is_read_by_nobody_with_mirrored_sources_off_or_no_sign_in() -> None:
     off = _rule(mirrors_on=False)
     assert (off.reader_policy, off.reason) == (
@@ -150,13 +179,17 @@ def test_a_presenter_set_has_one_id_whatever_the_order_of_its_members() -> None:
 
 def test_a_presenter_admits_only_while_presenting_with_a_fresh_complete_listing() -> None:
     """Fails when a waiting or stopped presenter, one with no complete listing, one past
-    the bound or one on a future clock admits."""
+    the bound, one past LISTING_BOUND_MAX_S under a longer bound or one on a future clock
+    admits."""
     assert observed.fresh(_Row(), 3600, NOW)
     assert not observed.fresh(_Row(state="waiting"), 3600, NOW)
     assert not observed.fresh(_Row(state="stopped"), 3600, NOW)
     assert not observed.fresh(_Row(complete_pass=""), 3600, NOW)
     assert not observed.fresh(_Row(last_complete_listing_at=NOW - timedelta(hours=2)), 3600, NOW)
     assert not observed.fresh(_Row(last_complete_listing_at=NOW + timedelta(minutes=1)), 3600, NOW)
+    week = observed.LISTING_BOUND_MAX_S
+    aged = _Row(last_complete_listing_at=NOW - timedelta(seconds=week + 60))
+    assert not observed.fresh(aged, 2 * week, NOW)
 
 
 def test_an_item_one_person_opens_is_held_back_unless_they_opted_in() -> None:
