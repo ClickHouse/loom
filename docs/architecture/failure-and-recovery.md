@@ -1804,7 +1804,8 @@ The gate passes on zero violations of these checks:
   writers stopped at the request counts zero once the deliveries drain. In the tables whose
   predicate has a time bound, since readers go on writing them, the census counts only rows
   recorded up to the second of the request. An erasure that failed at a step is followed
-  until recovery completes it, and one it abandons is a violation.
+  until recovery completes it, and one it abandons, or that has not completed when the
+  oracle runs, is a violation.
 - **No cross-org read.** Every result carries only its reader's org's sentinels. The leakage
   file `tests/integration/test_cross_principal_leakage.py` also runs whole against the
   replicated deployments, where a skip fails the gate.

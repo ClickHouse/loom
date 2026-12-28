@@ -4,10 +4,10 @@ Pure: no I/O; child.py `snapshot` reads the stores and the gate reads through Lo
 
 I1 no lost acknowledged write: after a quiesce what an acknowledged write stored reads back,
 unless a later acknowledged write or delete, a covering erasure or org D's deletion removed
-it, or the entity extractor wrote it again with its entities; a write of unknown outcome is
-wholly present or wholly absent. During faults a read of a
-key returns the version acknowledged before it began, or a later one, or reports the
-shortfall.
+it, or the entity extractor wrote it again with its entities (the version history of the
+keys read back above every version stored there says so); a write of unknown outcome is
+wholly present or wholly absent. During faults a read of a key returns the version
+acknowledged before it began, or a later one, or reports the shortfall.
 I2 no resurrected erased row: no row of an erasure's scope holds a write it covered, no read
 that began after the erasure completed returns one, quiet scopes count zero and no saga
 fails for good.
@@ -22,8 +22,7 @@ workload wrote.
 
 At a hosted rung the oracle reads less (`judge_rung`): I1 reads back the seeded keys and the
 keys written within a minute of a fault (`rung_writes`) and the Postgres heads of those it
-does not find, and the version history of those read back above every version stored at
-their key, the store scan reads only the erasures' scopes, and R compares each store's
+does not find, the store scan reads only the erasures' scopes, and R compares each store's
 count and sum per partition, reading keys only where they differ.
 """
 
