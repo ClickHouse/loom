@@ -62,8 +62,8 @@ CASES = [
     ("q", {}, ["q"], ["q", "q@x"]),
     # nor is the released person its owner
     ("admin", {"live": 2, "gone": 0}, ["admin", "admin", "admin@x"], []),
-    # verified aliases tie, unless another account holds the address (h@x, l's linked email);
-    # u's typed email it does not hold
+    # verified aliases tie, unless another person's account holds the address (h@x, l's
+    # linked email); u's typed email it does not hold
     (
         "al",
         {"al-ns": 2, "live": 2, "gone": 0},
@@ -72,9 +72,9 @@ CASES = [
     ),
     # a deactivated person's verified alias ties nobody
     ("dd", {}, ["dd"], ["dd", "dd@x"]),
-    # aliases only the person's own accounts hold tie: o, the handle of both, and o2@x,
+    # aliases only the person's own accounts hold tie: o@h, the handle of both, and o2@x,
     # the second's verified email, whose grant only the alias reaches from o@x
-    ("o@x", {"o-own": 2, "o-ns": 2}, ["o@x", "o", "o@x", "o", "o2@x"], []),
+    ("o@x", {"o-own": 2, "o-ns": 2}, ["o@x", "o@h", "o@x", "o2@x", "o@h"], []),
     # three rows, each read: a verified account, an unverified one, a release that kept m
     (
         "m",
@@ -117,10 +117,10 @@ def _accounts(org: str) -> list[dict[str, Any]]:
         # The persons of the aliases (`_aliases`): one active, one deactivated.
         account("al", "al", "al@x"),
         account("dd", "dd", "dd@x", active=False),
-        # One person's two accounts, the second's handle stored in capitals, whose own
-        # addresses are that person's aliases.
-        account("o1", "o", "o@x"),
-        account("o2", "O", "o2@x"),
+        # One person's two accounts, whose handle is an email address, the second's stored in
+        # capitals: the shared handle and the second's email are that person's aliases.
+        account("o1", "o@h", "o@x"),
+        account("o2", "O@H", "o2@x"),
     ]
 
 
@@ -134,8 +134,8 @@ def _aliases(org: str) -> list[tuple[str, str, str]]:
         ("al", "u@x", "verified"),
         ("al", _linked(org), "verified"),
         ("dd", "dd-old@x", "verified"),
-        ("o", "o", "verified"),
-        ("o", "o2@x", "verified"),
+        ("o@h", "o@h", "verified"),
+        ("o@h", "o2@x", "verified"),
     ]
 
 
@@ -168,7 +168,7 @@ def _grants(org: str) -> list[tuple[str, str, bool]]:
         ("al-pend", "al-pending@x", False),
         ("al-rm", "al-gone@x", False),
         ("dd-ns", "dd-old@x", False),
-        ("o-own", "o", False),
+        ("o-own", "o@h", False),
         ("o-ns", "o2@x", False),
     ]
     return shared + own + public + aliased
