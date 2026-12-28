@@ -25111,7 +25111,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       N wrote; no step is needed. `tests/unit/test_pin_keeps_source.py` checks N's side;
       the mixed-version gate does not check this rule.
 
-1007. **A failed call's `error` text reads a word's apostrophe as part of the word and
+1009. **A failed call's `error` text reads a word's apostrophe as part of the word and
       ends a line whose quote marks do not pair at its first mark** (no migration, no
       statement; the stored forms are `error` and `partial_error` in the `args` map of a
       failed call's row and of a worker pass's row of `loom.agent_events`, the error of
