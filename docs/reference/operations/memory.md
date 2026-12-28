@@ -499,6 +499,7 @@ Fetch many memory entries by key in one CH round-trip.
 | `results` | `dict[str, MemoryGetOutput]` | Named `results` (not `found`) to avoid colliding with the per-row `found: bool` inside MemoryGetOutput. |
 | `missing` | `list[str]` | Asked keys with no live row under this identity. |
 | `coverage` | `Coverage \| None` | What the answers for another time cover; only with a time field. |
+| `applied` | `list[Applied]` | The `include_per_item` entry of a read whose label scopes left out rows carrying per-item entries: a key whose row they left out is in `missing`, and `left_out` counts the documents of those rows the caller's per-item check admits. |
 
 ## `memory.bulk_set`
 
@@ -1057,6 +1058,22 @@ WHAT: Tombstone a memory by key (no undo: its value stays refused).
 | `dependents_tombstoned` | `int` | Consolidated summaries you can read built from this key (tag `src:<key>`): retired when none of their sources survive, else downgraded to `conflicted`. |
 | `dependents_downgraded` | `int` | Summaries you can read built from this key that keep a live source: set to `conflicted`. |
 
+## `memory.delete_unreadable`
+
+Delete a memory that reads for nobody, by its id, without reading its content.
+
+`POST /v1/memory.delete_unreadable` · not served over MCP · role `viewer` · idempotent · audited · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org. |
+| `namespace` | `str` | required | The namespace the worklist listed the memory in: its target, or the personal collection it was kept in. |
+| `memory_id` | `str` | required | The memory. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `deleted` | `bool` | True when the memory was deleted; false, with nothing changed, for a memory that is not there or that you may not delete. |
+
 ## `memory.delete_version`
 
 Tombstone one version of a key under this exact identity, or nothing when the row under it has moved on.
@@ -1249,6 +1266,7 @@ The raw chunks and session digests behind a namespace's memories, as portable ro
 | `next_cursor` | `str` | Pass as `cursor` for the next page; empty on the last page and always for digests. |
 | `held_high` | `int` | Chunks or digests of this page left out as 'high' (see `include_high`). |
 | `own` | `bool` | True when `edges` holds the caller's own rows alone, as `own` asked. |
+| `applied` | `list[Applied]` | The `include_per_item` entry of a page whose label scopes left out rows carrying per-item entries: `left_out` counts the documents of those rows the caller's per-item check admits. |
 
 ## `memory.exposure_summary`
 
@@ -1462,6 +1480,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `searched` | `str` | On `found: false`, one sentence that says where the read looked: the namespace asked and, for a caller who can have any, their private notes. |
 | `namespace` | `str` | The caller's own namespace, on a private note of theirs that answers for a key the namespace asked holds no row of; left out of any other answer. |
 | `coverage` | `Coverage \| None` | What the answer covers and what it may leave out: the past-time block on an answer to a request that sent a time field, else the memory read and what the request's audience withheld. |
+| `applied` | `list[Applied]` | The `include_per_item` entry when the request counts what it leaves out: a key whose row its label scope leaves out answers as one no row holds, and `left_out` counts the documents of such rows the caller's per-item check admits, 0 when… |
 | `unchanged` | `bool` | True when `if_version` matched the live row: id, version, type, class, `updated_at` and `pinned` below, no body. |
 | `memory_id` | `str` | Stable row id, surfaced so a key-recalled row can record an outcome without a second lookup. |
 | `value` | `dict[str, Any] \| list[Any] \| str \| int \| float \| bool \| None` | The stored value as written (text, object, list or scalar). |
@@ -1748,6 +1767,8 @@ Import items another memory system distilled, through every check a write makes.
 | `valid_to_written` | `int \| None` | Entries written with a `valid_to` (on a dry run, that would be). |
 | `skipped_protected` | `list[str]` | The keys of the entries refused with reason `memory_protected`: a person pinned or verified the memory they would change, and the namespace's `memory_protection` lets only a person change one. |
 | `labels_applied` | `int` | How many entries sent `labels` and had their label computed from them, on a dry run too; a server that does not take per-entry labels answers none. |
+| `chunked` | `int` | Entries written whose text runs past the excerpt their row is embedded by and whose verbatim chunks, which search reads, were stored, as a long memory.set value's are; on a dry run, those whose chunks would be. |
+| `clipped` | `int` | Of the `chunked` entries, those whose text runs past the chunk cap (LOOM_MEMORY_SET_CHUNK_MAX_CHUNKS): no search finds a passage past it. |
 
 ## `memory.import_curated`
 
@@ -1942,6 +1963,7 @@ The identity and key of every row memory.list serves with `include_superseded` a
 | --- | --- | --- |
 | `keys` | `list[MemoryKeyRef]` | The identity and key of every row memory.list serves with every identity at "*", `include_superseded` and `include_duplicates`, read by one statement, so the set is the namespace at one moment (memory.list reads a page at a time). |
 | `truncated` | `bool` | True when the namespace holds more than `limit` such rows. |
+| `applied` | `list[Applied]` | The `include_per_item` entry, as memory.list answers it: `left_out` counts the documents of the rows carrying per-item entries that the read's label scope leaves out and the caller's per-item check admits. |
 
 ## `memory.lineage`
 
@@ -2986,6 +3008,7 @@ Search the namespace's memories.
 | `private_results` | `list[_MemorySearchHit]` | Up to three of the caller's own private notes about the namespace, highest similarity first, each with `private: true`, its `namespace` (the caller's own) and `author`. |
 | `searched` | `str` | When no list above holds a hit, one sentence that says where the search looked: the namespaces, the caller's private notes if they can have any, and what it did not search in time. |
 | `coverage` | `Coverage \| None` | What the answer covers and may leave out: the memory leg, partly searched with the readable namespaces a limit left unread or the vector search of the question ended before at a tier, and one sentence. |
+| `applied` | `list[Applied]` | The `include_per_item` entry when the request counts what it leaves out: `left_out` counts the documents of the rows carrying per-item entries that its label scopes leave out and the caller's per-item check admits, 0 when none. |
 | `code_note` | `str` | What the search compared, of the `results` this output was built with: no code for an `unlinked` hit, and for any other `code_state` the repository as indexed, not the caller's checkout. '' when no hit names code. |
 | `reader_block` | `str` | render="reader" only: the results as memory.ask's prompt block would read them ("[date] [key] (type) excerpt", in its order), except that a hit with use guidance names its step after the key ("[date] [key] [use: &lt;step>] (type) excerpt")… |
 | `reader_instructions` | `str` | render="reader" only: the synthesizer instructions memory.ask pairs with `reader_block`, holding, when the block fences copied text, the sentence that says what its data markers mean before the abstention rule that ends them; empty… |

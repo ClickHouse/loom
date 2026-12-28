@@ -182,6 +182,7 @@ _write_label_declared_empty: Any = None
 _labels_derivation_skipped: Any = None
 _labels_per_item_checks: Any = None
 _labels_per_item_check_capped: Any = None
+_labels_items_gone: Any = None
 _write_token_run_excluded: Any = None
 _write_derivation_declared_complete: Any = None
 _write_derived_from_mirror: Any = None
@@ -1335,7 +1336,7 @@ def _init_run_instruments(meter: Any) -> None:
     global _run_reads_label_fallback, _write_derivation_missing, _write_label_declared_empty
     global _write_token_run_excluded, _write_derivation_declared_complete
     global _labels_derivation_skipped, _labels_per_item_checks, _labels_per_item_check_capped
-    global _write_derived_from_mirror
+    global _write_derived_from_mirror, _labels_items_gone
     # The parts of each run.progress call (its live state, its checks, its commits and pull
     # request), by whether they were applied: a rising share not applied means clients
     # report on runs that are closed, not theirs or without a repository, or past a run's
@@ -1471,6 +1472,13 @@ def _init_run_instruments(meter: Any) -> None:
     _labels_per_item_check_capped = meter.create_counter(
         name="loom.labels.per_item_check_capped",
         description="Per-item label sets a read condition refused past its item or set bound",
+        unit="1",
+    )
+    # Per-item label sets the label item upkeep found an item of gone from Loom (`gone`),
+    # and sets it had found so whose items each have a list again (`back`), by `change`.
+    _labels_items_gone = meter.create_counter(
+        name="loom.labels.items_gone",
+        description="Per-item label sets found carrying an item that left Loom, or back again",
         unit="1",
     )
     # Bot writes whose token run read namespaces the label leaves out because the write's
@@ -4726,6 +4734,17 @@ def count_label_per_item_check_capped(n: int) -> None:
         return
     try:
         _labels_per_item_check_capped.add(n)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def count_label_items_gone(change: str, n: int) -> None:
+    """Count `n` per-item label sets the label item upkeep found gone or back, by `change`."""
+    if _labels_items_gone is None or n <= 0:
+        return
+    try:
+        _labels_items_gone.add(n, attributes={"change": change})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

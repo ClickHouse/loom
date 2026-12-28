@@ -563,6 +563,11 @@ hidden value:
   replaced document, a mark's source) by that item's own values, under the namespace that
   stores it, and one that names the answer's own address by the values of the item the
   answer serves, a mirrored copy's for a copy;
+- a link's edge, in a graph and on a search hit, by the values of its two ends and of
+  every item that asserts the link, one of which stored its attributes, taken together,
+  each under the namespace that stores it: an attribute under a name hidden in any of them
+  reads `masked`, and its text is masked in one pass, so a value of one item inside a
+  longer value of another is replaced whole. A derived link's edge carries no attribute;
 - a derived link's `projected` values by the item they were read from, the link's end,
   under the namespace that stores it, wherever the path started: a field hidden there
   reads `["masked"]`. A derived link whose end's masking is not known serves no
@@ -631,8 +636,7 @@ the title of each document `governance.labelled_list` names (a listed row, a cit
 declared write) and a dry run of `governance.declassify` lists, the knowledge entries of a
 stack (`memory.stack`, and a context pack's), the passages a run's reliance record serves
 (`run.reliance`), the items a search links to its hits (`expand.links`: a node by its own
-item, an edge by the item the hit's links were read from and by each item that asserts
-it), and the live broker mask.
+item, an edge as a graph's), and the live broker mask.
 A stored live result is masked again on each page read, under the namespace each row is
 filed under, so a class revoked since the call that stored it is honoured. A synthesis
 masks each chunk, and the line a demoting mark leads a section with, before a model reads

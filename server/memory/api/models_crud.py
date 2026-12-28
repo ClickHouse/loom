@@ -89,6 +89,7 @@ from server.memory.domain.redaction_lineage import caller_redaction_reason
 from server.memory.domain.review_state import CallerReview
 from server.memory.domain.search_text import canonicalize_verb
 from server.memory.domain.sensitivity import Sensitivity
+from server.memory.domain.set_chunk_session import SetChunks
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
 from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
@@ -359,6 +360,11 @@ class MemoryGetOutput(
     # to a request that sent a time field, else the memory read and what the request's
     # audience withheld. Absent from an entry of a bulk read.
     coverage: Coverage | None = None
+    # The `include_per_item` entry when the request counts what it leaves out: a key whose
+    # row its label scope leaves out answers as one no row holds, and `left_out` counts the
+    # documents of such rows the caller's per-item check admits, 0 when none. Left out
+    # otherwise, and from an entry of a bulk read.
+    applied: list[Applied] = Field(default_factory=list, exclude_if=operator.not_)
     # True when `if_version` matched the live row: id, version, type, class, `updated_at`
     # and `pinned` below, no body.
     unchanged: bool = False
@@ -1068,6 +1074,10 @@ class MemorySetOutput(LabelReply, AudienceEcho, PerItemRow, PerItemApplied, Disc
     # the verdict `rejected` (a pinned key, a pinned peer, or an agent's pin beside a
     # protected memory); None for any other answer.
     _refusal: dict[str, Any] | None = PrivateAttr(default=None)
+    # Not on the wire: what the write's chunk step did with the value of the row it
+    # stored, or on a dry run would do (`set_chunks.planned`, `SetChunks.stored`). A bulk
+    # write answers it for an entry it wrote alone.
+    _set_chunks: SetChunks = PrivateAttr(default=SetChunks())
 
 
 class MemoryDeleteInput(_Identity):
@@ -1826,6 +1836,10 @@ class MemoryKeysOutput(BaseModel):
     keys: list[MemoryKeyRef]
     # True when the namespace holds more than `limit` such rows.
     truncated: bool = False
+    # The `include_per_item` entry, as memory.list answers it: `left_out` counts the
+    # documents of the rows carrying per-item entries that the read's label scope leaves
+    # out and the caller's per-item check admits. Left out when the read counted nothing.
+    applied: list[Applied] = Field(default_factory=list, exclude_if=operator.not_)
 
 
 class MemoryGetByIdInput(ReplyResume, PerItemInput, AudienceInput):

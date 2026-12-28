@@ -1762,6 +1762,13 @@ operation.
   ([reference](../../reference/operations/governance.md#governancelabelled_list)): in the
   dashboard, Review queue → Labelled outputs; `loom call governance.labelled_list`. Not
   served over MCP: the titles it lists go to a person.
+- `memory.delete_unreadable`
+  ([reference](../../reference/operations/memory.md#memorydelete_unreadable)): the
+  `settle:` command `loom worklist --kind label_item_gone` prints under each memory that
+  reads for nobody, as an item of its label left Loom, and `--kind kept_person_inactive`
+  under each memory kept for a person who left; `loom call memory.delete_unreadable`. Not
+  in the dashboard, which cannot open such a memory, and not served over MCP: deleting it
+  is a person's decision ([labels](../../architecture/labels.md#when-items-leave)).
 - `memory.publish_decline`
   ([reference](../../reference/operations/memory.md#memorypublish_decline)): in the
   dashboard, Review queue → Labelled outputs → Requests, Decline;

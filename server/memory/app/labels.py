@@ -2852,6 +2852,130 @@ async def sets_carrying(
     return {(shadow, label_set_id): held[set_id] for shadow, label_set_id, set_id in carried}
 
 
+# Who the label sets a re-point stores were written by: the process, never a principal.
+REPOINT_ACTOR: Final = "process:items-repoint"
+
+
+async def repoint_items(org: str, mapping: Mapping[ItemRef, ItemRef]) -> int:
+    """Re-point the per-item labels that carry an item of `mapping` to the item it maps to,
+    for a source retired in favour of a survivor that holds the same documents. Each live
+    label set that carries a mapped item (`sets_carrying`) is stored again with its item
+    set's items mapped (`record_item_set`, then the label set under its `label_identity`),
+    and each live row of its shadow that carries it gets a new version under the new set,
+    every other column as it was, held to the head it read (`build_memory_version_row`),
+    with its vectors and chunks relabelled as a declassification relabels them. The rows
+    then read under the survivor's lists. A set that lost an item for good (it carries
+    `RETIRED_ITEM`) is left as it is: no list admits it again. A row whose head moved since
+    it was read is left to the next call. Returns the rows re-pointed. Raises what a read
+    or a write raises: what was re-pointed stays so, and a call again re-points the rest."""
+    moved = {
+        old: new for old, new in mapping.items() if old != new and old != label_scope.RETIRED_ITEM
+    }
+    if not moved:
+        return 0
+    done = 0
+    for shadow, old_set in sorted(await sets_carrying(org, moved)):
+        item_set, items = await items_of_set(org, shadow, old_set)
+        entries = (await namespace_labels.sets_by_id(org, shadow, [old_set])).get(old_set)
+        if not item_set or label_scope.RETIRED_ITEM in items or entries is None:
+            continue
+        new_items = tuple(sorted({moved.get(i, i) for i in items}))
+        label = LabelSet(
+            entries=tuple(entries),
+            reach_removed=(),
+            writer_rule="",
+            writer_kind="",
+            items=new_items,
+            item_set_id=await record_item_set(org, new_items),
+        )
+        if await _write_set(org, shadow, label, REPOINT_ACTOR):
+            await set_stored(org, naming.target_of(shadow))
+        done += await _repoint_rows(org, shadow, old_set, label.label_set_id)
+    return done
+
+
+async def _repoint_rows(org: str, shadow: str, old_set: int, new_set: int) -> int:
+    """Store a new version of each live row of `shadow` under `old_set`, under `new_set`, a
+    page at a time; how many were."""
+    import server.memory.store as memory_repo
+    from server.core.ch import get_client
+    from server.memory.app import publish_requests
+    from server.memory.store import label_item_upkeep
+    from server.memory.store.pg_memory import AdmissionContendedError
+    from server.memory.store.rows import version_over
+
+    done = 0
+    skipped: set[str] = set()
+    ch = get_client()
+    while True:
+        rows = await label_item_upkeep.rows_carrying(org, shadow, [old_set])
+        ids = [r.memory_id for r in rows if r.memory_id not in skipped]
+        if not ids:
+            return done
+        heads = await memory_repo.heads_by_ids_for_write(org, shadow, ids, strong=True)
+        for memory_id in ids:
+            head = heads.get(memory_id)
+            if head is None or int(head.label_set_id or 0) != old_set:
+                skipped.add(memory_id)
+                continue
+            new = memory_repo.build_memory_version_row(
+                head,
+                version=version_over(head),
+                updated_at=memory_repo.written_now(),
+                label_set_id=new_set,
+            )
+            try:
+                await memory_repo.insert_versions_over_heads([new], [head], ch=ch, exact=True)
+            except AdmissionContendedError:
+                skipped.add(memory_id)
+                continue
+            done += 1
+            await publish_requests.withdraw_on_revision(org, head, new)
+            await relabel_in_place(
+                head,
+                version=new["version"],
+                label_set_id=new_set,
+                reach_removed=head.reach_removed,
+                ch=ch,
+                op="item re-point",
+            )
+
+
+async def relabel_in_place(
+    row: Any,
+    *,
+    version: int,
+    label_set_id: int,
+    reach_removed: Sequence[str],
+    ch: Any,
+    op: str,
+) -> None:
+    """Relabel what `row` feeds once its version `version` is stored where it is under the
+    label set `label_set_id` and `reach_removed` (a declassification that leaves the row in
+    place, an item re-point): the vectors of its key re-emitted under that label, at
+    `version` when its content hash is a real one, then its own chunks
+    (`set_chunks.relabel_row_chunks`). A vector failure is logged under `op` and leaves them
+    under the old label, served to fewer readers, never more."""
+    import server.memory.store as memory_repo
+    from server.memory.app import set_chunks
+    from server.memory.domain.redaction_lineage import is_content_hash
+
+    identity = (row.org, row.namespace, row.agent, row.user_id, row.session_id, row.memory_key)
+    hashes = {identity: row.content_sha256} if is_content_hash(row.content_sha256) else {}
+    mirror: dict[str, Any] = {"label_set_id": label_set_id, "reach_removed": list(reach_removed)}
+    if hashes:
+        mirror["version"] = version
+    try:
+        await memory_repo.reemit_embedding_rows_for_keys(
+            [(identity, mirror)], ch=ch, of_content=hashes
+        )
+    except Exception as e:  # noqa: BLE001 — the row's new version stands; its old vectors serve fewer readers
+        log.warning("%s: vector relabel failed (non-fatal): %s", op, type(e).__name__)
+    await set_chunks.relabel_row_chunks(
+        row, label_set_id=label_set_id, reach_removed=reach_removed, ch=ch
+    )
+
+
 async def _write_set(org: str, shadow: str, label: LabelSet, actor: str) -> bool:
     """Store the set of `label` under `shadow` unless the shadow holds it live; whether it
     was stored or made live again, keeping what the shadow held of it but `removed`."""

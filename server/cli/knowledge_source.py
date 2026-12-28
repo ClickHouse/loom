@@ -389,8 +389,9 @@ def _register_add(ssub: Any) -> None:
         help="Register a source from links or items (a recording source: meeting ids with "
         "--meeting-id, or a --config file that names people to read), "
         "probed with the credential before anything is stored; a source added with a "
-        "credential file is read by every reader of the namespace; a namespace admin may "
-        "declare its upstream rate (knowledge.source.add).",
+        "credential file is read by every reader of the namespace unless added with "
+        "--access mirrored; a namespace admin may declare its upstream rate "
+        "(knowledge.source.add).",
     )
     _common(p_add)
     p_add.add_argument("--name", required=True, help="The source's name in the namespace")
@@ -398,6 +399,15 @@ def _register_add(ssub: Any) -> None:
         "--kind",
         help="The source kind: gdrive, github, linear, notion, recording or slack; recording "
         "when --config is given and --kind is not",
+    )
+    p_add.add_argument(
+        "--access",
+        choices=("namespace", "mirrored"),
+        default=None,
+        help="Who reads the copies, chosen here and kept by every update: namespace, every "
+        "reader of the namespace; mirrored, only the readers each copy's upstream permission "
+        "list admits, for a kind whose release proves it keeps them (gdrive). Left out: "
+        "namespace, or what the kind's private options set",
     )
     _items(p_add)
     _include(p_add, "default docs, slides, pdf, pptx")
@@ -480,7 +490,22 @@ def _register_add(ssub: Any) -> None:
     _kind_option(p_add)
     _rating(p_add)
     _tiering(p_add)
+    _duplicate_reason(p_add, "; a source with a shared credential only")
     p_add.set_defaults(func=_cmd_add)
+
+
+def _duplicate_reason(p: argparse.ArgumentParser, tail: str) -> None:
+    """`--duplicate-reason` of `add` and `update`, its help ending with `tail`."""
+    # Loaded with the parser tree already: no start of `loom` loads more for it.
+    from server.knowledge.domain.sources import DUPLICATE_REASON_CHARS
+
+    p.add_argument(
+        "--duplicate-reason",
+        default=None,
+        metavar="TEXT",
+        help="Why the source is kept beside another registration of the same upstream, at "
+        f"most {DUPLICATE_REASON_CHARS} characters, shown by inspect{tail}",
+    )
 
 
 # The tiers `--tier` takes; `update` takes `inherit` too, which sends ''.
@@ -793,6 +818,7 @@ def _register_update(ssub: Any) -> None:
     )
     _tiering(p_update, update=True)
     _unfurling(p_update)
+    _duplicate_reason(p_update, "; '' clears it. A namespace admin's, given alone.")
     p_update.set_defaults(func=_cmd_update)
 
 
@@ -2831,6 +2857,12 @@ _RETENTION_NOT_ADDED = "Set the retention after the upgrade with:"
 _RULES_NOT_ADDED = (
     "Add the exclusion rules after the upgrade with the SDK CLI's `sources rules add`."
 )
+# What an add sent with `--access mirrored` prints when the server stored the source
+# without `access`: an update keeps who reads a source, so only a new add changes it.
+_ACCESS_NOT_ADDED = (
+    "Every reader of the namespace reads its copies. Remove it with its documents, then add "
+    "it again once every replica runs this build:"
+)
 # What an assignment sent with `--access mirrored` prints when the server stored it
 # without `access` (and the bound that goes with it): every reader of the namespace reads
 # its copies until it is switched.
@@ -2894,6 +2926,14 @@ def _retention_command(args: argparse.Namespace) -> str:
     words = ["loom", "sources", "retention", *option("--namespace", args.namespace)]
     words += [*option("--name", args.name), *_retention_flags(args)]
     return printed_command(words, sdk_words(args))
+
+
+def _remove_command(args: argparse.Namespace) -> str:
+    """The `remove` that takes a source an older server added for every reader of the
+    namespace away with its documents, in the run's namespace, org and server (`_again`),
+    so it can be added again per item once every replica runs this build."""
+    flags = ["--name", args.name, "--confirm", args.name, "--delete-documents"]
+    return _again(args, "remove", flags, notified=False)
 
 
 def _profile_command(args: argparse.Namespace) -> str:
@@ -2972,6 +3012,23 @@ def _reads_people(body: Mapping[str, Any]) -> bool:
     return isinstance(config, dict) and str(config.get("scope") or "ids") != "ids"
 
 
+# The kind option that names who reads a kind's private containers' copies.
+_PRIVATE_OPTION = {"slack": "private_channels", "linear": "private_teams"}
+
+
+def _kept_for_members(body: Mapping[str, Any]) -> bool:
+    """Whether an add's own fields keep its copies for members, as the server reads them:
+    a chat or tracker source's private option with access members, or a recording
+    config's participants audience."""
+    kind = str(body["kind"]).strip().lower()
+    if kind == "recording":
+        config = body.get("config")
+        return isinstance(config, dict) and config.get("audience") == "participants"
+    key = _PRIVATE_OPTION.get(kind)
+    private = (body.get("kind_options") or {}).get(key) if key else None
+    return isinstance(private, dict) and private.get("access") == "members"
+
+
 def _add_body(args: argparse.Namespace) -> dict[str, Any] | None:
     """The body an add sends for the run's flags, or None with the reason printed."""
     fields = _add_items(args)
@@ -3015,6 +3072,11 @@ def _add_body(args: argparse.Namespace) -> dict[str, Any] | None:
         body["kind_options"] = options
     if private := _private_options(args):
         body["kind_options"] = {**body.get("kind_options", {}), **private}
+    # Sent only when it changes what is stored: namespace is the default, and options that
+    # keep the copies for members store the source mirrored on every build that takes
+    # them. An older server names a sent key in `ignored_args` of an add it stored as asked.
+    if args.access == "mirrored" and not _kept_for_members(body):
+        body["access"] = args.access
     budget = _flag_rate(args)
     if _rate_refused(args, budget or {}):
         return None
@@ -3025,6 +3087,8 @@ def _add_body(args: argparse.Namespace) -> dict[str, Any] | None:
         if profile is None:
             return None
         body["profile"] = profile
+    if args.duplicate_reason is not None:
+        body["duplicate_reason"] = args.duplicate_reason
     return body | _tier_body(args)
 
 
@@ -3068,6 +3132,8 @@ def _added(args: argparse.Namespace, body: dict[str, Any]) -> int:
     ignored, each with the command that sets it, and the update that sets a profile the
     server stored the source without. 1 for either, else the call's code."""
     after = {"retention": f"  {_retention_command(args)}"} if "retention" in body else {}
+    if "access" in body:
+        after["access"] = f"  {_remove_command(args)}"
     if args.profile_file is not None:
         after["profile"] = f"  {_profile_command(args)}"
     # A dry run stores nothing, so its line asks for the add again after the upgrade.
@@ -3188,6 +3254,7 @@ _GIVE = {
 }
 # The line an add prints after the not-applied line for a field it has a remedy for.
 _REMEDY: Mapping[str, str] = {
+    "access": _ACCESS_NOT_ADDED,
     "recording_links": _LINKS_NOT_ADDED,
     "retention": _RETENTION_NOT_ADDED,
     "rules": _RULES_NOT_ADDED,
@@ -3291,6 +3358,8 @@ def _replayed_flags(
     answer's words. A config or profile read from standard input is printed as `<file>`:
     a replayed `-` would wait for input that is gone."""
     flags = ["--name", args.name, "--kind", args.kind, *_item_flags(args)]
+    if args.access == "mirrored":
+        flags += ["--access", args.access]
     for meeting in args.meeting_id:
         flags += ["--meeting-id", meeting]
     if args.config is not None:
@@ -3306,6 +3375,8 @@ def _replayed_flags(
     for rule in args.rule_json:
         flags += option("--rule-json", rule)
     flags += _rate_flags(args) + _tier_flags(args)
+    if args.duplicate_reason is not None:
+        flags += option("--duplicate-reason", args.duplicate_reason)
     if args.profile_file is not None:
         flags += option("--profile-file", _replayed_path(args.profile_file))
     days = out.get("backfill_days")
@@ -3463,7 +3534,7 @@ class _AppliedCheck:
         # Flushed: a script reads standard output whole before the line on standard error.
         print(json.dumps(out, indent=2, sort_keys=True), flush=True)
         self.missed = unapplied(out, _asked(self.body))
-        for line in [*self._unapplied_lines(), *_projection_lines(out)]:
+        for line in [*self._unapplied_lines(), *_warning_lines(out), *_projection_lines(out)]:
             print(line, file=sys.stderr)
 
     def _unapplied_lines(self) -> list[str]:
@@ -3479,6 +3550,25 @@ class _AppliedCheck:
     def exit_code(self, code: int) -> int:
         """1 for an answer that left a sent field unapplied, else `code`."""
         return 1 if code == 0 and self.missed else code
+
+
+_DUPLICATE_HINT = (
+    'Give --duplicate-reason "<why>" with the add, or with update (a namespace admin), to '
+    "record why both registrations are kept."
+)
+
+
+def _warning_lines(out: Mapping[str, Any]) -> list[str]:
+    """An add's warnings, a `WARNING <code>:` line each, then `_DUPLICATE_HINT` after an
+    `already_registered` one; none from an answer without them, an older server's."""
+    warnings = [w for w in out.get("warnings") or () if isinstance(w, dict)]
+    lines = [
+        f"WARNING {_one_line(str(w.get('code') or ''))}: {_one_line(str(w.get('message') or ''))}"
+        for w in warnings
+    ]
+    if any(w.get("code") == "already_registered" for w in warnings):
+        lines.append(_DUPLICATE_HINT)
+    return lines
 
 
 # What an answer's `copies` word says of a source's stored copies: a worker source's
@@ -3894,6 +3984,7 @@ _UPDATE_CHANGES = (
     "config",
     "participants_notified",
     "recheck_after_s",
+    "duplicate_reason",
     "tier",
     "tier_override_reason",
     *_RATE_OPTIONS,
@@ -4236,13 +4327,15 @@ def _unfurl_update(args: argparse.Namespace) -> int:
     return check.exit_code(_call(args, "knowledge.source.update", body, show=check, whole=True))
 
 
-def _recheck_update(args: argparse.Namespace) -> int:
-    """`update --recheck-after-s`: the flag alone, as the server takes it."""
-    others = [d for d in _UPDATE_CHANGES if d != "recheck_after_s"]
+def _alone_update(args: argparse.Namespace, field: str) -> int:
+    """`update --<field>` (`--recheck-after-s`, `--duplicate-reason`): the flag alone, as
+    the server takes it."""
+    others = [d for d in _UPDATE_CHANGES if d != field]
     if args.paused is not None or any(getattr(args, d) not in (None, []) for d in others):
-        print("--recheck-after-s is given alone, with no other change", file=sys.stderr)
+        flag = "--" + field.replace("_", "-")
+        print(f"{flag} is given alone, with no other change", file=sys.stderr)
         return 2
-    body: dict[str, Any] = {"name": args.name, "recheck_after_s": args.recheck_after_s}
+    body: dict[str, Any] = {"name": args.name, field: getattr(args, field)}
     check = _AppliedCheck(body)
     return check.exit_code(_call(args, "knowledge.source.update", body, show=check, whole=True))
 
@@ -4278,7 +4371,9 @@ def _cmd_update(args: argparse.Namespace) -> int:
     if args.tier is not None or args.tier_override_reason is not None:
         return _tier_update(args)
     if args.recheck_after_s is not None:
-        return _recheck_update(args)
+        return _alone_update(args, "recheck_after_s")
+    if args.duplicate_reason is not None:
+        return _alone_update(args, "duplicate_reason")
     if any(getattr(args, d) not in (None, []) for d in _UNFURL_OPTIONS):
         return _unfurl_update(args)
     if any(getattr(args, d) not in (None, []) for d in _RATE_OPTIONS):

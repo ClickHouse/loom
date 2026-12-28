@@ -72,6 +72,7 @@ from server.memory.api.models_trust import CheckFlagOut, Confirmation, Origin
 from server.memory.app import (
     clean_up,
     curator_citing,
+    items_gone,
     labelled_list,
     link_suggestions,
     names_replaced,
@@ -253,6 +254,8 @@ FIXED_ORDER = [
     "labelled_output",
     "publication_requested",
     "publication_declined",
+    "label_item_gone",
+    "kept_person_inactive",
     "names_replaced",
 ]
 
@@ -395,6 +398,21 @@ def no_labelled_outputs(monkeypatch: pytest.MonkeyPatch) -> None:
         return namespace_labels.ReviewNames()
 
     monkeypatch.setattr(namespace_labels, "review_names", names)
+
+
+@pytest.fixture(autouse=True)
+def no_items_gone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No label set of the org lost an item and nobody left its directory: the listers of
+    the memories that read for nobody read nothing."""
+
+    async def gone_in(org: str, shadow: str, limit: int) -> dict[int, datetime]:
+        return {}
+
+    async def departed_people(org: str) -> tuple[dict[str, datetime], bool]:
+        return {}, False
+
+    monkeypatch.setattr(items_gone.store, "gone_in", gone_in)
+    monkeypatch.setattr(decision_owners_app, "departed_people", departed_people)
 
 
 @pytest.fixture(autouse=True)
@@ -1333,6 +1351,8 @@ def test_a_waiting_item_with_no_time_leaves_the_review_kind_unavailable(
         "labelled_output",
         "publication_requested",
         "publication_declined",
+        "label_item_gone",
+        "kept_person_inactive",
         "names_replaced",
     ]
     assert [n.model_dump() for n in out.not_listed] == [
@@ -1449,6 +1469,8 @@ def test_a_stewardship_read_that_raises_makes_the_review_kind_unavailable(
         ("labelled_output", 0),
         ("publication_requested", 0),
         ("publication_declined", 0),
+        ("label_item_gone", 0),
+        ("kept_person_inactive", 0),
         ("names_replaced", 0),
     ]
     assert [i.kind for i in out.items] == ["conflict", "proposal"]
@@ -1638,6 +1660,8 @@ def test_a_dispute_read_that_raises_makes_the_kind_unavailable_and_the_rest_answ
         ("labelled_output", 0),
         ("publication_requested", 0),
         ("publication_declined", 0),
+        ("label_item_gone", 0),
+        ("kept_person_inactive", 0),
         ("names_replaced", 0),
     ]
     assert [n.model_dump() for n in out.not_listed] == [
@@ -2112,12 +2136,19 @@ def test_a_viewer_never_reaches_the_skill_lister(monkeypatch: pytest.MonkeyPatch
             },
             {"kind": "channel_proposed", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "correction", "cause": "role", "listing_role": "writer", "code": ""},
+            {
+                "kind": "kept_person_inactive",
+                "cause": "role",
+                "listing_role": "admin",
+                "code": "",
+            },
         ]
         assert out.entries == []
     assert reads == []
     # A writer is listed the skill drafts and not the entity suggestions, the possibly
     # stale terms, the reports, the duplicates, the curator's drafted answers or the suites
-    # whose draft cases wait, which an admin lists.
+    # whose draft cases wait, or the people who left with kept memories, which an admin
+    # lists.
     withheld_below_admin = [
         "entity_suggestion",
         "stale_term",
@@ -2130,6 +2161,7 @@ def test_a_viewer_never_reaches_the_skill_lister(monkeypatch: pytest.MonkeyPatch
         "extractor_audit_due",
         "channel_pending_notice",
         "channel_proposed",
+        "kept_person_inactive",
     ]
     for role, withheld in (("writer", withheld_below_admin), ("admin", [])):
         _as(monkeypatch, role)
@@ -2165,12 +2197,14 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
     # memory.proposal_decide admits a writer for the session
     # memories it wrote in its own namespace; an accept takes an admin who did not propose
     # the row. knowledge.source.update changes a source only for an admin of its namespace.
+    # memory.delete_unreadable deletes a memory kept for another person only for an admin.
     assert above_op == [
         "discussion_decision",
         "decision_owner_inactive",
         "proposal",
         "channel_pending_notice",
         "channel_proposed",
+        "kept_person_inactive",
     ]
     # The kinds of memory rows are listed to every reader of the namespace, but the
     # duplicates, which only an admin lists, as memory.dedup_list. The proposals leave out
@@ -2251,6 +2285,12 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         "names_replaced": ("viewer", "memory.verify", "writer", 1),
         "publication_declined": ("viewer", "memory.publish_request", "viewer", 1),
         "publication_requested": ("viewer", "memory.publish_decline", "viewer", 1),
+        # A memory that reads for nobody as an item of its label left is every reader's
+        # to list, each shown the rows it may delete, and deleted by id.
+        "label_item_gone": ("viewer", "memory.delete_unreadable", "viewer", 1),
+        # The memories kept for a person who left are the namespace's admins' to list and
+        # to delete.
+        "kept_person_inactive": ("admin", "memory.delete_unreadable", "admin", 1),
         # An entity kind's suggestions are its admins' to list and to decide.
         "entity_suggestion": ("admin", "entity.decide", "admin", 1),
         # A suggestion is every reader's to see and a writer's to accept or reject.
@@ -2294,11 +2334,16 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
     assert worklist_app.LISTERS["document_draft"] is knowledge_worklist.document_drafts_waiting
     assert "correction" not in worklist_app.ANY_CALLER
     # The labelled outputs come after the corrections, and their lister reads its caller.
-    assert KINDS[-4].kind == "labelled_output"
+    assert KINDS[-6].kind == "labelled_output"
     # Then the publication requests naming the caller and the caller's declined ones.
-    assert [k.kind for k in KINDS[-3:-1]] == ["publication_requested", "publication_declined"]
+    assert [k.kind for k in KINDS[-5:-3]] == ["publication_requested", "publication_declined"]
     assert worklist_app.LISTERS["publication_requested"] is publish_requests.requested_waiting
     assert worklist_app.LISTERS["publication_declined"] is publish_requests.declined_waiting
+    # Then the memories that read for nobody: those whose items left, and those kept for
+    # people who left.
+    assert [k.kind for k in KINDS[-3:-1]] == ["label_item_gone", "kept_person_inactive"]
+    assert worklist_app.LISTERS["label_item_gone"] is items_gone.gone_waiting
+    assert worklist_app.LISTERS["kept_person_inactive"] is items_gone.kept_inactive_waiting
     assert worklist_app.LISTERS["labelled_output"] is labelled_list.labelled_outputs_waiting
     assert "labelled_output" not in worklist_app.ANY_CALLER
     # The kind is the table's last, so its read takes the time the others left.
@@ -2311,8 +2356,9 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
     # sees, as the proposals do, whatever its role, the misleading kind for its read scope,
     # the kinds of the change requests and of the replaced decisions for its label scope,
     # the kind of owners who left counts and names the decisions the caller's label
-    # condition admits, whatever its role, and the publication kinds list the requests
-    # naming the caller, or the caller's own, whatever its role.
+    # condition admits, whatever its role, the publication kinds list the requests
+    # naming the caller, or the caller's own, whatever its role, and the kind of people
+    # who left with kept memories answers a bot's token nothing.
     by_reach = {
         "upstream_changed",
         LINK_SUGGESTION,
@@ -2322,6 +2368,7 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         "decision_owner_inactive",
         "publication_requested",
         "publication_declined",
+        "kept_person_inactive",
     }
     assert by_reach.isdisjoint(worklist_app.ANY_CALLER)
     assert worklist_app.LISTERS["misleading_memory"] is clean_up.misleading_memories
@@ -3147,6 +3194,8 @@ def test_an_unknown_kind_name_is_skipped_and_returned(monkeypatch: pytest.Monkey
         ("labelled_output", 0),
         ("publication_requested", 0),
         ("publication_declined", 0),
+        ("label_item_gone", 0),
+        ("kept_person_inactive", 0),
         ("names_replaced", 0),
     ]
     assert ch.statements(RANKING)[1].params["lim"] == 1
@@ -3324,6 +3373,8 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
         "labelled_output",
         "publication_requested",
         "publication_declined",
+        "label_item_gone",
+        "kept_person_inactive",
         "names_replaced",
     ]
     assert [(i.kind, i.memory_id) for i in out.items] == [

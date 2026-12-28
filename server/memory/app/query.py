@@ -619,8 +619,10 @@ _AFTER_MARKS_S = 0.05
 async def handle_memory_list_op(input: MemoryListInput) -> MemoryListOutput:
     """The memory.list op: `_list_op`, with what a list of the present covered
     (`present_read_coverage`), the same on the team's part. Its answer counts the per-item
-    rows its label scopes leave out (`per_item_scope.counting_rows`)."""
-    with per_item_scope.counting_rows():
+    rows its label scopes leave out (`per_item_scope.counting_rows`): under `own` and
+    `none` the rows themselves (`rows_left_out`), not the documents they carry
+    (`per_item_scope.counting_listed_rows`)."""
+    with per_item_scope.counting_rows(), per_item_scope.counting_listed_rows():
         out = await _list_op(input)
     if out.coverage is None:
         out.coverage = _list_coverage(out)
@@ -1422,9 +1424,15 @@ def note_shared_served(operation: str, org: str, namespace: str, rows: Sequence[
         note_row(row)
 
 
-async def handle_memory_bulk_get(
-    input: MemoryBulkGetInput,
-) -> MemoryBulkGetOutput:
+async def handle_memory_bulk_get(input: MemoryBulkGetInput) -> MemoryBulkGetOutput:
+    """The memory.bulk_get op: `_bulk_get`, whose answer counts the per-item rows its label
+    scopes leave out (`per_item_scope.counting_rows`). A key whose row they leave out is
+    answered as a key no row holds, in `missing`."""
+    with per_item_scope.counting_rows():
+        return await _bulk_get(input)
+
+
+async def _bulk_get(input: MemoryBulkGetInput) -> MemoryBulkGetOutput:
     """Fetch many memory rows by key, each answered as memory.get answers it, except that a
     row past `expires_at` is served until the expiry sweep, as memory.list serves it (a
     'high' one is not).
@@ -1582,12 +1590,15 @@ async def handle_memory_statuses(input: MemoryStatusesInput) -> MemoryStatusesOu
 async def handle_memory_keys(input: MemoryKeysInput) -> MemoryKeysOutput:
     """The identity and key of every row memory.list serves with `include_superseded` and
     `include_duplicates`, in one read: a set an exporter can check its paged listing
-    against. A row that moves while pages are read can be skipped."""
+    against. A row that moves while pages are read can be skipped. It leaves out the rows
+    memory.list leaves out, and its answer counts the documents of those its label scope
+    leaves out (`per_item_scope.counting_rows`)."""
     import server.memory.store as memory_repo
 
-    rows = await memory_repo.live_keys(
-        input.org, input.namespace, scope=request_scope(), limit=input.limit
-    )
+    with per_item_scope.counting_rows():
+        rows = await memory_repo.live_keys(
+            input.org, input.namespace, scope=request_scope(), limit=input.limit
+        )
     keys = [MemoryKeyRef(**r) for r in rows[: input.limit]]
     _record_read_exposure("memory.keys", input, list(dict.fromkeys(k.memory_key for k in keys)))
     return MemoryKeysOutput(keys=keys, truncated=len(rows) > input.limit)

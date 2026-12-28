@@ -8,6 +8,7 @@ from functools import cache
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from loom import file_scoped_pairs
 from loom.file_absence import absent_keys
 from loom.file_callbacks import shared_snapshot, snapshot_question
 from loom.file_filters import filter_key, filter_owners
@@ -210,12 +211,22 @@ def _methods(root: Node) -> Iterator[Node]:
             pending.extend(node.named_children)
 
 
-def _branch(path: str, fn: Node, name: str, words: Callable[[str], _Words]) -> Branch | None:
+def _branch(
+    path: str,
+    fn: Node,
+    name: str,
+    words: Callable[[str], _Words],
+    subject: str,
+    scoped: list[file_scoped_pairs.Method],
+) -> Branch | None:
     """Only identifiers in code can supply evidence. Keep each predicate separate."""
     body = fn.child_by_field_name("body")
     if not body:
         return None
     operation = words(name)
+    verbs = set(words(file_scoped_pairs.leading(name))) if subject else set()
+    splits: list[file_scoped_pairs.Split] = []
+    rejections: list[file_scoped_pairs.Rejection] = []
     identifiers = set(operation)
     conditions: list[set[bytes]] = []
     compounds: set[_Words] = {operation} if len(operation) >= 2 else set()
@@ -253,6 +264,15 @@ def _branch(path: str, fn: Node, name: str, words: Callable[[str], _Words]) -> B
             child.type == "==" for child in node.children
         ):
             compares = True
+        if subject:
+            if node.type == "raise_statement" and (
+                check := file_scoped_pairs.rejection(node, words)
+            ):
+                rejections.append(check)
+            elif node.type == "assignment" and (pair := file_scoped_pairs.split(node, words)):
+                splits.append(pair)
+            elif node.type == "call" and (action := file_scoped_pairs.call(node)):
+                verbs.update(words(action))
         if node.type.endswith("identifier"):
             parts = words((node.text or b"").decode())
             identifiers.update(parts)
@@ -266,6 +286,12 @@ def _branch(path: str, fn: Node, name: str, words: Callable[[str], _Words]) -> B
             conditions.append(set())
         for child in node.named_children:
             pending.append((child, conditions[-1] if child == condition else guard))
+    if subject and conditions:
+        scoped.append(
+            file_scoped_pairs.Method(
+                subject, frozenset(verbs), frozenset(identifiers), tuple(splits), tuple(rejections)
+            )
+        )
     checks = tuple(frozenset(c) for c in conditions if len(c) >= 2)
     if not checks or not compounds:
         return None
@@ -292,6 +318,7 @@ class BranchIndex(NamedTuple):
     after_reset: frozenset[tuple[str, bytes, bytes, bytes]] = frozenset()
     overloads: frozenset[tuple[str, bytes]] = frozenset()
     filters: frozenset[tuple[str, bytes]] = frozenset()
+    scoped: tuple[file_scoped_pairs.Method, ...] = ()
 
 
 def branches(
@@ -319,6 +346,7 @@ def branches(
         return result
 
     result: list[Branch] = []
+    scoped: list[file_scoped_pairs.Method] = []
     callbacks: set[tuple[str, bytes, bytes, bytes]] = set()
     overloads: set[tuple[str, bytes]] = set()
     filters: set[tuple[str, bytes]] = set()
@@ -342,7 +370,10 @@ def branches(
             if path.endswith(".go"):
                 for key in absent_keys(fn):
                     defaults[key] = "" if key in defaults else path
-            if site := _branch(path, fn, label, words):
+            subject = (
+                file_scoped_pairs.owner(catalog, fn, label, path) if path.endswith(".py") else ""
+            )
+            if site := _branch(path, fn, label, words, subject, scoped):
                 result.append(site)
             if not path.endswith(".ts"):
                 continue
@@ -364,6 +395,7 @@ def branches(
         frozenset(callbacks),
         frozenset(overloads),
         frozenset(filters),
+        tuple(scoped),
     )
 
 

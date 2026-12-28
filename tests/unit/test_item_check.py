@@ -98,6 +98,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     async def prepare(org: str, namespaces: list[str], *, clamps: bool = True, **kw: Any) -> _Plan:
         w.prepared.append(namespaces)
         assert clamps is False  # the check applies the limits itself
+        # The check reads under the plan as soon as it is prepared.
+        assert kw.pop("read_at_once") is True
         w.modes.append((kw, per_item_scope.current()))
         if w.uncounted:  # a plan for a count that could not be read
             per_item_scope.note_uncounted()

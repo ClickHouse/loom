@@ -434,7 +434,7 @@ def reply_adds(call: _AdmittedCall) -> Callable[[dict[str, Any]], dict[str, Any]
 
     unknown = cache(lambda: ignored_block(call.op, call.arguments))
     places = continuation_places(call.op.name)
-    applies = "applied" in call.op.output_model.model_fields
+    applies = gates.answers_per_item_entry(call.op)
 
     def added(answer: dict[str, Any]) -> dict[str, Any]:
         out = gates._with_per_item_entry(answer) if applies else answer
