@@ -6448,7 +6448,8 @@ def test_a_reconcile_holds_back_no_session_erasure_for_a_legal_hold(
     of `org-b`, counts each in its record, prints the named one for a new request, and
     publishes the knowledge documents it held. An applied run whose replay of the
     completed one does not complete, or whose requeue of the open one raises, exits 1,
-    holds nothing back and publishes no knowledge document."""
+    still requeues the open erasure of `org-b`, holds nothing back and publishes no
+    knowledge document."""
     from server.erasure.store import ledger
 
     world = _held_back(monkeypatch, held, scope="session")
@@ -6496,12 +6497,18 @@ def test_a_reconcile_holds_back_no_session_erasure_for_a_legal_hold(
     assert [(c["erasures"], c["open_erasures"]) for c in counted] == [(erasures, open_erasures)]
     assert (f"  erasure {_HELD} (session): completed\n" in out) is (held == "completed")
     assert ("the recovery worker resumes: 1, " in out) is (held == "named")
+
     # A replay of the completed one that does not complete, or a requeue of the open one
-    # that raises, ends the run with 1: nothing is held back, and no knowledge document
-    # is published.
+    # that raises, ends the run with 1: the open erasure of `org-b` is still requeued,
+    # nothing is held back, and no knowledge document is published.
+    async def requeue(e: Any, *a: Any, **k: Any) -> None:
+        if e["id"] == _HELD:
+            raise RuntimeError("the drill stops this step")
+        world.order.append(("requeue", str(e["id"])))
+
     failing = {
         "completed": ("replay", AsyncMock(return_value="memory.tombstone: TIMEOUT")),
-        "open": ("requeue", AsyncMock(side_effect=RuntimeError("the drill stops this step"))),
+        "open": ("requeue", requeue),
     }.get(held)
     if failing is None:
         return
@@ -6509,7 +6516,7 @@ def test_a_reconcile_holds_back_no_session_erasure_for_a_legal_hold(
     world.order.clear()
     code, journal = world.run()
     assert code == 1
-    assert ("publish", "") not in world.order and journal.held == {}
+    assert world.order == [("requeue", _OTHER)] and journal.held == {}
 
 
 def test_a_journal_replayed_alone_holds_back_no_session_erasure_for_a_legal_hold(
