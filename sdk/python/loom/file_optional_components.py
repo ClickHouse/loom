@@ -238,7 +238,7 @@ def _nested_key_guard(step: ast.If | ast.Assert, key: str) -> bool:
     if isinstance(step, ast.Assert) or not any(
         isinstance(node, (ast.Raise, ast.Assert))
         for branch in (*step.body, *step.orelse)
-        if not isinstance(branch, ast.Raise)
+        if not isinstance(branch, (ast.Raise, ast.Assert))
         for node in ast.walk(branch)
     ):
         return False
@@ -296,6 +296,8 @@ def _key_rejected(loop: ast.For, mapping: str, keys: Mapping[str, int]) -> bool:
             ) if name == key:
                 literals = {value}
             case _:
+                if isinstance(step, ast.Assert):
+                    return True
                 continue
         yes = not supplied.isdisjoint(literals)
         no = not supplied.issubset(literals)
@@ -304,8 +306,8 @@ def _key_rejected(loop: ast.For, mapping: str, keys: Mapping[str, int]) -> bool:
         if isinstance(step, ast.Assert):
             if no:
                 return True
-        elif (yes and any(isinstance(n, ast.Raise) for n in step.body)) or (
-            no and any(isinstance(n, ast.Raise) for n in step.orelse)
+        elif (yes and any(isinstance(n, (ast.Raise, ast.Assert)) for n in step.body)) or (
+            no and any(isinstance(n, (ast.Raise, ast.Assert)) for n in step.orelse)
         ):
             return True
     return False
@@ -318,10 +320,15 @@ def _rejects_options(node: ast.AST, mapping: str, keys: Mapping[str, int]) -> bo
     term = node.iter if isinstance(node, ast.For) else node.test
     if not any(_name(n) == mapping for n in ast.walk(term)):
         return False
-    if isinstance(node, ast.For) and _key_rejected(node, mapping, keys):
-        return True
+    if isinstance(node, ast.For):
+        # The key check evaluates assertions in the loop body against the supplied keys.
+        return (
+            _key_rejected(node, mapping, keys)
+            or any(isinstance(child, ast.Raise) for child in node.body)
+            or any(isinstance(child, (ast.Raise, ast.Assert)) for child in node.orelse)
+        )
     return isinstance(node, ast.Assert) or any(
-        isinstance(child, ast.Raise) for child in (*node.body, *node.orelse)
+        isinstance(child, (ast.Raise, ast.Assert)) for child in (*node.body, *node.orelse)
     )
 
 
@@ -354,6 +361,10 @@ def _changes(steps: list[ast.stmt], mapping: str, field: str, writes: Mapping[st
             case ast.If(
                 ast.Compare(ast.Constant(str() as key), [ast.In()], [ast.Name(receiver)]), _, other
             ) if receiver == mapping and (key not in writes or writes[key] > node.lineno):
+                if any(isinstance(stmt, ast.Assert) for stmt in other) or _barriers(
+                    other
+                ).intersection(other):
+                    return True
                 pending.extend(other)
                 continue
             case _ if _rejects_options(node, mapping, writes):

@@ -327,7 +327,9 @@ def test_a_constant_mapping_cannot_supply_an_unsent_option() -> None:
         "if options: raise TypeError('unexpected options')",
         "if len(options) > 0: raise TypeError('unexpected options')",
         "assert not options",
+        "if 'fragment' in options: assert False",
         "for key in options: raise TypeError(key)",
+        "for key in options: assert False",
         "for key, value in options.items(): raise TypeError(key)",
         "options.setdefault('fragment', '')",
     ],
@@ -593,3 +595,17 @@ def test_a_parser_can_reject_an_option_alongside_a_positional_component() -> Non
         _EXPECT,
         links=_LINKS,
     )
+
+
+@pytest.mark.parametrize("caller", [True, False])
+@pytest.mark.parametrize("exit_statement", ["assert False", "raise TypeError()"])
+def test_the_absent_sibling_branch_can_raise(caller: bool, exit_statement: str) -> None:
+    guard = f"if 'address' in options: options['fragment'] = None\nelse: {exit_statement}"
+    writer, read = _FORWARD, _FROM_OPTIONS
+    if caller:
+        body = guard.replace("\n", "\n        ")
+        writer = writer.replace("self.parts =", body + "\n        self.parts =")
+    else:
+        body = guard.replace("options", "opts").replace("\n", "\n    ")
+        read = read.replace("fragment = opts.", body + "\n    fragment = opts.")
+    _check({_WRITER: writer, _LOADER: read}, _QUERY, (), links=_LINKS)
