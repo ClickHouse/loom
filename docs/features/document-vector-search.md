@@ -864,7 +864,7 @@ serves now:
   index memory budget, its active parts over the part budget, and its rebuild time over
   22 hours.
 
-The private memory scope, below the report share, reads its write-time conflict check's
+The `private` memory scope, below the report share, reads its write-time conflict check's
 p95 over 200 ms instead when that is larger: `binding` says which term binds. A scope is
 listed (`report`) at `LOOM_VECTOR_METHOD_REPORT_SHARE` of its threshold, reads `over` at
 `LOOM_VECTOR_METHOD_CHECK_SHARE`, and leaves the list only below
