@@ -139,13 +139,13 @@ def reach_sql(
 
 
 def pg_reach_sql(
-    reach: Reach, args: list[Any], *, namespace: str, writer: str, time_column: str = ""
+    reach: Reach, args: list[Any], *, namespace: str, writer: str, time_column: str
 ) -> str:
     """`reach_sql`'s predicate for a Postgres statement: `namespace` and `writer` are the
     statement's expressions for a row's namespace and for who wrote its session, and the
-    arrays are appended to `args` and named by their numbers. With `time_column`, a row
-    before its namespace's retention window is left out too (the term and its two arrays
-    are dropped when no namespace has a window)."""
+    arrays are appended to `args` and named by their numbers. A row before its namespace's
+    retention window, read from `time_column`, is left out too (the term and its two
+    arrays are dropped when no namespace has a window)."""
     everyone, mine_only = reach.split()
     args += [everyone, mine_only, list(reach.mine)]
     n = len(args)
@@ -155,7 +155,7 @@ def pg_reach_sql(
         f" AND {writer} = ANY(${n}::text[]) AND {writer} <> ''))"
     )
     floors = _floors(reach)
-    if not time_column or not floors:
+    if not floors:
         return in_reach
     args += [list(floors), list(floors.values())]
     # The window's start of the row's namespace, the epoch for a namespace with none.

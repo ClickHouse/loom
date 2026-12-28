@@ -1093,8 +1093,8 @@ _EVIDENCE_UNREAD = (
     "`evidence` again to have them checked."
 )
 _EVIDENCE_CALLS_OFF = (
-    "The evidence was not checked: model calls are switched off for this org, so no "
-    "people field was stored as stated."
+    "The evidence was not checked: model calls are switched off for this org or the whole "
+    "deployment, so no people field was stored as stated."
 )
 
 
@@ -1108,10 +1108,10 @@ async def _people(
     `decision_maker` the one stored, which is `self` when `maker_is_writer`. Before a model
     is sent the evidence, the record's fields with the owner pass the blacklist the row
     write applies, so a refused call pays for no model call; a person address is never
-    sent, since no turn says one. A decision maker or owner the call sent is stored with
-    the person keys of the person it names verifiably
-    (`decision_people_resolve.identify_sent`, beside the model call), else as a name; a
-    `decision_maker` of '' stores none."""
+    sent, since no turn says one. A decision maker or owner the call sent is stored as
+    sent, with the person keys of the person it names verifiably
+    (`decision_people_resolve.identify_sent`, beside the model call); a `decision_maker`
+    of '' stores none."""
     maker: str = payload["decision_maker"]
     owner = input.owner.strip()
     if not await decision_gates.people_ready():

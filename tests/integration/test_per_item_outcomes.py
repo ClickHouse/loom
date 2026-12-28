@@ -11,10 +11,18 @@ revision of x's kept row asked for `labelled` keeps its items and drops the kept
 Bot w's write after reading `P` is labelled, read by x and l and by neither r nor bot b;
 past `write_label_max_items`, after reading two copies open to anyone, it is withheld,
 read by w's own token alone.
+
+x's `memory.set_from_messages` after reading `P` keeps each fact it extracts for x, each
+written row saying where, and is extracted in the request, deferred or not; one with no
+such read is queued as asked. The extraction runs under the fake model of this process,
+which answers one fact per `Note <key> reads <text>.` (`notes`).
 """
 
 from __future__ import annotations
 
+from typing import Any
+
+import httpx
 import pytest
 
 from server.core.label_scope import ItemRef
@@ -37,6 +45,21 @@ from tests.integration.per_item_writes import (  # noqa: F401 — fixture reuse
 pytestmark = pytest.mark.asyncio
 
 TEXT = "The list price rises four percent next quarter."
+# What x's capture says, by the key the fake model extracts each fact under (`notes`).
+FACTS = {"list_price": "list prices rise next quarter", "export_date": "exports ship"}
+SAID = " ".join(f"Note {key} reads {value}." for key, value in FACTS.items())
+CAPTURE = {"user_id": "x", "session_id": "s-capture"}  # the identity of x's captured facts
+
+
+async def _capture(writes: Writes, **more: Any) -> httpx.Response:  # noqa: F811
+    """x's `memory.set_from_messages` of `SAID` into `eng`."""
+    w = writes.w
+    body = {"org": w.org, "namespace": ENG, "agent": AGENT, "session_id": CAPTURE["session_id"]}
+    said = {"messages": [{"role": "user", "content": SAID}]}
+    sent = {"Authorization": f"Bearer {w.tokens['xw']}"}
+    return await w.http.post(
+        "/v1/memory.set_from_messages", json={**body, **said, **more}, headers=sent
+    )
 
 
 async def test_a_write_a_reader_is_left_out_of_is_kept_for_its_person(
@@ -150,3 +173,46 @@ async def test_a_bots_write_past_the_item_width_is_read_by_the_bot_alone(
     assert await writes.served("wr", "bot-wide")
     for who in ("x", "l", "r", "b"):
         assert not await writes.served(who, "bot-wide"), who
+
+
+@pytest.mark.usefixtures("notes")
+@pytest.mark.parametrize("asked", [{}, {"defer": True}], ids=["inline", "deferred"])
+async def test_an_extraction_after_a_per_item_read_keeps_each_fact_for_its_person(
+    writes: Writes,  # noqa: F811
+    asked: dict[str, Any],
+) -> None:
+    """Fails when an extraction drawn from `P` stores a fact for every reader of `eng`,
+    stores it without `P`'s item set or with another value, keeps it from x, answers a
+    written row without saying where it is kept, or is queued, whose replay holds no token
+    to attribute it to x's reads."""
+    await writes.read(writes.w.item_p)
+    r = await _capture(writes, **asked)
+    assert r.status_code == 200, r.text[:400]
+    out = r.json()
+    assert (out["deferred"], out["queue_id"]) == (False, ""), out
+    written = out["written"]
+    assert sorted(row["memory_key"] for row in written) == sorted(FACTS), out
+    for row in written:
+        key = row["memory_key"]
+        held = row["withheld"]
+        assert held["reason"] == "derived_from_mirror", row
+        assert held["kept_in"] == {"namespace": ENG, "user_id": "x"}, row
+        (head,) = await writes.heads(key)
+        assert (head["namespace"], head["user_id"], head["value"]) == (SHADOW, "x", FACTS[key])
+        assert kept_entries(head["entries"]) == ["user:x#kept"]
+        assert await writes.items_of(int(head["item_set_id"])) == {writes.w.item_p}
+        assert await writes.served("x", key, **CAPTURE)
+        for who in ("l", "r"):
+            assert not await writes.served(who, key, **CAPTURE), who
+
+
+@pytest.mark.usefixtures("notes")
+async def test_a_deferred_extraction_with_no_per_item_read_is_queued(
+    writes: Writes,  # noqa: F811
+) -> None:
+    """Fails when a deferred extraction that no per-item read attributes is extracted in
+    the request instead of queued as asked."""
+    r = await _capture(writes, defer=True)
+    assert r.status_code == 200, r.text[:400]
+    out = r.json()
+    assert out["deferred"] and out["queue_id"] and out["written"] == [], out

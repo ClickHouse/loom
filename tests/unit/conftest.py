@@ -108,6 +108,19 @@ def no_blacklisted_values(monkeypatch):
 
 
 @pytest.fixture
+def no_key_versions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A capture's write finds no stored version of its keys under the target or its
+    derived shadow (`labels.key_pairs`), so each fact goes to the batch path the test
+    fakes."""
+    from server.memory.app import labels
+
+    async def none(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(labels, "key_pairs", none)
+
+
+@pytest.fixture
 def every_row_read(monkeypatch: pytest.MonkeyPatch) -> None:
     """An evidence export's caller reads every row its chunks and links name: the reads of
     the rows it hides (`hidden_keys`, `withheld_writer_keys`) answer none, and no live row
@@ -2339,6 +2352,20 @@ def _no_label_state(request: pytest.FixtureRequest) -> Iterator[None]:
     namespace_labels._unread_at.clear()
     namespace_labels._sets_unread_at.clear()
     label_scope._loader, namespace_labels._bot_of = loader, bot_of
+
+
+@pytest.fixture(autouse=True)
+def _mirror_readiness_green() -> Iterator[None]:
+    """Mirror readiness reads the census, the fleet and the label migrations, which unit
+    fakes do not hold: each test starts with readiness kept green, so the mirrored sources
+    switch alone decides what it serves. `test_mirror_readiness` starts from none kept.
+    (Set by hand, not through `monkeypatch`, as the fixtures above.)"""
+    from server.knowledge.app import mirror_readiness
+
+    kept = mirror_readiness._kept
+    mirror_readiness._kept = (math.inf, True)
+    yield
+    mirror_readiness._kept = kept
 
 
 @pytest.fixture(autouse=True)

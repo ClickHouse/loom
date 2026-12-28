@@ -7573,7 +7573,8 @@
      "enum": [
       "isolates_contexts",
       "label_person_writes",
-      "publish_in_dashboard"
+      "publish_in_dashboard",
+      "request_publication"
      ],
      "required": true,
      "type": [
@@ -7832,7 +7833,8 @@
      "enum": [
       "isolates_contexts",
       "label_person_writes",
-      "publish_in_dashboard"
+      "publish_in_dashboard",
+      "request_publication"
      ],
      "required": true,
      "type": [
@@ -20360,6 +20362,12 @@
       "boolean"
      ]
     },
+    "items[].label.can_request_publication": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
     "items[].label.can_share": {
      "required": false,
      "type": [
@@ -22566,6 +22574,12 @@
      ]
     },
     "label.can_disclose": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
+    "label.can_request_publication": {
      "required": false,
      "type": [
       "boolean"
@@ -30949,7 +30963,8 @@
      "enum": [
       "isolates_contexts",
       "label_person_writes",
-      "publish_in_dashboard"
+      "publish_in_dashboard",
+      "request_publication"
      ],
      "required": true,
      "type": [
@@ -32109,7 +32124,8 @@
      "enum": [
       "isolates_contexts",
       "label_person_writes",
-      "publish_in_dashboard"
+      "publish_in_dashboard",
+      "request_publication"
      ],
      "required": true,
      "type": [
@@ -38749,7 +38765,8 @@
      "enum": [
       "isolates_contexts",
       "label_person_writes",
-      "publish_in_dashboard"
+      "publish_in_dashboard",
+      "request_publication"
      ],
      "required": true,
      "type": [
@@ -43311,6 +43328,12 @@
      "required": true,
      "type": [
       "string"
+     ]
+    },
+    "publication_requests": {
+     "required": false,
+     "type": [
+      "integer"
      ]
     },
     "read_scope": {

@@ -144,6 +144,10 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "holds the memory row its request built, written with that row's label columns "
             "as the op's own write stores them",
         ),
+        "label_item_upkeep": (
+            "no_content",
+            "stores the ids of the label sets whose items left Loom, beside the rows",
+        ),
         "keeper_sweep": ("no_content", _SWEEP),
         "org_directory_sync": ("no_content", _DIRECTORY),
         "org_backfill": ("no_content", _DIRECTORY),
@@ -242,7 +246,8 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         "extraction_queue": (
             "unlabelled",
             "replays a queued memory.set_from_messages request: the messages its caller sent, "
-            "stored as that op stores them, with no label yet",
+            "stored as that op stores them, with no label yet; a request per-item reads "
+            "attribute is never queued",
         ),
         "code_ingest": ("no_content", _CODE),
         "code_scip_apply": ("no_content", _CODE),
@@ -303,6 +308,11 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "carries",
             "retires, restores or repairs mined decisions in versions that keep their label "
             "columns",
+        ),
+        "decision_rederive": (
+            "union",
+            "states again a decision version a removal stripped from its remaining sources' "
+            "quotes, labelled from those sources' documents",
         ),
         "knowledge_vector_index": ("no_content", _INDEX),
         "chunk_vector_clear": (
@@ -420,6 +430,14 @@ DERIVATION_LEGS: Final[tuple[DerivationLeg, ...]] = (
         "mines one document through `decision_extract.extract_document`, which labels each "
         "decision it writes from the document's served row and the decisions its placement "
         "showed the model (`labels.derive_label`)",
+    ),
+    DerivationLeg(
+        "decision_rederive",
+        "server.memory.app.decision_rederive",
+        "run_one",
+        "labels",
+        "labels each version it states again with the label derived from its remaining "
+        "sources' served rows (`labels.derive_label`)",
     ),
     DerivationLeg(
         "copy_rule_runs",

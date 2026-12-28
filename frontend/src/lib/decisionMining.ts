@@ -33,8 +33,19 @@ export interface MiningView {
   quiet_period_s: number;
   /** Whether the quiet period is the deployment's. */
   quiet_period_default: boolean;
+  /** A chat source's read channels waiting for a notice that says a model reads them,
+   *  none of whose documents is mined until it is confirmed; absent when none waits. */
+  pending_notice?: MiningPendingNotice;
   /** Why the source's documents are never mined; absent when they may be. */
   not_mined?: string;
+}
+
+export interface MiningPendingNotice {
+  count: number;
+  /** The waiting channels' ids, each in the source's `channels` with status mining_pending_notice. */
+  channels: string[];
+  /** The SHA-256 of the source's notice, the one to post, which a confirmation pins. */
+  notice_sha256: string;
 }
 
 /** The options a namespace admin sets: a field sent replaces the stored one, and one named
@@ -82,6 +93,12 @@ export function miningProgress(view: Pick<MiningView, "mine_decisions" | "discov
   return pending
     ? `${documents(pending)} ${pending === 1 ? "waits" : "wait"} to be mined; a thread waits for the quiet period after its last message.`
     : "";
+}
+
+/** How many of the source's channels wait for the notice that names mining; "" for none. */
+export function miningNoticeWait(view: Pick<MiningView, "pending_notice">): string {
+  const waiting = whole(view.pending_notice?.count);
+  return waiting ? `Waiting for the mining notice: ${waiting} ${waiting === 1 ? "channel" : "channels"}` : "";
 }
 
 /** `Mines: <field>: <name> (<id>), ...; ...` or `Mines everything`, then each facet rule
@@ -138,6 +155,7 @@ export function miningLines(view: MiningView): string[] {
   return [
     reason ? `${head} ${reason}` : head,
     miningProgress(view),
+    miningNoticeWait(view),
     miningSelection(view),
     ...miningBudget(view),
     miningQueued(view),

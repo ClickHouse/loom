@@ -20,7 +20,9 @@ a token id of its own (`World.jti`):
 A bot's subject carries the world's tag (`World.subject`): a bot's name is unique across
 orgs. `read_as` and `write_as` send one op as a caller, under a run when one is named
 (`X-Loom-Run-Id`), and `run_begin` begins one. `assert_derivation_required` checks the
-answer to a write that declares nothing after reading nothing. Skips without LOOM_CH_HOST.
+answer to a write that declares nothing after reading nothing. `boot_label_loader`
+installs the label scope loader as boot does, for a world a module serves itself, and
+`labelled_reads` is the fixture of it. Skips without LOOM_CH_HOST.
 """
 
 from __future__ import annotations
@@ -230,8 +232,7 @@ class World:
         await account_admin.create_bot(bot, by="label-world", replace=False)
 
 
-@pytest.fixture
-def labelled_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+def boot_label_loader(monkeypatch: pytest.MonkeyPatch) -> None:
     """The label scope loader boot installs, with the memory plane's writer rules; put
     back after."""
     from server.auth import namespace_labels
@@ -241,6 +242,12 @@ def labelled_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(label_scope, "_loader", None)
     monkeypatch.setattr(namespace_labels, "_bot_of", namespace_labels._bot_of)
     namespace_labels.install(bot_of=run_reads.bot_family)
+
+
+@pytest.fixture
+def labelled_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`boot_label_loader`, for a case or a fixture that asks for it by name."""
+    boot_label_loader(monkeypatch)
 
 
 @pytest_asyncio.fixture

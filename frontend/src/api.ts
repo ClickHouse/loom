@@ -248,6 +248,9 @@ export interface WhoAmI {
    *  a label names, or answers for a target that holds derived rows or asks for review.
    *  Absent from an older replica, which reads as false. */
   declassifies?: boolean;
+  /** The open publication requests naming the caller as one who could publish a kept row, at
+   *  most 100. Absent from an older replica, which reads as 0. */
+  publication_requests?: number;
   kid?: string;
   exp?: number;
   iat?: number;
@@ -962,6 +965,11 @@ export interface DecisionTrustFields extends DecisionPeople {
   /** The document the decision was mined from was removed while a person kept the
    *  decision. */
   source_gone?: boolean;
+  /** One of its versions is being stated again from its remaining sources after a privacy
+   *  removal took the document its words came from: every review action is refused
+   *  (`rederiving`), and when that version is the current one it holds no text and its
+   *  quote is a remaining source's. */
+  rederiving?: boolean;
   /** On a read of one decision: the review actions (decision.review) the caller may take,
    *  absent from a server a release behind. */
   review_actions?: string[];

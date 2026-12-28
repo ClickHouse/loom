@@ -32,6 +32,7 @@ from server.core.read_envelope import SERVED_STATES, LegState
 from server.knowledge.app import (
     connected_accounts,
     live_provider_search,
+    mirror_readiness,
     session_admission,
     source_draw,
 )
@@ -274,7 +275,7 @@ def _refusal(auth: AuthInfo | None, org: str, query: str) -> Refusal:
         or reach.narrowed()
         or auth.org != org
         or not settings.auth_actually_required()
-        or not settings.knowledge_mirrored_sources_enabled
+        or not mirror_readiness.serving_now()
         or (is_answer_token(auth) and not auth.answer_mirrors)
         or not request_tail.required_active()
         or len(query) > 1000

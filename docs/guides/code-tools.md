@@ -294,7 +294,13 @@ for question in questions:
 The catalog checks declarations first. In TypeScript, local `shortlist`
 can follow an exported interface's default type argument through a
 named import and suggest both the interface file and the sibling file
-that declares the type. For pairs inferred from search, the client
+that declares the type. It can also suggest the file where a named
+function keeps callable entries in an object. For example, “Where does
+`collectHandlers` exclude non-function entries from the handlers?”
+needs an indexed function that checks and copies the same property to
+a new object.
+
+For pairs inferred from search, the client
 waits for the live preview before it reads the checkout.
 It skips the read if the preview already answers or rules out a pair.
 The first successful read builds the full source index. Reuse it only for
@@ -320,6 +326,23 @@ characters. It compares whole files, 48-term passages and declarations.
 Keep the live lookup for an empty tuple. Verify the source before relying
 on a suggestion, especially for questions that span files.
 
+For a Python question that names two classes independently, the source
+index can suggest a file for each part without a call between them.
+For example, “Which method in Envelope separates the header from the
+contents and which method in Basket rejects a negative invoice total?”
+The Python parser checks the indexed class and method spans. Each method
+must contain a condition, a matching operation and identifiers from its
+part of the question. A pair of file suggestions does not establish a
+call or verify an example input.
+
+A Python lookup can connect a report to a question about the same
+operation. For example, “A value equal to the lower bound fails a `Band`
+check when I set `min_inclusive` to false. Which condition rejects equality?”
+can locate the validator. The comparison in the checkout must agree with
+the flag and the reported result. A description of an archive name or a
+change in order after a round trip through `str()` can also identify the
+split or sort when the fields and the operation agree.
+
 For a Python checkout with `include_links=True`, two location questions
 can name their classes directly. For example, “Where does Courier dispatch
 the transfer payload and where does Ledger store the invoice balance?”
@@ -328,6 +351,23 @@ a method on Courier to the Ledger class. The client checks the import
 and call in the checkout. Each action must match a method name, a call or
 a check. The same method must use identifiers from that part of the
 question. Verify the behavior in the suggested files before relying on it.
+
+A question can also describe the two branches of a check. For example,
+“Where does the Courier worker keep a list of receipts intact when
+collecting exceptions and where does Ledger decide whether to wrap
+entries under a batch number?” Here `Worker` must be the direct base
+of `Courier` and no other declaration can match the combined name.
+The first exception handler must append the checked value on one
+branch and extend the same local list on the other. The next statement
+must pass the list to `Ledger` directly or under a nonempty check.
+Other uses of the list rule out this match. A method on `Ledger` must
+return the entries either directly or under that key. Use one word
+for the list name. The key and value must have distinct names of one
+or two words. Write a space for an underscore and keep the exact spelling.
+Each action needs two distinct word stems after the client sets aside
+the class and base names. For example, `entries` and `entry` count as
+one stem. In `batch entries` and `batch entry`, `batch` adds a second
+stem and the exact names distinguish the key from the value.
 
 With `include_links=True`, the source index can also locate a simple
 error check in a nested script function. For example, “Where does
@@ -380,6 +420,15 @@ must return a constant of the named class under a matching condition.
 A question about restoring a setting needs a matching getter and a
 setter in `finally`. Inspect both files to check the runtime behavior.
 Missing syntax support or ambiguous calls leave the choice to live search.
+
+A Java trace can also start with a builder option. For example, “Trace
+`addMarker` from the builder to the write that prepends a prefix to the
+CSV output.” The catalog can suggest the builder and output files when
+it sees the option set a flag, the constructor copy it and a method
+check it before writing to the same stream it passes to `CsvWriter`.
+The classes must be final and belong to the same package. The builder
+needs an empty public constructor with no arguments. The prefix must
+be a private string constant.
 
 For a Rust library, the Python SDK's `scip` extra can help trace two
 operations past public methods in `src/lib.rs`. For example, “How does

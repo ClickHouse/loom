@@ -23,6 +23,7 @@ import type { KnowledgeSourceArchiveImport } from "./archiveImport";
 import type { KnowledgeSourceBoard, KnowledgeSourceProposedBoard } from "./sourceBoards";
 import type { KnowledgeSourceUnread } from "./sourceUnread";
 import type { MiningChoice, MiningView } from "./decisionMining";
+import type { KnowledgeSourceOverlap, KnowledgeSourceWarning } from "./sourceCovering";
 
 /** A file whose write a required regression suite holds, as a source's status lists it. */
 export interface HeldDocument {
@@ -257,6 +258,10 @@ export interface KnowledgeSourceSync {
   /** `notion` only: the blocks the pages the last turn wrote left out of their copies, by
    *  block type. Empty for other kinds; absent from an older server. */
   skipped_blocks?: Record<string, number>;
+  /** A mirrored source's: the embedded parts with their own access, such as a file's
+   *  comments not every reader of the file may read, that the copies the last turn wrote
+   *  left out. Absent from an older server. */
+  parts_left_out?: number;
   /** With `upstream_disabled`: the upstream's reason code, what an admin of the upstream does
    *  and when Loom recorded it; null or absent otherwise. */
   disabled?: UpstreamDisabled | null;
@@ -1448,6 +1453,20 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
    *  server. A later server may send a code this dashboard does not know; `evidenceWords`
    *  words each. */
   permission_evidence?: string;
+  /** Of a connected page store or tracker source, to its owner: the items its last complete
+   *  pass did not store because a shared source of the same upstream holds them and admits
+   *  the owner, who reads them there. Null or absent before such a pass counted them, to
+   *  anyone else, for any other source and from an older server; the Coverage section shows
+   *  it above 0 only. */
+  covered?: number | null;
+  /** To a caller shown the source's details: the items it and each other registration of
+   *  its upstream both hold, the most first; a count of copies read per item, a shared
+   *  source's own or the other registration's, goes to a platform admin alone. Null or
+   *  absent before a pass counted them, to anyone else and from an older server. */
+  overlaps?: KnowledgeSourceOverlap[] | null;
+  /** To a caller shown the source's details: why an administrator keeps it beside another
+   *  registration of its upstream; "" for none, absent from an older server. */
+  duplicate_reason?: string;
   /** The documents the source's exclusion list keeps out of it, in the order they were
    *  excluded; [] for a source with no list and for a list the server cannot read.
    *  Absent from an older server. */
@@ -1589,12 +1608,12 @@ export interface KnowledgeSourceList {
    *  older server. */
   slack_private_channels?: boolean;
   /** Whether a slack source of private channels may keep them for each channel's members
-   *  here: the deployment also runs sign-in and mirrored sources. Absent from an older
-   *  server. */
+   *  here: the deployment also runs sign-in and mirrored sources, on and ready. Absent from
+   *  an older server. */
   slack_private_channel_members?: boolean;
   /** Whether a tracker source may keep its private teams for each team's members here,
-   *  for a caller who may add sources: the deployment runs sign-in and mirrored sources.
-   *  Absent from an older server. */
+   *  for a caller who may add sources: the deployment runs sign-in and mirrored sources, on
+   *  and ready. Absent from an older server. */
   linear_private_team_members?: boolean;
   /** How many of the namespace's assigned sources lost their copies to the age bound
    *  within seven days, how many are silent and how many have withheld copies; absent
@@ -1893,6 +1912,9 @@ export interface KnowledgeSourceAddResult {
    *  the source's origin (`mining_origin`). Absent from an older server. */
   applied?: AppliedOption[];
   mining_origin?: string;
+  /** What the add stored the source despite, a dry run's included; absent from an older
+   *  server. */
+  warnings?: KnowledgeSourceWarning[];
 }
 
 export interface KnowledgeSourceCheckResult extends KnowledgeSourceProbe {
@@ -2093,7 +2115,7 @@ const UNAVAILABLE_WORDS = new Map([
   ["auth_off", "Nobody can read the copies while sign-in is off on this deployment."],
   [
     "mirrored_sources_off",
-    "Nobody can read the copies: an operator of this deployment has permission-checked sources turned off.",
+    "Nobody can read the copies: permission-checked sources are turned off on this deployment, or not ready on every server yet.",
   ],
   [
     "worker_copies_off",
@@ -2138,7 +2160,7 @@ export function accessRuleWords(rule: AccessRule | null | undefined, noun: Place
       : code === "unavailable"
         ? worker && rule.reason === "mirrored_sources_off"
           ? // The registration this reason stops is a live one, which keeps no copy.
-            "Nobody can read this source: an operator of this deployment has permission-checked sources turned off, which a live read also needs."
+            "Nobody can read this source: permission-checked sources, which a live read also needs, are turned off on this deployment or not ready on every server yet."
           : (UNAVAILABLE_WORDS.get(rule.reason ?? "") ?? "Nobody can read the copies on this deployment for now.")
         : "This server states a rule this dashboard does not know.";
   return {
@@ -3627,8 +3649,8 @@ export const SLACK_PRIVATE_WORDS = {
   namespace: (title: string) => `Everyone with access to ${title}`,
   namespaceHint: "Includes people who are not members of the channel.",
   /** Under the choice where the list does not offer member access: sign-in is on, so the
-   *  deployment has mirrored sources off. */
-  membersOff: "Members of each channel needs mirrored sources, which this deployment has off.",
+   *  deployment has mirrored sources off or not ready on every server yet. */
+  membersOff: "Members of each channel needs mirrored sources, which are off or not ready yet on this deployment.",
   /** The same, on a deployment that runs without sign-in. */
   membersSignInOff: "Members of each channel needs sign-in, which this deployment has off.",
   attest: (title: string) => `The readers of ${title} are the intended audience of these channels`,
@@ -3999,6 +4021,9 @@ export interface SourceForm {
    *  namespace admin's override reason, sent with a tier only. */
   tier: string;
   tierReason: string;
+  /** Shared: why the source is kept beside another registration of its upstream, which a
+   *  check's `already_registered` warning asks for; sent when it holds text. */
+  duplicateReason: string;
 }
 
 /** Whether the form adds a tracker source of team or workspace items: a shared one. */
@@ -4192,6 +4217,7 @@ export function emptySourceForm(): SourceForm {
     followStore: false,
     tier: INHERIT,
     tierReason: "",
+    duplicateReason: "",
   };
 }
 
@@ -4680,7 +4706,7 @@ export function recordingRefusalText(
     return line ? `People, line ${line}: not a user of this account` : null;
   }
   if (detail.reason === "mirrored_sources_off" && attendeesOnly(f))
-    return "Only attendees needs mirrored sources, which this deployment has off";
+    return "Only attendees needs mirrored sources, which are off or not ready yet on this deployment";
   if (detail.reason === "not_governable" && attendeesOnly(f)) return ATTENDEES_ONLY_TEXT;
   if (detail.reason === "too_many_users" && typeof detail.message === "string") return detail.message;
   return null;
@@ -5346,6 +5372,7 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
       ...(f.repo ? { repo: f.repo } : {}),
       ...slackKindOptions(f),
       ...tierFields(f),
+      ...duplicateReason(f),
       dry_run: dryRun,
     };
   return {
@@ -5374,6 +5401,7 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
           ...(f.repo ? { repo: f.repo } : {}),
           ...addKindOptions(f),
           ...(retention ? { retention } : {}),
+          ...duplicateReason(f),
         }),
     ...(f.kind === "recording" && !attendeesOnly(f) ? { recording_links: f.recordingLinks } : {}),
     ...tierFields(f),
@@ -5390,6 +5418,13 @@ function sentConfig(f: SourceForm): Record<string, unknown> {
     : config;
 }
 
+/** The reason a shared add sends for keeping the source beside another registration of
+ *  its upstream: none while the field is empty. */
+function duplicateReason(f: Pick<SourceForm, "duplicateReason">): { duplicate_reason?: string } {
+  const reason = f.duplicateReason.trim();
+  return reason ? { duplicate_reason: reason } : {};
+}
+
 /** The tier an add sends: none for the deployment's, and the reason only with a tier. */
 function tierFields(f: Pick<SourceForm, "tier" | "tierReason">): { tier?: string; tier_override_reason?: string } {
   if (!sentTier(f.tier)) return {};
@@ -5400,14 +5435,16 @@ function tierFields(f: Pick<SourceForm, "tier" | "tierReason">): { tier?: string
 /** A fingerprint of everything the check read: Add stays off until the form it would
  *  send is the one that passed. */
 export function sourceFormFingerprint(f: SourceForm): string {
-  // Neither the statement, the links switch nor the source's options are what was checked:
-  // changing them keeps the check. A slack source's private access is: the check reads
-  // other scopes and channels for it, and its notice names who finds the copies. So is a
-  // tracker source's: who reads the copies, which the check answers, follows from it.
+  // Neither the statement, the links switch, the source's options nor the reason for
+  // keeping it beside another registration are what was checked: changing them keeps the
+  // check. A slack source's private access is: the check reads other scopes and channels
+  // for it, and its notice names who finds the copies. So is a tracker source's: who reads
+  // the copies, which the check answers, follows from it.
   const {
     members_notified: _,
     recording_links: __,
     kind_options: ___,
+    duplicate_reason: _____,
     ...checked
   } = sourceAddBody("", "", f, true) as Record<string, unknown>;
   if (checked.config && typeof checked.config === "object") {
@@ -5902,6 +5939,7 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   tier_override_reason: "the tier override reason",
   unfurl: "the unfurl setting",
   disclosure: "the disclosure setting",
+  duplicate_reason: "the reason for keeping both",
 };
 
 /** The `exclude_authors` entry that leaves posts whose metadata event type is `loom_answer`
@@ -6922,7 +6960,7 @@ export const ASSIGN_WORDS = {
   everyone: "Everyone in this namespace",
   listedPeople: "Only the people each document's list names",
   needsFleet: "Needs every replica on this release",
-  mirroredOff: "Needs mirrored sources, which this deployment has off",
+  mirroredOff: "Needs mirrored sources, which are off or not ready yet on this deployment",
   trust: "Trust each list for",
   trustUnit: "Unit",
   hours: "Hours",

@@ -727,16 +727,19 @@ def note_unlisted() -> None:
         held.unlisted = True
 
 
-# Marks partial the count open around this read of what the audience withheld
+# Marks the count open around this read of what the audience withheld
 # (`counting_uncounted`); None outside one.
-_UNCOUNTED: ContextVar[Callable[[], None] | None] = ContextVar("loom_reach_uncounted", default=None)
+_UNCOUNTED: ContextVar[Callable[[frozenset[str]], None] | None] = ContextVar(
+    "loom_reach_uncounted", default=None
+)
 
 
 @contextmanager
-def counting_uncounted(mark: Callable[[], None]) -> Iterator[None]:
-    """Call `mark` for each `note_uncounted` of a read inside the block, in the tasks it
-    starts too: the reads of one answer's leg, which count what the audience withheld
-    from them (`coverage_tally.collect`). An inner block marks its own count alone."""
+def counting_uncounted(mark: Callable[[frozenset[str]], None]) -> Iterator[None]:
+    """Call `mark` with the shadows of each `note_uncounted` of a read inside the block, in
+    the tasks it starts too: the reads of one answer's leg, which count what the audience
+    withheld from them (`coverage_tally.collect`). An inner block marks its own count
+    alone."""
     token = _UNCOUNTED.set(mark)
     try:
         yield
@@ -744,13 +747,16 @@ def counting_uncounted(mark: Callable[[], None]) -> Iterator[None]:
         _UNCOUNTED.reset(token)
 
 
-def note_uncounted() -> None:
-    """Note, on the count open around this read (`counting_uncounted`), that the audience
-    cut rows no read counts: the labelled rows of a label set that names a namespace the
-    caller reads and the audience does not. Nothing outside one."""
+def note_uncounted(shadows: frozenset[str] = frozenset()) -> None:
+    """Note, on the count open around this read (`counting_uncounted`), labelled rows the
+    audience cut: with no `shadows`, rows no read counts (those of a label set that carries
+    items, or of a shadow whose sets were read short); with `shadows`, the rows of their
+    label sets the caller reads and the audience does not, which stay uncounted until a
+    count of the answer reads them (`coverage_tally.labels_counted`). Nothing outside
+    one."""
     mark = _UNCOUNTED.get()
     if mark is not None:
-        mark()
+        mark(shadows)
 
 
 def withheld_namespaces(reason: WithheldReason | None = None) -> frozenset[str]:

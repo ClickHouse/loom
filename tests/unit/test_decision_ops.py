@@ -2360,8 +2360,9 @@ def test_a_verified_email_or_person_address_is_stored_with_its_person_keys(
     env, monkeypatch
 ) -> None:
     """Fails when a sent email an account holds verified, or a person address, is stored
-    with no person keys, its row with no people tags, or served with no address and named
-    unlinked; or when a name, or an email no account holds verified, gains keys."""
+    with no person keys, under another name than the value sent, its row with no people
+    tags, or served with no address and named unlinked; or when a name, or an email no
+    account holds verified, gains keys."""
     from server.memory.app import person_identity
     from server.memory.domain.person_identity import PersonIdentity
 
@@ -2386,6 +2387,11 @@ def test_a_verified_email_or_person_address_is_stored_with_its_person_keys(
     fields = calls["record"][-1].fields
     assert json.loads(_value(fields, "owner_ref"))["keys"] == ["k-ana"]
     assert json.loads(_value(fields, "decision_maker_ref"))["keys"] == ["k-bob"]
+    # The name stored is the writer's own text, never a person record's.
+    assert (_value(fields, "owner"), _value(fields, "decision_maker")) == (
+        "ana@example.com",
+        "entity:person/bob",
+    )
     assert {"decision:owner:k-ana", "decision:maker:k-bob"} <= set(calls["set"][-1].tags)
     assert (out.people.owner_address, out.people.decision_maker_address) == (
         "entity:person/ana",

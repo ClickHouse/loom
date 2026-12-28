@@ -246,7 +246,8 @@ const (
 	// alone. The client neither renews its token nor resends the call for it.
 	ClassDelegationRequired = "DelegationRequired"
 	// ClassLabelRefused: a write refused for the label the server would store it under
-	// (VALIDATION_FAILED); nothing was stored. Namespaces names what the write read.
+	// (VALIDATION_FAILED); nothing was stored. Namespaces names what the write read; nil
+	// for a refusal that names no namespace, such as a per-item or disclosure refusal.
 	ClassLabelRefused = "LabelRefused"
 )
 

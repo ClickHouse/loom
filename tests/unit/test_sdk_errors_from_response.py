@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from typing import get_args
 
 import httpx
 import pytest
@@ -21,6 +22,7 @@ from loom.errors import (
     CodedWidthMismatch,
     IdempotentConflict,
     IdempotentInProgress,
+    LabelRefused,
     Locked,
     LoomError,
     NotFound,
@@ -36,12 +38,21 @@ from loom.errors import (
 from loom.transport import Transport, unreachable_error
 
 from server.core.errors import (
+    DISCLOSURE_SESSION_TEXT,
+    NO_PUBLISHER_TEXT,
     AnswerAlreadyStartedError,
+    AudiencePersonEntryError,
+    AuthInsufficientError,
     DerivationPendingError,
+    DisclosureIncompleteError,
     LoomServerError,
+    OverLimitCause,
+    PerItemLabelOverLimitError,
+    PreconditionFailedError,
     WrongCellError,
     classified,
 )
+from server.core.refusals import REFUSALS_BY_REASON
 
 
 def test_code_in_detail_wins_over_status() -> None:
@@ -626,3 +637,53 @@ def test_an_answer_already_started_names_its_reason_and_run(reason: str) -> None
         run_id,
         "r-1",
     )
+
+
+def _answered(err: LoomServerError) -> LoomError:
+    """The SDK's exception for the body the server answers `err` with."""
+    return from_response({"detail": classified(err.to_detail(), err.status_code)}, err.status_code)
+
+
+@pytest.mark.parametrize("cause", get_args(OverLimitCause))
+def test_an_over_limit_refusal_is_label_refused_with_its_cause_and_step(
+    cause: OverLimitCause,
+) -> None:
+    """Fails when a write or a share refused past a per-item bound reaches a client as a
+    plain ValidationError, without the cause and the step its body names."""
+    refused = PerItemLabelOverLimitError(cause=cause)
+    err = _answered(refused)
+    assert type(err) is LabelRefused
+    assert (err.reason, err.namespaces, err.detail["cause"]) == (
+        "per_item_label_over_limit",
+        (),
+        cause,
+    )
+    assert err.detail["next_step"] == refused.extra["next_step"]
+
+
+def test_a_person_entry_or_an_incomplete_disclosure_is_label_refused_naming_no_namespace() -> None:
+    for refused in (AudiencePersonEntryError(), DisclosureIncompleteError(2)):
+        err = _answered(refused)
+        reason = refused.extra["reason"]
+        assert type(err) is LabelRefused and (err.reason, err.namespaces) == (reason, ())
+        assert err.detail["next_step"] == REFUSALS_BY_REASON[reason].next_step
+
+
+def test_a_disclosure_or_publication_refusal_raises_its_codes_class_with_its_reason() -> None:
+    cases = [
+        (
+            AuthInsufficientError(
+                DISCLOSURE_SESSION_TEXT.format(target="eng"), reason="disclosure_not_allowed"
+            ),
+            AuthInsufficient,
+        ),
+        (
+            PreconditionFailedError(NO_PUBLISHER_TEXT.format(target="eng"), reason="no_publisher"),
+            PreconditionFailed,
+        ),
+    ]
+    for refused, cls in cases:
+        err = _answered(refused)
+        reason = refused.extra["reason"]
+        assert type(err) is cls and err.reason == reason
+        assert err.detail["next_step"] == REFUSALS_BY_REASON[reason].next_step

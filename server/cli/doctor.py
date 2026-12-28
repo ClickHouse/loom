@@ -1229,6 +1229,35 @@ def _doctor_settings_notices_check() -> tuple[str, str, str]:
     return ("settings_notices", WARN, " ".join(n["text"] for n in notices))
 
 
+_MIRROR_READINESS_READ_S = 10.0  # not a setting: a bound on one diagnostic read, not on serving
+
+
+def _doctor_mirror_readiness_check() -> tuple[str, str, str]:
+    """The `mirror_readiness` doctor line: green, red or unknown, each prerequisite that is
+    not green, the rolling window while the switch is on and the fleet mark is red, and,
+    while the switch is off, the restart step of its settings refusal, in the words
+    Deployment settings shows (`mirror_readiness.describe`). A WARN while the switch is on
+    and readiness is not green, since per-item paths then stay off; never a FAIL."""
+    import asyncio
+
+    from server.knowledge.app import mirror_readiness
+
+    async def read(_client: Any) -> mirror_readiness.Readiness:
+        return await mirror_readiness.state()
+
+    try:
+        readiness = asyncio.run(
+            asyncio.wait_for(
+                _doctor_client_read("loom doctor reads mirror readiness", read),
+                timeout=_MIRROR_READINESS_READ_S,
+            )
+        )
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return _not_checked("mirror_readiness", e, _MIRROR_READINESS_READ_S)
+    level = PASS if mirror_readiness.settled(readiness) else WARN
+    return ("mirror_readiness", level, mirror_readiness.describe(readiness))
+
+
 _VECTOR_COPY_READ_S = 30.0  # not a setting: a bound on one diagnostic read, not on serving
 
 
@@ -1357,6 +1386,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
                     "session_search",
                     "sources_capped",
                     "settings_notices",
+                    "mirror_readiness",
                     "governance_journal",
                     "backups",
                     "restore_drill",
@@ -1383,6 +1413,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
         *_doctor_session_search_checks(),
         _doctor_sources_capped_check(),
         _doctor_settings_notices_check(),
+        _doctor_mirror_readiness_check(),
         _doctor_governance_journal_check(),
         _doctor_backups_check(settings),
         _doctor_restore_drill_check(settings),

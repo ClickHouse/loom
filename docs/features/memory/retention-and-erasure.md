@@ -655,9 +655,12 @@ deletes the cached `memory.ask` answers and precedents that quoted them too.
 A `session` erasure removes one session's raw turns from one namespace: its conversation
 turns, its thread rows and turn embeddings, its evidence rows, its queued extraction, the
 user corrections read from it and the link and kind suggestions made from it. The memories
-extracted from the session stay and keep answering; erase them by key, user or namespace.
-Session search's word statistics hold hashed terms and turn counts, no words, and a session
-erasure does not reduce them. The session id is never `-`, which means no session.
+extracted from the session stay and keep answering; erase them by key, user or namespace. A
+session erasure deletes no `memory.ask` precedent, since an ask that read a raw turn or
+shows the text of evidence rows as source passages (`bodies: "source"`) stores none, and a
+precedent's row expires 30 days after it was written. Session search's word statistics hold
+hashed terms and turn counts, no words, and a session erasure does not reduce them. The
+session id is never `-`, which means no session.
 
 While a session erasure is unfinished (a failed one until the recovery worker ends it),
 memory intake holds back the late writes of that session only: other sessions of the

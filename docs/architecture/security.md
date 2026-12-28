@@ -1634,15 +1634,15 @@ session reach (`server/knowledge/app/session_reach.py`):
   `memory.recall`'s. The turns that state a value a count question names, and the turns of a
   batch still waiting for extraction, are read inside the caller's session reach and the
   request's read scope (`memory.app.ask_literal_evidence`, `memory.app.pending_evidence`). The
-  first are also those of the user the ask names, and a waiting batch's writer is the owner
-  stored when it was queued, else its enqueuer, as the replay stamps its turns, under either
-  storage authority; a batch queued before the retention window's start is not read. The deep
-  pass opens the source turns of the memories in the ask's pool, the evidence of memories the
-  caller reads. A namespace directory that cannot be read gives the ask none of the turns its
-  reach decides, and the answer's `degraded` names the drop, instead of refusing the ask. An ask
-  that read a raw turn on any of these paths stores no answer for reuse: a stored answer is
-  keyed by the question and the request's shape, not by whose turns its caller reads, so it
-  would be served to a caller who reads fewer.
+  first are also those of the user the ask names, when it names one, and a waiting batch's
+  writer is the owner stored when it was queued, else its enqueuer, as the replay stamps its
+  turns, under either storage authority; a batch queued before the retention window's start is
+  not read. The deep pass opens the source turns of the memories in the ask's pool, the evidence
+  of memories the caller reads. A namespace directory that cannot be read gives the ask none of
+  the turns its reach decides, and the answer's `degraded` names the drop, instead of refusing
+  the ask. An ask that read a raw turn on any of these paths stores no answer for reuse: a
+  stored answer is keyed by the question and the request's shape, not by whose turns its caller
+  reads, so it would be served to a caller who reads fewer.
 
 `conversation.delete` (writer role) applies the same writer list to whole sessions
 (`delete_verdict`, `server/knowledge/domain/session_reach.py`). It reads every writer of
@@ -2626,7 +2626,8 @@ the home namespace included, judged as a write, once the labeler passed the view
 there and before any item there is read; no draft is filed there when a rule denies it or
 the rules cannot be evaluated, and the stored label stands. The handler of
 `assistant.feedback.close` asks for the answer's home namespace once it has admitted the
-caller there as an admin. A call to such an op whose handler admits the caller on no
+caller there as an admin, and the handler of `memory.publish_request` asks for the namespace
+that holds the caller's kept row once it has found the row, before it stores a request. A call to such an op whose handler admits the caller on no
 single namespace is judged by no namespace's rules
 ([history policies](../features/tasks-and-decisions.md#history-policies) lists them). The
 handler of `knowledge.get` with `items` asks for each other namespace an item is read in,
@@ -4223,11 +4224,14 @@ namespace it looks up `unknown`, never a wider audience; a namespace an earlier 
 of the request labelled keeps that label. `degraded` names
 `audience_label: labels_unknown`.
 
-One lookup labels the memory hits an answer serves, one a `search.query` answer's
-conversation and profile hits together, one its tracker issues, and one its catalogue
-cards; each asks whether the public and everyone read only the namespaces it labels. A
-search run inside another read (a fallback pass, a `memory.ask` pool, a write path's
-duplicate check) serves no hit and makes no lookup. Besides the document hits:
+A `memory.search` looks up the namespace it addresses and that namespace's derived shadow as
+its search starts, so those labels can be older by the search's length, and once it has
+answered looks up together every other namespace a hit is labelled by. One lookup labels the
+memory hits any other answer serves, one a `search.query` answer's conversation and profile
+hits together, one its tracker issues, and one its catalogue cards. Each lookup asks whether
+the public and everyone read only the namespaces it labels. A search run inside another read
+(a fallback pass, a `memory.ask` pool, a write path's duplicate check) serves no hit and
+makes no lookup. Besides the document hits:
 
 - a memory hit is labelled by the namespace that stores its row. A memory search does not
   keep which of a target and its shadow stored a row, so a hit reads its shadow's label

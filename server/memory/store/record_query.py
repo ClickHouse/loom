@@ -19,7 +19,7 @@ from server.memory.domain import decision_schema
 from server.memory.domain.record_values import FIELD_RE, TRUE_TOKENS
 from server.memory.store import pg_records
 from server.memory.store.reads import label_heads_by_identity_keys
-from server.memory.store.rows import identity_key
+from server.memory.store.rows import as_uuid, identity_key
 
 
 def _live_record(alias: str = "") -> str:
@@ -31,11 +31,11 @@ _OP_SQL = {"eq": "=", "ne": "!=", "gt": ">", "gte": ">=", "lt": "<", "lte": "<="
 
 
 def _build_record_query(input: Any, label: label_scope.LabelScope) -> tuple[str, dict[str, Any]]:
-    """Build (sql, params) for memory.record.query with no time field, the records `label`
-    (the request's label scope of the namespace) admits after FINAL. Pure (no I/O)
-    so the predicate logic is unit-testable. Every value is parameterized; field names
-    are validated against FIELD_RE; ops and states come from fixed allowlists,
-    so no caller input is interpolated into SQL.
+    """Build (sql, params) for memory.record.query with no time field: the id and key of
+    each record `label` (the request's label scope of the namespace) admits after FINAL.
+    Pure (no I/O) so the predicate logic is unit-testable. Every value is parameterized;
+    field names are validated against FIELD_RE; ops and states come from fixed
+    allowlists, so no caller input is interpolated into SQL.
 
     Predicates are AND-composed as one `sumIf(...) > 0` HAVING term each
     (`_predicate_terms`) over a single record/fields JOIN."""
@@ -54,7 +54,7 @@ def _build_record_query(input: Any, label: label_scope.LabelScope) -> tuple[str,
     if not having:
         # Zero predicates: plain record scan, no JOIN / GROUP BY needed.
         sql = (
-            "SELECT toString(r.record_id) AS record_id "
+            "SELECT toString(r.record_id) AS record_id, r.memory_key AS memory_key "
             "FROM loom.memory_records AS r FINAL "
             f"WHERE {' AND '.join(where)} "
             "ORDER BY r.updated_at DESC, r.record_id "
@@ -63,13 +63,13 @@ def _build_record_query(input: Any, label: label_scope.LabelScope) -> tuple[str,
         return sql, params
 
     sql = (
-        "SELECT toString(r.record_id) AS record_id "
+        "SELECT toString(r.record_id) AS record_id, r.memory_key AS memory_key "
         "FROM loom.memory_records AS r FINAL "
         "LEFT JOIN loom.memory_record_fields AS f FINAL "
         "ON r.org = f.org AND r.namespace = f.namespace "
         "AND r.schema_name = f.schema_name AND r.record_id = f.record_id "
         f"WHERE {' AND '.join(where)} "
-        "GROUP BY r.record_id, r.updated_at "
+        "GROUP BY r.record_id, r.memory_key, r.updated_at "
         f"HAVING {' AND '.join(having)} "
         "ORDER BY r.updated_at DESC, r.record_id "
         "LIMIT {lim:UInt32}"
@@ -465,7 +465,7 @@ async def hidden_records(
         for rid, writer in writers.items()
         if writer in heads and not label_scope.admits(heads[writer], label)
     }
-    return {v for v in record_ids if pg_records.as_uuid(v) in hidden}
+    return {v for v in record_ids if as_uuid(v) in hidden}
 
 
 async def active_record_tally(

@@ -129,6 +129,69 @@
     ]
   },
   {
+    "case": "channels waiting for the mining notice",
+    "view": {
+      "mine_decisions": true,
+      "origin": "chat",
+      "default_reason": "set_by_admin",
+      "select": [],
+      "exclude": [],
+      "daily_budget_usd": 25.0,
+      "daily_budget_default": true,
+      "spent_today_usd": 1.5,
+      "queued": 0,
+      "pending": 4,
+      "discovering": false,
+      "quiet_period_s": 21600,
+      "quiet_period_default": true,
+      "pending_notice": {
+        "count": 2,
+        "channels": ["C024BE91L", "C0B2E7Q1R"],
+        "notice_sha256": "5b0f6c1e5b0f6c1e5b0f6c1e5b0f6c1e5b0f6c1e5b0f6c1e5b0f6c1e5b0f6c1e"
+      }
+    },
+    "lines": [
+      "Decision mining: on. Set by an admin.",
+      "4 documents wait to be mined; a thread waits for the quiet period after its last message.",
+      "Waiting for the mining notice: 2 channels",
+      "Mines everything",
+      "Daily budget: $25 (deployment default)",
+      "Spent today (UTC): $1.50",
+      "Quiet period: 6 h (deployment default)"
+    ]
+  },
+  {
+    "case": "one channel waiting for the mining notice and nothing else to mine",
+    "view": {
+      "mine_decisions": true,
+      "origin": "chat",
+      "default_reason": "origin_listed",
+      "select": [],
+      "exclude": [],
+      "daily_budget_usd": 25.0,
+      "daily_budget_default": true,
+      "spent_today_usd": 0.0,
+      "queued": 0,
+      "pending": 0,
+      "discovering": false,
+      "quiet_period_s": 21600,
+      "quiet_period_default": true,
+      "pending_notice": {
+        "count": 1,
+        "channels": ["C024BE91L"],
+        "notice_sha256": "5b0f6c1e5b0f6c1e5b0f6c1e5b0f6c1e5b0f6c1e5b0f6c1e5b0f6c1e5b0f6c1e"
+      }
+    },
+    "lines": [
+      "Decision mining: on. On by default: chat sources pass the decision quality check.",
+      "Waiting for the mining notice: 1 channel",
+      "Mines everything",
+      "Daily budget: $25 (deployment default)",
+      "Spent today (UTC): $0",
+      "Quiet period: 6 h (deployment default)"
+    ]
+  },
+  {
     "case": "a selection by name and id with an exclusion",
     "view": {
       "mine_decisions": true,

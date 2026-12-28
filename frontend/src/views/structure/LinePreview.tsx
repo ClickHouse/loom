@@ -95,15 +95,16 @@ export interface PreviewState<R> {
 /**
  * The line an agent reads for the term `ask` describes, rendered by the server from the form
  * as it stands, `PREVIEW_WAIT_MS` after its last change; an answer to an older ask is dropped.
- * `place` puts a refusal on the field it names, as a save's refusal is put (null for one that
- * names no field, shown as a failure); the answer of a server without the op (`isOpAbsent`)
- * ends the previews for the dialog's life. While `typing` (the form holds a value still being
- * typed, which a save would be refused for) no line is asked, and the last answer stays.
+ * `place` puts a refusal on the field it names, as a save's refusal is put; one that names no
+ * field is shown as a failure, in the caller's words when `place` gives them, else in the
+ * error's (null). The answer of a server without the op (`isOpAbsent`) ends the previews for
+ * the dialog's life. While `typing` (the form holds a value still being typed, which a save
+ * would be refused for) no line is asked, and the last answer stays.
  */
 export function useLinePreview<R>(
   scope: { org: string; namespace: string },
   ask: PreviewAsk | null,
-  place: (e: unknown, ask: PreviewAsk) => R | null,
+  place: (e: unknown, ask: PreviewAsk) => R | string | null,
   typing: boolean,
 ): PreviewState<R> {
   const key = ask ? JSON.stringify(ask) : "";
@@ -138,9 +139,12 @@ export function useLinePreview<R>(
           if (ctl.signal.aborted) return;
           if (isOpAbsent(e)) return setGone(true);
           const placed = place(e, ask);
-          if (placed !== null) setRefused(placed);
+          if (placed !== null && typeof placed !== "string") {
+            setRefused(placed);
+            return setAnswered({ key, failed: null });
+          }
           // The preview's own lead-in comes before these words.
-          setAnswered({ key, failed: placed === null ? errorLine(e, { read: true }) : null });
+          setAnswered({ key, failed: typeof placed === "string" ? placed : errorLine(e, { read: true }) });
         });
     }, PREVIEW_WAIT_MS);
     return () => {

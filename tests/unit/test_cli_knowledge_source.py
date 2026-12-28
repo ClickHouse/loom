@@ -44,7 +44,7 @@ def _args(**kw: Any) -> SimpleNamespace:
     base |= {"app_key_file": None, "app_id": None, "installation_id": None}
     base |= {"private_repositories_attested": None}
     base |= {"item_json": [], "link": [], "include": [], "remove_item_json": [], "remove_link": []}
-    base |= {"mining": None, "paused": None, "read_again": []}
+    base |= {"mining": None, "paused": None, "read_again": [], "access": None}
     base |= {"mining_budget": None, "quiet_period": None, "mining_select": [], "mining_exclude": []}
     base |= {"backfill_days": None, "confirm_channel": [], "notice_sha256": None}
     base |= {"meeting_id": [], "recording_links": False, "config": None}
@@ -58,6 +58,7 @@ def _args(**kw: Any) -> SimpleNamespace:
     base |= {"example_json": [], "clear_examples": False}
     base |= {"declared_rps": None, "burst": None, "class_rps": [], "no_rate_budget": None}
     base |= {"recheck_after_s": None, "tier": None, "tier_override_reason": None}
+    base |= {"duplicate_reason": None}
     base |= {"profile_file": None, "apply": False, "json": False, "derivation": None}
     base |= {"mailbox": None, "attest_mailbox": [], "withdraw_attestation": []}
     base |= {"acknowledge_wide_credential": None}
@@ -357,6 +358,81 @@ def test_assign_exits_1_when_the_server_did_not_apply_access(
     assert run_source([*assign, "--access", "mirrored", "--dry-run"]) == 1
     err = capsys.readouterr().err
     assert "access" in err and "run the assignment again" not in err
+
+
+def test_add_sends_per_item_access_only_when_asked(tmp_path: Path, calls: list[Any]) -> None:
+    """Fails when an add sends `access` it was not given, or namespace access, which an
+    older server would name in `ignored_args` of an add it stored as asked."""
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    add = ["add", "--namespace", "docs", "--name", "decks", "--kind", "gdrive", "--link", LINK]
+    add += ["--credential-file", str(key)]
+    assert run_source(add) == 0 and "access" not in calls[-1][1]
+    assert run_source([*add, "--access", "namespace"]) == 0 and "access" not in calls[-1][1]
+    assert run_source([*add, "--access", "mirrored"]) == 0
+    assert calls[-1][1]["access"] == "mirrored"
+
+
+@pytest.mark.parametrize(
+    ("kw", "sent"),
+    [
+        ({"kind": "slack", "private_channels": "members"}, False),
+        ({"kind": "linear", "kind_option": ['private_teams:={"access": "members"}']}, False),
+        ({"kind": "recording", "item_json": []}, False),
+        ({"kind": "slack", "private_channels": "namespace"}, True),
+    ],
+    ids=["chat-members", "tracker-members", "recording-participants", "chat-namespace"],
+)
+def test_add_sends_no_access_its_options_already_keep_for_members(
+    tmp_path: Path, kw: dict[str, Any], sent: bool
+) -> None:
+    """Fails when an add whose options keep its copies for members sends `access:
+    mirrored`, which an older server stores mirrored through those options and names in
+    `ignored_args`, so the CLI would tell the person to remove a source stored as asked;
+    or when options that keep them for every reader hold `access` back."""
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    config = tmp_path / "config.json"
+    config.write_text(
+        json.dumps({"provider": "zoom", "scope": "account", "audience": "participants"}),
+        encoding="utf-8",
+    )
+    flags = {"credential_file": str(key), "access": "mirrored"}
+    flags["item_json"] = ['{"type": "channel", "id": "C0123456789"}']
+    if kw["kind"] == "recording":
+        flags["config"] = str(config)
+    body = cli._add_body(_args(**(flags | kw)))
+    assert body is not None and ("access" in body) is sent
+
+
+def test_an_add_whose_access_was_not_applied_prints_the_removal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an older server's add, stored for every reader of the namespace, exits
+    0, or prints no line saying so and no removal that takes the source and its documents
+    away in the run's namespace and org, since no update changes who reads a source."""
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    answer_every_call(monkeypatch, 200, {"name": "decks", "ignored_args": ["access"]})
+    add = ["add", "--namespace", "docs", "--org", "acme", "--name", "decks", "--kind", "gdrive"]
+    add += ["--link", LINK, "--credential-file", str(key), "--access", "mirrored"]
+    assert run_source(add) == 1
+    lines = capsys.readouterr().err.splitlines()
+    assert lines[:2] == [
+        "not applied by this server: access; the server stored the source without it",
+        cli._ACCESS_NOT_ADDED,
+    ]
+    removal = shlex.split(lines[2])
+    assert removal[:4] == ["loom", "knowledge", "source", "remove"]
+    assert removal[removal.index("--namespace") + 1] == "docs"
+    assert removal[removal.index("--org") + 1] == "acme"
+    assert removal[removal.index("--confirm") + 1] == "decks"
+    assert "--delete-documents" in removal and "--token" not in removal
+    assert len(lines) == 3
+    # A dry run stored nothing: it asks for the add again after the upgrade.
+    assert run_source([*add, "--dry-run"]) == 1
+    err = capsys.readouterr().err
+    assert "try again after the upgrade" in err and "remove" not in err
 
 
 def test_the_mining_flags_send_the_switch_and_no_flag_sends_none(

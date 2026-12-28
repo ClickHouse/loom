@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from server.cli.knowledge_source_inspect import mining_lines
+from server.knowledge.api.models_sources import KnowledgeSourceMiningNotice
 from server.knowledge.app import decision_mining, mining_view
 from server.knowledge.domain import mining
 from server.knowledge.domain.sources import KnowledgeSource
@@ -63,9 +64,12 @@ def _views(
     counts: dict[str, Counts] | None,
     names: dict[str, dict[str, str]] | None = None,
     mail: frozenset[str] | None = frozenset(),
+    waiting: dict[str, KnowledgeSourceMiningNotice] | None = None,
 ) -> dict[str, Any]:
     return asyncio.run(
-        mining_view.views(ORG, sources, names or {}, counts, mail, op="knowledge.source.list")
+        mining_view.views(
+            ORG, sources, names or {}, counts, mail, waiting or {}, op="knowledge.source.list"
+        )
     )
 
 
@@ -186,3 +190,13 @@ def test_an_assigned_source_s_origin_is_left_empty_while_the_cards_are_unread(
     assert (shown["inbox"].origin, shown["inbox"].default_reason) == ("", "")
     assert shown["inbox"].mine_decisions is True
     assert shown["eng-chat"].origin == "chat"
+
+
+def test_a_view_holds_its_channels_waiting_for_the_mining_notice_and_leaves_none_out(
+    reads: dict[str, list[Any]],
+) -> None:
+    held = KnowledgeSourceMiningNotice(count=1, channels=["C024BE91L"], notice_sha256="a" * 64)
+    view = _views([(_chat(), "")], {}, waiting={"eng-chat": held})["eng-chat"]
+    assert view.pending_notice == held
+    assert view.model_dump(mode="json")["pending_notice"]["channels"] == ["C024BE91L"]
+    assert "pending_notice" not in _views([(_chat(), "")], {})["eng-chat"].model_dump(mode="json")

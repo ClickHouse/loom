@@ -142,18 +142,21 @@ async def turn(
     scope: str = "",
 ) -> str:
     """One turn of the build of `plane` for the namespace, or for its `scope` where the
-    index builds scopes apart (`IndexSpec.scopes`), as a pass gives it; what it left the
-    build as."""
+    index builds scopes apart (`IndexSpec.scopes`), as a pass gives it: with the graph
+    table the index is in from the same state read (`IndexState.placed`), and whether a
+    first build may be placed in the other graph tables from the live processes
+    (`engine.read_tables_ready`); what it left the build as."""
     spec = plane.spec
+    state = await index_state.build_state(spec, org, namespace, scope)
     env = engine.Pass(
         plane=plane,
         model=model,
         width=await index_state.declared_width(spec),
         fleet=await engine.read_fleet(spec),
         limit=await budget.limit_bytes(),
-        tables=await index_state.graph_slots(DOCUMENT_INDEX),
+        tables={(org, namespace): state.placed} if state.placed else {},
+        tables_ready=await engine.read_tables_ready(spec),
     )
-    state = await index_state.build_state(spec, org, namespace, scope)
     return await engine.advance(state, env)
 
 

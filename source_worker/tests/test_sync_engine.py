@@ -28,6 +28,7 @@ import jsonschema
 import loom_source_worker
 import pytest
 from loom_source_worker import sync
+from loom_source_worker.conformance.harness import Subject
 from loom_source_worker.loom_client import ToolCallerLoom
 from loom_source_worker.page_step import PageStep
 from loom_source_worker.sync import OBSERVATIONS_PER_COMMIT, SyncLimits, TurnReport, run_turn
@@ -630,7 +631,7 @@ class _Backend:
     async def still_bound(self, binding: SyncBinding) -> bool:
         return self.bound
 
-    def qualification_plan(self, binding: SyncBinding) -> None:
+    def qualification_plan(self, binding: SyncBinding) -> Subject | None:
         return None
 
     def declared_contract(self, binding: SyncBinding) -> None:

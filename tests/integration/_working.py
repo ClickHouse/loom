@@ -30,6 +30,7 @@ from tests.integration._delegation import (
     stored_now,
 )
 from tests.integration._resources import register_rows, unique_org
+from tests.integration.label_world import boot_label_loader
 
 OWNER = "owner@example.com"  # the owner `add_namespace` registers each namespace under
 
@@ -39,11 +40,9 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
     """The real operations over HTTP and MCP, the admin routes and the sign-in pages, on a
     server that requires a token, signs people in with a password, has delegation on and
     applies default labels; every replica runs this build."""
-    from server.auth import namespace_labels, oauth, revocation
+    from server.auth import oauth, revocation
     from server.auth.context import set_current_auth
-    from server.core import label_scope
     from server.identity.app.admin_account_routes import router as admin_router
-    from server.memory.app import run_reads
     from server.settings import settings
     from server.transport import http as http_transport
     from server.transport import mcp as mcp_transport
@@ -58,10 +57,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
     monkeypatch.setattr(settings, "oauth_issuer", ORIGIN)
     monkeypatch.setattr(settings, "auth_delegation_enabled", True)
     monkeypatch.setattr(instances, "fleet_state", every_replica_current)
-    # The loader boot installs; put back after.
-    monkeypatch.setattr(label_scope, "_loader", None)
-    monkeypatch.setattr(namespace_labels, "_bot_of", namespace_labels._bot_of)
-    namespace_labels.install(bot_of=run_reads.bot_family)
+    boot_label_loader(monkeypatch)
     instances._fleet.clear()
     set_query_tag("test.working_namespace")
     async with _in_process.stores() as ch:

@@ -21,7 +21,7 @@ Each read channel records whether the notice its members were last told named de
 mining (`mining_notice`). Turning a source's mining on leaves every read channel whose
 notice did not name it read and unmined until an admin confirms, the same way, a notice
 that names it (`mining_pending_notice`); its documents wait in the decision mining
-worker (`slack.mining_hold`).
+worker (`mining.notice_hold`).
 
 A source of private channels (`private_channels`, behind
 `knowledge_slack_private_channels_enabled`) goes only to a restricted namespace, never
@@ -837,26 +837,6 @@ def mining_waiting(src: KnowledgeSource, detail: dict[str, Any]) -> dict[str, Mi
         if own and slack_domain.waits_for_mining_notice(entry, confirmed_at=at):
             waiting[cid] = MiningWait(slack_domain.mining_since(entry, on_at), entry["name"])
     return waiting
-
-
-async def copy_mining_hold(
-    org: str, namespace: str, source_uri: str, metadata: Mapping[str, Any]
-) -> slack_domain.MiningHold:
-    """Why a Slack copy in `namespace` is not mined now (`slack_domain.mining_hold_of`),
-    from the follow members of the sync state of the source its `source_name` names there
-    (`follow_states`), an entry an older build wrote read by that source's own mining:
-    `notice` while its channel's members were not told that a model reads it, `no_entry`
-    when no such Slack source records an entry for its channel. '' for a document of
-    another address. A failed read raises."""
-    channel = slack_domain.channel_of(source_uri)
-    if not channel:
-        return ""
-    name = str(metadata.get("source_name") or "")
-    src = await store.get_source(org, namespace, name) if name else None
-    if src is None or src.kind != "slack":
-        return "no_entry"
-    detail = (await follow_states(org, namespace, [src])).get(src.source_id, {})
-    return slack_domain.mining_hold_of(detail, source_mines=served_mines(src))(channel)
 
 
 def _awaiting_step(entry: dict[str, Any], add_the_app: str) -> str:
@@ -1897,7 +1877,6 @@ __all__ = [
     "check_summary",
     "config_copy",
     "config_of",
-    "copy_mining_hold",
     "follow_answer",
     "follow_notice",
     "follow_notice_sha256",

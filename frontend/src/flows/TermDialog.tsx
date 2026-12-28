@@ -38,7 +38,7 @@ import { entriesMax } from "../lib/ontologyRefusals";
 import { isOpAbsent } from "../lib/opAbsent";
 import { sharedCodeRepos } from "../lib/sharedReads";
 import { confirmAction } from "../components/ConfirmDialog";
-import { confirmReach } from "../views/structure/ReachConfirm";
+import { reachConfirmed } from "../views/structure/ReachConfirm";
 import { toast } from "../components/Toast";
 import { Alert, SectionHeading, Unavailable } from "../components/ui";
 import { BusyButton } from "../components/ui/BusyButton";
@@ -439,6 +439,8 @@ export function TermDialog({
   // asks leave both out.
   const [tryOld, setTryOld] = useState(false);
   const [busy, setBusy] = useState(false);
+  // An org Save's or Follow the seed's dry run runs: the dialog says "Checking reach…".
+  const [checking, setChecking] = useState(false);
   // The digest a save sends: the term's as listed, `absent` for a new term; Save mine over
   // it takes the one the term holds now.
   const sha = useRef(entry ? entry.sha256 : "absent");
@@ -641,6 +643,15 @@ export function TermDialog({
     ...(parentChanged ? { parent_type: form.parent_type } : {}),
   });
 
+  /** A save of a copy of a seed relation the org hides that leaves it no relation field of
+   *  its own drops the copy, the only way the relation applies here: the server refuses it
+   *  (`not_inherited`), and the dialog says it with the hide on the row. Null for any other
+   *  failure. */
+  const copyDropped = (e: unknown) =>
+    seed && e instanceof ApiError && e.status === 422 && e.detail.reason === "not_inherited"
+      ? t("ui.structure.org_hidden_copy_dropped", { org: scope.org, name: loaded.name, namespace: where })
+      : null;
+
   /** Where a refusal of `sent` shows: its field, else the dialog's line. `sentKeys` are the
    *  form keys of the refs `sent` holds, in order. */
   const refusalOf = (e: unknown, sent: TermChanges, sentKeys: readonly number[]): Refused => {
@@ -664,6 +675,8 @@ export function TermDialog({
     if (d.reason === "code_refs_max") return { refs: refsMax(Number(d.hidden) || 0) };
     const full = entriesMax(e, where);
     if (full) return { line: full };
+    const dropped = copyDropped(e);
+    if (dropped) return { line: dropped };
     if (d.reason === "relation_fields_on_kind" && kind === "entity_type" && sent.aliases)
       return { aliases: t("ui.structure.aliases_older_server") };
     if ((d.reason === "alias_taken" || d.reason === "name_taken") && other && otherKind) {
@@ -728,7 +741,8 @@ export function TermDialog({
         return {};
       }
       const r = refusalOf(e, a.entry, a.refKeys);
-      return r.line === undefined ? r : null;
+      // One on no field fails the line: a dropped copy in the dialog's words, else the server's.
+      return r.line === undefined ? r : copyDropped(e);
     },
     typing,
   );
@@ -796,11 +810,8 @@ export function TermDialog({
     try {
       // An org change reaches every namespace that follows the term: its dry run says where,
       // and the save waits for the person's yes.
-      if (isOrgScope(scope)) {
-        const preview = await registerOntologyTerm(scope, term, sent, { dryRun: true });
-        if (!mounted.current) return;
-        if (!(await confirmReach(term.name, preview.reach))) return setBusy(false);
-      }
+      const preview = () => registerOntologyTerm(scope, term, sent, { dryRun: true });
+      if (!(await reachConfirmed(scope, term.name, "save", preview, setChecking)) || !mounted.current) return;
       const answer = await registerOntologyTerm(scope, term, sent);
       if (!mounted.current) return;
       // A server a release behind saves without comparing the digest, so the save may have
@@ -843,24 +854,27 @@ export function TermDialog({
     if ((sent.aliases?.length ?? 0) > ALIASES_MAX) return refuse({ aliases: t("ui.structure.aliases_max") });
     void save(sent);
   };
+  // At the org scope the follow reaches every namespace that follows the term: its reach is
+  // the confirm, after its dry run.
   const followLayer = async () => {
-    const confirmed = await confirmAction({
-      title: `${t(followKey)}?`,
-      message: fromOrg
-        ? t("ui.structure.follow_org_confirm", { name: loaded.name, namespace: where })
-        : t("ui.structure.relation_follow_seed_confirm", { name: loaded.name }),
-      confirmLabel: t(followKey),
-    });
+    const confirmed =
+      orgScope ||
+      (await confirmAction({
+        title: `${t(followKey)}?`,
+        message: fromOrg
+          ? t("ui.structure.follow_org_confirm", { name: loaded.name, namespace: where })
+          : t("ui.structure.relation_follow_seed_confirm", { name: loaded.name }),
+        confirmLabel: t(followKey),
+      }));
     if (!confirmed || !entry) return;
     setBusy(true);
     setRefused({});
     setMoved(null);
+    const term = { ...entry, sha256: sha.current, inherited_sha256: inheritedSha.current };
     try {
-      const answer = await setInherited(
-        scope,
-        { ...entry, sha256: sha.current, inherited_sha256: inheritedSha.current },
-        "follow",
-      );
+      const preview = () => setInherited(scope, term, "follow", { dryRun: true });
+      if (!(await reachConfirmed(scope, entry.name, "follow", preview, setChecking)) || !mounted.current) return;
+      const answer = await setInherited(scope, term, "follow");
       if (!mounted.current) return;
       toast(
         answer.written
@@ -1399,6 +1413,11 @@ export function TermDialog({
             {checkedField &&
               t("ui.structure.preview.checked", { field: checkedField.label, words: checkedField.words })}
           </span>
+          {/* The page's status line sits under the dialog, which hides it from a screen reader;
+              the busy button shows the wait. */}
+          <span className="sr-only" role="status">
+            {checking && t("ui.structure.reach_checking")}
+          </span>
           <LinePreview state={preview} name={name} kind={kind} fix={fixField?.toLowerCase() ?? null} />
           {moved && (
             <MovedNotice
@@ -1419,10 +1438,12 @@ export function TermDialog({
           {refused.line && <Alert role="alert" state="danger" text={refused.line} />}
         </div>
         <ModalFooter>
+          {/* Busy, not disabled, while its dry run and reach confirm run: the focus stays on
+              it, and a Cancel of the confirm gives it back there. */}
           {followsLayer && (
-            <Button type="secondary" htmlType="button" onClick={() => void followLayer()} disabled={busy}>
+            <BusyButton type="secondary" htmlType="button" onClick={() => void followLayer()} busy={busy}>
               {t(followKey)}
-            </Button>
+            </BusyButton>
           )}
           <Button type="secondary" htmlType="button" onClick={onClose} disabled={busy}>
             Cancel

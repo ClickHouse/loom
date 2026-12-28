@@ -33,6 +33,15 @@ class ConnectionEntry(BaseModel):
     account_email: str | None = None
     scopes: list[str] = Field(default_factory=list)
     connect_url: str
+    covered: int | None = Field(
+        default=None,
+        description=(
+            "The items the caller's connected sources of this provider did not store at "
+            "their last complete passes because a shared source of the same upstream holds "
+            "them and admits the caller, who reads them there; null before any of them "
+            "counted, and when the counts could not be read."
+        ),
+    )
 
 
 class ConnectionListOutput(BaseModel):
