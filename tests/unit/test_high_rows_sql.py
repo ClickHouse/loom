@@ -264,6 +264,8 @@ async def test_a_revision_proposal_never_shows_a_high_peer(monkeypatch) -> None:
         ConflictsProposeRevisionInput(org="o", namespace="n", memory_id=_A)
     )
     assert [m.memory_key for m in out.memories] == ["note"]
+    assert not out.suggestions
+    assert "still flagged" in out.note and "unavailable to you" in out.note
 
 
 @pytest.mark.asyncio

@@ -353,6 +353,10 @@ async def test_conflict_advice_reads_a_pair_before_it_reaches_the_queue(
                         [left] if restricted == "peer" else []
                     )
                     assert not out["suggestions"]
+                    if restricted == "peer":
+                        assert (
+                            "still flagged" in out["note"] and "unavailable to you" in out["note"]
+                        )
                     return
                 assert [m["memory_id"] for m in out["memories"]] == [left, right], out
                 assert [(m["memory_key"], m["value"]) for m in out["memories"]] == [

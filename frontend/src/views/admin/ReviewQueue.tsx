@@ -46,6 +46,7 @@ import {
   proposeRevision,
   type RevisionAdvice,
   type RevisionMemory,
+  type MemoryById,
   getMemoryById,
   listAuditLog,
   parseAuditSubject,
@@ -1842,7 +1843,7 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
   // The line whose two memories trade sides, so either can be side A: the one decided.
   const [swapped, setSwapped] = useState<string | null>(null);
   // A lookup can display B before the queue lists it. Check that copy against the advice too.
-  const [peerRead, setPeerRead] = useState<RevisionMemory | null>(null);
+  const [peerRead, setPeerRead] = useState<MemoryById | null>(null);
   const [backlog, setBacklog] = useState<ConflictBacklog | null>(null);
   const [resolverEvents, setResolverEvents] = useState<AuditEntry[]>([]);
   const [historyIncomplete, setHistoryIncomplete] = useState(false);
@@ -3146,19 +3147,23 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
           placeholder="Optional — recorded in the audit trail"
           rows={3}
         />
-        {/* conflicts.propose_revision reads no high row, so a sensitive conflict gets none; a
-            restatement is kept or removed, not revised. */}
-        {wholeNamespace && current.sensitivity !== "high" && !restate && (
-          <RevisionHint
-            key={JSON.stringify([draftScope, suggestionsAsked, suggestions.has(selectedPair)])}
-            target={current}
-            visiblePeer={visiblePeer}
-            peerId={pair?.memory_id}
-            refresh={!staleResults && !refreshBesideWarning && (next !== null || !missing) && refreshConflicts}
-            multiple={allConflicts}
-            automatic={suggestionsAsked && !suggestions.has(selectedPair)}
-          />
-        )}
+        {wholeNamespace &&
+          !restate &&
+          (current.sensitivity === "high" || visiblePeer?.sensitivity === "high" ? (
+            <p className="mt-3 text-sm text-text-muted">
+              Suggestions skip sensitive values. Read them by key in Memories before deciding.
+            </p>
+          ) : (
+            <RevisionHint
+              key={JSON.stringify([draftScope, suggestionsAsked, suggestions.has(selectedPair)])}
+              target={current}
+              visiblePeer={visiblePeer}
+              peerId={pair?.memory_id}
+              refresh={!staleResults && !refreshBesideWarning && (next !== null || !missing) && refreshConflicts}
+              multiple={allConflicts}
+              automatic={suggestionsAsked && !suggestions.has(selectedPair)}
+            />
+          ))}
         <div className="mt-4 flex items-center justify-end gap-2 flex-wrap">
           <Button
             type="empty"
@@ -3356,8 +3361,13 @@ function adviceNotice(
   if (hint.memories) {
     for (const row of peer ? [target, peer] : [target]) {
       const read = hint.memories.find((m) => m.memory_id === row.memory_id);
+      if (!read) {
+        return {
+          message: "Loom cannot verify both records on screen. Leave this conflict open until you can compare them.",
+          canRefresh: true,
+        };
+      }
       if (
-        !read ||
         read.pinned !== row.pinned ||
         read.memory_key !== row.memory_key ||
         canonicalJson(read.value) !== canonicalJson(row.value)
@@ -4538,7 +4548,7 @@ function PeerSide({
   beginLookup: () => AbortSignal;
   peerId?: string;
   focusComparison: () => void;
-  onRead: (peer: RevisionMemory | null) => void;
+  onRead: (peer: MemoryById | null) => void;
   label?: string;
 }) {
   const identity = useIdentity();

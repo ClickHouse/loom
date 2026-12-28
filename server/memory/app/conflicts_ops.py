@@ -394,9 +394,10 @@ async def handle_conflicts_propose_revision(
             found=True,
             memories=memories,
             note=(
-                "No open pair is visible for this comparison. Refresh Conflicts and "
-                "check the memory’s history. Acting on the whole memory can affect "
-                "other pairs. No changes were applied."
+                "This memory is still flagged. No open pair is visible. "
+                "The other memory may have changed or be unavailable to you. "
+                "Refresh conflicts and leave this open until you can compare both records. "
+                "No changes were applied."
             ),
         )
     peer_local_ids = [m.local_id for m in peer_mems]

@@ -4553,9 +4553,10 @@ describe("ReviewQueue", () => {
     expect(screen.queryByRole("button", { name: "Suggest a decision" })).toBeNull();
   });
 
-  it("explains why a prior comparison has no open pair", async () => {
+  it("keeps the conflict open when advice cannot compare both records", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
-    const note = "No open pair is visible for this comparison. Refresh Conflicts and check the memory’s history.";
+    const note =
+      "This memory is still flagged. No open pair is visible. The other memory may have changed or be unavailable to you. Refresh conflicts and leave this open until you can compare both records. No changes were applied.";
     vi.mocked(proposeRevision).mockResolvedValue({ found: true, suggestions: [], note });
     seed("ns-a");
     render(<ReviewQueue />);
@@ -4611,7 +4612,32 @@ describe("ReviewQueue", () => {
     },
   );
 
-  it.each(["listed", "fetched", "unchanged"])(
+  it.each(["listed", "fetched"])("explains why side B has no suggestion when sensitive and %s", async (source) => {
+    const [a, second] = pairOf("a", "b", 8);
+    const b: ConflictRow = { ...second, sensitivity: "high", value: null };
+    vi.mocked(listConflicts).mockResolvedValue({
+      rows: source === "listed" ? [a, b] : [a],
+      next_before_version: null,
+    });
+    vi.mocked(countReview).mockResolvedValue({ total: source === "listed" ? 2 : 1, open_conflicts: 1 });
+    vi.mocked(getMemoryById).mockResolvedValue({ ...b, found: true, namespace: "ns-a" });
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await screen.findByText("Sensitive: read it by key in Memories", {}, WAIT);
+    expect(
+      await screen.findByText(
+        "Suggestions skip sensitive values. Read them by key in Memories before deciding.",
+        {},
+        WAIT,
+      ),
+    ).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Suggest a decision" })).toBeNull();
+    if (source === "fetched") expect(screen.getByText(/queue has no matching flag from B/)).toBeVisible();
+    expect(screen.queryAllByRole("button", { name: "Refresh conflicts" })).toHaveLength(source === "fetched" ? 1 : 0);
+    expect(proposeRevision).not.toHaveBeenCalled();
+  });
+
+  it.each(["listed", "fetched", "unavailable", "unchanged"])(
     "checks side B before recommending a decision across conflicts when B is %s",
     async (scenario) => {
       const [first, b] = pairOf("a", "b", 8);
@@ -4624,7 +4650,7 @@ describe("ReviewQueue", () => {
       vi.mocked(proposeRevision).mockResolvedValue({
         found: true,
         suggestions: [{ decision: "contract", rationale: "Keep the pinned memory." }],
-        memories: [a, { ...b, pinned: scenario !== "unchanged" }, c],
+        memories: scenario === "unavailable" ? [a, c] : [a, { ...b, pinned: scenario !== "unchanged" }, c],
       });
       seed("ns-a", "admin");
       const user = userEvent.setup();
@@ -4637,7 +4663,12 @@ describe("ReviewQueue", () => {
       if (scenario === "unchanged") {
         expect(status).toHaveTextContent("Drop A");
       } else {
-        expect(status).toHaveTextContent("This comparison changed");
+        if (scenario === "unavailable") {
+          expect(status).toHaveTextContent("cannot verify both records");
+          expect(status).not.toHaveTextContent("changed");
+        } else {
+          expect(status).toHaveTextContent("This comparison changed");
+        }
         expect(status).not.toHaveTextContent("Drop A");
         expect(screen.getByRole("button", { name: "Refresh conflicts" })).toBeEnabled();
       }
