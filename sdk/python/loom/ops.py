@@ -9682,6 +9682,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "preview_sha256": "",
         "dry_run": "dry_run",
     },
+    "memory.append_batch": {"per_item_outcome": "", "audience": "audience"},
     "memory.bulk_set": {
         "entries[].derived_from": "labels_applied",
         "entries[].derived_from_complete": "labels_applied",
@@ -10023,7 +10024,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "live.source.rotate": {"audience": "audience"},
     "memory.agents_list": {"reply_offset": ""},
     "memory.aggregate": {"reply_offset": "", "audience": "audience"},
-    "memory.append_batch": {"audience": "audience"},
     "memory.ask": {"audience": "audience"},
     "memory.auto_retirements": {"reply_offset": "", "audience": "audience"},
     "memory.backlinks": {"reply_offset": "", "audience": "audience"},
@@ -35772,6 +35772,7 @@ class MemoryAmendOutput(TypedDict, total=False):
 class MemoryAppendBatchInput(TypedDict, total=False):
     "Append distinct episodic occurrences atomically on the Postgres authority."
 
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
@@ -35793,6 +35794,7 @@ class AppendBatchEntry(TypedDict, total=False):
 class MemoryAppendBatchBody(TypedDict, total=False):
     "Append distinct episodic occurrences atomically on the Postgres authority."
 
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     audience: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]

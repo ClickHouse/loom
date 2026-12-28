@@ -407,7 +407,8 @@ UNLABELLED: dict[str, str] = {
     "learnings.review": "stores an accepted learning as a memory in the namespace",
     "memory.amend": "rewrites a memory in place under its row's label",
     "memory.append_batch": (
-        "appends memories in the namespace; a batch per-item reads attribute is refused"
+        "appends memories in the namespace; a batch per-item reads attribute is stored whole "
+        "in its derived shadow, labelled with their items or kept in its person's own scope"
     ),
     "memory.change_request_decide": (
         "an accept revises the memory with the asked text as the person, as "

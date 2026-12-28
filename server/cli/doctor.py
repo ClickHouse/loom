@@ -2403,8 +2403,9 @@ def _add_doctor_flags(p_doc: argparse.ArgumentParser) -> None:
         "--check",
         action="store_true",
         help="With --capacity: fail when a vector scope of --capacity-org (of every org "
-        "without it) is past its method's threshold, or the vector method watch has not "
-        "completed a pass in 15 minutes; warn when one is past its report share.",
+        "without it) is past its method's threshold in its knowledge.vector_search_report "
+        "row, read from the stores, or the vector method watch has not completed a pass in "
+        "15 minutes; warn when one is past its report share.",
     )
     p_doc.add_argument("--capacity-org", default=None, help="The single org to observe.")
     p_doc.add_argument(

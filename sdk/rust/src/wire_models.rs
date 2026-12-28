@@ -3872,6 +3872,10 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "memory.append_batch",
+        &[("per_item_outcome", ""), ("audience", "audience")],
+    ),
+    (
         "memory.bulk_set",
         &[
             ("entries[].derived_from", "labels_applied"),
@@ -4524,7 +4528,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         "memory.aggregate",
         &[("reply_offset", ""), ("audience", "audience")],
     ),
-    ("memory.append_batch", &[("audience", "audience")]),
     ("memory.ask", &[("audience", "audience")]),
     (
         "memory.auto_retirements",
@@ -101263,6 +101266,17 @@ pub struct MemoryBulkSetOutput {
     pub stage_ms: std::collections::HashMap<String, f64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemoryAppendBatchInputPerItemOutcome {
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "labelled")]
+    Labelled,
+    #[serde(rename = "kept")]
+    Kept,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct AppendBatchEntry {
@@ -101307,6 +101321,12 @@ impl AppendBatchEntry {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryAppendBatchInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub per_item_outcome: Option<MemoryAppendBatchInputPerItemOutcome>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -101360,6 +101380,7 @@ pub struct MemoryAppendBatchInput {
 impl MemoryAppendBatchInput {
     pub fn new(entries: Vec<AppendBatchEntry>) -> Self {
         Self {
+            per_item_outcome: None,
             audience: None,
             org: None,
             namespace: None,
@@ -101370,6 +101391,13 @@ impl MemoryAppendBatchInput {
             entries,
             include_per_item: None,
         }
+    }
+    pub fn per_item_outcome(
+        mut self,
+        per_item_outcome: MemoryAppendBatchInputPerItemOutcome,
+    ) -> Self {
+        self.per_item_outcome = Some(per_item_outcome);
+        self
     }
     pub fn audience(mut self, audience: impl Into<String>) -> Self {
         self.audience = Some(Some(audience.into()));
