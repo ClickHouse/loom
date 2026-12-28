@@ -5189,13 +5189,13 @@ answers, counts and facets judge an observed copy alike:
 
 - `source_access.prepare` reads the observed sources of the read's collections with the
   mirrored ones (`active_sources(..., observed=True)`), only while
-  [mirror readiness](#mirror-readiness) serves. It reads the reader's own presenter rows
-  once per request, one statement for every observed source of the read
-  (`presenters.own_rows`, `person IN` the spellings of the reader's login handle), and no
-  source listing. An observed source joins the read's sources only while the reader's
-  row is fresh (`observed.fresh`); under `keeps_stale`, a row presenting with a complete
-  listing past the bound puts it among the stale sources, whose copies a search counts
-  under `acl_stale`.
+  [mirror readiness](#mirror-readiness) serves. It reads the reader's own presenter row
+  on each observed source once per request (`request_work.memo`), in one statement for
+  those no earlier read of the request asked (`presenters.own_rows`, `person IN` the
+  spellings of the reader's login handle), and no source listing. An observed source
+  joins the read's sources only while the reader's row is fresh (`observed.fresh`);
+  under `keeps_stale`, a row presenting with a complete listing past the bound puts it
+  among the stale sources, whose copies a search counts under `acl_stale`.
 - A copy is admitted when its list names only a presenter set, the set names the reader,
   and the reader's row is fresh at the instant the read judges. Which sets name the
   reader is one statement per page of hits (`presenters.sets_naming`): `hasAny` of the
@@ -5228,14 +5228,14 @@ covered address is not stored, a copy stored before is retired with the absent o
 the turn records the count under `covered` in its sync state. Inspect answers that count
 and the source's `overlaps` only to a platform admin, as it answers those of any source
 whose copies are read per item: both come from the presenters' own listings, while every
-reader of the collection is shown a shared source's other details. The other way, a connected source's cover counts an
-observed source of its tenant (`source_covering._presented`) while the owner's own
-presenter row there is presenting with a fresh complete listing, and a copy's set must
-name the owner (one `presenters.sets_naming` statement per decided page). A presenter
-read that fails drops only the per-item and observed central copies for that pass. While
-a previous build serves beside this one, that cover makes the owner's connected copies
-alternate between retired and fetched again
-([rolling upgrades](rolling-upgrades.md), rule 929).
+reader of the collection is shown a shared source's other details. The other way, a
+connected source's cover counts an observed source of its tenant
+(`source_covering._presented`) while the owner's own presenter row there is presenting
+with a fresh complete listing, and a copy's set must name the owner (one
+`presenters.sets_naming` statement per decided page). A presenter read that fails drops
+only the per-item and observed central copies for that pass. While a previous build
+serves beside this one, that cover makes the owner's connected copies alternate between
+retired and fetched again ([rolling upgrades](rolling-upgrades.md), rule 1041).
 
 ### A collection-wide copy of per-item content
 

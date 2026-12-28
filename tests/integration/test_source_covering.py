@@ -208,7 +208,6 @@ async def test_an_observed_copy_covers_for_its_owner_once_they_present_with_a_fr
     from server.knowledge.store import mirrors
     from server.knowledge.store import presenters as presenter_store
     from server.knowledge.store import sources as source_store
-    from tests.integration._observed_copy import time_version
 
     org = unique_org("covering-observed")
     tenant = f"notion:ws-{uuid.uuid4().hex[:8]}"
@@ -252,7 +251,7 @@ async def test_an_observed_copy_covers_for_its_owner_once_they_present_with_a_fr
             connection_id=f"conn-{uuid.uuid4().hex[:8]}",
             consented_at=now - timedelta(days=1),
             notice_version=observed.NOTICE_VERSION,
-            version=time_version(now),
+            version=presenter_store.next_version(None),
         )
         await presenter_store.write([row])
         assert await covered() == []
@@ -261,7 +260,7 @@ async def test_an_observed_copy_covers_for_its_owner_once_they_present_with_a_fr
             first_listing_state=observed.FirstListingState.COMPLETE,
             complete_pass="pass-1",
             last_complete_listing_at=now - timedelta(minutes=1),
-            version=time_version(now) + 1,
+            version=presenter_store.next_version(row),
         )
         await presenter_store.write([listed])
         assert await covered() == uris[:CENTRAL]

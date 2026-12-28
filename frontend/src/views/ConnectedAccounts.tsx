@@ -524,7 +524,9 @@ function PresentToSources({
             const joined = row.presenter_state === "presenting" || row.presenter_state === "waiting";
             const progress = presenterProgress(row);
             const entry = connections?.find((c) => c.kind === row.kind);
-            // The person's own connected sources of the kind keep copies of their items.
+            // The person's own connected sources of the kind keep copies of their items. Only an
+            // observed source of their connected account's workspace covers those, which this
+            // page does not know, so the hint names that condition.
             const keepsCopy = !joined && !!entry?.connected && typeof entry.covered === "number";
             const connect = joined ? undefined : connectFirst(row);
             const action = joined ? "Stop presenting to" : connect ? "Connect and present to" : "Present to";
@@ -543,7 +545,8 @@ function PresentToSources({
                   {progress && <p className="m-0 mt-1 text-sm text-text-muted">{progress}</p>}
                   {keepsCopy && (
                     <p className="m-0 mt-1 text-sm text-text-muted">
-                      Present to {row.name} to stop keeping your own copy
+                      Present to {row.name} to stop keeping your own copy, if it reads the workspace your
+                      account is connected to
                     </p>
                   )}
                   {!joined && row.single_presenter_offered !== false && (

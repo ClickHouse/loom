@@ -221,14 +221,14 @@ async def warning_for(org: str, tenant: str) -> KnowledgeSourceWarning | None:
 
 @dataclass(frozen=True, slots=True)
 class _Central:
-    """A central source whose copies the cover reads: where they live and, for a per-item
-    one, that its list decides each item; for an observed one, the spellings its presenter
-    sets name the owner by."""
+    """A central source whose copies the cover reads: where they live, whether its list
+    decides each item (`per_item`), and whether that list names a presenter set
+    (`observed`)."""
 
     src: KnowledgeSource
     home: str
     per_item: bool
-    presenter_spellings: tuple[str, ...] = ()
+    observed: bool = False
 
 
 class Cover:
@@ -246,6 +246,9 @@ class Cover:
         self.registrations: list[KnowledgeSource] | None = None
         self._centrals: list[_Central] | None = None
         self._spellings: frozenset[str] = frozenset()
+        # The spellings presenter sets name the owner by, once an observed central copy
+        # may cover (`_presented`).
+        self._presenter_spellings: tuple[str, ...] = ()
         self._held = copy_freshness.Withheld()
         self._suffix = mirror_uri_suffix(src.source_id)
         self._decided: dict[str, bool] = {}
@@ -350,7 +353,9 @@ class Cover:
                 self._centrals += await _current_lists(org, per_item)
                 self._spellings = spelled
             if watched:
-                self._centrals += await _presented(self.src, watched)
+                spellings = await _presenter_spellings(self.src)
+                self._centrals += await _presented(self.src, watched, spellings)
+                self._presenter_spellings = spellings
         except Exception as e:  # noqa: BLE001 — unread spellings or listings cover nothing this pass
             log.warning(
                 "source %s: per-item standing unread, none covered: %s",
@@ -404,25 +409,20 @@ class Cover:
         `rows` name that name the owner: one statement for the page, none when no observed
         central copy is among them."""
         sets: set[tuple[str, str]] = set()
-        spellings: set[str] = set()
         for row in rows:
             pair = (str(row.get("namespace") or ""), str(row.get("source_uri") or ""))
-            named = [
-                c.presenter_spellings for c, _ in wanted.get(pair, ()) if c.presenter_spellings
-            ]
-            if not named:
+            if not any(c.observed for c, _ in wanted.get(pair, ())):
                 continue
             access = access_list.from_json(str(row.get("access_json") or ""))
             if access.presenters:
                 sets.add((pair[0], access.presenters))
-                spellings.update(*named)
         if not sets:
             return set()
         return await presenter_store.sets_naming(
             self.src.org,
             {home for home, _ in sets},
             {set_id for _, set_id in sets},
-            spellings,
+            self._presenter_spellings,
         )
 
     def _admits(self, c: _Central, row: dict[str, Any], owner_sets: set[tuple[str, str]]) -> bool:
@@ -438,7 +438,7 @@ class Cover:
             uri = str(row.get("source_uri") or "")
             return not self._held.hides_address(c.home, uri, tags=tags)
         access = access_list.from_json(str(row.get("access_json") or ""))
-        if c.presenter_spellings:
+        if c.observed:
             return bool(access.presenters) and (c.home, access.presenters) in owner_sets
         named = access_list.named_only(access)
         return access_list.allows(named, subject=self.src.owner_subject, emails=self._spellings)
@@ -503,16 +503,11 @@ async def _current_lists(org: str, per_item: list[KnowledgeSource]) -> list[_Cen
     return [_Central(r, pair[0], per_item=True) for pair, r in pairs.items() if pair in current]
 
 
-async def _presented(src: KnowledgeSource, watched: list[KnowledgeSource]) -> list[_Central]:
-    """The observed sources of `watched` that may cover for `src`'s owner: each in its
-    namespace's one live mirror (`mirrors.single_live_mirrors`) to which the owner's own
-    presenter row is presenting with a complete listing that started within the permission
-    bound (`observed.fresh`), matched by the owner's login handle as the directory gives
-    it. Called inside the cover's decision reads."""
-    from server.knowledge.app import mirrors  # it imports this module through sources
-
+async def _presenter_spellings(src: KnowledgeSource) -> tuple[str, ...]:
+    """The spellings presenter rows and sets name `src`'s owner by: their subject and
+    their login handle as the directory gives it (`source_access.person_spellings`)."""
     handle = await aliases.canonical_subject(src.org, src.owner_subject)
-    spellings = tuple(
+    return tuple(
         sorted(
             {
                 *source_access.person_spellings(src.owner_subject),
@@ -520,12 +515,24 @@ async def _presented(src: KnowledgeSource, watched: list[KnowledgeSource]) -> li
             }
         )
     )
+
+
+async def _presented(
+    src: KnowledgeSource, watched: list[KnowledgeSource], spellings: tuple[str, ...]
+) -> list[_Central]:
+    """The observed sources of `watched` that may cover for `src`'s owner: each in its
+    namespace's one live mirror (`mirrors.single_live_mirrors`) to which the owner's own
+    presenter row, matched by their `spellings`, is presenting with a complete listing
+    that started within the permission bound (`observed.fresh`). Called inside the
+    cover's decision reads."""
+    from server.knowledge.app import mirrors  # it imports this module through sources
+
     homes = await mirrors.single_live_mirrors(src.org, (r.namespace for r in watched))
     rows = await presenter_store.own_rows(src.org, {r.source_id for r in watched}, spellings)
     bound_s = int(settings.knowledge_source_acl_stale_seconds)
     at = source_access.now()
     return [
-        _Central(r, homes[r.namespace], per_item=True, presenter_spellings=spellings)
+        _Central(r, homes[r.namespace], per_item=True, observed=True)
         for r in watched
         if r.namespace in homes
         and (row := rows.get(r.source_id)) is not None

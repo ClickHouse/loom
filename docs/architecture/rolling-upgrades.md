@@ -26005,15 +26005,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       reads the item only on N until an N-1 turn stores it again. An N-1 that runs the
       listing pass covers nothing in it, so it stores the items a collection-wide source
       holds in the observed source's own collection, fetching them through presenters'
-      accounts, and N's next pass retires those copies (`observed_listing._uncovered`). No
-      gate holds the rollout: the cost is those requests, and it ends once no N-1 replica serves. After a
-      rollback, a connected copy N retired stays missing until the source's next
-      connected turn stores it again. `tests/unit/test_observed_domain.py` checks that the
-      constant names the migration, `tests/unit/test_observed_listing.py` that a turn
-      lists nothing until every live process runs it, `tests/unit/test_access_list.py`
-      that a list naming a set and anything else reads unread, and
-      `tests/unit/test_source_covering.py` which observed copies a connected turn leaves
-      its items to; the mixed-version gate does not check this rule.
+      accounts, and N's next pass retires those copies (`observed_listing._uncovered`).
+      N-1's `item_check.gone` reads no observed source, so N-1's label item upkeep stores
+      as gone a label set that holds an item a write noted from an observed copy on N, and
+      the worklist lists its rows as `label_item_gone` until N's walk finds the set back.
+      A `memory.delete_unreadable` of such a row that N-1 serves deletes it, at its
+      caller's request; one N serves answers `deleted: false`. No gate holds the rollout:
+      the cost is those requests and listings, and it ends once no N-1 replica serves.
+      After a rollback, a connected copy N retired stays missing until the source's next
+      connected turn stores it again, and the rows of such label sets are listed as gone
+      again. `tests/unit/test_observed_domain.py`
+      checks that the constant names the migration, `tests/unit/test_observed_listing.py`
+      that a turn lists nothing until every live process runs it,
+      `tests/unit/test_access_list.py` that a list naming a set and anything else reads
+      unread, and `tests/unit/test_source_covering.py` which observed copies a connected
+      turn leaves its items to; the mixed-version gate does not check this rule.
 
 1042. **An ingest pass of N-1 under ClickHouse alone writes without the entry's refresh
       lease** (`code_refresh:<org>/<namespace>`; no migration). N's `code_ingest` pass holds

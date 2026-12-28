@@ -869,11 +869,13 @@ describe("Present to", () => {
     expect(screen.queryByRole("checkbox", { name: /no other presenter lists/ })).toBeNull();
   });
 
-  it("tells a person who keeps their own copies of the kind that presenting stops that", async () => {
+  it("tells a person who keeps their own copies of the kind that presenting to a source of their workspace stops that", async () => {
     vi.mocked(presenterApi.listPresentable).mockResolvedValue({ presentable: [wiki()], notice: NOTICE });
     vi.mocked(api.listConnections).mockResolvedValue({ connections: withNotion(true, 0) });
     render(<ConnectedAccounts />);
-    expect(await section()).toHaveTextContent("Present to team-wiki to stop keeping your own copy");
+    expect(await section()).toHaveTextContent(
+      "Present to team-wiki to stop keeping your own copy, if it reads the workspace your account is connected to",
+    );
     cleanup();
     // Not once they present, nor for a person who keeps no copy of the kind.
     vi.mocked(presenterApi.listPresentable).mockResolvedValue({

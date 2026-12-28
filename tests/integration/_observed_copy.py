@@ -87,8 +87,8 @@ async def add_copy(source: ObservedCopy, text: str, presenters: Sequence[str]) -
 
 async def present(copy: ObservedCopy, person: str, **change: Any) -> None:
     """`person`'s presenter row on the copy's source, presenting with a listing that
-    completed a minute ago unless `change` says otherwise, a version above any written
-    before."""
+    completed a minute ago unless `change` says otherwise, at the version a present takes
+    (`presenters.next_version`), above any written before."""
     from server.knowledge.domain import observed
     from server.knowledge.store import presenters as presenter_store
 
@@ -101,7 +101,7 @@ async def present(copy: ObservedCopy, person: str, **change: Any) -> None:
         connection_id=f"conn-{uuid.uuid4().hex[:8]}",
         consented_at=now - timedelta(days=1),
         notice_version=observed.NOTICE_VERSION,
-        version=time_version(now),
+        version=presenter_store.next_version(None),
     )
     complete = {
         "first_listing_state": observed.FirstListingState.COMPLETE,
@@ -122,8 +122,3 @@ async def count_into_catalogue(copy: ObservedCopy) -> None:
     assert isinstance(registered, KnowledgeSource), registered
     counted = dataclasses.replace(registered, mirror=copy.mirror)
     assert await catalog_stats.refresh(counted) > 0
-
-
-def time_version(at: datetime) -> int:
-    """A row version that grows with the clock, so a later write replaces an earlier one."""
-    return int(at.timestamp() * 1_000_000)

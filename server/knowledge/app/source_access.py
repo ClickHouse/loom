@@ -1735,7 +1735,8 @@ async def _worker_copy_eligible(plan: ReadPlan, row: dict[str, Any]) -> bool:
 
 async def _presenter_rows(plan: ReadPlan, source_ids: set[str]) -> None:
     """Read the reader's own presenter row on each observed source of `source_ids` into
-    the plan, in one statement once a request: a plan that holds them already, or one
+    the plan, each (org, source) once a request (`request_work.memo`), in one statement
+    for those no plan of the request read yet: a plan that holds them already, or one
     `_refresh_scope` built from it, reads none. A plan with no reader, or no observed
     source, holds none."""
     if plan._presenting is not None:
@@ -1744,9 +1745,16 @@ async def _presenter_rows(plan: ReadPlan, source_ids: set[str]) -> None:
     if reader is None or not source_ids:
         plan._presenting = {}
         return
-    plan._presenting = await presenter_store.own_rows(
-        plan.org, source_ids, person_spellings(reader.subject)
+    spellings = person_spellings(reader.subject)
+    # By (org, the reader's spellings, source id); None for a source they hold no row on.
+    memo: dict[tuple[str, tuple[str, ...], str], presenter_store.PresenterRow | None] = (
+        request_work.memo("knowledge.presenter_rows")
     )
+    who = (plan.org, tuple(spellings))
+    if missing := sorted(s for s in source_ids if (*who, s) not in memo):
+        found = await presenter_store.own_rows(plan.org, missing, spellings)
+        memo.update(((*who, s), found.get(s)) for s in missing)
+    plan._presenting = {s: row for s in source_ids if (row := memo[(*who, s)]) is not None}
 
 
 async def _prepare(plan: ReadPlan, sources: list[dict[str, Any]], subject: str) -> None:
@@ -1781,20 +1789,20 @@ async def _prepare(plan: ReadPlan, sources: list[dict[str, Any]], subject: str) 
     # An assigned source's copies carry their own list's time, and an observed source's
     # are judged by the reader's own listing: no listing is read for either.
     assigned = {pair for pair, original in pairs.items() if (original, pair[1]) in bounds}
-    watched = {pair: s for pair, s in rows_of.items() if s.get("access") == OBSERVED_ACCESS}
+    observed_rows = {pair: s for pair, s in rows_of.items() if s.get("access") == OBSERVED_ACCESS}
     rows = await store.listings(
-        plan.org, [pair for pair in pairs if pair not in assigned and pair not in watched]
+        plan.org, [pair for pair in pairs if pair not in assigned and pair not in observed_rows]
     )
     if plan._fixed_reader is not None:
         plan.reader = plan._fixed_reader
     else:
         plan.reader = await resolve_reader(plan.org, subject) if subject else None
-    await _presenter_rows(plan, {pair[1] for pair in watched})
+    await _presenter_rows(plan, {pair[1] for pair in observed_rows})
     plan.observed = {
         pair: ObservedSource(
             pairs[pair], str(s["name"]), str(s.get("source_kind") or s.get("kind") or "")
         )
-        for pair, s in watched.items()
+        for pair, s in observed_rows.items()
     }
 
     def admits_listing(r: dict[str, Any]) -> bool:
@@ -1819,7 +1827,7 @@ async def _prepare(plan: ReadPlan, sources: list[dict[str, Any]], subject: str) 
     # An observed source joins the scope only for a reader whose own listing admits them
     # now; under `keeps_stale`, one whose last complete listing is past the bound joins
     # the sources whose copies are counted for it.
-    presented = {pair for pair in watched if plan._presenter_fresh(pair[1], at)}
+    presented = {pair for pair in observed_rows if plan._presenter_fresh(pair[1], at)}
     plan.sources = {
         key: pairs[key] for key in (*plan.listing_starts, *plan.document_bounds, *presented)
     }
@@ -1827,6 +1835,6 @@ async def _prepare(plan: ReadPlan, sources: list[dict[str, Any]], subject: str) 
         plan.stale_sources = {key: pairs[key] for key in listed.keys() - plan.listing_starts.keys()}
         plan.stale_sources |= {
             pair: pairs[pair]
-            for pair in watched.keys() - presented
+            for pair in observed_rows.keys() - presented
             if plan._presenter_fresh(pair[1], None)
         }

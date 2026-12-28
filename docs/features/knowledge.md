@@ -4349,10 +4349,11 @@ Every read of the source's copies applies one check, judged when the read runs:
 `knowledge.search` in every mode, `knowledge.list`, `knowledge.get`, answers, counts and
 facets admit a copy to a reader its presenter set names while their own presenter row is
 presenting with a complete listing that started within
-`LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, 604,800 s at most. A read takes the reader's own row once per
-request and asks only whether the sets of the copies it found name them, an answer that
-holds no member of a set (ClickHouse still scans the members of each set it matches, so
-the work grows with the sets' sizes); a set that does not read admits nobody. A
+`LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, 604,800 s at most. A read takes the reader's
+own row once per request and asks only whether the sets of the copies it found name
+them, an answer that holds no member of a set (ClickHouse still scans the members of
+each set it matches, so the work grows with the sets' sizes); a set that does not read
+admits nobody. A
 presenter whose listing aged past the bound reads nothing of the source until their next
 complete listing, and a search counts what it left out for them under `acl_stale`. No
 other reader of the collection reads the copies, nor a service token; a bot reads them
@@ -4458,12 +4459,13 @@ its presenter set names the owner and the owner's own listing of that source is 
 within the bound. A share to a group, a domain or anyone with the link does not count,
 so such an item stays in the owner's source. The owner reads a covered item through the
 shared source; its copy in the connected source is retired, and stored again at the next
-pass once the shared source stops holding it or stops admitting the owner. The retirement's removal record names cause `store_retired`
-with mechanism `scope_change`, as a chat channel dropped from a source does, so
-`knowledge.restore` brings the copy back and the next pass retires it again while the
-shared source still covers the item. `knowledge.source.inspect` answers the count to the owner as
-`covered` once a pass that handled every item counted it, which the source's Coverage
-section and Settings → Connected accounts show as Covered when it is above 0.
+pass once the shared source stops holding it or stops admitting the owner. The
+retirement's removal record names cause `store_retired` with mechanism `scope_change`, as
+a chat channel dropped from a source does, so `knowledge.restore` brings the copy back and
+the next pass retires it again while the shared source still covers the item.
+`knowledge.source.inspect` answers the count to the owner as `covered` once a pass that
+handled every item counted it, which the source's Coverage section and Settings →
+Connected accounts show as Covered when it is above 0.
 
 Adding a shared page store or tracker source of a workspace another active shared source
 already reads stores the source and answers a warning, a dry run's too:

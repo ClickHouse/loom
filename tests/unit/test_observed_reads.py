@@ -235,6 +235,10 @@ async def test_the_reader_s_row_is_read_once_a_request_and_only_their_hit_sets_a
     plan = await app.prepare("acme", ["docs"])
     await plan.check([P], chunks=True)
     await plan.check([Q], chunks=True)
+    # Another plan of the request, as a label's item check beside a search prepares one,
+    # reads no row again.
+    other = await app.prepare("acme", ["docs"], counts_left_out=True)
+    assert other.listing_current(MIRROR, SID)
     assert world.rows_asked == [({SID}, ["x@example.com"])]
     assert world.sets_asked == [
         ({MIRROR}, {SET_P}, {"x@example.com"}),
@@ -242,6 +246,10 @@ async def test_the_reader_s_row_is_read_once_a_request_and_only_their_hit_sets_a
     ]
     # An observed source reads no listing of its own.
     assert all((MIRROR, SID) not in pairs for pairs in world.listings_asked)
+    # The next request reads the row again.
+    request_work.begin()
+    await app.prepare("acme", ["docs"])
+    assert len(world.rows_asked) == 2
 
 
 @pytest.mark.parametrize(
@@ -324,13 +332,12 @@ async def test_a_replica_that_serves_no_per_item_path_reads_no_observed_copy(wor
 
 
 async def test_an_observed_source_is_rechecked_by_no_credential_of_its_own(world):
-    plan = await app.prepare("acme", ["docs"])
-    assert (MIRROR, SID) not in plan.recheck_ages
-    assert plan.listing_current(MIRROR, SID)
     world.rows["x@example.com"] = _row(
         "x@example.com", last_complete_listing_at=NOW - timedelta(seconds=BOUND_S - 1)
     )
     plan = await app.prepare("acme", ["docs"])
+    assert (MIRROR, SID) not in plan.recheck_ages
+    assert plan.listing_current(MIRROR, SID)
     assert not plan.listing_current(MIRROR, SID, at=NOW + timedelta(seconds=2))
 
 
