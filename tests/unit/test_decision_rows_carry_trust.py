@@ -234,7 +234,7 @@ def test_a_row_model_that_carries_a_records_people_names_the_records_copied_clas
     )
 
     found = reachable(ALL_OPERATIONS)
-    unclassed = []
+    unclassed, listings = [], []
     for name in DECISION_ROW_MODELS:
         model = found[name][0]
         if issubclass(model, DecisionPeopleFields) or "owner" not in model.model_fields:
@@ -242,10 +242,17 @@ def test_a_row_model_that_carries_a_records_people_names_the_records_copied_clas
         if "source_class" not in model.model_fields:
             unclassed.append(name.rsplit(".", 1)[1])
             continue
+        # A listing's row names the class it stores: one that stores none is read as
+        # `imported` (`fenced_class`), under any record that stores a class.
+        listing = model.names_stored_class
+        listings += [name.rsplit(".", 1)[1]] * listing
         for record_class in ("external", "imported"):
             served = _served_with_people(model, "", record_class)
-            assert (served["source_class"], served["owner"]) == (record_class, "Ana Ruiz"), name
+            named = "imported" if listing else record_class
+            assert (served["source_class"], served["owner"]) == (named, "Ana Ruiz"), name
         # A list entry leaves out a class it does not name.
-        assert _served_with_people(model, "", "asserted").get("source_class", "") == "", name
+        written_in_loom = _served_with_people(model, "", "asserted").get("source_class", "")
+        assert written_in_loom == ("imported" if listing else ""), name
     assert sorted(unclassed) == ["ContextUseGuidance", "_ConflictRow"]
+    assert sorted(listings) == ["InspectRow", "WorklistItem"]
     assert "use_guidance" in UNTRUSTED_ANY_CLASS_FIELDS_UNDER and "rows" in UNCLASSED_PEOPLE_UNDER

@@ -26165,15 +26165,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `decision_maker` and `owner`). N names the copied class the decision's active record
       is read by (`imported` or `external`) on a row whose read reads that record's
       people, where the record stores a copied class or one Loom does not know
-      (`decision_trust.apply_trust`); N-1 names the row's class alone. A read stores
-      nothing: both builds read the same row and the same record, and the class is worked
-      out at the read. So during the upgrade a read answers either class by the build that
-      serves it, and over MCP a name the record's writer sent is fenced on N and served as
-      written on N-1. A `memory.pin` that restates the live value of such a row and sends
-      back the class a read of it named keeps the class the row stores on N
-      (`write._stored_source`); N-1 stores the class a pin declares (rule 1008). So while
-      both builds serve, a pin N-1 serves of a row read from N stores the class that read
-      named, and both builds then read the row as copied; a later pin on N keeps what that
+      (`decision_trust.apply_trust`); N-1 names the row's class alone. On `memory.inspect`
+      and `namespace.worklist` N also names `imported` for a row that stores no class
+      under a record written in Loom, where N-1 names `''`. A read stores nothing: both
+      builds read the same row and the same record, and the class is worked out at the
+      read. So during the upgrade a read answers either class by the build that serves it,
+      and over MCP a name the record's writer sent is fenced on N and served as written on
+      N-1. A `memory.pin` that restates the live value of such a row and sends back the
+      class a read of it named keeps the class the row stores on N
+      (`write._stored_source`); N-1 stores the class a pin declares (rule 1008). N keeps
+      the stored class too for a pin that sends `imported` for a row that stores none, or
+      for a decision's row that stores `external`, with no record read; N-1 stores
+      `imported`. So while both builds serve, a pin N-1 serves of a row read from N stores
+      the class that read named, `imported` over a stored `external` included, and both
+      builds then read the row by the class it stores; a later pin on N keeps what that
       version stores. A search page N parks holds no decision's people, and such a hit
       under its row's class; N-1 reads it as any parked hit and serves the people it reads
       itself. A page N-1 parked holds the people its first page read: N leaves them out

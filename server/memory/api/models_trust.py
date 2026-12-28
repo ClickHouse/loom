@@ -388,6 +388,12 @@ class DecisionTrustOptional(BaseModel):
     whatever class the row stores (`decision_trust.apply_trust`). A model with a
     serializer of its own calls `without_unset_trust` in it."""
 
+    # Whether the model's `source_class` is the class its row stores, '' for a row that
+    # stores none (a listing's row), where any other model names the class the row is
+    # read by: the record's class is then joined to the one that row is read by
+    # (`decision_trust.apply_trust`).
+    names_stored_class: ClassVar[bool] = False
+
     @model_serializer(mode="wrap")
     def _omit_unset_trust(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         return without_unset_trust(handler(self), self)

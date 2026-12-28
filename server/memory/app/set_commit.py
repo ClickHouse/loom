@@ -396,10 +396,10 @@ class _SetWrite:
     # else ''.
     evidence_class: str = ""
     # For a memory.pin that restates a decision row and names another class than the row
-    # stores: the class a read of that row names with its record's people
-    # (`write._read_class`), which a pin that sends it back does not name. '' for any
+    # alone is read by: the class a read of that row names with its record's people
+    # (`write._class_as_read`), which a pin that sends it back does not name. '' for any
     # other write, and where those people were not read.
-    read_class: str = ""
+    class_as_read: str = ""
     memory_row: dict[str, Any] = field(default_factory=dict)
     embedder: Any = None
     excerpt: str = ""

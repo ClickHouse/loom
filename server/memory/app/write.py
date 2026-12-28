@@ -1261,11 +1261,12 @@ def _stored_source(w: _SetWrite) -> tuple[str, str, str]:
     each of the three its request does not change, as the version the request is served
     holds them. A trace or a resource id sent back as that version holds it is kept, not
     named: a caller that pins a row it read sends both back. So is a class sent back as
-    a read of that version names it with the people of its decision's record
-    (`_read_class`), which is not always the class the row stores. The class is the
-    stored one unless the request names another class or another trace, which decide it
-    as on any write, so no version stores a trace beside the class of another one. The
-    trace is kept, and compared, as a new version of the row carries it
+    a read of that version names it, which is not always the class the row stores: the
+    class the row is read by (`fenced_class`, `imported` for a row that stores none), or
+    on a decision the one a read names with the people of its record (`_class_as_read`).
+    The class is the stored one unless the request names another class or another trace,
+    which decide it as on any write, so no version stores a trace beside the class of
+    another one. The trace is kept, and compared, as a new version of the row carries it
     (`carried_trace`), one only the server writes included: a trace that a read serves
     and a request may carry (`caller_trace`) is that one. The class is kept as it is
     stored, so a row that stores none keeps none and reads as copied text
@@ -1277,7 +1278,8 @@ def _stored_source(w: _SetWrite) -> tuple[str, str, str]:
     if not _restating_pin(w):
         return trace, decided, input.source_resource_id
     held = carried_trace(w.existing.source_trace)
-    named = trace not in ("", held) or (requested or "").strip() not in ("", w.read_class)
+    as_read = ("", _prov.fenced_class(w.existing.source_class), w.class_as_read)
+    named = trace not in ("", held) or (requested or "").strip() not in as_read
     return (
         trace or held,
         decided if named else w.existing.source_class,
@@ -1285,21 +1287,30 @@ def _stored_source(w: _SetWrite) -> tuple[str, str, str]:
     )
 
 
-async def _read_class(w: _SetWrite) -> str:
-    """The class a read of the version the request is served names, for a memory.pin that
-    restates a decision row (`_restating_pin`) and names another class than the row
-    stores: the row's class as a read names it (`fenced_class`), with the people of the
-    decision's active record (`decision_trust.class_with_people`). A caller that pins a
-    row it read sends that class back, and `_stored_source` then keeps the stored one.
-    This is the one record read of the write path: '' for any other write, which reads
-    none, a pin of another memory type among them. '' too where the record's people were
-    not read, for want of a record or because the read failed (`decision_trust:
-    people_unread` in `degraded`): the class the request names is then stored, as on any
-    write, which for a class a read named is the stricter of the two outcomes."""
+async def _class_as_read(w: _SetWrite) -> str:
+    """The class a read of the version the request is served names with the people of its
+    decision's active record (`decision_trust.class_with_people`), for a memory.pin that
+    restates a decision row (`_restating_pin`) and names another class than the row alone
+    is read by (`fenced_class`). A caller that pins a row it read sends that class back,
+    and `_stored_source` then keeps the stored one. This is the one record read of the
+    write path: '' for any other write, which reads none, a pin of another memory type
+    among them. '' too where the record's people were not read, for want of a record or
+    because the read failed (`decision_trust: people_unread` in `degraded`): the class
+    the request names is then stored, as on any write. Of the classes a read can name,
+    only `imported` over a stored `external` is looser than the stored one, since it ends
+    the row's hold (`probation`): a read names it where the record stores `imported` or
+    no known class, so a pin that names it keeps the stored class with no record read,
+    whatever the record stores now. Restating a belief never ends its hold."""
     existing = w.existing
     requested = (getattr(w.input, "source_class", None) or "").strip()
-    if not _restating_pin(w) or requested in ("", existing.source_class):
+    if (
+        not _restating_pin(w)
+        or existing.memory_type != "decision"
+        or requested in ("", _prov.fenced_class(existing.source_class))
+    ):
         return ""
+    if (existing.source_class, requested) == ("external", "imported"):
+        return requested
     # `trust_fields` reads for a decision alone, here its people and nothing else.
     found = await decision_trust.trust_fields(
         w.input.org, [existing], want=decision_trust.ROW_PEOPLE_WIRE
@@ -1584,7 +1595,7 @@ async def _set_decided(
         # Above the served version under the other name too, so the new row is the
         # newest the pair serves even before that version is tombstoned.
         w.version = version_over(w.existing, w.version)
-    w.read_class = await _read_class(w)
+    w.class_as_read = await _class_as_read(w)
     _set_build_memory_row(w)
     w.noted = await _set_read_notes(w)
 

@@ -4,7 +4,7 @@ kept apart from what it can read there, with the settings that create its memori
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, ClassVar, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -57,6 +57,8 @@ class InspectCount(BaseModel):
 
 class InspectRow(DecisionTrustOptional):
     """One live row, with the identifiers a citation needs and a short excerpt."""
+
+    names_stored_class: ClassVar[bool] = True
 
     memory_key: str
     memory_id: str

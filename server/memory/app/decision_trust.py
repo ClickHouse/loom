@@ -505,14 +505,11 @@ def declared_trust_fields(*models: type[BaseModel]) -> frozenset[str]:
     return (TRUST_WIRE | PEOPLE_WIRE).intersection(name for m in models for name in m.model_fields)
 
 
-def apply_trust(
-    model: BaseModel, t: TrustFields | DecisionTrustOut | None, *, stored_class: bool = False
-) -> None:
+def apply_trust(model: BaseModel, t: TrustFields | DecisionTrustOut | None) -> None:
     """Set each trust field `model` declares from `t`, a row's computed fields or a decision
     row that carries them, and the people fields when `t` read or carries them; nothing
     when `t` is None. A model that takes its people from an active record names the class
-    that record is read by (`_name_people_class`), with `stored_class` a model that names
-    the class its row stores."""
+    that record is read by (`_name_people_class`)."""
     if t is None:
         return
     if not isinstance(t, TrustFields) or not t.people_only:
@@ -528,7 +525,7 @@ def apply_trust(
     if people is not None and isinstance(model, (DecisionPeopleFields, DecisionTrustOptional)):
         model.set_people(people, addresses)
         if isinstance(t, TrustFields):
-            _name_people_class(model, t.people_class, stored_class=stored_class)
+            _name_people_class(model, t.people_class)
 
 
 def class_with_people(named: str, record_class: str) -> str:
@@ -539,7 +536,7 @@ def class_with_people(named: str, record_class: str) -> str:
     return (copied_with(record_class, named) if record_class else "") or named
 
 
-def _name_people_class(model: BaseModel, record_class: str, *, stored_class: bool = False) -> None:
+def _name_people_class(model: BaseModel, record_class: str) -> None:
     """Name on `model`, a memory row of any type whose people were read from its decision's
     active record, one that names no one included, the class that record is read by, as
     a decision read names it (`decision.read_class`): the copied class of `record_class`,
@@ -549,13 +546,14 @@ def _name_people_class(model: BaseModel, record_class: str, *, stored_class: boo
     row's, which the model names already, and a model that names no class is left as it
     is: the fence reads a pack guidance entry's people on any class
     (`prompt_fence.UNTRUSTED_ANY_CLASS_FIELDS_UNDER`) and a conflict row's beside their
-    basis (`prompt_fence.UNCLASSED_PEOPLE_UNDER`). `stored_class`: the model names the
-    class its row stores, '' for a row that stores none (`InspectRow`, `WorklistItem`),
-    so the record's class is joined to the one that row is read by (`fenced_class`)."""
+    basis (`prompt_fence.UNCLASSED_PEOPLE_UNDER`). A model that names the class its row
+    stores, '' for a row that stores none (`DecisionTrustOptional.names_stored_class`),
+    has the record's class joined to the one that row is read by (`fenced_class`)."""
     named = getattr(model, "source_class", None)
     if not record_class or not isinstance(named, str):
         return
-    read_by = class_with_people(fenced_class(named) if stored_class else named, record_class)
+    stored = getattr(type(model), "names_stored_class", False)
+    read_by = class_with_people(fenced_class(named) if stored else named, record_class)
     if read_by != named:
         setattr(model, "source_class", read_by)  # noqa: B010 — the field is the model's, not BaseModel's
 
@@ -1837,17 +1835,15 @@ async def apply_page_trust(
     *,
     want: frozenset[str] | None = None,
     timeout_s: float | None = None,
-    stored_class: bool = False,
 ) -> None:
     """Set the trust fields of each served model from its row, one `trust_fields` call
     for the page computing only the fields the models declare (and `want` names): a page
-    that serves no quote reads no cited document. `stored_class`: the models name the
-    class their row stores (`apply_trust`)."""
+    that serves no quote reads no cited document."""
     declared = declared_trust_fields(*{type(m) for m, _r in pairs})
     want = declared if want is None else declared & want
     trust = await trust_fields(org, [r for _m, r in pairs], want=want, timeout_s=timeout_s)
     for model, row in pairs:
-        apply_trust(model, trust.get(str(_field(row, "memory_id"))), stored_class=stored_class)
+        apply_trust(model, trust.get(str(_field(row, "memory_id"))))
 
 
 async def apply_head_trust(org: str, pairs: Sequence[tuple[BaseModel, Mapping[str, Any]]]) -> None:

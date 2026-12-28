@@ -1159,7 +1159,7 @@ async def test_a_row_that_carries_a_records_people_names_the_class_a_decision_re
             assert (related.decision_maker, related.owner) == ("Ana Ruiz", "Ben Lee")
             for model in (InspectRow, WorklistItem):
                 listed = model.model_construct(source_class=row_class)
-                apply_trust(listed, t, stored_class=True)
+                apply_trust(listed, t)
                 named = (copied or row_class) if record_class else row_class
                 assert listed.source_class == named, (model.__name__, row_class, record_class)
 
