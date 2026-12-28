@@ -908,10 +908,10 @@ before the rows other sessions stored since, and Loom deletes only what its writ
 to delete. Such a request also extracts no message whose `msg_id` names a turn its
 caller wrote and removed from the session's thread under its agent, in its namespace or
 its derived shadow (`_without_removed_turns`, on the request path and again on a replay,
-with the writer list of the owner the payload carries): an importer queues a window before it writes the
-window's turns, so a turn an undo removed reads to it as one not stored yet, and it sends
-that turn again. Another writer's removed turn is not read, since msg ids are hashes of a
-turn's text and the answer would confirm what that writer's turn said.
+with the writer list of the owner the payload carries): an importer queues a window before
+it writes the window's turns, so a turn an undo removed reads to it as one not stored yet,
+and it sends that turn again. Another writer's removed turn is not read, since msg ids are
+hashes of a turn's text and the answer would confirm what that writer's turn said.
 
 ### Same key, another session
 
@@ -4460,7 +4460,7 @@ both tables (`server/memory/app/webhook_boot.py`).
   are not atomic.
 - Loom deletes only what its writer asked to delete
   ([retention](../concepts/memory.md#retention)), the memory retention window being a
-  removal the operator or a namespace's administrator asks for, with four exceptions: the
+  removal the operator or a namespace's administrator asks for, with five exceptions: the
   copies of a source assigned to a worker subject are retired once nobody has verified
   its connection within the copy age bound
   ([copies of a connection nobody verified](document-sources.md#copies-of-a-connection-nobody-verified)),

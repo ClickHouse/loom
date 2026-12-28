@@ -235,12 +235,13 @@ async def batch_size(
 
 
 def page_of(
-    rows: Sequence[Mapping[str, Any]], *, max_threads: int, max_keys: int
+    rows: Sequence[Mapping[str, Any]], *, complete: bool, max_threads: int, max_keys: int
 ) -> dict[PageKey, list[str]]:
     """The leading turns of `rows`, grouped by `PageKey`: a thread's turns under each name
     that holds them, by their copies' label set. A turn is taken with all its rows, so its
     copies' embeddings are reconciled in the call that tombstones them; the page stops
-    before a turn whose rows do not all fit one bound parameter, one of a thread (agent,
+    before a turn whose rows do not all fit one bound parameter, the last turn of a read
+    that hit its limit (not `complete`), whose rows may be cut, one of a thread (agent,
     thread_id) past `max_threads`, or one that adds a page key past `max_keys`, since each
     page key's embeddings are reconciled apart. A first turn is taken whatever it holds.
     The page read orders by (agent, thread_id, msg_id, namespace, copy_set), so a turn's
@@ -256,6 +257,7 @@ def page_of(
         for r in rows
     ]
     fit = len(fitting(keys))
+    cut = None if complete or not keys else keys[-1][:3]
     page: dict[PageKey, list[str]] = {}
     threads: set[tuple[str, str]] = set()
     read = 0
@@ -264,6 +266,7 @@ def page_of(
         read += len(held)
         if page and (
             read > fit
+            or (agent, tid, mid) == cut
             or ((agent, tid) not in threads and len(threads) == max_threads)
             or len(page.keys() | set(held)) > max_keys
         ):

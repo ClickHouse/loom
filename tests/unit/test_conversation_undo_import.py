@@ -303,6 +303,38 @@ async def test_undo_pages_whole_turns_of_a_bounded_count_of_page_keys(
     assert len(reconciled) == 2 * cap + 2 * (1 + 30 - first)
 
 
+async def test_undo_leaves_the_last_turn_of_a_read_that_hit_its_limit_to_the_next_call(
+    monkeypatch: pytest.MonkeyPatch, leases: list[HeldLease]
+) -> None:
+    """Fails when a page takes the last turn of a read that returned its limit of rows:
+    the limit can cut that turn's rows, here its copy in the shadow, and the mutation
+    tombstones every copy of the turn while the call reconciles the embeddings of the rows
+    it read alone, so the shadow copy's vector row would stay live and no later call would
+    read the turn again."""
+    rows = [
+        Row("ingest-cli", "t1", mid, namespace=name, label_set_id=9)
+        for mid in ("a", "b")
+        for name in ("n", SHADOW)
+    ]
+    monkeypatch.setattr(conversation_undo, "UNDO_TURNS_PER_CALL", 3)
+    ch = _install(monkeypatch, rows, leases)
+    outs = [await _undo() for _ in range(2)]
+    assert [(o.turns_removed, o.more) for o in outs] == [(1, True), (1, False)]
+    assert [alter["keys"] for alter in ch.alters] == [
+        [("ingest-cli", "t1", "a")],
+        [("ingest-cli", "t1", "b")],
+    ]
+    assert _live(rows) == set()
+    reconciled = [state for event, state in ch.events if event == "reconcile"]
+    # each call's turn under both names, before and after its mutation
+    assert reconciled == [
+        (name, "ingest-cli", "t1", (mid,), sets)
+        for mid in ("a", "b")
+        for _ in range(2)
+        for name, sets in (("n", None), (SHADOW, (9,)))
+    ]
+
+
 async def test_undo_dry_run_counts_without_tombstoning(
     monkeypatch: pytest.MonkeyPatch, leases: list[HeldLease]
 ) -> None:

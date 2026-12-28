@@ -32,7 +32,8 @@ UNDO_THREADS_PER_CALL: Final = 10
 # each name that holds its turns, by its copies' label set); page_of ends a page before a
 # turn that adds a key past it
 UNDO_PAGE_KEYS_PER_CALL: Final = 20
-# not a setting: bounds the page read; page_of cuts it to one bound parameter
+# not a setting: bounds the page read; page_of cuts it to whole turns within one bound
+# parameter
 UNDO_TURNS_PER_CALL: Final = 1000
 # not a setting: bounds one call's scans for the titles an earlier call left, under the
 # Postgres authority, when the first finds only threads whose change is not published yet
@@ -76,8 +77,12 @@ async def handle_conversation_undo_import(
         rows = await batches.batch_page(
             input.org, input.namespace, writers, input.batch_id, turns=UNDO_TURNS_PER_CALL
         )
+    complete = len(rows) < UNDO_TURNS_PER_CALL
     page = batches.page_of(
-        rows, max_threads=UNDO_THREADS_PER_CALL, max_keys=UNDO_PAGE_KEYS_PER_CALL
+        rows,
+        complete=complete,
+        max_threads=UNDO_THREADS_PER_CALL,
+        max_keys=UNDO_PAGE_KEYS_PER_CALL,
     )
     turns = batches.page_turns(page)
     taken = len(turns)
@@ -98,7 +103,7 @@ async def handle_conversation_undo_import(
                 await batches.tombstone_batch_page(
                     input.org, input.namespace, writers, input.batch_id, page, when=when
                 )
-        if len(rows) == UNDO_TURNS_PER_CALL or sum(map(len, page.values())) < len(rows):
+        if not complete or sum(map(len, page.values())) < len(rows):
             return out.model_copy(
                 update={"turns_removed": removed, "threads": threads, "more": True}
             )
