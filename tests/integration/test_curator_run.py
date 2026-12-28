@@ -395,9 +395,17 @@ async def test_selected_changes_expire_on_edit(team: tuple[Agent, Agent]) -> Non
 async def test_three_reading_sessions_rotate_at_five(team: tuple[Agent, Agent]) -> None:
     admin, writer = team
     value = "The release train leaves on Tuesday at noon according to src/other.py."
+    # Text that is not the writer's own: the pin keeps its class and its trace.
+    source = {"source_class": "imported", "source_trace": "notes/release.md"}
     proposal = await writer.call(
         "memory.set",
-        {"memory_key": "release", "value": value, "proposed": True, "files": ["src/trains.py"]},
+        {
+            "memory_key": "release",
+            "value": value,
+            "proposed": True,
+            "files": ["src/trains.py"],
+            **source,
+        },
     )
     await admin.call(
         "memory.proposal_decide",
@@ -435,6 +443,7 @@ async def test_three_reading_sessions_rotate_at_five(team: tuple[Agent, Agent]) 
     assert receipt["primer"]["pinned"] == 5
     saved = await admin.call("memory.get", {"memory_key": "release"})
     assert saved["pinned"] and saved["files"] == ["src/trains.py"]
+    assert {field: saved[field] for field in source} == source
     assert not (await admin.call("memory.get", {"memory_key": choice["replace"]["memory_key"]}))[
         "pinned"
     ]

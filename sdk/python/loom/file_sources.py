@@ -2164,7 +2164,9 @@ class SourceCatalog:
                     _digest("@" + part) not in d.positions for d in pair
                 ):
                     return ()
-        return paths
+        return file_scoped_pairs.confirmed_paths(
+            self.catalog, query, paths, anchors, self._branches.direct
+        )
 
     def _class_paths(self, query: str) -> tuple[str, ...] | None:
         """An empty result stops a recognized sequence or class operand request."""

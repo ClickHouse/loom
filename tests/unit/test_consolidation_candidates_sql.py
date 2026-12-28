@@ -300,9 +300,9 @@ def _record(key: str, status: str = "active") -> list[str]:
 
 
 def test_consolidation_never_merges_kind_rows() -> None:
-    """A row of each type judged alone (a definition, requirement, hypothesis or
-    experiment) near a fact, under one identity. Fails when the read answers one: a merge
-    would take its text and leave it live, or retire it with its status and its record."""
+    """A row of each type judged alone (`JUDGED_ALONE_TYPES`) near a fact, under one
+    identity. Fails when the read answers one: a merge would take its text and leave it
+    live, or retire it with its status and its record."""
     kinds = [
         _row(f"k_{kind}", 100, _ONES, ["bowie"], memory_type=kind)
         for kind in sorted(JUDGED_ALONE_TYPES)

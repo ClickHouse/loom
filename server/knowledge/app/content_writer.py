@@ -376,7 +376,8 @@ async def take_for_operation(org: str, namespace: str, bucket: int) -> leases.Ro
     """The lease of bucket `bucket` for an operation that needs the namespace's writers
     stopped (a move, a restore, a bucket-count change, a namespace erasure): handed over
     by its live holder, with no wait, or taken after the full wait when it does not
-    answer within the TTL. The operation hands it back with `hand_back`."""
+    answer within the TTL or its stop fails. The operation hands it back with
+    `hand_back`."""
     w = _writers
     entry = await content_directory.read_for_write(org, namespace)
     name = lease_name(entry.org_id, entry.ns_id, bucket)
@@ -468,7 +469,10 @@ def _raise_first(answers: Iterable[object]) -> None:
 
 async def ready(b: Bucket, wait_s: float) -> None:
     """Wait out `b`'s take, then start its epoch: WriterStarting when that is more than
-    `wait_s` away."""
+    `wait_s` away, or once `b`'s release began, which may already have let the row go to
+    a holder that waits for nothing."""
+    if b.stopping:
+        raise WriterStarting(_ttl() / 6)
     left = b.starts_at - time.monotonic()
     if left > wait_s:
         raise WriterStarting(left)

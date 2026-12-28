@@ -20,13 +20,18 @@ if TYPE_CHECKING:
 _VERSIONS = re.compile(
     r"(?<!\S)([a-z]+[0-9]+) (?:alongside|and|next to|together with) ([a-z]+_[0-9]+_[0-9]+)(?= |,|$)"
 )
+_ALIAS_NAME = r"(?:that|the|this) (?:legacy |old )?alias"
 _ALIAS = re.compile(
-    r"where is (?:that|the|this) (?:legacy |old )?alias (?:emitted|yielded|generated)"
+    rf"where (?:is {_ALIAS_NAME} (?:emitted|yielded|generated)|"
+    rf"does (?:the (?:code|generator|helper)|it) (?:emit|yield|generate) {_ALIAS_NAME})"
 )
+_OUTPUTS = r"(?:the |these |those )?(?:resulting )?([a-z]+s) "
 _FORWARD = re.compile(
-    r"where are (?:the |these |those )?(?:resulting )?([a-z]+s) "
-    r"(?:included in|added to|forwarded to) (?:the )?([a-z]+) ([a-z]+) (?:sequence|list|stream)"
+    rf"where (?:are {_OUTPUTS}|do {_OUTPUTS}get )"
+    r"(?:included in|added to|forwarded to) (?:the )?(.+)"
 )
+_SEQUENCE = re.compile(r"([a-z]+) ([a-z]+) (?:sequence|list|stream)")
+_SEQUENCE_OF = re.compile(r"(?:sequence|list|stream) of ([a-z]+) ([a-z]+)s")
 
 
 def candidate(caller: str, helper: str) -> bool:
@@ -69,6 +74,12 @@ def request(query: str, pair: LocationPair) -> Request | None:
     if not versions:
         return None
     cleaned = re.sub(" +", " ", pair.report.replace(versions[0], "two forms", 1))
+    cleaned = re.sub(
+        r"^for (?:one|each|a single) (?:architecture|variant|platform|target),? ",
+        "",
+        cleaned,
+        flags=re.I,
+    )
     if (
         not simple_report(cleaned)
         or restricted_location(cleaned)
@@ -83,8 +94,12 @@ def request(query: str, pair: LocationPair) -> Request | None:
     for reverse in (False, True):
         one, two = (pair.second, pair.first) if reverse else (pair.first, pair.second)
         if _ALIAS.fullmatch(one.lower()) and (flow := _FORWARD.fullmatch(two.lower())):
-            caller = f"{flow[2]}_{flow[3]}s"
-            target = f"{flow[3]}_{flow[1]}"
+            collection = _SEQUENCE.fullmatch(flow[3]) or _SEQUENCE_OF.fullmatch(flow[3])
+            if not collection:
+                continue
+            owner, item = collection.groups()
+            caller = f"{owner}_{item}s"
+            target = f"{item}_{flow[1] or flow[2]}"
             return Request(caller, target, _digest(" ".join(versions.groups())), reverse)
     return None
 

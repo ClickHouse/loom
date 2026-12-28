@@ -7,6 +7,7 @@ import re
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
+from loom.file_intent import ClassRole
 from loom.file_lookups import _body
 from loom.file_scoped_pairs import indexed_class
 from loom.file_validators import _attr, _bindings, _digest
@@ -29,7 +30,23 @@ class Choice(NamedTuple):
                 r"(?: and (?:the|my|our) (?:[a-z]+ )?([a-z]+) (?:still )?(?:works|fails))?",
                 report,
             )
-            return bool(match and (not match[1] or _digest(match[1]) == self.operand))
+            if match:
+                return not match[1] or _digest(match[1]) == self.operand
+            # A fronted time clause can put the change before the subject.
+            moved = re.fullmatch(
+                rf"(?:After|Since) (?:switching|moving) (?:an?|the|our|my) test to {other},? "
+                r"(?:I|we) can (?:still )?use (?:the|my|our) (?:[a-z]+ )?([a-z]+)",
+                report,
+            )
+            return bool(moved and _digest(moved[1]) == self.operand)
+        if re.fullmatch(
+            rf"Setting (?:the )?{re.escape(subject.lower())}(?:'s)? "
+            r"(?:size|length) (?:limit|cap) to None "
+            r"(?:did not|didn't|does not|doesn't) (?:prevent|stop|avoid) (?:an? )?[0-9]+ "
+            rf"in (?:an?|the|my|our) {other} test",
+            report,
+        ):
+            return True
         return bool(
             re.fullmatch(
                 rf"In (?:an?|the|my|our) {other} test,? (?:I|we) set (?:the )?"
@@ -40,19 +57,34 @@ class Choice(NamedTuple):
         )
 
 
+def indirect(step: str) -> ClassRole | None:
+    """In a question about a decision, the object can name the deciding class."""
+    match = re.fullmatch(
+        r"(?i:what|which (?:method|check|condition)) tells ([A-Z][A-Za-z0-9_]*) "
+        r"whether (?:it (?:needs|has) )?to (await .+)",
+        step,
+    )
+    return ClassRole(match[1], "decide whether to " + match[2]) if match else None
+
+
 def action(subject: str, text: str) -> Choice | None:
     verb, _, rest = text.partition(" ")
-    if verb not in {"decide", "choose"}:
+    if verb not in {"decide", "choose", "determine"}:
         return None
+    # Bind the call that supplies the result before checking the awaited local.
     awaited = re.fullmatch(
-        r"whether to await (?:the |its |an? )?([a-z]+)'s (?:result|return value)", rest
+        r"whether to await (?:the |its |an? )?(?:"
+        r"([a-z]+)'s (?:result|return value)|"
+        r"(?:result|value) (?:that )?(?:the |its )?([a-z]+) returns|"
+        r"(?:result|value) returned by (?:the |its )?([a-z]+))",
+        rest,
     )
     if awaited:
-        return Choice("await", _digest(awaited[1]))
-    setting = re.fullmatch(
-        r"between (?:a |the )?per-([a-z]+) (?:cap|limit) and (?:the )?([a-z]+)'s "
-        r"([a-z]+) (?:size|length) (?:limit|cap)",
-        rest,
+        return Choice("await", _digest(awaited[1] or awaited[2] or awaited[3]))
+    cap = r"(?:a |the )?(?:per-|individual )([a-z]+) (?:cap|limit)"
+    default = r"(?:the )?([a-z]+)'s ([a-z]+) (?:size|length) (?:limit|cap)"
+    setting = re.fullmatch(rf"between {cap} and {default}", rest) or re.fullmatch(
+        rf"whether {cap} or {default} (?:applies|wins|takes precedence)", rest
     )
     if not setting or setting[1] != subject.lower():
         return None
