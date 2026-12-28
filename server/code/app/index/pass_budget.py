@@ -50,7 +50,7 @@ class CodeIngestResult:
     # changed the name table they depend on, and declined sites bound
     # directly when their name gained its single definition
     dependents_reingested: int = 0
-    dependents_queued: int = 0  # overflow beyond the per-commit cap
+    dependents_queued: int = 0  # for the drain: past the per-commit cap, kept, or to retry
     dependents_drained: int = 0  # queued paths the drain leg re-extracted this pass
     closure_resolved: int = 0
     dependents_ms: int = 0

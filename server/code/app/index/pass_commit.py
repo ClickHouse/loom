@@ -34,7 +34,7 @@ class CommitFiles(NamedTuple):
     changed_symbols: list[dict[str, Any]]  # of the files it wrote, for the pack
     file_stats: list[Any]  # the commit's name-table delta
     done: int  # how many of the commit's files are durable
-    kept_files: int  # files, deletes aside, it kept because a newer commit wrote them
+    kept_files: list[str]  # files, deletes aside, it kept because a newer commit wrote them
 
 
 async def _ingest_commit(
@@ -164,6 +164,8 @@ async def _ingest_commit(
     matches = _PR_NUMBER_RE.findall(subject)
     if matches and changed_paths:
         pr_number = int(matches[-1])
+        listed = await _kept_symbols(repo, org, ns, git_dir, sha, files.kept_files, gitrepo)
+        earlier_files = sum(1 for e in entries[:skip] if e.status != "D")
         pack = await build_pack(
             repo,
             org,
@@ -172,9 +174,8 @@ async def _ingest_commit(
             title=subject,
             commit_sha=sha,
             changed_paths=changed_paths,
-            changed_symbols=files.changed_symbols,
-            # the symbols of the files an earlier pass wrote, and of those this one kept
-            unlisted_files=sum(1 for e in entries[:skip] if e.status != "D") + files.kept_files,
+            changed_symbols=files.changed_symbols + [s for f in listed.values() for s in f],
+            unlisted_files=earlier_files + len(files.kept_files) - len(listed),
         )
         await repo.insert_rows(
             "code_context_packs",
@@ -248,7 +249,7 @@ async def _ingest_commit_files(
     size = round_size()
     descends: dict[str, bool] = {}
     kept: list[Any] = []
-    kept_files = 0
+    kept_files: list[str] = []
     for planned in rounds(entries[done:], size):
         if clock is not None and not clock.can_start(len(planned)):
             break
@@ -265,19 +266,7 @@ async def _ingest_commit_files(
         )
         round_entries = [e for e in planned if e.path not in newer]
         round_kept = [e for e in planned if e.path in newer]
-        sources: dict[str, bytes] = {}
-        oversize: dict[str, BlobTooLarge] = {}
-        for entry in round_entries:
-            if entry.status != "D":
-                try:
-                    src = await gitrepo.show_file(
-                        git_dir, sha, entry.path, max_bytes=settings.code_ingest_max_file_bytes
-                    )
-                except BlobTooLarge as e:
-                    oversize[entry.path] = e
-                    continue
-                if src is not None:
-                    sources[entry.path] = src
+        sources, oversize = await _read_round_sources(gitrepo, git_dir, sha, round_entries)
         if owed is not None:
             from server.code.app.index.reconcile import owe_symbols
 
@@ -324,7 +313,7 @@ async def _ingest_commit_files(
         result.read_misses += reads.misses
         done += len(planned)
         kept += round_kept
-        kept_files += _count_kept(result, round_kept)  # done once the round lands
+        kept_files += _count_kept(result, round_kept)  # counted once the round lands
         if clock is not None:
             # the time of the files it wrote: a kept file costs no blob read and no write
             clock.observe(len(round_entries), time.monotonic() - round_started)
@@ -337,18 +326,72 @@ async def _ingest_commit_files(
             ns,
             sha[:12],
             len(kept),
-            len(kept) - kept_files,
+            len(kept) - len(kept_files),
         )
     return CommitFiles(changed_paths, changed_symbols, file_stats, done, kept_files)
 
 
-def _count_kept(result: CodeIngestResult, kept: list[Any]) -> int:
-    """Count `kept` in the pass result; how many of them are not deletes."""
-    files = sum(1 for e in kept if e.status != "D")
+def _count_kept(result: CodeIngestResult, kept: list[Any]) -> list[str]:
+    """Count `kept` in the pass result; the paths of those that are not deletes."""
+    files = [e.path for e in kept if e.status != "D"]
     result.files_done += len(kept)
-    result.kept_newer_files += files
-    result.kept_newer_deletes += len(kept) - files
+    result.kept_newer_files += len(files)
+    result.kept_newer_deletes += len(kept) - len(files)
     return files
+
+
+async def _read_round_sources(
+    gitrepo: Any, git_dir: str, sha: str, entries: list[Any]
+) -> tuple[dict[str, bytes], dict[str, BlobTooLarge]]:
+    """The round's blobs at `sha`, deletes aside, and the files over the size cap."""
+    sources: dict[str, bytes] = {}
+    oversize: dict[str, BlobTooLarge] = {}
+    for entry in entries:
+        if entry.status == "D":
+            continue
+        try:
+            src = await gitrepo.show_file(
+                git_dir, sha, entry.path, max_bytes=settings.code_ingest_max_file_bytes
+            )
+        except BlobTooLarge as e:
+            oversize[entry.path] = e
+            continue
+        if src is not None:
+            sources[entry.path] = src
+    return sources, oversize
+
+
+async def _kept_symbols(
+    repo: Any, org: str, ns: str, git_dir: str, sha: str, paths: list[str], gitrepo: Any
+) -> dict[str, list[dict[str, Any]]]:
+    """The live symbols of the kept `paths` whose row holds the file as it is at `sha`, by
+    path, listed in the pack as a written file's are: a later commit wrote that row without
+    changing the file again. A file it did change has none, and none are read when a read
+    fails: the pack counts those files as not listed."""
+    if not paths:
+        return {}
+    try:
+        with own_write_reads():  # the rows `newer_content` read
+            rows = await repo.file_rows_for_paths(org, ns, paths)
+        held = (await gitrepo.blob_ids_at(git_dir, [sha], set(rows)))[sha]
+        same = [p for p, row in rows.items() if row["blob_sha"] and row["blob_sha"] == held.get(p)]
+        live = await repo.live_symbols_for_paths(org, ns, same, "treesitter") if same else {}
+    except Exception as e:  # noqa: BLE001 — the pack is written all the same, without them
+        logger.warning("code_ingest: %s commit %s kept files' symbols unread: %s", ns, sha[:12], e)
+        return {}
+    return {
+        path: [
+            {
+                "qualified_name": s["qualified_name"],
+                "signature": s["signature"],
+                "symbol_id": s["symbol_id"],
+                "path": path,
+                "kind": s["kind"],
+            }
+            for s in sorted(symbols, key=lambda s: s["start_line"])[:20]
+        ]
+        for path, symbols in live.items()
+    }
 
 
 async def _prefetch_round_models(
@@ -548,8 +591,9 @@ async def _brief_after_pack(
                     merge_sha=merge_sha,
                     parent_sha=parent_sha,
                     changed_paths=changed_paths,
-                    # the rows of the PR's files are at the merge this step wrote, but for
-                    # the files it kept, which the brief checks; `git_head` moves after it
+                    # the rows of the PR's files are at the merge this step wrote, except
+                    # those it kept or did not write, which the brief checks; `git_head`
+                    # moves after it
                     rows_at=merge_sha,
                 )
         result.briefs_built += 1

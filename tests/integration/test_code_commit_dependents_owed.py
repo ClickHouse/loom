@@ -25,10 +25,7 @@ pytestmark = pytest.mark.asyncio
 
 _LIB = b"namespace DB {\nint other() { return 1; }\n}\n"
 _LIB_HELPER = b"namespace DB {\nint other() { return 1; }\nint helper() { return 2; }\n}\n"
-_LIB_THIRD = (
-    b"namespace DB {\nint other() { return 1; }\nint helper() { return 2; }\n"
-    b"int third() { return 3; }\n}\n"
-)
+_LIB_OTHERS = b"namespace DB {\nint other() { return 1; }\nint others() { return 3; }\n}\n"
 _CALLER = b"namespace DB {\nint run0() { return helper(); }\n}\n"
 _CALLER_FUTURE = b"namespace DB {\nint run0() { return future(); }\n}\n"
 
@@ -361,17 +358,19 @@ async def _lib_rows(repo: Any, cfg: Any) -> list[list[str]]:
 
 
 async def test_the_walk_behind_a_heal_keeps_the_rows_the_heal_wrote(env) -> None:
-    """The heal writes `src/lib.cpp` at the branch tip; the walk then reaches an older
-    commit that changed it and keeps the tip's rows instead of writing its blob over them,
-    so the caller stays bound and nothing re-derives it."""
+    """The heal writes `src/lib.cpp` with `helper` at the branch tip and binds the caller;
+    the walk then reaches an older commit whose `lib.cpp` has no `helper`. It keeps the
+    tip's rows instead of writing that blob over them, so the caller stays bound."""
+    from server.code.app.index import gitrepo, pass_commit
+
     repo, cfg, work, first = env
-    walked = _commit(work, {"src/lib.cpp": _LIB_HELPER})
-    tip = _commit(work, {"src/lib.cpp": _LIB_THIRD})
+    walked = _commit(work, {"src/lib.cpp": _LIB_OTHERS})
+    tip = _commit(work, {"src/lib.cpp": _LIB_HELPER})
 
     assert await _heal(repo, cfg, work) == 0
     healed = await _lib_rows(repo, cfg)
-    (row,) = await repo.live_files_for_path(cfg.org, cfg.namespace, "src/lib.cpp")
-    assert row["indexed_commit"] in (tip, tip.encode()), "the heal wrote at the tip"
+    rows = await repo.file_rows_for_paths(cfg.org, cfg.namespace, ["src/lib.cpp"])
+    assert rows["src/lib.cpp"]["indexed_commit"] == tip, "the heal wrote at the tip"
     assert await _bound(repo, cfg) == (1, [])
 
     landed, result = await _step(repo, cfg, first, walked)
@@ -379,12 +378,21 @@ async def test_the_walk_behind_a_heal_keeps_the_rows_the_heal_wrote(env) -> None
     assert landed is True and result.errors == []
     assert (result.kept_newer_files, result.kept_newer_deletes) == (1, 0)
     assert await _lib_rows(repo, cfg) == healed, "no row of the older blob was written"
-    assert await _bound(repo, cfg) == (1, [])
+    assert await _bound(repo, cfg) == (1, []), "the caller of helper stays bound"
     assert await _git_head(repo, cfg) == walked
+    # the pack lists the live symbols of a kept file only where they are the walked blob's
+    paths = ["src/lib.cpp", "src/caller0.cpp"]
+    listed = await pass_commit._kept_symbols(
+        repo, cfg.org, cfg.namespace, cfg.git_dir, walked, paths, gitrepo
+    )
+    assert {p: [s["qualified_name"] for s in symbols] for p, symbols in listed.items()} == {
+        "src/caller0.cpp": ["DB::run0"]
+    }
 
     landed, result = await _step(repo, cfg, walked, tip)  # the commit the heal wrote at
 
-    assert landed is True and result.errors == [] and result.kept_newer_files == 0
+    assert landed is True and result.errors == []
+    assert (result.files_indexed, result.kept_newer_files) == (1, 0), "written as before"
     assert await _git_head(repo, cfg) == tip
 
 

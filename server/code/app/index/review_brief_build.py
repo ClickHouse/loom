@@ -1887,9 +1887,10 @@ async def _rows_drifted(
 ) -> tuple[set[str], str]:
     """(the changed source files a drift read checks whose live file row holds another blob
     than the file at `rows_at`; the read's failure, `failure_cause`), noted so what was
-    built over them is not kept. A row `rows_at` wrote, one that names no blob, and a file
-    the brief does not read as source (`ingest_parse.is_lane`, as in `_path_kinds`) are not
-    checked: a file with no language keeps its old row, which no later write replaces."""
+    built over them is not kept. A row `rows_at` wrote, one that names no blob, a path no
+    `cat-file` line can name (`gitrepo.batch_paths`) and a file the brief does not read as
+    source (`ingest_parse.is_lane`, as in `_path_kinds`) are not checked: a file with no
+    language keeps its old row, which no later write replaces."""
     from server.code.app.index import gitrepo
     from server.code.app.index.ingest_parse import is_lane
 
@@ -1908,6 +1909,7 @@ async def _rows_drifted(
         for path, row in rows.items()
         if row["blob_sha"] and row["indexed_commit"] != rows_at and is_lane(path, row["lang"])
     }
+    stored = {path: stored[path] for path in gitrepo.batch_paths(stored)}
     if not stored:
         return set(), ""
     try:

@@ -161,15 +161,17 @@ def test_a_brief_whose_file_rows_hold_another_blob_is_served_unstored(
         ("src/a.cpp", _row("head", "b1")),
         ("src/a.cpp", _row("9" * 40, "")),
         ("src/notes.md", _row("9" * 40, "b1", "doc")),
+        ("src/a\nb.cpp", _row("9" * 40, "b1")),
     ],
-    ids=["the rows' commit", "no blob", "a document"],
+    ids=["the rows' commit", "no blob", "a document", "a path no batch line names"],
 )
 def test_a_row_left_unchecked_is_not_read_against_the_mirror(
     monkeypatch: pytest.MonkeyPatch, path: str, row: dict[str, str]
 ) -> None:
     """The ingest's own brief reads the rows it just wrote at the merge, which hold its
     blob: the mirror is not asked, nor about a row that names no blob, nor about a document,
-    whose rows no line maps onto."""
+    whose rows no line maps onto, nor about a path a `cat-file` line cannot name, which
+    would read as drifted on every build."""
 
     async def blob_ids_at(*a: Any) -> Any:
         raise AssertionError("asked")

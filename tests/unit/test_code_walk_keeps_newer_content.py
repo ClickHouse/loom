@@ -3,7 +3,7 @@
 The heal and the re-chunk write files at the head while the commit walk can be far behind
 it, so a walked commit writes only the files no descendant of it wrote. The history here: B
 adds f.py, g.py and h.py; C edits f.py and deletes g.py; D edits f.py again and adds g.py
-back; U is an unrelated root commit.
+back; E edits f.py and adds k.py; F edits f.py; U is an unrelated root commit.
 """
 
 from __future__ import annotations
@@ -51,6 +51,8 @@ def _history(tmp_path: Path) -> tuple[str, dict[str, str]]:
         "B": commit({"f.py": "v = 0\n", "g.py": "g = 0\n", "h.py": "h = 0\n"}),
         "C": commit({"f.py": "v = 1\n", "g.py": None}),
         "D": commit({"f.py": "v = 2\n", "g.py": "g = 2\n"}),
+        "E": commit({"f.py": "v = 3\n", "k.py": "k = 1\n"}),
+        "F": commit({"f.py": "v = 4\n"}),
     }
     git("checkout", "-q", "--orphan", "other")
     shas["U"] = commit({"f.py": "u = 0\n"})
@@ -95,11 +97,16 @@ class _Pace:
 
 
 def _walk(
-    index: _Index, git_dir: str, sha: str, entries: dict[str, str], **kw: Any
+    index: _Index,
+    git_dir: str,
+    sha: str,
+    entries: dict[str, str],
+    result: CodeIngestResult | None = None,
+    **kw: Any,
 ) -> tuple[CodeIngestResult, list[str]]:
     """The commit's files through the walk: the pass result and the changed paths it
     returns, which the risk refresh reads."""
-    result = CodeIngestResult()
+    result = result if result is not None else CodeIngestResult()
     changed, *_ = asyncio.run(
         pass_commit._ingest_commit_files(
             index,
@@ -216,6 +223,120 @@ def test_a_round_it_keeps_whole_moves_the_cursor_and_is_timed_by_no_files(
     assert index.writes == [("ingest", "h.py")]
 
 
+class _PackIndex(_Index):
+    """The index as a commit's pack reads it too: each row's blob, from the mirror, and one
+    live symbol of each file, named after it."""
+
+    def __init__(self, rows: dict[str, str], git_dir: str) -> None:
+        super().__init__(rows)
+        self.git_dir = git_dir
+
+    async def file_rows_for_paths(self, org: str, ns: str, paths: list[str]) -> Any:
+        rows = await super().file_rows_for_paths(org, ns, paths)
+        for path, row in rows.items():
+            name = f"{row['indexed_commit']}:{path}"
+            blob = await asyncio.to_thread(
+                subprocess.run,
+                ["git", "--git-dir", self.git_dir, "rev-parse", name],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            row["blob_sha"] = blob.stdout.strip()
+        return rows
+
+    async def live_symbols_for_paths(self, org: str, ns: str, paths: list[str], tier: str) -> Any:
+        assert tier == "treesitter"
+        name = {p: p.removesuffix(".py") for p in paths}
+        return {
+            p: [
+                {
+                    "qualified_name": name[p],
+                    "signature": "()",
+                    "symbol_id": f"{p}#{name[p]}",
+                    "path": p,
+                    "kind": "function",
+                    "start_line": 1,
+                }
+            ]
+            for p in paths
+        }
+
+    async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
+        pass
+
+
+def _pack(
+    monkeypatch: pytest.MonkeyPatch,
+    index: _PackIndex,
+    git_dir: str,
+    base: str,
+    sha: str,
+    *,
+    skip: int = 0,
+) -> tuple[int | None, list[dict[str, Any]]]:
+    """`_ingest_commit` of `sha` under a subject naming a PR: what it returned, and the
+    arguments of each pack it built."""
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", False)
+    monkeypatch.setattr(settings, "code_closure_repair_enabled", False)
+
+    async def no_refresh(*a: Any) -> None:
+        pass
+
+    monkeypatch.setattr(pass_commit, "_refresh_unit_risk", no_refresh)
+    packs: list[dict[str, Any]] = []
+
+    async def build_pack(repo: Any, org: str, ns: str, **kw: Any) -> str:
+        packs.append(kw)
+        return "# pack"
+
+    class _Git:
+        def __getattr__(self, name: str) -> Any:
+            return getattr(gitrepo, name)
+
+        async def commit_subject(self, git_dir: str, sha: str) -> str:
+            return "Edit f (#7)"
+
+    landed = asyncio.run(
+        pass_commit._ingest_commit(
+            index,
+            "o",
+            "code-ns",
+            git_dir,
+            base,
+            sha,
+            embedder=SimpleNamespace(model_name="m"),
+            llm=None,
+            describe=False,
+            prefixes=("",),
+            result=CodeIngestResult(),
+            build_pack=build_pack,
+            estimate_tokens=len,
+            build_row=lambda table, **kw: kw,
+            gitrepo=_Git(),
+            ingest_file=index.ingest_file,
+            tombstone_file=index.tombstone_file,
+            skip=skip,
+        )
+    )
+    return landed, packs
+
+
+def test_a_round_that_fails_counts_none_of_its_kept_files(tmp_path: Path) -> None:
+    """A kept file is counted once its round lands: a round that fails lands nothing, and
+    the next pass walks it again."""
+    git_dir, c = _history(tmp_path)
+
+    class _Failing(_Index):
+        async def ingest_file(self, repo: Any, org: str, ns: str, *, path: str, **kw: Any) -> Any:
+            raise RuntimeError("insert failed")
+
+    index, result = _Failing({"f.py": c["D"], "h.py": c["B"]}), CodeIngestResult()
+    with pytest.raises(RuntimeError, match="insert failed"):
+        _walk(index, git_dir, c["C"], {"f.py": "M", "h.py": "M"}, result=result)
+    assert (result.kept_newer_files, result.kept_newer_deletes) == (0, 0)
+
+
 @pytest.mark.parametrize(
     ("stored", "skip", "round_files", "writes"),
     [
@@ -244,55 +365,35 @@ def test_the_pack_of_a_commit_counts_the_files_whose_symbols_it_lacks(
     how many files it lists no symbols of; a delete has none to list."""
     git_dir, c = _history(tmp_path)
     monkeypatch.setattr(settings, "code_ingest_round_files", round_files)
-    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", False)
-    monkeypatch.setattr(settings, "code_closure_repair_enabled", False)
-
-    async def no_refresh(*a: Any) -> None:
-        pass
-
-    monkeypatch.setattr(pass_commit, "_refresh_unit_risk", no_refresh)
-    packs: list[dict[str, Any]] = []
-
-    async def build_pack(repo: Any, org: str, ns: str, **kw: Any) -> str:
-        packs.append(kw)
-        return "# pack"
-
-    class _Git:
-        def __getattr__(self, name: str) -> Any:
-            return getattr(gitrepo, name)
-
-        async def commit_subject(self, git_dir: str, sha: str) -> str:
-            return "Edit f (#7)"
-
-    class _Repo(_Index):
-        async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
-            pass
-
-    index = _Repo({path: c[commit] for path, commit in stored.items()})
-    landed = asyncio.run(
-        pass_commit._ingest_commit(
-            index,
-            "o",
-            "code-ns",
-            git_dir,
-            c["B"],
-            c["C"],
-            embedder=SimpleNamespace(model_name="m"),
-            llm=None,
-            describe=False,
-            prefixes=("",),
-            result=CodeIngestResult(),
-            build_pack=build_pack,
-            estimate_tokens=len,
-            build_row=lambda table, **kw: kw,
-            gitrepo=_Git(),
-            ingest_file=index.ingest_file,
-            tombstone_file=index.tombstone_file,
-            skip=skip,
-        )
-    )
+    index = _PackIndex({path: c[commit] for path, commit in stored.items()}, git_dir)
+    landed, packs = _pack(monkeypatch, index, git_dir, c["B"], c["C"], skip=skip)
     assert landed is None and index.writes == writes
     assert [(p["changed_paths"], p["unlisted_files"]) for p in packs] == [(["f.py", "g.py"], 1)]
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["read", "a failed read"])
+def test_a_kept_file_no_later_commit_changed_has_its_live_symbols_listed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    """A heal at F wrote both files E changed. `k.py` is as E left it, so E's pack lists its
+    live symbols as it does a written file's; `f.py`, which F changed, is counted as not
+    listed. When the reads fail, the pack is built with both counted."""
+    git_dir, c = _history(tmp_path)
+    index = _PackIndex({"f.py": c["F"], "k.py": c["F"]}, git_dir)
+
+    async def unreadable(*a: Any) -> Any:
+        raise gitrepo.GitError("cat-file failed")
+
+    if fails:
+        monkeypatch.setattr(gitrepo, "blob_ids_at", unreadable)
+    landed, packs = _pack(monkeypatch, index, git_dir, c["D"], c["E"])
+    assert landed is None and index.writes == []
+    (pack,) = packs
+    assert pack["changed_paths"] == ["f.py", "k.py"]
+    listed = {"qualified_name": "k", "signature": "()", "symbol_id": "k.py#k", "path": "k.py"}
+    assert (pack["changed_symbols"], pack["unlisted_files"]) == (
+        ([], 2) if fails else ([{**listed, "kind": "function"}], 1)
+    )
 
 
 @pytest.mark.parametrize(

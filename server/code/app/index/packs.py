@@ -129,7 +129,7 @@ async def build_pr_pack(
     """Render the pack for one merged PR. All reads bounded; every section
     degrades to absence rather than failing the pack. `unlisted_files` counts the changed
     files whose symbols are not among `changed_symbols`: those an earlier pass wrote, for a
-    commit too big for one, and those the walk kept because a later commit wrote their rows
+    commit too big for one, and those the walk kept that a later commit changed again
     (`newer_content`)."""
     header = (
         f"merge commit: {commit_sha[:12]} · files changed: {len(changed_paths)}"
