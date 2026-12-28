@@ -50,7 +50,7 @@ import pytest
 from tests.integration._in_process import on_port
 from tests.integration._per_item_entry import per_item_entry
 from tests.integration._resources import unique_org
-from tests.integration.fixtures.access import previous_build
+from tests.integration.fixtures.access import expected_per_item, previous_build
 from tests.integration.per_item_world import ROWS as STORED
 from tests.integration.per_item_world import PerItemWorld
 from tests.integration.per_item_writes import AGENT as WRITER_AGENT
@@ -76,17 +76,6 @@ class _Copy:
     secret: str
     owner: str
     outsider: str
-
-
-def _entry(requested: Any, items: str, rows: str, left_out: int) -> dict[str, Any]:
-    return {
-        "field": "include_per_item",
-        "requested": requested,
-        "served": {"items": items, "rows": rows},
-        "setting": None,
-        "reason": "left_out",
-        "left_out": left_out,
-    }
 
 
 @asynccontextmanager
@@ -162,11 +151,11 @@ async def test_an_automatic_knowledge_search_serves_a_mirrored_copy_only_when_th
         # The default sends "own": no copy, and the one the owner may read counted.
         found, entry = await search(copy.owner)
         assert copy.secret not in found
-        assert entry == _entry("own", "none", "own", 1)
+        assert entry == expected_per_item("own", "none", "own", 1)
         # The outsider's answer reads the same, with nothing the outsider may read left out.
         found, entry = await search(copy.outsider)
         assert copy.secret not in found
-        assert entry == _entry("own", "none", "own", 0)
+        assert entry == expected_per_item("own", "none", "own", 0)
         # A reader warns of the owner's answer, once a process, and never of the outsider's.
         owners, outsiders = answers
         with warnings.catch_warnings(record=True) as caught:
@@ -179,13 +168,13 @@ async def test_an_automatic_knowledge_search_serves_a_mirrored_copy_only_when_th
 
         found, entry = await search(copy.owner, automatic_per_item=False)
         assert copy.secret not in found
-        assert entry == _entry(False, "none", "none", 1)
+        assert entry == expected_per_item(False, "none", "none", 1)
 
         # Asked, the read serves the copy under its list, within the recall limit, which
         # admits it here: nothing is left out, and the outsider is still served none.
         found, entry = await search(copy.owner, automatic_per_item=True)
         assert copy.secret in found
-        assert entry == _entry(True, "admitted", "admitted", 0)
+        assert entry == expected_per_item(True, "admitted", "admitted", 0)
         found, _ = await search(copy.outsider, automatic_per_item=True)
         assert copy.secret not in found
 
@@ -218,7 +207,7 @@ async def test_a_previous_release_s_search_is_still_served_the_copy() -> None:
         async with httpx.AsyncClient(base_url=copy.base, timeout=30) as client:
             found, entry = await _earlier_search(client, copy, copy.owner)
         assert copy.secret in found
-        assert entry == _entry(None, "admitted", "own", 0)
+        assert entry == expected_per_item(None, "admitted", "own", 0)
 
 
 async def _grant_readers(copy: _Copy) -> None:

@@ -2529,6 +2529,42 @@ Resolve a memory's origin for user-facing provenance.
 | `copied_from_memory_id` | `str` | The id of the memory the copy was made from; "" whenever `copied_from_namespace` is. |
 | `copied_from_key` | `str` | That memory's key while it is live there; "" otherwise. |
 
+## `memory.publish_decline`
+
+Decline a publication request that names you; its person sees it declined.
+
+`POST /v1/memory.publish_decline` · not served over MCP · role `viewer` · idempotent · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org. |
+| `request_id` | `str` | required | The open request. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `declined` | `bool` | True when the request was open and names you; false, with nothing changed, for one that does not, is closed, or is not there. |
+
+## `memory.publish_request`
+
+Ask the people who could publish your kept memory to publish it to a namespace you name.
+
+`POST /v1/memory.publish_request` · not served over MCP · role `viewer` · idempotent · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org. |
+| `memory_id` | `str` | required | The kept row. |
+| `target` | `str \| None` | `None` | The namespace to publish it to; only a dry run may leave it out, to read the row's last request. |
+| `dry_run` | `bool` | `False` | Store nothing: answer who could publish the row to `target` and the row's request, refusing as the call would. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `found` | `bool` | False when no row kept for you has this id; nothing else set. |
+| `dry_run` | `bool` | True when nothing was stored. |
+| `requested` | `bool` | True when this call opened the request; false for a dry run, and when an open request of the row to the target naming the same people was there already. |
+| `holders` | `list[str]` | Who could publish the row to `target`: the declassify role on each item's collection, a place on every item's list, writer on the target and a place on the row's other label entries. |
+| `request` | `PublicationRequestView \| None` | The row's open or last request to `target`, or to any target when the dry run names none; null for none. |
+
 ## `memory.recall`
 
 Search the raw conversation turns behind this namespace's memories — the messages `memory.set_from_messages` extracted from — by text and by time.

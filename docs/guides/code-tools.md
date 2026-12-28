@@ -381,6 +381,15 @@ A question about restoring a setting needs a matching getter and a
 setter in `finally`. Inspect both files to check the runtime behavior.
 Missing syntax support or ambiguous calls leave the choice to live search.
 
+A Java trace can also start with a builder option. For example, “Trace
+`addMarker` from the builder to the write that prepends a prefix to the
+CSV output.” The catalog can suggest the builder and output files when
+it sees the option set a flag, the constructor copy it and a method
+check it before writing to the same stream it passes to `CsvWriter`.
+The classes must be final and belong to the same package. The builder
+needs an empty public constructor with no arguments. The prefix must
+be a private string constant.
+
 For a Rust library, the Python SDK's `scip` extra can help trace two
 operations past public methods in `src/lib.rs`. For example, “How does
 the writer store the checksum and how does the reader check the offset?”

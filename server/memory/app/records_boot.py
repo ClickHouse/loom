@@ -2,7 +2,7 @@
 the Postgres authority (`boot.MODE_STEPS`, `server/core/mode_steps.py`), `loom
 reconcile`'s repair of the record heads after a restore (`reconcile_after_restore`), and
 the pages of the one-time relabel of the heads the `record_relabel` worker runs
-(`relabel_page`).
+(`relabel_page`), which also stores the published label of a head that stores none.
 
 The first step makes each head's newest active ClickHouse record the head (one a key, or
 one a writer for `pg_records.PER_WRITER`) and closes the head's other active records in a
@@ -223,18 +223,47 @@ def relabelled(
     the build that labels record versions or before that row took or lost a removal, or
     from those its close would carry (`Prior.published`), which a restore of one store or
     an older build's repair leaves apart."""
-    shown = {str(r["record_id"]): r for r in active}
+    return [head for head, row in _shown_at_version(heads, active) if _label_drifted(row, head)]
+
+
+def labels_to_store(
+    heads: dict[tuple[str, ...], pg_records.Prior],
+    active: list[dict[str, Any]],
+    unstored: set[str],
+) -> list[tuple[pg_records.Prior, dict[str, Any]]]:
+    """The heads of `unstored`, the record ids of those that store no published label
+    (NULL), which a build before that column wrote, each with the projection's active row
+    of it at its version when that row carries its writer's row's label columns, the ones
+    that version was published with (`records_copy.store_published`). A head `relabelled`
+    names is left out, since its send stores the label it sends, and one the projection
+    holds at another version too: no row shows the label its own version was published
+    with."""
     return [
-        head
-        for head in heads.values()
-        if (row := shown.get(head.record["record_id"])) is not None
-        and int(row["version"]) == head.record["version"]
-        and _label_drifted(row, head)
+        (head, row)
+        for head, row in _shown_at_version(heads, active)
+        if head.record["record_id"] in unstored and not _label_drifted(row, head)
     ]
 
 
-# The record of the one-time relabel of the heads in `loom.mode_step_passes`.
-RELABEL_STEP: Final = "records_relabelled"
+def _shown_at_version(
+    heads: dict[tuple[str, ...], pg_records.Prior], active: list[dict[str, Any]]
+) -> list[tuple[pg_records.Prior, dict[str, Any]]]:
+    """Each head the projection holds an active row of at the head's version, with that
+    row."""
+    shown = {str(r["record_id"]): r for r in active}
+    return [
+        (head, row)
+        for head in heads.values()
+        if (row := shown.get(head.record["record_id"])) is not None
+        and int(row["version"]) == head.record["version"]
+    ]
+
+
+# The record of the one-time relabel of the heads in `loom.mode_step_passes`, apart from
+# `records_relabelled`, that of a build whose walk stores a published label only on the
+# heads it sends: this walk reads every head, those that walk read included
+# (docs/architecture/rolling-upgrades.md, rule 984).
+RELABEL_STEP: Final = "record_heads_labelled"
 # The first migration whose every build publishes a record version's label beside its rows
 # (the `label` entry of a `record.publish` job), which came with no migration of its own:
 # schemas/migrations/477_kept_sides_gate.sql is the first file after it. A publisher below
@@ -269,8 +298,8 @@ class RelabelCursor(NamedTuple):
 class RelabelPage(NamedTuple):
     """What one page of the relabel did: the heads it read, those it sent again and those
     it skipped; the cursor to go on from, None once no head was left past the one it
-    started at; whether a shut cell gate held it at that cursor before the page's end; and
-    the orgs whose heads it skipped, sorted."""
+    started at; whether a shut cell gate held it at that cursor before the page's end; the
+    orgs whose heads it skipped, sorted; and the heads it stored a published label on."""
 
     read: int
     sent: int
@@ -278,6 +307,7 @@ class RelabelPage(NamedTuple):
     last: list[str] | None
     held: bool = False
     left_out: tuple[str, ...] = ()
+    stored: int = 0
 
 
 async def relabel_page(
@@ -289,47 +319,58 @@ async def relabel_page(
     only: str | None = None,
 ) -> RelabelPage:
     """One page of the relabel: the next heads past `after` (org, namespace, record id;
-    `records_copy.heads_page`), of the org `only` alone when it is given, and each of them
+    `records_copy.heads_page`), of the org `only` alone when it is given, each of them
     `relabelled` names sent again at its version with its field rows and its writer's label
-    (`records_copy.republish`, which checks it again under the key's record lock). The
-    heads of an org are skipped and the org named while it holds a `record.publish` job
-    enqueued before `since` (`jobs.open_before`), which may carry no label and land after
-    the page passed its head, or while it takes no work (`org_registry.takes_work`:
-    suspended, deleting or deleted). A shut cell gate holds the page before the namespace
+    (`records_copy.republish`, which checks it again under the key's record lock), and
+    each `labels_to_store` names given the label its version was published with
+    (`records_copy.store_published`, which checks it again the same way). The heads of an
+    org are skipped and the org named while it holds a `record.publish` job enqueued
+    before `since` (`jobs.open_before`), which may carry no label and land after the page
+    passed its head, or while it takes no work (`org_registry.takes_work`: suspended,
+    deleting or deleted). A shut cell gate holds the page before the namespace
     it reached, and the page counts the heads of the namespaces before that one alone."""
     rows = await records_copy.heads_page(after, org=only)
     if not rows:
         return RelabelPage(0, 0, 0, None)
     waiting = await jobs.open_before(pg_records.KIND, since, {r["org"] for r in rows})
-    last, read, sent, skipped = list(after), 0, 0, 0
+    last, read, sent, skipped, stored = list(after), 0, 0, 0, 0
     left_out: set[str] = set()
     for (org, namespace), group in groupby(rows, key=itemgetter("org", "namespace")):
         part = list(group)
         if org not in waiting and org_registry.takes_work(org, refused):
-            sent += await _relabel(org, namespace, part, ch=ch)
+            part_sent, part_stored = await _relabel(org, namespace, part, ch=ch)
+            sent, stored = sent + part_sent, stored + part_stored
         elif org not in waiting and org_registry.gate_shut():
-            return RelabelPage(read, sent, skipped, last, True, tuple(sorted(left_out)))
+            return RelabelPage(read, sent, skipped, last, True, tuple(sorted(left_out)), stored)
         else:
             skipped += len(part)
             left_out.add(org)
         read += len(part)
         last = [org, namespace, part[-1]["record_id"]]
-    return RelabelPage(read, sent, skipped, last, False, tuple(sorted(left_out)))
+    return RelabelPage(read, sent, skipped, last, False, tuple(sorted(left_out)), stored)
 
 
-async def _relabel(org: str, namespace: str, part: list[dict[str, Any]], *, ch: Any) -> int:
+async def _relabel(
+    org: str, namespace: str, part: list[dict[str, Any]], *, ch: Any
+) -> tuple[int, int]:
     """Send again each head of `part`, one namespace's heads of a page, that `relabelled`
-    names; the heads sent. The heads of their keys outside the page (another writer's, for
-    a schema of `pg_records.PER_WRITER`) are left to their own page."""
+    names, and store the published label of each `labels_to_store` names; the heads
+    sent and those stored on. The heads of their keys outside the page (another writer's,
+    for a schema of `pg_records.PER_WRITER`) are left to their own page."""
     keys = sorted({(r["schema_name"], r["memory_key"]) for r in part})
     ids = {r["record_id"] for r in part}
-    heads = await records_copy.heads_of_keys(org, namespace, keys)
+    unstored = {r["record_id"] for r in part if r["published_unstored"]}
+    found = await records_copy.heads_of_keys(org, namespace, keys)
+    heads = {k: h for k, h in found.items() if h.record["record_id"] in ids}
     active = await records_copy.active_of_keys(org, namespace, keys, ch=ch)
-    due = [h for h in relabelled(heads, active) if h.record["record_id"] in ids]
+    stored = await records_copy.store_published(
+        org, namespace, labels_to_store(heads, active, unstored)
+    )
+    due = relabelled(heads, active)
     if not due:
-        return 0
+        return 0, stored
     sent, _ = await records_copy.republish(org, namespace, (), (), due)
-    return sent
+    return sent, stored
 
 
 async def next_round(cursor: RelabelCursor, refused: Collection[str]) -> RelabelCursor | None:

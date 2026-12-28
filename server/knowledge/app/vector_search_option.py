@@ -90,29 +90,29 @@ in phase `warming`; a host name is deployment data, so only a platform admin rea
 and anyone else the replica's place in host-name order. It names the index table the
 graph is in (`table`), and to a platform admin that table's active parts against the
 part budget (`part_budget`), or for a namespace not placed yet those of the table it
-would take. A move off the graph names the table of the graph it keeps serving until
-that graph stops serving. Clusters that follow the class default are no build's, and
-say so: the class's scan serving, phase `queued`, reason `default_not_built`, and no
-build time, verification, recall or clusters. A graph that follows the class default is
-the build's once the build's discovery, or a set of the class default over another
-method, asked for it; until then the class's scan serves, in phase `below_minimum`
-(reason `below_min_size`) or, past the graph minimum, `queued` while a source's
-back-fill settles (reason `backfill_pending`) or while its graph would pass the memory
-budget (reason `over_budget`), with no build time, verification or recall. A graph that
-waits for its copy's clusters (`methods.clustered_enough`, reason `copy_not_clustered`)
-reports the phase, progress, recall and budget limit of their build, from its
-`clusters` row. A whole-namespace scope the upgrade kept on its scan (source `upgrade`,
-`vector_index_upgrade`) that holds the graph minimum's chunks warns `kept_by_upgrade`
-while its class default is a graph or clusters. The class also carries its coded copy
-(`vector_copy`).
+would take. A move off the graph names the table of the graph it keeps serving, with
+those figures, until that graph stops serving. Clusters that follow the class default
+are no build's, and say so: the class's scan serving, phase `queued`, reason
+`default_not_built`, and no build time, verification, recall or clusters. A graph that
+follows the class default is the build's once the build's discovery, or a set of the
+class default over another method, asked for it; until then the class's scan serves, in
+phase `below_minimum` (reason `below_min_size`) or, past the graph minimum, `queued`
+while a source's back-fill settles (reason `backfill_pending`) or while its graph would
+pass the memory budget (reason `over_budget`), with no build time, verification or
+recall. A graph that waits for its copy's clusters (`methods.clustered_enough`, reason
+`copy_not_clustered`) reports the phase, progress, recall and budget limit of their
+build, from its `clusters` row. A whole-namespace scope the upgrade kept on its scan
+(source `upgrade`, `vector_index_upgrade`) that holds the graph minimum's chunks warns
+`kept_by_upgrade` while its class default is a graph or clusters. The class also carries
+its coded copy (`vector_copy`).
 
 A namespace admin's status carries the org's use of the memory budget and, once the
-namespace's index is placed, of its part allowance in that index table (`org_budget`),
-and each scope's refusals. A viewer's (`rules.redact`) holds the sizes of the documents
-class's whole-namespace scope alone, and reads each agent scope as `agent#<n>`. The code
-class's whole-namespace scope of a namespace that indexes a repository's branch is
-labelled `<repository>@<branch>`, the name both ops take for it
-(`server/transport/namespace_resolve.py`).
+namespace's index is placed or while a move off its graph keeps it serving, of its part
+allowance in that index table (`org_budget`), and each scope's refusals. A viewer's
+(`rules.redact`) holds the sizes of the documents class's whole-namespace scope alone,
+and reads each agent scope as `agent#<n>`. The code class's whole-namespace scope of a
+namespace that indexes a repository's branch is labelled `<repository>@<branch>`, the
+name both ops take for it (`server/transport/namespace_resolve.py`).
 """
 
 from __future__ import annotations
@@ -303,6 +303,17 @@ def _placed(index: vi.IndexState) -> str | None:
         return index.placed
     if index.asks_graph() and index.holds_partitions():
         return DOCUMENT_INDEX.index_table
+    return None
+
+
+def _parts_table(docs: _Documents) -> str | None:
+    """The index table whose parts the namespace's graph holds: the one it is placed in
+    (`_Documents.placed`), or while a move off the graph keeps it serving, the one its
+    slot names, the first with none; None otherwise."""
+    if docs.placed:
+        return docs.placed
+    if docs.index.serving_graph() is not None:
+        return DOCUMENT_INDEX.table_of(docs.index.placed)
     return None
 
 
@@ -791,9 +802,12 @@ async def _scope(
         if checking:
             fields.update(_move_check(docs.index))
             if docs.index.serving_graph() is not None:
-                # The graph the move keeps serving, in the table its slot names.
+                # The graph the move keeps serving, in the table its slot names, and to a
+                # platform admin that table's part figures, as for a graph configured.
                 table = DOCUMENT_INDEX.table_of(docs.index.placed)
                 fields["table"] = table.removeprefix("loom.")
+                if reads is not None and _platform():
+                    fields["part_budget"] = await _part_budget(reads, table, None)
         facts = fields.pop("detail_facts", {})
     serving = fields.pop("serving", state.serving)
     phase = fields.pop("phase", state.phase)
@@ -1075,13 +1089,12 @@ async def _status(
     org_budget = None
     if reads is not None and (weight := reads.weight) is not None:
         share = settings.vector_index_memory_org_share_max
+        table = _parts_table(docs) if docs is not None else None
         org_budget = OrgBudget(
             memory_share=rules.memory_share(weight.limit, share, weight.org),
             # Of the graph table the namespace's index is in: the one class table its
             # scopes use under the part allowance.
-            parts_share=(
-                await reads.parts_share(docs.placed) if docs is not None and docs.placed else None
-            ),
+            parts_share=await reads.parts_share(table) if table else None,
         )
     return {"classes": out, "can_change_defaults": _platform(), "org_budget": org_budget}
 
@@ -1101,6 +1114,8 @@ async def _dry_run(
     change: methods.Switch,
     reads: _AdminReads,
     docs: _Documents | None,
+    *,
+    sets_method: bool,
 ) -> reference.DryRun:
     """What `change` costs. The documents class (`docs`, its rows) also reads, for a
     graph, its rows written in the last 7 days, its own graph's parts when the graph is
@@ -1119,7 +1134,9 @@ async def _dry_run(
     documents default's graph asked for, or the namespace's graph that fills the scope's
     partition (`methods.Switch.unbuilt_default`): no build reads the word `default` as
     clusters, or as a graph but those, and a namespace that follows that default with
-    none asked for gets its graph from the build's discovery, past the graph minimum."""
+    none asked for gets its graph from the build's discovery, past the graph minimum. A
+    set of the fallback alone (`sets_method` false) meets none of a method's refusals, so
+    a count of the graph table's parts it cannot read leaves the table's other parts out."""
     cls, method = change.cls, change.method
     unbuilt = change.unbuilt_default or (change.value == vi.DEFAULT and method == vi.IVF)
     if unbuilt:
@@ -1147,9 +1164,12 @@ async def _dry_run(
                 own_parts = int(own["parts"])
             if docs.days:
                 grace_s = await read_ttl_grace_s(graph)
-        if counted is None:
-            counted = await budget.parts_used(graph.removeprefix("loom."))
-        table_parts = counted
+        table = graph.removeprefix("loom.")
+        if counted is None and sets_method:
+            counted = await budget.parts_used(table)
+        elif counted is None:
+            counted = await _read("vector index parts", budget.parts_used(table))
+        table_parts = own_parts if counted is None else counted
     elif method == vi.IVF and (copy := CLASS_TABLES[cls][0].copy):
         table_parts = await budget.parts_used(copy.removeprefix("loom."))
     memory = cls == "memory"
@@ -1328,7 +1348,7 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
     hnsw_docs = graph and docs is not None
     if hnsw_docs and (refusal := rules.refusal(await reads.facts(docs), method)):
         raise PreconditionFailedError(refusal, reason="not_eligible")
-    dry = await _dry_run(org, namespace, change, reads, docs)
+    dry = await _dry_run(org, namespace, change, reads, docs, sets_method=sets_method)
     if input.fallback is not None and docs is not None:
         cost = await _fallback_cost(org, namespace, input.fallback, change.current, docs)
         dry = dry._replace(fallback_cost=cost)

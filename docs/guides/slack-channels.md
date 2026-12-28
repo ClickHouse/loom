@@ -461,7 +461,9 @@ saves at once, then shows the new notice with "Post this notice in each listed c
 then confirm them; until then they sync without being mined." and a link, "N channels
 wait for the mining notice", that opens the source's **Channels waiting for their
 notice** at its **Waiting for the mining notice** group. Choose the channels there and
-confirm them with the notice, as for a followed channel. With the server CLI:
+confirm them with the notice, as for a followed channel. Until they are confirmed, the
+**Decision mining** block counts them, "Waiting for the mining notice: N channels", a
+link to the same group for the place's administrator. With the server CLI:
 
 ```bash
 loom knowledge source update --namespace eng --name eng-slack --mining
@@ -470,12 +472,14 @@ loom knowledge source update --namespace eng --name eng-slack --mining
 prints the notice, the waiting channels and the command that confirms them once the
 notice is posted (`--confirm-channel` for each, pinned to the notice by `--notice-sha256`,
 and `--members-notified`); `inspect` prints "Waiting for the mining notice: N channels"
-and the same command. Over HTTP, the update's answer lists each such channel with status
-`mining_pending_notice` and `pending_since` (when mining was turned on, or when its
-reading started if later), with the notice in `notice` and the step left in `hint`.
-Confirm them with `confirm_channels` and `members_notified: true`, as for a followed
-channel (`expected_notice_sha256` pins the notice). A confirmed channel is mined from the
-next sync pass, from where its reading stands: its history is not read again.
+among its decision mining lines, then the waiting channels and the same command. Over
+HTTP, the update's answer lists each such channel with status `mining_pending_notice` and
+`pending_since` (when mining was turned on, or when its reading started if later), with
+the notice in `notice` and the step left in `hint`, and `list` and `inspect` count them in
+`mining.pending_notice` with the notice's SHA-256. Confirm them with `confirm_channels`
+and `members_notified: true`, as for a followed channel (`expected_notice_sha256` pins
+the notice). A confirmed channel is mined from then on: its documents that waited are
+mined when the decision mining worker next checks them, and its history is not read again.
 
 A waiting channel is listed in the namespace's worklist under `channel_pending_notice`,
 with state `mining_pending_notice`, to its admins. It opens no incident: it is read. A

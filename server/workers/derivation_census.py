@@ -234,6 +234,11 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "extracts memories from a session's observations, which observe.record stores "
             "with no label yet, into the namespace with no label",
         ),
+        "capture_sweep": (
+            "unlabelled",
+            "lands the captures observe.record left in loom.capture_inbox: the tool call its "
+            "caller sent, stored as that op stores it, with no label yet",
+        ),
         "extraction_queue": (
             "unlabelled",
             "replays a queued memory.set_from_messages request: the messages its caller sent, "

@@ -655,6 +655,18 @@ async def read_fleet(spec: IndexSpec) -> instances.Below:
     return await instances.read_below_both(get_client(), spec.migration, later)
 
 
+async def read_tables_ready(spec: IndexSpec) -> bool:
+    """Whether no process below the migration that creates the index's other graph
+    tables is live (`IndexSpec.tables_migration`, `Pass.tables_ready`); always for an
+    index with none. Its own read: as a gate of `read_fleet` it would count every older
+    process's beat as one that writes no default graph rows, and begin each default graph
+    again."""
+    if not spec.tables_migration:
+        return True
+    _age_ms, tables_live = await instances.read_below(get_client(), spec.tables_migration)
+    return not tables_live
+
+
 async def read_pass(
     plane: Plane,
     states: Sequence[IndexState],
@@ -688,12 +700,7 @@ async def read_pass(
     except Exception as e:  # noqa: BLE001 — an unread budget holds the builds, never the stamps of ready indexes
         plane.hooks.note_failure(e, "vector index budget")
         limit = None
-    tables_ready = True
-    if spec.tables_migration:
-        # Its own read: as a gate of `read_fleet` it would count every older process's
-        # beat as one that writes no default graph rows, and begin each default graph again.
-        _age_ms, tables_live = await instances.read_below(get_client(), spec.tables_migration)
-        tables_ready = not tables_live
+    tables_ready = await read_tables_ready(spec)
     expiry_days = await plane.hooks.expiry_days(
         spec.index_table, {(s.org, s.namespace) for s in indexed}
     )

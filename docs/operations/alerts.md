@@ -1284,10 +1284,12 @@ For 6 hours at least one vector index build has been `queued` for a build slot a
 evaluation: one build that waited all that time, or a queue that moves but never
 empties. At most `vector_index_builds_in_flight` builds of an index that has never been
 ready run at once, and at most `vector_index_builds_in_flight_per_org` of one org, and
-the oldest queued build takes the next free slot. The queued namespaces' searches rank
-by the exact scan meanwhile. A queue that does not move is builds in flight that do not
-finish; one that moves without emptying is bounds too low for the namespaces that ask
-for an index.
+the oldest queued build takes the next free slot. Meanwhile a queued document
+namespace's searches read its fallback
+([what a search reads while the graph cannot serve](../features/document-vector-search.md#what-a-search-reads-while-the-graph-cannot-serve)),
+and those of any other class scan. A queue that does not move is builds in flight that
+do not finish; one that moves without emptying is bounds too low for the namespaces that
+ask for an index.
 
 First step: the `building` rows of the state tables (an `ivf` build's are `clustering`
 and `verifying`), by org, and their `phase`: a build that stays in one phase, or whose
@@ -1311,10 +1313,12 @@ waited an hour for ClickHouse to apply the deletes of the rows its rewrite moved
 
 A failed `hnsw` build moves nothing into the index table and drops its staging rows. A
 rebuild of a worn index whose stamp was fresh keeps that index's graph serving until an
-hour after the build began; after that, and at once for any other build, the
-namespace's searches scan. A failed `ivf` build leaves the namespace's serving clusters
-as they were: its searches read the generation it served before, or the whole coded
-copy as one cluster when it served none.
+hour after the build began; after that, and at once for any other build, a document
+namespace's searches read its fallback
+([what a search reads while the graph cannot serve](../features/document-vector-search.md#what-a-search-reads-while-the-graph-cannot-serve)),
+and those of any other class scan. A failed `ivf` build leaves the namespace's serving
+clusters as they were: its searches read the generation it served before, or the whole
+coded copy as one cluster when it served none.
 
 The clusters build of a namespace whose graph is asked for, past
 `vector_method_threshold_documents`, fails as an `ivf` build does and is counted under

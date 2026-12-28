@@ -35,10 +35,14 @@ from pathlib import Path
 from types import ModuleType
 from typing import IO, Any, Final, NoReturn, TextIO
 
+from server import __version__
 from server.core.http_redirects import REDIRECTS
 from server.core.listed_names import LINE_PLACE_CHARS, line_place
 
 DEFAULT_BASE_URL = "http://localhost:7777"
+# Names the command's build, which carries the server's version, so the server serves its
+# reads the per-item defaults of the release it was built for (`server.core.client_build`).
+BUILD_HEADER: Final[Mapping[str, str]] = {"X-Loom-SDK": f"loom-cli/{__version__}"}
 # Where the local token lives, as help text prints it.
 TOKEN_FILE = "~/.loom/token"
 # The source label for values read from the config file of the home (`config_source`).
@@ -1130,15 +1134,15 @@ def count_notes(answer: object) -> None:
 # never read as a successful op.
 
 
-def json_headers(token: str) -> dict[str, str]:
-    """The headers of a client command's JSON request: the token's, and the session
-    protection when the call declares it. A command with an HTTP client of its own that may
-    declare starts from these; the ones that send no declaration are listed in
-    docs/architecture/document-sources.md."""
-    h = {"Content-Type": "application/json"}
+def json_headers(token: str, *, may_declare: bool = True) -> dict[str, str]:
+    """The headers of a client command's JSON request: the build's (`BUILD_HEADER`), the
+    token's, and the session protection when the call declares it. A command with an HTTP
+    client of its own starts from these; one that sends no declaration, as
+    docs/architecture/document-sources.md lists, passes `may_declare=False`."""
+    h = {"Content-Type": "application/json", **BUILD_HEADER}
     if token:
         h["Authorization"] = f"Bearer {token}"
-    if declares():
+    if may_declare and declares():
         h["X-Loom-Session-Protection"] = "v1"
     return h
 

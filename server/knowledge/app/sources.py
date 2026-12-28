@@ -5721,18 +5721,25 @@ async def _fill_mining_views(
 ) -> None:
     """The `mining` view of each entry whose sync block the caller is shown (`shown`, by
     name): its mining options from the page's governance views, the page's mining `counts`
-    (`_fill_mining`), each selected channel's name as the entry shows it, and the mail
-    sources among them by the page's cards (`mail`, `_mail_cards`, None when unread;
-    `mining_view.views`). A failed read is noted for `op`."""
+    (`_fill_mining`), each selected channel's name and each channel waiting for the notice
+    that names mining as the entry shows them, and the mail sources among them by the
+    page's cards (`mail`, `_mail_cards`, None when unread; `mining_view.views`). A failed
+    read is noted for `op`."""
     picked = [(s, e) for s, e in zip(found, entries, strict=True) if s.name in shown]
     if not picked:
         return
+    waiting = {
+        s.name: held
+        for s, e in picked
+        if (held := mining_view.pending_notice(e.channels, e.notice)) is not None
+    }
     mined = await mining_view.views(
         org,
         [(s, view.mining_json if (view := views.get(s.name)) else "") for s, _ in picked],
         {s.name: {c.id: c.name for c in e.channels if c.name} for s, e in picked},
         counts,
         None if mail is None else {sid for _, sid in mail},
+        waiting,
         op=op,
     )
     for s, e in picked:
