@@ -1162,9 +1162,9 @@ _WORKERS: tuple[_Worker, ...] = (
     ),
     # Builds, verifies and drops the document vector index of each namespace whose
     # method is `hnsw`, then clusters and checks the coded copy of each whose method is
-    # `ivf`, then counts every namespace's copy once a day, then splits the oversized
-    # clusters of each clustered copy and assigns its rows of no cluster, counting each
-    # hourly.
+    # `ivf`, then splits the oversized clusters of each clustered copy and assigns its
+    # rows of no cluster, counting each hourly, then counts every namespace's copy once a
+    # day.
     _Worker(
         "knowledge_vector_index",
         "server.knowledge.workers.vector_index",

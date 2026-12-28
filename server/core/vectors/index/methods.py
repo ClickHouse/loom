@@ -38,9 +38,9 @@ one, after its kind and class, which hold none.
   (`_namespace_graph`). Until then the scan serves, and a document namespace reads phase
   `below_minimum`, or `queued` while the discovery's row lists it past the minimum with
   its back-fill unsettled (`state.SlotValues.waiting`) or its graph past the memory
-  budget (`state.SlotValues.over_budget`). A memory scope, a mirror, a code store and a
-  derived shadow get no such graph, and read `default_not_built` as any other scope
-  does. A graph of a class whose copy holds every namespace's rows (documents,
+  budget (`state.SlotValues.over_budget`). A memory scope, a code store and a derived
+  shadow get no such graph, and read `default_not_built` as any other scope does. A
+  graph of a class whose copy holds every namespace's rows (documents,
   `WHOLE_COPY_CLASSES`), set or the class default's, whose copy holds the class's scan
   threshold's rows and is not clustered and verified waits for those clusters
   (`clustered_enough`), so a search its graph cannot serve reads the probed clusters,
@@ -128,7 +128,7 @@ from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, Final, Literal, TypeGuard, get_args
 
-from server.core.naming import is_reserved_name
+from server.core.naming import is_mirror_name, is_reserved_name
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema.vector_codec_ddl import CODED_TABLES
 from server.core.vectors import codes_state
@@ -217,9 +217,9 @@ Source = Literal["default", "override", "upgrade"]
 # document namespace below the graph minimum (`below_min_size`) or past it with its
 # back-fill unsettled (`backfill_pending`) or its graph past the memory budget
 # (`over_budget`), or any other scope (`default_not_built`), whose class default no build
-# reads: a mirror's, a code store's or a derived shadow's whole namespace among them. A
-# memory scope whose `ivf` is the class default reads `default_not_built` too while no
-# scope's row asks for the namespace's copy (`_copy_asked`).
+# reads: a code store's or a derived shadow's whole namespace among them. A memory
+# scope whose `ivf` is the class default reads `default_not_built` too while no scope's
+# row asks for the namespace's copy (`_copy_asked`).
 Reason = Literal[
     "method_not_served",
     "unknown_method",
@@ -502,7 +502,21 @@ def method_from(
 ) -> MethodState:
     """`method_for` over an org's slot values as `state.slot_values` read them, for a
     caller that resolves many namespaces from one read; None, an unread state, serves
-    the class's scan."""
+    the class's scan. An access mirror reads no slot: it serves `codes_first`, its one
+    method in this release, as its default, the compressed scan of the access lists that
+    may admit the reader with the per-row access check, which reads the whole mirror by
+    exact scan where those lists do not narrow the read."""
+    if is_mirror_name(ns):
+        fixed = served("codes_first", cls)
+        return MethodState(
+            cls,
+            scope,
+            configured=fixed,
+            serving=fixed,
+            phase="ready",
+            source="default",
+            reason=None,
+        )
     if cls == "memory" and scope == CHUNKS_SCOPE:
         return _chunks(values, ns)
     scan = class_scan(cls)
@@ -788,8 +802,9 @@ def _unasked(
     no build is asked for: a document namespace waits for the graph minimum, or with the
     discovery's row listing it past the minimum for its back-fill or for room in the
     memory budget; any other scope has no build that the default begins
-    (`builds_default`), and neither has a mirror, a code store or a derived shadow, which
-    the build's discovery leaves out whatever its size and a set of a graph refuses."""
+    (`builds_default`), and neither has a code store or a derived shadow, which the
+    build's discovery leaves out whatever its size and a set of a graph refuses. A mirror
+    never reaches here: its method is fixed (`method_from`)."""
     if not builds_default(cls, scope, vi.HNSW) or is_reserved_name(ns):
         return "queued", "default_not_built"
     if ns in values.waiting:

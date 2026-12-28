@@ -79,7 +79,13 @@ from uuid import UUID
 
 from server.core.ch import sequential_reads
 from server.core.errors import ChecksRequiredError, ValidationError
-from server.knowledge.app import connected_accounts, document_removals, mirrors, private_sync
+from server.knowledge.app import (
+    connected_accounts,
+    document_removals,
+    mirror_access_sets,
+    mirrors,
+    private_sync,
+)
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.in_flight import InFlight
@@ -730,7 +736,8 @@ async def _watchable(src: KnowledgeSource, directory: LiveSourceDirectory) -> bo
 
 
 async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> sync.TurnResult:
-    """Copy or check the resources that are due, then vouch for the stored copies."""
+    """Copy or check the resources that are due, then vouch for the stored copies, and
+    keep the mirror's access sets (`mirror_access_sets.upkeep`)."""
     await require_current(src)
     mirror = await mirrors.ensure_mirror(
         src.org, src.namespace, still_current=functools.partial(require_current, src)
@@ -743,6 +750,7 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     async with private_sync.mirror_costs(src.org, mirror, sync.WORKER, source_id=src.source_id):
         set_worker_identity(sync.WORKER, org=src.org, namespace=mirror)
         await _sync_copies(src, detail, run, result, requested=requested)
+        await mirror_access_sets.upkeep(src.org, mirror, src.source_id)
     return result
 
 

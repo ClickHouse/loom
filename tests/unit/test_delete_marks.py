@@ -4,6 +4,7 @@ every reader of the whole trace and every answer that serves it."""
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 
 import pytest
@@ -17,6 +18,7 @@ from server.memory.domain.provenance import classify_trace
 from server.memory.store.rows import MemoryRow
 from server.tasks.domain.session_runs import PASS_AGENT
 from tests.unit.clickhouse_local import CLICKHOUSE, run
+from tests.unit.tracked_files import ROOT
 
 _SRC = "11111111-1111-1111-1111-111111111111"
 _NEXT = "22222222-2222-2222-2222-222222222222"
@@ -128,6 +130,33 @@ def test_a_caller_trace_with_the_prefix_is_refused() -> None:
     with pytest.raises(ValueError, match="memory.set_aside:"):
         dm.caller_trace(dm.set_aside_trace("conversation:t1"))
     assert dm.caller_trace("conversation:memory.set_aside:t1") == "conversation:memory.set_aside:t1"
+
+
+def test_the_dashboard_leaves_out_every_reserved_trace_a_served_row_carries() -> None:
+    """A pin from the dashboard sends back the trace `memory.get` served (`rowFields` in
+    `frontend/src/api/memory.ts`), and the server refuses a reserved one, so the
+    dashboard's list holds every reserved prefix a served row can carry and no prefix a
+    caller may send."""
+    text = (ROOT / "frontend/src/api/memory.ts").read_text(encoding="utf-8")
+    listed = re.search(r"const RESERVED_TRACES = \[(.*?)\];", text, re.DOTALL)
+    assert listed, "RESERVED_TRACES not found in frontend/src/api/memory.ts"
+    dashboard = re.findall(r'"([^"]+)"', listed.group(1))
+    for prefix in dashboard:
+        with pytest.raises(ValueError):
+            dm.caller_trace(f"{prefix}t1")
+    served = set()
+    for name, prefix in vars(dm).items():
+        if not name.endswith("_TRACE") or not isinstance(prefix, str):
+            continue
+        trace = f"{prefix}t1"
+        try:
+            dm.caller_trace(trace)
+        except ValueError:
+            # `memory.get` serves `trace_body`, which a set-aside prefix does not outlive.
+            if dm.trace_body(trace) == trace:
+                served.add(prefix)
+    assert len(served) >= 7
+    assert not sorted(p for p in served if not any(p.startswith(d) for d in dashboard))
 
 
 def test_a_served_row_answers_the_trace_without_the_marker() -> None:

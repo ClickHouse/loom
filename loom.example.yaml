@@ -4165,6 +4165,10 @@ settings:
   # own choice (`knowledge.vector_search_set`) wins. [live]
   # vector_graph_fallback: "copy"
 
+  # Share of an access mirror's coded copy, 0.01 to 1, past which a search reads the
+  # whole mirror instead of the key ranges of the reader's access sets. [live]
+  # vector_access_set_fallback_share: 0.25
+
   # Seconds a replaced chunk version of a document of class `imported` is kept before
   # knowledge_retired_purge deletes it (a deleted one's, at least 90 days after the
   # delete); 0 keeps every version, 1 to 3599 is refused. Other classes keep every
@@ -4482,9 +4486,8 @@ settings:
   # [live]
   # knowledge_bm25_capped_blocks_max: 10000
 
-  # Postings the lexical leg on a content shard reads of a query term in a namespace:
-  # down to the impact bucket where the namespace's posting counts reach this many, and
-  # in that bucket up to a document-key cut-off
+  # Postings the lexical leg on a content shard reads of a query term in a namespace,
+  # heaviest first: about this many, up to twice as many
   # (docs/architecture/content-shards.md#the-lexical-leg). [live]
   # knowledge_content_lexical_postings_per_term: 1024
 
@@ -4736,7 +4739,9 @@ settings:
   # knowledge_source_self_service_enabled: true
 
   # Require protected automatic session capture and persist deployment privacy state.
-  # Off does not lift protection while the deployment latch remains set. [restart]
+  # Off does not lift protection while the deployment latch remains set. Mirrored
+  # sources serve while it is on and mirror readiness is green (`loom doctor`).
+  # [restart]
   # knowledge_mirrored_sources_enabled: false
 
   # Let an admin of a restricted namespace add a slack source that reads private

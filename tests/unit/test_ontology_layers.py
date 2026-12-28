@@ -226,6 +226,21 @@ def test_a_seed_relation_the_org_hides_refuses_every_action_without_a_copy(
     assert layers.transition(term, action) == Refused("not_inherited")
 
 
+@pytest.mark.parametrize("own", ["pending", "tombstoned_pending"])
+@pytest.mark.parametrize("action", get_args(layers.Action))
+def test_a_pending_copy_of_a_seed_relation_the_org_hides_refuses_every_action_alike(
+    own: str, action: Any
+) -> None:
+    """Fails when a pending copy that sets a relation field, shown or hidden here, is
+    refused for a state the namespace could change, `not_copied` on a follow or
+    `pending_copy` on a memory-facts action naming that follow: it applies nowhere while
+    the org hides the relation, so every action says only the org's show helps."""
+    org = _row("blocks", "tombstoned_unused")
+    term = layers.merge_key("relation_verb", "blocks", org, _row("blocks", own, inverse="x_of"))
+    assert term is not None and (term.off_at_org, term.copy_of) == ("hidden", None)
+    assert layers.transition(term, action) == Refused("not_inherited")
+
+
 def test_a_copy_of_a_seed_relation_the_org_hides_still_moves() -> None:
     """Fails when the refusal reaches the namespace's copy, which keeps applying."""
     org = _row("blocks", "tombstoned_unused")
@@ -233,6 +248,17 @@ def test_a_copy_of_a_seed_relation_the_org_hides_still_moves() -> None:
     term = layers.merge_key("relation_verb", "blocks", org, copy)
     assert term is not None and term.org_hidden
     assert layers.transition(term, "hide") == Moved("tombstoned")
+
+
+@pytest.mark.parametrize("own", ["accepted", "unused", "tombstoned"])
+def test_a_copy_of_a_seed_relation_the_org_hides_has_nothing_to_follow(own: str) -> None:
+    """Fails when a follow drops the namespace's copy, shown or hidden here, of a seed
+    relation the org hides: the relation would then apply nowhere here, so the follow is
+    refused as the org's hide (`not_inherited`), never as a hidden copy to show first."""
+    org = _row("blocks", "tombstoned_unused")
+    term = layers.merge_key("relation_verb", "blocks", org, _row("blocks", own, inverse="x_of"))
+    assert term is not None and term.org_hidden
+    assert layers.transition(term, "follow") == Refused("not_inherited")
 
 
 @pytest.mark.parametrize("status", [None, "follows", "accepted", "unused", "pending"])

@@ -347,6 +347,14 @@ REFUSALS: Final[tuple[Refusal, ...]] = (
         carries=("setting",),
     ),
     *_rows(
+        "mirror_readiness_red",
+        status=409,
+        code="PRECONDITION_FAILED",
+        next_step="Once mirror readiness is green, set LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED "
+        "and restart.",
+        carries=("setting", "red"),
+    ),
+    *_rows(
         "bot_flags_pending",
         status=503,
         code="AUTH_UNAVAILABLE",
