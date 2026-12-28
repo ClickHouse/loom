@@ -5,7 +5,8 @@
  * removes groups, each change one call that sends the whole list (`code.repo.set_access`
  * with `audience_grants` alone). On a restricted repository only an org admin with a direct
  * admin grant on the trunk adds a group, and none is public. Adding `public` is a dry run on
- * the list stored now, then its confirm with the dry run's hash, offered by
+ * the list stored now, which counts what opens and names each place whose rows stay withheld
+ * from readers outside the org, then its confirm with the dry run's hash, offered by
  * `publicGrantAllowed`. A save or a confirm that another change had moved the list under
  * names what it put back or took away. A list the deployment's repository configuration sets
  * is read-only.
@@ -17,7 +18,12 @@ import { useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import { type CodeRepoSummary, type RepoAudienceCounts, setCodeRepoAudienceGrants } from "../api";
+import {
+  type CodeRepoSummary,
+  type RepoAudienceCounts,
+  type RepoAudiencePreview,
+  setCodeRepoAudienceGrants,
+} from "../api";
 import { toast } from "../components/Toast";
 import { Alert, Unavailable } from "../components/ui";
 import { DryRunConfirm } from "../flows/namespaceSettings/DryRunConfirm";
@@ -36,6 +42,7 @@ import {
 } from "../lib/publicGrantWords";
 import { orgWideAdmin, PUBLIC_REPO_REASON, publicGrantAllowed } from "../lib/publicGrantGate";
 import { useStore } from "../lib/state";
+import { MORE_WITHHELD_LINE, placeTitles, staysWithheldLine } from "../lib/withheldPlaces";
 
 const OP = "code.repo.set_access";
 // A server without `dry_run` or `preview_sha256` refuses the key (422 `UNKNOWN_ARGUMENT`) and
@@ -62,13 +69,16 @@ export const PUBLIC_ALREADY_LINE = "Another change already made it readable outs
 const releaseBehind = (e: unknown): boolean =>
   refusedField(e, ["classification", "join_policy"]) !== null || unknownToServer(e, "dry_run", "preview_sha256");
 
-/** What a public addition's dry run counts, in words, its namespaces by name. */
-function countLines(counts: RepoAudienceCounts): string[] {
+/** What a public addition's dry run counts, in words, its namespaces by name, then each
+ *  place whose rows stay withheld from readers outside the org, by its `title`. */
+function previewLines(p: RepoAudiencePreview, title: (ns: string) => string): string[] {
   return [
-    `Code chunks: ${fmtInt(counts.chunks)}`,
-    `Files: ${fmtInt(counts.files)}`,
-    `Rows written for no one user: ${fmtInt(counts.rows)}`,
-    `Namespaces: ${andList(counts.namespaces)}`,
+    `Code chunks: ${fmtInt(p.chunks)}`,
+    `Files: ${fmtInt(p.files)}`,
+    `Rows written for no one user: ${fmtInt(p.rows)}`,
+    `Namespaces: ${andList(p.namespaces)}`,
+    ...(p.withheld ?? []).map((w) => staysWithheldLine(w, title)),
+    ...(p.withheld_truncated ? [MORE_WITHHELD_LINE] : []),
   ];
 }
 
@@ -96,8 +106,8 @@ export function movedLine(read: readonly string[], before: readonly string[], af
   return did.length ? `Another change had moved the list since it was read: this save ${did.join(", and ")}.` : null;
 }
 
-/** A dry run of adding `public` to `from`, the list stored when it ran. */
-type Asked = { from: readonly string[]; counts: RepoAudienceCounts; hash: string };
+/** A dry run of adding `public` to `from`, the list stored when it ran, with its lines. */
+type Asked = { from: readonly string[]; counts: RepoAudienceCounts; hash: string; lines: string[] };
 
 /** One entry as a person reads it: a group by name with its spelling in code beside it. */
 function EntryName({ entry }: { entry: string }) {
@@ -220,7 +230,11 @@ export function RepoAudienceGrants({
       if (sameGrants(now, base)) {
         // The server answers every dry run of an audience grants change with its preview.
         const p = answer.audience_preview!;
-        setPreview({ from: base, counts: p, hash: p.preview_sha256 });
+        const title = await placeTitles(
+          trunk.org,
+          (p.withheld ?? []).map((w) => w.namespace),
+        );
+        setPreview({ from: base, counts: p, hash: p.preview_sha256, lines: previewLines(p, title) });
         return;
       }
       show(now);
@@ -323,7 +337,7 @@ export function RepoAudienceGrants({
             changedLine={PUBLIC_CHANGED_LINE}
             body={
               <ul className="m-0 list-none space-y-0.5 p-0 text-sm">
-                {countLines(preview.counts).map((line) => (
+                {preview.lines.map((line) => (
                   <li key={line}>{line}</li>
                 ))}
               </ul>

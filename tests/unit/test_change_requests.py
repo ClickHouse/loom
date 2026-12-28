@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, nullcontext
 from datetime import datetime, timedelta
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -75,10 +76,10 @@ def _head(**over: Any) -> MemoryRow:
     )
 
 
-def _refused(head: MemoryRow, value: str) -> MemoryProtectedError:
+def _refused(head: MemoryRow, value: str, **more: Any) -> MemoryProtectedError:
     """The refusal of an agent's version of `head` that says `value`."""
     row = build_memory_version_row(
-        head, value=json.dumps(value), content_sha256=sha256_value(value)
+        head, value=json.dumps(value), content_sha256=sha256_value(value), **more
     )
     with pytest.raises(MemoryProtectedError) as refused:
         enforce_protection([row], {identity_key(row): head}, protection=frozenset({("o", "n")}))
@@ -159,6 +160,25 @@ async def test_next_is_bound_to_the_version_read(asked: list[dict[str, Any]]) ->
     assert _NEW not in str(refusal) and _NEW not in repr(refusal.change)
 
 
+def _any_head(_: Any) -> bool:
+    return True
+
+
+async def test_a_refusal_reads_once_whether_its_caller_may_read_the_memory(
+    asked: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reads: list[tuple[str, str]] = []
+
+    async def readable(org: str, namespace: str) -> Any:
+        reads.append((org, namespace))
+        return _any_head
+
+    monkeypatch.setattr(app, "_readable", readable)
+    refusal = _refused(_head(), _NEW)
+    await app.explain(refusal)
+    assert "next" in refusal.extra and reads == [("o", "n")]
+
+
 async def test_a_change_with_no_text_asks_for_the_action_alone(
     asked: list[dict[str, Any]],
 ) -> None:
@@ -205,6 +225,8 @@ async def test_rejected_answer_has_no_next(
         "surrogate",
         "store",
         "one of many",
+        "written from elsewhere",
+        "stored in the shadow",
     ],
 )
 async def test_nothing_is_offered_that_could_not_be_filed(
@@ -237,17 +259,44 @@ async def test_nothing_is_offered_that_could_not_be_filed(
         text = "the card is 4111 1111 1111 1111"
     elif why == "labelled":
         head = _head(sensitivity="high")
+    elif why == "stored in the shadow":  # where a request finds no memory, read or not
+        head = _head(namespace="n~derived")
+        monkeypatch.setattr(app, "_readable", AsyncMock(return_value=_any_head))
     elif why == "blacklisted":
         monkeypatch.setattr(app.blacklist_guard, "find_match", blocked)
     elif why == "surrogate":
         text = f"{_NEW} \ud800"
     elif why == "deleted":
         monkeypatch.setattr(app.refusals, "refused_values", deleted)
-    refusal = _refused(head, text)
+    refusal = _refused(head, text, **({"input_namespaces": ["x"]} if "elsewhere" in why else {}))
     before = refusal.to_detail()
     with protection.unanswered() if why == "one of many" else nullcontext():
         await app.explain(refusal)
     assert refusal.to_detail() == before and "next" not in before
+
+
+@pytest.mark.parametrize("unread", [False, True])
+async def test_a_refusal_names_nothing_of_a_memory_its_reader_may_not_read(
+    asked: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch, unread: bool
+) -> None:
+    """Whatever the write said: the same text would otherwise tell what the memory holds."""
+
+    async def none_readable(_org: str, _namespace: str) -> Any:
+        if unread:
+            raise ConnectionError("the grants are unreachable")
+        return lambda _head: False
+
+    monkeypatch.setattr(app, "_readable", none_readable)
+    said = []
+    for refusal in (_refused(_head(), _NEW), protection.refusal(_head(), "pin", "retire")):
+        await app.explain(refusal)
+        said.append(refusal.to_detail())
+    with protection.unanswered():  # one row of many, whose refusal the call reports
+        await app.explain(refusal := protection.refusal(_head(), "pin", "retire"))
+    said.append(refusal.to_detail())
+    assert said[0] == said[1] == said[2]
+    assert (said[0]["memory_id"], said[0]["version"]) == ("", 0)
+    assert said[0]["refused_action"] == "text" and "next" not in said[0]
 
 
 @pytest.mark.parametrize("labelled", ["", "holder", "written"])

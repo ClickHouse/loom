@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from server.identity.domain.ontology_reach import HeldSpelling
 from server.identity.store import ontology as store
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
@@ -70,11 +71,11 @@ async def test_an_entry_reads_back_every_column(tmp_path: Path) -> None:
         code_refs=["0123456789:src/links.py#close_issue", "0123456789:src/links.py"],
         transitive=1,
         ever_accepted=0,
+        source="file:vocab@0123456789",
     )
     await store.insert_entry(row, ch=ch)  # type: ignore[arg-type]
     read = await store.read_entry("acme", "eng", "relation_verb", "fixes", ch=ch)  # type: ignore[arg-type]
-    # A term's source is read by the writes that keep it (`read_layers`) alone.
-    assert read == {k: v for k, v in row.items() if k not in ("org", "namespace", "source")}
+    assert read == {k: v for k, v in row.items() if k not in ("org", "namespace")}
     assert await store.read_entry("acme", "other", "relation_verb", "fixes", ch=ch) is None  # type: ignore[arg-type]
 
 
@@ -100,7 +101,9 @@ async def test_the_snapshot_keeps_every_relation_and_accepted_and_pending_types(
         _row("attribute", "pet", status="tombstoned"),
     ):
         await store.insert_entry(row, ch=ch)  # type: ignore[arg-type]
-    rows = await store.read_snapshot("acme", "eng", chars=5, ch=ch)  # type: ignore[arg-type]
+    rows, stamp = await store.read_snapshot("acme", "eng", chars=5, ch=ch)  # type: ignore[arg-type]
+    # the org layer holds no row
+    assert stamp == store.OrgStamp(0, 0)
     assert [(r["kind"], r["name"], r["status"], r["description"]) for r in rows] == [
         ("entity_type", "draft", "pending", ""),
         ("entity_type", "service", "accepted", "xxxxx"),
@@ -126,6 +129,53 @@ async def test_the_snapshot_keeps_every_relation_and_accepted_and_pending_types(
         ("relation_verb", "closes", "pending"),
         ("relation_verb", "works_at", "accepted"),
     ]
+
+
+async def test_the_snapshot_and_the_org_rows_read_stamp_the_org_layer_alike(
+    tmp_path: Path,
+) -> None:
+    """Fails when a namespace's snapshot and the org rows read stamp the org layer apart,
+    which would build its base under another key than the snapshot looks it up by."""
+    ch = KeptCH(tmp_path, ddl("namespace_ontology"))
+    for row in (
+        _row("entity_type", "invoice", namespace=store.ORG),
+        _row("relation_verb", "blocks", "unused", namespace=store.ORG),
+        _row("entity_type", "service"),
+    ):
+        await store.insert_entry(row, ch=ch)  # type: ignore[arg-type]
+    rows, stamp = await store.read_snapshot("acme", "eng", chars=5, ch=ch)  # type: ignore[arg-type]
+    org_rows, org_stamp = await store.read_org_rows("acme", chars=5, ch=ch)  # type: ignore[arg-type]
+    assert [r["name"] for r in rows] == ["service"]
+    assert [r["name"] for r in org_rows] == ["invoice", "blocks"]
+    assert stamp == org_stamp and stamp.rows == 2 and stamp.fingerprint != 0
+
+
+async def test_a_reach_reads_each_held_spelling_with_its_key_and_no_trackers_type(
+    tmp_path: Path,
+) -> None:
+    """Fails when the shadows read drops a row's key, so a namespace's own follow of one
+    term cannot be told from a shadow of another, or keeps a row it was told shadows
+    nothing, or when the terms read counts a tracker's row of an entity type, which a
+    tracker does not read, or leaves out its verb's."""
+    ch = KeptCH(tmp_path, ddl("namespace_ontology"))
+    for row in (
+        _row("entity_type", "invoice", namespace=store.ORG),
+        _row("relation_verb", "bills", namespace=store.ORG),
+        # eng follows invoice and adds the alias `receipt`; support is a tracker
+        _row("entity_type", "invoice", "follows", aliases=["receipt"]),
+        _row("entity_type", "invoice", "tombstoned_follows", namespace="support"),
+        _row("relation_verb", "bills", "tombstoned_follows", namespace="support"),
+    ):
+        await store.insert_entry(row, ch=ch)  # type: ignore[arg-type]
+    keys = [("entity_type", "invoice"), ("relation_verb", "bills")]
+    terms = await store.reach_terms("acme", [], keys, ["blocks"], trackers=["support"], ch=ch)  # type: ignore[arg-type]
+    hidden = {(r["kind"], r["name"]): r["hidden_n"] for r in terms}
+    assert hidden == {("entity_type", "invoice"): 0, ("relation_verb", "bills"): 1}
+    held = await store.reach_shadows("acme", [], ["blocks"], ["receipt"], ch=ch)  # type: ignore[arg-type]
+    assert held == [HeldSpelling("eng", "entity_type", "invoice", "receipt", False)]
+    # a spelling of the one candidate it folds as, in a row of that candidate, is left out
+    own = [("receipt", "entity_type", "invoice")]
+    assert await store.reach_shadows("acme", [], ["blocks"], ["receipt"], own=own, ch=ch) == []  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
@@ -163,8 +213,9 @@ async def test_a_filtered_list_reads_what_its_answer_needs(
 async def test_the_relation_verbs_of_many_namespaces_read_in_one_statement(
     tmp_path: Path,
 ) -> None:
-    """Every status of each named namespace's relation verbs, the newest version, by
-    namespace and then name; another kind and an unnamed namespace stay out."""
+    """Every status of each named namespace's relation verbs, the newest version, and the
+    org layer's stamp as the org rows read answers it, which keys the base they lay over;
+    another kind, an unnamed namespace and the org layer's rows stay out."""
     ch = KeptCH(tmp_path, ddl("namespace_ontology"))
     for row in (
         _row("relation_verb", "fixes", inverse="fixed_by"),
@@ -173,9 +224,13 @@ async def test_the_relation_verbs_of_many_namespaces_read_in_one_statement(
         _row("entity_type", "service"),
         _row("relation_verb", "tracks", namespace="ops", derived_json=_RULE),
         _row("relation_verb", "blocks", namespace="other"),
+        _row("relation_verb", "depends_on", namespace=store.ORG),
     ):
         await store.insert_entry(row, ch=ch)  # type: ignore[arg-type]
-    rows = await store.read_relation_verbs("acme", ["eng", "ops", "none"], ch=ch)  # type: ignore[arg-type]
+    read, stamp = await store.read_relation_verbs("acme", ["eng", "ops", "none"], ch=ch)  # type: ignore[arg-type]
+    _, org_stamp = await store.read_org_rows("acme", chars=5, ch=ch)  # type: ignore[arg-type]
+    assert stamp == org_stamp and stamp.rows == 1
+    rows = sorted(read, key=lambda r: (r["namespace"], r["name"]))
     assert [(r["namespace"], r["name"], r["status"]) for r in rows] == [
         ("eng", "closes", "tombstoned"),
         ("eng", "fixes", "accepted"),
@@ -252,30 +307,6 @@ async def test_a_row_without_every_column_is_refused(column: str) -> None:
         await store.insert_entry(
             {k: v for k, v in _row("relation_verb", "x").items() if k != column}
         )
-
-
-async def test_the_type_parents_read_takes_every_accepted_entity_type(tmp_path: Path) -> None:
-    ch = KeptCH(tmp_path, ddl("namespace_ontology"))
-    for row in (
-        _row("entity_type", "service"),
-        _row("entity_type", "microservice", parent_type="service", usage_notes="x"),
-        _row("entity_type", "draft", status="pending", parent_type="service"),
-        _row("entity_type", "gone", status="tombstoned"),
-        _row("relation_verb", "depends_on"),
-        {**_row("entity_type", "other"), "namespace": "ops"},
-    ):
-        await store.insert_entry(row, ch=ch)  # type: ignore[arg-type]
-    # the newest version decides: lambda was moved under microservice
-    await store.insert_entry(_row("entity_type", "lambda"), ch=ch)  # type: ignore[arg-type]
-    moved = _row(
-        "entity_type", "lambda", parent_type="microservice", updated_at=T0.replace(second=1)
-    )
-    await store.insert_entry(moved, ch=ch)  # type: ignore[arg-type]
-    assert await store.read_type_parents("acme", "eng", ch=ch) == [  # type: ignore[arg-type]
-        ("lambda", "microservice"),
-        ("microservice", "service"),
-        ("service", ""),
-    ]
 
 
 async def test_the_presence_read_answers_for_an_accepted_entry_with_notes_or_refs(

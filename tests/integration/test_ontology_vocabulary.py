@@ -53,6 +53,7 @@ async def indexed(
     from server.code.app.index import repo_registry
     from server.code.domain.index.remote import repo_tag
     from server.code.domain.index.repos import RepoConfig, set_registry_repos
+    from server.core import instances
     from server.core.ch import get_client
     from server.settings import settings
 
@@ -91,7 +92,7 @@ async def indexed(
     # The fleet gates, cached or not, are the unit tests'; this process is no replica of
     # a fleet.
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
     head = repo.commit({"models/customer.py": CUSTOMER_PY})
     await index_commit(ORG, cfg.namespace, repo, head, ["models/customer.py"])
     yield _Indexed(cfg.namespace, name, repo_tag(remote).removeprefix("repo:"))

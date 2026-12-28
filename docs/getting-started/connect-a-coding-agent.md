@@ -226,7 +226,7 @@ DEMO_ROW='{"org":"acme","namespace":"team-alpha","agent":"team-author","user_id"
 
 curl --fail-with-body --silent --show-error "$LOOM_BASE_URL/v1/memory.set" \
   -H "Authorization: Bearer $ALPHA_WRITER" -H 'Content-Type: application/json' \
-  --data "$(jq '. + {value:"Review deployment changes before release.",if_match_sha256:"absent"}' <<<"$DEMO_ROW")"
+  --data "$(jq '. + {value:"Review deployment changes before release.",if_match_sha256:"absent",labels:[]}' <<<"$DEMO_ROW")"
 
 curl --fail-with-body --silent --show-error "$LOOM_BASE_URL/v1/memory.get" \
   -H "Authorization: Bearer $ALPHA_READER" -H 'Content-Type: application/json' \
@@ -234,6 +234,9 @@ curl --fail-with-body --silent --show-error "$LOOM_BASE_URL/v1/memory.get" \
 ```
 
 The write's `absent` precondition refuses an existing live row; do not remove it to retry.
+Its `labels: []` says the value comes from outside Loom: the author's token is a bot's,
+whose write is refused 422 `derivation_required` when it read nothing first and declares
+nothing.
 Require a successful write receipt, then `found: true`, the saved `value` and the selected
 `agent`, `user_id` and `session_id` in the read. The server records the writer's token
 principal as `actor`. The request's `agent` is a memory identity label, not an access grant

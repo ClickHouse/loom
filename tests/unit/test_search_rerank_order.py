@@ -248,6 +248,7 @@ async def test_a_retrys_rows_carry_no_rerank_position_into_the_gates(
     ctx = SimpleNamespace(
         input=MemorySearchInput(org="o", namespace="n", query="q", recipe="quality", top_k=5),
         final_hits=[parent],
+        type_scope=None,
         chronological_intent=None,
         llm_free=False,
         search_budget=budget,
@@ -308,6 +309,7 @@ async def test_a_retry_row_does_not_unseat_a_keys_newest_row(
     ctx = SimpleNamespace(
         input=MemorySearchInput(org="o", namespace="n", query="q", recipe="quality", top_k=3),
         final_hits=block,
+        type_scope=None,
         chronological_intent=None,
         llm_free=False,
         search_budget=budget,

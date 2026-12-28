@@ -21,7 +21,7 @@ from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
-from server.core.ch import decision_settings, sequential_reads
+from server.core.ch import decision_reads, decision_settings, sequential_reads
 from server.core.ch_params import chunks, chunks_multi, pair_widths
 from server.core.naming import shadow_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -200,7 +200,9 @@ async def links_into(
 ) -> list[DocumentLink]:
     """Every live `derived_from` link one of `documents` ((namespace, address)) declares
     to a document of one of `mirrors`, read `limit` a page from `loom.document_links`,
-    where the documents asked bound the read, not the mirrors' targets."""
+    where the documents asked bound the read, not the mirrors' targets. Sequential reads
+    with the decision settings: a link they miss lists a document built from a copy past
+    a search's bound instead of hiding it."""
     if not documents or not mirrors:
         return []
 
@@ -212,15 +214,16 @@ async def links_into(
             str(r["target_uri"]),
         )
 
-    rows = await _paged(
-        ch or _default_client(),
-        _LINKS_INTO,
-        {"org": org, "docs": sorted(set(documents)), "mirrors": sorted(set(mirrors))},
-        "docs",
-        ("", "", "", ""),
-        link,
-        limit,
-    )
+    with sequential_reads(), decision_reads():
+        rows = await _paged(
+            ch or _default_client(),
+            _LINKS_INTO,
+            {"org": org, "docs": sorted(set(documents)), "mirrors": sorted(set(mirrors))},
+            "docs",
+            ("", "", "", ""),
+            link,
+            limit,
+        )
     return [DocumentLink(*link(r)) for r in rows]
 
 
@@ -616,17 +619,22 @@ _BELOW = """
       AND revision < transform(source_uri, {uris:Array(String)}, {below:Array(UInt64)},
                                toUInt64(0))
 """
+# The same revisions' numbers alone.
+_REVISION_NUMBERS_BELOW = "SELECT DISTINCT source_uri, revision" + _BELOW
 # Each named document's revisions below its bound, by address and then oldest first, a
-# page at a time from `after`.
+# page at a time from `after`. The page's revisions are picked from their numbers first,
+# so a statement aggregates the titles and texts of its own page alone, not of every
+# revision left past `after`.
 _REVISIONS_BELOW = (
     "SELECT source_uri, revision, argMax(title, version) AS title,"
     " argMax(content, version) AS content"
     + _BELOW
+    + " AND (source_uri, revision) IN ("
+    + _REVISION_NUMBERS_BELOW
     + " AND (source_uri, revision) > {after:Tuple(String, UInt64)}"
-    " GROUP BY source_uri, revision ORDER BY source_uri, revision LIMIT {lim:UInt32}"
+    " ORDER BY source_uri, revision LIMIT {lim:UInt32})"
+    " GROUP BY source_uri, revision ORDER BY source_uri, revision"
 )
-# The same revisions' numbers alone.
-_REVISION_NUMBERS_BELOW = "SELECT DISTINCT source_uri, revision" + _BELOW
 
 
 async def revisions_below(
@@ -851,10 +859,11 @@ __all__ = [
     "document_key",
     "documents_from",
     "erased_left",
+    "labelled_keys",
+    "links_into",
     "memory_edges",
     "memory_heads",
     "memory_heads_at",
-    "labelled_keys",
     "memory_key_text",
     "memory_left_by_ids",
     "memory_versions",

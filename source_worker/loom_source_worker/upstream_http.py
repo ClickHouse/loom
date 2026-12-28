@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import copy
 import ipaddress
 import json
 import math
@@ -108,12 +107,14 @@ def reader_errors() -> Iterator[None]:
 class _Schedule:
     """The starts of the requests to one upstream, which every spacing shared from one
     keeps: the interval between two starts, the requests that may be in flight at once
-    (None for no bound), when the next may start, and how many starts were reserved."""
+    (None for no bound), when the next may start, how many starts were reserved, and
+    when the last request started."""
 
     interval_s: float
     flights: asyncio.Semaphore | None
     next: float = -math.inf
     reserved: int = 0
+    started: float = -math.inf
 
 
 class Spacing:
@@ -123,9 +124,11 @@ class Spacing:
     A request reserves its start before it waits, so the turns a service runs at once
     keep the one pace. The start of the request reserved last is read on `clock` once
     its wait is over, so the next one is counted from the start it had, never further
-    ahead of `clock` than `interval_s`. `share` answers a spacing on the same schedule
-    that counts its own starts alone (`paced_s`). A replay of a recording, which answers
-    each request at once, is spaced with no interval and no bound."""
+    ahead of `clock` than `interval_s`; a request whose wait ended less than `interval_s`
+    after the last start, as after one that woke late, waits out the rest. `share`
+    answers a spacing on the same schedule that counts its own starts alone (`paced_s`).
+    A replay of a recording, which answers each request at once, is spaced with no
+    interval and no bound."""
 
     def __init__(
         self,
@@ -148,8 +151,8 @@ class Spacing:
     def share(self) -> Spacing:
         """A spacing on this one's schedule that counts the starts it lets alone: one
         turn's, beside the other turns of one reader class."""
-        shared = copy.copy(self)
-        shared._started = 0
+        shared = Spacing(timeout_s=self.timeout_s, clock=self.clock, sleep=self.sleep)
+        shared._schedule = self._schedule
         return shared
 
     def paced_s(self) -> float:
@@ -188,9 +191,20 @@ class Spacing:
         if start > now:
             await self.sleep(start - now)
             now = self.clock()
-            if schedule.reserved == reserved:
-                # No request reserved a later start meanwhile.
-                schedule.next = now + schedule.interval_s
+        # A clock that moved past the start reserved can read the last start too close:
+        # the request before this one woke late.
+        while now >= start and (rest := schedule.started + schedule.interval_s - now) > 0:
+            if now + rest >= deadline:
+                if schedule.reserved == reserved:
+                    # The start this request reserved goes back to the schedule.
+                    schedule.next = schedule.started + schedule.interval_s
+                raise StepSpent(rest, self.timeout_s)
+            await self.sleep(rest)
+            now = self.clock()
+        if schedule.reserved == reserved:
+            # No request reserved a later start meanwhile.
+            schedule.next = now + schedule.interval_s
+        schedule.started = now
         self._started += 1
         return min(deadline, now + self.timeout_s)
 
@@ -424,7 +438,7 @@ class PinnedOrigin:
         feed: Callable[[bytes], bool] | None,
     ) -> Answer:
         # Each wait of the transport ends by the call's deadline too.
-        left = max(deadline - asyncio.get_running_loop().time(), 0.001)
+        left = max(deadline - loop_time(), 0.001)
         # Assigned, each replaces a caller's header of that name in any spelling.
         headers["host"] = self._url.netloc.decode("ascii")
         headers["user-agent"] = AGENT

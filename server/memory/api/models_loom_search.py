@@ -41,7 +41,9 @@ from server.core.read_envelope import (
     Coverage,
     CoverageView,
     Cut,
+    Envelope,
     NextCall,
+    without_unset_envelope,
 )
 from server.core.tag_sql import BlankFreeTags
 from server.knowledge.api.models_conversations import _ConversationHit
@@ -93,14 +95,16 @@ from server.knowledge.domain.lifecycle import LifecycleOption
 from server.live.domain import cards
 from server.live.domain.model import LegResult, ProbeState
 from server.memory.api.models_common import HoldsPrivateNotes
+from server.memory.api.models_facts import TypeName
 from server.memory.api.models_search import (
     SEARCH_BODY_BUDGET_MAX,
     SEARCH_BODY_BUDGET_MIN,
+    TypeCheck,
     _MemorySearchHit,
 )
 from server.memory.domain.quote_turns import LinkKind
 from server.memory.domain.rerank_names import RerankName
-from server.memory.domain.search_types import RecentNote
+from server.memory.domain.search_types import PageFilters, RankedHistory, RecentNote
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
@@ -270,6 +274,13 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     # sources are not run. Send it on every page call. Not combinable with `bodies: "unit"`
     # or a time field.
     reviewed_only: bool = False
+    # Memories naming an entity of this type or a subtype, by its name or an alias; other
+    # sections skipped. Only the memory section answers, its `type_check` naming the
+    # namespaces it was checked on ranked hits in or not searched; `knowledge`, `profile`
+    # and `conversations` answer `{"results": [], "skipped": "entity_type"}` (or
+    # "reviewed_only" beside it), and the tracker section and live sources are not run.
+    # Not combinable with a time field.
+    entity_type: TypeName | None = None
     include_scoped: bool = Field(
         default=False,
         description=(
@@ -297,6 +308,12 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     page: str = Field(default="", max_length=120)
     # List every cited turn of a meeting or chat knowledge hit, up to 20; default false.
     include_turns: bool = False
+    # Raise each served knowledge hit by the distinct people and agents who cited its
+    # document within the read receipts' retention, 0 to 1: 0 (the default) reads no
+    # credit and keeps the order exactly. It reorders only the hits served, never which
+    # hits. Not with a time field, nor in date order (`order: "recent"`, or a query of no
+    # word).
+    citation_prior: float = Field(default=0.0, ge=0.0, le=1.0, json_schema_extra=MCP_HIDDEN)
     # The corpora to search, each named once; unset searches every one. A corpus left
     # out is not searched, its section answers `{"results": [], "skipped": "sections"}`
     # (the tracker's and the catalogue's are absent) and coverage does not list it. On a
@@ -382,7 +399,7 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     # matches none, though its hits name `imported`. Not with `as_of`. Empty = every
     # class.
     source_classes: list[str] = Field(
-        default_factory=list, max_length=8, json_schema_extra=MCP_HIDDEN
+        default_factory=list, max_length=8, examples=[["asserted"]], json_schema_extra=MCP_HIDDEN
     )
     # Only documents in these formats (`sql`, `markdown`, ..., or '' for a document with
     # none); the other sections are skipped (`filtered_out`). Not with `as_of`. Empty =
@@ -403,7 +420,7 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     # "builtin:cohere[:<model>]", "builtin:local[:<alias>]" or an endpoint name in
     # LOOM_RERANK_ENDPOINTS_JSON (no URL). A skip is named in the knowledge leg's
     # `coverage.legs[].rerank`.
-    rerank: RerankName = Field(default="", json_schema_extra=MCP_HIDDEN)
+    rerank: RerankName = Field(default="", examples=["none"], json_schema_extra=MCP_HIDDEN)
     # What to add to each knowledge hit once the answer is ranked, which moves none:
     # `links` adds the links of its document you may read under `linked`. Refused with a
     # time field; unset adds nothing.
@@ -448,6 +465,7 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
         ),
         "recipe": "A memory search preset.",
         "reviewed_only": "A memory filter: rows a person other than their writer attested.",
+        "entity_type": "A memory filter: rows naming an entity of this type.",
         "sections": "Picks the corpora; knowledge.search reads documents alone.",
     }
     parity_differences: ClassVar[Mapping[str, str]] = {
@@ -480,6 +498,7 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
             "Defaults to auto, which also runs whole-identifier passes over the documents; "
             "knowledge.search defaults to off."
         ),
+        "lexical_weight": "Defaults to 1; knowledge.search defaults to 0.5.",
     }
 
     @field_validator("contains")
@@ -501,6 +520,19 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     @classmethod
     def _each_section_once(cls, v: list[SectionName] | None) -> list[SectionName] | None:
         return list(dict.fromkeys(v)) if v is not None else None
+
+
+# A filter only memory rows carry: under one the memory section alone answers, and every
+# other section reports itself skipped, naming it.
+MemoryFilter = Literal["reviewed_only", "entity_type"]
+
+
+def memory_filter(input: SearchInput) -> MemoryFilter | None:
+    """The filter `input` sends that only memory rows carry, `reviewed_only` first when
+    both are sent; None for neither."""
+    if input.reviewed_only:
+        return "reviewed_only"
+    return "entity_type" if input.entity_type is not None else None
 
 
 class LiveSearchHit(BaseModel):
@@ -715,7 +747,7 @@ class CatalogSearchSection(TypedDict, total=False):
     constants: Annotated[dict[str, Any], CONTENT]
 
 
-class SearchOutput(AudienceEcho, HoldsPrivateNotes):
+class SearchOutput(Envelope, AudienceEcho, HoldsPrivateNotes):
     """The sections, each `{"results": [...], ...}` as its plane's search
     returns it, `{"error": ..., "results": []}` when that leg failed, or
     `{"results": [], "cut_off": "deadline"}` when the search's deadline cut it.
@@ -727,6 +759,14 @@ class SearchOutput(AudienceEcho, HoldsPrivateNotes):
     # stored version its text came from, which the read receipt records. Private, never
     # on the wire.
     _memory_hits: list[Any] = PrivateAttr(default_factory=list)
+    # Earlier decisions that a reply cut must check before serving their predecessors.
+    _memory_history: list[dict[str, Any]] = PrivateAttr(default_factory=list)
+    # A reply cut can put an answer needed by the ranked tail on another page.
+    _ranked_history: RankedHistory | None = PrivateAttr(default=None)
+    # The original reply and the positions skipped or shown with a new warning.
+    _reply_history: tuple[str, set[int], set[int]] | None = PrivateAttr(default=None)
+    # The query and filters that earned a ranked page, for a further cut by reply size.
+    _memory_page: tuple[str, PageFilters] | None = PrivateAttr(default=None)
     # The same for `memory.private_results`.
     _private_hits: list[Any] = PrivateAttr(default_factory=list)
     # The live legs of the `live` section, as served: its read receipts. Private, never on
@@ -747,36 +787,32 @@ class SearchOutput(AudienceEcho, HoldsPrivateNotes):
     # which holds each of its rows that names none: a cut parks such a row naming it when
     # it is not the request's (`parked.park`). "" on a page. Private, never on the wire.
     _memory_home: str = PrivateAttr(default="")
+    # Under `entity_type`, the check of the memory search's own pass
+    # (`MemorySearchOutput._pass_type_check`): a cut parks it with the memory rows it
+    # leaves out, which a page answers again (`parked.park`). Private, never on the wire.
+    _memory_type_check: TypeCheck | None = PrivateAttr(default=None)
     # Under `order: "recent"`, where the listing continues: a cut parks the hits it left
     # out with it (`parked.parker`). Private, never on the wire.
     _recent: RecentNote | None = PrivateAttr(default=None)
 
     @model_serializer(mode="wrap")
     def _drop_absent_sections(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        data: dict[str, Any] = handler(self)
-        for key in (
-            "tracker",
-            "live",
-            "catalog",
-            "set_changed",
-            "namespaces_unread_count",
-            "facet_counts",
-        ):
+        # The envelope fields as a `SparseEnvelope` leaves them out: the transport writes
+        # `truncated` and `cut` on a reply it cuts to its budget.
+        data = without_unset_envelope(handler(self))
+        for key in ("tracker", "live", "catalog", "facet_counts", "abstain_code"):
             if data.get(key) is None:
                 data.pop(key, None)
-        if not data.get("applied"):
-            data.pop("applied", None)
-        if data.get("abstain_code") is None:
-            data.pop("abstain_code", None)
         return data
 
     # What the answer covers: each section's leg (searched, partly searched past a
-    # namespace limit, cut off by the deadline, unavailable, or skipped by the request),
-    # the hits held back behind a leading answer, and one sentence. An answer for another
-    # time adds the past-time fields: memory and, at a record time, the documents of the
-    # addressed namespace are searched then, and the other legs are skipped
-    # (`not_at_record_time`). Set on every answer; the null default lets a client of
-    # this build decode a previous build's answer, which has a block only for another
+    # namespace limit or a tier stop, cut off by the deadline, unavailable, or skipped by
+    # the request), the hits held back behind a leading answer, and one sentence. A tier
+    # stop is the memory section's: the vector search of the question ended at a tier.
+    # An answer for another time adds the past-time fields: memory and, at a record time,
+    # the documents of the addressed namespace are searched then, and the other legs are
+    # skipped (`not_at_record_time`). Set on every answer; the null default lets a client
+    # of this build decode a previous build's answer, which has a block only for another
     # time.
     coverage: Coverage | None = None
     # How many names of the request's `namespaces` were not searched because the caller
@@ -818,11 +854,12 @@ class SearchOutput(AudienceEcho, HoldsPrivateNotes):
     # (unless every hit is flagged). Its `private_results` are the caller's own private
     # notes about the namespace, as `memory.search` answers them.
     memory: Annotated[SearchSection, WrapValidator(_preserve_section_order)] = {}
-    # The `knowledge.search` result plus the scoped repository's documents, less the hits
-    # under the similarity floor (`min_similarity`), which keeps a literal match and, under
-    # the default `literal: "auto"`, a match by words or by key. The hits it left out are
-    # counted in `below_floor_dropped`, absent when none was. Its coverage is the answer's
-    # `knowledge` leg.
+    # The `knowledge.search` result plus the scoped repository's documents, ordered as
+    # that op orders hits (`citation_prior` included), less the hits under the
+    # similarity floor (`min_similarity`), which keeps a literal match and, under the
+    # default `literal: "auto"`, a match by words or by key. The hits it left out are
+    # counted in `below_floor_dropped`, absent when none was. Its coverage is the
+    # answer's `knowledge` leg.
     knowledge: Annotated[SearchSection, WrapValidator(_preserve_section_order)] = {}
     # Profile sections whose label or text matches the query words, then by meaning.
     profile: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)

@@ -4,10 +4,12 @@ first of them, and the others keep their own."""
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from server.memory.app import procedure_ledger
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -47,3 +49,20 @@ async def test_a_pool_shares_one_median_under_its_first_number(
     )
     assert sorted(alone) == [1, 3, 4]
     assert alone[3]["samples"] == 2 and alone[3]["p50_steps"] == 8
+
+
+@pytest.mark.asyncio
+async def test_the_runs_not_folded_yet_carry_a_timestamp_the_watermark_check_takes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`unfolded` prints each run's timestamp as the ledger column stores it: the one
+    spelling a fold stores as the row's watermark, which a write over the row then reads
+    as one."""
+    from server.memory.app.procedure import _is_watermark
+
+    ch = KeptCH(tmp_path / "ledger", ddl("procedure_runs"))
+    await ch.execute(_runs(1, 2, 3))
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    runs = await procedure_ledger.unfolded(org="o", namespace="ns", memory_key="p:ship", since="")
+    assert len(runs) == 2
+    assert all(r["ts"] and _is_watermark(r["ts"]) for r in runs)

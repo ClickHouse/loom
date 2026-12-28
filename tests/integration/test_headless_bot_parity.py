@@ -21,6 +21,7 @@ import httpx
 import pytest
 import pytest_asyncio
 
+from server.core import instances
 from server.core.ch import set_query_tag
 from server.knowledge.domain.access_list import AccessList, to_json
 from tests.integration import _in_process, _mirrored_copy
@@ -37,6 +38,7 @@ from tests.integration._delegation import (
 )
 from tests.integration._delegation import world as world  # the fixture
 from tests.integration._resources import register_rows
+from tests.integration._session_protection import declared_request
 from tests.integration.test_delegation_tokens import (
     ISSUER,
     _grant_ada,
@@ -54,7 +56,7 @@ LABEL = "svc"
 async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, httpx.AsyncClient]]:
     """The delegation tokens' server, its operations behind the request tail a mirrored
     read needs, on a fleet this process alone stands for."""
-    from server.auth import machines, oauth, revocation, routes
+    from server.auth import oauth, revocation, routes
     from server.auth.context import set_current_auth
     from server.identity.app.admin_account_routes import router as admin_router
     from server.settings import settings
@@ -70,7 +72,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
     monkeypatch.setattr(settings, "oauth_issuer", ISSUER)
     monkeypatch.setattr(settings, "auth_delegation_enabled", True)
     monkeypatch.setattr(settings, "trusted_callers", FRONT_DOOR)
-    monkeypatch.setattr(machines, "fleet_state", every_replica_current)
+    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
     set_query_tag("test.headless_bot_parity")
     async with _in_process.stores() as ch:
         await revocation.refresh()
@@ -310,10 +312,9 @@ async def _answer_token(token: str, namespace: str) -> str:
     is what the answer can cite."""
     from server.assistant.app import runtime
     from server.auth.jwt import authenticate_token
-    from server.auth.session_protection import request_declaration
 
     caller = await authenticate_token(token)
-    with request_declaration({"headers": [(b"x-loom-session-protection", b"v1")]}):
+    with declared_request():
         token, _ = await runtime.answer_token(
             caller, caller.org, (namespace,), [namespace], mirrored=True
         )

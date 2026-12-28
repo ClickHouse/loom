@@ -246,6 +246,11 @@ owner and retain it as history. When it is set, it must already be registered
 and authorized.
 Use a fresh namespace for semantic scenarios to avoid unrelated results.
 The other four require explicit existing namespaces.
+`agent_memory` and `support_agent_memory` declare what the user said as content
+from outside Loom (an empty `labels`). A bot token whose earlier run read another
+namespace, such as an earlier run's bench namespace, is refused that declaration,
+with the namespace named: run each new namespace on a newly minted token, or set
+`LOOM_NAMESPACE` to the namespace the refusal names.
 
 Semantic search uses the server's embedder. `agent_memory` also needs the
 server's answer provider; writes can use other configured providers.

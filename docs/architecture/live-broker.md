@@ -270,6 +270,68 @@ expiry names the call that makes the groups again. A stored handle whose call se
 `reduce` holds either that call's rows or its groups, so the groups of a reduction of it
 keep no call.
 
+## Composite calls
+
+A call of `<namespace>/composite/<name>` names the reserved source name `composite`, whose
+router (`server/knowledge/app/composite_run.py`) the knowledge plane registers when it is
+imported. `live.query` admits the caller as a reader of the namespace and refuses
+`reduce` before it routes, then runs the router beside the request's other calls, under
+the request's one deadline and the call's share of the reply budget. The router reads
+the name's approved digest within the deadline (`cut_off`/`deadline`, naming nothing,
+when the read outlives it); a name with none, removed, or whose stored declaration does
+not parse answers the unknown-operation entry, so a caller learns nothing of a composite
+it cannot run. A refusal of the call's own fields comes only after that read.
+
+The parts run in their binding waves, the parts of a wave at once, each in a task that
+answers its own errors so one part never cancels another. The parts of one request take
+at most 8 slots at a time across its calls, so a request of many composite calls holds a
+few of the store's connections, as a direct call holds one. A part runs its op's
+registered handler in process, never through a transport, so the checks a transport
+makes before a direct call run first, in the router:
+
+- reach on the part's namespace with the op's `required_role`. A verdict that could not
+  be read counts as out of reach, and a part out of reach is built from the part alone,
+  so it equals a part in a namespace that does not exist;
+- the `namespace.restricted_access` audit row a direct call of the op leaves for a
+  restricted namespace, under the part's op with transport `composite`;
+- the read-scope gate as the transport judges it (`read_scope.nested_call_served`): under
+  an audience that narrows the read, an op that keeps its answer to the audience, for a
+  token that reads the whole namespace; under a scope below the namespace, an op that
+  keeps its answer inside it (`not_permitted` otherwise);
+- the op's input model over the bound request, with the caller's read scope pinned
+  (`pin_read_filters`);
+- the history policy gate, asked as for any call a handler makes on its caller's behalf
+  (`policy_gate.admits_nested`): under the agent, user and session the `live.query`
+  ledger row is filed under (`policy` when a rule denies).
+
+Every step of a part, its wait for a slot and its checks with its handler, runs under a
+timer to the request's deadline (`cut_off`/`deadline` when it ends). A part's handler
+runs as a step of the request in the query log, tagged with its op after the request's
+tag. A `live` part's own `live.query` call is sent what is left less 100 ms, so its legs
+answer `cut_off` first; they are live legs of their own, with their breakers, in-flight
+shares and receipts. A live part names no composite, so a composite never runs another.
+Each part runs under an equal share of the call's reply budget, at least 2,000
+characters, so its op fits its own answer; the router then measures the entry as
+`live.query` measures its reply and leaves out the last part's result first, measuring
+each result once and the entry again only when what it left out should cover what the
+entry is over. An entry still over its share with every result left out is refused
+`reply_budget_too_small`, with the `reply_chars` that serves it sent alone: the reply
+around the entry under the id its answer carries and with the request's `applied`, and
+the entry with every time it names at its widest. A part's handler writes the read
+receipts of its own answer, and only a part whose result the entry keeps passes them on
+([read receipts](read-receipts.md#what-gets-a-receipt)). Besides those receipts and the
+audit rows, the call writes nothing, and it stores no handle: a live part runs without
+handles (`query.without_handles`), its rows past its share answered with no `next`, since
+the entry may leave its result out after it ran. The `live.query` row keeps no argument
+and no name its answer holds, so it measures the parts without naming them: each part's
+status and milliseconds in call order (`out_composite_parts`, at most 32) and the count of
+each status (`out_composite_part_states`) (`ledger._composite_measures`). A request that
+read a mirror files a row that keeps neither.
+
+During a rolling upgrade a replica of the previous release has no router for the name,
+so it answers the call as an unknown operation, which is what a composite that does not
+run answers on the new release too.
+
 ## Shared calls
 
 Legs of the same cache key that miss share one upstream call in this process. The first
@@ -339,9 +401,11 @@ its latest leg gave them, logged, and counted in `loom.live.breaker_transitions`
 
 A leg runs inside a span named after it, `live <operation>`, `live search <source>` or
 `live adhoc <source>` for an ad hoc statement, with `loom.live.engine`,
-`loom.live.registration` and `loom.live.outcome`. When the span is recorded, the runner
-gets its W3C `traceparent` to send upstream; under private work there is no span and no
-`traceparent`.
+`loom.live.registration` and `loom.live.outcome`. That span is the child of a `live.leg`
+root (`loom.root=live_leg`, `loom.live.kind`), which starts a trace of its own and links
+to the caller's span; neither span is forwarded to Langfuse. When the span is recorded,
+the runner gets its W3C `traceparent` to send upstream; under private work there is no
+span and no `traceparent`.
 
 Each leg leaves one `live.leg` audit row (`live.service_run` for Loom's own legs). Its
 actor is the caller's writer actor, and `system:live` for Loom's own legs and for a run
@@ -534,6 +598,20 @@ with no code of its own. The mapped engine lists `obo` and holds no key
 the person, under the grant each call sends the worker, so a mapped registration shows no
 public key and its legs send no per-hop grant.
 
+## Assistant answers
+
+An assistant answer calls `live.query` as any caller does, under its answer token: viewer
+on each namespace of its set, so each leg's reach is the asker's within that set. It
+offers the operations its catalogue's registration cards list for that token, of each
+source that serves now, so it offers none whose every call this broker would refuse. The
+answer checks each request before it sends it (named operations and ad hoc SQL of the set
+only, calls or a page read of a stored result and never both, each call one tool call of
+its budget, at most `live_query_max_calls` calls a request) and sends `deadline_ms` so a
+request never waits past the answer's wrap-up threshold (`assistant_wrap_up_share` of
+`assistant_answer_ttl_s`). It cites a call by the start of the call's `receipt.digest`,
+and each call's leg joins the answer's coverage
+([assistant design](assistant.md#live-operations)).
+
 ## Private work
 
 Work that reads a mirrored or connected source, or a person's own account, runs as
@@ -665,17 +743,20 @@ Each kind registers one reader (`server/knowledge/app/read_item.py`):
 | `linear` | an issue at its `linear://` address: its state, last change and link in one request, its revision the one its turn would stamp: the copy's own until the issue's own change is later, or a comment's change is later than the newest one the copy recorded (`source_commented_at`), so a comment posted since reads changed and a copy without that key compares the issue's own change alone; in a team whose issues the source does not read for its readers, a private team it withholds included, it is `moved`, and an archived issue on a source that keeps them is `present` with status `archived`. A project document at its link: its state, its project's teams, last update and link in one request; its text as for `notion`, while the source reads its project's documents as its turn does (`kinds.linear.reads_project`): a project item's own, or on a team or workspace source those of a project one of whose teams the source reads documents through, a private team only on a source that reads private teams outside the mirror; out of that reach it is `moved`, and `unknown` when its project has more teams than that request reads and none of those read is such a team; an archived document in reach on a team or workspace source, whose turn keeps it marked archived, is `present` with status `archived`. A project, a project update and a customer request have no reader | an issue trashed, not found, or archived on a source that retires archived issues; a document trashed or not found, or archived on a source of project items |
 | `notion` | a page's last edit, title and link; its blocks only when the text is asked for and the revision differs from the copy's                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | in the trash or not found                                                                                                                                    |
 | `gdrive` | a file's last change, name and link, a native document's text as above, and for a mirrored source the file's current permissions                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | trashed or not found                                                                                                                                         |
+| `github` | an issue at its `github://` address through the source's App installation, its redirect never followed, once the source's sync state holds GitHub's id of its repository and shows it readable as a turn reads it, else `no_access` with nothing sent: its state, `#<number> <title>`, link and revision as its turn stamps them in one request; its body and comments only when the text is asked for and the revision differs from the copy's; one transferred to another repository is `moved`, and a rename of its repository and a pull request, at its own address or at an issue's number, are `unknown`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | a 404 or 410                                                                                                                                                 |
 
 A not-found the kind's evidence does not confirm reads `unknown`, which answers
 `unavailable`, never `gone`: the evidence is the one the kind's sync removes a copy on,
 so a slack thread that may be below the oldest history Slack returns, whose copy the
 sync keeps, reads `unknown` too. A reader maps only its client's typed errors and logs
-nothing. The text is read after the state, in a call of its own: an error its client
-answers there, a text past the size bound included, keeps the state read and drops only
-the text. A connected account whose standing fails during the text call, or whose
-checkout expires, is no client error and still fails the read: `read_item.read_once`
-answers `credential` or `deadline`, which the fresh read answers as `unavailable` or
-`deadline`. The live plane imports the readers inside its functions.
+nothing, except the `github` reader, which also answers a sync state it cannot read as
+`unavailable` and logs at most one debug line naming the source and the outcome. The
+text is read after the state, in a call of its own: an error its client answers there, a
+text past the size bound included, keeps the state read and drops only the text. A
+connected account whose standing fails during the text call, or whose checkout expires,
+is no client error and still fails the read: `read_item.read_once` answers `credential`
+or `deadline`, which the fresh read answers as `unavailable` or `deadline`. The live
+plane imports the readers inside its functions.
 
 - **Who may read.** The caller's role on the source's namespace is read before the
   registry is read, so a namespace the caller may not read says nothing of its sources
@@ -1373,7 +1454,7 @@ no card
 ([rolling upgrades](rolling-upgrades.md#the-rules), rule 640).
 
 `loom.live_handles` is written only once every replica runs its migration
-(`machines.fleet_at_cached`), so until then a cut call answers its preview and `cut`
+(`instances.fleet_at_cached`), so until then a cut call answers its preview and `cut`
 with no `next`, and an earlier build's namespace or user erasure, which does not know
 the table, meets no row during a roll forward. A build before the request fields serves a
 request's `handle_ttl_s` as an unknown field, named in `ignored_args`, and refuses a page

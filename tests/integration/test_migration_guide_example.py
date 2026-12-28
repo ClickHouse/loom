@@ -8,6 +8,7 @@ Skips unless the server runs the fake model: the merge preview makes one model c
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 from datetime import UTC, datetime
@@ -17,7 +18,7 @@ from typing import Any
 import pytest
 
 from server.memory.domain.import_keys import IMPORT_KEY_PREFIX, import_key
-from tests.integration._consolidation import process_stores
+from tests.integration._consolidation import process_stores, same_authority
 from tests.integration._eventually import eventually
 from tests.integration._guide_commands import LoomCall, filled, printed_commands
 from tests.integration._migration_guide import (
@@ -79,6 +80,9 @@ async def test_the_worked_example_runs_as_printed(
     from server.core import pg
     from server.memory.app.pg_delivery import deliver_namespace
 
+    # Before anything is written: the preview publishes the rows from this process under
+    # the Postgres authority, which a server of the other authority would not read.
+    await same_authority(control_plane_url)
     world = guide_world(control_plane_url, mint_test_token)
     loom = LoomCall(world.base, world.token, monkeypatch, tmp_path, capsys)
     monkeypatch.chdir(tmp_path)
@@ -118,7 +122,11 @@ async def test_the_worked_example_runs_as_printed(
         clusters = _clusters(tmp_path / "clusters.json")
         return clusters if len(clusters) == 1 and len(clusters[0]["members"]) == 3 else None
 
-    async with process_stores(control_plane_url):
+    # Only the Postgres authority's delivery reads this process's stores.
+    stores: contextlib.AbstractAsyncContextManager[Any] = (
+        process_stores(control_plane_url) if pg.enabled() else contextlib.nullcontext()
+    )
+    async with stores:
         (cluster,) = await eventually(
             _previewed, max_wait=90, interval=2, description="one cluster of the three rows"
         )

@@ -2,11 +2,11 @@
 
 Each example lints under `helm lint --strict` and renders to manifests kubeconform
 accepts: the embedded one as one replica on a claim, replaced by `Recreate`, with no
-disruption budget; the Postgres one as two replicas under a budget of one; the delegation
-one as the Postgres one with the consent callback's port, a Service and an Ingress for it,
-and one NetworkPolicy ingress rule. The other two take no inbound traffic. Each refused
-value is refused with the values schema and, with it skipped, by the templates, which
-name why.
+disruption budget and its welcome file mounted beside the config; the Postgres one as
+two replicas under a budget of one; the delegation one as the Postgres one with the
+consent callback's port, a Service and an Ingress for it, and one NetworkPolicy ingress
+rule. The other two take no inbound traffic. Each refused value is refused with the
+values schema and, with it skipped, by the templates, which name why.
 
     python3 -IBu chat_app/tools/chart_check.py
 
@@ -58,6 +58,11 @@ REFUSALS = (
         ("config.delegation.enabled=true",),
         "config.delegation.enabled is set by the chart",
     ),
+    (
+        POSTGRES,
+        ("config.ui.home_markdown_file=/etc/loom-chat-app/home.md",),
+        "config.ui.home_markdown_file is set by the chart",
+    ),
 )
 
 
@@ -77,7 +82,7 @@ def kinds(rendered: str, kind: str) -> list[str]:
     return [doc for doc in documents(rendered) if f"\nkind: {kind}\n" in "\n" + doc + "\n"]
 
 
-def rendered_problems(values: Path, expected: dict[str, str | int]) -> list[str]:
+def rendered_problems(values: Path, expected: dict[str, str | int | bool]) -> list[str]:
     problems = []
     done = run("helm", "lint", "--strict", str(CHART), "-f", str(values))
     if done.returncode != 0:
@@ -107,6 +112,10 @@ def rendered_problems(values: Path, expected: dict[str, str | int]) -> list[str]
     )
     if inbound != (expected["inbound"],) * 2 + (bool(expected["inbound"]),) * 2:
         problems.append(f"{values.name}: Services, Ingresses, port, ingress rule: {inbound}")
+    # The welcome file is mounted only when the values hold one.
+    home = "\n              - {key: home.md, path: home.md}\n" in workload
+    if home != expected["home"] or home != ("\n  home.md: " in out):
+        problems.append(f"{values.name}: the welcome file mounted: {home}")
     schema = run("kubeconform", "-strict", "-summary", "-kubernetes-version", KUBERNETES, stdin=out)
     if schema.returncode != 0:
         problems.append(f"{values.name}: kubeconform: {schema.stdout}{schema.stderr}")
@@ -130,15 +139,36 @@ def refusal_problems(values: Path, sets: tuple[str, ...], said: str) -> list[str
 def main() -> int:
     problems = rendered_problems(
         EMBEDDED,
-        {"replicas": 1, "strategy": "Recreate", "budgets": 0, "claims": 1, "inbound": 0},
+        {
+            "replicas": 1,
+            "strategy": "Recreate",
+            "budgets": 0,
+            "claims": 1,
+            "inbound": 0,
+            "home": True,
+        },
     )
     problems += rendered_problems(
         POSTGRES,
-        {"replicas": 2, "strategy": "RollingUpdate", "budgets": 1, "claims": 0, "inbound": 0},
+        {
+            "replicas": 2,
+            "strategy": "RollingUpdate",
+            "budgets": 1,
+            "claims": 0,
+            "inbound": 0,
+            "home": False,
+        },
     )
     problems += rendered_problems(
         DELEGATION,
-        {"replicas": 2, "strategy": "RollingUpdate", "budgets": 1, "claims": 0, "inbound": 1},
+        {
+            "replicas": 2,
+            "strategy": "RollingUpdate",
+            "budgets": 1,
+            "claims": 0,
+            "inbound": 1,
+            "home": False,
+        },
     )
     for values, sets, said in REFUSALS:
         problems += refusal_problems(values, sets, said)

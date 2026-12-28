@@ -559,11 +559,14 @@ So a `commit_references` link from an issue to `github://acme/api/commit/<hash>`
 the pull request that holds that commit. A commit that several pull requests hold, as
 when a branch is opened again as a new pull request, resolves to the one that aliased it
 last; a derive that keeps an alias keeps the time it was first asserted. The commits
-past that bound are counted `commits_omitted` on the pull request's derivation. A read
-of the pull request's own links takes at most 64 of the addresses it is aliased by, its
-own among them, in key order. With the bound raised past 63, a link from an issue that
-names one of its commits, the merge and head commits included, shows on the issue but
-may not on the pull request.
+past that bound are counted `commits_omitted` on the pull request's derivation. A change
+of the bound derives no stored pull request again: each takes it at its next write. A
+commit the pull request is aliased by, such as its merge commit, gets no link from the
+pull request's own text, which would point at the pull request itself: it is counted
+`self_link`. A read of the pull request's own links takes at most 64 of the addresses it
+is aliased by, its own among them, in key order. With the bound raised past 63, a link
+from an issue that names one of its commits, the merge and head commits included, shows
+on the issue but may not on the pull request.
 
 ### Backport rules
 
@@ -600,17 +603,21 @@ earlier pull request's `backport_reference_invalid`; neither asserts a link. A r
 whose labels the pull request carries and whose pattern this server version cannot
 compile, as when a later version stored it, is counted `backport_rule_unloadable`; no
 later rule is tried, and the backport link the pull request holds stays as it is. A
-profile holds at most 16 rules. An apply or a dry run refuses a repeated name, a rule with no
-pattern, a `reference` that names a pattern the rule does not set, a pattern RE2
-refuses and a `reference` pattern without a group `n`, each as `backport_rule_invalid`
-with `field` naming the rule and its part (`profile.backports[2].title`), and backport
-rules on a source of another kind (`backports_kind`). An apply that stores backport
-rules waits until every server runs a version that derives them (503
-`rollout_incomplete`, retried after 30 seconds).
+profile holds at most 16 rules. A source's add, and an apply or a dry run that sends
+`backports`, refuses a repeated name, a rule with no pattern, a `reference` that names a
+pattern the rule does not set, a pattern RE2 refuses and a `reference` pattern without a
+group `n`, each as `backport_rule_invalid` with `field` naming the rule and its part
+(`profile.backports[2].title`). A change that does not send them leaves the stored rules
+unchecked, so a rule only a later version compiles does not hold back the source's other
+edits. Backport rules on a source of another kind are refused either way
+(`backports_kind`). An add that stores backport rules, and an apply or an update's dry
+run that changes them to a non-empty list, wait until every server runs a version that
+derives them (503 `rollout_incomplete`, retried after 30 seconds). An add's dry run does
+not wait.
 
 ## Preview, then apply
 
-A dry run checks the change and previews it on a stable sample of up to 200 of the
+A dry run checks the change and previews it on a sample of no more than 200 of the
 source's stored items that you can read, with nothing written: the rule ids it adds,
 removes and changes, the links each item would gain, keep with a new authority, trust
 entry or attributes, and lose (up to 50 items and 20 links of each), and the counts of
@@ -640,10 +647,12 @@ change still strips text and reads blocks over the whole stored text, so the pre
 list fewer strips and blocks than a write under the change gives, such as a block
 written as an HTML comment, with the links and facet values that block gives. A range
 check in a preview reads the highest number among the sampled items you can read. Of a
-mirrored source, the sample holds only the copies search and listing show you. A dry run
-leaves a [read receipt](../architecture/read-receipts.md) of each item it lists, as a
-read of the item would. Each listed item names its `source_class`, and over MCP what the
-preview quotes of a copied item (its title, matches and the text around them, keys,
+mirrored source, the sample is the first 200 copies your listing of the source shows
+you, newest written first; of any other source, a stable sample of up to 200 items you
+can read. An item written again or deleted while the dry run plans it is left out. A dry
+run leaves a [read receipt](../architecture/read-receipts.md) of each item it lists, as
+a read of the item would. Each listed item names its `source_class`, and over MCP what
+the preview quotes of a copied item (its title, matches and the text around them, keys,
 facet values, stripped passages and block authors) is fenced as the item's own text is
 ([provenance](../features/provenance.md#copied-text-reaching-a-model)). A writer of the
 namespace may preview a change, and a namespace administrator applies it. A refused rule
@@ -738,7 +747,7 @@ the change with a dry run and apply it with a new `version`; a shipped rule is n
 holding it inline, under its id, at a version above the shipped one. The admins' worklist
 lists each version that serves leads (`loom worklist --kind extractor_audit_due`), and
 `knowledge.source.list` shows each extractor's `serving`, `labels`, `lower_bound` and
-`labels_to_pass` to an administrator. `sample` and `label` take a person's own
+`labels_to_promote` to an administrator. `sample` and `label` take a person's own
 `loom login` session; an agent's or a service token gets 403 `person_only`. From a
 terminal, read the counts, draw five samples, and label one by the `sample_id` the draw
 answered:

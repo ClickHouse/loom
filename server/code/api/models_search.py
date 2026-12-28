@@ -128,6 +128,8 @@ class CodeSearchInput(
             "and omit it to start a new search."
         ),
     )
+    # A re-search clears the cursor but still serves the page at its verified offset.
+    _page_offset: int = PrivateAttr(default=0)
     # The caller's seen-set: unit ids not to serve again. Dropped from the
     # fused list before diversification on a computed search; skipped while
     # walking the pool on a continuation page.
@@ -144,6 +146,12 @@ class CodeSearchInput(
     # and serves the definitions it picks first, with `pick_confidence` in the reply and,
     # after a pick it is confident of, one sentence that states the cause (`pick_cause`).
     rerank: CodeSearchRerankName = Field(default="", json_schema_extra=MCP_HIDDEN)
+    # With builtin:pick, allow a clear location question to use matching source
+    # definitions in one file before calling the pick model. Off by default.
+    allow_source_pick: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # With builtin:pick, request the ranking and confidence without the separate
+    # call that explains the cause. Off by default.
+    omit_pick_cause: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Vocabulary bridge: one LLM hop proposes codebase identifiers for the
     # lexical leg (natural-language wording often misses the implementing
     # subsystem's vocabulary). Opt-in — adds ~500ms + one mini call.
@@ -157,11 +165,12 @@ class CodeSearchInput(
     # the normal range, and top hits expand toward their WHOLE FILE when
     # the budget is generous. "none": cards always — the survey mode; fetch
     # a body via code.symbol when one card wins.
+    # "preview": up to three files with verified opening lines, no paging or fanout.
     # None = the deployment default (settings.code_search_bodies_default).
-    bodies: Literal["auto", "none"] | None = Field(
+    bodies: Literal["auto", "none", "preview", "paths"] | None = Field(
         default=None,
-        description="auto includes source, none returns pointers. "
-        "Omitted: the deployment default over HTTP, places over MCP.",
+        description="paths or preview lines. "
+        "auto gives source, none cards. MCP defaults to places.",
     )
     # Chunk-kind prior override: None = code_search_kind_prior; "default" /
     # "flat" pick a table, "structural" applies only the phrasing rule, "functions_first"
@@ -273,6 +282,10 @@ class CodeSearchInput(
 
     @model_validator(mode="after")
     def _namespace_leads_the_list(self) -> CodeSearchInput:
+        if self.bodies in ("preview", "paths") and (
+            self.cursor or self.namespaces or self.repo_group.strip()
+        ):
+            raise ValueError(f"{self.bodies} needs one namespace and no cursor")
         self.namespaces = _lead_namespaces(self.namespace, self.namespaces)
         return self
 

@@ -182,6 +182,13 @@ docker compose -f compose.yaml -f retire-from-host.yaml run --rm --no-deps \
 for this one-off container only; the running `loom` service is not changed. Pass the same
 `-f` files the stack starts with, then `retire-from-host.yaml` last.
 
+A data-plane `loom` command run on the host, outside the containers, is a participant too,
+and a server in a container cannot prove it stopped. When one is killed before its shutdown
+finishes, a later such command on that host retires its row once its own work has returned:
+it spends up to 7 s retiring the rows it proves gone and leaves the rest to the commands
+after it. Run as root, it also retires the rows of killed Compose containers, with the same
+check as the override above. `loom participant retire` on that host retires one at once.
+
 After a reboot the command cannot verify the process and its row still blocks provider
 reconfiguration; see
 [where a stopped participant can be retired](../architecture/provider-reconfiguration.md#where-a-stopped-participant-can-be-retired).
@@ -191,4 +198,9 @@ or fence the exact runtime before the documented
 
 A stopped Loom replica is not a stopped ClickHouse replica. When a ClickHouse replica stops,
 `LoomReplicaDown` fires after 2 minutes, and its runbook covers the loss of the live replica
-before the stopped one returns ([LoomReplicaDown](alerts.md#loomreplicadown)).
+before the stopped one returns ([LoomReplicaDown](alerts.md#loomreplicadown)). While a
+ClickHouse replica is down or restarting, searches read no document vector index graph: each
+is cold until the replica answers and an index build pass has loaded the graph on it, and
+searches read each namespace's fallback meanwhile: its coded copy, through its clusters
+once they are verified, or the exact scan where its fallback says `exact`
+([warm-up and fallback](../features/document-vector-search.md#warm-up-and-fallback)).

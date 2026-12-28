@@ -12,7 +12,7 @@ and a model that wants the rest passes `brief: false`.
 
 `code.search` runs with the same body mode and token budget over MCP and HTTP:
 automatic bodies by default, with no token cap unless configured or supplied by the caller.
-The reply is then shaped as places unless the call asks for source
+The reply is then shaped as places unless the call asks for source, paths or a preview
 (`server.transport.code_lean`); the bodies the op read supply the matching lines, so
 for that reply the op runs without a budget and the call's bounds the places
 (`server.transport.mcp_call._validated_input`).
@@ -53,7 +53,7 @@ from typing import Any
 
 from server.code.api.models_symbol import EDIT_TEST_CONTEXT_LINES
 from server.core.read_envelope import Applied
-from server.operations.toolsets import resolve_toolset, toolset_parts
+from server.operations.toolsets import RECALL_TOOLSET, resolve_toolset, toolset_parts
 
 MCP_DEFAULT_ARGUMENTS: dict[str, dict[str, Any]] = {
     "code.index_status": {"brief": True},
@@ -78,6 +78,16 @@ _CODING_ARGUMENT_DEFAULTS: dict[str, dict[str, Any]] = {
 
 
 def mcp_argument_defaults(op_name: str, toolset: str | None = None) -> dict[str, Any]:
+    if op_name == "search.query":
+        from server.settings import settings
+
+        if resolve_toolset(toolset, settings.mcp_toolset) == RECALL_TOOLSET:
+            return {
+                "top_k": 3,
+                "sections": ["memory"],
+                "namespace_scope": "this",
+                "bodies": "excerpt",
+            }
     defaults = MCP_DEFAULT_ARGUMENTS.get(op_name, {})
     coding_defaults = _CODING_ARGUMENT_DEFAULTS.get(op_name)
     if coding_defaults:

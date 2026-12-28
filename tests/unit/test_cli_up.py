@@ -822,8 +822,12 @@ def test_snippets_carry_the_identity_tuple() -> None:
         "agent": "quickstart",
         "memory_key": "deploy_window",
         "value": "Tue and Thu only; never Friday.",
+        "labels": [],
     }
     assert "Authorization" in up._curl_snippet("http://h:1", "dev", "local", with_token=True)
+    # The minted token is a bot's: its first write declares content from outside Loom.
+    sdk = up._sdk_snippet("http://h:1", "dev", "local", with_token=True)
+    assert "labels=[])" in sdk and 'api_key=os.environ["LOOM_API_KEY"]' in sdk
 
 
 def test_a_mint_that_never_answers_is_an_error_not_a_hang(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -17,7 +17,7 @@ type Answer = Record<string, unknown> | [number, unknown];
 let answers: Answer[];
 const fetchMock = vi.fn(async (path: string, _init: { body: string }) => {
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
-  if (path !== UPDATE) return json({ detail: { code: "NOT_FOUND", message: "unknown" } }, 404);
+  if (path !== UPDATE) return json({ detail: { code: "UNKNOWN_OP", message: "no such operation" } }, 404);
   const next = answers.shift() ?? { name: "handbook" };
   return Array.isArray(next) ? json({ detail: next[1] }, next[0]) : json(next);
 });

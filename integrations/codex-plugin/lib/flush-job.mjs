@@ -1,14 +1,18 @@
-// Detached delivery. A write the host must not wait for (a conversation
-// append that embeds server-side, a brief revision that runs a model) is
-// written to a job file and handed to hooks/loom-flush.mjs, spawned detached
-// and unref'd: the hook exits at once and the flusher outlives it.
+// Detached delivery. A write the host must not wait for (a Stop's
+// conversation appends, sent one at a time; a brief revision that runs a
+// model) is written to a job file and handed to hooks/loom-flush.mjs, spawned
+// detached and unref'd: the hook exits at once and the flusher outlives it.
 //
 // Job shapes (the flusher's contract):
 //   { appends: [<conversation.append body>], cursorPath, advanceTo }
 //       sent one at a time, in transcript order (appendInOrder); the flusher
-//       moves the cursor to advanceTo only when every append landed
+//       moves the cursor to advanceTo only when every append landed or was
+//       refused for good (turnRefused, passed over with the later turns still
+//       sent), or the server refused them for want of a run (below)
 //   { posts: [{ op, body, headers? }] }
-//       any wire op, no cursor; `headers` are added to that request alone
+//       any wire op, no cursor; `headers` are added to that request alone. With
+//       no cursor to put back (a session's last window), a post the server
+//       refused for now (retryAfterMs) goes again after the wait it names
 //   { posts, cursorPath, advanceTo, rollbackTo, lease?, notice?, report? }
 //       the sender already moved the cursor. A post the server refused or
 //       never got restores rollbackTo; one whose outcome is unknown keeps the
@@ -21,6 +25,16 @@
 //       posted deferred, behind it (savePending), and once the cursor is
 //       settled, the flusher learns what the save kept and writes that there
 //       too (runReport).
+//   any of these with derivation ({session_id, cause, why?}, derivationOf)
+//       the session whose writes these are and why a body that cites no run
+//       cites none (runCitation, lib/run-citation.mjs). Every post and append goes
+//       through sendCited (appends through appendCited, as the conversation
+//       hook's own sends do when no flusher starts): one whose cited run the
+//       server has no record of (`derivation_unknown`) goes once more without
+//       it, and one the server refuses for want of a run
+//       (`derivation_required` naming label_person_writes) is final in every
+//       job: its cursor is moved past it (no rollback; appends advance) and it
+//       is never resent. With `derivation` both are noted for the session.
 //
 // hooks/loom-record.mjs hands a whole hook payload to a detached copy of
 // itself the same way (spawnDetached). That file is not a flusher job: the
@@ -36,8 +50,10 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { automaticPerItemSetting } from "./automatic-reads.mjs";
 import { releaseLease } from "./cursor-lease.mjs";
-import { redactSecrets } from "./loom-client.mjs";
+import { loomConfig, redactSecrets } from "./loom-client.mjs";
+import { sendCited } from "./run-citation.mjs";
 import {
   LIST_POLL_MS,
   ORDER_WINDOW_MS,
@@ -45,6 +61,8 @@ import {
   REPORT_REQUEST_MS,
   STATUS_POLL_MS,
   appendNotice,
+  asideKeys,
+  keptHomes,
   keptOf,
   queuedSince,
   readNoticeFile,
@@ -134,15 +152,55 @@ export async function appendInOrder(appends, post, startBy = Infinity) {
   return replies;
 }
 
+/** A job's `derivation` (derivationOf) as sendCited takes it: the session and why its
+ *  bodies that cite no run cite none, {sid, noRun}. */
+function citingOf(derivation) {
+  const { session_id: sid = "", cause = "", why = "" } = derivation ?? {};
+  return { sid, noRun: { cause, why } };
+}
+
+// The 422 reasons that refuse one turn's append for good: a resend is refused again.
+const TURN_REFUSALS = new Set(["per_item_label_over_limit", "label_too_wide", "person_entry_user"]);
+
+/** Whether `res` refuses one turn for good: the server cannot store the label the
+ *  turn's item reads call for (422 TURN_REFUSALS), or the run those reads were
+ *  recorded under lost some (503 `derivation_pending` that is not retryable). */
+export function turnRefused(res) {
+  const detail = res?.body?.detail;
+  if (res?.status === 422) return detail?.code === "VALIDATION_FAILED" && TURN_REFUSALS.has(detail.reason);
+  return res?.status === 503 && detail?.reason === "derivation_pending" && detail.retryable === false;
+}
+
+/** appendInOrder with each append sent through sendCited (lib/run-citation.mjs) for the
+ *  session `derivation` names (derivationOf), `post(op, body)` answering a WireResult.
+ *  Resolves to {replies, refused}, `refused` when the server refused an append for want
+ *  of a run. A turn refused for good (turnRefused) is passed over, its reply
+ *  `{stored: false, reason}`, and the later turns are still sent. */
+export async function appendCited(appends, post, derivation, startBy = Infinity) {
+  const { sid, noRun } = citingOf(derivation);
+  let refused = false;
+  const replies = await appendInOrder(
+    appends,
+    async (op, body) => {
+      const answer = await sendCited(post, op, body, sid, noRun);
+      refused ||= answer.refused;
+      if (turnRefused(answer.res)) return { stored: false, reason: answer.res.body.detail.reason };
+      return bodyOf(answer.res);
+    },
+    startBy,
+  );
+  return { replies, refused };
+}
+
 /** @typedef {"ok"|"refused"|"unreached"|"unknown"} Outcome
  *  @typedef {{status: number, body: any, error?: string, code?: string}} WireResult */
 
 /** Failure codes of a request that never reached the server: a connect that
  *  failed (refused, or a host or network unreachable or down), a failed name
- *  lookup, a send the off-record gate held, no token, a post that threw
- *  before sending (an invalid endpoint), or a server URL or header Node
- *  refused before opening a connection (a base URL with no scheme, a header
- *  value with a newline or none). */
+ *  lookup, a send the off-record gate or the session rule held, no token, a
+ *  post that threw before sending (an invalid endpoint), or a server URL or
+ *  header Node refused before opening a connection (a base URL with no scheme,
+ *  a header value with a newline or none). */
 export const UNREACHED_CODES = new Set([
   "ECONNREFUSED",
   "ENOTFOUND",
@@ -152,6 +210,7 @@ export const UNREACHED_CODES = new Set([
   "ENETDOWN",
   "EHOSTDOWN",
   "OFF_RECORD",
+  "SESSION_PROTECTED",
   "NO_TOKEN",
   "CLIENT_ERROR",
   "ERR_INVALID_URL",
@@ -194,6 +253,28 @@ export function outcomeOf(res) {
   return UNREACHED_CODES.has(code) || TLS_FAILURE_RE.test(code) ? "unreached" : "unknown";
 }
 
+/** The wait (ms) before a request the server refused for now can pass: a 503 whose Loom
+ *  error body names `retry_after_s` and does not mark it final (`retryable: false`), such
+ *  as an earlier window still queued for the session (`windows_queued`), reads not yet
+ *  recorded (`derivation_pending`) or a rollout under way (`rollout_incomplete`); null for
+ *  any other answer. */
+export function retryAfterMs(res) {
+  const detail = res?.body?.detail;
+  const seconds = Number(detail?.retry_after_s);
+  return res?.status === 503 && detail?.retryable !== false && seconds > 0 ? seconds * 1000 : null;
+}
+
+/** `send(p)` again after each wait its answer names (retryAfterMs) that ends by
+ *  `resendBy` (epoch ms); resolves to the last answer. */
+async function resendRefused(send, p, { resendBy, now, sleep }) {
+  for (;;) {
+    const answer = await send(p);
+    const wait = retryAfterMs(answer.res);
+    if (wait === null || now() + wait > resendBy) return answer;
+    await sleep(wait);
+  }
+}
+
 /** The body of an `ok` answer, else null. */
 export function bodyOf(res) {
   return outcomeOf(res) === "ok" ? res.body : null;
@@ -207,6 +288,7 @@ export function reasonOf(res) {
   const code = String(res?.code ?? "");
   if (code === "NO_TOKEN") return "no Loom token";
   if (code === "OFF_RECORD") return "off the record";
+  if (code === "SESSION_PROTECTED") return "this session keeps nothing automatically";
   if (outcomeOf(res) === "unreached") return "could not reach the server";
   const status = Number(res?.status) || 0;
   if (status === 429) return "too many requests";
@@ -228,11 +310,21 @@ const isPathId = (v) => typeof v?.path === "string" && typeof v.id === "string";
  *   release(path, id)       — removes the job's cursor lease
  *   noteRecording(appends, replies) — what the replies said about recording
  *   appendsStartBy          — epoch ms after which no append starts
+ *   resendBy                — epoch ms by which a resend's wait must end (resendRefused)
  * Returns { postsOk, appendsOk, outcomes, results }: each post's Outcome and answer.
  */
 export async function runFlushJob(
   input,
-  { post, cursor, release = releaseLease, noteRecording = () => {}, appendsStartBy = Infinity },
+  {
+    post,
+    cursor,
+    release = releaseLease,
+    noteRecording = () => {},
+    appendsStartBy = Infinity,
+    resendBy = 0,
+    now = Date.now,
+    sleep = delay,
+  },
 ) {
   const job = input && typeof input === "object" ? input : {};
   const appends = Array.isArray(job.appends) ? job.appends : [];
@@ -240,9 +332,13 @@ export async function runFlushJob(
   // Extracted inline, a save would land before this session's earlier window
   // still in the queue, whose facts it may restate or update.
   if (posts.length && (await savePending(job, post))) posts[0].body.defer = true;
-  const results = (await Promise.allSettled(posts.map((p) => post(p.op, p.body, p.headers)))).map((r) =>
-    r.status === "fulfilled" ? r.value : CLIENT_ERROR,
-  );
+  const { sid, noRun } = citingOf(job.derivation);
+  const send = (p) => sendCited((op, body) => post(op, body, p.headers), p.op, p.body, sid, noRun);
+  // A job with no cursor has nothing to put back, so a refused post would be lost: one
+  // refused for now goes again once the server's wait is over.
+  const deliver = job.cursorPath ? send : (p) => resendRefused(send, p, { resendBy, now, sleep });
+  const sent = await Promise.allSettled(posts.map(deliver));
+  const results = sent.map((r) => (r.status === "fulfilled" ? r.value.res : CLIENT_ERROR));
   const outcomes = results.map(outcomeOf);
   const postsOk = outcomes.length > 0 && outcomes.every((o) => o === "ok");
   // A deferred window's queue id, for its save's report and for a later save
@@ -254,8 +350,9 @@ export async function runFlushJob(
   // A sender that moved its cursor ahead optimistically names rollbackTo: a
   // post the server refused or never got puts it back, unless a later job has
   // moved it on since. An unknown outcome keeps it, since the post may have
-  // been kept.
-  const rollback = outcomes.some((o) => o === "refused" || o === "unreached");
+  // been kept, and so does a refusal for want of a run, which a resend repeats.
+  const dropped = sent.some((r) => r.status === "fulfilled" && r.value.refused);
+  const rollback = !dropped && outcomes.some((o) => o === "refused" || o === "unreached");
   if (!appends.length && job.cursorPath && Number.isInteger(job.rollbackTo) && rollback) {
     if (cursor.read(job.cursorPath).trim() === String(job.advanceTo)) cursor.write(job.cursorPath, job.rollbackTo);
   }
@@ -264,12 +361,15 @@ export async function runFlushJob(
 
   let appendsOk = false;
   if (appends.length) {
-    const replies = await appendInOrder(appends, async (op, body) => bodyOf(await post(op, body)), appendsStartBy);
+    const { replies, refused } = await appendCited(appends, post, job.derivation, appendsStartBy);
     appendsOk = replies.length === appends.length;
     noteRecording(appends, replies);
-    // The cursor moves only when every turn landed; otherwise the next Stop
-    // re-reads and retries (msg_id makes a resend idempotent).
-    if (appendsOk && job.cursorPath && Number.isInteger(job.advanceTo)) cursor.write(job.cursorPath, job.advanceTo);
+    // The cursor moves only when every turn landed or was refused for good, or
+    // past turns refused for want of a run, which a resend repeats; otherwise
+    // the next Stop re-reads and retries (msg_id makes a resend idempotent).
+    if ((appendsOk || refused) && job.cursorPath && Number.isInteger(job.advanceTo)) {
+      cursor.write(job.cursorPath, job.advanceTo);
+    }
   }
   return { postsOk, appendsOk, outcomes, results };
 }
@@ -316,13 +416,19 @@ export async function queueStatus(post, report, queueIds, headers) {
   };
 }
 
-/** One memory.list of the rows a save inserted, the only rows its tag is on:
- *  keptOf's {n, proposed, titles, keys}, or null when the call failed. It
- *  reads the window's own identity, never "*": extracted rows carry the
- *  capture's session id, and a user_id the window did not send reads as the
- *  same default on both. Held rows are included, or the review line would
- *  never show. */
-export async function listSaved(post, report, headers) {
+// The user_id the server reads for a body that sends none.
+const NO_USER = "-";
+
+/** Lists the rows a save inserted, the only rows its `save:<id>` tag is on,
+ *  under the window's identity and, in parallel, under each other namespace and
+ *  user_id the write's `answer` names in `withheld.kept_in` (keptHomes).
+ *  Returns keptOf's fields with the answer's kept keys (asideKeys) counted, or
+ *  null when any list fails. The window's list never reads "*": extracted rows
+ *  carry the capture's session id, and a user_id the window did not send reads
+ *  as the same default on both. The server stores a kept row under its
+ *  person's user_id, and only a list sent with that user_id returns it. Held
+ *  rows are included, or the review line would never show. */
+export async function listSaved(post, report, headers, answer = null) {
   const body = {
     org: report.org,
     namespace: report.namespace,
@@ -334,8 +440,18 @@ export async function listSaved(post, report, headers) {
     limit: 50,
     preview_chars: 120,
   };
-  const out = bodyOf(await post("memory.list", body, headers, REPORT_REQUEST_MS).catch(() => null));
-  return Array.isArray(out?.entries) ? keptOf(out.entries) : null;
+  const user = report.user_id ?? NO_USER;
+  const homes = keptHomes(answer).filter((h) => h.namespace !== report.namespace || h.user_id !== user);
+  const outs = await Promise.all(
+    [body, ...homes.map((home) => ({ ...body, ...home }))].map(async (b) =>
+      bodyOf(await post("memory.list", b, headers, REPORT_REQUEST_MS).catch(() => null)),
+    ),
+  );
+  if (!outs.every((out) => Array.isArray(out?.entries))) return null;
+  return keptOf(
+    outs.flatMap((out) => out.entries),
+    asideKeys(answer),
+  );
 }
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -354,16 +470,24 @@ async function pollUntil(everyMs, deadline, { now, sleep }, poll) {
 /**
  * After the post of a save (`result`), learn what it kept and write its
  * outcome to the job's notices file:
- *   failed   the server refused the post or was never reached; `denied` for a 401 or 403
+ *   failed   the server refused the post or was never reached; `denied` for a 401 or a 403
+ *            other than `review_required`, which refuses the capture, not the token
  *   done     what the save's rows are: listed at once after an inline reply, or once a
  *            deferred batch is done (asked every STATUS_POLL_MS); after a post whose
  *            outcome is unknown, at the first list (every LIST_POLL_MS) that finds any,
  *            since the inline write lands as one bulk write
  *   unknown  none of that by `deadline`, a list that failed, or a failed batch, whose
  *            turns are in the queue, not after the cursor; a queue id the server lists
- *            as unknown ends the polling at once, since asking again changes nothing
+ *            as unknown ends the polling at once, since asking again changes nothing;
+ *            and a done batch whose list finds nothing while the lists read no per-item
+ *            row (`perItem` false): no write's answer names the rows that batch kept in
+ *            the person's own memories alone, which such a list leaves out
  */
-export async function runReport(job, result, { post, now = Date.now, sleep = delay, deadline }) {
+export async function runReport(
+  job,
+  result,
+  { post, now = Date.now, sleep = delay, deadline, perItem = automaticPerItemSetting(process.env, loomConfig()).value },
+) {
   const { report, notice } = job ?? {};
   if (!isPathId(notice) || typeof report?.id !== "string") return;
   const headers = job.posts?.[0]?.headers;
@@ -371,7 +495,9 @@ export async function runReport(job, result, { post, now = Date.now, sleep = del
   const clock = { now, sleep };
   const o = outcomeOf(result);
   if (o === "refused" || o === "unreached") {
-    const denied = o === "refused" && (result.status === 401 || result.status === 403);
+    const status = result.status;
+    const review = result.body?.detail?.reason === "review_required";
+    const denied = o === "refused" && (status === 401 || (status === 403 && !review));
     return write({ e: "failed", reason: reasonOf(result), ...(denied && { denied: true }) });
   }
   let listed = null;
@@ -390,6 +516,12 @@ export async function runReport(job, result, { post, now = Date.now, sleep = del
         return s?.done.length ? "done" : s?.failed.length || s?.unknown.length ? "failed" : undefined;
       }));
     if (status === "done") listed = await listSaved(post, report, headers);
-  } else listed = await listSaved(post, report, headers);
+    if (perItem === false && listed && !listed.n && !listed.proposed) listed = null;
+  } else {
+    // Rows kept in the person's own memories alone are named by the write's answer,
+    // which says where: the lists read per-item rows as the setting says, so they
+    // may leave them out.
+    listed = await listSaved(post, report, headers, result.body);
+  }
   write(listed ? { e: "done", ...listed } : { e: "unknown" });
 }

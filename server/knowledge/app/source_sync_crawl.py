@@ -13,7 +13,13 @@ from server.clients import gdrive
 from server.clients._checked_access import CheckedAccess
 from server.clients._vendor import VendorError
 from server.core.ch import sequential_reads, set_query_tag
-from server.knowledge.app import crawl_authority, document_removals, mirrors, private_sync
+from server.knowledge.app import (
+    crawl_authority,
+    document_removals,
+    mirror_readiness,
+    mirrors,
+    private_sync,
+)
 from server.knowledge.app import source_gdrive_items as items
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import source_sync_mirror as mirror_sync
@@ -167,6 +173,8 @@ async def turn(
         # next pass lists again.
         result.mark(sync.TurnMark.PASS_BOUND, bound=CUT_TIME)
         return result
+    except mirror_readiness.NotServing:
+        raise  # a wait for mirror readiness, no refused authority (`sync._sync_turn`)
     except VendorError as e:
         # A rate limit or refused credential reads as the folder turn reports it.
         sync.vendor_failure(result, e)

@@ -906,14 +906,14 @@ def _follow_lines(
 
 
 def held_lines(held: int, namespace: str, name: str, args: argparse.Namespace) -> list[str]:
-    """The copies Zoom deleted that Loom holds, more than it removes at once, and the
-    three commands out of the hold."""
+    """The copies (transcripts and summaries) of meetings Zoom deleted or trashed that Loom
+    holds, more than it removes at once, and the three commands out of the hold."""
     off = command(namespace, name, args, "--no-follow-store")
     check = command(namespace, name, args, "--check-store")
     on = command(namespace, name, args, "--follow-store", "--dry-run")
     return [
-        f"  Zoom deleted {_plural(held, 'copy', 'copies')} at once, more than Loom removes "
-        "on its own: none was removed.",
+        f"  Loom holds {_plural(held, 'copy', 'copies')} of meetings Zoom deleted or trashed, "
+        "more than it removes on its own: none was removed.",
         f"  To remove them, turn it off: {off}",
         f"  then check Zoom: {check}",
         f"  then turn it on again and confirm what the check found: {on}",

@@ -40,13 +40,17 @@ error line naming the check.
 1. Create the app from its manifest,
    `chat_app/loom_chat_app/adapters/slack/manifest.yaml`, in the platform's app
    settings ("from a manifest"). The manifest asks for exactly the scopes the adapter
-   uses: `app_mentions:read`, `channels:history`, `channels:read`, `chat:write`,
-   `groups:history`, `groups:read`, `im:history`, `im:read`, `mpim:read`,
-   `reactions:write`, `users:read` and `users:read.email`. It subscribes to direct
-   messages (`message.im`) and mentions of the app (`app_mention`), and turns on socket
-   mode, so the chat app opens an outbound connection and takes no inbound traffic from
-   the platform. An installed app gets a scope the manifest adds only once it is
-   installed again.
+   uses: `app_mentions:read`, `assistant:write`, `channels:history`, `channels:read`,
+   `chat:write`, `files:write` (an answer's chart images), `groups:history`,
+   `groups:read`, `im:history`, `im:read`, `mpim:read`, `reactions:write`, `users:read`
+   and `users:read.email`. It subscribes to direct messages (`message.im`), mentions of
+   the app (`app_mention`), a person stopping the app's session
+   (`agent_session_stopped`), opening the app's Home tab (`app_home_opened`) and starting
+   a conversation in the agent view (`assistant_thread_started`). It turns on the Home
+   tab, the agent view, interactivity for the Stop button, the answer's buttons and the
+   feedback dialog, and socket mode, so the chat app opens an outbound connection, and
+   the clicks come over it: the app takes no inbound traffic from the platform. An
+   installed app gets a scope the manifest adds only once it is installed again.
 2. Install the app to the workspace and copy its bot token.
 3. Create an app-level token with the `connections:write` scope, which opens the event
    connection.
@@ -62,7 +66,10 @@ couldn't check this conversation; please try again.", and each failed lookup log
 scope, such as `channels:history` or `groups:history`, readiness fails
 `missing_scope:<scope>` and every question, a mention in a channel included, gets the
 unavailable note. The earlier build runs on the wider install unchanged, since it only
-acknowledges the events it does not handle.
+acknowledges the events it does not handle. While replicas of the previous build still
+run, a Stop that reaches one of them, or that targets a turn one of them runs, is
+ignored, and the answer posts. A build that posts chart images needs `files:write`:
+install the app again from its manifest before you deploy it.
 
 ## Credentials
 
@@ -111,9 +118,9 @@ The [chart](../../chat_app/chart/README.md) in `chat_app/chart` runs the image
    ```
 
    `values.yaml` sets the image, `config` (the app's config file), the Secrets' names
-   and the egress: the resolvers, HTTPS to the platform's API and to Loom, and in
-   Postgres mode the database. `config` names the bot and the namespaces it was
-   registered on, the home namespace first:
+   and the egress: the resolvers, HTTPS to the platform's API, to its file upload host,
+   where chart images go, and to Loom, and in Postgres mode the database. `config`
+   names the bot and the namespaces it was registered on, the home namespace first:
 
    ```yaml
    config:
@@ -356,6 +363,260 @@ ui:
   window only the reaction. Neither is answered later.
 - A question over 20,000 characters reads "Your message is over 20,000 characters; send
   the relevant part."
+- A question that is only the app's mention reads "Write your question in the same
+  message as the mention." and Loom is not asked.
+
+## Follow-ups in a thread
+
+```yaml
+threads:
+  history_messages: 50
+  dm_message_cap: 50
+ui:
+  late_reply_after_s: 60
+  edit_window_s: 240
+```
+
+- A reply in a thread sends the thread's newest `history_messages` messages before it,
+  each labelled with who said it; 50, the most Loom takes, is also the most the config
+  accepts (`history_messages_over_cap` at load). The app reads the thread from the
+  platform for each question and keeps none of it.
+- In a direct conversation, the question after `dm_message_cap` (1 to 500) messages of
+  people in one thread reads "This chat is long; start a new chat to ask more." and
+  Loom is not asked; `loom.chat_app.dm_cap` counts them.
+- A question sent while the asker's earlier one in the thread is answered reads "I'll
+  answer this after the current question." and is answered after it.
+- An answer posted more than `late_reply_after_s` seconds (10 to 3,600) after its
+  question starts with how many messages were posted since, such as "3 messages were
+  posted since you asked." For a question asked by an edit, both count from the edit.
+- In a direct conversation every message asks, so an edit asks nothing more: an edit
+  that adds the app's mention within `edit_window_s` seconds (10 to 3,600) of sending
+  the message asks it only when the message itself never reached the app, and then
+  once. In a channel an edit asks nothing: the app subscribes to mentions there, and the
+  platform sends none for an edit.
+- An answer that goes to the asker's direct conversation starts with their question and
+  a link to it, and a reply under it there is a follow-up of that question.
+
+## What the asker sees while it answers
+
+```yaml
+ui:
+  stop_button: true
+  marks:
+    start: eyes
+    done: white_check_mark
+    failed: x
+```
+
+Once a question passes its checks it gets the `ui.marks.start` reaction, the platform
+shows the app working in the question's thread where it can, and a progress message in
+the thread names what the answer is doing, with a Stop button under `ui.stop_button`.
+When the answer goes to the asker alone, the reaction is all the conversation shows, and
+the progress message is in the asker's direct conversation with the app. When the turn
+ends, the progress message is deleted, the platform's working status cleared and the
+reaction replaced by `ui.marks.done` (answered or stopped) or `ui.marks.failed`. Since
+one reaction replaces another, the app refuses a config in which `ui.marks.start`,
+`done` and `failed` do not name three different reactions (`marks_not_distinct`).
+
+Each of these keys has its default, so the config may leave them out. A replica refuses
+a config naming a key its build does not know (`unknown_key`): set `ui.stop_button` or
+`ui.marks.start`, `done` or `failed` only once no replica of the previous build runs, as
+one restarting mid-rollout would refuse the config, and take them out of the config
+before rolling back to that build.
+
+Only the asker's Stop stops an answer: within 2 seconds the app posts "Stopped." and the
+answer is not posted. Anyone else's click gets "Only the person who asked can stop this
+answer.", which only they see. `loom.chat_app.stops{source,result}` counts the Stops,
+and `loom.chat_app.first_signal{surface}` the seconds from the app taking a question to
+its reaction.
+
+### A mark that stays
+
+A reaction, progress message or working status the platform refused to clear is tried
+again by a sweep on every replica, with a growing wait, for about two hours;
+`loom.chat_app.unsettled_marks{result}` counts each try. `abandoned` counts a turn whose
+signal the app gave up on: the platform kept refusing the call, so remove the reaction
+or the message by hand. A rise in `retry` with the `settle_failed` log lines' `error`
+names why, such as a missing scope after an upgrade (install the app again from the
+current manifest). `loom.chat_app.progress_updates_dropped` counts the progress updates
+the platform refused or asked the app to wait for; the answer itself never waits on
+them.
+
+## What an answer shows
+
+```yaml
+ui:
+  docs_base_url: https://docs.example.com/loom
+  dashboard_url: https://loom.example.com
+  show_statements: false
+  owner_line: true
+  cost_footer: false
+  help_pointer: "#help"
+```
+
+An answer's Markdown shows in the platform's own blocks, its tables as tables where the
+platform has them, in at most four messages. A longer answer leaves out the end of its
+text, says how many characters it left out and, with `ui.dashboard_url`, links to the
+answer's run in the dashboard; `loom.chat_app.renderer_omissions{kind="answer_cut"}`
+counts these. `kind="block_cut"` counts the messages whose text a platform block cut
+after the answer was split to fit, which drops text with no note: a value above zero is
+a bug in the splitter, worth reporting. A link in the answer stays a link only to the
+host of a source Loom verified, `ui.docs_base_url` or `ui.dashboard_url`; any other
+shows its address as code.
+
+Each source the answer cites and Loom verified gets a number in the text and a line
+under `Sources`:
+
+- `ui.docs_base_url`, such as `https://docs.example.com/loom`: a page of Loom's
+  documentation links to its page there. Empty, the default, shows it with no link.
+- `ui.dashboard_url`, such as `https://loom.example.com`: a document with no link of its
+  own links to its page in the dashboard's library. Empty, the default, shows "(no
+  link)".
+- `ui.show_statements`: a statement the answer ran shows as written, with a comment line
+  per document set it read. Off, the default, it shows as the sentence of what it
+  counted, such as `Counted documents mentioning "freeze" [2]`.
+- `ui.owner_line`: an answer that found nothing names who maintains what it drew on, the
+  steward of its first cited document or else of the home namespace, read with
+  `stewardship.get` acting for the asker. On by default; a read that fails or takes over
+  2 seconds shows "No one was notified." and logs `owner_line`.
+- `ui.cost_footer`: each answer ends with how long it took and what it cost. Off by
+  default.
+- `ui.help_pointer`: an answer that found nothing ends with "For help: `<pointer>`.".
+
+Both URLs must be http or https with no user name, query, fragment or white space, or
+the config is refused with `invalid_value`; a trailing `/` is dropped. A replica of the
+previous build refuses a config naming `ui.docs_base_url`, `ui.dashboard_url`,
+`ui.show_statements`, `ui.owner_line` or `ui.cost_footer` (`unknown_key`): set them only
+once no replica of that build runs, and take them out of the config before rolling back
+to it.
+
+### Charts, feedback and Delete
+
+```yaml
+charts:
+  enabled: true
+feedback:
+  enabled: true
+```
+
+- `charts.enabled`: each chart Loom drew for an answer posts right after it as an image,
+  drawn by the app from the chart's own values, with alt text that names the chart.
+  Off, each chart posts as a table of its first 20 rows. A chart the app cannot check,
+  draw within 5 seconds or upload posts its rows too, and a chart Loom left out adds a
+  line to the answer saying why. The app draws at most 8 series in one chart, one
+  colour each; a chart over more, which Loom allows while
+  `LOOM_ASSISTANT_CHART_MAX_SERIES` is above 8, posts as rows in chat and draws in the
+  dashboard. On by default.
+- `feedback.enabled`: an answer offers thumbs up and down. A vote is recorded in Loom
+  as the voter's label of the answer's run (`correct`; a thumbs-down records `unsure`
+  and opens a dialog offering `wrong` or `partly_correct` and a note), so it shows on
+  the run in the dashboard. Only a person the app maps to Loom may vote. On by default.
+
+Every answer carries Delete, which only the asker or a workspace admin may use: it
+deletes the answer's messages and its charts for everyone in the conversation. Once the
+turn's row passed `store.retention_days`, only an admin may, and only the clicked message
+goes.
+
+A vote that a Loom without labels cannot take is kept in the app's store instead: one
+value per run and voter, under the voter's platform member id, never a note, deleted
+after `store.retention_days` or by [`chat-app forget`](#erasure-requests).
+`loom.chat_app.answer_feedback{value}` counts the votes,
+`loom.chat_app.deletions{result}` the clicks on Delete, and
+`loom.chat_app.chart_fallbacks{reason}` the charts posted as rows: a rise in `upload`
+says the platform refuses or fails the app's uploads, or the egress does not reach its
+file upload host, which the log line `chart_upload_failed` then names as `unreachable`.
+A missing `files:write` shows instead as readiness failing with
+`missing_scope:files:write`, and no question is answered.
+
+## Commands and Home
+
+```yaml
+ui:
+  commands:
+    help: help
+    sources: sources
+    status: status
+  suggested_prompts:
+    - title: Deploys
+      message: When are deploys frozen?
+```
+
+A direct message that holds one command word alone, in any case, gets the app's own
+reply, with no model call. Like a question it passes every check first and counts
+against `limits.per_person`, and a replica that is not ready answers it with the
+unavailable note. A message with more text, or the word in a channel mention, is a
+question, and a direct conversation of several people refuses the word as it refuses a
+question. `loom.chat_app.answers{outcome="command"}` counts the commands, by command as
+the reason.
+
+- `help` replies with the welcome text, the command words that are on, and
+  `ui.help_pointer`.
+- `sources` lists the sources the asker can search, read with `knowledge.catalog` acting
+  for them: the first 20, each with the first sentence of its description, and how many
+  more, with the address in `ui.dashboard_url` when it is set. Under them it lists the
+  public channels the asker is in that wait for an admin's confirmation before Loom
+  reads them, with how many days each has waited, or no age when Loom did not record
+  when the wait began; a channel whose membership the platform does not answer is left
+  out until it does. A person Loom does not let read the home namespace has no source
+  to list.
+- `status` says "Answering normally.", "Answers are slow right now." while a question
+  has waited for a slot over half of `limits.queue_wait_s` or Loom refused a request of
+  the replica for want of room in the last 5 minutes, or "Answers are unavailable right
+  now.", then the namespaces the asker's sources are in. A follow-up waiting for the
+  asker's earlier answer in its thread is not waiting for a slot.
+
+A person Loom refuses to act for, revoked or deprovisioned, reads "Your account can't
+use this app." in reply to `sources` or `status`, as in reply to a question.
+
+Each word is one word of at most 32 characters, and `""` turns its command off; a word
+with a space is refused with `command_word_space`, and two commands with one word with
+`command_word_duplicate`.
+
+Opening the app's Home shows the welcome text and the person's sources as `sources`
+lists them; a person the app does not answer reads why instead, as a question of theirs
+would, and a replica that is not ready, or a catalogue Loom did not answer, says so. A
+bot gets no Home. `loom.chat_app.home_views{result}` counts the views: `published`,
+`refused`, `unavailable`, or `failed` when Loom or the platform did not answer. A Home
+whose person Loom could not confirm logs a `grant_check_failed` warning with the reason,
+since it is not tried again as a question is, and an error line when Loom refused the
+app's own setup, as a question does. A person starting a conversation with the app in the
+agent view gets `ui.suggested_prompts`, at most four, each a title of at most 40
+characters and a message of at most 300, and the welcome text, once per conversation.
+The prompts and the welcome ask Loom nothing.
+
+The welcome text is `ui.home_markdown_file`, read once at start: Markdown, UTF-8, at
+most 3,000 characters, its links kept. Without it the app says "Ask me about your
+organisation's sources. I answer with dated citations." The help command posts the text
+in one message with one line more, so it holds one block fewer than a message of the
+platform takes, 49 paragraphs, headings, lists, quotes and the like on the first
+platform, each within the platform's characters a block and all of them, with that
+line, within its characters a message (3,000 and 12,000 there), and at most one table, of
+at most 20 rows and 20 columns there. A file that cannot be read is refused with
+`home_markdown_unreadable`, a longer one, or one that does not fit one message, with
+`home_markdown_too_long`.
+
+With the chart, the values' `homeMarkdown` holds the text: the chart mounts it beside
+the config file, sets `ui.home_markdown_file` to it, and refuses a `config` that sets
+the key. A new text rolls the Pods.
+
+```yaml
+homeMarkdown: |
+  Ask me about the **handbook** and the runbooks. I answer with dated citations.
+```
+
+A replica of the previous build refuses a config naming `ui.commands`,
+`ui.suggested_prompts` or `ui.home_markdown_file` (`unknown_key`), and so the config the
+chart writes for `homeMarkdown`: set them only once no replica of that build runs, and
+take them out before rolling back to it.
+
+A replica keeps each person's sources for 10 minutes and never shows them to anyone
+else, so a source a person gains or loses, or a channel an admin confirms, shows within
+10 minutes. `chat-app forget` runs as a process of its own and cannot clear what a
+serving replica keeps: those views end within the same 10 minutes.
+
+The app needs `assistant:write` for the agent view: install the app again from the
+current manifest before the build rolls out ([the platform app](#the-platform-app)). A
+build whose install lacks it fails readiness with `missing_scope:assistant:write`.
 
 ## Checking what it posts
 
@@ -364,11 +625,13 @@ inventory, with the entry's example or the values given, and needs no credential
 network call:
 
 ```bash
-chat-app preview answer --adapter slack --var 'answer=Deploys freeze on Fridays [1].'
+chat-app preview answer --adapter slack --var 'answer=Deploys freeze on Fridays [doc:calendar.md].'
 chat-app --config /etc/loom-chat-app/config.yaml preview unmapped
 ```
 
 Without `--adapter` it uses the config's adapter. An unknown adapter, entry or var exits 1.
+The answer prints as `{"parts": [...]}`, one payload per message, its marker numbered
+against the example's one cited document.
 
 ## Readiness
 
@@ -454,9 +717,9 @@ again cannot change, such as `auth_invalid` when Loom refuses the app's token or
 bot's key.
 
 `loom.chat_app.refusals{reason}` counts the turns refused for their conversation, their
-person or a limit; a rise in `queue_wait` or `per_person` says the limits are too tight
-for the traffic, and `loom.chat_app.queued` with `loom.chat_app.in_flight` show how full
-the slots are. `loom.chat_app.audience_mismatch` counts answers not posted because Loom
+person, their question or a limit; a rise in `queue_wait` or `per_person` says the limits
+are too tight for the traffic, and `loom.chat_app.queued` with `loom.chat_app.in_flight`
+show how full the slots are. `loom.chat_app.audience_mismatch` counts answers not posted because Loom
 did not read them for the audience the app sent, as from a Loom too old to read one:
 upgrade Loom. `loom.chat_app.audience_map_fallback` counts answers in a mapped channel
 made under another rule.
@@ -477,7 +740,9 @@ chat-app --config /etc/loom-chat-app/config.yaml forget --person U0123456789
 ```
 
 It prints what it deleted, such as `forgot 3 turns, 0 feedback rows, 1 grant row and
-0 prompt rows`. The chat app keeps no question or answer. A delegation row names the
-person by email, and is stored under the member id that asked, which `forget` deletes it
-by, so its own rows are all there is to delete. Erasing what Loom holds for the person is
-a separate request to Loom.
+0 prompt rows`. A serving replica's copy of the person's sources is in its memory, which
+`forget` does not reach; it ends within 10 minutes
+([Commands and Home](#commands-and-home)). The chat app keeps no question or answer. A
+delegation row names the person by email, and is stored under the member id that asked,
+which `forget` deletes it by, so its own rows are all there is to delete. Erasing what
+Loom holds for the person is a separate request to Loom.

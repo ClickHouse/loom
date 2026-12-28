@@ -3142,6 +3142,17 @@ _RESERVED = ("acl-0123456789abcdef01234567", "crs-0123456789abcdef01234567", "te
             "BAD_STORE_SPEC",
             "'closes' is not registered",
         ),
+        # registered in every namespace by the seed, but written by decision lineage alone
+        (
+            {
+                "store_spec": {
+                    "read_namespaces": [READ_NS],
+                    "relations": {"references": "supersedes"},
+                }
+            },
+            "BAD_STORE_SPEC",
+            "'supersedes' is a decision relation",
+        ),
     ],
 )
 async def test_add_on_loom_refuses_what_it_cannot_bind(
@@ -3177,6 +3188,54 @@ async def test_add_on_loom_refuses_a_relation_a_read_namespace_derives(_cfg, mon
         await handle_tracker_source_add(_loom_input(store_spec=spec))
     assert refused.value.to_detail()["code"] == "BAD_STORE_SPEC"
     assert "loom.qa_sources" not in _cfg.inserted
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("relation", "says"),
+    [("depends_on", None), ("blocked_chain", "'blocked_chain' is a derived rule")],
+)
+async def test_a_binding_reads_the_relations_its_read_namespaces_inherit_from_the_org(
+    _cfg, monkeypatch, relation: str, says: str | None
+) -> None:
+    """Fails when the spec check reads each read namespace's own verbs over the seed
+    alone: a relation of the org layer, which every read namespace inherits, is refused as
+    registered in none, and an org derived rule passes as a stored relation. The read
+    namespace registers no verb of its own."""
+    from server.identity.app import namespace_kinds, namespace_ontology
+    from server.identity.store import ontology as ontology_store
+
+    rule = '{"path":[{"direction":"out","optional":false,"relation":"fixes"}],"project":""}'
+    verb = {"kind": "relation_verb", "status": "accepted", "attributes": "[]", "aliases": []}
+    org = [{**verb, "name": "depends_on"}, {**verb, "name": "blocked_chain", "derived_json": rule}]
+    stamp = ontology_store.OrgStamp(1, len(org))
+
+    async def read_relation_verbs(_org: str, _names: Any) -> tuple[list[Any], Any]:
+        return [], stamp
+
+    async def read_org_rows(_org: str, *, chars: int) -> tuple[list[Any], Any]:
+        return org, stamp
+
+    async def kind_map(_org: str, **_: Any) -> dict[str, str]:
+        return {}
+
+    real = namespace_ontology.load_relations_of
+    _loom_gates(monkeypatch)
+    # the real registry read, over the org layer's rows
+    monkeypatch.setattr(namespace_ontology, "load_relations_of", real)
+    monkeypatch.setattr(ontology_store, "read_relation_verbs", read_relation_verbs)
+    monkeypatch.setattr(ontology_store, "read_org_rows", read_org_rows)
+    monkeypatch.setattr(namespace_kinds, "kind_map", kind_map)
+    namespace_ontology._org_bases.pop(ORG, None)
+    spec = {"read_namespaces": [READ_NS], "relations": {"fixes": relation}}
+    if says is None:
+        out = await handle_tracker_source_add(_loom_input(store_spec=spec, dry_run=True))
+        assert out.dry_run and out.store_spec is not None
+        assert out.store_spec.relations == {"fixes": relation}
+        return
+    with pytest.raises(ValidationError, match=re.escape(says)) as refused:
+        await handle_tracker_source_add(_loom_input(store_spec=spec, dry_run=True))
+    assert refused.value.to_detail()["code"] == "BAD_STORE_SPEC"
 
 
 @pytest.mark.asyncio

@@ -20,7 +20,8 @@ COUNTED_KEYS: Final = 10_000
 
 
 async def guarded(org: str, namespaces: Collection[str]) -> set[str]:
-    """Which of `namespaces` have the protection on, each answer kept 30 seconds."""
+    """Which of `namespaces`, targets and never derived shadows, have the protection on,
+    each answer kept 30 seconds."""
     known = {n: _rules.get((org, n)) for n in namespaces}
     unread = [n for n, on in known.items() if on is None]
     if unread:

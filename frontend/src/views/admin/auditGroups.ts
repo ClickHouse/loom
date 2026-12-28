@@ -71,6 +71,10 @@ const ONTOLOGY_LABELS: Record<string, string> = {
   "namespace.register_ontology": "Term saved",
   "namespace.confirm_ontology": "Term confirmed",
   "namespace.set_inherited_ontology": "Inherited term changed",
+  "namespace.apply_ontology": "Vocabulary applied",
+  "org.register_ontology": "Org term saved",
+  "org.set_inherited_ontology": "Org inherited term changed",
+  "org.apply_ontology": "Org vocabulary applied",
 };
 /** A document check's timeline labels; an exclusion and a refused restore read by row. */
 const TIMELINE_LABELS: Record<string, string> = {
@@ -105,11 +109,20 @@ const RULES_LABELS: Record<string, string> = {
 const EXCLUDED = "Excluded from its source";
 const LET_BACK_IN = "Let back in";
 
-/** A plain label for an event type: a document or team vocabulary row's own label, else
- *  "memory.restore" reads "Memory restore", "knowledge.restore" "Document restore"; a type
- *  with no group is "Other event". */
+/** Every event type with a label of its own: the documents', the team vocabulary's and
+ *  governance.declassified. */
+const OWN_LABELS: Record<string, string> = {
+  ...ONTOLOGY_LABELS,
+  ...DOCUMENT_LABELS,
+  "governance.declassified": "Declassified",
+  "memory.disclosed": "Disclosed",
+};
+
+/** A plain label for an event type: a row's own label, else "memory.restore" reads "Memory
+ *  restore", "knowledge.restore" "Document restore"; a type with no group is "Other
+ *  event". */
 export function eventLabel(eventType: string): string {
-  const own = DOCUMENT_LABELS[eventType] ?? ONTOLOGY_LABELS[eventType];
+  const own = OWN_LABELS[eventType];
   if (own) return own;
   const dot = eventType.indexOf(".");
   if (dot <= 0) return "Other event";
@@ -255,6 +268,14 @@ function restorable(ts: string, now: number): string {
   return now <= until ? `; restorable until ${utcDate(new Date(until).toISOString())}.` : "; no longer restorable.";
 }
 
+/** Where a move's row says the document went. The row filed where the document was names
+ *  the place, blank for a reader who does not read it; the row filed where it went names no
+ *  other place. */
+function movedTo(row: Row, s: Record<string, unknown>): string {
+  if (!("to_namespace" in s)) return row.namespace || "";
+  return text(s["to_namespace"]) || "another namespace";
+}
+
 function sentence(
   row: Row,
   rows: readonly Row[],
@@ -293,7 +314,7 @@ function sentence(
     case HOLD_WAIT_FINISHED:
       return `An erasure that waited for a legal hold finished on ${at}.`;
     case MOVE:
-      return `Moved to ${text(s["to_namespace"]) || row.namespace || ""} on ${at} by ${who}.`;
+      return `Moved to ${movedTo(row, s)} on ${at} by ${who}.`;
     case RESTORE:
       return `Restored on ${at} by ${who}.`;
     case EXCLUDE:

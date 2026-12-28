@@ -1129,6 +1129,7 @@ def test_a_citation_into_the_restricted_namespace_is_unreadable_to_a_refused_pri
             "recheck": "",
             "text_sha256": "",
             "discussion": None,
+            "state": "unresolved",
         }
     ]
     assert out["reason_counts"] == {"unreadable": 1}

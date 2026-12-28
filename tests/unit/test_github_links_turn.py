@@ -236,6 +236,8 @@ def test_an_installation_that_cannot_read_pulls_is_never_asked_them(
     world: _World, hub: FakeGitHub
 ) -> None:
     _items(world, pulls=True)  # wanted, but the installation does not read them
+    # No history field either: a history is asked with the issue's first comment page.
+    world.sources = [dataclasses.replace(world.sources[0], kind_options={"issue_event_fields": []})]
     hub.issue(API, 3, updated=10)
     hub.issue(API, 4, updated=11, state="closed", state_reason="duplicate")
     hub.duplicate(API, 4, (API, 3), minute=20)

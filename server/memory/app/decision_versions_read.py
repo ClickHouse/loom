@@ -1,9 +1,10 @@
 """The version reader: every stored version of a decision key with its lineage edges, its
-texts, its people fields and the memory versions that hold its text, over the shipped
-reads (docs/architecture/decision-lineage.md, Versions and their sources).
+texts and statement, its people fields and the memory versions that hold its text, over
+the shipped reads (docs/architecture/decision-lineage.md, Versions and their sources).
 
-A key's versions are its writer's active and superseded records; its writer is the one
-whose record is active, so a key no active record holds answers none. A version's said
+A decision is one writer's at a key, and its versions are that writer's active and
+superseded records: each writer whose record of a key is active is answered on its own,
+under its decision key, and a writer with no active record answers none. A version's said
 time is its record's `valid_at`; versions are listed by said time (the write time of one
 that stores none), then write time, and the current version is the active record, as the
 key's record history answers it. Every statement runs as a decision statement
@@ -12,18 +13,21 @@ key's record history answers it. Every statement runs as a decision statement
 from __future__ import annotations
 
 import asyncio
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
-from datetime import datetime
 from typing import Any, Final
 
 from server.core.ch import decision_reads
 from server.core.datetimes import as_aware_utc
-from server.memory.app.decisions import parse_record_json
+from server.core.hashing import sha256_value
+from server.memory.app.decisions import has_outcome, parse_record_json
 from server.memory.domain import decision_versions
-from server.memory.domain.decision_people import People, read_people
+from server.memory.domain.decision_people import read_people
+from server.memory.domain.decision_rederive import states_nothing
 from server.memory.domain.decision_schema import SCHEMA_NAME
-from server.memory.domain.lineage import LineageEdge, MemoryKey, Quote
+from server.memory.domain.decision_statement import memory_value
+from server.memory.domain.decision_versions import EdgeRead, VersionRead
+from server.memory.domain.lineage import LineageEdge, MemoryKey
 from server.memory.domain.redaction_lineage import RecordStamp, Version, versions_of_records
 from server.memory.store import decision_proposals, decision_sources, records
 from server.memory.store.decision_proposals import Proposal
@@ -32,38 +36,6 @@ from server.memory.store.records import KindRecord
 # not a setting: the keys one round of reads binds
 KEYS_PAGE: Final = 1_000
 TEXT_FIELDS: Final = ("scenario", "reasoning", "outcome", "alternatives")
-
-
-@dataclass(frozen=True, slots=True)
-class EdgeRead:
-    doc_namespace: str
-    source_uri: str
-    origin: str
-    state: str
-    scope: str
-    stance: str
-    said_at: datetime | None
-    speaker: str
-    speaker_keys: tuple[str, ...]
-    quotes: tuple[Quote, ...]  # each with the version it supports, when tagged
-    record_ids: tuple[str, ...]  # () on an edge written before versions were tagged
-
-
-@dataclass(frozen=True, slots=True)
-class VersionRead:
-    version_id: str  # the record id
-    said_at: datetime | None
-    ingested_at: datetime
-    status: str  # active | superseded | pending (a proposal)
-    current: bool
-    texts: Mapping[str, str]  # scenario, reasoning, outcome, alternatives
-    people: People
-    edges: tuple[EdgeRead, ...]
-    # The memory row versions that hold its text; () for a version no row stated.
-    memory_versions: tuple[int, ...]
-    source_gone: bool = False
-    scrubbed: bool = False
-    proposal: bool = False  # a pending proposal, listed after the versions
 
 
 def _edge(e: LineageEdge) -> EdgeRead:
@@ -82,8 +54,23 @@ def _edge(e: LineageEdge) -> EdgeRead:
     )
 
 
-def _texts(record: Mapping[str, Any]) -> dict[str, str]:
+def record_texts(record: Mapping[str, Any]) -> dict[str, str]:
+    """The text fields of a decision's stored record, as a version reads them."""
     return {f: str(record.get(f) or "") for f in TEXT_FIELDS}
+
+
+def stated_value(record: Mapping[str, Any], held: Sequence[str], *, proposed: bool) -> str:
+    """A version's text as its memory row states it: `memory_value` of its whole record,
+    decided or proposed as the newest of the content hashes of its memory versions (`held`,
+    ascending) has it, since the stage rides the row's tag and not the record. A version no
+    row states takes the stage of the decision's live row (`proposed`). A version a
+    removal stripped states nothing ('') until its remaining sources state it again."""
+    if states_nothing(record):
+        return ""
+    decided, as_proposed = memory_value(dict(record)), memory_value(dict(record), proposed=True)
+    forms = {sha256_value(decided): decided, sha256_value(as_proposed): as_proposed}
+    live = as_proposed if proposed else decided
+    return next((forms[h] for h in reversed(held) if h in forms), live)
 
 
 def key_versions(
@@ -92,11 +79,14 @@ def key_versions(
     edges: Sequence[LineageEdge],
     history: Sequence[Version],
     first: Mapping[str, int],
+    *,
+    proposed: bool = False,
 ) -> list[VersionRead]:
     """One key's versions, oldest first: its writer's `held` records (active and
     superseded, as `records.kind_record_history` reads them), the `edges` of the key, the
-    key's memory `history` of that writer and each record's first version (`first`; its
-    stored one when the history holds none)."""
+    key's memory `history` of that writer, with each version's actor and content hash, and
+    each record's first version (`first`; its stored one when the history holds none).
+    `proposed`: the writer's live row is a proposed decision."""
     stamps = [
         decision_versions.VersionStamp(
             r.record_id, as_aware_utc(r.valid_at), as_aware_utc(r.created_at)
@@ -113,10 +103,12 @@ def key_versions(
         ],
     )
     by_id = {r.record_id: r for r in held}
+    by_version = {v.version: v for v in history}
     out = []
     for stamp in decision_versions.oldest_first(stamps):
         r = by_id[stamp.record_id]
         record = parse_record_json(r.record_json)
+        stated = held_versions.get(r.record_id, ())
         out.append(
             VersionRead(
                 version_id=r.record_id,
@@ -124,23 +116,30 @@ def key_versions(
                 ingested_at=stamp.ingested_at,
                 status=r.status,
                 current=r.record_id == current,
-                texts=_texts(record),
+                texts=record_texts(record),
                 people=read_people(record, writer_agent=writer_agent),
                 edges=tuple(
                     _edge(e)
                     for e in edges
                     if decision_versions.supports(e, r.record_id, active_id=active)
                 ),
-                memory_versions=held_versions.get(r.record_id, ()),
+                memory_versions=stated,
+                changed_by=by_version[stated[0]].actor if stated else "",
+                statement=stated_value(
+                    record, [by_version[v].content_sha256 for v in stated], proposed=proposed
+                ),
                 source_gone=bool(record.get("source_gone")),
                 scrubbed=bool(record.get("scrubbed")),
+                outcome_recorded=has_outcome(record),
+                rederived=bool(record.get("rederived_from")),
             )
         )
     return out
 
 
 def proposal_version(p: Proposal, writer_agent: str) -> VersionRead:
-    """A pending proposal as a version entry, with its source as its one edge."""
+    """A proposal as a version entry, its state as its status, with its source as its one
+    edge."""
     record = parse_record_json(p.record_json)
     return VersionRead(
         version_id=p.proposal_id,
@@ -148,7 +147,7 @@ def proposal_version(p: Proposal, writer_agent: str) -> VersionRead:
         ingested_at=p.created_at,
         status=p.state,
         current=False,
-        texts=_texts(record),
+        texts=record_texts(record),
         people=read_people(record, writer_agent=writer_agent),
         edges=(
             EdgeRead(
@@ -171,58 +170,86 @@ def proposal_version(p: Proposal, writer_agent: str) -> VersionRead:
 
 
 async def versions(
-    org: str, namespace: str, keys: Sequence[str], *, with_proposals: bool = False
-) -> dict[str, list[VersionRead]]:
-    """Every stored version of each of `keys` held by an active decision record, oldest
-    first, keys in batches of `KEYS_PAGE`; with `with_proposals`, the key's pending
-    proposals after them. A key with no active record is absent."""
-    out: dict[str, list[VersionRead]] = {}
+    org: str,
+    namespace: str,
+    keys: Sequence[str],
+    *,
+    with_proposals: bool = False,
+    with_edges: bool = True,
+    writer: tuple[str, str, str] | None = None,
+) -> dict[MemoryKey, list[VersionRead]]:
+    """Every stored version of the decisions of `keys` (memory keys), by decision key
+    (namespace, agent, user_id, session_id, memory key): one per writer holding an active
+    record of the key, oldest first, keys in batches of `KEYS_PAGE`; with
+    `with_proposals`, that writer's proposals after them, in any state, as a person erasure
+    judges them (a superseded one keeps its source's words). A writer with no active
+    record of the key is absent, and with `writer` (agent, user_id, session_id) every
+    other writer is too, its versions not read. Without `with_edges` the edges are not
+    read and no version names a source, for a caller that reads the versions' texts
+    alone."""
+    out: dict[MemoryKey, list[VersionRead]] = {}
     wanted = sorted(set(keys))
     with decision_reads():
         for start in range(0, len(wanted), KEYS_PAGE):
-            out |= await _page(org, namespace, wanted[start : start + KEYS_PAGE], with_proposals)
+            page = wanted[start : start + KEYS_PAGE]
+            out |= await _page(org, namespace, page, with_proposals, with_edges, writer)
     return out
 
 
-async def _pending(
+async def _proposals(
     org: str, namespace: str, keys: list[str], wanted: bool
 ) -> dict[str, list[Proposal]]:
-    return await decision_proposals.pending_of(org, namespace, keys) if wanted else {}
+    return await decision_proposals.stored_of(org, namespace, keys) if wanted else {}
+
+
+async def _edges(
+    org: str, named: list[MemoryKey], wanted: bool
+) -> dict[MemoryKey, list[LineageEdge]]:
+    return await decision_sources.edges_of_decisions(org, named) if wanted else {}
 
 
 async def _page(
-    org: str, namespace: str, keys: list[str], with_proposals: bool
-) -> dict[str, list[VersionRead]]:
-    writers = {
-        r.memory_key: r.identity
+    org: str,
+    namespace: str,
+    keys: list[str],
+    with_proposals: bool,
+    with_edges: bool,
+    writer: tuple[str, str, str] | None,
+) -> dict[MemoryKey, list[VersionRead]]:
+    active = [
+        r
         for r in await records.active_decision_records(org, namespace, keys)
-    }
-    if not writers:
+        if writer is None or r.identity == writer
+    ]
+    named: list[MemoryKey] = sorted({(namespace, *r.identity, r.memory_key) for r in active})
+    if not named:
         return {}
-    named = sorted(writers)
-    member: list[MemoryKey] = [(namespace, *writers[k], k) for k in named]
+    proposed_live = {(namespace, *r.identity, r.memory_key) for r in active if r.proposed}
+    held_keys = sorted({k[4] for k in named})
     held, edges, histories, first, proposals = await asyncio.gather(
-        records.kind_record_history(org, namespace, SCHEMA_NAME, [(k, *writers[k]) for k in named]),
-        decision_sources.edges_of_decisions(org, member),
-        records.writer_versions(org, namespace, [(*writers[k], k) for k in named]),
-        records.first_versions(org, namespace, SCHEMA_NAME, named),
-        _pending(org, namespace, named, with_proposals),
+        records.kind_record_history(org, namespace, SCHEMA_NAME, [(k[4], *k[1:4]) for k in named]),
+        _edges(org, named, with_edges),
+        records.writer_versions(org, namespace, [(*k[1:4], k[4]) for k in named]),
+        records.first_versions(org, namespace, SCHEMA_NAME, held_keys),
+        _proposals(org, namespace, held_keys, with_proposals),
     )
-    by_key: dict[str, list[KindRecord]] = {}
+    by_key: dict[MemoryKey, list[KindRecord]] = defaultdict(list)
     for r in held:
-        if r.identity == writers[r.memory_key]:
-            by_key.setdefault(r.memory_key, []).append(r)
-    out: dict[str, list[VersionRead]] = {}
+        by_key[(namespace, *r.identity, r.memory_key)].append(r)
+    proposed: dict[MemoryKey, list[Proposal]] = defaultdict(list)
+    for of_key in proposals.values():
+        for p in of_key:
+            proposed[p.key].append(p)
+    out: dict[MemoryKey, list[VersionRead]] = {}
     for k in named:
-        agent, user_id, session_id = writers[k]
+        _ns, agent, user_id, session_id, memory_key = k
         out[k] = key_versions(
             agent,
             by_key.get(k, []),
-            edges.get((namespace, agent, user_id, session_id, k), []),
-            histories.get(k, []),
+            edges.get(k, []),
+            histories.get((agent, user_id, session_id, memory_key), []),
             first,
+            proposed=k in proposed_live,
         )
-        out[k] += [
-            proposal_version(p, agent) for p in proposals.get(k, []) if p.key[1:4] == writers[k]
-        ]
+        out[k] += [proposal_version(p, agent) for p in proposed.get(k, [])]
     return out

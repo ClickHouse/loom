@@ -32,7 +32,9 @@ from server.cli import authority_switch, move_ch, move_pg
 from server.cli import deployment_move as dm
 from server.cli.move_ch import Column, MoveRefused, Partition, ServerAddress, Table
 from server.core import lite_command, moved_away, org_registry
-from server.core.paths import PG_MIGRATIONS_DIR
+from server.core.errors import SchemaPendingError
+from server.core.paths import MIGRATIONS_DIR, PG_MIGRATIONS_DIR
+from server.core.schema.status import created_tables
 from server.settings import settings
 from tests.unit.schema_ddl import columns, ddl, engine, schema_text, tables
 
@@ -2667,10 +2669,40 @@ def test_a_boot_refuses_stores_moved_away_from_and_names_where_they_went(
         monkeypatch.setattr(settings, "storage", storage)
         assert f"run {release} to serve" in str(asyncio.run(moved_away.moved_refusal(moved)))
     assert "`clickhouse-loom-lite --move --release-source" in lite
-    for serving in (_Moves(None), _Moves(Exception("Code: 60. Unknown table"))):
+
+    # A store from before the table's migration: ClickHouse has no such table, or the
+    # client's schema guard refuses the read.
+    def pending(migration: str) -> SchemaPendingError:
+        return SchemaPendingError(
+            "loom.deployment_moves is created by pending migration",
+            table="deployment_moves",
+            migration=migration,
+        )
+
+    before = pending(moved_away.CREATED_BY)
+    for serving in (_Moves(None), _Moves(Exception("Code: 60. Unknown table")), _Moves(before)):
         asyncio.run(boot.refuse_moved_away(serving))
+    # A later file that creates the table again can be pending over a moved store: refused.
+    with pytest.raises(SchemaPendingError):
+        asyncio.run(moved_away.moved_refusal(_Moves(pending("999_deployment_moves_key.sql"))))
     with pytest.raises(Exception, match="Code: 241"):
         asyncio.run(moved_away.moved_refusal(_Moves(Exception("Code: 241. Memory limit"))))
+
+
+def test_one_migration_creates_the_moves_table_the_boot_reads() -> None:
+    """The boot takes a pending `loom.deployment_moves` for a store never moved only when
+    the pending file is the one that creates it (`moved_away.CREATED_BY`). A file that
+    created it again would be pending over stores that hold the table, whose boot read the
+    client refuses and the check raises on: every boot over them would exit."""
+    creators = [
+        path.name
+        for path in sorted(MIGRATIONS_DIR.glob("*.sql"))
+        if "deployment_moves" in created_tables(path.name)
+    ]
+    assert creators == [moved_away.CREATED_BY], (
+        f"{creators}: make `moved_away.moved_refusal` read a store that holds the table "
+        "while a later file that creates it is pending, then list that file here"
+    )
 
 
 # ---- the scenario the gate seeds and verifies --------------------------------------------
@@ -2683,7 +2715,10 @@ class _Deployment(deployment_scenario.Api):
     is kept in its namespace's derived shadow, which a keyed read of the namespace reads
     and a listing or search does not, as for a reader who holds every namespace; with
     `labels` off, as on a release without labels, it is kept in the namespace; with
-    `serve_shadow` off, a keyed read does not find it there."""
+    `serve_shadow` off, a keyed read does not find it there. A memory written before the
+    deployment answered the caller a read or a write is refused unless it declares
+    `labels`, as a bot's write that declares nothing after reading nothing is; with
+    `labels` off it is kept."""
 
     def __init__(self) -> None:
         super().__init__("http://loom.test", "")
@@ -2695,6 +2730,8 @@ class _Deployment(deployment_scenario.Api):
         self.after: list[tuple[tuple[str, str], str, set[tuple[str, str]]]] = []
         self.labels = True
         self.serve_shadow = True
+        # Whether a read or a write has answered the caller, which its token's run records.
+        self.answered = False
         self._ids = itertools.count(1)
 
     def call(self, op: str, body: dict[str, Any], *, timeout: float = 60, run: str = "") -> Any:
@@ -2709,6 +2746,9 @@ class _Deployment(deployment_scenario.Api):
         if op == "memory.set" and body["memory_key"].startswith("after-"):
             self.after.append((scope, run, set(self.read_in_run.get(run, ()))))
         if op in ("memory.set", "memory.pin"):
+            if self.labels and not self.answered and body.get("labels") is None:
+                raise deployment_scenario.ApiError(op, 422, '{"reason": "derivation_required"}')
+            self.answered = True
             read = self.read_in_run.get(run, set()) if self.labels else set()
             names = sorted(n for o, n in read if (o, n) != scope)
             if names:
@@ -2722,6 +2762,7 @@ class _Deployment(deployment_scenario.Api):
             del self.memories[key]
             return {}
         if op in ("memory.get", "memory.history"):
+            self.answered = True
             shadow = (key[0], f"{key[1]}~derived", *key[2:])
             if self.serve_shadow and key not in self.memories and shadow in self.memories:
                 key = shadow
@@ -2731,6 +2772,7 @@ class _Deployment(deployment_scenario.Api):
             versions = row["versions"] if op == "memory.history" else row["versions"][-1:]
             return {"memory_id": row["memory_id"], "versions": versions}
         if op.endswith((".get", ".list", ".search")):
+            self.answered = True
             held = [r["versions"][-1] for k, r in self.memories.items() if k[:2] == scope]
             return {"results": [*held, *self.written.get(scope, [])]}
         self.written.setdefault(scope, []).append(body)
@@ -3057,7 +3099,8 @@ def test_the_gate_seeds_each_namespace_on_a_token_of_its_own(
 ) -> None:
     """A bot's write takes the label of what its token read: one token that seeded `team`
     would have its writes in `notes` stored in the shadow of `notes`, which a reader of
-    `notes` alone does not read."""
+    `notes` alone does not read, and the first facts of `notes`, which declare content
+    from outside Loom, refused."""
     from scripts.gates import deployment_moves
 
     ran: list[tuple[str, str, str]] = []
@@ -3112,6 +3155,41 @@ def test_the_gate_derives_a_memory_into_the_second_namespace_of_a_seed(
             "team",
         )
     ]
+
+
+@pytest.mark.parametrize("failing", ["create", "start"])
+def test_the_gate_removes_a_store_container_only_once_this_run_created_it(
+    monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    import subprocess
+
+    from scripts.gates import deployment_moves
+
+    calls: list[list[str]] = []
+
+    def run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        calls.append(cmd)
+        if cmd[:2] == ["docker", failing]:
+            raise subprocess.CalledProcessError(125, cmd)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(deployment_moves.subprocess, "run", run)
+    monkeypatch.setattr(deployment_moves, "_free_port", lambda: 18123)
+    stores = deployment_moves.Stores(keep=False)
+    with pytest.raises(subprocess.CalledProcessError):
+        stores.clickhouse("a")
+    stores.close()
+    name = f"loom-moves-{os.getpid()}-ch-a"
+    create = calls[0]
+    assert create[:2] == ["docker", "create"] and create[-1] == deployment_moves.CH_IMAGE
+    assert create[create.index("--name") + 1] == name
+    if failing == "create":
+        # The name is another container's: it is left alone.
+        assert calls == [create]
+    else:
+        # A start that fails, such as on a port taken since `_free_port`, leaves this run's
+        # container, removed with the others.
+        assert calls[1:] == [["docker", "start", name], ["docker", "rm", "-f", "-v", name]]
 
 
 def test_a_merged_org_is_checked_for_what_a_merge_carries_alone() -> None:

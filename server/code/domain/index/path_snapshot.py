@@ -63,6 +63,9 @@ LIVE_PATHS_PER_LINE = 2000
 
 _SHA40 = re.compile(r"[0-9a-f]{40}")
 _SHA64 = re.compile(r"[0-9a-f]{64}")
+# A stage or language family name: it names a state row (`stage_stamp_key`), so it holds
+# no `_`, and a stage named `lang_x` never names a family's row.
+_STAMP_NAME = re.compile(r"[a-z0-9]+")
 _LIVE_PATHS_LINE = re.compile(rb'\s*\{\s*"live_paths"\s*:')
 # How much of one side's value a mismatch sentence shows.
 _SHOWN_CHARS = 160
@@ -130,8 +133,9 @@ class PathsHeader(ClosedModel):
 
     @model_validator(mode="after")
     def _fits(self) -> Self:
-        """The commits are commit ids (they reach state rows and later git arguments),
-        and the header says one thing: a delta on its base, or a complete snapshot."""
+        """The commits are commit ids (they reach state rows and later git arguments), the
+        stages and families are names (they reach state row keys), and the header says one
+        thing: a delta on its base, or a complete snapshot."""
         if not _SHA40.fullmatch(self.commit_sha):
             raise ValueError("commit_sha must be 40 hex characters")
         for name in ("base_sha", "remote_head"):
@@ -144,6 +148,9 @@ class PathsHeader(ClosedModel):
                 raise ValueError("chain holds [40 hex characters, unix seconds] pairs")
         if self.chain and self.chain[0][0] != self.commit_sha:
             raise ValueError("chain starts at commit_sha")
+        for name in ("stage_stamps", "language_stamps"):
+            if not all(_STAMP_NAME.fullmatch(k) for k in getattr(self, name)):
+                raise ValueError(f"{name} keys are lower-case letters and digits")
         bounds = (
             ("stage_stamps", 64),
             ("language_stamps", 64),

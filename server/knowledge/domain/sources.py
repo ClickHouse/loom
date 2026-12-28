@@ -31,9 +31,11 @@ from pydantic import BaseModel
 
 from server.core import github_values
 from server.core.errors import BadConfigError, NotFoundError, ValidationError
+from server.core.listed_names import quoted_name
 from server.core.principals import READS_AS_LABEL, READS_AS_LABEL_RULE, READS_AS_MAX_LABELS
 from server.knowledge.domain import failures, recording_scope, source_probe_state
 from server.knowledge.domain.access_list import AccessList
+from server.knowledge.domain.native_proof import NATIVE_PROVEN
 from server.knowledge.domain.refusal_text import shown, unknown_keys
 from server.live.domain.cards import CARD_ROOT as LIVE_CARD_ROOT
 from server.settings import settings
@@ -232,6 +234,11 @@ NOTION_UNSHARE_MIGRATION = 384
 # kind's `board_rules` option. Either is written only once every live process runs it: an
 # older build refuses the item field on an update and keeps no proposal or board link.
 GITHUB_BOARDS_MIGRATION = 438
+# The migration whose build first writes an issue's field changes as event turns
+# (`discussion_turns.turn_kind`) and reads the `github` and `linear` kinds'
+# `issue_event_fields` option. Before every live process runs it, a turn reads no history
+# and the option is refused: an older build would write the event turns as messages.
+ISSUE_EVENTS_MIGRATION = 479
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
 MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract
@@ -345,6 +352,10 @@ SOURCE_METADATA_OWNERS = {
     REPO_DOCUMENTS_ACTOR: "the code index, from a repository's Markdown file",
     LIVE_CARDS_ACTOR: "a live source's schema cards",
 }
+# The writers whose documents are a source's, a repository's Markdown files or a live
+# source's schema cards: never a pushed set or an upload, though only a source's carry a
+# `source:` tag.
+SOURCE_ACTORS: Final = tuple(SOURCE_METADATA_OWNERS)
 
 # The sync state of a source lives in loom.code_index_state under this key, and in
 # Postgres mode in loom.cursors (`server/core/pg_cursors.py`) under this consumer.
@@ -376,6 +387,9 @@ DOCUMENT_MAPS = frozenset(
 # The sync state's end of a source's first full listing that completed, set once: a source
 # without it is still backfilling (mode advice demotes none such).
 FIRST_FULL_KEY = "first_full_at"
+# The sync state's list of the items a source's turns could not read, by name, which
+# `ops.incidents` names beside the failing source: a GitHub source's repositories.
+NO_ACCESS_KEY = "no_access"
 
 
 # The entity kind a source's identity stream records its users as, unless it names
@@ -385,6 +399,13 @@ DEFAULT_IDENTITY_KIND = "person"
 # `KnowledgeSource.access`: who a source's documents are shown to.
 NAMESPACE_ACCESS = "namespace"  # every reader of the namespace
 MIRRORED_ACCESS = "mirrored"  # a reader the store admits, from the namespace's mirror
+
+
+def mirror_capable(kind: str) -> bool:
+    """Whether a source of the native `kind` holding its own credential may be added with
+    MIRRORED_ACCESS: the release's conformance run proves the kind keeps each item's
+    permission list (`document_permissions`)."""
+    return "document_permissions" in NATIVE_PROVEN.get(kind, frozenset())
 
 
 @dataclass(frozen=True)
@@ -465,8 +486,9 @@ class KnowledgeSource:
     # The worker subject an administrator assigned the source to (`is_assigned`); '' on
     # every other row, and on one a build without the column rewrote.
     worker_subject: str = ""
-    # Whether the sync worker mines the source's documents for decisions (`mines`);
-    # stored only when off, so a row without the key reads on.
+    # The mining switch of a source this build serves (`mining.switch_of`); stored only
+    # when off, so a row without the key reads on. An assigned source's switch is its
+    # controls' `mining_json`, never this field.
     mine_decisions: bool = True
     # The repository id its documents are tagged `repo:<id>` with, so their names written
     # as code anchor there; '' none. Stored only when set.
@@ -522,6 +544,15 @@ class KnowledgeSource:
     # Where a group entry of the source's access lists finds its members
     # (`GroupEvidence`); stored in the row's options only when not the default.
     group_evidence: GroupEvidence = field(default_factory=GroupEvidence)
+    # `<kind>:<tenant id>`: the upstream tenant its own credential reads, as the kind
+    # reports it (`source_covering.shared_tenant`), '' while unknown; stored under
+    # TENANT_KEY in a native row's options only when known. A connected source keeps its
+    # tenant in its sync state instead (`source_covering.connected_tenant`).
+    tenant_key: str = ""
+    # Why an administrator keeps the source beside another registration of its tenant, at
+    # most DUPLICATE_REASON_CHARS; '' none. Stored under DUPLICATE_REASON in a native
+    # row's options only when set.
+    duplicate_reason: str = ""
     created_by: str = ""
     active: bool = True
     # On an inactive row: an admin asked for the source's documents to be retired.
@@ -546,7 +577,7 @@ class KnowledgeSource:
 def source_not_found(namespace: str, name: str) -> NotFoundError:
     """The 404 every source op answers for a source `namespace` does not hold."""
     return NotFoundError(
-        f"no document source {shown(name)} in {namespace!r}", code="SOURCE_NOT_FOUND"
+        f"no document source {shown(name)} in {quoted_name(namespace)}", code="SOURCE_NOT_FOUND"
     )
 
 
@@ -1592,18 +1623,6 @@ def retention_governed(src: KnowledgeSource) -> bool:
     return served(src) or (is_assigned(src) and src.access == NAMESPACE_ACCESS)
 
 
-def mines(src: KnowledgeSource) -> bool:
-    """Whether the sync worker mines `src`'s documents for decisions: a source this
-    build serves, with `mine_decisions` on, that is not rolling. A mirrored document is
-    shown only to the readers its list admits and a decision row to every reader of the
-    namespace, a source assigned to a worker subject is written by that subject's
-    uploads, and a decision would outlive a rolling source's copy: none is mined, whatever
-    the row holds."""
-    from server.knowledge.domain import rolling  # rolling imports this module
-
-    return served(src) and src.mine_decisions and rolling.rolling_of(src) is None
-
-
 def mirror_synced(src: KnowledgeSource) -> bool:
     """Whether the sync worker writes `src` into its namespace's mirror: a mirrored
     folder-store source, a person's connected page/project source, a chat source whose
@@ -1638,14 +1657,14 @@ def recording_mirrored(src: KnowledgeSource) -> bool:
 
 
 # The option that names who reads a kind's private containers' copies.
-_PRIVATE_OPTION = {"slack": "private_channels", "linear": "private_teams"}
+PRIVATE_OPTION = {"slack": "private_channels", "linear": "private_teams"}
 
 
 def private_access(kind: str, options: Mapping[str, Any]) -> str:
     """Who reads the copies of a Slack source's private channels or a tracker source's
     private teams, from its `private_channels` or `private_teams` option (`members` or
     `namespace`); '' for a source that reads none."""
-    key = _PRIVATE_OPTION.get(kind)
+    key = PRIVATE_OPTION.get(kind)
     private = options.get(key) if key else None
     return str(private.get("access") or "") if isinstance(private, Mapping) else ""
 
@@ -2022,6 +2041,33 @@ def recheck_after(options: Mapping[str, Any]) -> int:
     return value if type(value) is int and value > 0 else 0
 
 
+# The keys of a native source's stored options that hold its upstream tenant
+# (`KnowledgeSource.tenant_key`) and the reason it is kept beside another registration of
+# that tenant (`KnowledgeSource.duplicate_reason`), each written only when set. An older
+# build's rewrite of the row drops both: the tenant is asked again after the source's next
+# turn that ends ok, and a dropped reason is gone until it is recorded again.
+TENANT_KEY = "tenant_key"
+DUPLICATE_REASON = "duplicate_reason"
+DUPLICATE_REASON_CHARS = 200  # not a setting: a stored reason is a sentence, not a document
+# How a registration of a source's upstream in a namespace the caller does not read is
+# named, in the warning of an add and in inspect's overlaps.
+HIDDEN_REGISTRATION = "another registration (an org admin can see where)"
+
+
+def hidden_words(n: int) -> str:
+    """How `n` registrations in namespaces the caller does not read are named."""
+    if n == 1:
+        return HIDDEN_REGISTRATION
+    return f"{n} other registrations (an org admin can see where)"
+
+
+def text_option(options: Mapping[str, Any], key: str) -> str:
+    """A row's stored text option `key`, from its parsed options: '' when absent or not
+    text."""
+    value = options.get(key)
+    return value if isinstance(value, str) else ""
+
+
 # The key of a native source's stored options that pauses its sync; written only as true,
 # and only once every live process honours it (SOURCE_PAUSE_MIGRATION).
 PAUSED = "paused"
@@ -2192,6 +2238,9 @@ SYNC_FIELDS: dict[str, type] = {
     "too_large": int,
     "comments_cut": int,
     "comments_unread": int,
+    # A mirrored source's: the embedded parts with their own access, such as comments
+    # some readers of their file cannot open, the last turn's writes left out.
+    "parts_left_out": int,
     # A page store's: the blocks the pages the last turn wrote left out, by type.
     "skipped_blocks": dict,
     # What the secret screen did over the last turn's writes.
@@ -2561,8 +2610,8 @@ _MIRRORED_SYNC_SHOWN = frozenset(
         FIRST_FULL_KEY,
     }
 )
-# What the extraction leg records about documents that wait. With mining off none
-# waits and the leg leaves the source out, so the stored values describe nothing.
+# What a source's sync state records about documents waiting to be mined. With mining off
+# none waits, so the stored values describe nothing.
 _WAITING_TO_BE_MINED = frozenset({"pending_extract", "extract_error"})
 
 
@@ -2601,7 +2650,9 @@ def sync_shown_state(src: KnowledgeSource, state: dict[str, Any]) -> dict[str, A
     days = settings.knowledge_source_revoked_purge_days
     if (due := revoked_purge_at(shown.get("revoked_since"), days)) is not None:
         shown["revoked_purge_at"] = due.isoformat()
-    if not mines(src):
+    from server.knowledge.domain import mining  # mining imports this module
+
+    if not mining.served_mines(src):
         return {k: v for k, v in shown.items() if k not in _WAITING_TO_BE_MINED}
     return shown
 
@@ -2631,6 +2682,8 @@ __all__ = [
     "DERIVE_KEY_PREFIX",
     "DISABLED_ACTION",
     "DISCOVER_ORG_WIDE",
+    "DUPLICATE_REASON",
+    "DUPLICATE_REASON_CHARS",
     "DOCUMENTS_BEFORE_GATE",
     "DOCUMENT_MAPS",
     "EVIDENCE_MODES",
@@ -2640,17 +2693,19 @@ __all__ = [
     "GDRIVE_DEFAULT_INCLUDE",
     "GDRIVE_FORMATS",
     "GDRIVE_FORMATS_MIGRATION",
-    "GDRIVE_ROLLING_MIGRATION",
     "GDRIVE_MEDIA_KINDS",
     "GDRIVE_MIME_TYPES",
+    "GDRIVE_ROLLING_MIGRATION",
     "GITHUB_BOARDS_MIGRATION",
     "GITHUB_SOURCE_MIGRATION",
     "GROUP_EVIDENCE",
+    "HIDDEN_REGISTRATION",
     "IDENTITY_KIND",
     "IDENTITY_KIND_PATTERN",
     "IDENTITY_STREAM",
     "IDS_STATUSES",
     "IGNORE_LISTS",
+    "ISSUE_EVENTS_MIGRATION",
     "ITEM_FIELDS",
     "KINDS",
     "KIND_OPTIONS_MIGRATION",
@@ -2682,6 +2737,7 @@ __all__ = [
     "MAX_WORKSPACES",
     "MIRRORED_ACCESS",
     "NAMESPACE_ACCESS",
+    "NO_ACCESS_KEY",
     "NOTION_EXCLUSIONS",
     "NOTION_UNSHARE_MIGRATION",
     "NOTION_WORKSPACE_MIGRATION",
@@ -2695,6 +2751,7 @@ __all__ = [
     "POLICY_SOURCE_PERMISSION_CHECKED",
     "POLICY_UNAVAILABLE",
     "PRIVATE_CHANNEL_ID_RE",
+    "PRIVATE_OPTION",
     "PULLS_STATUSES",
     "READS_AS",
     "READS_AS_MAX_CHARS",
@@ -2716,6 +2773,7 @@ __all__ = [
     "SLACK_NAME_RULES_MIGRATION",
     "SLACK_PRIVATE_MIGRATION",
     "SLACK_SOURCE_MIGRATION",
+    "SOURCE_ACTORS",
     "SOURCE_KEY_FIELDS",
     "SOURCE_PAUSE_MIGRATION",
     "STATE_KEY_PREFIX",
@@ -2723,6 +2781,7 @@ __all__ = [
     "SYNC_STATE_CONSUMER",
     "SYNC_STATE_COPY",
     "SYNC_WORKER_ACTOR",
+    "TENANT_KEY",
     "TIER_MIGRATION",
     "TRACKER_ID_RE",
     "UPSTREAM_DISABLED",
@@ -2757,6 +2816,7 @@ __all__ = [
     "group_evidence_value",
     "group_of",
     "has_home",
+    "hidden_words",
     "home",
     "id_list_config",
     "identity_options",
@@ -2778,7 +2838,7 @@ __all__ = [
     "media_kind_of",
     "meeting_id_of",
     "max_items",
-    "mines",
+    "mirror_capable",
     "mirror_synced",
     "mirror_uri",
     "mirror_uri_suffix",
@@ -2832,6 +2892,7 @@ __all__ = [
     "sync_shown_state",
     "takes_later_matches",
     "takes_recheck",
+    "text_option",
     "turn_mapped",
     "unique_items",
     "unknown_keys",

@@ -4,11 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { axeViolations } from "../test/axe";
 import { useStore } from "../lib/state";
 import { useDock } from "../lib/assistantDock";
-import type { ChatHandlers, ChatMessage } from "../api/assistantChat";
-import { ask, newConversation, resetChat, useChat } from "../views/assistant/chatStore";
+import { type ChatHandlers, type ChatMessage, type SetRead, decisionHistoryOf } from "../api/assistantChat";
+import { adoptOwner, ask, newConversation, ownerOf, resetChat, setChosen, useChat } from "../views/assistant/chatStore";
 import { ApiError } from "../lib/errors";
 import { AssistantLauncher } from "../layout/AssistantLauncher";
 import { searchMemory } from "../api";
+import { decisionLines, historyCitations } from "../test/decisionLines";
 import { HeaderSearch } from "./HeaderSearch";
 
 // The header search answers a question in place: its 'Ask AI about "<text>"' option asks
@@ -40,6 +41,8 @@ const chats = vi.hoisted(
       namespace: string;
       messages: ChatMessage[];
       on: ChatHandlers;
+      namespaces: string[] | undefined;
+      clarify: boolean | undefined;
       end: () => void;
       fail: (e: unknown) => void;
     }>,
@@ -49,8 +52,16 @@ vi.mock("../api/assistantChat", async (importOriginal) => {
   return {
     ...actual,
     streamAssistantChat: vi.fn(
-      (namespace: string, messages: ChatMessage[], on: ChatHandlers) =>
-        new Promise<void>((end, fail) => chats.push({ namespace, messages, on, end, fail })),
+      (
+        namespace: string,
+        messages: ChatMessage[],
+        on: ChatHandlers,
+        _signal: AbortSignal,
+        opts: { namespaces?: string[]; clarify?: boolean } = {},
+      ) =>
+        new Promise<void>((end, fail) =>
+          chats.push({ namespace, messages, on, namespaces: opts.namespaces, clarify: opts.clarify, end, fail }),
+        ),
     ),
   };
 });
@@ -63,11 +74,19 @@ const panelViolations = async () =>
     (v) => !v.startsWith("region "),
   );
 
+/** The decision lines every client shows (null in a frontend-only checkout). */
+const lines = await decisionLines();
+
 /** The scope of an answer that made no search. */
 const NO_SCOPE = { searched: [], coverage: [], wrappedUp: false, notChecked: [] };
 
-/** The chat request answered: `text`, a supported label for one found source, the end. */
-async function answer(text: string) {
+/** What a current server says it read of a search question's set, which sends none, on a
+ *  namespace with no default set: the namespace alone. */
+const readHome = (namespace: string): SetRead => ({ read: [namespace], unread: 0 });
+
+/** The chat request answered: `text`, a supported label for one found source, what it read
+ *  of its namespace set (`set`; the namespace alone by default), the end. */
+async function answer(text: string, set?: SetRead) {
   await waitFor(() => expect(chats).toHaveLength(1));
   const c = chats[0];
   await act(async () => {
@@ -94,6 +113,9 @@ async function answer(text: string) {
         listed: true,
       },
       NO_SCOPE,
+      null,
+      set ?? readHome(c.namespace),
+      [],
     );
     c.end();
   });
@@ -212,6 +234,8 @@ describe("the search's answer card", () => {
     expect(chats[0].messages).toEqual([
       { role: "user", content: "Context: Memories page\n\nhow often are invoices sent?" },
     ]);
+    // The card has no buttons for choices, so its answer never asks which reading is meant.
+    expect(chats[0].clarify).toBe(false);
     expect(useDock.getState().working).toBe(true);
     await answer("Invoices go out **weekly**, on Fridays.");
     const card = screen.getByTestId("search-answer");
@@ -231,6 +255,25 @@ describe("the search's answer card", () => {
     expect(useDock.getState().unread).toBe(false);
     expect(useDock.getState().working).toBe(false);
     expect(chats).toHaveLength(1);
+    expect(await panelViolations()).toEqual([]);
+  });
+
+  it("reads the namespace's default set, whatever the panel's picker chose, and says what it left unread", async () => {
+    // The panel's picker chose a set for the header's namespace; the card shows no Reads chip.
+    act(() => {
+      adoptOwner(ownerOf(useStore.getState().whoami));
+      setChosen("team", ["team-public"]);
+    });
+    const user = userEvent.setup();
+    render(<HeaderSearch />);
+    await user.type(field(), "how often are invoices sent?");
+    await screen.findByRole("option", { name: 'Ask AI about "how often are invoices sent?"' });
+    await user.keyboard("{Enter}");
+    await answer("Weekly.", { read: ["team"], unread: 1 });
+    expect(chats[0].namespaces).toBeUndefined();
+    expect(screen.getByTestId("search-answer")).toHaveTextContent(
+      "Some namespaces in this answer's set were not read: you cannot read them, or they do not exist.",
+    );
     expect(await panelViolations()).toEqual([]);
   });
 
@@ -777,6 +820,9 @@ describe("the search's answer card", () => {
         [],
         { steps: [], cut: false, listed: true },
         NO_SCOPE,
+        null,
+        readHome(c.namespace),
+        [],
       );
       c.end();
     });
@@ -804,6 +850,9 @@ describe("the search's answer card", () => {
         [],
         { steps: [], cut: false, listed: true },
         NO_SCOPE,
+        null,
+        readHome(c.namespace),
+        [],
       );
       c.end();
     });
@@ -813,6 +862,43 @@ describe("the search's answer card", () => {
     const rows = within(screen.getByRole("list", { name: "Sources" })).getAllByRole("listitem");
     expect(rows.map((r) => r.textContent)).toEqual(["1. b", "a"]);
   });
+
+  it.skipIf(lines === null)(
+    "shows in the card the change history of a decision the answer cites two or more versions of",
+    async () => {
+      if (lines === null) return;
+      const user = userEvent.setup();
+      render(<HeaderSearch />);
+      await user.type(field(), "when did the launch date move");
+      await screen.findByRole("option", { name: 'Ask AI about "when did the launch date move"' });
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(chats).toHaveLength(1));
+      const c = chats[0];
+      const cited = historyCitations(lines);
+      await act(async () => {
+        c.on.onText(`It moved twice: ${cited.map((d) => d.text).join(", ")}.`);
+        c.on.onTextDone?.();
+        c.on.onCitations?.(
+          cited,
+          "supported",
+          [],
+          { steps: [], cut: false, listed: true },
+          NO_SCOPE,
+          null,
+          readHome(c.namespace),
+          decisionHistoryOf([lines.history]),
+        );
+        c.end();
+      });
+      // Read in the order they are cited, each citation's row is numbered by its place.
+      const history = within(screen.getByTestId("search-answer")).getByRole("list", { name: "Change history" });
+      expect(
+        within(history)
+          .getAllByRole("listitem")
+          .map((r) => r.textContent),
+      ).toEqual(lines.history.versions.map((v) => `${v.citation}. ${v.line}`));
+    },
+  );
 
   it("links a number only once its row shows: not while the sources are still checked", async () => {
     const user = userEvent.setup();
@@ -831,6 +917,9 @@ describe("the search's answer card", () => {
         [],
         { steps: [], cut: false, listed: true },
         NO_SCOPE,
+        null,
+        readHome(c.namespace),
+        [],
       );
     });
     // The check holds the answer's slot until its stream ends: no rows, so no link yet.
@@ -860,6 +949,10 @@ describe("the search's answer card", () => {
         [],
         { steps: [], cut: false, listed: true },
         NO_SCOPE,
+        null,
+        // Nor does it say what it read of a set.
+        { read: null, unread: 0 },
+        [],
       );
     });
     const text = screen.getByTestId("search-answer-text");

@@ -244,6 +244,14 @@ marker. A key can hold a row today in the namespace and one in its derived shado
 row a read with no time field serves, a served row before a newer one, under either
 memory authority.
 
+A row drawn from documents read through their own access lists ([which reads serve
+per-item content](../../architecture/access-lists.md#which-reads-serve-per-item-content))
+is served at another time as today under `include_per_item: true`, and under `false`
+never. Under `"own"`, a list at another time lists the ones the caller wrote, as today's
+list does, but a read by key and a search at another time serve none of them, the
+caller's own included: their statements judge a row by its label set alone, not by its
+writer.
+
 `memory.get_by_id` finds the id's namespace as a read with no time field does, so it
 leaves a soft-deleted namespace out: an id only such a namespace holds answers as one
 that never existed, and `memory.get` with the namespace and key reads it
@@ -510,7 +518,7 @@ measured; `rank_score` is the fusion's, and under `explain` its `score_component
 when the cap seated the key's newest version; `since`, `superseded_at` and `withheld`
 say what happened to the key afterwards.
 
-The answer's `coverage` has the shape described above, and three things are particular
+The answer's `coverage` has the shape described above, and four things are particular
 to a search:
 
 - `todays` is `["ranking", "vectors", "access"]`: the order is computed with today's
@@ -524,6 +532,11 @@ to a search:
   knowledge section answers for documents, and the block merges its entry. A read of
   the kind itself may answer at another level. The coverage sentence says that only
   this namespace was searched.
+- On `memory.search`, `legs` holds the `memory` leg, whose `vector` entry names the scan
+  the statement read, with `skipped` `version_resolved` for a scope whose graph serves a
+  search with no time field ([vector methods of memory
+  scopes](../../architecture/memory-architecture.md#vector-methods-of-memory-scopes)).
+  The memory section of `search.query` carries no such leg.
 - The gap `cut` means candidates ran out before `top_k` hits were found although more
   may match, or the query could not be embedded and the words leg answered alone
   (`degraded` names the provider). It is listed for the kind whose candidates may be
@@ -598,8 +611,9 @@ exactly is refused with `PAST_TIME_UNSUPPORTED`: `namespace_scope: "all_mine"`,
 `entity_filter`, a hard `category`, `quality_filter`, `min_similarity`,
 `min_body_chars` and `source_span_chars`, and on `search.query` `namespaces`, a
 `sections` list that names no section answering then, the literal filters
-(`contains`, `match: "all"`, `uri_prefix`), `expand` and, beside `as_of`, the document
-filters (`session_ids`, `source_classes`, `formats`, `block_types`).
+(`contains`, `match: "all"`, `uri_prefix`), `expand`, `citation_prior` and, beside
+`as_of`, the document filters (`session_ids`, `source_classes`, `formats`,
+`block_types`).
 `memory.search_trace` refuses a time field: it scores today's
 vectors.
 
@@ -818,8 +832,8 @@ document's original file.
   `include_superseded` `VALIDATION_FAILED`; a time after now `KNOWN_AS_OF_IN_FUTURE`;
   `as_of` `PAST_TIME_UNSUPPORTED`. A search at a time reads one namespace in relevance
   order: `namespaces`, `namespace_scope: "all_mine"`, `order: "recent"`, a `cursor`,
-  `live_sources`, `glossary`, `sources`, `kinds`, `date: "created"` and `expand` answer
-  `PAST_TIME_UNSUPPORTED`.
+  `live_sources`, `glossary`, `sources`, `kinds`, `date: "created"`, `expand` and
+  `citation_prior` answer `PAST_TIME_UNSUPPORTED`.
 
 A read at a time leaves the receipt today's read leaves and writes nothing else.
 `loom history document` and `loom history search --documents` print these answers with
@@ -980,7 +994,7 @@ sets "As recorded at" to the start of the history.
 | `PAST_TIME_UNSUPPORTED` | A time field on a search or an ask with an option [only today's state answers](#search-and-ask), and any time field on `memory.search_trace`.                                                                                                                                                                                                |
 | `PAST_TIME_UNSUPPORTED` | `known_as_of` on `skill.get` with `kind: "builtin"`.                                                                                                                                                                                                                                                                                         |
 | `AS_OF_AMBIGUOUS`       | `known_as_of` with a non-zero `revision` on `skill.get` or `namespace.guide_get`.                                                                                                                                                                                                                                                            |
-| `PAST_TIME_UNSUPPORTED` | `known_as_of` on `knowledge.search` with `namespaces`, `namespace_scope: "all_mine"`, `order: "recent"`, a `cursor`, `live_sources`, `glossary`, `sources`, `kinds`, `date: "created"` or `expand`.                                                                                                                                          |
+| `PAST_TIME_UNSUPPORTED` | `known_as_of` on `knowledge.search` with `namespaces`, `namespace_scope: "all_mine"`, `order: "recent"`, a `cursor`, `live_sources`, `glossary`, `sources`, `kinds`, `date: "created"`, `expand` or `citation_prior`.                                                                                                                        |
 | `PAST_TIME_UNSUPPORTED` | `lines` or `chars` on a `knowledge.get` at a past time that answers the passages of an earlier ingestion (`as_recorded: "identified"`).                                                                                                                                                                                                      |
 | `AS_OF_AMBIGUOUS`       | `known_as_of` with `revision` on `knowledge.get`.                                                                                                                                                                                                                                                                                            |
 | `AS_OF_AMBIGUOUS`       | `version` with `known_as_of` or `as_of`; `known_as_of` with `as_of_basis: "knowledge_time"`.                                                                                                                                                                                                                                                 |
@@ -1098,7 +1112,15 @@ while True:
 
 `loom history list --namespace <ns> --known-as-of <time>` prints a page with its
 coverage, `--all` follows the cursor to the end, and `--fail-incomplete` exits 3 when
-the answer has a gap.
+the answer has a gap. Of the keys drawn from documents read through their own access
+lists, a list lists those you wrote. `--include-per-item` sends `include_per_item: true`,
+which asks for every such key you may read, within each collection's `bulk_per_item`
+limit ([which reads serve per-item
+content](../../architecture/access-lists.md#which-reads-serve-per-item-content)). When
+an answer counts keys it left out for want of it, a line before the coverage sentence
+gives the count and names the flag: each page counts those of its own window, and
+`--all` adds the pages' counts up. When an answer names a collection limit that
+withheld such keys, a line names that limit.
 
 `search` and `ask` take `known_as_of`, `as_of` and `stated_dates_only`. The search
 result carries `coverage`, and each hit `matched_on`, `recorded_at` and `since`:
@@ -1141,15 +1163,17 @@ no `clock`, the field a read of another time always sets:
 `PastTimeNotAnswered` in Python and TypeScript, `Loom::PastTimeNotAnswered` in Ruby,
 `Error::PastTimeNotAnswered` in Rust, and an error with code `PAST_TIME_NOT_ANSWERED` in
 Go, Java and .NET. A block without `clock` covers today: `search.query` answers one on
-every request. A server that does not read the time fields, such as an older build
-during a rolling upgrade, serves today's row and names the field in `ignored_args`; the
-check keeps that row from being read as the answer for the time asked. The error is
-retryable. `namespace.rollback` and `memory.search_trace`, whose answers have no
-`coverage` block, are not checked, and neither is `tracker.duplicate_check`, whose `as_of`
-is a string that is empty for now. The Java and .NET clients take the two time fields on their
-typed `get` and reach every other op through their generic call. The Python client
-applies the same check to `run.reliance` sent with `include_content`, `keys` or
-`request_id`, and to `run.list` sent with `served_key`.
+every request, and `memory.get`, `memory.get_by_id`, `memory.list`, `memory.history`,
+`memory.record.query` and `memory.record.history` on every read of the present. A server
+that does not read the time fields, such as an older build during a rolling upgrade,
+serves today's row and names the field in `ignored_args`; the check keeps that row from
+being read as the answer for the time asked. The error is retryable. `namespace.rollback`
+and `memory.search_trace`, whose answers have no `coverage` block, are not checked, and
+neither is `tracker.duplicate_check`, whose `as_of` is a string that is empty for now. The
+Java and .NET clients take the two time fields on their typed `get` and reach every other
+op through their generic call. The Python client applies the same check to `run.reliance`
+sent with `include_content`, `keys` or `request_id`, and to `run.list` sent with
+`served_key`.
 
 Search over another time is described in
 [validity time](./writing.md#validity-time-valid_at-and-valid_to); the version list of

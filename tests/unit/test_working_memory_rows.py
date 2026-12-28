@@ -126,7 +126,11 @@ async def test_an_append_keeps_the_label_of_its_head_and_cites_its_own_run(
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         return LabelScope(targets=targets, shadows={shadow: (set_id(entries),)})
 
+    async def no_items(org: str, shadow: str, label_set: int) -> tuple[int, tuple[Any, ...]]:
+        return 0, ()  # the shadow's set carries no item
+
     monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(wm.labels, "items_of_set", no_items)
     label = {
         "input_namespaces": entries,
         "label_set_id": set_id(entries),

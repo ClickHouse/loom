@@ -29,7 +29,7 @@ from pydantic_core.core_schema import ErrorType
 from server.auth import authz, machines
 from server.core import ch, governance_journal
 from server.core.ch import sequential_reads
-from server.core.errors import BadConfigError, NotFoundError, OverloadedError, ValidationError
+from server.core.errors import BadConfigError, OverloadedError, ValidationError
 from server.core.listed_names import quoted_name
 from server.core.naming import fits_namespace
 from server.identity.app.namespace_lifecycle import reach_of
@@ -821,18 +821,18 @@ async def update_card(
         # Before any read: an agent, or any call not over HTTP, attests nothing.
         document_rules.require_person("mailbox_attestation")
     await _require_card_admin(input.org, input.namespace)
-    await require_cards_fleet(sent)
     if mail:
+        # First: the mail migration is later than both migrations the card gate waits for,
+        # so a fleet behind either is behind it too, and this refusal says the call stored
+        # nothing.
         await mail_guard.require_fleet()
+    await require_cards_fleet(sent)
     advice = check_card(sent, origins=await origins_for(src, linked_hosts(sent)))
     async with sources_lease(input.org, input.namespace):
         with sequential_reads():
             live = await store.get_source(input.org, input.namespace, src.name)
         if live is None or live.source_id != src.source_id:
-            raise NotFoundError(
-                f"no document source {domain.shown(src.name)} in {quoted_name(input.namespace)}",
-                code="SOURCE_NOT_FOUND",
-            )
+            raise domain.source_not_found(input.namespace, src.name)
         stored = await _stored_card(live.org, live.namespace, live.name, live.source_id)
         ctx = await _context(live, stored, sent)
         changes = await _changes(ctx, sent)

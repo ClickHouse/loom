@@ -43,9 +43,18 @@ _DECISION = NS(
     temporal_anchor="",
     valid_at="",
     memory_type="decision",
+    # the writer of the hit's row, as every fact leg reads it
+    _row_identity=("a", "-", "-"),
 )
 # what a block says once when a line it renders holds a link
 _INDEXED = code_change.compared(["changed"])
+
+
+def _as_read(rec: dict[str, Any]) -> dict[str, Any]:
+    """`rec` as the record read returns it (`decision._decision_records`): with its
+    writer, here the writer of `_DECISION`'s row, and the class a decision recorded in
+    Loom stores."""
+    return {**rec, "_identity": _DECISION._row_identity, "_source_class": "asserted"}
 
 
 def _search_stub(hits: list[Any], *, abstain: bool = False, confidence: float = 0.9) -> Any:
@@ -97,15 +106,17 @@ def test_decision_hits_render_as_their_own_section(monkeypatch: pytest.MonkeyPat
     async def _records(ch: Any, org: str, ns: str, keys: list[str]) -> dict[str, Any]:
         assert keys == ["d1"]
         return {
-            "d1": {
-                "scenario": "pick a store for agent memory",
-                "outcome": "ClickHouse",
-                "reasoning": "one engine for vectors, text and time",
-                "realized_outcome": "p95 under budget",
-                "success": True,
-                "made_at": "2026-09-01T10:00:00",
-                "stage": "decided",
-            }
+            "d1": _as_read(
+                {
+                    "scenario": "pick a store for agent memory",
+                    "outcome": "ClickHouse",
+                    "reasoning": "one engine for vectors, text and time",
+                    "realized_outcome": "p95 under budget",
+                    "success": True,
+                    "made_at": "2026-09-01T10:00:00",
+                    "stage": "decided",
+                }
+            )
         }
 
     monkeypatch.setattr("server.memory.app.decision._decision_records", _records)
@@ -127,6 +138,9 @@ def test_decision_hits_render_as_their_own_section(monkeypatch: pytest.MonkeyPat
     assert "d1" not in out.sections["memories"]
     assert "deploys are Tue/Thu" in out.sections["memories"]
     assert "<decisions>" in out.rendered
+    # A decision recorded in Loom under its writer's own row: no fence.
+    assert "copied" not in out.section_meta["decisions"]
+    assert "<<data decisions " not in out.rendered
     labels = {b.section: b.label for b in out.blocks}
     assert labels["decisions"] == "governance.decisions"
 
@@ -275,7 +289,7 @@ def test_a_decision_whose_reasoning_is_its_outcome_gives_no_because(
 
     async def _records(ch: Any, org: str, ns: str, keys: list[str]) -> dict[str, Any]:
         rec = {"scenario": "where requests are retried", "outcome": ban, "reasoning": ban}
-        return {"d1": {**rec, "stage": "decided"}}
+        return {"d1": _as_read({**rec, "stage": "decided"})}
 
     monkeypatch.setattr("server.memory.app.decision._decision_records", _records)
     out = asyncio.run(
@@ -479,7 +493,7 @@ def test_guided_decision_uses_the_served_statement(
     monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search_stub([hit]))
 
     async def records(ch: Any, org: str, ns: str, keys: list[str]) -> dict[str, Any]:
-        return {"d1": record}
+        return {"d1": _as_read(record)}
 
     monkeypatch.setattr("server.memory.app.decision._decision_records", records)
     out = asyncio.run(
@@ -573,6 +587,9 @@ def _mined_world(
                 "outcome": "ClickHouse",
                 "stage": "decided",
                 "made_at": _RECORDED_AT,
+                # The mined row's own record, with the writer and class its read returns.
+                "_identity": _MINED._row_identity,
+                "_source_class": "derived",
             }
         }
 
@@ -697,12 +714,14 @@ def test_a_recorded_decision_line_is_unchanged(monkeypatch: pytest.MonkeyPatch) 
     async def _records(ch: Any, org: str, ns: str, keys: list[str]) -> dict[str, Any]:
         # `made_at` is when the decision took effect (its valid_at), else when it was recorded.
         return {
-            "d1": {
-                "scenario": "pick a store",
-                "outcome": "ClickHouse",
-                "stage": "decided",
-                "made_at": "2026-11-03T14:12:00",
-            }
+            "d1": _as_read(
+                {
+                    "scenario": "pick a store",
+                    "outcome": "ClickHouse",
+                    "stage": "decided",
+                    "made_at": "2026-11-03T14:12:00",
+                }
+            )
         }
 
     monkeypatch.setattr("server.memory.app.decision._decision_records", _records)

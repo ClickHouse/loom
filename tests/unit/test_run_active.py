@@ -476,9 +476,9 @@ async def test_the_limit_cuts_the_sorted_list(monkeypatch: pytest.MonkeyPatch) -
     built: list[str] = []
     view = run_active._view
 
-    def counted(input: Any, run: Any, *rest: Any) -> dict[str, Any]:
+    def counted(input: Any, run: Any, *rest: Any, **kw: Any) -> dict[str, Any]:
         built.append(run.stored["run_id"])
-        return view(input, run, *rest)
+        return view(input, run, *rest, **kw)
 
     monkeypatch.setattr(run_active, "_view", counted)
     out = await _active(limit=1)

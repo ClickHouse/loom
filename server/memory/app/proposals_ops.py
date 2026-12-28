@@ -238,28 +238,16 @@ def _refuse_a_paged_count(input: MemoryProposalsInput) -> None:
 
 async def _admit_proposals(org: str, namespace: str) -> bool:
     """Wait for the queue's memory rows and return whether to read sequentially."""
-    from server.core import pg, unconfirmed
-    from server.memory.app.pg_admission import ProjectionBehindError
+    from server.core import pg
     from server.memory.app.search import pg_validation
-    from server.memory.store import pg_memory
 
     if not pg.enabled():
         return False
-    # A copy rule can propose into the destination's readable shadow.
-    namespaces = label_scope.read_names(await label_scope.scope(org, [namespace]))
-    listing = await unconfirmed.listing()
-    owed = pg_memory.MEMORY_ROW
-    # A release makes a parked row due again. Check both states in the same snapshot.
-    seen = await pg_memory.barrier(
-        org, namespaces, owed, parked="history", marked=listing is not None
-    )
-    if seen.parked:
-        raise ProjectionBehindError(
-            "A memory delivery is parked. Ask an operator to restore publication before retrying."
-        )
-    return await pg_validation.admit_seen(
-        org, namespaces, seen, listing, None, owed, require_published_history=True
-    )
+    # A copy rule can propose into the destination's readable shadow, and the statements it
+    # guards read the caller's own kept captures there (`own`, or a set a limit clamps).
+    scope = await label_scope.scope(org, [namespace])
+    namespaces = label_scope.read_names(scope, table="loom.memory")
+    return await pg_validation.admit_review_rows(org, namespaces)
 
 
 async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposalsOutput:
@@ -552,8 +540,11 @@ async def _name_replaced(
     caller's own (`own`), a capture's peers split as a keep of it splits them
     (`split_peers`). Any other row counts the peers of its `conflict_with` still live or
     waiting, which an accept of it flags (`live_peers`). A peer the caller's label scope
-    leaves out is counted, as a keep replaces or flags it all the same, and never named. A
-    read that fails fails the listing: a keep would replace rows the answer did not name."""
+    leaves out is counted, as a keep replaces it (unless its standing outranks the kept
+    row) or flags it all the same, and never named. The peers are rows of `namespace`
+    itself (`capture_review.peer_heads`), never of its derived shadow, so the label scope
+    leaves one out only by a removal. A read that fails fails the listing: a keep would
+    replace rows the answer did not name."""
     heads = await capture_review.peer_heads(org, namespace, rows, follow=own, ch=ch)
     in_scope = {
         memory_id: head

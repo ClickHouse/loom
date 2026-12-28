@@ -146,6 +146,30 @@ describe("who sees the Reads tab", () => {
     expect(screen.getByRole("tab", { name: /Exposure/ })).toHaveAttribute("aria-selected", "true");
   });
 
+  it("opens filtered by the run the address names, which the address then follows", async () => {
+    window.history.replaceState(null, "", "/admin/activity?tab=reads&run_id=r%201");
+    reads.mockImplementation(serve([receipt(1)]));
+    render(<Audit />);
+    await screen.findByRole("table", { name: words.READS_TABLE });
+    expect(sent().run).toBe("r 1");
+    expect(screen.getByLabelText(words.RUN_ID)).toHaveValue("r 1");
+    expect(screen.queryByText(words.RUN_FILTER_IGNORED)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: words.CLEAR_FILTERS }));
+    await waitFor(() => expect(sent().run).toBeUndefined());
+    expect(new URLSearchParams(window.location.search).has("run_id")).toBe(false);
+  });
+
+  // Fails if a server a release behind, which reads no run and answers every run's receipts,
+  // leaves them shown as the reads of the run the field names.
+  it("says the run filter was not applied when the server ignored it", async () => {
+    window.history.replaceState(null, "", "/admin/activity?tab=reads&run_id=r1");
+    const all = serve([receipt(1)]);
+    reads.mockImplementation(async (input) => ({ ...(await all(input)), ignored_args: ["run"] }));
+    render(<Audit />);
+    await screen.findByRole("table", { name: words.READS_TABLE });
+    expect(screen.getByText(words.RUN_FILTER_IGNORED)).toBeInTheDocument();
+  });
+
   it("drops a tab another page left in the address", async () => {
     window.history.replaceState(null, "", "/admin/activity?tab=queue");
     render(<Audit />);
@@ -183,6 +207,7 @@ describe("what the tab sends", () => {
     await pick(words.ITEM_KIND, "document");
     await userEvent.type(screen.getByLabelText(words.ITEM_KEY), "https://example.com/a");
     await userEvent.type(screen.getByLabelText(words.REQUEST_ID), "req-9");
+    await userEvent.type(screen.getByLabelText(words.RUN_ID), "run-3");
     await userEvent.click(screen.getByRole("button", { name: words.APPLY_FILTERS }));
     await waitFor(() => expect(sent().namespace).toBe("ops"));
     expect(sent()).toMatchObject({
@@ -192,8 +217,10 @@ describe("what the tab sends", () => {
       source_id: "src-1",
       item: { kind: "document", key: "https://example.com/a" },
       request_id: "req-9",
+      run: "run-3",
     });
     expect(sent().cursor).toBeUndefined();
+    expect(new URLSearchParams(window.location.search).get("run_id")).toBe("run-3");
   });
 
   it("offers every active row while list_mine could not read a scoped token's roles", async () => {
@@ -212,6 +239,47 @@ describe("what the tab sends", () => {
       return items;
     });
     expect(offered.filter((ns) => rows.some((r) => r.namespace === ns))).toEqual(["ops", "team"]);
+  });
+
+  it("offers a `*` admin claim the namespaces it reaches, and not one its token names below admin", async () => {
+    // The gate caps the claim at the grant held on a namespace the token also names
+    // (`authz.claim_cap`).
+    const star: WhoAmI = { ...person(["ADMIN"]), namespaces: ["*", "team"], reads_org: true };
+    const rows = [row("team", "viewer"), row("ops", "viewer"), row("ns1", "writer")];
+    useStore.setState({ whoami: star, myNamespaces: Object.assign(rows, { token_roles_read: true }) });
+    reads.mockImplementation(serve([receipt(1)]));
+    showTab();
+    await screen.findByRole("table", { name: words.READS_TABLE });
+    await userEvent.click(screen.getByLabelText(words.NAMESPACE_FILTER));
+    const offered = await waitFor(() => {
+      const items = [...document.querySelectorAll<HTMLElement>("[cui-select-item]")].map((el) => el.dataset.value);
+      expect(items).toContain("ops");
+      return items;
+    });
+    expect(offered.filter((ns) => rows.some((r) => r.namespace === ns))).toEqual(["ns1", "ops"]);
+  });
+
+  // An org admin's own reach covers no repository, and no restricted namespace the token
+  // holds no direct grant on: the server refuses a query that picks either.
+  it("offers an org admin's own token the namespaces it administers, not a repository it only reads", async () => {
+    const own: WhoAmI = { ...person(["org_admin"]), reads_org: true };
+    const rows: MyNamespaceEntry[] = [
+      row("team", "viewer"),
+      { ...row("code-shop", "viewer"), kind: "code" },
+      { ...row("code-kept", "admin"), kind: "code" },
+      { ...row("sealed", "jwt"), token_role: null },
+    ];
+    useStore.setState({ whoami: own, myNamespaces: Object.assign(rows, { token_roles_read: true }) });
+    reads.mockImplementation(serve([receipt(1)]));
+    showTab();
+    await screen.findByRole("table", { name: words.READS_TABLE });
+    await userEvent.click(screen.getByLabelText(words.NAMESPACE_FILTER));
+    const offered = await waitFor(() => {
+      const items = [...document.querySelectorAll<HTMLElement>("[cui-select-item]")].map((el) => el.dataset.value);
+      expect(items).toContain("team");
+      return items;
+    });
+    expect(offered.filter((ns) => rows.some((r) => r.namespace === ns))).toEqual(["code-kept", "team"]);
   });
 
   it("holds Apply while a kind is picked with no key, since the API filters by an item", async () => {

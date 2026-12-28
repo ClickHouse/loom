@@ -1,4 +1,4 @@
-"""Verbatim chunks for a long `memory.set` value.
+"""Verbatim chunks for a long `memory.set` value, and a long `memory.import` item.
 
 `memory.set` embeds the first `EXCERPT_LIMIT` characters of a value's JSON, so the rest of
 a long value (an investigation note, an evidence dump, a report stored as one memory) would
@@ -13,8 +13,8 @@ content_sha256)`; a key's chunks share the deterministic session id
 unchanged chunks collapse under ReplacingMergeTree, chunks that no longer
 exist are tombstoned (a replacing row with `tombstoned_at` set), new ones are
 inserted. A re-set too short to chunk, or filed `duplicate`, writes none and
-leaves the earlier chunks; search under private scope serves a chunk only for a
-row whose current value cuts it, and shared scope folds a chunk by its key.
+leaves the earlier chunks. Search serves a chunk only when the current value
+contains it. A shared search checks the promoted copy under that key.
 `memory.delete` tombstones the key's whole set.
 
 Imports only the chunker and leaf services; `server.memory.app.handlers` imports
@@ -27,7 +27,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -36,7 +36,11 @@ from server.core.datetimes import naive_utc_now
 from server.embedding.documents import document_vector, document_vectors
 from server.memory.app.chunk_projection import chunk_text_with_ranges, chunk_text_with_truncation
 from server.memory.app.sensitive_passages import embed_chunks_of
-from server.memory.domain.set_chunk_session import SESSION_PREFIX, set_chunk_session_id
+from server.memory.domain.set_chunk_session import (
+    SESSION_PREFIX,
+    SetChunks,
+    set_chunk_session_id,
+)
 
 log = logging.getLogger(__name__)
 
@@ -272,6 +276,46 @@ async def tombstone_row_chunks_fail_open(
     )
 
 
+async def relabel_row_chunks(
+    row: Any, *, label_set_id: int, reach_removed: Sequence[str], ch: Any = None
+) -> int:
+    """Store the live chunks of the memory row `row` again with the label columns of its
+    declassified version, each over itself as `_chunk_state_row` puts one back: a chunk
+    keeps no wider label than its row. Every writer of the key shares its chunk session,
+    so only `row`'s own chunks are relabelled: its agent's, under its label before the
+    declassify, holding a passage of its value; another writer's chunk keeps its own
+    label. A failure is logged, never raised: a chunk left with the old label is served
+    to fewer readers, never more. Returns the chunks stored."""
+    from server.core.ch import get_client
+
+    client = ch or get_client()
+    try:
+        rows = await _key_chunks(
+            client,
+            org=row.org,
+            namespace=row.namespace,
+            memory_key=row.memory_key,
+            user_id=str(row.user_id or "-"),
+            strong=True,
+        )
+        own_label = label_scope.carried(row, label_scope.DEPENDENT_COLUMNS)
+        passages = passage_identities(row.value, row.memory_type)
+        relabelled = [
+            _chunk_state_row(r, org=row.org, namespace=row.namespace, live=True)
+            | {"label_set_id": label_set_id, "reach_removed": list(reach_removed)}
+            for r in rows
+            if r.get("agent") == row.agent
+            and label_scope.carried(r, label_scope.DEPENDENT_COLUMNS) == own_label
+            and (int(r.get("chunk_index") or 0), _sha_text(r.get("content_sha256"))) in passages
+        ]
+        if relabelled:
+            await _insert_chunk_states(client, relabelled)
+        return len(relabelled)
+    except Exception as e:  # noqa: BLE001 — the row's own declassified version stands
+        log.warning("chunk relabel failed for %s (non-fatal): %s", row.memory_key, e)
+        return 0
+
+
 def set_chunk_identities(
     value: Any, memory_type: str, memory_key: str, *, at_least: int = 0
 ) -> frozenset[tuple[int, str]]:
@@ -285,7 +329,7 @@ def set_chunk_identities(
 def passage_identities(value: Any, memory_type: str) -> frozenset[tuple[int, str]]:
     """The identities of every chunk row `value`'s passages can hold, whether or not the
     excerpt rule chunks it now: a delete of the value retires the chunks a build with
-    another rule wrote for it, which shared-scope search would otherwise still serve."""
+    another rule wrote for it, even if that rule no longer applies."""
     from server.memory.domain.memory_types import is_searchable_type
 
     if not is_searchable_type(memory_type):
@@ -353,6 +397,22 @@ def cuts_into_chunks(value: Any, memory_type: str, memory_key: str) -> bool:
     """Whether `write_set_chunks` writes chunks for `value`: a value of a searchable type
     that the row's own excerpt does not hold whole."""
     return bool(_chunked_text(value, memory_type, memory_key, None))
+
+
+def planned(row: Mapping[str, Any], value: Any) -> SetChunks:
+    """What `write_set_chunks` does with `value`, the value of the memory row `row` a write
+    stores or would store: cut into chunks unless the row is not embedded (`high`, or a
+    type search leaves out), stores a duplicate (its canonical answers for it) or the
+    excerpt holds the value whole; clipped when the chunk cap leaves out its tail."""
+    from server.memory.domain.memory_types import is_embedded
+
+    memory_type = str(row.get("memory_type") or "")
+    if row.get("status") == "duplicate" or not is_embedded(
+        memory_type, str(row.get("sensitivity") or "")
+    ):
+        return SetChunks()
+    chunks, truncated = plan_set_chunks(value, memory_type, str(row.get("memory_key") or ""))
+    return SetChunks(chunked=bool(chunks), clipped=truncated > 0)
 
 
 def plan_set_chunks(

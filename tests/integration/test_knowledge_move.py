@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from server.core.datetimes import naive_utc_now_seconds
 from server.knowledge.domain.live_chunks import live_chunk_sql
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -518,6 +519,7 @@ async def test_a_copy_that_lands_after_its_take_back_does_not_serve(
                 to_version=copy.version,
                 to_revision=1,
                 stamp=(0, 0, 0),
+                created_at=naive_utc_now_seconds(),
             )
         )
 

@@ -29,6 +29,13 @@ def native(monkeypatch):
 
     client.query_one = authority
 
+    async def participants(sql, params=None):
+        # The check of this host's stopped participants after the work: none here.
+        assert "FROM loom._provider_participants" in sql
+        return []
+
+    client.query_all = participants
+
     async def connect():
         client.connected = True
 

@@ -117,6 +117,7 @@ async def test_a_batch_not_held_is_served_and_dedups_against_live_rows_only(
 
 
 @pytest.mark.parametrize("propose", [True, False])
+@pytest.mark.usefixtures("no_key_versions")
 async def test_the_extraction_marks_its_write_and_counts_each_dropped_text(
     monkeypatch: pytest.MonkeyPatch, propose: bool
 ) -> None:
@@ -155,7 +156,7 @@ async def test_the_extraction_marks_its_write_and_counts_each_dropped_text(
         lambda org, ns, stage, reason, **kw: dropped.append((stage, reason, kw["item"])),
     )
     state = WorkflowState(org="o", namespace="n", agent="a", session_id="s1", propose=propose)
-    await pipeline._write_entries(state, [_entry("deploy_day", _KEPT)], {})
+    await pipeline._write_entries(state, [_entry("deploy_day", _KEPT)])
 
     assert [(b._propose, b._extracted) for b in sent] == [(propose, True)]
     assert state.refused == [{"memory_key": "standup_time", "verdict": REJECTED_BEFORE}]
@@ -185,7 +186,8 @@ async def test_raw_turn_chunks_name_no_waiting_parent(monkeypatch: pytest.Monkey
         org="o", namespace="n", agent="a", session_id="s1", messages=[{"content": _KEPT}]
     )
     state = WorkflowState(
-        written=[{"memory_key": "served"}, {"memory_key": "waiting"}], proposed=["waiting"]
+        written=[{"memory_key": "served", "version": 1}, {"memory_key": "waiting", "version": 1}],
+        proposed=["waiting"],
     )
     await handler._project_extraction(request, [{"role": "user", "content": _KEPT}], state, [])
     assert parents == [["served"]]

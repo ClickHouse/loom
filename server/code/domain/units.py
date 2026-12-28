@@ -42,6 +42,8 @@ CHARS_PER_TOKEN: dict[str, float] = {
     "yaml": 2.8,
     "default": 4.0,
 }
+# Keep the size bound in integer arithmetic even for very large budgets.
+_MAX_CHARS_PER_TOKEN = math.ceil(max(CHARS_PER_TOKEN.values()))
 _KIND_BY_EXT: dict[str, str] = {
     "sql": "sql",
     "sh": "sh",
@@ -320,7 +322,8 @@ class CodeUnit(BaseModel):
     # (signature+doc+pointer, body elided), "file" (expanded to the whole
     # indexed file under a generous budget), "skeleton" (a large class or
     # struct: the class text with method bodies elided, plus `outline`),
-    # or "window" (verified lines in a budgeted single edit)
+    # "window" (verified lines in a budgeted single edit) or "preview"
+    # (numbered lines from the start of a search hit, keeping its full span).
     granularity: str = "unit"
     # the one pasteable escalation when the body was withheld
     next: str = ""
@@ -518,31 +521,35 @@ def budget_units(
     default for survey-shaped queries where the agent will only ever open one of the k
     results.
     """
-    # A head is the unit as its elided card would serve — pointer, next
-    # hint, JSON envelope included — so the reservation is the wire cost.
-    # Bodyless cards already carry the pointer the caller will receive.
-    if bodies != "none":
-        units = [_without_repeated_context(u) for u in units]
-    heads = [estimate_unit_tokens(_card_of(u) if u.body else u) for u in units]
-    kept = 0
-    reserved = 0
-    for h in heads:
-        if token_budget and reserved + h > token_budget:
-            break
-        reserved += h
-        kept += 1
+    if not token_budget and bodies != "none":
+        served = [_without_repeated_context(u) for u in units]
+        return served, sum(estimate_unit_tokens(u) for u in served)
 
-    used = reserved
+    # Reserve the exact cards we would send. Unserved bodies need no processing.
     out: list[CodeUnit] = []
-    for u, _h in zip(units[:kept], heads[:kept], strict=True):
-        body_cost = estimate_unit_tokens(u) - _h if u.body else 0
-        if not u.body:
-            out.append(u)  # bodyless (symbol units): whole, not "elided"
-        elif bodies != "none" and (not token_budget or used + body_cost <= token_budget):
-            out.append(u)
-            used += body_cost
-        else:
-            out.append(_card_of(u))
+    candidates: list[tuple[int, CodeUnit, int]] = []
+    used = 0
+    for unit in units:
+        card = _card_of(unit) if unit.body else unit
+        cost = estimate_unit_tokens(card)
+        if token_budget and used + cost > token_budget:
+            break
+        if unit.body and bodies != "none":
+            candidates.append((len(out), unit, cost))
+        out.append(card)
+        used += cost
+
+    for index, unit, reserved in candidates:
+        whole = _without_repeated_context(unit)
+        # Even before JSON escaping and metadata, this body cannot fit at any rate.
+        room = token_budget - used + reserved
+        if len(whole.body) >= (room + 1) * _MAX_CHARS_PER_TOKEN:
+            continue
+        # A short body can cost less than its pointer and free room for a later body.
+        total = used - reserved + estimate_unit_tokens(whole)
+        if total <= token_budget:
+            out[index] = whole
+            used = total
     return out, used
 
 

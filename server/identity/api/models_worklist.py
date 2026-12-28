@@ -16,7 +16,7 @@ from server.memory.api.models_replaced import NamesReplaced
 from server.memory.api.models_trust import DecisionTrustOptional
 from server.memory.api.models_upstream import UpstreamChange
 from server.memory.domain.record_kinds import Kind
-from server.memory.domain.worklist import ENTITY_SUGGESTION, STALE_SECTION
+from server.memory.domain.worklist import STALE_SECTION
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
 from server.operations.reply_shape import ReplyResume
@@ -35,10 +35,10 @@ class NamespaceWorklistInput(ReplyResume, PerItemInput, AudienceInput):
     window_days: int = Field(default=30, ge=1, le=90)
     # At most this many items or entries of each listed kind.
     limit: int = Field(default=10, ge=1, le=100)
-    # The kinds whose items or entries are listed, by name: every kind when omitted, none
-    # for an empty list. Without `count_only`, every kind is counted either way. A name
-    # the server does not know is skipped and returned in `unknown_kinds`.
-    kinds: list[Annotated[str, Field(max_length=64)]] | None = Field(default=None, max_length=20)
+    # The kinds whose items or entries are listed, by name, at most 64: every kind when
+    # omitted, none for an empty list. Without `count_only`, every kind is counted either
+    # way. A name the server does not know is skipped and returned in `unknown_kinds`.
+    kinds: list[Annotated[str, Field(max_length=64)]] | None = Field(default=None, max_length=64)
     # With `kinds` set to `["upstream_changed"]` only, lists the entries of the rows resting
     # on this upstream key, each with the whole count of the key's notes.
     upstream_key: str | None = None
@@ -157,12 +157,16 @@ class WorklistItem(DecisionTrustOptional, KindStateOptional):
 
 class WorklistEntry(BaseModel):
     """One waiting thing that is not a memory row. It carries no value or text of the
-    thing it names, and no count but an entity kind's open suggestions."""
+    thing it names, and no count but an entity kind's open suggestions or a decision
+    kind's open decisions."""
 
     kind: str
     # What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
     # `correction`, `task`, `channel` (its key is the Slack source), `ontology` (a
-    # vocabulary term; its key is `<kind>/<name>`) or `entity_kind` (its key is the kind).
+    # vocabulary term; its key is `<kind>/<name>`), `live_source` (its key is the live
+    # source's name), `entity_kind` (its key is the kind), `answer` (an assistant answer;
+    # its key is the run id), or `labelled_rows` or `declared_complete` (its key is the
+    # target, its ref the run).
     target_kind: str
     target_key: str
     # The target's agent; '-' when it has none.
@@ -224,8 +228,12 @@ class WorklistEntry(BaseModel):
     # Null to another reader and when the drafts could not be read; absent under every
     # other kind.
     open_drafts: list[OpenDraftOut] | None = None
-    # Under `entity_suggestion`, the entity kind's open suggestions; absent under every
-    # other kind.
+    # Under `entity_suggestion`, the entity kind's open suggestions; under
+    # `decision_owner_inactive`, the person's open decisions: those not superseded,
+    # rejected, deleted, expired or past their stated validity, with no known outcome;
+    # under `kept_person_inactive`, on the person's first entry, the live memories kept for
+    # the person in the namespace. Absent under every other kind and on the person's other
+    # entries.
     open_count: int | None = None
 
     @model_serializer(mode="wrap")
@@ -243,8 +251,6 @@ class WorklistEntry(BaseModel):
                 data.pop(name, None)
         if self.kind != STALE_SECTION:
             data.pop("open_drafts", None)
-        if self.kind != ENTITY_SUGGESTION:
-            data.pop("open_count", None)
         return data
 
 
@@ -256,9 +262,9 @@ _UPSTREAM_FIELDS = (
     "dependent_kind",
     "dependent_state",
 )
-# Fields absent from an entry when unset, so a row without them answers the JSON a server
-# that does not know them answers.
-_UNLESS_SET = ("dependent_kind", "dependent_state", "replaced", "source_class")
+# The entry's optional fields, absent when unset: a row without them answers the JSON a
+# server that does not know them answers, and only a kind that counts sends `open_count`.
+_UNLESS_SET = ("dependent_kind", "dependent_state", "replaced", "source_class", "open_count")
 
 
 class WorklistNotListed(BaseModel):

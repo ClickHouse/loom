@@ -83,10 +83,12 @@ def test_every_table_of_the_tombstone_purge_is_purged_too() -> None:
 
 # WHOLE_ONLY tables that carry a revision: an ingestion written before ingestions
 # carried one reads 0; a derivation record and a facet value are of the revision derived,
-# and a purge below a head keeps the record and drops the retracted values by key.
+# and a purge below a head keeps the record and drops the retracted values by key; a
+# mining state is of the document's newest revision, which a purge below a head keeps.
 _WHOLE_WITH_REVISION = frozenset(
     {
         "loom.knowledge_ingestions",
+        "loom.decision_mining",
         "loom.item_derivations",
         "loom.document_facets",
         "loom.document_facet_items",

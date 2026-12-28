@@ -28,9 +28,14 @@ from server.memory.api.models_crud import (
     MemoryListOutput,
     _MemoryListEntry,
 )
+from server.memory.api.models_declassify import LabelView
 from server.memory.api.models_kinds import kind_state
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
-from server.memory.api.models_trust import DECISION_ROW_EXTRAS, DECISION_TRUST_FIELDS
+from server.memory.api.models_trust import (
+    DECISION_ROW_EXTRAS,
+    DECISION_TRUST_FIELDS,
+    PEOPLE_SERVED,
+)
 from server.memory.domain.event_refs import EventRef
 from server.memory.domain.record_kinds import PRIVATE_TO
 from server.memory.store.rows import MemoryRow
@@ -59,6 +64,8 @@ _UNSCOPED = {"fact_scope", "fact_branch", "fact_scope_label", "fact_scope_ended"
 _REVIEW_FIELDS = {
     "reviews",
     "review_actions",
+    "review_kinds",
+    "proposed_revision",
     "review_refusals",
     "review_refusal_text",
     "caller_participant",
@@ -79,23 +86,28 @@ _NOT_ON_A_PLAIN_READ = {
     "upstream_changes_more",
     "names_replaced",  # only when the memory names something a replaced decision was about
     "names_replaced_more",
+    "entity_types",  # only with `with_entity_types`
     *_UNSCOPED,
     *CodeStateOptional.model_fields,
     *DependenciesOptional.model_fields,
     *PAST_TIME_ITEM_FIELDS,
     *DECISION_TRUST_FIELDS,
     *DECISION_ROW_EXTRAS,
+    *PEOPLE_SERVED,  # only on a decision
+    "lineage_folded",  # only on a decision with a source folded past the lineage limit
     *_REVIEW_FIELDS,
     "use_guidance",
     "kind_state",
     "shared",  # only on a read with include_shared
     "embedding_models",  # only on a read with include_embedding_models
     "evidence_class",  # only when the writer declared one
+    "label",  # only on a labelled row
     "files",  # only when the memory names one
     "audience",  # only on an answer to a request that named an audience
     "protected",  # only on a memory the namespace's protection covers
     "searched",  # only on `found: false`, where the read looked
     "namespace",  # only on a private note that answers for a key the namespace lacks
+    "applied",  # only on a request whose per-item scope counts what it leaves out
     *PrivateNoteOptional.model_fields,  # only on a person's private note
 }
 # What an entry of a list with no time field never carries: the item fields and the
@@ -103,21 +115,37 @@ _NOT_ON_A_PLAIN_READ = {
 # memory has none; the scope fields while it applies everywhere; the code state while it is
 # linked to no code; the decision trust fields on a row that is no decision; `kind_state`
 # on a row of no kind; `protected` on a memory the namespace's protection does not cover;
-# `expired` on a memory not past its expiry, and the private note's fields on any other row.
+# `expired` on a memory not past its expiry; `restore_refused` on a row a restore would not
+# refuse or that was not checked; `label` on a row with no label, and the private note's
+# fields on any other row.
 _NOT_ON_TODAYS_LIST = {
     "canonical_key",
     "actor",
     "source_class",
     "valid_to",
+    "label",
     "instruction_refs",
     "kind_state",
     "protected",
     "expired",
+    "restore_refused",
     *_UNSCOPED,
     *CodeStateOptional.model_fields,
     *PAST_TIME_ITEM_FIELDS,
     *DECISION_TRUST_FIELDS,
     *PrivateNoteOptional.model_fields,
+}
+
+
+# A label as a read serves it for the namespace `hr`, on a row its reader can neither
+# disclose nor share.
+_HR_LABEL = {
+    "namespaces": ["hr"],
+    "person_only": False,
+    "lapsed": [],
+    "can_disclose": False,
+    "disclosure_target": None,
+    "can_share": False,
 }
 
 
@@ -148,6 +176,23 @@ def test_get_events_ride_only_when_the_memory_names_one() -> None:
     assert "events" not in _get_out().model_dump(mode="json")
     ref = EventRef(ref="#1", kind="pr", state="merged", marks=True)
     assert _get_out(events=[ref]).model_dump(mode="json")["events"] == [ref.model_dump(mode="json")]
+
+
+def test_a_label_rides_only_on_a_labelled_row() -> None:
+    """A row with no label answers with no `label` key, so none reads as labelled; a
+    labelled row's get and list entry name the namespaces a reader must read."""
+    assert "label" not in _get_out().model_dump(mode="json")
+    labelled = _get_out(label=LabelView(namespaces=["hr"]))
+    assert labelled.model_dump(mode="json")["label"] == _HR_LABEL
+    entry = _MemoryListEntry(
+        memory_key="lesson_1",
+        memory_type="semantic",
+        confidence=1.0,
+        version=1,
+        created_at=datetime(2026, 9, 1),
+        label=LabelView(namespaces=["hr"]),
+    )
+    assert entry.model_dump(mode="json")["label"] == _HR_LABEL
 
 
 def test_get_files_ride_only_when_the_memory_names_one() -> None:
@@ -203,15 +248,16 @@ def test_a_projected_get_echoes_the_audience_it_was_served_for(always: frozenset
 
 
 def test_a_projection_of_an_answer_for_another_time_keeps_what_says_how_to_read_it() -> None:
-    """With a time field the whitelist also keeps the verdict, the coverage, `withheld`
-    (why a `value` answer has no text) and `since` (the key was deleted after the
-    version served), for a memory.get answer and a memory.bulk_get entry alike."""
+    """With a time field the whitelist also keeps the verdict, `withheld` (why a `value`
+    answer has no text) and `since` (the key was deleted after the version served), for
+    a memory.get answer and a memory.bulk_get entry alike."""
     always = read_projection.GET_AT_ALWAYS
-    assert always == read_projection.GET_ALWAYS | {"verdict", "coverage", "withheld", "since"}
+    assert always == read_projection.GET_ALWAYS | {"verdict", "withheld", "since"}
     keep = read_projection.resolve(MemoryGetOutput, ["value"], always=always)
     refused = MemoryGetOutput(found=True, verdict="value", withheld="refused", since="changed")
     refused._projection = keep
     # a bulk entry carries no coverage of its own: the serializer drops the unset block
+    assert keep is not None and "coverage" in keep
     assert refused.model_dump(mode="json") == {
         "found": True,
         "unchanged": False,
@@ -340,7 +386,7 @@ def test_a_projected_list_entry_keeps_kind_state() -> None:
     e._projection = read_projection.resolve(
         _MemoryListEntry, ["value"], always=read_projection.LIST_ENTRY_ALWAYS
     )
-    # Named by no reader, so no older replica answers it with a 422, as `stage` is.
+    # No reader names it, as none names `stage`: a replica without the field refuses the name.
     assert e.model_dump(mode="json")["kind_state"] == {
         "kind": "hypothesis",
         "status": "refuted",
@@ -348,6 +394,50 @@ def test_a_projected_list_entry_keeps_kind_state() -> None:
         "status_on": "2026-09-02",
         "set_aside": None,
     }
+
+
+@pytest.mark.parametrize(
+    ("model", "always"),
+    [
+        (MemoryGetOutput, read_projection.GET_ALWAYS),  # a memory.bulk_get entry is one too
+        (_MemoryListEntry, read_projection.LIST_ENTRY_ALWAYS),
+    ],
+)
+def test_a_projection_keeps_the_label_of_a_labelled_row(
+    model: type[MemoryGetOutput] | type[_MemoryListEntry], always: frozenset[str]
+) -> None:
+    """Fails when `fields` that names other fields drops a labelled row's `label` from a
+    memory.get answer or a memory.list entry, whose text then reads as hidden from no
+    reader, when MCP's lean view drops it, or when a row with no label answers one."""
+    from server.transport import lean_results
+
+    def served(label: LabelView | None) -> dict[str, Any]:
+        if model is MemoryGetOutput:
+            out: MemoryGetOutput | _MemoryListEntry = _get_out(label=label)
+        else:
+            out = _MemoryListEntry(
+                memory_key="lesson_1",
+                memory_type="semantic",
+                confidence=1.0,
+                version=1,
+                created_at=datetime(2026, 9, 1),
+                value="never flag X",
+                label=label,
+            )
+        out._projection = read_projection.resolve(model, ["value"], always=always)
+        return out.model_dump(mode="json")
+
+    labelled = served(LabelView(namespaces=["hr"]))
+    assert labelled["label"] == _HR_LABEL
+    assert "value" in labelled and "tags" not in labelled
+    # The lean shape drops the empty list and the null, never a false.
+    assert lean_results.lean(labelled)["label"] == {
+        "namespaces": ["hr"],
+        "person_only": False,
+        "can_disclose": False,
+        "can_share": False,
+    }
+    assert "label" not in served(None)
 
 
 def test_stage_always_on_list_entries() -> None:
@@ -535,6 +625,19 @@ async def test_handle_memory_bulk_get_projects_every_entry(monkeypatch) -> None:
     }
 
 
+@pytest.mark.asyncio
+async def test_a_bulk_read_refuses_a_whitelist_naming_a_people_field() -> None:
+    """Fails when memory.bulk_get takes a decision's people field in `fields`: it serves
+    none, so the name would answer nothing where an unknown name answers a 422."""
+    from server.memory.app import query as Q
+
+    sent = MemoryBulkGetInput(org="o", namespace="n", agent="a", memory_keys=["a"], fields=[])
+    for name in PEOPLE_SERVED:
+        with pytest.raises(ValidationError) as ei:
+            await Q.handle_memory_bulk_get(sent.model_copy(update={"fields": ["value", name]}))
+        assert ei.value.extra["unknown_fields"] == [name]
+
+
 class _CH:
     """Records statements; answers the list reads with two rows."""
 
@@ -668,6 +771,54 @@ async def test_list_tags_filter_is_the_any_case_predicate_on_both_paths(monkeypa
         set(out.model_dump(mode="json")["entries"][0])
         == set(_MemoryListEntry.model_fields) - _NOT_ON_TODAYS_LIST
     )
+
+
+@pytest.mark.asyncio
+async def test_a_projected_get_and_bulk_get_serve_the_label_of_a_row_read_labelled(
+    monkeypatch,
+) -> None:
+    """Fails when memory.get or memory.bulk_get, sent `fields` that names other fields,
+    drops the `label` of a row its read returns with label entries, or serves a row read
+    with none a `label`."""
+    from server.memory import store as memory_repo
+    from server.memory.app import handlers as H
+    from server.memory.app import query as Q
+
+    # Each row has an id of its own: a bulk read looks a row's label up by it.
+    ids = {
+        "labelled": "00000000-0000-0000-0000-00000000000a",
+        "plain": "00000000-0000-0000-0000-00000000000b",
+    }
+
+    def stored(key: str) -> MemoryRow:
+        return _row(key, memory_id=ids[key], input_namespaces=["hr#1"] if key == "labelled" else [])
+
+    async def get_by_key(identity, key, **kw):
+        return stored(key)
+
+    async def get_many(identity, keys, **kw):
+        return [stored(k) for k in keys]
+
+    monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
+    monkeypatch.setattr(memory_repo, "get_many_by_keys", get_many)
+    for key, kept in (("labelled", {"label": _HR_LABEL}), ("plain", {})):
+        got = await H.handle_memory_get(
+            MemoryGetInput(org="o", namespace="n", agent="a", memory_key=key, fields=["value"])
+        )
+        assert got.model_dump(mode="json") == {
+            "found": True,
+            "unchanged": False,
+            "source_class": "asserted",
+            "value": {"v": key},
+            **kept,
+        }
+    bulk = await Q.handle_memory_bulk_get(
+        MemoryBulkGetInput(
+            org="o", namespace="n", agent="a", memory_keys=["labelled", "plain"], fields=["value"]
+        )
+    )
+    results = bulk.model_dump(mode="json")["results"]
+    assert results["labelled"]["label"] == _HR_LABEL and "label" not in results["plain"]
 
 
 # ------------------------------------------------------------- search defaults

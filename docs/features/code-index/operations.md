@@ -644,6 +644,12 @@ matching lines remain available with `definitions_partial=true` and a
 disclosures and next lookup when available. Check those fields before treating a
 missing body as missing code. The flag is rejected outside matches mode.
 
+For coding clients that read structured MCP results, `match_text_in_definitions=true`
+means a match can omit `text` when its definition shows the same line. Find the
+definition with the same `path` and the match's `line` in `lines`. The first line
+of its `body` is `start_line`. Loom shares lines this way only when the reply fits
+the size limit in full. Use `explain=true` to keep every match's text.
+
 For MCP replies, a nested definition can carry `body_in_symbol_id` when its
 exact source lines are already present in an enclosing body on the same page
 and the reference makes the reply smaller. Its value is the enclosing
@@ -751,6 +757,12 @@ d = await agent.code.symbol("QuotaLimiter::check", uses_brief=True, include_body
 located = await agent.code.enclosing(["src/quota/limiter.py:88", "src/api/routes.py:140"])
 ```
 
+When locating a definition, set `include_relationships=false` on `code.symbol` to
+skip citing documents, the type hierarchy, registrations and call counts.
+Filtering or sorting by fan-in still reads the counts. The `lead`, `uses` and
+`neighbours` options are independent. Python's `agent.code.file_selection` skips
+these relationships and keeps the definition spans, hashes and ambiguity flag.
+
 Set `example_context_lines` on `code.symbol` to return retained source around each
 usage example alongside the definition. Where the source is available, the
 example's `context` contains `commit`, `start_line`, `end_line` and `text`.
@@ -835,22 +847,42 @@ PageRank on the same candidates with uniform or tier-weighted edges. Each uses
 25 iterations and a restart probability of 0.25. All three options bypass the
 response memo. Repeat the same option with a cursor. The walk requires two
 distinct query terms on separate definitions in one namespace. It chooses
-functions named in full before matching parts of other names. It preserves
-the original rank within each group of starting points. When blending ranks,
-exact hits take their slots before other candidates compete. The walk skips exact
+functions named in full before matching parts of other names. A common
+word such as `for` cannot by itself match a part of a function name. Each
+partial match must add a term that earlier partial matches did not cover.
+The walk preserves the original rank within each group of starting points. Explicitly resolved
+definitions and selected starting functions named in full take their slots
+before other candidates compete. Among the first eight hits, a definition
+indexed as a skeleton, such as a type, constant or macro, can also keep a slot
+when the question spells its compound name in full. For example, `packet reader`
+can match both `PacketReader` and `PACKET_READER`. Only one gets a slot.
+The literal spelling wins, then the original rank breaks ties. Skeletons do
+not start walks. The walk skips exact
 lookup routes, recognized file mentions, filtered searches other than `path_prefix`,
 fan-out, fan-in sorting or filtering, abstentions and results a reranker already
 ordered.
 
+A Python function hit can start at a decorator above the definition. The
+walk accepts that earlier line only when a live chunk for the same symbol
+at the file's indexed revision spans the definition and starts on that
+line. Call sites still have to lie inside the definition itself.
+
 The walk starts from at most eight definitions. It admits at most 256 nodes,
 1,024 call sites and 32 neighbors per node. When callers and callees together
 exceed 32 neighbors, the walk samples them, favoring query matches and
-connecting functions. Every page reports `partial` with the sampling reason.
+connecting functions. Each direction also has a limit of 32 sites per
+function. When the first hop exceeds that limit, the search keeps its original
+order. On the second hop, the walk can rank on a sample even when several
+sites call the same neighbor. Every sampled page reports `partial` with the
+sampling reason.
 The walk reads callers and callees concurrently only when both per-symbol
-limits fit its remaining site budget. It makes at most 16 read attempts through Loom's ClickHouse client,
+limits fit its remaining site budget. It looks up each symbol's source extent
+once per walk. Before scoring, it reads the live file records for both hops
+in one batch and checks each extent against its file's revision and line count.
+It makes at most 16 read attempts through Loom's ClickHouse client,
 including its retries. Each read can scan up to 250,000 rows and 32 MB.
 The walk gets 150 ms or the remaining request budget less 50 ms for the page,
-whichever is shorter. A truncated read, exceeded budget, failed read, stale binding
+whichever is shorter. A truncated batch, exceeded budget, failed read, stale binding
 or pending dependency repair leaves the search order intact and sets `partial`
 with a reason on every page. The walk checks the versions of the indexed head,
 compiler watermarks, name table, shipment and repair counters at both ends.
@@ -905,9 +937,98 @@ Small finite budgets prioritize result heads over optional risk annotations.
 For a Compose installation, put the variable in the `.env` file beside `compose.yaml`
 and recreate the server container after changing it.
 
+### Find files by path
+
+When you only need file names, pass `{"query":"where does the queue process jobs","bodies":"paths","top_k":8}`
+to `code.search`. Loom takes the first hit per file from the top eight hits in
+rank order, up to five files. Compact MCP returns a `path` per hit and keeps
+the search status and trace. HTTP and `explain: true` keep the hit locations.
+The token budget pays for the location cards. No source verification runs.
+
+Like a preview, the list takes one namespace and no cursor. History can
+contribute hits. The list omits the history section and risk annotations,
+and skips the shared reply cache. Request `include_lessons: true`
+for related lessons. Use `bodies: "auto"` to page the ranking.
+
+### Preview files
+
+To locate implementation files in one namespace, call `code.search` with
+`{"query":"where does the queue process jobs","bodies":"preview","top_k":8}`.
+The reply takes the first hit per file from the ranked page, up to three
+files in rank order. A plain question about an implementation can change
+which files fit.
+
+If all three files are tests and you ask where the code does something,
+Loom keeps the highest-ranked test and looks at the next two distinct files
+on the page. A function that both lexical and vector search found in a
+source file can replace a lower-ranked test if its location fits the budget.
+If one function and two tests already fit, Loom keeps both tests unless
+you ask for two locations, as in `Where does a job enter the queue, and
+where is it dispatched?` Requests for tests or documentation keep their
+ranked files.
+
+For a question such as “Which file handles dispatch and which file saves
+the receipt?”, a test named after the leading function can give up its
+place. A request to exercise or check the first operation keeps the
+test. The next distinct file must contain a function whose name matches
+the second part of the question. Both searches must find the functions
+and the test in the same directory. All three must use the same extension.
+Loom can also recognize an abbreviated object in a Go helper name.
+It checks both indexed locations together. A call to a function in the
+same Go package must pass the requested object. When the argument also
+uses the short name, a comment immediately above the call must describe
+the operation on that object.
+When the request has a deadline the test keeps its slot.
+
+A Python function that forwards a call to an earlier method can give up its slot.
+Both must have the same name and matching documentation. The next distinct
+file on the page must contain a method on a class the question names, and
+its location must fit the budget. In that case `retrieval_work.preview_delegates`
+is 1. Explicit lookups and reranked results keep their order.
+With reranking disabled and no path tracking or deadline, a preview
+checks the top files for a possible pair before reading its indexed
+source. If any of those locations have changed, Loom keeps the ranking.
+
+Each hit keeps its original `path`, `start_line` and `end_line`.
+Use those fields with `code.read` for the full span. The `next` hint names
+the file's `expected_commit` when a preview was verified. An unchanged file
+can have an older revision than the index head in `as_of`. For an exact
+symbol match, the definition's revision must match the file's revision
+before Loom quotes source.
+
+For a plain score-ordered preview without a reranker, Loom picks the
+strongest hit in each file before it considers caller counts. A hit can
+gain rank from its callers only if both lexical and vector search put it
+in their first `top_k` results. The boost uses the largest count among
+those eligible hits. Loom skips the lookup when only the first result
+could gain rank. Test questions, searches with named definitions and
+long reports that rank functions first skip the boost. Explicit
+`sort_by: "fan_in"` and `min_fan_in` still use counts across the candidate pool.
+
+When every file in a preview of two or more files has the same verified
+revision, the compact MCP reply gives the shared read hint once in
+`defaults.next`. Use a hit's own `next` when present. With different revisions
+or a missing preview, each hit keeps its own hint. HTTP and `explain: true`
+always keep the hint on each hit.
+
+Each `body` shows up to three lines from the start of the hit. A one-based
+file line number and a tab precede the original text. Loom skips lines
+longer than 144 characters. It checks the indexed blob in the local Git
+mirror and starts no clone. The checks share a two-million-byte limit and
+take at most half a second within the search deadline. If source cannot
+be verified or fit, the location remains with `elided: true`. The token
+budget pays for locations first, then one line per file at a time. A
+file's preview stops when the next line exceeds the remaining budget.
+
+Previews omit risk annotations, the history section and the shared reply
+cache. Pass `include_lessons: true` to request related lessons. A preview
+takes no cursor, namespace list or repository group. A note flags omitted
+results. Use `bodies: "auto"` for the regular page and its cursor.
+
 ### Search replies over MCP
 
-Over MCP a `code.search` reply lists places unless the call passes `bodies: "auto"`.
+Over MCP a `code.search` reply lists places unless the call passes
+`bodies: "auto"`, `bodies: "paths"` or `bodies: "preview"`.
 A place has `path`, `start_line`, `end_line`, `symbol`, `kind`, a `reason` and up to
 two matching `lines` of at most 120 characters:
 
@@ -934,6 +1055,8 @@ two matching `lines` of at most 120 characters:
   `lessons` when memories are linked to it, `lessons_unread` when the read of them did
   not finish, and `namespace` in a search across repositories. They count toward the
   budget.
+- When listing places, MCP skips the reads for per-result risk annotations and
+  callees by default. The search still reports `retrieval_risk` and `retrieval_confidence`.
 - The places fit 600 tokens by the server's estimate of four characters a token.
   Matching lines leave the last places first, then the last places leave and
   `has_more` is true. A call's `token_budget` replaces the 600; `0` is no limit.
@@ -1093,11 +1216,12 @@ template with `{doc_path}` links the documentation site, not a commit, and gives
 
 Decisions lists the decided decisions of the trunk whose files or code links touch the
 scope, as a pull request's Loom block shows them: none kept for one person, session or
-branch, none of sensitivity `medium` or `high`, credentials masked. Each is listed with
-its scenario and outcome, and named in the frontmatter's `decisions`. Undecided decisions
-are counted in one sentence that links to the trunk's Memories page, and never named. A
-decision [set aside](../../concepts/memory.md#set-aside-not-refuted) is neither listed nor
-counted until it is restored.
+branch, none of sensitivity `medium` or `high`, none whose label carries items only some
+readers may open, credentials masked. Each is listed with its scenario and outcome, and
+named in the frontmatter's `decisions`. Undecided decisions are counted in one sentence
+that links to the trunk's Memories page, and never named. A decision
+[set aside](../../concepts/memory.md#set-aside-not-refuted) is neither listed nor counted
+until it is restored.
 
 The Purpose is the module's docstring or its README's first paragraph, cited. Without
 either, a model writes it from the facts when `code_draft_doc_model` (or the deployment's

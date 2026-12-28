@@ -1,5 +1,5 @@
 import * as fs from "node:fs";
-import type { Browser, Locator, Page, Route, TestInfo } from "@playwright/test";
+import { expect, type Browser, type Locator, type Page, type Route, type TestInfo } from "@playwright/test";
 
 /** A plain JSON object: not null and not an array. Same body as src/lib/guards.ts, which sits
  *  outside the e2e project; request bodies and nested values narrow through this, not a cast. */
@@ -21,6 +21,17 @@ export function stringArray(v: unknown): string[] | null {
 /** A Click UI Select's trigger: the button its label (or `triggerProps` aria-label) names. */
 export function selectTrigger(scope: Page | Locator, name: string | RegExp): Locator {
   return scope.getByRole("button", { name, exact: typeof name === "string" });
+}
+
+/** The group moves focus on the next tick. It checks the new radio only while the arrow key is down. */
+export async function arrowTo(page: Page, key: string, radio: Locator): Promise<void> {
+  await page.keyboard.down(key);
+  try {
+    await expect(radio).toBeFocused();
+    await expect(radio).toBeChecked();
+  } finally {
+    await page.keyboard.up(key);
+  }
 }
 
 /** Pick an option in a Click UI Select: open the trigger, click the item by its value (the
@@ -253,6 +264,34 @@ export function memoryDetail(key: string, over: Record<string, unknown> = {}): R
     actor: "human:alice",
     content_sha256: "a".repeat(64),
     tags: [],
+    ...over,
+  };
+}
+
+/** `namespace.get`'s answer for `namespace` as a current server gives it to an admin of it:
+ *  registered, with no default answer set, and `over` in place of any field. Routed after
+ *  `installApi`, whose catch-all finds no namespace. */
+export function namespaceInfo(namespace: string, over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    found: true,
+    namespace,
+    owner_email: "e2e@example.com",
+    description: "",
+    tags: [],
+    active: true,
+    visibility: "private",
+    classification: "standard",
+    kind: "memory",
+    consolidation_enabled: false,
+    conflict_threshold: null,
+    archived_on: null,
+    preferred_namespaces: [],
+    archived_down_rank_factor: null,
+    attribution_opt_out: [],
+    assistant_default_namespaces: [],
+    assistant_max_namespaces: 16,
+    created_at: "",
+    updated_at: "",
     ...over,
   };
 }
@@ -2633,6 +2672,10 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
         if (target) target.member_role = "";
         return json({ left: true, namespace: ns });
       }
+      // Settings → Structure reads the verbs outside the vocabulary for an admin: none
+      // here. The default answer has no `verbs`, which the panel reads at render.
+      case "/v1/namespace.ontology_verbs":
+        return json({ verbs: [], truncated: false, stored_forms: {} });
       case "/v1/namespace.taxonomy":
         return json(options.taxonomy ?? TAXONOMY);
       // The Guardrails page's org panels and Settings → Memory's webhooks, empty.

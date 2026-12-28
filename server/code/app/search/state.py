@@ -8,11 +8,22 @@ from dataclasses import field as dc_field
 from typing import Any
 
 from server.code.app import history as code_history
+from server.code.app.read import PreviewReader
 from server.code.domain import deadline as code_deadline
 from server.code.domain.search_scope import SearchScope
 from server.code.domain.units import CodeUnit
 
 _POOL = 200
+
+
+@dataclass(frozen=True)
+class PreviewPair:
+    subject: frozenset[str]
+    action: str
+    operand: str
+    modifier: str
+    detail: frozenset[str]
+    model: str
 
 
 @dataclass
@@ -78,6 +89,23 @@ class CodeSearchResult:
     connectivity_gap: str = ""
     # Only a cursor for an order changed by verified delivery uses this head.
     delivery_head: str = ""
+    # A preview must still satisfy the request prefix, even for an exact spelling.
+    path_prefix: str = ""
+    # Whole words eligible to identify an implementation owner in a prose preview.
+    preview_terms: frozenset[str] = frozenset()
+    # A projected wrapper check reads its finalists under the lexical leg's model.
+    preview_model: str | None = None
+    # Explicit location questions that can need source files alongside tests.
+    preview_locations: int = 0
+    # Words specific to each of two requested files, discarded with the preview.
+    preview_pair: PreviewPair | None = None
+    # The one exact definition a multi-stage trace must keep first.
+    preview_trace: CodeUnit | None = None
+    preview_reader: PreviewReader | None = None
+    # The ranked definition's file revision, keyed by unit id and physical extent.
+    preview_revisions: dict[tuple[str, str], str] = dc_field(default_factory=dict)
+    # A re-search can switch routes. Each route budgets only the requested slice.
+    page_offset: int = 0
 
     @property
     def failure_reason(self) -> str:
@@ -91,6 +119,10 @@ class CodeSearchResult:
     @property
     def note(self) -> str:
         if not self.failure_reason:
+            if self.retrieval_work.get("paths_omitted"):
+                return "More hits with bodies=auto."
+            if self.retrieval_work.get("preview_omitted"):
+                return 'Preview omits results. Use bodies="auto" to page the ranking.'
             return ""
         return (
             "Search is incomplete: " + self.failure_reason + ". "

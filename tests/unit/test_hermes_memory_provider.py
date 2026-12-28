@@ -6,6 +6,7 @@ import http.client
 import importlib.util
 import io
 import json
+import re
 import sys
 import types
 import unittest
@@ -170,6 +171,14 @@ class HermesMemoryProviderTest(unittest.TestCase):
         self.assertNotIn("X-loom-session-protection", request.headers)
         self.assertTrue(response.closed)
 
+    def test_every_request_names_the_providers_build(self):
+        self.reply({"results": []})
+        self.call("loom_recall", {"query": "prior deployment decision"})
+        request, _ = self.sent()
+        version = re.search(r'^version: "([^"]+)"$', (PLUGIN / "plugin.yaml").read_text(), re.M)
+        assert version is not None
+        self.assertEqual(request.get_header("X-loom-sdk"), f"loom-hermes/{version[1]}")
+
     def test_point_fact_identity_survives_session_switch(self):
         self.provider.on_session_switch("resumed-session")
         self.reply(
@@ -257,6 +266,41 @@ class HermesMemoryProviderTest(unittest.TestCase):
                 )
                 result = self.call("loom_remember", {"memory_key": "k", "content": "fact"})
                 self.assertEqual(result, {"error": code, "retryable": False, "http_status": status})
+                self.open.assert_called_once()
+
+    def refusal(self, **named):
+        """The 422 refusal of a write that declares nothing when its token read nothing,
+        with what it names (`named`)."""
+        detail = {
+            "code": "VALIDATION_FAILED",
+            "message": "private diagnostic",
+            "reason": "derivation_required",
+            "namespaces": [],
+            **named,
+        }
+        body = io.BytesIO(json.dumps({"detail": detail}).encode())
+        return urllib.error.HTTPError("https://loom.example.com", 422, "refused", {}, body)
+
+    def test_a_write_refused_for_reading_nothing_declares_the_fact_from_outside_loom(self):
+        receipt = {"memory_id": "example-row", "version": 1, "label_checked": True}
+        stored = _Response(receipt, url="https://loom.example.com/v1/memory.set")
+        self.open.side_effect = [self.refusal(), stored]
+        self.assertEqual(
+            self.call("loom_remember", {"memory_key": "k", "content": "fact"}), receipt
+        )
+        first, again = (json.loads(c.args[0].data) for c in self.open.call_args_list)
+        self.assertNotIn("labels", first)
+        self.assertEqual(again, {**first, "labels": []})
+
+    def test_a_refusal_naming_what_it_rests_on_is_not_answered_by_a_declaration(self):
+        for named in ({"namespaces": ["example-other"]}, {"setting": "label_person_writes"}):
+            with self.subTest(named=named):
+                self.open.reset_mock()
+                self.open.side_effect = self.refusal(**named)
+                result = self.call("loom_remember", {"memory_key": "k", "content": "fact"})
+                self.assertEqual(
+                    result, {"error": "VALIDATION_FAILED", "retryable": False, "http_status": 422}
+                )
                 self.open.assert_called_once()
 
     def test_uncertain_writes_are_not_reported_as_unsaved(self):

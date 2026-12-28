@@ -35,6 +35,13 @@ import { humanizeError } from "../lib/errorWords";
 import { tierRefusal } from "../lib/environmentTiers";
 import { NotAppliedError, notApplied } from "../lib/notApplied";
 import { canCallOwnConnections } from "../lib/ownConnections";
+import {
+  DUPLICATE_REASON_CHARS,
+  DUPLICATE_REASON_HINT,
+  DUPLICATE_REASON_LABEL,
+  type KnowledgeSourceWarning,
+  registeredWarnings,
+} from "../lib/sourceCovering";
 import { useStore } from "../lib/state";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { useReadableRepos } from "../lib/readableRepos";
@@ -94,7 +101,7 @@ import {
   noticeFormChange,
   recordingAbout,
   recordingRefusal,
-  SOURCE_ADD_LABELS,
+  SOURCE_FIELD_LABELS,
   SOURCE_FIELD_THEN,
   STORE_WORDS,
   slackRefusalLines,
@@ -122,6 +129,7 @@ import {
   type SourceForm,
   type WorkerKind,
 } from "../lib/knowledgeSources";
+import { miningAppliedLine, miningDefault } from "../lib/decisionMining";
 import { toast } from "../components/Toast";
 import { Alert } from "../components/ui/Alert";
 import { Loading } from "../components/ui/Loading";
@@ -323,12 +331,15 @@ type AddSourceProps = DialogProps & {
   /** `to`: with a `destination`, where the source was added. `shared`: the stored source's
    *  answer says everyone who can see that place reads the copies. `complete`: false when
    *  the server stored the source without a field the form sent, which the dialog says,
-   *  so the caller shows no success. */
+   *  so the caller shows no success. `mining`: the line for the mining switch the server
+   *  chose by default (`miningAppliedLine`), a slack add's from its check, whose switch the
+   *  add sends; "" when the form sent one other than the default or none was taken. */
   onAdded: (
     name: string,
     to: { namespace: string; title: string } | undefined,
     shared: boolean,
     complete: boolean,
+    mining: string,
   ) => void;
   /** A source was assigned to a worker subject. `answered`: the server answered the save;
    *  false when its answer was lost, so the source may or may not be stored. */
@@ -421,9 +432,15 @@ function SourceRegistration({
     /** A slack source: the notice to post and its channels as probed. */
     notice: string;
     channels: KnowledgeSourceChannel[];
+    /** The mining switch the check took by default, which the notice names, and its line;
+     *  null when the form sent one other than the default, or none was taken. */
+    mining: boolean | null;
+    miningLine: string;
     /** A source with media: what transcribing it would take, or that it could not be read. */
     transcription: KnowledgeSourceTranscription | null;
     transcriptionUnread: boolean;
+    /** Another registration of the same upstream already exists in the org. */
+    warnings: KnowledgeSourceWarning[];
   } | null>(null);
   // A refused slack check or add, one line per channel or reason.
   const [refusal, setRefusal] = useState<string[] | null>(null);
@@ -671,9 +688,14 @@ function SourceRegistration({
           return;
         }
       }
+      // A slack add sends the switch its notice names, the default the check took: a
+      // replica that defaults otherwise then stores the one the members were told of. One
+      // that follows channels alone posts no notice before each channel waits.
+      const carried = !dryRun && slack && !followOnly && checked?.mining != null ? checked : null;
+      const sent: SourceForm = carried ? { ...form, mineDecisions: carried.mining ? "on" : "off" } : form;
       // Sent from here: until it answers, whether this pick holds a source is not known.
       if (!dryRun && destination) destination.adding.current = namespace;
-      const out = await addKnowledgeSource({ org, namespace }, form, dryRun);
+      const out = await addKnowledgeSource({ org, namespace }, sent, dryRun);
       if (!current()) return;
       if (out.tier_check) setDeploymentTier(out.tier_check.deployment_tier);
       if (dryRun && currentFingerprint.current !== fingerprint) {
@@ -687,15 +709,18 @@ function SourceRegistration({
           rule: out.access_rule ?? null,
           notice: out.notice ?? "",
           channels: out.channels ?? out.probe.channels ?? [],
+          mining: miningDefault(out),
+          miningLine: miningAppliedLine(out),
           transcription: out.transcription ?? null,
           transcriptionUnread: out.transcription_unread ?? false,
+          warnings: registeredWarnings(out.warnings),
         });
       else {
         const shared = out.access_rule?.reader_policy === "collection_wide";
         // A server a release behind adds the source without the fields it does not read.
-        const missed = notApplied(out, sourceAddSent(form));
+        const missed = notApplied(out, sourceAddSent(sent));
         const to = destination ? { namespace, title: destination.title } : undefined;
-        onAdded(out.name, to, shared, missed.length === 0);
+        onAdded(out.name, to, shared, missed.length === 0, carried?.miningLine ?? miningAppliedLine(out));
         // It also drops `retention.follow_store` without naming it (the key is nested): the
         // reloaded source says whether it follows Zoom's deletions.
         if (!missed.includes("retention") && formFollowStore(form)) void followStoreRead(out.name);
@@ -706,7 +731,7 @@ function SourceRegistration({
             new NotAppliedError("knowledge.source.add", missed, {
               governance: missed.includes("retention") || missed.includes("recording_links"),
               stored: "Added",
-              labels: SOURCE_ADD_LABELS,
+              labels: SOURCE_FIELD_LABELS,
               then: SOURCE_FIELD_THEN,
             }),
           );
@@ -722,14 +747,14 @@ function SourceRegistration({
       }
       // A refused add preserves the draft; it never switches account or content.
       if (dryRun) setChecked(null);
-      const lines = slack ? slackRefusalLines(e) : null;
+      const channelLines = slack ? slackRefusalLines(e) : null;
       const pasted = notionWorkspace(form) ? databaseNotDataSource(e) : null;
       const said = form.kind === "recording" ? recordingRefusal(e, form) : null;
       // A tier that differs from the deployment's: the alert names both tiers, and the
       // override reason field, or the line for a person who is no admin, shows.
       const tiers = tierRefusal(e);
       if (tiers) setDeploymentTier(tiers.deploymentTier);
-      if (lines) setRefusal(lines);
+      if (channelLines) setRefusal(channelLines);
       else if (pasted) setDatabase(pasted);
       else setError(tiers?.text ?? said ?? humanizeError(e));
       if (github) setRefusedChecks(checkLines(e));
@@ -930,7 +955,32 @@ function SourceRegistration({
           <TranscriptionProjection transcription={checked.transcription} unread={checked.transcriptionUnread} />
         </ProbeResult>
       )}
-      {!worker && lines && <SourceChecklist lines={lines} />}
+      {/* Another source already reads this upstream: the add goes ahead, with a reason. */}
+      {!worker && checked && answered && checked.warnings.length > 0 && (
+        <div className="space-y-2">
+          {checked.warnings.map((w) => (
+            <Alert key={w.message} state="warning" text={w.message} />
+          ))}
+          {!connected && (
+            <div>
+              <TextField
+                id="ksrc-duplicate-reason"
+                label={DUPLICATE_REASON_LABEL}
+                value={form.duplicateReason}
+                maxLength={DUPLICATE_REASON_CHARS}
+                disabled={busy !== null}
+                onChange={(v) => set("duplicateReason", v)}
+                aria-describedby="ksrc-duplicate-reason-help"
+              />
+              <p id="ksrc-duplicate-reason-help" className="mt-1 text-xs text-text-muted">
+                {DUPLICATE_REASON_HINT}
+              </p>
+            </div>
+          )}
+        </div>
+      )}
+      {/* A refused add's checklist replaces the one of the check before it. */}
+      {!worker && <SourceChecklist lines={refusedChecks ?? lines} />}
       {/* The statement a github source's private repositories need, for this check's. */}
       {!worker && privateAsked && checked && (
         <Checkbox
@@ -998,7 +1048,6 @@ function SourceRegistration({
           }}
         />
       )}
-      {refusedChecks && <SourceChecklist lines={refusedChecks} />}
       {error && <ErrorNote>{error}</ErrorNote>}
     </DialogFrame>
   );
@@ -1058,7 +1107,7 @@ export function CheckSourceDialog({
         ))}
       {result && !result.reachable && <Alert state="warning" text={result.summary || "The source is unreachable."} />}
       {/* A github source's checklist, reached or refused. */}
-      {lines && <SourceChecklist lines={lines} />}
+      <SourceChecklist lines={lines} />
       {error && <ErrorNote>{error}</ErrorNote>}
     </DialogFrame>
   );

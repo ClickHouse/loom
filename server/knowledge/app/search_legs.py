@@ -24,6 +24,10 @@ if TYPE_CHECKING:
 # and asks the serving rule once, which is a Postgres read under that authority.
 _ROUNDS = 3  # not a setting: bounds the statements of one search
 
+# What `LegPools.serving` answers: each leg's ordinary hits a pass serves beside the
+# checked copies, and the ordinary page it falls back to.
+type Serving = tuple[dict[Leg, list[ChunkHit]], list[ChunkHit]]
+
 
 class Fusion(NamedTuple):
     """The weight of each leg and the k one search fuses its legs with (`read_fusion`)."""
@@ -126,9 +130,7 @@ class LegPools:
         page = sorted((hit for hit in page if not hit.unread), key=search.fused_order)
         return page, dropped
 
-    async def serving(
-        self, fallback: list[ChunkHit]
-    ) -> tuple[dict[Leg, list[ChunkHit]], list[ChunkHit]]:
+    async def serving(self, fallback: list[ChunkHit]) -> Serving:
         """Filter ordinary heads before they can shadow a checked source copy."""
         ch.set_query_tag("knowledge.search.serving_legs")
         pooled = [hit for pool in self.pools.values() for hit in pool]

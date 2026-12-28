@@ -272,6 +272,28 @@ async def test_a_replica_with_every_check_passing_is_ready(
     assert (listed["cursor"], listed["reply_chars"]) == ("assistant.as", 16_000)
 
 
+async def test_the_pass_keeps_the_longest_wait_for_a_slot_and_none_when_unread(
+    make_readiness: Callable[..., Readiness],
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world.platform.people = {"member-1": member("member-1")}
+    check = make_readiness()
+    monkeypatch.setattr(world.store, "slot_wait", _answers(42.5))
+    assert (await check.check_once()).slot_wait_s == 42.5
+    monkeypatch.setattr(world.store, "slot_wait", _answers(StoreUnavailable("down")))
+    assert (await check.check_once()).slot_wait_s == 0.0
+
+
+def _answers(result: object) -> Callable[[], Any]:
+    async def slot_wait() -> object:
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    return slot_wait
+
+
 @pytest.mark.parametrize("case", CASES.values(), ids=CASES.keys())
 async def test_each_check_fails_by_name_and_clears_once_fixed(
     make_readiness: Callable[..., Readiness],

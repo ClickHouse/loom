@@ -34,6 +34,8 @@ from loom_chat_app.store.base import (
     VERIFIER_KEEP,
     Delivery,
     DueTurns,
+    FeedbackValue,
+    MarkKey,
     NewTurn,
     PersonVerdict,
     State,
@@ -47,7 +49,15 @@ T = TypeVar("T")
 # Fixed width, so comparing two of them as strings compares the times.
 _TIME_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
 _TIME_COLUMNS = frozenset(
-    {"posted_at", "next_attempt_at", "queued_since", "lease_until", "created_at", "updated_at"}
+    {
+        "posted_at",
+        "next_attempt_at",
+        "queued_since",
+        "lease_until",
+        "created_at",
+        "updated_at",
+        "stop_requested_at",
+    }
 )
 # STRICT tables need 3.37 (RETURNING, 3.35).
 _SQLITE_MIN = (3, 37)
@@ -128,6 +138,66 @@ WHERE platform = :platform AND workspace = :workspace AND conversation = :conver
 
 _ORDER_KEY = "platform, workspace, conversation, thread_key, requester, posted_at, turn_id"
 
+_REQUEST_STOP = """
+UPDATE chat_turns SET stop_requested_at = coalesce(stop_requested_at, :now), updated_at = :now
+WHERE turn_id = :turn_id AND state IN ('stored', 'admitted', 'running')
+RETURNING state
+"""
+
+_STOPS_FOR = """
+SELECT turn_id FROM chat_turns
+WHERE state = 'running' AND lease_holder = :holder AND stop_requested_at IS NOT NULL
+"""
+
+_OPEN_IN_SESSION = """
+SELECT * FROM chat_turns
+WHERE platform = :platform AND workspace = :workspace AND conversation = :conversation
+  AND requester = :requester AND state IN ('stored', 'admitted', 'running')
+  AND json_extract(marks, '$.open.status.thread') = :thread
+ORDER BY posted_at, turn_id
+LIMIT 1
+"""
+
+_TURN_BY_DM = """
+SELECT * FROM chat_turns
+WHERE platform = :platform AND workspace = :workspace
+  AND dm_conversation = :dm_conversation AND dm_message_key = :dm_message_key
+  AND dm_message_key <> ''
+LIMIT 1
+"""
+
+_OTHER_SESSION_OWNER = """
+SELECT 1 FROM chat_turns
+WHERE platform = :platform AND workspace = :workspace AND conversation = :conversation
+  AND state = 'running' AND turn_id <> :turn_id
+  AND json_extract(marks, '$.open.status.thread') = :thread
+LIMIT 1
+"""
+
+# As the Postgres store picks: the predicate is the partial index's, and an ended turn
+# waits 5 seconds after it ended (`:ended`), then until next_attempt_at, its backoff.
+_UNSETTLED_DUE = """
+SELECT turn_id, coalesce(json_extract(marks, '$.settle_attempts'), 0) FROM chat_turns
+WHERE state IN ('posted', 'failed', 'dead') AND json_extract(marks, '$.open') <> '{}'
+  AND coalesce(json_extract(marks, '$.settle_attempts'), 0) < :max_attempts
+  AND next_attempt_at <= :now AND updated_at < :ended
+ORDER BY next_attempt_at
+LIMIT :limit
+"""
+
+_CLAIM_UNSETTLED = """
+UPDATE chat_turns
+   SET marks = json_set(marks, '$.settle_attempts', :attempts), next_attempt_at = :next
+ WHERE turn_id = :turn_id
+"""
+
+_ABANDON_UNSETTLED = """
+UPDATE chat_turns SET marks = json_set(marks, '$.open', json('{}'))
+WHERE state IN ('posted', 'failed', 'dead') AND json_extract(marks, '$.open') <> '{}'
+  AND coalesce(json_extract(marks, '$.settle_attempts'), 0) >= :max_attempts
+RETURNING turn_id
+"""
+
 _SET_REQUEST_ID = """
 UPDATE chat_turns SET request_id = :request_id, updated_at = :now
 WHERE turn_id = :turn_id AND request_id = ''
@@ -154,6 +224,13 @@ UPDATE chat_turns SET state = 'running', lease_holder = :holder, lease_until = :
     updated_at = :now
 WHERE turn_id = :turn_id AND state IN ('stored', 'admitted', 'running')
   AND (lease_holder = :holder OR lease_holder = '' OR lease_until IS NULL OR lease_until < :now)
+RETURNING turn_id
+"""
+
+_TAKE_WAITING = """
+UPDATE chat_turns SET state = 'running', lease_holder = :holder, lease_until = :until,
+    updated_at = :now
+WHERE turn_id = :turn_id AND state IN ('stored', 'admitted')
 RETURNING turn_id
 """
 
@@ -194,18 +271,30 @@ WHERE turn_id = :turn_id AND lease_holder = :holder AND state = 'running'
 RETURNING turn_id
 """
 
-_QUEUED_TOO_LONG = """
-SELECT t.turn_id FROM chat_turns t
-WHERE t.state IN ('stored', 'admitted') AND t.queued_since < :cutoff
-  AND NOT EXISTS (
+# A waiting turn `t` no earlier open turn of its requester in its thread holds back: the
+# turns `_QUEUED_TOO_LONG` takes and `_SLOT_WAITING_SINCE` reads, so the two read one set.
+_NOT_HELD_BACK = """NOT EXISTS (
       SELECT 1 FROM chat_turns e
       WHERE e.platform = t.platform AND e.workspace = t.workspace
         AND e.conversation = t.conversation AND e.thread_key = t.thread_key
         AND e.requester = t.requester
         AND e.state IN ('stored', 'admitted', 'running')
-        AND (e.posted_at, e.turn_id) < (t.posted_at, t.turn_id))
+        AND (e.posted_at, e.turn_id) < (t.posted_at, t.turn_id))"""
+
+_QUEUED_TOO_LONG = f"""
+SELECT t.turn_id FROM chat_turns t
+WHERE t.state IN ('stored', 'admitted') AND t.queued_since < :cutoff
+  AND {_NOT_HELD_BACK}
 ORDER BY t.queued_since
 LIMIT 1
+"""
+
+# The oldest start of a wait for a slot, of the turns `_QUEUED_TOO_LONG` takes; a retry's
+# wait starts at its next attempt.
+_SLOT_WAITING_SINCE = f"""
+SELECT min(t.queued_since) FROM chat_turns t
+WHERE t.state IN ('stored', 'admitted') AND t.queued_since <= :now
+  AND {_NOT_HELD_BACK}
 """
 
 _EXPIRE = """
@@ -227,9 +316,14 @@ WHERE turn_id IN (SELECT turn_id FROM chat_turns
 RETURNING state, {_ORDER_KEY}
 """
 
+# A replay starts afresh, as in the Postgres store.
 _REPLAY = """
 UPDATE chat_turns SET state = 'stored', attempts = 0, reason = :reason, outcome = '',
     next_attempt_at = :now, queued_since = :now, lease_holder = '', lease_until = NULL,
+    stop_requested_at = NULL,
+    marks = json_set(json_remove(marks, '$.open.end'), '$.settle_attempts', 0,
+        '$.open.replayed',
+        json_object('conversation', conversation, 'key', message_key, 'mark', 'failed')),
     updated_at = :now
 WHERE turn_id = :turn_id AND state = 'dead'
 RETURNING turn_id
@@ -279,6 +373,12 @@ ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.up
 _SWEEP_TURNS = """
 DELETE FROM chat_turns WHERE turn_id IN (
     SELECT turn_id FROM chat_turns WHERE created_at < :cutoff LIMIT :batch)
+"""
+
+_FEEDBACK_FALLBACK = """
+INSERT INTO chat_feedback_fallback (run_id, voter, platform, workspace, value, created_at)
+VALUES (:run_id, :voter, :platform, :workspace, :value, :now)
+ON CONFLICT (run_id, voter) DO UPDATE SET value = excluded.value, created_at = excluded.created_at
 """
 
 _SWEEP_FEEDBACK = """
@@ -582,9 +682,132 @@ class EmbeddedStore:
 
         await self._run(add)
 
+    async def clear_posted(self, turn_id: str, keys: Collection[str]) -> None:
+        def clear(db: sqlite3.Connection, now: datetime) -> None:
+            found = db.execute("SELECT marks FROM chat_turns WHERE turn_id = ?", (turn_id,))
+            row = found.fetchone()
+            if row is None:
+                return
+            marks = json.loads(row[0])
+            marks["posted"] = [p for p in marks.get("posted", []) if p.get("key") not in keys]
+            db.execute(
+                "UPDATE chat_turns SET marks = ?, updated_at = ? WHERE turn_id = ?",
+                (json.dumps(marks), iso(now), turn_id),
+            )
+
+        await self._run(clear)
+
+    async def record_feedback_fallback(
+        self, *, run_id: str, voter: str, platform: str, workspace: str, value: FeedbackValue
+    ) -> None:
+        vote = {"run_id": run_id, "voter": voter, "platform": platform, "workspace": workspace}
+        await self._rows(_FEEDBACK_FALLBACK, {**vote, "value": value})
+
     async def turn(self, turn_id: str) -> Turn | None:
         rows = await self._rows("SELECT * FROM chat_turns WHERE turn_id = :id", {"id": turn_id})
         return _turn(rows[0]) if rows else None
+
+    async def _change_open(self, turn_id: str, change: Callable[[dict[str, Any]], bool]) -> bool:
+        """Apply `change` to the turn's open signals in one transaction, written back when
+        it answers True; whether it did. As in the Postgres store, `updated_at` stays."""
+
+        def apply(db: sqlite3.Connection, _now: datetime) -> bool:
+            row = db.execute("SELECT marks FROM chat_turns WHERE turn_id = ?", (turn_id,))
+            found = row.fetchone()
+            if found is None:
+                return False
+            marks = json.loads(found[0])
+            opened = dict(marks.get("open") or {})
+            if not change(opened):
+                return False
+            db.execute(
+                "UPDATE chat_turns SET marks = ? WHERE turn_id = ?",
+                (json.dumps({**marks, "open": opened}), turn_id),
+            )
+            return True
+
+        return await self._run(apply)
+
+    async def claim_mark(self, turn_id: str, key: MarkKey, value: Mapping[str, str]) -> bool:
+        def claim(opened: dict[str, Any]) -> bool:
+            if key in opened:
+                return False
+            opened[key] = dict(value)
+            return True
+
+        return await self._change_open(turn_id, claim)
+
+    async def replace_mark(self, turn_id: str, key: MarkKey, value: Mapping[str, str]) -> None:
+        def replace(opened: dict[str, Any]) -> bool:
+            if key not in opened:
+                return False
+            opened[key] = dict(value)
+            return True
+
+        await self._change_open(turn_id, replace)
+
+    async def drop_mark(self, turn_id: str, key: MarkKey) -> None:
+        await self._change_open(turn_id, lambda opened: opened.pop(key, None) is not None)
+
+    async def request_stop(self, turn_id: str) -> State | None:
+        rows = await self._rows(_REQUEST_STOP, {"turn_id": turn_id})
+        return cast(State, rows[0]["state"]) if rows else None
+
+    async def stops_for(self, holder: str) -> list[str]:
+        return [row[0] for row in await self._rows(_STOPS_FOR, {"holder": holder})]
+
+    async def turn_by_dm(
+        self, platform: str, workspace: str, dm_conversation: str, dm_message_key: str
+    ) -> Turn | None:
+        args = {
+            "platform": platform,
+            "workspace": workspace,
+            "dm_conversation": dm_conversation,
+            "dm_message_key": dm_message_key,
+        }
+        rows = await self._rows(_TURN_BY_DM, args)
+        return _turn(rows[0]) if rows else None
+
+    async def open_in_session(
+        self, platform: str, workspace: str, conversation: str, thread: str, requester: str
+    ) -> Turn | None:
+        args = {
+            "platform": platform,
+            "workspace": workspace,
+            "conversation": conversation,
+            "thread": thread,
+            "requester": requester,
+        }
+        rows = await self._rows(_OPEN_IN_SESSION, args)
+        return _turn(rows[0]) if rows else None
+
+    async def other_session_owner(self, turn: Turn, thread: str) -> bool:
+        args = {
+            "platform": turn.platform,
+            "workspace": turn.workspace,
+            "conversation": turn.conversation,
+            "turn_id": turn.turn_id,
+            "thread": thread,
+        }
+        return bool(await self._rows(_OTHER_SESSION_OWNER, args))
+
+    async def claim_unsettled(self, *, limit: int, max_attempts: int) -> list[str]:
+        def claim(db: sqlite3.Connection, now: datetime) -> list[str]:
+            ended = iso(now - timedelta(seconds=5))
+            args = {"limit": limit, "max_attempts": max_attempts, "now": iso(now), "ended": ended}
+            claimed = []
+            for turn_id, attempts in db.execute(_UNSETTLED_DUE, args).fetchall():
+                wait = timedelta(seconds=min(600, 5 * 2 ** (attempts + 1)))
+                args = {"turn_id": turn_id, "attempts": attempts + 1, "next": iso(now + wait)}
+                db.execute(_CLAIM_UNSETTLED, args)
+                claimed.append(turn_id)
+            return claimed
+
+        return await self._run(claim)
+
+    async def abandon_unsettled(self, *, max_attempts: int) -> list[str]:
+        rows = await self._rows(_ABANDON_UNSETTLED, {"max_attempts": max_attempts})
+        return [row[0] for row in rows]
 
     async def set_request_id(self, turn_id: str, request_id: str) -> str:
         def set_id(db: sqlite3.Connection, now: datetime) -> str:
@@ -626,6 +849,10 @@ class EmbeddedStore:
     async def fence(self, turn_id: str, holder: str, ttl_s: int) -> bool:
         args = {"turn_id": turn_id, "holder": holder}
         return bool(await self._rows(_FENCE, args, ttl_s=ttl_s))
+
+    async def take_waiting(self, turn_id: str, holder: str, ttl_s: int) -> bool:
+        args = {"turn_id": turn_id, "holder": holder}
+        return bool(await self._rows(_TAKE_WAITING, args, ttl_s=ttl_s))
 
     async def settle(
         self,
@@ -933,3 +1160,10 @@ class EmbeddedStore:
             return DueTurns(turns, 0.0 if first is None else (now - first).total_seconds())
 
         return await self._run(due)
+
+    async def slot_wait(self) -> float:
+        def slot_wait(db: sqlite3.Connection, now: datetime) -> float:
+            since = _time(db.execute(_SLOT_WAITING_SINCE, {"now": iso(now)}).fetchone()[0])
+            return 0.0 if since is None else (now - since).total_seconds()
+
+        return await self._run(slot_wait)

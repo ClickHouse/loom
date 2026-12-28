@@ -39,6 +39,7 @@ def native_lifetime(monkeypatch):
     monkeypatch.setattr(provider_command, "load_active_configuration", AsyncMock())
     monkeypatch.setattr(provider_command, "_adopt_overrides", AsyncMock(return_value=True))
     monkeypatch.setattr(provider_command, "_finish_participant", finish)
+    monkeypatch.setattr(provider_command, "retire_dead_on_host", AsyncMock(return_value=0))
     monkeypatch.setattr(provider_command, "get_model_work_gate", lambda: model_gate)
     return SimpleNamespace(gate=gate, finishes=finishes)
 

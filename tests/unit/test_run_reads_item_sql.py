@@ -2,7 +2,8 @@
 against the real `loom.run_reads`: two items of one mirror stay two entries, each read at
 its newest time; item entries, with their markers, and the other rows are bounded apart; a
 writer identity key's rows and markers older than the window are neither returned nor
-counted toward the limit, while a run's count at any age."""
+counted toward the limit, while a run's count at any age; and a writer identity key's
+newest item marker within the window is read back as the time its hold runs from."""
 
 from __future__ import annotations
 
@@ -113,3 +114,27 @@ def test_an_identity_marker_counts_only_within_the_window() -> None:
     assert _marked(
         _row("wid:tok:jti-1", "item_incomplete", "", fresh), keys=("wid:tok:jti-1",)
     ) == {("wid:tok:jti-1", "item_incomplete")}
+
+
+def _lost_at(*rows: str, key: str) -> object:
+    params = {"org": "acme", "key": key, "since": NOW - WINDOW}
+    (row,) = run([ddl("run_reads"), *rows], store._ITEM_LOST_AT_SQL, params)
+    return row["at"]
+
+
+def test_an_identity_keys_newest_marker_within_the_window_is_its_lost_time() -> None:
+    """Fails when the statement does not run, or reads an item entry, another key's marker
+    or one older than the window as the marker the hold's `Retry-After` runs from."""
+    key, early, late = "wid:tok:jti-1", NOW - timedelta(hours=2), NOW - timedelta(hours=1)
+    at = _lost_at(
+        _row(key, "item_incomplete", "", NOW - WINDOW - timedelta(minutes=1)),
+        _row(key, "item_incomplete", "", early),
+        _row(key, "item_incomplete", "", late),
+        _row(key, "item", "plan", NOW),
+        _row(key, "incomplete", "", NOW),
+        _row("wid:tok:jti-2", "item_incomplete", "", NOW),
+        key=key,
+    )
+    assert str(at).startswith(late.isoformat(sep=" "))
+    old = NOW - WINDOW - timedelta(minutes=1)
+    assert _lost_at(_row(key, "item_incomplete", "", old), key=key) is None

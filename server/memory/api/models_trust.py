@@ -9,13 +9,15 @@ imports the knowledge models, which import `models_crud`.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime
-from typing import Annotated, Any, Literal
+from datetime import date, datetime
+from typing import Annotated, Any, ClassVar, Final, Literal
 
 from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
 from server.core.content_tag import CONTENT
 from server.memory.api.models_kinds import without_unset_kind
+from server.memory.domain.decision_people import People, PeopleAddresses, unlinked
+from server.memory.domain.decision_schema import Basis
 from server.memory.domain.quote_turns import LinkKind
 from server.memory.domain.review_state import AS_AGENT, ReviewRecord
 
@@ -25,7 +27,7 @@ from server.memory.domain.review_state import ConfirmedBy as ConfirmedBy
 from server.memory.domain.review_state import MarkedWrong as MarkedWrong
 
 # Where a decision came from (lineage.ORIGINS).
-Origin = Literal["meeting", "chat", "document", "recorded"]
+Origin = Literal["meeting", "chat", "email", "issue", "document", "recorded"]
 
 
 class QuoteOut(BaseModel):
@@ -117,10 +119,14 @@ class ReviewEntry(BaseModel):
     actor: str
     # When, UTC.
     at: datetime
-    # True when the reviewer's verified email was on the item's participant list.
+    # True when the reviewer took part in the item: one of their verified emails or
+    # verified aliases was among its people's recorded emails, or one of their person keys
+    # among theirs or its speaker's.
     participant: bool
-    # correct: the names of the fields the correction changed (outcome, reasoning,
-    # alternatives); withdraw: ["as_admin"] when a namespace admin undid another's mark.
+    # correct (an accepted proposed revision is one): the names of the fields it changed
+    # (outcome, reasoning, alternatives, decision_maker, owner, due); confirm: the people
+    # fields it turned reviewed (decision_maker, owner, due); withdraw: ["as_admin"] when a
+    # namespace admin undid another's mark.
     fields: list[str] = Field(default_factory=list)
     # correct only: the decision's text before and after the correction, as memory.history
     # serves those versions (redactions applied); null when that version is no longer
@@ -168,12 +174,183 @@ class ReviewEntry(BaseModel):
         )
 
 
-class DecisionTrustOut(BaseModel):
+# A field a proposed revision changes, as its display text compares.
+RevisionField = Literal["outcome", "reasoning", "alternatives", "decision_maker", "owner", "due"]
+
+
+class RevisionSource(BaseModel):
+    """The document whose statement proposed a revision."""
+
+    # Its title; '' when you cannot read the namespace that holds it.
+    title: str = ""
+    # Where it came from: meeting, chat, email, issue or document.
+    origin: Origin = "document"
+    # The recording's share link, else the document's own link; '' when none is known or
+    # you cannot read it.
+    link: str = ""
+
+
+class RevisionChange(BaseModel):
+    """One field a proposed revision changes, as display text."""
+
+    field: RevisionField
+    # The field as the current version holds it; '' when empty, and on a list that serves
+    # no words of the decision (its sensitivity is high).
+    current: Annotated[str, CONTENT] = ""
+    # The field as the revision would hold it; '' as `current`.
+    proposed: Annotated[str, CONTENT] = ""
+
+
+class ProposedRevisionOut(BaseModel):
+    """A version of a confirmed decision that a later statement made, waiting for a writer
+    to accept (it becomes the current version, confirmed as written) or decline it."""
+
+    @model_serializer(mode="wrap")
+    def _omit_fresh(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if not self.stale:
+            data.pop("stale", None)
+        return data
+
+    # The id decision.review's accept and decline take.
+    proposed_revision_id: str
+    # The version it would replace.
+    base_record_id: str
+    # When its statement was said, UTC; null when unknown.
+    said_at: datetime | None = None
+    # True when the decision changed after it was proposed: it can only be declined, and a
+    # change it holds is made by correcting the decision. Left out when false.
+    stale: bool = False
+    # The document that stated it.
+    source: RevisionSource = Field(default_factory=RevisionSource)
+    # The quotes it rests on; each `text` '' where the read serves no words of the decision.
+    quotes: list[QuoteOut] = Field(default_factory=list)
+    # The fields it changes against the current version, in a fixed order.
+    changes: list[RevisionChange] = Field(default_factory=list)
+
+
+# The people fields a decision row serves beside `decision_maker`, each left out of the
+# answer when it holds nothing.
+PEOPLE_OMITTED_WHEN_EMPTY: Final = (
+    "decision_maker_basis",
+    "decision_maker_address",
+    "owner",
+    "owner_basis",
+    "owner_address",
+    "due",
+    "due_basis",
+)
+# Every people field a decision read serves.
+PEOPLE_SERVED: Final = ("decision_maker", *PEOPLE_OMITTED_WHEN_EMPTY)
+
+
+def people_wire(
+    people: People | DecisionPeopleFields, addresses: PeopleAddresses | None = None
+) -> dict[str, Any]:
+    """The people fields' wire values from `people`, a record's as `read_people` serves
+    them, and the reader's `addresses` of its persons, or a decision row's as it serves
+    them: `decision_maker` and `owner` '' when no one is named."""
+    if isinstance(people, DecisionPeopleFields):
+        return {name: getattr(people, name) for name in PEOPLE_SERVED}
+    maker, owner = people.decision_maker, people.owner
+    found = addresses or PeopleAddresses()
+    return {
+        "decision_maker": maker.name if maker is not None else "",
+        "decision_maker_basis": people.decision_maker_basis,
+        "decision_maker_address": found.decision_maker if maker is not None else None,
+        "owner": owner.name if owner is not None else "",
+        "owner_basis": people.owner_basis,
+        "owner_address": found.owner if owner is not None else None,
+        "due": people.due,
+        "due_basis": people.due_basis,
+    }
+
+
+class DecisionPeopleFields(BaseModel):
+    """Who decided, who carries the decision out and when it is due, as the decision's
+    record holds them, each with how it is known: `stated` (a source quotes it), `field`
+    (a source's own field names it), `asserted` (sent with no support), `reviewed` (set by
+    a person signed in) or `self` (the writing agent or person, for the decision maker
+    only). The server sets every basis."""
+
+    # The fields the answer leaves out when they hold nothing.
+    omitted_when_empty: ClassVar[tuple[str, ...]] = PEOPLE_OMITTED_WHEN_EMPTY
+
+    @model_serializer(mode="wrap")
+    def _omit_empty_people(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        for name in self._left_out():
+            data.pop(name, None)
+        return data
+
+    def _left_out(self) -> list[str]:
+        """The fields the answer leaves out: here each of `omitted_when_empty` that holds
+        nothing; a subclass adds its own."""
+        return [n for n in self.omitted_when_empty if getattr(self, n) in (None, "", [])]
+
+    # Who decided, a person or an agent, as stored; '' when no one is known.
+    decision_maker: Annotated[str, CONTENT] = ""
+    # How the decision maker is known; left out with no decision maker.
+    decision_maker_basis: Basis | None = None
+    # The decision maker's person address for you (entity:<kind>/<key>); left out when the
+    # decision maker is stored as a name, no record you can read holds their keys, too
+    # many do, or the lookup failed.
+    decision_maker_address: str | None = None
+    # Who carries the decision out, as stored; left out when no one is named.
+    owner: Annotated[str, CONTENT] = ""
+    # How the owner is known; left out with no owner.
+    owner_basis: Basis | None = None
+    # The owner's person address for you, as `decision_maker_address` is the decision
+    # maker's.
+    owner_address: str | None = None
+    # The date the owner committed to, as stated: no overdue state is kept; left out when
+    # none is.
+    due: date | None = None
+    # How the due date is known; left out with no due date.
+    due_basis: Basis | None = None
+
+    def set_people(
+        self, people: People | DecisionPeopleFields, addresses: PeopleAddresses | None = None
+    ) -> None:
+        """Set the people fields from `people` and the reader's `addresses` of its persons
+        (`people_wire`)."""
+        for name, value in people_wire(people, addresses).items():
+            setattr(self, name, value)
+
+
+class DecisionPeopleOut(DecisionPeopleFields):
+    """Who decided, who carries the decision out and when it is due, as a write stored
+    them, each as DecisionRow serves it, and which persons the write linked."""
+
+    omitted_when_empty: ClassVar[tuple[str, ...]] = (*PEOPLE_OMITTED_WHEN_EMPTY, "unlinked")
+
+    # The person fields (`decision_maker`, `owner`) stored as a name alone, linked to no
+    # person, a `self` decision maker excepted: an email a Loom account holds verified, or
+    # a person address you can read, links the person; other text is kept as a name. Left
+    # out when empty.
+    unlinked: list[str] = Field(default_factory=list)
+
+    def set_people(
+        self, people: People | DecisionPeopleFields, addresses: PeopleAddresses | None = None
+    ) -> None:
+        super().set_people(people, addresses)
+        if not isinstance(people, DecisionPeopleFields):
+            self.unlinked = unlinked(people)
+
+
+class DecisionTrustOut(DecisionPeopleFields):
     """The fields every decision row carries."""
 
-    # Where the decision came from: meeting (a meeting transcript), chat (a Slack thread or
-    # channel-day), document (any other document), recorded (decision.record by an agent or
-    # a person).
+    # Where the decision came from, as the source that speaks for it holds it (never one
+    # that supports a proposal waiting for review; one that supports its current version
+    # first, then its live sources before its kept ones before the others, then one that
+    # holds a quote before one that holds none, then the latest said): meeting (a meeting
+    # transcript), chat (a Slack thread or channel-day), email (an email thread), issue (an
+    # issue thread), document (any other document); recorded for a decision with no source
+    # (decision.record by an agent or a person). The `origin` filter keeps a decision while
+    # any live or kept source of that origin remains, so such a decision may serve another
+    # origin, and a mined decision whose sources are all gone, kept by `recorded`, serves a
+    # gone source's.
     origin: Origin = "recorded"
     # Whether a person stands behind the decision at its current content, folded from its
     # review records.
@@ -184,33 +361,37 @@ class DecisionTrustOut(BaseModel):
 
 
 # The trust fields a model serving rows of every type leaves out on a row that is no
-# decision.
-DECISION_TRUST_FIELDS = ("origin", "confirmation", "check_flags")
+# decision, and a people field on a decision whose record names no one in it.
+DECISION_TRUST_FIELDS = ("origin", "confirmation", "check_flags", *PEOPLE_SERVED)
 # Left out when unset on any row: a decision's review records, served only when asked for,
 # and the review actions a read of one decision serves.
 _ASKED_FOR = (
     "reviews",
     "review_actions",
+    "review_kinds",
+    "proposed_revision",
     "review_refusals",
     "review_refusal_text",
     "caller_participant",
     "caller_review",
 )
 # The single-row reads' extra fields, left out with them: a row with no origin served.
-DECISION_ROW_EXTRAS = ("quote", "source_gone")
+DECISION_ROW_EXTRAS = ("quote", "source_gone", "rederiving")
 
 
 class DecisionTrustOptional(BaseModel):
     """The decision row's fields on a model that serves rows of every type: set on a
-    decision, left out of the answer for any other row. A model with a serializer of its
-    own calls `without_unset_trust` in it."""
+    decision, left out of the answer for any other row, and a people field also on a
+    decision whose record names no one in it. A model with a serializer of its own calls
+    `without_unset_trust` in it."""
 
     @model_serializer(mode="wrap")
     def _omit_unset_trust(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         return without_unset_trust(handler(self), self)
 
-    # A decision's origin, as DecisionRow's: meeting, chat, document or recorded; left out
-    # for a row that is no decision.
+    # A decision's origin, as DecisionRow's: meeting, chat, email, issue, document or
+    # recorded, of the source that speaks for it, not the one a filter by `origin` kept it
+    # by; left out for a row that is no decision.
     origin: Origin | None = None
     # Whether a person stands behind a decision at its current content, as DecisionRow's;
     # left out for a row that is no decision.
@@ -218,12 +399,48 @@ class DecisionTrustOptional(BaseModel):
     # A meeting decision's words to check against the recording; [] for another decision,
     # left out for a row that is no decision.
     check_flags: list[CheckFlagOut] | None = None
+    # Who decided, a person or an agent, as stored; left out when no one is known and for
+    # a row that is no decision.
+    decision_maker: Annotated[str | None, CONTENT] = None
+    # How the decision maker is known: stated, field, asserted, reviewed or self.
+    decision_maker_basis: Basis | None = None
+    # Who carries the decision out, as stored; left out when no one is named.
+    owner: Annotated[str | None, CONTENT] = None
+    # How the owner is known: stated, field, asserted or reviewed.
+    owner_basis: Basis | None = None
+    # The date the owner committed to, as stated; left out when none is.
+    due: date | None = None
+    # How the due date is known: stated, field, asserted or reviewed.
+    due_basis: Basis | None = None
+
+    def set_people(
+        self, people: People | DecisionPeopleFields, addresses: PeopleAddresses | None = None
+    ) -> None:
+        """Set each people field the model declares from `people` and the reader's
+        `addresses` of its persons (`people_wire`); one that holds nothing stays unset."""
+        declared = type(self).model_fields
+        for name, value in people_wire(people, addresses).items():
+            if name in declared:
+                setattr(self, name, None if value == "" else value)
+
+
+class DecisionAddressesOptional(BaseModel):
+    """The person addresses of a decision's people on a read of one row of any type
+    (memory.get, memory.get_by_id), beside `DecisionTrustOptional`'s people fields: set
+    where the person resolves for the reader, left out otherwise and for a row that is no
+    decision."""
+
+    # The decision maker's person address for you, as DecisionRow's.
+    decision_maker_address: str | None = None
+    # The owner's person address for you, as DecisionRow's.
+    owner_address: str | None = None
 
 
 def without_unset_trust(data: dict[str, Any], row: BaseModel) -> dict[str, Any]:
-    """`data`, a dump of `row`, without the trust fields `row` leaves unset, without
-    `quote` and `source_gone` when it serves no origin, and without an unset `kind_state`
-    (`without_unset_kind`): every model serving rows of every type calls this."""
+    """`data`, a dump of `row`, without the trust fields `row` leaves unset, its people
+    fields among them, without `quote`, `source_gone` and `rederiving` when it serves no
+    origin, and without an unset `kind_state` (`without_unset_kind`): every model serving
+    rows of every type calls this."""
     for name in (*DECISION_TRUST_FIELDS, *_ASKED_FOR):
         if getattr(row, name, None) is None:
             data.pop(name, None)

@@ -16,6 +16,16 @@ function fmt(key: string, opts?: Intl.DateTimeFormatOptions): Intl.DateTimeForma
   }
   return f;
 }
+/** A server time as text, or a time already held as a Date. */
+type Time = string | Date | null | undefined;
+
+/** A time as a Date: text read with parseChTime, a Date as it is; null for no time or an
+ *  invalid one. */
+function dateOf(time: Time): Date | null {
+  if (!(time instanceof Date)) return parseChTime(time);
+  return Number.isNaN(time.getTime()) ? null : time;
+}
+
 /** Tests: the formatter instances this module holds, by shape. */
 export function _formatterCacheSize(): number {
   return _fmt.size;
@@ -58,8 +68,8 @@ export function shortDay(time: string | null | undefined): string {
 }
 
 /** A time's month and year in UTC: "Mar 2026"; "" for no time or one that does not parse. */
-export function monthYear(time: string | null | undefined): string {
-  const d = parseChTime(time);
+export function monthYear(time: Time): string {
+  const d = dateOf(time);
   return d ? fmt("utc-month-year", { month: "short", year: "numeric", timeZone: "UTC" }).format(d) : "";
 }
 
@@ -128,8 +138,8 @@ export function utcDay(day: string): string {
 
 /** A time's UTC calendar day with its year: "Dec 3, 2026"; "" for no time or one that
  *  does not parse. */
-export function utcDate(time: string | null | undefined): string {
-  const d = parseChTime(time);
+export function utcDate(time: Time): string {
+  const d = dateOf(time);
   return d ? utcMonthDayYear(d) : "";
 }
 
@@ -140,6 +150,22 @@ export function utcDayWords(time: string | null | undefined): string {
   if (!d) return "";
   const day = `${d.getUTCDate()} ${fmt("utc-month", { month: "long", timeZone: "UTC" }).format(d)}`;
   return d.getUTCFullYear() === new Date().getUTCFullYear() ? day : `${day} ${d.getUTCFullYear()}`;
+}
+
+/** A time's UTC time of day, "14:05", to the second with `seconds` ("14:05:30"), and after
+ *  its day with `day` ("Dec 3, 14:05"); "" for no time or one that does not parse. */
+export function utcTime(time: Time, { day = false, seconds = false } = {}): string {
+  const d = dateOf(time);
+  if (!d) return "";
+  const f = fmt(`utc-clock${day ? "-day" : ""}${seconds ? "-seconds" : ""}`, {
+    ...(day && { month: "short", day: "numeric" }),
+    hour: "2-digit",
+    minute: "2-digit",
+    ...(seconds && { second: "2-digit" }),
+    hourCycle: "h23",
+    timeZone: "UTC",
+  });
+  return f.format(d);
 }
 
 function utcMonthDayYear(d: Date): string {
@@ -170,11 +196,10 @@ export function momentAhead(time: string | null | undefined, now = Date.now()): 
   if (!d) return "";
   const ahead = d.getTime() - now;
   if (ahead >= 86_400_000) return `on ${listTimeTitle(time)}`;
-  const clock = fmt("utc-clock", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "UTC" });
   const minutes = Math.max(0, Math.round(ahead / 60_000));
   const [h, m] = [Math.floor(minutes / 60), minutes % 60];
   const span = h === 0 ? `${m} min` : m === 0 ? `${h} ${h === 1 ? "hour" : "hours"}` : `${h} h ${m} min`;
-  return `at ${clock.format(d)} UTC (in ${span})`;
+  return `at ${utcTime(d)} UTC (in ${span})`;
 }
 
 export function formatValue(v: unknown): string {

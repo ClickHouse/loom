@@ -38,11 +38,10 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, Protocol
 
-from server.auth import machines
 from server.clients import gdrive, recording, upstream_draw
 from server.clients._checked_access import Credential
 from server.clients._vendor import CredentialRefused, VendorError
-from server.core import leases, org_quota
+from server.core import instances, leases, org_quota
 from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import (
@@ -56,14 +55,20 @@ from server.core.errors import (
 )
 from server.core.leases import LeaseBusy, LeaseLost
 from server.core.naming import is_mirror_name
-from server.knowledge.app import ingest_jobs, mirrors, source_controls, source_draw, source_tiers
+from server.knowledge.app import (
+    ingest_jobs,
+    mirror_readiness,
+    mirrors,
+    source_controls,
+    source_draw,
+    source_tiers,
+)
 from server.knowledge.app import media as app_media
 from server.knowledge.app import source_gdrive_items as gdrive_items
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import access_list, failures, media, recording_scope
 from server.knowledge.domain.assigned_source import (
     AssignedSourceRefused,
-    assigned_bound_s,
     assigned_uri,
     decode_assigned_source,
 )
@@ -79,7 +84,6 @@ from server.knowledge.domain.source_fields import BYTES_KEY
 from server.knowledge.domain.source_rules import RulesUnreadable
 from server.knowledge.domain.sources import (
     GDRIVE_MEDIA_KINDS,
-    MIRRORED_ACCESS,
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
     home,
@@ -126,6 +130,7 @@ _NO_ORIGINAL = "0" * 64  # a source media job stores no original
 # acts, so the job ends and the next listing that names the item records the hold
 # (`queue_item`).
 _NOT_YET: tuple[type[Exception], ...] = (
+    mirror_readiness.NotServing,
     ControlsUnreadable,
     RulesUnreadable,
     ExclusionsUnreadable,
@@ -142,7 +147,9 @@ class SourceMediaGone(Exception):
 class SourceBusy(Exception):
     """The source cannot take the copy now: its environment tier holds it or it is paused,
     its turn lease is held, its gate is blocked, a governance read failed, its org has no
-    room or its credential's checkout did not answer. The job waits; nothing is written."""
+    room, its credential's checkout did not answer or this replica serves no mirrored
+    source until mirror readiness is green (`mirror_readiness.NotServing`). The job
+    waits; nothing is written."""
 
 
 class Deferred(Exception):
@@ -307,17 +314,18 @@ def _download_url(found: Mapping[str, Any] | None, file_id: str) -> str:
 async def _drive_token(src: KnowledgeSource) -> Credential:
     """The source's Drive credential, as a folder turn builds it (`drive_token`), whose
     checkout outlasts the longest call: CredentialRefused when it no longer opens or its
-    mode is unavailable; SourceBusy when the checkout did not answer in time, which may
-    pass, so a written transcript is kept and the job waits."""
+    mode is unavailable; SourceBusy when the checkout did not answer in time or this
+    replica waits for mirror readiness (`mirror_readiness.NotServing`): either passes, so
+    a written transcript is kept and the job waits."""
     longest = media.call_deadline_s(
         settings.knowledge_stt_max_media_seconds, settings.knowledge_stt_timeout_factor
     )
     try:
         token = await gdrive_items.drive_token(src, deadline=time.monotonic() + longest)
+    except (TimeoutError, mirror_readiness.NotServing) as e:
+        raise SourceBusy() from e
     except ValidationError as e:
         raise CredentialRefused("the source connection is unavailable", status=401) from e
-    except TimeoutError as e:
-        raise SourceBusy() from e
     if token is None:
         raise CredentialRefused("the stored credential no longer opens", status=401)
     return token
@@ -331,6 +339,11 @@ class DriveMedia:
     async def open(
         self, src: KnowledgeSource, ref: MediaSourceRef, *, job: Mapping[str, Any]
     ) -> AsyncIterator[SourceStream]:
+        """The file's stream at the listed revision. A connected checkout reads the source's
+        standing, and so mirror readiness, again before each request: readiness that
+        turned not green since `_drive_token` is the wait it is there (SourceBusy). The
+        check once the body ends raises it inside the extraction's `SourceReadFailed`,
+        on which the transcribe stage waits too (`ingest_run._source_stopped`)."""
         with _scope(src):
             try:
                 token = await _drive_token(src)
@@ -339,6 +352,8 @@ class DriveMedia:
                 raise deferred_of(e) from e
             except gdrive.NotFound:
                 raise SourceMediaGone() from None
+            except mirror_readiness.NotServing as e:
+                raise SourceBusy() from e
             if meta.get("trashed") or str(meta.get("modifiedTime") or "") != ref.revision:
                 raise SourceMediaGone()
             async with contextlib.AsyncExitStack() as stack:
@@ -350,6 +365,8 @@ class DriveMedia:
                     raise deferred_of(e) from e
                 except gdrive.NotFound:
                     raise SourceMediaGone() from None
+                except mirror_readiness.NotServing as e:
+                    raise SourceBusy() from e
                 yield body
 
     async def write(
@@ -545,7 +562,7 @@ async def _write_original(
     for its own text hold. A copy over the source's cap,
     or whose embedding the model gateway refused, waits: either can clear; an embedding
     call not sent for its endpoint fails the job."""
-    from server.knowledge.app import discussion_writes, screening, source_exclusions, suppression
+    from server.knowledge.app import discussion_writes, source_exclusions, suppression
     from server.knowledge.app import source_worker_turns as turns  # it reaches this module
 
     org, where, job_id = src.org, str(job["namespace"]), str(job["ingestion_id"])
@@ -604,16 +621,16 @@ async def _write_original(
         metadata={**json_object(str(job["metadata"] or "")), **transcribed_metadata(by, coverage)},
         access=access_list.from_json(access_json) if access_json else None,
     )
-    controls = await source_controls.controls_of(src)
+    applied = turns.TurnControls.of(src, await source_controls.controls_of(src))
     writer = turns.CopyWriter(
         src=src,
         guard=guard,
-        policy=screening.policy_for(controls, source_name=src.name),
-        bound_s=assigned_bound_s(config) if src.access == MIRRORED_ACCESS else 0,
+        policy=applied.policy,
+        bound_s=turns.copy_bound_s(src, config),
         max_documents=config.max_documents,
         now=utc_now(),
         label=LabelSet.from_json(options["label"]),
-        unfurl=turns.unfurl_option(src, controls),
+        unfurl=applied.unfurl,
     )
     try:
         status = await turns.write_copy(
@@ -735,7 +752,9 @@ async def _write_item(
     """`discussion_writes.write_item` inside `_write_turn`, under the gate it opened:
     `refused` when the write stored nothing (the address is another writer's, the
     exclusion list names it, a rule keeps the item out) or the store refuses the copy
-    whatever the run (a ValidationError: its secret policy, the source's chunk bound)."""
+    whatever the run (a ValidationError: its secret policy, the source's chunk bound).
+    Mirror readiness that turned not green before the commit, which the source's commit
+    guard reads again, is no refusal: `_write_turn` makes the job wait on it."""
     from server.knowledge.app import discussion_writes
 
     try:
@@ -746,6 +765,8 @@ async def _write_item(
             ingested_format="transcript",
             permissions=access_list.UNREAD if access is None else access,
         )
+    except mirror_readiness.NotServing:
+        raise
     except ValidationError:
         return "refused"
     return "written" if written else "refused"
@@ -919,7 +940,7 @@ async def submit(
     older revision still open runs first, since the queue runs an address's jobs one at a
     time, and ends `source_changed` or `superseded`. The row names neither the item nor its
     address outside its media record. A worker original's job holds `worker`."""
-    if not await machines.fleet_at_cached(media.SOURCE_MEDIA_MIGRATION):
+    if not await instances.fleet_at_cached(media.SOURCE_MEDIA_MIGRATION):
         return None
     job_id = str(uuid.uuid4())
     row = ingestions.ingestion_row(
@@ -989,7 +1010,7 @@ async def queue_item(
     again only when `media.resubmits` says so, else the item is given up with
     `transcription_failed:<code>` until a full listing grants it a retry. With no job of
     this revision read, an item given up at its revision with a code never submitted again
-    is given up again (`_given_up_for_good`): its wait entry outlives the job, which
+    is given up again (`given_up_for_good`): its wait entry outlives the job, which
     expires. Anything else (no job, one that ended ready, one of another revision, open
     or not) is submitted, or `skipped` when the fleet gate refuses it, counted in
     `turn.skipped`. `rederive`: the item's copy is due before its rolling window ends; a
@@ -1018,7 +1039,7 @@ async def queue_item(
             ):
                 code = str(latest["error_code"] or "failed")
                 return source_sync.give_up(f, turn, media.transcription_failed(code))
-    elif reason := _given_up_for_good(f, turn):
+    elif reason := given_up_for_good(f, turn):
         return source_sync.give_up(f, turn, reason)
     job_id = await submit(src, ref, fmt=fmt, media_type=media_type)
     if job_id is None:
@@ -1094,18 +1115,20 @@ async def count_pending(src: KnowledgeSource, turn: TurnResult) -> None:
         )
 
 
-def _given_up_for_good(f: Mapping[str, Any], turn: TurnResult) -> str:
+def given_up_for_good(f: Mapping[str, Any], turn: TurnResult) -> str:
     """The reason the item's wait entry gave it up with at its listed revision, when its
-    job failed with a code never submitted again there (`media.terminal_reason`); '' for
-    any other item. The source's state keeps the entry, so it still names the code once
-    the job expired. An item whose job failed past a bound is submitted again then, as
-    `media.resubmits` submits one whose bound it cannot read."""
+    job failed with a code never submitted again there (`media.is_terminal_reason`); ''
+    for any other item. The source's state keeps the entry, so it still names the code
+    once the job expired; a kind whose turn can wait an item on another reason before it
+    reaches `queue_item` asks first, so that wait never replaces the code. An item whose
+    job failed past a bound is submitted again then, as `media.resubmits` submits one
+    whose bound it cannot read."""
     entry = turn.waits.get(str(f["id"]))
     if entry is None or failures.wait_passes(entry) is None:
         return ""
     reason = str(entry[2])
     same = entry[0] == str(f.get("modifiedTime") or "")
-    return reason if same and media.terminal_reason(reason) else ""
+    return reason if same and media.is_terminal_reason(reason) else ""
 
 
 async def job_open(src: KnowledgeSource, turn: TurnResult, address: str, revision: str) -> bool:
@@ -1148,6 +1171,7 @@ __all__ = [
     "charged_to",
     "count_pending",
     "deferred_of",
+    "given_up_for_good",
     "job_open",
     "media_source_of",
     "opened",

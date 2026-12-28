@@ -16,9 +16,11 @@ from server.knowledge.api.models_conversations import (
     ConversationSearchSavedMessagesInput,
     ConversationUnsaveMessageInput,
 )
-from server.knowledge.store.conversations import StoredEmbedding, StoredMessage
+from server.knowledge.store.conversations import StoredEmbedding, StoredMessage, TurnHome
+from server.memory.app import after_write
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from tests.unit._fake_credentials import OPENAI_KEY
+from tests.unit.conversation_fakes import home_of
 
 
 @pytest.fixture(autouse=True)
@@ -101,6 +103,10 @@ class _Store:
         async def message_state(*_a: object, **_kw: object) -> StoredMessage | None:
             return self.states.pop(0) if len(self.states) > 1 else self.states[0]
 
+        async def message_home(_org: str, namespace: str, *_a: object, **_kw: object) -> Any:
+            # The turn in the addressed namespace when the first answer holds it.
+            return TurnHome(namespace) if self.states[0] is not None else None
+
         async def embedding_state(*_a: object, **_kw: object) -> StoredEmbedding:
             return embedding
 
@@ -110,10 +116,12 @@ class _Store:
         async def insert_embedding(row: dict[str, Any], **_kw: object) -> None:
             self.embeddings.append(row)
 
-        async def embed_turn(content: str, **_kw: object) -> Any:
+        async def embed_turns(contents: list[str], **_kw: object) -> Any:
             if self.embed_error:
-                return conversations.EmbeddedTurn(content, [], 0, "fake", self.embed_error)
-            return conversations.EmbeddedTurn(content, [0.1, 0.2, 0.3], 3, "fake", "")
+                return [
+                    conversations.EmbeddedTurn(c, [], 0, "fake", self.embed_error) for c in contents
+                ]
+            return [conversations.EmbeddedTurn(c, [0.1, 0.2, 0.3], 3, "fake", "") for c in contents]
 
         async def recheck(*_a: object, **_kw: object) -> None:
             return None
@@ -122,12 +130,13 @@ class _Store:
             self.appends.append((msg, once_per_identity))
 
         monkeypatch.setattr(conversation_repo, "message_state", message_state)
+        monkeypatch.setattr(conversation_repo, "message_home", message_home)
         monkeypatch.setattr(conversation_repo, "embedding_state", embedding_state)
         monkeypatch.setattr(conversation_repo, "mark_message_saved", mark)
         monkeypatch.setattr(conversation_repo, "insert_embedding", insert_embedding)
         monkeypatch.setattr(conversation_repo, "tombstone_embedding_if_message_gone", recheck)
         monkeypatch.setattr(conversation_repo, "append", append)
-        monkeypatch.setattr(conversations, "_embed_turn", embed_turn)
+        monkeypatch.setattr(conversations, "_embed_turns", embed_turns)
         monkeypatch.setattr(
             conversations, "get_embedder", lambda: SimpleNamespace(model_name="fake")
         )
@@ -446,17 +455,20 @@ async def test_a_transcript_embedding_landing_after_a_save_is_flagged(
     async def mark(table: str, *_a: object, user_id: str, **_kw: object) -> None:
         marked.append((table, user_id))
 
-    async def embed_turn(content: str, **_kw: object) -> Any:
-        return conversations.EmbeddedTurn(content, [0.1, 0.2, 0.3], 3, "fake", "")
+    async def embed_turns(contents: list[str], **_kw: object) -> Any:
+        return [conversations.EmbeddedTurn(c, [0.1, 0.2, 0.3], 3, "fake", "") for c in contents]
 
     monkeypatch.setattr(conversation_repo, "namespace_logging_enabled", logging_on)
     monkeypatch.setattr(conversation_repo, "message_exists", exists)
+    monkeypatch.setattr(
+        conversation_repo, "message_home", home_of(conversation_repo.message_exists)
+    )
     monkeypatch.setattr(conversation_repo, "append", record)
     monkeypatch.setattr(conversation_repo, "insert_embedding", insert_embedding)
     monkeypatch.setattr(conversation_repo, "saved_message_owner", saved_owner)
     monkeypatch.setattr(conversation_repo, "mark_message_saved", mark)
     monkeypatch.setattr(conversation_repo, "tombstone_embedding_if_message_gone", noop)
-    monkeypatch.setattr(conversations, "_embed_turn", embed_turn)
+    monkeypatch.setattr(conversations, "_embed_turns", embed_turns)
 
     await conversations.handle_conversation_append(
         ConversationAppendInput(
@@ -469,6 +481,7 @@ async def test_a_transcript_embedding_landing_after_a_save_is_flagged(
             content="A logged answer",
         )
     )
+    await after_write.drain(timeout_s=1.0)  # the vector row is stored after the answer
 
     assert inserted[0]["is_saved"] is False
     assert marked == [("loom.conversation_embeddings", "u-1")]
@@ -641,7 +654,11 @@ def _stub_unsave(
     async def fake_unsave(table: str, *_a: object, **kw: object) -> None:
         calls.append({"table": table, **kw})
 
+    async def fake_home(_org: str, namespace: str, *_a: object, **_kw: object) -> TurnHome:
+        return TurnHome(namespace)
+
     monkeypatch.setattr(conversation_repo, "saved_message_owner", fake_owner)
+    monkeypatch.setattr(conversation_repo, "message_home", fake_home)
     monkeypatch.setattr(conversation_repo, "namespace_logging_enabled", fake_logging)
     monkeypatch.setattr(conversation_repo, "unsave_message", fake_unsave)
     return calls

@@ -18,14 +18,22 @@ from collections.abc import Awaitable, Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from typing import Any, cast
 
-from server.core.ch import write_limit_s
+from server.core.ch import class_timeout_s, statement_timeout, write_limit_s
 from server.core.ch_errors import MEMORY_LIMIT_EXCEEDED_CODE, error_code
 from server.core.ch_names import split_table
 from server.core.datetimes import as_aware_utc, to_naive_utc
+from server.core.errors import BackendUnavailableError
 from server.core.hashing import sha256_text
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.held_scope import DocFilter, Kind
-from server.erasure.store.predicates import MIRROR_NS_EQ, MIRROR_NS_IN, NS_EQ, NS_IN
+from server.erasure.store.predicates import (
+    MIRROR_NS_EQ,
+    MIRROR_NS_IN,
+    NS_EQ,
+    NS_IN,
+    READ_NS_HAS,
+    READ_NS_HAS_ANY,
+)
 from server.erasure.store.rows import MutationRow
 from server.settings import settings
 
@@ -68,6 +76,14 @@ class MutationFailed(RuntimeError):
 
 class MutationStillRunning(TimeoutError):
     """The saga's mutation was still running when the wait budget ran out."""
+
+
+class MutationsAhead(BackendUnavailableError):
+    """A step's rows still wait for mutations on their table once the step's wait for them
+    ran out: its own, or another writer's, behind which it sends none of its own. The
+    attempt counts, as for a mutation of the saga's own that outlasts its wait
+    (`MutationStillRunning`): one that keeps failing, or traffic that never leaves the
+    table idle, ends the saga abandoned for a person to see."""
 
 
 # The saga whose steps are running, for the mutation tag. With the saga id in
@@ -162,6 +178,19 @@ def completed() -> datetime | None:
     return _COMPLETED.get()
 
 
+def count_deadline(scope_type: str) -> contextlib.AbstractContextManager[None]:
+    """The deadline one table's count runs under. Few sort keys order a user's rows, so a
+    user-scope count can read every row the org has in a table, and `loom.read_receipts`
+    has one for each item a read served: it takes the DDL class's deadline, as a step's
+    delete does, where the read deadline would fail the census of a large org. With
+    `ch_timeout_ddl_s` 0 the scope sets nothing and the read deadline stands. A
+    namespace's or a session's count keeps the read deadline: it reads the granules of
+    its key range."""
+    if scope_type in ("namespace", "session"):
+        return contextlib.nullcontext()
+    return statement_timeout(class_timeout_s("ddl"))
+
+
 # The document tables an erasure's document steps change, by how a legal hold's filter
 # names their rows (server/erasure/domain/held_scope.py). Every census table with a
 # `source_uri` or `owner_uri` column is here or in DOC_FILTER_EXEMPT
@@ -169,7 +198,14 @@ def completed() -> datetime | None:
 DOC_FILTER_KINDS: dict[str, Kind] = {
     "loom.documents": "doc",
     "loom.chunks": "doc",
+    # The document index's graph tables, each holding copies of `chunks` rows.
     "loom.chunk_vectors": "doc",
+    "loom.chunk_vectors_2": "doc",
+    "loom.chunk_vectors_3": "doc",
+    "loom.chunk_vectors_4": "doc",
+    # The staging table a build of that index fills: the same copies, and a held
+    # document's rows the build refilled after the drop are no residue there either.
+    "loom.chunk_vectors_staging": "doc",
     "loom.chunk_ivf": "doc",
     "loom.document_parses": "doc",
     "loom.document_anchors": "doc",
@@ -224,6 +260,11 @@ DOC_FILTER_EXEMPT: dict[str, str] = {
         "not by namespace: no document a hold keeps, and a row whose label lost an item "
         "reads for nobody"
     ),
+    "loom.decision_strata": (
+        "a decision sample's task and item rows: no document a hold keeps, they name an "
+        "item's address and revision, and a label's spans and dates, never its text; a "
+        "privacy removal deletes them by item namespace and address"
+    ),
 }
 _DOC_FILTER: contextvars.ContextVar[DocFilter | None] = contextvars.ContextVar(
     "loom_erasure_doc_filter", default=None
@@ -274,6 +315,14 @@ def mutation_tag(
     bound = json.dumps(params or {}, sort_keys=True, default=str)
     statement = f"{_STEP.get()}\n{table}\n{mutation}\n{where}\n{bound}"
     return f"{prefix}{sha256_text(statement)}"
+
+
+def step_tag() -> str:
+    """The tag a statement the running saga's step sends outside `run_mutation` carries,
+    the same on every run of the step, which `find_pending_mutation` and
+    `wait_for_saga_mutations` find ("" outside a saga)."""
+    prefix = _saga_tags()
+    return f"{prefix}{sha256_text(_STEP.get())}" if prefix else ""
 
 
 def _saga_tags() -> str:
@@ -453,6 +502,8 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
     {
         "loom.read_receipts",
         "loom.read_receipts_private",
+        # A namespace's or a citer's credits sit in every monthly part, as receipts do.
+        "loom.citation_credits",
         "loom.memory_exposures",
         "loom.run_reads",
         "loom.memory_embeddings",
@@ -465,9 +516,14 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         # The coded copy of the chunks' vectors: a rewrite would rewrite every vector of
         # each part one user's rows sit in.
         "loom.chunk_ivf",
+        # The coded copies of memory's `ivf` scopes, for the same reason.
+        "loom.memory_ivf",
+        "loom.memory_chunk_ivf",
         # Every generation of a namespace's centroids: a rewrite would rewrite the
         # centroids of every namespace whose generations share the part.
         "loom.vector_centroids",
+        # An access mirror's sets, one row a distinct access list; no projection.
+        "loom.vector_access_sets",
         "loom.code_chunks",
         "loom.code_summaries",
         "loom.code_paths_parts",  # rows of up to 4 MiB of a shipped index's body
@@ -531,6 +587,12 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         "loom.item_derivations",
         "loom.link_audit_labels",
         "loom.live_handles",  # wide rows of upstream rows, no projection
+        # Answer records and labels: one user's rows sit in every monthly part, and the
+        # table has no projection.
+        "loom.answer_feedback",
+        # Decision stratum tasks and their labels: one user's rows sit in every task's
+        # part, and the table has no projection.
+        "loom.decision_strata",
     }
 )
 
@@ -582,6 +644,13 @@ async def run_keeper_delete(
     await (ch or _default_client()).execute(
         f"ALTER TABLE {table} DELETE WHERE {where}", params=params
     )
+
+
+def mutation_poll_s(elapsed: float) -> float:
+    """The wait before the next read of `system.mutations`, `elapsed` seconds into a wait
+    for a mutation: `_MUTATION_POLL_S`, then `_MUTATION_POLL_SLOW_S` past
+    `_MUTATION_POLL_SLOW_AFTER_S`."""
+    return _MUTATION_POLL_S if elapsed < _MUTATION_POLL_SLOW_AFTER_S else _MUTATION_POLL_SLOW_S
 
 
 async def wait_for_mutation(
@@ -670,15 +739,18 @@ async def wait_for_mutation(
                 f"mutation {tag} on {table} still running after {elapsed:.0f}s "
                 f"(parts_to_do={row.get('parts_to_do') if row else '?'}{last_failure})"
             )
-        await asyncio.sleep(
-            _MUTATION_POLL_S if elapsed < _MUTATION_POLL_SLOW_AFTER_S else _MUTATION_POLL_SLOW_S
-        )
+        await asyncio.sleep(mutation_poll_s(elapsed))
 
 
 def ns_list_predicate(where: str) -> str:
     """`namespace = {ns:String}` → `namespace IN {ns:Array(String)}`, inside a longer
-    column name too (`memory_namespace`), and the same for a label item's `mirror`."""
-    return where.replace(NS_EQ, NS_IN).replace(MIRROR_NS_EQ, MIRROR_NS_IN)
+    column name too (`memory_namespace`), and the same for a label item's `mirror`;
+    `has(namespaces_read, {ns:String})` → `hasAny(namespaces_read, {ns:Array(String)})`."""
+    return (
+        where.replace(NS_EQ, NS_IN)
+        .replace(MIRROR_NS_EQ, MIRROR_NS_IN)
+        .replace(READ_NS_HAS, READ_NS_HAS_ANY)
+    )
 
 
 def namespaces_of(namespace: str | Sequence[str]) -> list[str]:

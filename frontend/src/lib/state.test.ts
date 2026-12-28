@@ -2,8 +2,10 @@ import { renderHook } from "../test/rtl";
 import type { CompletableEntry, MineRows } from "../api";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readPlace } from "./place";
+import { sampleQuery, suitesQuery } from "./suitesPlace";
 import { closeEntryThread } from "../views/conversationsEntry";
 import {
+  ALL_VIEWS,
   loadHref,
   loadPath,
   missingPage,
@@ -12,6 +14,7 @@ import {
   pathToView,
   savePick,
   setViewParam,
+  SWITCH_CLEARS,
   useIdentity,
   useStore,
   viewHref,
@@ -75,13 +78,15 @@ describe("navigationHref keeps only the query keys the target view owns", () => 
     expect(navigationHref("memories")).toBe("/memories");
   });
 
-  // Fails when a link to the Meetings and chat tab loses the meeting or the decision it is
-  // filtered to.
-  it("the Review queue keeps the Meetings and chat tab's meeting and decision", () => {
+  // Fails when a link to the Decisions tab loses the item, the decision or the review kind it
+  // is filtered to.
+  it("the Review queue keeps the Decisions tab's item, decision and kind", () => {
     setLocation("/admin/review_queue?tab=meetings_chat&source_uri=x&seed=alpha");
     expect(navigationHref("admin:review_queue")).toBe("/admin/review_queue?tab=meetings_chat&source_uri=x");
     setLocation("/admin/review_queue?tab=meetings_chat&key=k&seed=alpha");
     expect(navigationHref("admin:review_queue")).toBe("/admin/review_queue?tab=meetings_chat&key=k");
+    setLocation("/admin/review_queue?tab=meetings_chat&kind=owner_inactive&seed=alpha");
+    expect(navigationHref("admin:review_queue")).toBe("/admin/review_queue?tab=meetings_chat&kind=owner_inactive");
     expect(navigationHref("memories")).toBe("/memories");
   });
 
@@ -91,6 +96,23 @@ describe("navigationHref keeps only the query keys the target view owns", () => 
     setLocation("/admin/review_queue?tab=reports&report=rep-1&key=refund-window&seed=alpha");
     expect(navigationHref("admin:review_queue")).toBe("/admin/review_queue?tab=reports&key=refund-window&report=rep-1");
     expect(navigationHref("memories")).toBe("/memories");
+  });
+
+  // Fails when a reload or a copied link of the Reports tab's Answers view lands on the
+  // report list (boot rebuilds the address from the view's own keys), when the answer
+  // filter and a Runs run share a key (a navigation keeps the keys its destination owns, so
+  // an open run would filter the answers and an answer would open a run), or when the
+  // root's `view`, which names the page, stays in the Review queue's address.
+  it("keeps the Answers view and its answer on the review queue's address, apart from a run", () => {
+    setLocation("/admin/review_queue?tab=reports&reports_view=answers&answer_run=x&seed=alpha");
+    expect(navigationHref("admin:review_queue")).toBe(
+      "/admin/review_queue?tab=reports&reports_view=answers&answer_run=x",
+    );
+    expect(navigationHref("runs")).toBe("/runs");
+    setLocation("/runs?run=r1");
+    expect(navigationHref("admin:review_queue")).toBe("/admin/review_queue");
+    setLocation("/?view=admin/review_queue&tab=reports");
+    expect(navigationHref("admin:review_queue")).toBe("/admin/review_queue?tab=reports");
   });
 
   // Fails when a reload of an open correction lands on the list, the link another view
@@ -193,6 +215,35 @@ describe("navigationHref keeps only the query keys the target view owns", () => 
     );
   });
 
+  // Fails if a key of one page rides into the other (Sample mode's collection into the
+  // suites page, which would read the header's namespace beside it, or the suites page's
+  // tab into the Review queue), or a link between the two drops the collection.
+  it("Sample mode and Decision labelling each own their keys, and their links pass the collection", () => {
+    setLocation("/admin/review_queue?sample_of=col-handbook&tab=meetings_chat&decisions_mode=sample");
+    expect(navigationHref("admin:review_queue")).toBe(
+      "/admin/review_queue?tab=meetings_chat&decisions_mode=sample&sample_of=col-handbook",
+    );
+    expect(navigationHref("admin:suites")).toBe("/admin/suites");
+    expect(navigationHref("admin:suites", suitesQuery("col-handbook", { suites_tab: "decision_labelling" }))).toBe(
+      "/admin/suites?suites_of=col-handbook&suites_tab=decision_labelling",
+    );
+    useStore.getState().bootView("admin:review_queue");
+    expect(new URLSearchParams(window.location.search).get("sample_of")).toBe("col-handbook");
+    expect(new URLSearchParams(window.location.search).get("decisions_mode")).toBe("sample");
+
+    setLocation("/admin/suites?suites_of=col-handbook&suites_tab=decision_labelling");
+    expect(navigationHref("admin:suites")).toBe("/admin/suites?suites_of=col-handbook&suites_tab=decision_labelling");
+    expect(navigationHref("admin:review_queue")).toBe("/admin/review_queue");
+    expect(
+      navigationHref(
+        "admin:review_queue",
+        sampleQuery("col-handbook", { tab: "meetings_chat", decisions_mode: "sample" }),
+      ),
+    ).toBe("/admin/review_queue?sample_of=col-handbook&tab=meetings_chat&decisions_mode=sample");
+    useStore.getState().bootView("admin:suites");
+    expect(new URLSearchParams(window.location.search).get("suites_tab")).toBe("decision_labelling");
+  });
+
   it("shortens links to the default Settings tab", () => {
     setLocation("/?view=setup&tab=tokens");
     expect(pathnameView()).toBe("setup");
@@ -202,8 +253,8 @@ describe("navigationHref keeps only the query keys the target view owns", () => 
 
 describe("view ↔ path", () => {
   it("round-trips every view", () => {
-    const views: View[] = ["memories", "graph", "code", "browse", "setup", "admin:review_queue", "admin:users"];
-    for (const v of views) expect(pathToView(viewToPath(v))).toBe(v);
+    expect(ALL_VIEWS.length).toBeGreaterThan(0);
+    for (const v of ALL_VIEWS) expect(pathToView(viewToPath(v))).toBe(v);
   });
 
   it("a page's path reads like its label, and only that path resolves", () => {
@@ -430,13 +481,26 @@ describe("the object a page shows is in its URL", () => {
     expect(window.location.pathname + window.location.search).toBe("/runs?namespace=other");
   });
 
-  // Fails when the Audit log does not own the keys: boot would drop the filters a reload or
-  // a copied link names, and the page would open on seven days of every actor.
-  it("the Audit log owns ?period=, ?actor=, ?event= and ?term=: boot keeps them, and no other view carries them", () => {
-    setLocation("/admin/activity?period=30&actor=alice&event=memory.set&term=entity_type%2Fcustomer&run=r");
+  // Fails when Memories does not own the key or a switch keeps it: a reload would drop the
+  // Entity type a link names, and the next namespace's search would send this one's type.
+  it("Memories owns ?entity_type=: boot keeps it, no other view carries it, and a namespace switch drops it", () => {
+    setLocation("/memories?entity_type=account&run=r");
+    useStore.getState().bootView("memories");
+    expect(window.location.pathname + window.location.search).toBe("/memories?namespace=team&entity_type=account");
+    expect(navigationHref("runs")).toBe("/runs?namespace=team");
+    useStore.getState().setIdentity({ ...identity, namespace: "other" });
+    expect(window.location.pathname + window.location.search).toBe("/memories?namespace=other");
+  });
+
+  // Fails when the Audit log does not own the keys: boot would drop the tab and the filters
+  // a reload or a copied link names, and the page would open on seven days of every actor.
+  it("the Audit log owns ?tab=, its filters and ?run_id=: boot keeps them, and no other view carries them", () => {
+    setLocation(
+      "/admin/activity?tab=reads&period=30&actor=alice&event=memory.set&term=entity_type%2Fcustomer&run_id=r1&run=r",
+    );
     useStore.getState().bootView("admin:activity");
     expect(window.location.pathname + window.location.search).toBe(
-      "/admin/activity?namespace=team&period=30&actor=alice&event=memory.set&term=entity_type%2Fcustomer",
+      "/admin/activity?namespace=team&tab=reads&period=30&actor=alice&event=memory.set&term=entity_type%2Fcustomer&run_id=r1",
     );
     expect(navigationHref("runs")).toBe("/runs?namespace=team");
   });
@@ -793,6 +857,20 @@ describe("a navigation leaves a place for Back to restore", () => {
     expect(new URLSearchParams(window.location.search).get("namespace")).toBe("other");
   });
 
+  // Fails when another namespace's Review queue keeps the answer of the namespace left, or
+  // its Answers view, which the namespace switched to opens only as its own counts say.
+  it("a switch takes the Answers view and its answer out of the URL", () => {
+    useStore.setState({
+      view: "admin:review_queue",
+      identity: { org: "dev", namespace: "team", agent: "loom-ui" },
+    });
+    history.replaceState(null, "", "/admin/review_queue?tab=reports&reports_view=answers&answer_run=x");
+    useStore.getState().setIdentity({ org: "dev", namespace: "other", agent: "loom-ui" });
+    const left = new URLSearchParams(window.location.search);
+    expect([left.get("reports_view"), left.get("answer_run")]).toEqual([null, null]);
+    expect(SWITCH_CLEARS).toEqual(expect.arrayContaining(["answer_run", "reports_view"]));
+  });
+
   // Fails when another namespace's page keeps the item of the namespace left: the tab
   // would say of the other namespace's item that it is not under stewardship any more.
   it("a switch takes a stewardship item out of the URL", () => {
@@ -824,6 +902,29 @@ describe("a navigation leaves a place for Back to restore", () => {
     expect(left.get("term")).toBeNull();
     expect(left.get("tab")).toBe("definitions");
     expect(left.get("namespace")).toBe("other");
+  });
+
+  // Fails when the person's own switch keeps the collection Sample mode or Decision
+  // labelling read (the page would go on reading it under the new namespace's header), or
+  // drops the page's own tab, which names its shape and no namespace's object.
+  it("a person's own switch drops sample_of and suites_of and keeps the pages' tabs", () => {
+    for (const [view, address, kept, dropped] of [
+      [
+        "admin:review_queue",
+        "/admin/review_queue?tab=meetings_chat&decisions_mode=sample&sample_of=col-a",
+        "decisions_mode",
+        "sample_of",
+      ],
+      ["admin:suites", "/admin/suites?suites_tab=decision_labelling&suites_of=col-a", "suites_tab", "suites_of"],
+    ] as const) {
+      useStore.setState({ view, identity: { org: "dev", namespace: "team", agent: "loom-ui" } });
+      history.replaceState(null, "", address);
+      useStore.getState().setIdentity({ org: "dev", namespace: "other", agent: "loom-ui" });
+      const left = new URLSearchParams(window.location.search);
+      expect(left.get(dropped)).toBeNull();
+      expect(left.get(kept)).not.toBeNull();
+      expect(left.get("namespace")).toBe("other");
+    }
   });
 
   // Fails when a namespace switch closes the Library's Sources panel or leaves its tab:

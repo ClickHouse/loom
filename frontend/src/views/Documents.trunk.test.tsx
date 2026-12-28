@@ -217,6 +217,68 @@ describe("The Library on a trunk", () => {
     expect(within(preview).getByRole("button", { name: /^Download/ })).toBeInTheDocument();
   });
 
+  // Fails if the shelf reads an org admin's claim as a role on the repository: its own reach
+  // covers none, so a reader by grant is offered a decision the server refuses.
+  it("an org admin who is a reader by grant sees Publish, Reject and Still accurate disabled with Needs maintainer on acme/shop", async () => {
+    window.history.replaceState(null, "", `/documents?namespace=${NS}&doc=${encodeURIComponent(URI)}&draft=d1`);
+    seed("viewer");
+    useStore.setState({
+      whoami: {
+        authenticated: true,
+        subject: "ada",
+        org: "acme",
+        roles: ["ORG_ADMIN"],
+        namespaces: [],
+        reads_org: true,
+      },
+      myNamespaces: Object.assign(useStore.getState().myNamespaces ?? [], { token_roles_read: true }),
+    });
+    useStore.getState().bootView("knowledge");
+    render(<Documents />);
+    await settle();
+    const review = await screen.findByRole("dialog", { name: docsText("ui.review.title", { uri: URI }) });
+    for (const name of [docsText("ui.review.publish"), docsText("ui.review.reject")]) {
+      const button = await within(review).findByRole("button", { name });
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      expect(button).toHaveAccessibleDescription(MAINTAINER);
+    }
+    await userEvent.click(within(review).getByRole("button", { name: "Close" }));
+    await settle();
+    const preview = screen.getByRole("dialog", { name: "Setup" });
+    const callout = await within(preview).findByRole("region", { name: "Setup > Config" });
+    const still = within(callout).getByRole("button", { name: "Still accurate" });
+    expect(still).toHaveAttribute("aria-disabled", "true");
+    expect(still).toHaveAccessibleDescription(MAINTAINER);
+  });
+
+  // Pins the other side: the same caller as a maintainer by grant decides and confirms.
+  it("an org admin who is a maintainer by grant is offered Publish, Reject and Still accurate", async () => {
+    window.history.replaceState(null, "", `/documents?namespace=${NS}&doc=${encodeURIComponent(URI)}&draft=d1`);
+    seed("admin");
+    useStore.setState({
+      whoami: {
+        authenticated: true,
+        subject: "ada",
+        org: "acme",
+        roles: ["ORG_ADMIN"],
+        namespaces: [],
+        reads_org: true,
+      },
+      myNamespaces: Object.assign(useStore.getState().myNamespaces ?? [], { token_roles_read: true }),
+    });
+    useStore.getState().bootView("knowledge");
+    render(<Documents />);
+    await settle();
+    const review = await screen.findByRole("dialog", { name: docsText("ui.review.title", { uri: URI }) });
+    for (const name of [docsText("ui.review.publish"), docsText("ui.review.reject")])
+      expect(await within(review).findByRole("button", { name })).not.toHaveAccessibleDescription(MAINTAINER);
+    await userEvent.click(within(review).getByRole("button", { name: "Close" }));
+    await settle();
+    const preview = screen.getByRole("dialog", { name: "Setup" });
+    const callout = await within(preview).findByRole("region", { name: "Setup > Config" });
+    expect(within(callout).getByRole("button", { name: "Still accurate" })).not.toHaveAttribute("aria-disabled");
+  });
+
   // Fails if the Possibly stale list tells a reader they need writer, a role a repository
   // does not grant.
   it("a reader's group confirm in the Possibly stale list names the maintainer, never Needs writer", async () => {

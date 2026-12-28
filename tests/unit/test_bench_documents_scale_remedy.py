@@ -411,7 +411,7 @@ def test_the_index_row_misses_when_a_statement_searched_no_graph(
     paths.clear()
     documents["scopes"] = []
     assert rm.index_row(run, {rm.INDEX_WORKER}) == {
-        "not_built": "the status lists no documents scope of a"
+        "not_built": "the status lists no documents scope of namespace 'a'"
     }
     assert paths == ["/v1/knowledge.vector_search_status"]
     documents["scopes"] = [graph]

@@ -21,6 +21,10 @@ its row, and an audit row that names no labelled row is served to every reader o
 namespace. The rows a write or delete leaves behind without serving them to its caller,
 versions under the other name or hidden from it, are written `unnoted`: no audit row of the
 request names them.
+
+A note also marks the request as one that touched a labelled row
+(`request_work.note_labelled_row`), whatever identifiers the row carries (a working-memory
+block, which no audit row names, too): its ledger row keeps no payload.
 """
 
 from __future__ import annotations
@@ -95,11 +99,13 @@ def note(row: object, namespace: str = "") -> None:
     """Note `row`'s label for the audit rows of the current request or worker pass that
     name it (`stored_subject`), when the row is labelled (`label_of`): under its org, its
     target and each identifier it carries. Nothing outside a request or pass, or inside
-    `unnoted`."""
+    `unnoted`. A row noted marks the request as one that touched a labelled row
+    (`request_work.note_labelled_row`)."""
     label = label_of(row, namespace)
     noted = request_work.row_labels()
     if label is None or noted is None or _unnoted.get():
         return
+    request_work.note_labelled_row()
     get = row.get if isinstance(row, Mapping) else lambda c, d=None: getattr(row, c, d)
     org = str(get("org", "") or "")
     target = naming.target_of(str(label["namespace"]))
@@ -203,6 +209,43 @@ async def served(org: str, subjects: Sequence[str]) -> list[bool]:
         )
         for labels in parsed
     ]
+
+
+# What starts a `derived_from` reference to a document, which may name a per-item item.
+_DOCUMENT_REF: Final = "knowledge:"
+
+
+def without_items(subject: str) -> str:
+    """A stored subject without the documents its write cited: each `knowledge:` reference
+    of a `derived_from` list, at its top level and under each entry of its `labels`, any of
+    which may name a per-item item. A subject that names none is returned as stored, byte
+    for byte."""
+    if _DOCUMENT_REF not in subject:
+        return subject
+    try:
+        parsed = json.loads(subject)
+    except ValueError:
+        return subject
+    if not isinstance(parsed, dict) or not _drop_documents(parsed):
+        return subject
+    return json.dumps(parsed, sort_keys=True, default=str)
+
+
+def _drop_documents(fields: dict[str, Any]) -> bool:
+    """Take the document references out of `fields` in place; whether any was there."""
+    changed = False
+    cited = fields.get("derived_from")
+    if isinstance(cited, list):
+        kept = [r for r in cited if not (isinstance(r, str) and r.startswith(_DOCUMENT_REF))]
+        if len(kept) != len(cited):
+            fields["derived_from"] = kept
+            changed = True
+    entries = fields.get("labels")
+    if isinstance(entries, dict):
+        for entry in entries.values():
+            if isinstance(entry, dict):
+                changed = _drop_documents(entry) or changed
+    return changed
 
 
 def without_labels(subject: str) -> str:

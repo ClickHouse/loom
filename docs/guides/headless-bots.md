@@ -100,7 +100,11 @@ which:
 Under the bot rules a write made from what the bot read carries the label of what it read,
 so the bot declares `labels: []` only for content from outside Loom. Under the person rules
 a write carries only what it declares, since the person's own reach stands in for their
-runs ([labels](../architecture/labels.md#computing-a-writes-label)).
+runs ([labels](../architecture/labels.md#computing-a-writes-label)). A write in the run
+that made a per-item read, or within `labels_token_run_window_s` after one by the same
+sign-in session or token, is the exception: it carries the items read, and is kept in the
+person's own scope or labelled with them
+([the migration guide's table of answers](migrate-agent-framework.md#refusals-and-kept-writes)).
 
 ## 2. Check the connection before the first run
 
@@ -785,7 +789,22 @@ bot's writes from them. For a bot:
   for apart: outside its runs, a write is then attributed only to what the bot read for the
   same delegating person and audience. Its cost, which `loom bot create` prints: writes
   are attributed only within the delegating person and audience that read, so declare it
-  only for a bot whose host keeps those contexts apart.
+  only for a bot whose host keeps those contexts apart. In the dashboard, a platform admin
+  sets it under Users → Bots, a bot's details → **Keeps contexts apart**: the confirm says
+  that cost, and that saving the bot again ends its current tokens, before it sends
+  anything. The save resends what the listing holds, and turning the flag off sends
+  `clear_flags`, which drops a flag the save leaves out. The switch is therefore off for a
+  bot that signs in with its own key, which the listing never holds, or that carries a flag
+  or setting the dashboard's release does not know; change such a bot with
+  `loom bot create --replace`.
+- A bot's own write drawn from those reads has no person to keep it for: it is stored
+  for the target's readers that every item's list admits, and its answer's `withheld`
+  says so and names the admin routes (`isolates_contexts`, `label_person_writes`). Past
+  `write_label_max_items` items it is stored for the bot alone, `withheld` with `kept_in`
+  ([outcomes](../architecture/labels.md#outcomes)). A delegated write is settled as its
+  person's write: it is kept in that person's own scope unless it asks for `labelled`,
+  the target labels people's writes or every reader of the target is admitted, and past
+  `write_label_max_items` items it is kept whatever it asks.
 - A write labels from the run the request names (`X-Loom-Run-Id`, or the MCP session's
   run) and the runs it continues. When those recorded no read, or the write names no run,
   it labels from what the bot's token read for the same person and audience; when they
@@ -813,20 +832,23 @@ bot's writes from them. For a bot:
   delegation the person must also approve every namespace of the default label in the
   consent; the working namespace itself needs no approval.
 - While the record cannot be stored, a bot that can write gets 503 `BACKEND_UNAVAILABLE`
-  with reason `run_label_unavailable` on each read, and nothing the read found. Retry after
-  `Retry-After`; `loom doctor` names the cause. A call that writes is refused only before
-  it writes; once it has written, its run is marked incomplete and its reply is served.
+  with reason `run_label_unavailable` on each read, a write's dry run (`dry_run=true`)
+  included, and nothing the read found. Retry after `Retry-After`; `loom doctor` names the
+  cause. A call that writes is refused only before it writes; once it has written, its run
+  is marked incomplete and its reply is served.
+- A read's answer, a dry run's included, that holds more items than Loom reads to record
+  its namespaces is refused 422 `SCOPE_TOO_LARGE` with reason `answer_too_large`, on every
+  resend: ask for fewer items, with a lower limit or a narrower scope.
 
 ### Declaring what a write came from
 
-A bot's write carries what its run read. When the run read nothing, or the content came
-from elsewhere, the write says so:
+A bot's write carries what its run read. A bot write whose run read nothing declares what
+it came from, and so does one whose content came from elsewhere. One that declares nothing
+after reading nothing is refused 422 `derivation_required` and stores nothing, on every op
+that labels what it stores, stable or not; a bulk entry is refused on its own result. A
+stored write answers `label_checked: true`.
 
-- `labels: []` for content from outside Loom: a web page, a ticket, a build log. A bot's
-  `memory.pin`, `knowledge.upsert`, `working_memory.append` or `working_memory.replace`,
-  or a `memory.import` entry, that declares nothing after reading nothing is refused 422
-  `derivation_required`; a `memory.set` or `working_memory.set`, or an entry of
-  `memory.bulk_set` or `knowledge.bulk_add`, is stored with `label_checked: false`.
+- `labels: []` for content from outside Loom: a web page, a ticket, a build log.
 - `labels: ["<namespace>", ...]` for content from namespaces the run did not record.
 - `derived_from_run: "<run id>"` for a write built from another run's reads, such as a
   read-only companion bot's. A run of that bot is refused 422 `derivation_unknown` when
@@ -836,7 +858,8 @@ from elsewhere, the write says so:
   its source documents in its own `derived_from`).
 
 The Python SDK's `agent.memory.set`, `agent.memory.pin` and `agent.knowledge.upsert` take
-`labels` and `derived_from_run`; every field is on `agent.client`.
+`labels` and `derived_from_run`; every field is on `agent.client`. The SDKs' `loom_remember`
+and `loom_note` model tools take `labels`.
 
 A write whose label names a namespace is stored apart from the target's other rows and
 served only to a reader of every namespace it names; its answer lists them in
@@ -851,10 +874,10 @@ enforced`, which it does once every live replica runs migration 408 and so label
 these writes, the client refuses `memory.set`, `memory.pin`, `knowledge.upsert`, the
 working-memory writes and the [bulk writes](#bulk-writes) with its not-applied error, naming `write_labels` with nothing
 stored, and sends nothing. The client keeps `enforced` for its life and reads `pending`
-again after 30 s. During an upgrade from a release at migrations 394 to 405, a replica of
-that release answers `enforced` but stores a working-memory block unlabelled: finish the
-upgrade before relying on the option for working-memory writes, or send a label field
-(`labels: []` for content from outside Loom), which such a replica names in
+again after 30 s. During an upgrade from a release at migration 394 and below 408, a
+replica of that release answers `enforced` but stores a working-memory block unlabelled:
+finish the upgrade before relying on the option for working-memory writes, or send a label
+field (`labels: []` for content from outside Loom), which such a replica names in
 `ignored_args`, so the client raises its not-applied error with the block stored. A
 replica of a release whose bulk writes compute no label answers `enforced` too and
 stores their entries unlabelled: during an upgrade from it, send a label field on each
@@ -878,6 +901,15 @@ label field. An entry whose label names a namespace is stored as a single write,
 keys at once, so a call of `memory.bulk_set` or `knowledge.bulk_add` writes the first 200
 of them and refuses each one past them `labelled_entries_over_limit` on its own result:
 send those again in another call.
+
+What a bot declares is reviewed by a person. A labelled row waits in the Review queue's
+**Labelled outputs** tab for a holder of each namespace's declassify role, who
+declassifies it after a dry run (`governance.declassify`, or `loom compliance declassify`).
+A write declared complete with `derived_from_complete: true` is listed to the target's
+admins under **Declared complete**, and a `labels: []` write under **External content**,
+by writer and day; with `declassify_review` set on the target, each run's Declared
+complete writes wait there until someone marks them reviewed. A bot's token can call
+neither operation: a declassify role is a person's.
 
 ### Ingest writes and derived sources
 

@@ -26,8 +26,8 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from fake_loom import FakeLoom
 from loom_chat_app import metrics
-from loom_chat_app.adapters.base import MessageRef, PlatformEvent, ThreadMessage
-from loom_chat_app.adapters.testing import MemoryPlatform
+from loom_chat_app.adapters.base import MessageRef, PlatformEvent
+from loom_chat_app.adapters.testing import MemoryPlatform, message
 from loom_chat_app.config import ChatAppConfig
 from loom_chat_app.lifecycle import Runner
 from loom_chat_app.loom_client import LoomClient
@@ -230,6 +230,9 @@ def make_config(tmp_path: Path, fake_loom: FakeLoom) -> Callable[..., ChatAppCon
         limits: dict[str, Any] | None = None,
         audience: dict[str, Any] | None = None,
         loom: dict[str, Any] | None = None,
+        threads: dict[str, Any] | None = None,
+        charts: dict[str, Any] | None = None,
+        feedback: dict[str, Any] | None = None,
         **store: Any,
     ) -> ChatAppConfig:
         return ChatAppConfig.model_validate(
@@ -248,6 +251,9 @@ def make_config(tmp_path: Path, fake_loom: FakeLoom) -> Callable[..., ChatAppCon
                 "ui": ui or {},
                 "readiness": {"status_file": str(tmp_path / "ready.json")},
                 "audience": audience or {},
+                "threads": threads or {},
+                "charts": charts or {},
+                "feedback": feedback or {},
             }
         )
 
@@ -299,8 +305,16 @@ async def bot(delegation_config: ChatAppConfig) -> AsyncIterator[loom.Agent]:
 
 
 @pytest.fixture
-async def loom_client(make_config: Callable[..., ChatAppConfig]) -> AsyncIterator[LoomClient]:
-    client = LoomClient(make_config())
+def loom_seconds() -> Clock:
+    """The Loom client's monotonic clock, which a test moves."""
+    return Clock()
+
+
+@pytest.fixture
+async def loom_client(
+    make_config: Callable[..., ChatAppConfig], loom_seconds: Clock
+) -> AsyncIterator[LoomClient]:
+    client = LoomClient(make_config(), monotonic=loom_seconds)
     yield client
     await client.close()
 
@@ -320,10 +334,24 @@ def make_runner(
         readiness: Callable[[], State] = lambda: READY,
         audience: dict[str, Any] | None = None,
         loom: dict[str, Any] | None = None,
+        clock: Callable[[], datetime] = lambda: T0,
+        threads: dict[str, Any] | None = None,
+        charts: dict[str, Any] | None = None,
+        feedback: dict[str, Any] | None = None,
         **store: Any,
     ) -> Runner:
+        """A runner on the test's store, platform and fake Loom; its clock reads `T0`,
+        before any question a test asks, so no answer is late unless a test says."""
         cfg = make_config(
-            ui=ui, identity=identity, limits=limits, audience=audience, loom=loom, **store
+            ui=ui,
+            identity=identity,
+            limits=limits,
+            audience=audience,
+            loom=loom,
+            threads=threads,
+            charts=charts,
+            feedback=feedback,
+            **store,
         )
         return Runner(
             cfg,
@@ -332,6 +360,9 @@ def make_runner(
             loom_client,
             readiness,
             holder=holder,
+            clock=clock,
+            # The test's clock ends kept views too, so moving it moves both.
+            monotonic=lambda: clock().timestamp(),
         )
 
     return make
@@ -362,9 +393,10 @@ def ask(
     posted_at: datetime = T0,
 ) -> PlatformEvent:
     """A question posted on the platform, and the event that delivers it."""
-    platform.messages[MessageRef(conversation, key)] = ThreadMessage(
-        MessageRef(conversation, key), requester, text, False
-    )
+    ref = MessageRef(conversation, key)
+    platform.messages[ref] = message(ref, requester, text, posted_at)
+    if thread_key and thread_key != key:
+        platform.thread_of[ref] = thread_key
     return PlatformEvent(
         kind,  # type: ignore[arg-type]
         platform.name,

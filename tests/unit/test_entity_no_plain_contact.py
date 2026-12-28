@@ -17,8 +17,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import machines
-from server.core import keyed_hash, leases
+from server.core import instances, keyed_hash, leases
 from server.core.keyed_hash import CONTACT_RE, contains_contact
 from server.knowledge.app import item_links_write
 from server.memory.app import entity_records as app
@@ -114,7 +113,7 @@ def ch(monkeypatch: pytest.MonkeyPatch) -> RecordingCH:
 
     monkeypatch.setattr(keyed_hash, "_label_keys", {})
     keyed_hash.set_entity_key(b"k" * keyed_hash.ENTITY_KEY_BYTES)
-    monkeypatch.setattr(machines, "fleet_at_cached", opened)
+    monkeypatch.setattr(instances, "fleet_at_cached", opened)
     monkeypatch.setattr(item_links_write, "links_open", opened)
     monkeypatch.setattr(leases, "cluster_lease", lease)
     monkeypatch.setattr(app, "entity_kind", entity_kind)

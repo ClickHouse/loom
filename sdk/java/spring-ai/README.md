@@ -5,7 +5,7 @@
 id is the conversation id, so the turns a chat memory keeps are also in Loom's transcript
 and `conversation.search`.
 
-Requires Java 17+ and Spring AI 1.x (built against `spring-ai-model` 1.1.8).
+Requires Java 17+ and Spring AI 2.0 (built against `spring-ai-model` 2.0.4).
 
 ## Example
 

@@ -11,8 +11,9 @@ import asyncio
 import inspect
 import logging
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
@@ -35,6 +36,7 @@ from server.core import (
     request_work,
     tenant_slots,
 )
+from server.core.admission import ServerBusyError
 from server.core.errors import (
     ORG_REFUSED,
     BackendUnavailableError,
@@ -42,13 +44,12 @@ from server.core.errors import (
     RateLimitedError,
     ReplyBudgetTooSmallError,
     SessionProtectionRequiredError,
-    UnknownBranchError,
     WrongCellError,
     unverified_class,
 )
 from server.core.errors import ValidationError as LoomValidationError
 from server.core.listed_names import quoted_name, shown_name
-from server.core.logging_config import log_value
+from server.core.logging_config import log_value, request_id_var
 from server.core.naming import named, present
 from server.core.nesting import MAX_NESTING, nests_past
 from server.core.read_envelope import Applied
@@ -60,7 +61,7 @@ from server.knowledge.api.models_knowledge import KnowledgeGetInput
 from server.memory.api.models_loom_search import SearchInput
 from server.memory.app import private_notes, read_receipts
 from server.memory.app.receipt_commit import ReceiptsUnavailable
-from server.observability import capture_consent, genai, invocation, otel
+from server.observability import capture_consent, genai, inflight, invocation, otel
 from server.observability.assistant_call import answer_run, assistant_call, set_assistant_call
 from server.observability.budgets import request_time_left_s
 from server.observability.consumer import (
@@ -81,7 +82,10 @@ from server.operations.toolsets import (
     ASSISTANT_DROPPED_ARGS,
     ASSISTANT_FORCED_ARGS,
     ASSISTANT_NAMED_AGENT_OPS,
+    ASSISTANT_TOOLSET,
     MCP_ASSISTANT_OPS,
+    MCP_RECALL_OPS,
+    RECALL_TOOLSET,
     cap_assistant_lists,
 )
 from server.tasks.app.run_resolve import claimed_active_run
@@ -161,12 +165,18 @@ from server.transport.mcp_primer import (
     audience_refusal,
     profile_withheld,
 )
-from server.transport.mcp_refusals import refusal_result, refusal_text, server_failure
+from server.transport.mcp_refusals import (
+    refusal_result,
+    refusal_text,
+    server_failure,
+    step_of,
+)
 from server.transport.mcp_schemas import compact_shapes, resolve_schema_profile
 from server.transport.mcp_tools import (
     _emit_mcp_event,
     assistant_connection,
     hint_naming,
+    recall_connection,
 )
 from server.transport.namespace_resolve import UNKNOWN_NAMESPACE
 from server.transport.next_render import (
@@ -183,6 +193,15 @@ if TYPE_CHECKING:
     from server.core.ratelimit import CheckResult
 
 log = logging.getLogger("server.transport.mcp")
+
+# The run a stateless (2026-07-28) request declares, bound per POST (`bind_stateless_run`):
+# such a request has no session, so its calls are filed under this run where a session
+# request's are filed under its session's run. '' on a session request.
+_STATELESS_RUN: ContextVar[str] = ContextVar("loom_mcp_stateless_run", default="")
+
+
+def bind_stateless_run(run_id: str) -> None:
+    _STATELESS_RUN.set(run_id)
 
 
 async def _ratelimit_retry_once(
@@ -329,10 +348,11 @@ async def _address_away(arguments: dict[str, Any], auth: Any, request_id: str) -
     (`gates.authorize`), the subject the token acts for is checked, then whether this
     cell holds the org: another cell's org reads no namespaces here, so the refusal
     would say there is nothing to search instead of where the org is. A check or a
-    fan-out that fails is ledgered and raised, as there is no default to fall back to:
-    a refused subject answers the gate's refusal, a server fault answers as raised, any
-    error that is not Loom's a 503, and the caller's own (an org another cell holds, one
-    its registry refuses, a name past the limit) a tool error, as the gate's."""
+    fan-out that fails is ledgered here and raised to `_call_tool`, which answers it, as
+    there is no default to fall back to: a refused subject the gate's refusal, a server
+    fault (any error that is not Loom's is a 503) the JSON-RPC error a gate's 503 gets,
+    and the caller's own (an org another cell holds, one its registry refuses, a name past
+    the limit) a tool error, as the gate's."""
     from server.auth.fanout import resolve_fanout
 
     org = present(arguments.get("org")) or ""
@@ -480,7 +500,7 @@ async def _call_tool(
     the call is filed under: the claimed run for a decision or an SDK connection's call
     whose claim holds, else the session run, which begins here → stamp admitted trace
     identity → idempotency replay (as `gates.idempotency_check` admits) → capture consent
-    (so a replay skips its lookup) → the handler → success telemetry → the response. The
+    (so a replay skips its lookup) → the handler → the response → success telemetry. The
     early rate charge and an org token's in-flight slot come before all of these
     (`mcp._charged_call`). Every phase that can end the call returns its response and this
     function returns it at once, so no gate runs after a refusal. Around the handler,
@@ -498,9 +518,7 @@ async def _call_tool(
 
     begin_call()
 
-    op = await _resolve_connection_tool(
-        req_id, name, arguments, auth, client_name, toolset, schema_profile
-    )
+    op = await _keyed_tool(req_id, name, arguments, auth, client_name, toolset, schema_profile)
     if isinstance(op, dict):
         return op  # loom_activate's answer, or the not-available refusal
 
@@ -514,20 +532,13 @@ async def _call_tool(
     named_ns = present(arguments.get("namespace")) or ""
     try:
         request_id, defaults = await _bind_caller_identity(op, arguments, auth, client_name)
-    except (
-        WrongCellError,
-        *ORG_REFUSED,
-        LoomValidationError,
-        PermissionError,
-    ) as e:
-        # Ledgered where raised (`_address_away`, or the defaults read): a refused subject
-        # answers as the gate's refusal, the rest as the caller's tool error.
-        return _ok(
-            req_id,
-            await forbidden_result(op, e, auth, arguments.get("org"), None)
-            if isinstance(e, PermissionError)
-            else refusal_result(e),
-        )
+    except PermissionError as e:
+        # Ledgered where raised (`_address_away`): a refused subject answers as the gate's
+        # refusal.
+        return _ok(req_id, await forbidden_result(op, e, auth, arguments.get("org"), None))
+    except LoomServerError as e:
+        # Ledgered where raised (`_address_away`, or the defaults read).
+        return gate_answer(req_id, op.name, e)
 
     source = await _address_private(req_id, op, arguments, auth, request_id) or (
         await _bind_code_source(req_id, op, arguments, auth, request_id, named=named_ns)
@@ -567,12 +578,14 @@ async def _call_tool(
             req_id, input_obj, arguments, auth, request_id, addressed=bool(named_ns)
         )
         if isinstance(validated, dict):
-            return validated  # nothing both the caller and the audience read to search
+            # Nothing both the caller and the audience read to search, or a failed read.
+            return validated
         input_obj = validated
 
         target = await _authorize_call(req_id, op, input_obj, arguments, auth, request_id)
         if isinstance(target, dict):
-            return target  # AUTH_INSUFFICIENT or OP_NOT_ON_MCP — nothing below runs
+            # AUTH_INSUFFICIENT, OP_NOT_ON_MCP or the gate's 503: nothing below runs.
+            return target
         input_obj = gates.with_target(op, input_obj, target)
 
         # The resolved tenant the telemetry and post-handler rows name, as HTTP's
@@ -599,32 +612,15 @@ async def _call_tool(
         )
         refused = _hold_tenant_slot(call, slots) or await _admission_refusal(call)
         if refused is not None:
-            # RATE_LIMITED (org slot or namespace tier), AUTH_INSUFFICIENT (read scope) or
-            # POLICY_FORBIDDEN
+            # RATE_LIMITED (org slot or namespace tier), SERVER_BUSY (the tenant reserve, at
+            # the org slot), AUTH_INSUFFICIENT (read scope) or POLICY_FORBIDDEN
             return refused
 
         input_obj = await _input_with_session_run(call, defaults, run_caller)
 
         # Set before the replay gate and the handler: a replay's span needs the
         # tenant's tags for erasure, and the handler's provider spans read this identity.
-        try:
-            span_identity = _span_identity(
-                op,
-                input_obj,
-                auth,
-                request_id,
-                mcp_session_id,
-                arguments,
-                org=rl_org,
-                namespace=rl_ns,
-            )
-            otel.set_loom_attributes(**span_identity, capture_level="off")
-        except Exception:  # noqa: BLE001 — identity stamping must not fail a tool call
-            # The identity could not be built: capture nothing, and name the op so its
-            # spans stay findable. Its model calls name no org, so they skip the model
-            # caches and refuse.
-            span_identity = None
-            genai.set_identity(operation=op.name, capture_level="off")
+        span_identity = _stamp_call_span(call, input_obj)
 
         # Read only for an admitted caller; an answer by a row's id needs its namespace's role.
         replay, idem_scope, idem_body_hash = await _idempotency_gate(call, name, client_idem_key)
@@ -646,6 +642,27 @@ async def _call_tool(
             **sli_columns(op.name, "mcp"),
         ):
             return await _handled_within_budget(call, name, input_obj, (idem_scope, idem_body_hash))
+
+
+def _stamp_call_span(call: _AdmittedCall, input_obj: BaseModel) -> dict[str, Any] | None:
+    """Tag the span with the admitted tenant and the input carrying the session run."""
+    try:
+        identity = _span_identity(
+            call.op,
+            input_obj,
+            call.auth,
+            call.request_id,
+            call.mcp_session_id,
+            call.arguments,
+            org=call.rl_org,
+            namespace=call.rl_ns,
+        )
+        otel.set_loom_attributes(**identity, capture_level="off")
+    except Exception:  # noqa: BLE001 — identity stamping must not fail a tool call
+        # Leave capture off. Model calls without an org skip the caches and refuse.
+        genai.set_identity(operation=call.op.name, capture_level="off")
+        return None
+    return identity
 
 
 async def _handled_within_budget(
@@ -709,7 +726,12 @@ async def _handled_within_budget(
         _with_argument_clamps(result)
         elapsed_ms = request_work.ms_since(began)
         hinted = private_notes.team_part(result)  # its code is in the ledger row
-        mentor_hint = _mentor_hint(op.name, arguments, hinted, call.mcp_session_id, namer)
+        # A case lookup ends on a miss. The mentor can suggest tools outside this roster.
+        mentor_hint = (
+            None
+            if recall_connection(call.toolset)
+            else _mentor_hint(op.name, arguments, hinted, call.mcp_session_id, namer)
+        )
         try:
             response = await _success_response(call, result, elapsed_ms, idem, mentor_hint)
         except (ReplyBudgetTooSmallError, ReceiptsUnavailable) as e:
@@ -734,12 +756,13 @@ def _hold_tenant_slot(call: _AdmittedCall, slots: ExitStack) -> dict[str, Any] |
     """A call whose token names no org (a wildcard-org token's, or one with no token) takes
     its org's slot once the target is authorized, as HTTP does; an org token's came with the
     early charge (`mcp._charged_call`). Held in `slots` until the call ends. The refusal
-    when the org's share is all in use, or None."""
+    when the org's share is all in use (`RATE_LIMITED`) or a process pool's tenant reserve
+    refuses the org what the call holds (`SERVER_BUSY`), or None."""
     if ratelimit.caller_org(call.auth):
         return None
     try:
         slots.enter_context(gates.tenant_slot(call.auth, call.target))
-    except RateLimitedError as e:
+    except (RateLimitedError, ServerBusyError) as e:
         _emit_refused(call.op.name, call.arguments, error_code=e.code, request_id=call.request_id)
         return _ok(call.req_id, refusal_result(e))
     return None
@@ -756,19 +779,28 @@ def _handler_starts(op: Operation, input_obj: Any) -> Iterator[None]:
 
 
 def gate_unavailable(req_id: Any, op_name: str, error: LoomServerError) -> dict[str, Any]:
-    """A gate's 503 before the handler ran (an unread proof, a failed rate limiter, an
-    unread bot spend, a private save during an update): the named JSON-RPC error a 5xx
-    gets. No handler ran, so it stays retryable on an op that is not idempotent."""
+    """A gate's 5xx before the handler ran (an unread proof, a failed rate limiter, an
+    unread bot row or bot spend, a private save during an update, a cell that cannot tell
+    whether it holds an org, a grants or account read that failed): the named JSON-RPC
+    error a 5xx gets. No handler ran, so it stays retryable on an op that is not
+    idempotent."""
     failure = server_failure(error)
     assert failure is not None  # a 5xx that carries its code
-    wait = failure.get("retry_after_s")
-    return _err(
-        req_id,
-        TOOL_EXEC_FAILED,
-        f"{op_name} did not run. {refusal_text(failure)}"
-        + (f" (retry after {wait} s)" if wait else ""),
-        data={**failure, "op": op_name},
-    )
+    text = f"{op_name} did not run. {refusal_text(failure)}"
+    # A failure that names its step, the wait among them, says it there already.
+    if (wait := failure.get("retry_after_s")) and step_of(failure) is None:
+        text += f" (retry after {wait} s)"
+    return _err(req_id, TOOL_EXEC_FAILED, text, data={**failure, "op": op_name})
+
+
+def gate_answer(req_id: Any, op_name: str, error: LoomServerError) -> dict[str, Any]:
+    """The answer to an error a gate raised before the handler ran, once the row its
+    refusal leaves is written: a 4xx is the caller's tool error, a 5xx the error
+    `gate_unavailable` builds. Returned, never raised: a raise answers the HTTP request
+    with no JSON-RPC frame, and a batch loses its other answers."""
+    if error.status_code < 500:
+        return _ok(req_id, refusal_result(error))
+    return gate_unavailable(req_id, op_name, error)
 
 
 async def _address_private(
@@ -781,29 +813,27 @@ async def _address_private(
         await private_notes.address(op.name, arguments, auth)
     except LoomServerError as e:
         _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id, error=e)
-        if e.status_code < 500:
-            return _ok(req_id, refusal_result(e))
-        return gate_unavailable(req_id, op.name, e)
+        return gate_answer(req_id, op.name, e)
     return None
 
 
 async def _session_content_refusal(
     req_id: Any, op: Operation, auth: Any, arguments: dict[str, Any]
 ) -> dict[str, Any] | None:
-    """Refuse session content before identity, validation, replay or implicit writes."""
+    """Refuse session content before identity, validation, replay or implicit writes:
+    SESSION_PROTECTION_REQUIRED as a tool result, a protection state that cannot be
+    confirmed as the error a gate's 503 gets. Neither leaves a ledger row."""
     try:
         await gates.session_content(op, auth, arguments)
-    except SessionProtectionRequiredError as error:
-        return _ok(req_id, refusal_result(error))
-    except BackendUnavailableError as error:
-        return gate_unavailable(req_id, op.name, error)
+    except (SessionProtectionRequiredError, BackendUnavailableError) as error:
+        return gate_answer(req_id, op.name, error)
     return None
 
 
 def _stamp_session_run(
     op: Operation, arguments: dict[str, Any], defaults: dict[str, str] | None, mcp_session_id: str
 ) -> tuple[_mcp_runs.Caller | None, bool]:
-    """Phase 3 of `_call_tool`: stamp the session run's id into a write that names
+    """The run stamp of `_call_tool`: stamp the session run's id into a write that names
     no run, before validation; the run itself begins only once the call is
     admitted (`_bind_session_run`). Returns the caller the run is filed under
     (None when the op takes no run, and when the read scope the gate reads from
@@ -968,7 +998,8 @@ async def _bind_session_run(
     for the ledger, so a refused call never writes a run row. Every admitted call but an
     assistant's also carries the id of its session's run, whether or not it takes that
     label itself: `run.begin` records it on the run it opens. An assistant call's session
-    has no run, so it binds none."""
+    has no run, so it binds none. A stateless call has no session: it is filed under the
+    run it declares (`bind_stateless_run`), as an HTTP call under its header's."""
     session_run_id = ""
     try:
         from server.auth.context import current_auth
@@ -986,22 +1017,23 @@ async def _bind_session_run(
             auth = current_auth()
             subject, pin = _mcp_runs.subject_of(auth), pinned_user(auth)
             set_session_run(_mcp_runs.session_label(mcp_session_id, defaults, subject, pin))
-        set_ledger_run(session_run_id)
+        set_ledger_run(session_run_id or _STATELESS_RUN.get())
     except Exception as _run_err:  # noqa: BLE001 — the ledger never fails a tool call
         log.debug("mcp session run failed for %s (non-fatal): %s", op.name, _run_err)
 
 
-def _assistant_refusal(req_id: Any, name: str, auth: Any) -> dict[str, Any] | None:
-    """The refusal for a tool the assistant toolset does not carry, None for one it does.
-    The token may allow more; this connection serves only the toolset's reads."""
+def _roster_refusal(req_id: Any, name: str, auth: Any, roster: str) -> dict[str, Any] | None:
+    """A fixed read roster admits only its own reads, even for a writer token."""
     op = TOOLS_BY_NAME.get(name)
-    if op is not None and op.name in MCP_ASSISTANT_OPS and op.read_only:
+    allowed = MCP_ASSISTANT_OPS if roster == ASSISTANT_TOOLSET else MCP_RECALL_OPS
+    if op is not None and op.name in allowed and op.read_only:
         return None
     if op is not None:
         # A registry op the toolset leaves out is ledgered by its name; an unknown name,
         # chosen by the client, is not written to the ledger at all.
-        emit_token_refusal(op.name, auth, error_code=UNKNOWN_OP, consumer=ASSISTANT_CONSUMER)
-    msg = f"Tool {quoted_name(name)} is not available on the assistant toolset."
+        consumer = ASSISTANT_CONSUMER if roster == ASSISTANT_TOOLSET else ""
+        emit_token_refusal(op.name, auth, error_code=UNKNOWN_OP, consumer=consumer)
+    msg = f"Tool {quoted_name(name)} is not available on the {roster} toolset."
     body = {"error": msg, "code": UNKNOWN_OP}
     if shown_name(name) is not None:
         body["tool"] = name
@@ -1009,6 +1041,31 @@ def _assistant_refusal(req_id: Any, name: str, auth: Any) -> dict[str, Any] | No
         req_id,
         {"content": [{"type": "text", "text": msg}], "isError": True, "structuredContent": body},
     )
+
+
+async def _keyed_tool(
+    req_id: Any,
+    name: str,
+    arguments: dict[str, Any],
+    auth: Any,
+    client_name: str | None,
+    toolset: str | None,
+    schema_profile: str | None,
+) -> Operation | dict[str, Any]:
+    """`_resolve_connection_tool`, and for an op the idempotency key its arguments carry
+    (`_sent_idempotency_key`, which `_pop_idempotency_key` takes later), noted before
+    every gate whose refusal row keeps the call's arguments, with the token's org read
+    (`gates.key_sent`): a keyed resend's row keeps none until its key is read. The early
+    charge, the org's slot, the name check and the screen run before this call, as HTTP's
+    parse, charge and slot run before its note, and their refusal rows keep no
+    argument."""
+    op = await _resolve_connection_tool(
+        req_id, name, arguments, auth, client_name, toolset, schema_profile
+    )
+    if not isinstance(op, dict):
+        sent = _sent_idempotency_key(arguments) or ""
+        await gates.key_sent(op, sent, ratelimit.caller_org(auth))
+    return op
 
 
 async def _resolve_connection_tool(
@@ -1020,19 +1077,22 @@ async def _resolve_connection_tool(
     toolset: str | None,
     schema_profile: str | None = None,
 ) -> Operation | dict[str, Any]:
-    """`_resolve_tool`, and on the assistant toolset first its refusal of any tool it does
-    not carry, then its refusal of a list over the connection's cap (`cap_assistant_lists`),
-    then its forced arguments and consumer stamped over the model's own and the arguments
-    it drops (`run_id`) removed (in place), so the model cannot argue any of them away. A
-    token whose `consumer` claim names another consumer keeps its claim
-    (`resolve_consumer_and_source`)."""
+    """Refuse tools outside a fixed read roster and apply recall defaults before
+    identity binding. The assistant also caps lists, stamps its forced arguments
+    and consumer, and drops run_id. A token's consumer claim takes precedence."""
     on_assistant = assistant_connection(toolset)
     set_assistant_call(on_assistant)
+    if on_assistant or recall_connection(toolset):
+        roster = ASSISTANT_TOOLSET if on_assistant else RECALL_TOOLSET
+        refused = _roster_refusal(req_id, name, auth, roster)
+        if refused is not None:
+            return refused
+        if not on_assistant:
+            # Search clamps top_k and chooses a workspace before model validation.
+            for key, value in mcp_argument_defaults(TOOLS_BY_NAME[name].name, roster).items():
+                arguments.setdefault(key, value)
     if not on_assistant:
         return await _resolve_tool(req_id, name, auth, client_name, toolset, schema_profile)
-    refused = _assistant_refusal(req_id, name, auth)
-    if refused is not None:
-        return refused
     # The roster carries `memory.search`, which the other listings hide in favour of
     # `loom_search`: an investigation reads one plane at a time.
     tool = await _resolve_tool(req_id, name, auth, client_name, toolset, allow_hidden=True)
@@ -1062,9 +1122,9 @@ async def _resolve_tool(
     *,
     allow_hidden: bool = False,
 ) -> Operation | dict[str, Any]:
-    """Phase 1 of `_call_tool`: the tool name → its registry op, or the
-    whole JSON-RPC response when the call ends here (`loom_activate` ran,
-    or the tool is unknown / hidden)."""
+    """The tool resolution of `_call_tool`: the tool name → its registry op, or the
+    whole JSON-RPC response when the call ends here (`loom_activate` ran, or a read its
+    primer makes failed, or the tool is unknown / hidden)."""
     # loom_activate is answered before the registry lookup (it is no op); it
     # still emits observability so its calls aren't invisible. It serves the primer the
     # `loom` prompt does, so it refuses an audience-bound token as the prompt does. Its
@@ -1077,7 +1137,17 @@ async def _resolve_tool(
         # (`_bind_caller_identity`): they name the token's, as the `loom` prompt's do.
         bind_current_consumer(None, auth)
         op_name = ACTIVATE_WITHOUT_PROFILE_OP if profile_withheld(auth) else "loom_activate"
-        primer = await _render_primer_and_emit(auth, client_name, op_name, toolset, schema_profile)
+        try:
+            primer = await _render_primer_and_emit(
+                auth, client_name, op_name, toolset, schema_profile
+            )
+        except LoomServerError as e:
+            # A read the primer makes failed: its row has the name the primer's own row has
+            # and the request id its statements carry, and its answer names the tool.
+            emit_token_refusal(
+                op_name, auth, error_code=e.code, request_id=request_id_var.get() or ""
+            )
+            return gate_answer(req_id, name, e)
         return _ok(
             req_id,
             {
@@ -1123,7 +1193,8 @@ async def _another_cells_org(
     call as a validation failure. A call acting in another org is the op gate's to check.
     As at the gate (`tenancy.acted_for_and_held`), the subject the token acts for is checked
     first: a refused one gets the gate's refusal, and learns nothing of where the org is
-    placed, nor places or records it."""
+    placed, nor places or records it. A check the cell cannot make is the error a gate's
+    503 gets (`gate_unavailable`)."""
     from server.settings import settings
 
     if auth is None or not settings.cell:
@@ -1139,15 +1210,12 @@ async def _another_cells_org(
         emit_token_refusal(op.name, auth, error_code=gates.ROLE_REFUSAL_CODE, org=org)
         ns = present(arguments.get("namespace"))
         return _ok(req_id, await forbidden_result(op, e, auth, org, ns))
-    except (WrongCellError, *ORG_REFUSED, LoomValidationError) as e:
-        # The caller's to fix. The identity is not bound yet: the row names the org, which
-        # the ledger blanks with the rest of the tuple (`events.for_this_cell`).
-        emit_token_refusal(op.name, auth, error_code=e.code, org=org)
-        return _ok(req_id, refusal_result(e))
     except LoomServerError as e:
-        # The cell could not tell (a 503): counted against the server, then raised.
-        emit_token_refusal(op.name, auth, error_code=e.code, org=org, server_fault=True)
-        raise
+        # The identity is not bound yet: the row names the org, which the ledger blanks
+        # with the rest of the tuple (`events.for_this_cell`).
+        failed = e.status_code >= 500
+        emit_token_refusal(op.name, auth, error_code=e.code, org=org, server_fault=failed)
+        return gate_answer(req_id, op.name, e)
     return None
 
 
@@ -1175,7 +1243,7 @@ async def _bind_code_source(
 async def _bind_caller_identity(
     op: Operation, arguments: dict[str, Any], auth: Any, client_name: str | None
 ) -> tuple[str, dict[str, str] | None]:
-    """Phase 2 of `_call_tool`: publish the principal and consumer, mint the
+    """The identity binding of `_call_tool`: publish the principal and consumer, mint the
     request id, and fill the caller's identity defaults into `arguments`
     (in place). Returns the request id and the defaults (None = no caller
     defaults), both read by later phases."""
@@ -1202,6 +1270,7 @@ async def _bind_caller_identity(
 
     request_id = str(uuid.uuid4())
     bind_request(op.name, request_id)
+    inflight.note_request(request_id)
 
     # The caller's identity defaults fill what the call left out: the org `filled_org`
     # names, and the namespace where `_takes_default_namespace`.
@@ -1210,7 +1279,8 @@ async def _bind_caller_identity(
     except LoomServerError as e:
         # A grants read past its cache's stale window (a 503), before the gate:
         # counted against the server in the token's org (the call's identity
-        # is not filled in yet), then answered as raised.
+        # is not filled in yet), then raised to `_call_tool`, which answers the
+        # error a gate's 503 gets.
         emit_token_refusal(op.name, auth, error_code=e.code, request_id=request_id)
         raise
     explicit_agent = bool(arguments.get("agent")) or (
@@ -1307,22 +1377,33 @@ def _fill_identity_defaults(
             arguments[k] = v
 
 
-def _pop_idempotency_key(op: Operation, arguments: dict[str, Any]) -> str:
-    """The client's idempotency key, "" when absent; the replay gate ignores it on an op
-    that keeps no replay. MCP has no Idempotency-Key header, so it rides as a hidden
-    `_idempotency_key` / `idempotency_key` argument, popped before Pydantic
-    validation so input models stay unchanged. An input model that declares
-    `idempotency_key` itself (task.create's durable dedupe) keeps it."""
+def _sent_idempotency_key(arguments: Mapping[str, Any]) -> str | None:
+    """The client's idempotency key as the call's arguments carry it, read without taking
+    it: "" when absent, None when either argument nests past `MAX_NESTING`, which leaves
+    both in the arguments for the check before validation to refuse by name. MCP has no
+    Idempotency-Key header, so it rides as a hidden `_idempotency_key` /
+    `idempotency_key` argument, the first one that is not null."""
     for name in ("_idempotency_key", "idempotency_key"):
         if nests_past(arguments.get(name), MAX_NESTING):
-            return ""  # left in the arguments: the check before validation refuses it by name
-    raw_idem = arguments.pop("_idempotency_key", None)
+            return None
+    raw_idem = arguments.get("_idempotency_key")
     if raw_idem is None:
-        if "idempotency_key" in op.input_model.model_fields:
-            raw_idem = arguments.get("idempotency_key")
-        else:
-            raw_idem = arguments.pop("idempotency_key", None)
+        raw_idem = arguments.get("idempotency_key")
     return str(raw_idem) if raw_idem else ""
+
+
+def _pop_idempotency_key(op: Operation, arguments: dict[str, Any]) -> str:
+    """The client's idempotency key (`_sent_idempotency_key`), "" when absent or refused;
+    the replay gate ignores it on an op that keeps no replay. Popped before Pydantic
+    validation so input models stay unchanged. An input model that declares
+    `idempotency_key` itself (task.create's durable dedupe) keeps it."""
+    key = _sent_idempotency_key(arguments)
+    if key is None:
+        return ""
+    if arguments.pop("_idempotency_key", None) is None:
+        if "idempotency_key" not in op.input_model.model_fields:
+            arguments.pop("idempotency_key", None)
+    return key
 
 
 async def _idempotency_gate(
@@ -1428,18 +1509,16 @@ async def _named_input(
     toolset: str | None = None,
     include_example: bool = True,
 ) -> BaseModel | dict[str, Any]:
-    """Phase 4 of `_call_tool` with a `<repository>@<branch>` namespace resolved to
+    """The validation of `_call_tool` with a `<repository>@<branch>` namespace resolved to
     its branch's (`gates.with_branch_name`, as HTTP does), on the arguments as the gate
     reads them (`gates.with_resolved_org`). The resolved name is written into
     `arguments`, as the screen writes it, so the ledger and admission rows name the
     namespace the call runs on. Returns the input model, or the refusal response:
     UNKNOWN_BRANCH for a branch the caller cannot read, the gate's refusal
-    (`_authorize_call`) when a read check could not run, else `_validated_input`'s."""
+    (`_authorize_call`) when a read check could not run, the error a gate's 503 gets
+    when the check raised one (`gate_answer`), else `_validated_input`'s."""
     try:
         named = await gates.with_branch_name(op, arguments, auth)
-    except UnknownBranchError as e:
-        _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id, error=e)
-        return _ok(req_id, refusal_result(e))
     except PermissionError as e:
         _emit_refused(
             op.name, arguments, error_code=gates.ROLE_REFUSAL_CODE, request_id=request_id, error=e
@@ -1447,6 +1526,9 @@ async def _named_input(
         org = gates.resolve_org(op, arguments.get("org"), auth)
         ns = str(arguments.get("namespace") or "")
         return _ok(req_id, await forbidden_result(op, e, auth, org, ns))
+    except LoomServerError as e:  # UNKNOWN_BRANCH, or an error the read check raised
+        _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id, error=e)
+        return gate_answer(req_id, op.name, e)
     if named is not arguments:
         arguments["namespace"] = named["namespace"]
     return _validated_input(
@@ -1468,7 +1550,7 @@ def _validated_input(
     toolset: str | None = None,
     include_example: bool = True,
 ) -> BaseModel | dict[str, Any]:
-    """Phase 4 of `_call_tool`: the misspelled-argument refusal, then
+    """The validation of `_call_tool`: the misspelled-argument refusal, then
     Pydantic validation. Returns the input model, or the refusal response
     (a dict) when the call ends here. A call whose unread argument names cannot all be
     listed ends here and names no key (`named_argument_error`); an op that retains no
@@ -1522,6 +1604,11 @@ def _validated_input(
         # The call's budget bounds the places. The op's own would elide the bodies
         # their matching lines come from.
         input_obj.token_budget = 0
+        if "annotate" not in arguments:
+            # Places omit per-hit risk and callees. Keep this default out of the
+            # arguments a reply cut passes to the next page (code_search_parker).
+            input_obj.annotate = False
+            input_obj.model_fields_set.discard("annotate")
     return input_obj
 
 
@@ -1538,13 +1625,14 @@ async def _call_reach(
     refused before any call (`mcp_auth._audience_header_refused`), so no argument
     conflicts with one. Returns both, or the refusal as a tool result: VALIDATION_FAILED
     (`audience_unresolved`, and `audience_required` for a bot that must name an audience
-    and named none), AUTH_INSUFFICIENT (`audience_bound`, or `audience_user_rows` for a
-    token pinned to one user's rows), or the 503 of a bot row that cannot be read."""
+    and named none), AUTH_INSUFFICIENT (`audience_bound`, `audience_not_permitted` for a
+    public client reading for another person, or `audience_user_rows` for a token pinned
+    to one user's rows); for a bot row that cannot be read, the error a gate's 503 gets."""
     try:
         return await gates.audience(op, auth, input_obj, None, transport="mcp")
     except LoomServerError as e:
         _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id, error=e)
-        return _ok(req_id, refusal_result(e))
+        return gate_answer(req_id, op.name, e)
 
 
 async def _address_for_audience(
@@ -1572,7 +1660,8 @@ async def _address_for_audience(
     audience that does not read it is refused by the gate. A call the gate refuses
     whatever it names, a grants-only bot's among them, reads for no audience
     (`gates.audience`), so it is never addressed here. Returns the input, or the refusal
-    as a tool result; a store that cannot answer is ledgered and raised, as the gate's."""
+    as a tool result; a store that cannot answer is ledgered and answered as the error a
+    gate's 503 gets (`gate_answer`)."""
     from server.auth.fanout import resolve_fanout
     from server.settings import settings
 
@@ -1586,7 +1675,7 @@ async def _address_for_audience(
             _emit_refused(
                 "knowledge.get", arguments, error_code=e.code, request_id=request_id, error=e
             )
-            raise
+            return gate_answer(req_id, "knowledge.get", e)
     if not isinstance(input_obj, SearchInput):
         return input_obj
     org = input_obj.org
@@ -1600,7 +1689,7 @@ async def _address_for_audience(
         namespace = await first_home(auth, org, list(fanout.namespaces))
     except LoomServerError as e:
         _emit_refused(SEARCH_OP, arguments, error_code=e.code, request_id=request_id, error=e)
-        raise
+        return gate_answer(req_id, SEARCH_OP, e)
     if not namespace:
         err = LoomValidationError(
             "loom_search reaches none of your namespaces that its audience reads, so it has "
@@ -1652,7 +1741,7 @@ async def _authorize_call(
     auth: Any,
     request_id: str,
 ) -> gates.Target | dict[str, Any]:
-    """Phase 5 of `_call_tool`: the shared authorization target and gate
+    """The authorization of `_call_tool`: the shared authorization target and gate
     (server/transport/gates.py), the role / namespace check; what an admitted call
     leaves comes after the namespace rate tier (`_admission_refusal`). Returns the
     target, or the refusal
@@ -1660,8 +1749,9 @@ async def _authorize_call(
     IDENTITY_INCOMPLETE, WRONG_CELL, ORG_SUSPENDED or ORG_NOT_FOUND, and for an admitted
     caller VALIDATION_FAILED for a write to `*` (`gates.wildcard_refusal`) and
     OP_NOT_ON_MCP when the call gives a field only a person may give
-    (`_person_field_refusal`). Any other error propagates, a LoomServerError ledgered
-    first."""
+    (`_person_field_refusal`). Any other LoomServerError is ledgered and answered too
+    (`gate_answer`): a read the gate cannot make is the error a gate's 503 gets. An
+    error that is not Loom's propagates."""
     from server.core.errors import IdentityIncompleteError
 
     try:
@@ -1685,10 +1775,8 @@ async def _authorize_call(
         _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id)
         return _ok(req_id, refusal_result(e))
     except LoomServerError as e:
-        # A read the gate could not make past its cache (a 503): counted
-        # against the server, then answered as raised.
         _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id, error=e)
-        raise
+        return gate_answer(req_id, op.name, e)
     if (wildcard := gates.wildcard_refusal(op, target)) is not None:
         # HTTP's 422, as a tool result in the batch.
         _emit_refused(op.name, arguments, error_code=wildcard.code, request_id=request_id)
@@ -1801,7 +1889,7 @@ class _AdmittedCall:
 
 
 async def _admission_refusal(call: _AdmittedCall) -> dict[str, Any] | None:
-    """Phase 6 of `_call_tool`: the traffic class, the namespace rate tier, the daily
+    """The admission of `_call_tool`: the traffic class, the namespace rate tier, the daily
     cost of the bot behind the call (`gates.bot_cost`), what an admitted call leaves
     (`gates.admitted`), the read scope (which may rewrite `call.input_obj`) and the
     per-item scope, then the history policy gate — HTTP's order after authorization.
@@ -1903,7 +1991,5 @@ async def _bot_cost_refusal(call: _AdmittedCall) -> dict[str, Any] | None:
         await gates.bot_cost(call.auth, call.target)
     except (RateLimitedError, BackendUnavailableError) as e:
         _emit_refused(call.op.name, call.arguments, error_code=e.code, request_id=call.request_id)
-        if isinstance(e, RateLimitedError):
-            return _ok(call.req_id, refusal_result(e))
-        return gate_unavailable(call.req_id, call.op.name, e)
+        return gate_answer(call.req_id, call.op.name, e)
     return None

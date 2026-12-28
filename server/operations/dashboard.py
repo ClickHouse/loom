@@ -39,6 +39,10 @@ AGENT_READ = (
 )
 WORKER_PROTOCOL = "a worker subject's protocol with the server"
 SERVER_PAGE = "a page the server renders, not a dashboard view"
+PERSON_COMMAND = (
+    "a person's decision made with the command its worklist entry prints; the dashboard "
+    "lists the entry but cannot open the row it acts on, which reads for nobody"
+)
 # Interim only: an op a later change gives a control. Its reason is
 # f"{NOT_YET_IN_DASHBOARD}: <the control that will call it>", and the change that adds the
 # call site deletes the entry.
@@ -271,6 +275,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "a PR description is edited on the forge; the CLI and plugins render the block"
         ),
     },
+    # ---- a row that reads for nobody, deleted from the worklist entry's command
+    {"memory.delete_unreadable": PERSON_COMMAND},
     # ---- a repository's instruction files, read from a checkout
     dict.fromkeys(("memory.instructions_plan", "memory.instructions_sync"), NEEDS_CHECKOUT),
     # ---- the dashboard does this through another op
@@ -364,6 +370,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "Documents page shows the copies as documents"
         ),
     },
+    {"code.repo.update": f"{NOT_YET_IN_DASHBOARD}: the Repositories page's settings"},
     {"live.query": AGENT_READ},
     # ---- a bot reading as a person
     {
@@ -382,6 +389,10 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
     {
         "identity.members_in": (
             f"{CLIENT_CALL}: a bot checks a conversation's members before it posts"
+        ),
+        "content.screen": (
+            f"{CLIENT_CALL}: a host checks its text for a conversation before it posts it; "
+            "the Guardrails page manages the terms it screens for"
         ),
     },
     # ---- the coding sessions a person can see

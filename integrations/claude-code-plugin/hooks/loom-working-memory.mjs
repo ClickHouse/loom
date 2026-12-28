@@ -19,6 +19,13 @@
 // Fire-and-forget with the plugin's hard bounds (postFireAndForget +
 // scheduleExit): a hung server costs nothing; a missing token does nothing.
 // LOOM_WORKING_MEMORY=off disables. Zero LLM tokens on this path.
+//
+// Each write cites the session's run (`derived_from_run`, runCitation in
+// lib/run-citation.mjs), so a note written after the session read a restricted
+// namespace is stored with that namespace's label. A namespace that refuses a
+// write for want of a run (`derivation_required`) is noted for the next prompt
+// to tell, and gets no more of that op's writes while the session cites none
+// for the same cause (sendCited).
 
 import crypto from "node:crypto";
 
@@ -34,6 +41,7 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
+import { derivationRefusedIn, runCitation, sendCited } from "../lib/run-citation.mjs";
 import { lastAssistantText, sessionRunId } from "../lib/run-hook.mjs";
 import { lastCheck } from "../lib/session-brief.mjs";
 import { noteLineSpans, offView, personTurns, unrecordedLines } from "../lib/session-switches.mjs";
@@ -56,6 +64,8 @@ const ENABLED = planeEnabled("memory") && envSwitch("LOOM_WORKING_MEMORY", true)
 // Run scratchpad: one working_memory.append per turn with
 // the turn's conclusion, at run scope. Off by default — a write per turn.
 const SCRATCHPAD = envSwitch("LOOM_PLUGIN_SCRATCHPAD", false);
+const NOTE_OP = "working_memory.set";
+const SCRATCHPAD_OP = "working_memory.append";
 // The first prompt lives at the top of the transcript, the edits and the last
 // turn at the bottom; the middle of a long session is not needed for the note.
 const HEAD_BYTES = 256 * 1024;
@@ -95,6 +105,15 @@ async function main() {
 
   const cwd = String(payload.cwd || process.cwd());
   const scope = resolveScope(cwd);
+  // An op the namespace refused for want of a run sends it nothing while that holds.
+  const citation = runCitation(sessionId);
+  const sends = (op) => !derivationRefusedIn(sessionId, op, scope.namespace, citation);
+  const note = sends(NOTE_OP);
+  const pad = SCRATCHPAD && event === "Stop" && sends(SCRATCHPAD_OP);
+  if (!note && !pad) {
+    scheduleExit(0);
+    return;
+  }
   // The transcript when the client names one this script can read; the
   // hook payload and the turn journal otherwise.
   const objs = transcript ? parseLines(readHeadTail(transcript, HEAD_BYTES, TAIL_BYTES)) : [];
@@ -137,25 +156,29 @@ async function main() {
   const state = readJsonFile(sp);
   const prev = state.fp || "";
   const post = { token, serverUrl: resolveServerUrl(), timeoutMs: 1500 };
+  // Fire-and-forget: what the answer says of the run is settled if it comes before the
+  // exit. A send that throws before its request (an endpoint that is not valid) fails silently.
+  const send = (op, body) =>
+    sendCited((o, b) => postFireAndForget(o, b, post), op, body, sessionId, citation).catch(() => {});
 
   // Run scratchpad: the turn's conclusion, once per distinct last text.
   let lastFp = state.lastFp || "";
-  if (SCRATCHPAD && event === "Stop") {
+  if (pad) {
     const line = turnConclusion(lastText);
     const lfp = line ? crypto.createHash("sha1").update(line).digest("hex") : "";
     if (line && lfp !== lastFp) {
-      postFireAndForget("working_memory.append", scratchpadAppendBody(scope, sessionRunId(sessionId), line), post);
+      send(SCRATCHPAD_OP, scratchpadAppendBody(scope, sessionRunId(sessionId), line, { derivedFromRun: citation.run }));
       lastFp = lfp;
     }
   }
 
-  if (prev === fp && event !== "PreCompact") {
+  if (!note || (prev === fp && event !== "PreCompact")) {
     if (lastFp !== (state.lastFp || "")) writeJsonFile(sp, { ...state, lastFp });
     scheduleExit(0);
     return;
   }
 
-  postFireAndForget("working_memory.set", setBody(scope, scope.project, content), post);
+  send(NOTE_OP, setBody(scope, scope.project, content, citation.run));
   writeJsonFile(sp, { fp, lastFp, at: Date.now() });
   scheduleExit(0);
 }

@@ -28,7 +28,7 @@ ORG, NS, KEY = "o", "team", "decision:aaaaaaaaaaaaaaaa"
 @pytest.fixture(autouse=True)
 def no_writer_rows(monkeypatch: pytest.MonkeyPatch) -> None:
     """The writers' live rows `decision_versions` reads each version's class from: none, so
-    every version reads as one written in Loom."""
+    every version is read by the class its own record stores."""
 
     async def none(idents: Any) -> dict[Any, Any]:
         return {}
@@ -59,14 +59,17 @@ async def test_a_version_is_read_by_its_key_and_id_and_never_once_tombstoned(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("memory_records"))
-    active = await _write(ch, KEY, "active")
+    active = await _write(ch, KEY, "active", source_class="external")
     superseded = await _write(ch, KEY, "superseded")
     gone = await _write(ch, KEY, "tombstoned", tombstoned_at="2026-06-02 00:00:00")
     other = await _write(ch, "decision:bbbbbbbbbbbbbbbb", "active")
     refs = [(KEY, active), (KEY, superseded.upper()), (KEY, gone), (KEY, other), (KEY, "junk")]
     found = await records.decision_record_versions(ORG, NS, refs, ch=ch)
-    # Each under the id as its pair spells it.
-    assert {r.record_id for r in found} == {active, superseded.upper()}
+    # Each under the id as its pair spells it, with the class its record stores.
+    assert {r.record_id: r.source_class for r in found} == {
+        active: "external",
+        superseded.upper(): "",
+    }
     assert all(r.memory_key == KEY and r.proposed is False for r in found)
     # Another namespace's versions are not read.
     assert await records.decision_record_versions(ORG, "other", [(KEY, active)], ch=ch) == []
@@ -81,6 +84,8 @@ async def test_a_version_is_read_by_its_key_and_id_and_never_once_tombstoned(
     # Found by the first read, and keyed as the caller looks it up.
     out = await decision.decision_versions(ORG, NS, [(KEY, superseded.upper())])
     assert list(out) == [superseded.upper()] and len(reads) == 1
+    # No writer's row stands behind it and its record stores no class: read as copied.
+    assert out[superseded.upper()].source_class == "imported"
 
 
 async def test_a_missed_version_is_read_once_more_with_sequential_consistency(
@@ -152,7 +157,7 @@ async def test_under_postgres_a_version_no_head_holds_is_read_from_the_history(
 
     head, superseded, deleted, retired = (str(uuid.uuid4()) for _ in range(4))
     await versions(head, (1, "active", {}))
-    await versions(superseded, (1, "active", {}), (2, "superseded", {}))
+    await versions(superseded, (1, "active", {}), (2, "superseded", {"source_class": "external"}))
     await versions(deleted, (1, "active", {}), (2, "active", {"tombstoned_at": "2026-06-02"}))
     await versions(retired, (1, "active", {}), (2, "tombstoned", {}))
     asked: list[Any] = []
@@ -170,6 +175,8 @@ async def test_under_postgres_a_version_no_head_holds_is_read_from_the_history(
         head: "the head",
         superseded: f"{superseded[:4]} v2",
     }
+    # The class of a version read from the history is its newest row's.
+    assert {r.record_id: r.source_class for r in found} == {head: "", superseded: "external"}
     assert len(asked) == 1
     again = await records.decision_record_versions(ORG, NS, refs, ch=ch, heads=False)
     # The head's record is active in the history too: a retry finds it there.

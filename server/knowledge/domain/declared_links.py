@@ -158,9 +158,11 @@ def stated(inp: DeriveInput) -> Contribution:
     """One `references` link from `inp` to each address its text states a URL of, at most
     STATED_URLS_MAX, and each address past them counted (`urls_cut`): each form of an
     address (an edit and a view link, with and without a closing `/`) once, and none to
-    the item itself. A URL that holds a contact, plain or percent-encoded, in its user,
-    path or query, is counted (`contact_dropped`, each address once, as `urls_cut`), never
-    asserted, as a field value's is."""
+    the item itself. A URL that names no valid address, as one past the address bound, is
+    counted at each mention (`address_invalid`), never asserted. A URL that holds a
+    contact, plain or percent-encoded, in its user, path or query, is counted
+    (`contact_dropped`, each address once, as `urls_cut`), never asserted, as a field
+    value's is."""
     p = inp.profile.profile
     if not p.link_edges:
         return Contribution()

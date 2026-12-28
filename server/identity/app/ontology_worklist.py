@@ -6,7 +6,7 @@ from __future__ import annotations
 from typing import Final
 
 from server.core.ch import own_write_reads
-from server.identity.domain.ontology_layers import refs_live
+from server.identity.app.namespace_ontology import row_refs_live
 from server.identity.domain.ontology_refs import by_entry
 from server.identity.store import ontology as ontology_store
 from server.identity.store import ontology_refs as store
@@ -22,9 +22,9 @@ async def stale_terms(
     """The namespace's possibly stale entries, the oldest flag first: the count up to the
     cap and at most `limit` entries. Every admin of the namespace is answered the same.
     An entry names the vocabulary entry and its worst state, never a path, symbol or
-    repository. Only rows of accepted entries (`ontology_layers.refs_live`) that still
-    store their ref count, so a retired or hidden entry or a removed ref leaves the list
-    at once."""
+    repository. Only rows of accepted entries (`namespace_ontology.row_refs_live`) that
+    still store their ref count, so a retired or hidden entry, a follow of a term the org
+    retired, or a removed ref leaves the list at once."""
     # a confirmation or an edit just made is seen, on any replica
     with own_write_reads():
         stored = await ontology_store.stored_refs(org, namespace)
@@ -32,7 +32,9 @@ async def stale_terms(
     held = [
         r
         for r in rows
-        if (e := stored.get((r["kind"], r["name"]))) and refs_live(e[0]) and r["declared"] in e[1]
+        if (e := stored.get((r["kind"], r["name"])))
+        and r["declared"] in e[1]
+        and await row_refs_live(org, namespace, r["kind"], r["name"], e[0])
     ]
     entries = by_entry(held)
     capped = len(entries) > STALE_TERM_COUNT_CAP

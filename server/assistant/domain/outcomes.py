@@ -3,7 +3,7 @@
 Every error the assistant answers, on `assistant.ask` over HTTP and MCP and on its chat
 route, carries `detail.outcome` (what happened, in the vocabulary a client acts on) and
 `detail.next_step` (one fixed sentence for the person asking, with only a wait in seconds
-filled in). The row decides `category` and `retryable` where it names them. Loom keeps
+or a limit filled in). The row decides `category` and `retryable` where it names them. Loom keeps
 the one copy of this table: clients show the sentence as sent and never map a code to
 words themselves (docs/architecture/assistant.md, "Failures and next steps").
 """
@@ -40,7 +40,8 @@ Outcome = Literal[
 @dataclass(frozen=True)
 class OutcomeRow:
     outcome: Outcome
-    # The sentence the person asking reads, verbatim; only "{n}" (seconds) is filled in.
+    # The sentence the person asking reads, verbatim; only "{n}" (seconds) and "{limit}"
+    # are filled in.
     next_step: str
     # Whether asking again unchanged can succeed; None keeps the error's own `retryable`.
     retry_helps: bool | None
@@ -107,6 +108,14 @@ ROWS: Final[Mapping[str, OutcomeRow]] = {
     "namespaces": OutcomeRow(
         "misconfigured", "The request names too many namespaces.", False, "input"
     ),
+    # A request that names no namespaces cannot fix a default stored under a higher limit.
+    "default_namespaces": OutcomeRow(
+        "misconfigured",
+        "This namespace's default answer set is longer than the limit of {limit}; an admin "
+        "must shorten it.",
+        False,
+        "configuration",
+    ),
     "turn_key": OutcomeRow("misconfigured", "The request's turn key is invalid.", False, "input"),
     "option": OutcomeRow(
         "misconfigured",
@@ -151,6 +160,7 @@ _BY_REASON: Final[Mapping[tuple[str, str], str]] = {
     },
     ("VALIDATION_FAILED", "question_too_long"): "too_long",
     ("VALIDATION_FAILED", "namespaces_over_limit"): "namespaces",
+    ("VALIDATION_FAILED", "default_namespaces_over_limit"): "default_namespaces",
     ("VALIDATION_FAILED", "turn_key_invalid"): "turn_key",
     ("VALIDATION_FAILED", "option_invalid"): "option",
     ("VALIDATION_FAILED", "history_invalid"): "history",
@@ -193,13 +203,14 @@ def outcome_row(code: str, reason: str = "") -> OutcomeRow:
     return ROWS[key or "other"]
 
 
-def next_step(row: OutcomeRow, retry_after_s: Any = None) -> str:
-    """`row`'s sentence with "{n}" filled from `retry_after_s` (at least 1 second)."""
+def next_step(row: OutcomeRow, retry_after_s: Any = None, limit: Any = None) -> str:
+    """`row`'s sentence with "{n}" filled from `retry_after_s` (at least 1 second) and
+    "{limit}" from `limit`."""
     try:
         wait = max(1, int(retry_after_s or 1))
     except (TypeError, ValueError):
         wait = 1
-    return row.next_step.replace("{n}", str(wait))
+    return row.next_step.replace("{n}", str(wait)).replace("{limit}", str(limit))
 
 
 def _listed(detail: Mapping[str, Any]) -> list[Any]:
@@ -265,7 +276,7 @@ def annotated(
     else:
         row = outcome_row(code, str(out.get("reason") or ""))
     out["outcome"] = row.outcome
-    out["next_step"] = next_step(row, out.get("retry_after_s"))
+    out["next_step"] = next_step(row, out.get("retry_after_s"), out.get("limit"))
     if row.retry_helps is not None:
         out["retryable"] = row.retry_helps
     if row.category is not None:

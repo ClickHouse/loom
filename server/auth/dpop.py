@@ -253,9 +253,9 @@ async def binding_open() -> bool:
     checks bound tokens (a fleet that cannot be read is not)."""
     if settings.auth_sender_constrained_tokens != "on":
         return False
-    from server.auth import machines
+    from server.core import instances
 
-    return await machines.fleet_at_cached(SENDER_CONSTRAINED_MIGRATION)
+    return await instances.fleet_at_cached(SENDER_CONSTRAINED_MIGRATION)
 
 
 async def token_endpoint_key(request: Request) -> str:

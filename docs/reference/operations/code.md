@@ -1151,6 +1151,8 @@ Which indexed files have this NAME — an rg-style glob (`tests/queries/0_statel
 | `stem` | `str` | `''` | A basename without extension, matched exactly or as its leading prefix; exact matches sort first. '' = no stem filter. |
 | `path_prefix` | `str` | `''` | Only paths under this prefix; '' = no prefix filter. |
 | `limit` | `int` | `50` | At most this many files (1..500). |
+| `include_declarations` | `bool` | `False` | Include indexed callable and type declarations only for a complete, fresh listing. |
+| `include_links` | `bool` | `False` | Include observed calls and inheritance between files with include_declarations. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -1748,7 +1750,7 @@ Report a shipped index: a batch's parts and how far it is applied, and, asked wi
 | `extractor_stamp` | `str` | The extractor stamp the entry's rows were recorded at; '' when none is. |
 | `stage_stamps` | `dict[str, str]` | The stamp per ingest stage a delta's header must carry, as the last complete snapshot recorded them; {} while no delta applies. |
 | `language_stamps` | `dict[str, str]` | The stamp per language family a delta's header must carry, as the last complete snapshot recorded them; {} while no delta applies, as for `stage_stamps`. |
-| `settings` | `dict[str, str]` | The row-shaping settings the entry's rows were built with (a header's `settings`), as its last complete snapshot recorded them; {} when none are. |
+| `settings` | `dict[str, str]` | The row-shaping settings the entry's rows were built with (a header's `settings`), as its last complete snapshot recorded them; {} while no delta applies, as for `stage_stamps`. |
 
 ## `code.pr_check`
 
@@ -1959,7 +1961,7 @@ Add a repository's branch as a new read-only index.
 | `branch` | `str` | `''` | Blank asks the remote for its symbolic default branch. |
 | `name` | `str` | `''` | The stem of the index's namespace: `code-<name>` for a `main` or `master` branch, `code-<name>-<branch>` for any other, in place of the last segment of the repository's path. |
 | `join_policy` | `Literal['open', 'approval']` | `'open'` | `open`: any org member joins at once; `approval`: a maintainer approves each request. |
-| `classification` | `Literal['standard', 'restricted']` | `'standard'` | `standard` or `restricted` (a reader needs an approved grant and a token that names the namespace). |
+| `classification` | `Literal['standard', 'restricted']` | `'standard'` | `standard` or `restricted` (a reader needs an approved grant, and a token that names the namespace or the reader's own sign-in). |
 | `access_token` | `str` | `''` | Token for a private HTTPS remote; stored encrypted, never returned. |
 | `git_proxy_identity` | `str` | `''` | The user name this repository's git presents to the deployment's git proxy; only a platform admin may set it. |
 | `path_prefixes` | `list[str]` | *(computed)* | Path prefixes to index (`src/`, `lib/`); blank entries are dropped, [] indexes the whole tree. |
@@ -1970,6 +1972,15 @@ Add a repository's branch as a new read-only index.
 | `include_contrib` | `bool` | `False` | Index `contrib/` paths, which the built-in rules leave out. |
 | `include_contrib_paths` | `list[str]` | *(computed)* | `contrib/` prefixes indexed while `include_contrib` is off (`contrib/weave`). |
 | `ignore_file` | `str \| None` | `None` | The repository's own ignore file, whose patterns are never indexed; '' honours none. |
+| `forge` | `Literal['', 'forgejo', 'git']` | `''` | Where the repository's merged pull requests are read from ('' = the host says). |
+| `depends_on` | `list[str]` | *(computed)* | Namespaces this repository's code calls into (a vendored submodule indexed as its own entry): a definition missing here is looked for there, under the caller's own authorization. |
+| `scip_extra_producers` | `list[Literal['go', 'typescript', 'clang', 'python', 'jvm']]` | *(computed)* | Further compiler tiers over the same tree, beside `scip_producer`. |
+| `scip_ts_projects` | `list[str]` | *(computed)* | The TypeScript projects (directories) when the tree's root is not one. |
+| `org_readable` | `bool` | `False` | Every member of the org reads the index, as `org_readable` does for an operator's entry; never a restricted one's. |
+| `git_extra_branches` | `str` | `''` | Globs of the remote's branches the mirror carries besides the indexed one (`release/*`), comma-separated; fetched at each pass, never indexed by this entry. |
+| `git_fetch_pr_heads` | `bool` | `True` | Whether the entry has its mirror carry the heads of the open pull requests (the PR overlay). |
+| `trunk` | `bool` | `False` | The entry is the trunk whose readers its repository's branches take, before one on `main` or `master`. |
+| `embed_reuse_from` | `str` | `''` | A namespace the caller reads, whose vectors are copied where the content is the same. |
 | `branches` | `list[str]` | *(computed)* | More branches chosen at add time, each its own index sharing the mirror and inheriting rule, token, git proxy identity, paths and indexing fields; per-branch refusals come back in `skipped`, never undoing the ones registered. |
 | `indexer` | `Literal['local', 'external']` | `'local'` | Who builds the index: `local` (this deployment clones and indexes the repository) or `external` (another Loom instance indexes it and ships the index here with code.paths_ingest). |
 | `index_namespace` | `str` | `''` | With `indexer: external`, the namespace of the indexer's own entry, which a shipment must match; blank gives the namespace a local add would get. |
@@ -2002,6 +2013,13 @@ Index another branch of a repository the caller maintains.
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `branch` | `str` | required | The branch to index as a new namespace; it must exist on the remote. |
 | `inherits_trunk_access` | `bool` | `True` | Whether the new branch takes its trunk's readers (it must also be classified as the trunk is, with a join rule no stricter); false closes the new branch to the trunk's readers from creation. |
+| `forge` | `Literal['', 'forgejo', 'git'] \| None` | `None` | What the branch takes in place of the index's own; None keeps the index's. |
+| `depends_on` | `list[str] \| None` | `None` |  |
+| `scip_extra_producers` | `list[Literal['go', 'typescript', 'clang', 'python', 'jvm']] \| None` | `None` |  |
+| `scip_ts_projects` | `list[str] \| None` | `None` |  |
+| `org_readable` | `bool` | `False` | A branch is org-readable only when told so here, never one of a restricted index. |
+| `trunk` | `bool` | `False` | The branch is its repository's trunk, as for `code.repo.add`, and refused as there. |
+| `embed_reuse_from` | `str \| None` | `None` | A namespace the caller reads, whose vectors are copied as for `code.repo.add`: the first index copies from the nearest indexed branch, where one is nearest. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2243,6 +2261,44 @@ A maintainer sets the trackers this repository reads (the registered records of 
 | `not_covering` | `list[str]` | Linked trackers that do not list this repository (they read only the repositories they name, so they answer nothing here), and the sentence that says so |
 | `warning` | `str` | One clause per `not_covering` tracker naming the repositories it reads, and one naming the registered branches that read these links too; '' when neither. |
 
+## `code.repo.update`
+
+Change what a repository added from the page (a registry entry) says about itself without changing what is indexed: where its pull requests are read from, the namespaces it depends on, whether the…
+
+`POST /v1/code.repo.update` · not served over MCP · role `admin` · idempotent · audited · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `forge` | `Literal['', 'forgejo', 'git'] \| None` | `None` | Applies at the next pass: the history of merged pull requests reads it then. |
+| `depends_on` | `list[str] \| None` | `None` | Applies at once (the entry is read per request); `[]` clears. |
+| `org_readable` | `bool \| None` | `None` | Applies at once; only a platform admin may set it, and a restricted index is never org-readable. |
+| `access_token` | `str \| None` | `None` | A rotation of the stored token for the entry's remote. |
+| `scip_producer` | `Literal['', 'go', 'typescript', 'clang', 'python', 'jvm'] \| None` | `None` | Refused with REMOVE_AND_ADD when named: each decides what is indexed. |
+| `scip_extra_producers` | `list[Literal['go', 'typescript', 'clang', 'python', 'jvm']] \| None` | `None` |  |
+| `scip_ts_projects` | `list[str] \| None` | `None` |  |
+| `repo` | `str \| None` | `None` |  |
+| `branch` | `str \| None` | `None` |  |
+| `path_prefixes` | `list[str] \| None` | `None` |  |
+| `exclude` | `list[str] \| None` | `None` |  |
+| `exclude_generated` | `bool \| None` | `None` |  |
+| `embed_exclude` | `list[str] \| None` | `None` |  |
+| `include_contrib` | `bool \| None` | `None` |  |
+| `include_contrib_paths` | `list[str] \| None` | `None` |  |
+| `ignore_file` | `str \| None` | `None` |  |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | The namespace the op reads or writes. |
+| `repo` | `str` |  |
+| `changed` | `list[str]` | The fields written. |
+| `applies_at_once` | `list[str]` | Of `changed`: those every process applies within `effective_within_s`, and those the next ingest pass or fetch applies. |
+| `applies_next_pass` | `list[str]` |  |
+| `effective_within_s` | `int` | Seconds within which every process re-reads the entry. |
+| `refresh_pending` | `bool` | The fields are stored, but the registry could not be read after: the process that answered serves the entry as before until its next read. |
+
 ## `code.repo_group.delete`
 
 A maintainer (admin) of every member deletes a repository group.
@@ -2463,7 +2519,7 @@ Report the progress of a SCIP upload batch: parts received and apply status.
 
 ## `code.search`
 
-Find implementations by question, behavior or identifier using `query`.
+Find implementations with `query`.
 
 `POST /v1/code.search` · MCP `loom_code_search` · role `viewer` · read · stable
 
@@ -2488,9 +2544,11 @@ Find implementations by question, behavior or identifier using `query`.
 | `cursor` | `str` | `''` | Pass `next_cursor` with the original search arguments and omit it to start a new search. |
 | `exclude_unit_ids` | `list[str]` | *(computed)* | The caller's seen-set: unit ids not to serve again. |
 | `rerank` | `str` | `''` | Reranker over the fused pool: "" = the deployment default (LOOM_CODE_SEARCH_RERANK_DEFAULT, for prose questions of its kinds), "none" = off for this request, "builtin:openai" / "builtin:cohere" / "builtin:local", "builtin:pick" (the… |
+| `allow_source_pick` | `bool` | `False` | With builtin:pick, allow a clear location question to use matching source definitions in one file before calling the pick model. |
+| `omit_pick_cause` | `bool` | `False` | With builtin:pick, request the ranking and confidence without the separate call that explains the cause. |
 | `expand` | `bool` | `False` | Vocabulary bridge: one LLM hop proposes codebase identifiers for the lexical leg (natural-language wording often misses the implementing subsystem's vocabulary). |
 | `annotate` | `bool` | `True` | Risk annotations + one-hop callee context per result (churn/amp/tested/ callees on each unit). |
-| `bodies` | `Literal['auto', 'none'] \| None` | `None` | auto includes source, none returns pointers. |
+| `bodies` | `Literal['auto', 'none', 'preview', 'paths'] \| None` | `None` | paths or preview lines. auto gives source, none cards. |
 | `kind_prior` | `Literal['off', 'default', 'flat', 'structural', 'functions_first'] \| None` | `None` | Chunk-kind prior override: None = code_search_kind_prior; "default" / "flat" pick a table, "structural" applies only the phrasing rule, "functions_first" is flat's table with an issue body ranked functions first, "off" disables. |
 | `pr_leg_before` | `datetime \| None` | `None` | Only PRs merged strictly before this instant may vote — the time-travel pin a bench mined from merged PRs needs so the fix PR cannot vote for its own files. |
 | `embedding_model` | `str` | `''` | Bench-only override of the embedding_model label the legs read: "" = the deployment embedder's model name. |
@@ -2652,6 +2710,7 @@ Find an exact definition by name or path:line.
 | `include_body` | `bool` | `True` | Include retained implementation source when available; false returns metadata. |
 | `source_mode` | `Literal['inline', 'numbered']` | `'inline'` | Return raw bodies by default or prefix source lines with their numbers. |
 | `include_history` | `bool` | `True` | Attach `recent_prs` (merged PRs over the definitions' paths) to the first definition. |
+| `include_relationships` | `bool` | `True` | Include citations, type hierarchy, registrations and fan-in by default, keeping fan-in for filtering and sorting even when false. |
 | `include_examples` | `bool` | `True` | Attach `examples` (call sites that use the symbol) to the first definition. |
 | `test_examples_only` | `bool` | `False` | Restrict usage examples to indexed tests. |
 | `example_context_lines` | `int` | `0` | Retained source lines on each side of a usage example. |

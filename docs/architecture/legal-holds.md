@@ -350,9 +350,10 @@ records that no active hold covers any more:
 5. Under the Postgres authority, before the leg cancels a record or marks one removed
    whose document is not live, it asks, in the read a list delete uses, whether the
    record's address has a head above the row it read, or a head and no row. With one,
-   the namespace's release fails with 409 (`HeadMoved`) as a failed statement does,
-   those records stay `deferred`, and the namespace is walked again next round
-   ([storage authority](storage-authority.md#knowledge-documents)).
+   the namespace's release fails with 409 (`HeadUnpublished`, or `HeadMoved` for a
+   head a write committed since that read) as a failed statement does, those records
+   stay `deferred`, and the namespace is walked again next round ([storage
+   authority](storage-authority.md#knowledge-documents)).
 
 A namespace's 1,000 records take two bulk deletes of 500, about two seconds on a
 250,000-document namespace, so a release that lets 200,000 documents go runs in about 200
@@ -438,7 +439,11 @@ admin, a held document's `knowledge.list` row carries `on_hold` and `hold_ids` w
 `fields` the call names; a `knowledge.get` that names `fields` answers them only when it
 names them. A writer whose delete is refused learns that a namespace admin preserves the
 document, and nothing about the matter. A caller whose request is narrowed to an audience
-learns the same and no more, an admin included.
+learns the same and no more, an admin included. A hold's answers name a document by its
+address and, where the request reads every [field class](sharing.md#field-classes) of the
+hold's namespace, by its title; elsewhere a titled document's `title` reads `masked`, in
+the targets and in the document list, and every count, state and address is answered as
+to any admin.
 
 `knowledge.legal_hold.list` with `namespaces: ["*"]` lists the holds of every namespace of
 the org that the caller may read. It needs an org admin signed in itself or a platform
@@ -918,36 +923,49 @@ that name the person's entity records, a held document's included. Its plan is r
 records, which the step deletes last, so a release leg would have nothing left to find the held
 links by ([entity identity](entity-identity.md#erasure)). The held document and its text stay.
 
-**The index.** No statement deletes a `loom.chunk_vectors` row: the table is partitioned
-by namespace and carries an HNSW index. A held namespace's index partitions are dropped
-and the build refills them from the chunks the hold kept (`rebuild_document_index`), with
-the index state kept; an unheld namespace's index is dropped with its state as before.
+**The index.** No statement deletes a row of a document graph table (`loom.chunk_vectors`
+and the three beside it) or of their build's staging table, `loom.chunk_vectors_staging`:
+each is partitioned by namespace and carries an HNSW index. A held namespace's partitions
+of them are dropped and the build refills them from the chunks the hold kept
+(`rebuild_document_index`), with the index state kept; an unheld namespace's index is
+dropped with its state as before. The census leaves out a held document's rows of each,
+which a build may have refilled before it counts. A release runner asks for the index
+rebuild when any of them holds a vector of its documents, and its residue counts none: the
+rebuild drops them all, and the count after it reads them all. The runner reads the
+staging table first and then the graph tables in one read, before its steps and, when
+that read finds no vector, again after them. A build's fill statement that read the
+documents' chunks before `chunks.supersede` deleted them can write their rows into the
+staging table after the first read, and the build's swap would move them into a graph
+table. The step `chunk_ivf.recentre`, which runs after `chunks.supersede`, waits out every
+fill statement that may have read them before it deletes anything, the namespace's or,
+for a user's runner, the org's, so the second read finds their rows in the staging table
+or a graph table. Steps that fail, or a second read that fails, after a first read with
+no vector ask for the rebuild unread: a label-reached erasure's rerun no longer finds the
+documents, while the release leg leaves the page's rows waiting for a later run, which
+reads the tables before its steps and after them as this one did.
 
 **The waits.** The step `erasure_hold_waits.record`, before `verify.residue`, writes one
 `waiting` row per held document of the scope in `loom.erasure_hold_waits`, with the holds
 that cover it, the source its head names and the reference of its erasure's ledger row.
 For a user's scope the held documents are those with a row of the user's and those that
 name an original of the user's upload records, and both are counted below.
-`erasure.request`, `erasure.status` and
-`erasure.list` answer an admin of the namespaces `held_skipped`, the documents the erasure
-skipped, and
-`waiting_on_holds`, per hold the documents not erased yet. A person erasure's derived
-documents (scope types `speaker_derived` and `speaker_derived_scrub`) wait apart and count
-in neither ([speaker erasure](speaker-erasure.md#legal-holds-and-release)). A document
-counts under the
-lowest active hold that keeps it now: through the source it recorded, its address, or
+`erasure.request`, `erasure.status` and `erasure.list` answer an admin of the namespaces
+`held_skipped`, the documents the erasure skipped, and `waiting_on_holds`, per hold the
+documents not erased yet. A person erasure's derived documents (scope types
+`speaker_derived` and `speaker_derived_scrub`) wait apart and count in neither
+([speaker erasure](speaker-erasure.md#legal-holds-and-release)). A document counts under
+the lowest active hold that keeps it now: through the source it recorded, its address, or
 another `source:` tag of its head. Rows are counted in groups, and only a row that a hold
 keeps by address or by another tag is read on its own. An entry's `hold_id` is null when
 no active hold keeps its documents any more: their hold was released or the target
 removed, and the release leg erases them on its next pass, except a document with a
 delivery not yet settled at its address that names an original or an artifact: its row
 waits until that delivery lands or is deleted, and a parked delivery lands only after a
-retry. `holds_partial` says the scope
-reaches namespaces whose holds the caller may not read, so both count only the others.
-`knowledge.legal_hold.get` answers `waiting_erasures` on the hold, which names each
-erasure by its id and the reference its waiting rows carry, and `waiting_erasure` on each
-document, which is that reference, else the id; a release's `would_run.erasures` names the
-erasures it lets finish.
+retry. `holds_partial` says the scope reaches namespaces whose holds the caller may not
+read, so both count only the others. `knowledge.legal_hold.get` answers `waiting_erasures`
+on the hold, which names each erasure by its id and the reference its waiting rows carry,
+and `waiting_erasure` on each document, which is that reference, else the id; a release's
+`would_run.erasures` names the erasures it lets finish.
 
 **The release.** The release leg (`hold_release.run_pass`) walks every namespace with a
 waiting row too. `hold_waits.run_released` reads the waiting rows no active hold covers and
@@ -975,7 +993,8 @@ delivery lands. A parked delivery keeps the row `waiting` until it is retried an
 is deleted: the entry shows under `waiting_on_holds` with a null `hold_id`, and
 `postgres.parked_knowledge_deliveries` of `GET /v1/health?include=postgres` counts the
 delivery. The index is rebuilt
-once per call when any released document had vectors. The runners and the rebuild run inside
+once per call when any released document had vectors, before its steps or after them
+("The index" above). The runners and the rebuild run inside
 `journalled_by("erasure.request")`: the erasure's governance record covers what they delete,
 as it covers its saga's steps. A page whose documents overflow one filter runs as two
 halves, down to one document. A finished row is written `done`, with one

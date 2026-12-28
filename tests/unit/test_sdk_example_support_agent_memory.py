@@ -51,7 +51,9 @@ def _install(
         if op == "memory.set":
             row = {"memory_id": f"id-{len(rows)}", "value": body["value"]}
             rows[(user, body["memory_key"])] = row
-            return httpx.Response(200, json={"memory_key": body["memory_key"], **row})
+            # A server that applied the write's `labels` says so in `label_checked`.
+            answer = {"memory_key": body["memory_key"], "label_checked": True, **row}
+            return httpx.Response(200, json=answer)
         if op == "memory.search":
             hits = [
                 {
@@ -120,6 +122,8 @@ async def test_every_check_passes_and_the_memories_are_deleted(
         k for facts in example.FACTS.values() for k in facts
     )
     assert len(_users(deleted)) == 2
+    # what the customers said reached Loom from outside it: each write declares `labels: []`
+    assert all(body["labels"] == [] for op, body in calls if op == "memory.set")
     # the saga is polled, not taken from the request's answer
     ops = _ops(calls)
     assert ops.index("erasure.status") > ops.index("erasure.request")

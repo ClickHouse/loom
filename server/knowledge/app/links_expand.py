@@ -23,12 +23,12 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 from server.auth import reach
-from server.auth.machines import fleet_at_cached
 from server.core import request_work
 from server.core.background import bounded_gather
 from server.core.ch import plain_reads, query_tag
 from server.core.diagnostics import private_work
 from server.core.errors import LoomServerError, ValidationError, error_code
+from server.core.instances import fleet_at_cached
 from server.core.read_envelope import Applied, LegCoverage, NextCall, audience_marked
 from server.core.request_work import ms_since
 from server.identity.app.namespace_ontology import load_relations, load_relations_of
@@ -51,7 +51,7 @@ LEG: Final = "links_expand"
 QUERY_TAG: Final = "knowledge.links.expand"
 # The request field that names the relations an expansion follows.
 RELATIONS_FIELD: Final = "expand.links.relations"
-# not a setting: one request's relation registry reads in flight, each cached a process
+# not a setting: one request's relation registry reads in flight, each cached per process
 _REGISTRY_READS_AT_ONCE: Final = 8
 
 
@@ -77,10 +77,10 @@ async def prepare(
     org: str, namespace: str, expand: ExpandRequest | None, *, op: str, reads: Reads
 ) -> Expanding | None:
     """`expand` as this server serves it, None when it asks nothing: a `limit` past
-    `knowledge_links_expand_max` is served at the setting and named in `applied`. Before
-    the search runs, a relation that neither the addressed `namespace` nor any namespace
-    `reads` resolves, those whose hits `op` may serve, registers is refused, with the
-    names the addressed namespace offers instead (`_unregistered`). The check runs within
+    `knowledge_links_expand_max` is served at the setting and named in `applied`. `reads`
+    resolves the namespaces whose hits `op` may serve. Before the search runs, a relation
+    registered neither by the addressed `namespace` nor by any of those is refused, with
+    the names the addressed namespace offers instead (`_unregistered`). The check runs within
     `op`'s latency budget. One that fails or runs out of it refuses nothing: the search
     runs, and `decorate` answers the leg with the hits as ranked."""
     if expand is None or expand.links is None:
@@ -127,7 +127,7 @@ def _expired(e: Exception, budget: asyncio.Timeout) -> bool:
 
 async def _registries(org: str, namespaces: Collection[str]) -> dict[str, RelationIndex]:
     """The relation registry of each of `namespaces`, `_REGISTRY_READS_AT_ONCE` read at
-    once, each cached a process (`load_relations`)."""
+    once, each cached per process (`load_relations`)."""
     order = tuple(namespaces)
     found = await bounded_gather(_REGISTRY_READS_AT_ONCE, (load_relations(org, ns) for ns in order))
     return dict(zip(order, found, strict=True))
@@ -136,9 +136,9 @@ async def _registries(org: str, namespaces: Collection[str]) -> dict[str, Relati
 async def _unregistered(
     org: str, namespace: str, names: Sequence[str], reads: Reads
 ) -> tuple[RelationIndex, list[str]]:
-    """The addressed `namespace`'s relation registry, and those of `names` that neither it
-    nor any namespace `reads` resolves registers, so whichever hits rank, a name one of
-    them registers is served. Every registry holds the seed relations, so `reads` is
+    """The addressed `namespace`'s relation registry, and those of `names` registered
+    neither by it nor by any namespace `reads` resolves, so whichever hits rank, a name one
+    of them registers is served. Every registry holds the seed relations, so `reads` is
     resolved, and the registries of its namespaces read in one statement
     (`load_relations_of`), only for a name the addressed one lacks. Only the registry
     reads are tagged as the expansion's: `reads` may resolve the search's own scope."""
@@ -203,11 +203,13 @@ async def decorate(
     and answer the expansion's coverage leg; None when the request asks none or the
     answer holds no hit. `hits` are the answer's final knowledge hits, search models or
     their dumps: nothing else of them is read or changed. The reads run within what is
-    left of `op`'s latency budget; past it, or past it in `prepare`'s relation check, the
-    leg is cut off and no hit is expanded, so the outcome names no hit. When they fail, or
-    `prepare` could not check the relations, the leg is `unavailable` and no hit is
-    expanded. Run it outside the answer's coverage tally, so the copies its reads leave
-    out count nowhere."""
+    left of `op`'s latency budget. When no hit's namespace registers the relations sent,
+    the leg is searched with no hit expanded and no scope is built. Past the budget, or
+    past it in `prepare`'s relation check, the leg is cut off and no hit is expanded, so
+    the outcome names no hit. When they fail, the field classes that mask the linked
+    items cannot be read (`item_links_read.expand`), or `prepare` could not check the
+    relations, the leg is `unavailable` and no hit is expanded. Run it outside the
+    answer's coverage tally, so the copies its reads leave out count nowhere."""
     if expanding is None or not hits:
         return None
     if expanding.limit == 0:
@@ -224,7 +226,12 @@ async def decorate(
         async with budget:
             with query_tag(QUERY_TAG), plain_reads():
                 follows = following(await _registries(org, shown), expanding.req.relations)
-                scope = await item_links_read.scope_for(org, namespace, also=shown)
+                if not follows:
+                    # No hit's namespace registers the relations sent: no hit carries a
+                    # linked item, so no scope is built and no link is read.
+                    return LegCoverage(leg=LEG, state="searched", hits=0, ms=ms_since(started))
+                # Only the namespaces whose hits it expands: another hit carries nothing.
+                scope = await item_links_read.scope_for(org, namespace, also=follows)
                 with _privately():
                     found = await item_links_read.expand(
                         scope, at, expanding.req, expanding.limit, follows

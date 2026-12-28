@@ -21,6 +21,7 @@ import httpx
 import pytest
 from loom_source_worker import service_backend
 from loom_source_worker._mcp_transport import resolve_public_address
+from loom_source_worker._syntax import put_link
 from loom_source_worker.loom_client import DOCUMENT_TURNS, HttpLoom, LoomOps
 from loom_source_worker.readers import table as table_reader
 from loom_source_worker.readers.table import TableSource, kept_tags
@@ -112,6 +113,8 @@ class _Held(Loom):
     def __init__(self, item: str = "*") -> None:
         super().__init__(reader="table", due=10**6)
         self.item, self.full = item, True
+        # The claim's `item_floor`; '' names none.
+        self.item_floor = ""
         self.copies: dict[str, str] = {}
         self.checkpoint = ""
         self.retired: list[str] = []
@@ -130,6 +133,8 @@ class _Held(Loom):
             changed_since=True,
             items=[{"id": self.item}],
         )
+        if self.item_floor:
+            answer["source"]["item_floor"] = self.item_floor
         return answer
 
     async def stored(self, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -1127,6 +1132,26 @@ async def test_a_row_with_an_unusable_value_costs_that_row_and_not_the_turn(
     assert puts["row-4"]["modified_at"] == ""
 
 
+async def test_a_listed_row_is_judged_against_the_item_floor_by_the_date_it_uploads(
+    password: Path,
+) -> None:
+    """Fails when the listing gives a row the time it was written (`updated_at`) rather
+    than the date its upload carries: a row dated on the claim's floor but written before
+    it is never fetched until it is written again, and one dated before the floor but
+    written after it is fetched though the server stores nothing of it."""
+    floor = START_MS + 86_400_000
+    rows = _rows(2)
+    rows[0].date = floor  # written before the floor, dated on it
+    rows[1].at = floor + 1000  # written after the floor, dated before it
+    table, loom = Table(rows), _Held()
+    loom.item_floor = "2026-01-06T00:00:00.000Z"
+    report = await _turn(loom, table, profile(password, "date"))
+    assert (report.error, report.listing) == ("", "complete")
+    assert [values["id"] for values in table.of("body")] == ["row-1"]
+    assert [put["document_id"] for put in loom.sent("put")] == ["row-1"]
+    assert report.kept_out == 1
+
+
 async def test_a_row_over_the_upload_bound_is_counted_and_the_turn_goes_on(
     password: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1162,7 +1187,7 @@ async def test_a_row_over_the_upload_bound_is_counted_and_the_turn_goes_on(
     # The document's date is the mapped `date` column, not the row's write time.
     assert puts["row-3"]["modified_at"] == "2026-01-06T00:00:00+00:00"
     # A link the put stores is uploaded as the row has it.
-    assert table_reader._link("https://example.com/a?b=c#d") == "https://example.com/a?b=c#d"
+    assert put_link("https://example.com/a?b=c#d") == "https://example.com/a?b=c#d"
 
 
 _CONTACT = {"email": "Pat@Example.com", "phone": "+1 555 0100"}

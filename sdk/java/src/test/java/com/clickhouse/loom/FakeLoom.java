@@ -25,8 +25,8 @@ import java.util.Map;
 public final class FakeLoom implements AutoCloseable {
   private static final ObjectMapper JSON = new ObjectMapper();
 
-  /** One recorded call. */
-  public record Call(String op, JsonNode body) {}
+  /** One recorded call, with its {@code X-Loom-Read} header (null when absent). */
+  public record Call(String op, JsonNode body, String read) {}
 
   /** One stored turn. */
   public static final class Message {
@@ -68,6 +68,12 @@ public final class FakeLoom implements AutoCloseable {
   /** When set, the next append answers {@code stored} and {@code reason} with it and stores nothing. */
   public volatile String nextAppendReason;
 
+  /**
+   * True marks each {@code conversation.get} answer {@code mirrored}, as a server does when the
+   * read served another writer's per-item content.
+   */
+  public volatile boolean mirrored;
+
   public FakeLoom() {
     try {
       server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -87,13 +93,21 @@ public final class FakeLoom implements AutoCloseable {
    * reads LOOM_API_KEY.
    */
   public LoomClient client() {
+    return builder().build();
+  }
+
+  /** {@link #client()} with {@code protection} as its session protection store. */
+  public LoomClient client(SessionProtectionStore protection) {
+    return builder().sessionProtection(protection).build();
+  }
+
+  private LoomClient.Builder builder() {
     return LoomClient.builder()
         .baseUrl(url())
         .token("")
         .org("dev")
         .namespace("local")
-        .agent("java-test")
-        .build();
+        .agent("java-test");
   }
 
   public synchronized List<Call> calls() {
@@ -150,7 +164,7 @@ public final class FakeLoom implements AutoCloseable {
     int status = 200;
     JsonNode out;
     synchronized (this) {
-      calls.add(new Call(op, body));
+      calls.add(new Call(op, body, ex.getRequestHeaders().getFirst("X-Loom-Read")));
       try {
         out = answer(op, body);
       } catch (Refusal r) {
@@ -239,6 +253,9 @@ public final class FakeLoom implements AutoCloseable {
           }
         }
         out.putNull("next_cursor");
+        if (mirrored) {
+          out.put("mirrored", true);
+        }
       }
       case "conversation.delete" -> {
         if (!threadId.equals(in.path("confirm_thread_id").asText())) {

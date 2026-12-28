@@ -30,8 +30,10 @@ from typing import Any, get_args
 
 from pydantic import BaseModel
 
+from server.code.api.models_grep import CodeGrepOutput
+from server.code.api.models_search import CodeSearchOutput
 from server.core import request_work
-from server.core.ifc import DEFAULT_LABEL, UNTRUSTED_CLASSES
+from server.core.ifc import DEFAULT_LABEL
 from server.core.invisible_chars import json_literal
 from server.core.naming import SENTINEL
 from server.core.nesting import MAX_NESTING, nests_past
@@ -42,10 +44,11 @@ from server.knowledge.domain import mark_notes
 from server.memory.api.models_loom_search import TRACKER_ITEM_LISTS, DecisionQuoteHit
 from server.memory.domain import prompt_fence
 from server.memory.domain.lineage import citation_prefix
+from server.memory.domain.provenance import names_copied
 from server.memory.domain.review_state import Confirmation
 from server.observability.assistant_call import assistant_call
 from server.observability.degradations import on_response
-from server.observability.invocation import SDK_CALLER
+from server.observability.invocation import SDK_CALLER, declared
 
 # Ranking and accounting detail the model never acts on. `explanation` is
 # the per-hit provenance note the text block already folds into `why`.
@@ -113,6 +116,7 @@ KEEP_EMPTY: frozenset[str] = frozenset(
     {
         "results",
         "definitions",
+        "declarations",
         "candidates",
         "hits",
         "matches",
@@ -217,7 +221,8 @@ def tool_text(output_model: Any, leaned: Any) -> str:
     itself, as `structuredContent` carries it, except what renders as nothing or breaks a
     line (`json_literal`)."""
     fenced, count = prompt_fence.fence_untrusted(leaned, prompt_fence.new_nonce())
-    text = json_literal(fenced, default=str)
+    separators = (",", ":") if output_model is CodeSearchOutput else None
+    text = json_literal(fenced, default=str, separators=separators)
     name = coverage_field(output_model)
     block = leaned.get(name) if name and isinstance(leaned, dict) else None
     summary = block.get("summary") if isinstance(block, dict) else None
@@ -263,6 +268,21 @@ def _explained(arguments: dict[str, Any] | None) -> bool:
     assistant toolset, whose answers cite the identities, versions and attestations the
     trimmed shape drops."""
     return assistant_call() or bool(arguments and arguments.get("explain"))
+
+
+def structured_grep(
+    payload: dict[str, Any], answer: Any, arguments: dict[str, Any]
+) -> dict[str, Any]:
+    """An SDK can use the name of a structured reader but pass only text to its model."""
+    if (
+        _explained(arguments)
+        or declared("caller_type") == SDK_CALLER
+        or not isinstance(answer, CodeGrepOutput)
+    ):
+        return payload
+    from server.transport.code_lean import grep_definition_lines
+
+    return grep_definition_lines(payload, answer)
 
 
 def search_reply_is_places(arguments: dict[str, Any] | None) -> bool:
@@ -462,6 +482,12 @@ def mcp_op_result(
         drop_evidence_defaults(out)  # the lean copy's, as for a hit
     if op_name == "context.pack":
         out = lean_pack(out)
+    if op_name == "memory.get" and isinstance(out, dict) and out.get("found") is False:
+        from server.transport.mcp_tools import recall_connection
+
+        # End the case lookup at its supplied scope, even when another user holds the key.
+        if recall_connection(toolset) and "next" in out:
+            out = {k: v for k, v in out.items() if k != "next"}
     if op_name == "memory.for_file" and isinstance(out, dict):
         out = {k: v for k, v in out.items() if k not in _FOR_FILE_NOT_IN_MCP}
     if op_name == "namespace.list_mine":
@@ -601,11 +627,12 @@ def lean_dupcheck(payload: Any) -> Any:
 # `memory_type`, dates that say WHEN the fact holds, and the key and excerpt
 # (the answer).
 SEARCH_HIT_DROP: frozenset[str] = frozenset({"similarity", "status", "source_class", "version"})
-# The values of those a hit keeps: the class `fence_structured` fences a copied hit by, and
+# Whether a hit keeps its value of one of those: the class `fence_structured` fences a
+# copied hit by, one this build does not know included (`provenance.names_copied`), and
 # the status of a replaced fact, which stands when its successor could not be read.
-SEARCH_HIT_SAID: Mapping[str, frozenset[str]] = {
-    "source_class": UNTRUSTED_CLASSES,
-    "status": frozenset({"superseded"}),
+SEARCH_HIT_SAID: Mapping[str, Callable[[Any], bool]] = {
+    "source_class": names_copied,
+    "status": lambda status: status == "superseded",
 }
 # What a memory hit of a search at another time keeps beside the rest: the version
 # served, when it was recorded, what happened to the key since, how its similarity was
@@ -645,9 +672,8 @@ def _explained_search(payload: dict[str, Any], why: Callable[[dict[str, Any]], s
 # / `"unit"` keep the tags, `"none"` drops the chunk text too. The chunk text
 # itself stays whole by default: a 300-char window lost the answer in 30% of
 # relevant hits, and the best window policy saved less than the follow-up
-# knowledge.get it forced would cost. `_meta` repeats the hit's label, which the tool
-# result's own `_meta` carries outside the model's text (`result_labels`).
-KNOWLEDGE_HIT_DROP: tuple[str, ...] = ("score", "source", "_meta")
+# knowledge.get it forced would cost.
+KNOWLEDGE_HIT_DROP: tuple[str, ...] = ("score", "source")
 
 # The evidence values of a document hit that say no more than their documented default
 # (docs/reference/read-envelope.md#evidence-fields): a passage a search found, from a
@@ -881,8 +907,10 @@ def lean_knowledge_hits(
     reads_by_address: bool = True,
 ) -> None:
     """Trim loom_search's knowledge hits in place. A hit is trimmed by `lean_document_hit`
-    unless the call is `explained` (`reads_by_address` false keeps its default `next`),
-    and keeps its namespace unless that is `home_ns` and the hit keeps a `next`. A label
+    (`reads_by_address` false keeps its default `next`), its `_meta` among what it leaves
+    out; an `explained` call's hit leaves out its `_meta` but none of its evidence or label
+    fields, and the tool result's `_meta` carries its label (`result_labels`). A hit
+    keeps its namespace unless that is `home_ns` and the hit keeps a `next`. A label
     every hit carries is stated once on the section (`factor_label`)."""
     if not isinstance(section, dict):
         return
@@ -890,7 +918,9 @@ def lean_knowledge_hits(
     for h in section.get("results") or []:
         if not isinstance(h, dict):
             continue
-        if not explained:
+        if explained:
+            h.pop("_meta", None)
+        else:
             lean_document_hit(h, reads_by_address=reads_by_address)
         for k in KNOWLEDGE_HIT_DROP:
             h.pop(k, None)
@@ -1024,7 +1054,8 @@ def lean_search_result(
         if not isinstance(h, dict):
             continue
         for k in SEARCH_HIT_DROP:
-            if h.get(k) not in SEARCH_HIT_SAID.get(k, ()):
+            said = SEARCH_HIT_SAID.get(k)
+            if said is None or not said(h.get(k)):
                 h.pop(k, None)
         if not explain:
             lean_decision(h)

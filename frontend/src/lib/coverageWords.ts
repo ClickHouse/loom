@@ -50,6 +50,7 @@ export const REASON_WORDS: Readonly<Record<string, string>> = {
   breaker_open: "paused after repeated failures",
   fanout_limit: "too many namespaces",
   scope_ceiling: "past the scope limit",
+  tier_stop: "vector search of the question ended before later namespaces",
   namespace_bound: "namespaces past its bound left out",
   not_configured: "not configured",
   sources_unread: "source states could not be read",
@@ -68,12 +69,17 @@ export const REASON_WORDS: Readonly<Record<string, string>> = {
   kind: "its kind is not searched live",
   source_limit: "past the live source limit",
   access_lists: "too many access lists to check",
+  namespace_unavailable: "namespaces being restored or erased left out",
+  input_unavailable: "a part it reads from did not return",
+  input_empty: "a part it reads from found nothing",
+  policy: "an access rule denies it",
 };
 
 // A leg skipped for one of these reasons was narrowed away by the request.
 export const NARROWING_REASONS: ReadonlySet<string> = new Set([
   "filtered_out",
   "identity",
+  "input_empty",
   "no_query",
   "not_at_record_time",
   "order_recent",

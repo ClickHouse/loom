@@ -18,6 +18,7 @@ ClickHouse restore still key them once the directory unties the emails."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from typing import Any
 
@@ -27,6 +28,7 @@ from server.core import keyed_hash
 from server.core.errors import BackendUnavailableError, LoomServerError
 from server.core.leases import LeaseUnavailable
 from server.erasure.app import saga_steps
+from server.erasure.domain import receipts
 from server.erasure.domain.person_hash import person_hash
 from server.erasure.store import census
 from server.erasure.store import steps_entities as steps
@@ -445,6 +447,18 @@ def test_the_census_counts_the_records_and_pairs_by_the_persons_keys() -> None:
     }
 
 
+def test_a_row_the_scope_does_not_count_has_no_branch_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a row's user branches are counted where its predicate is not, such as a
+    row filled only under the Postgres authority while that authority is off."""
+    records = next(s for s in census._CENSUS if s.table == "loom.entity_records")
+    held = dataclasses.replace(records, pg_only=True)
+    monkeypatch.setattr(census.pg, "enabled", lambda: False)
+    assert held.predicate("user_id") is None
+    assert held.counted("user_id") == ()
+
+
 async def test_a_user_census_binds_the_contact_keys_and_cannot_leave_them_out(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -480,6 +494,11 @@ async def test_a_user_census_binds_the_contact_keys_and_cannot_leave_them_out(
 
 
 class Directory:
+    """One account's directory: `verified` are its verified emails, and `CLAIMED` an email
+    it stores that no provider vouched for. No other account holds a spelling of it."""
+
+    CLAIMED = "ana@old.example.com"
+
     def __init__(self, monkeypatch: pytest.MonkeyPatch, verified: list[str]) -> None:
         from server.auth import aliases
 
@@ -491,7 +510,10 @@ class Directory:
             return [subject, *self.verified]
 
         async def spellings(org: str, subject: str, **kw: Any) -> list[str]:
-            raise AssertionError("an unverified tie reaches no one's entity rows")
+            return [subject, *self.verified, self.CLAIMED]
+
+        async def holders(org: str, names: list[str], ch: Any) -> dict[str, set[str]]:
+            return {name: {"ana"} for name in names}  # one account holds each spelling
 
         async def ensure() -> None:
             self.ensured += 1
@@ -500,6 +522,7 @@ class Directory:
 
         monkeypatch.setattr(aliases, "verified_spellings", verified_spellings)
         monkeypatch.setattr(aliases, "spellings", spellings)
+        monkeypatch.setattr(saga_steps.alias_rows, "holders_of", holders)
         monkeypatch.setattr(entity_key, "ensure", ensure)
 
 
@@ -509,6 +532,8 @@ async def test_the_keys_are_the_verified_emails_and_match_a_record_and_a_speaker
     Directory(monkeypatch, ["Ana@Acme.com"])
     keys = await saga_steps.verified_contact_keys(sw.ORG, "ana")
     assert keys == keyed_hash.contact_keys([person_hash(sw.ORG, "email", "ana@acme.com")])
+    # The user's spellings hold the email the account only claims; no key is drawn from it.
+    assert Directory.CLAIMED in await saga_steps.folded_spellings(sw.ORG, "ana")
     assert await saga_steps.census_contact_keys(sw.ORG, "user_id", "ana") == keys
     assert await saga_steps.census_contact_keys(sw.ORG, "namespace", "eng") == []
     spec = ek.EntitySpec(
@@ -550,6 +575,8 @@ async def test_a_root_rotation_keeps_the_keys_a_record_written_before_it_holds(
 
     monkeypatch.setattr(sealed_keys, "stored", stored)
     monkeypatch.setattr(aliases, "verified_spellings", verified_spellings)
+    # The user's spellings keep the verified email: no other account holds it.
+    monkeypatch.setattr(saga_steps, "folded_spellings", verified_spellings)
     monkeypatch.setattr(keyed_hash, "_label_keys", {})
     spec = ek.EntitySpec(
         key_pattern="[a-z]+",
@@ -662,7 +689,7 @@ async def test_a_user_saga_pins_its_keys_so_its_census_counts_a_record_left_afte
         return {"loom.entity_records": int(bool(kw["contact_keys"]))}
 
     async def folded(org: str, user_id: str) -> list[str]:
-        return [user_id]
+        return [user_id, *directory.verified]  # the verified email, until the retire
 
     async def checkpoint(**kw: Any) -> None:
         rows.append(dict(kw["row"]))
@@ -702,12 +729,12 @@ async def test_a_user_saga_pins_its_keys_so_its_census_counts_a_record_left_afte
 
     assert await run({"id": "e1", "org": ORG, "actor": "human:t", "detail": ""}, set()) == "failed"
     assert erased == [keys] and counted == [keys]
-    assert saga_steps.pinned_person_hashes(rows[-1]) == pinned
+    assert receipts.pinned_person_hashes(rows[-1]) == pinned
     assert await run(dict(rows[-1]), {"entity.erase_person", "personal.retire"}) == "failed"
     assert counted[-1] == keys
     ledger = {**rows[-1], "scope_type": "user_id"}
     assert await hygiene._census_values_or_none(ledger, "user_id", "ana") == (["ana"], keys)
-    assert saga_steps.pinned_person_hashes(ledger) == pinned  # the count wrote nothing
+    assert receipts.pinned_person_hashes(ledger) == pinned  # the count wrote nothing
     unpinned = {**ledger, "detail": ""}
     assert await hygiene._census_values_or_none(unpinned, "user_id", "ana") == (["ana"], [])
 
@@ -734,7 +761,7 @@ async def test_the_saga_pins_once_and_records_the_pin_in_its_postgres_ledger_row
     await saga_steps.pin_person_hashes(ORG, "ana", row)  # type: ignore[arg-type]
     directory.verified = []  # `personal.retire` untied the email
     await saga_steps.pin_person_hashes(ORG, "ana", row)  # type: ignore[arg-type]
-    assert saga_steps.pinned_person_hashes(row) == pinned
+    assert receipts.pinned_person_hashes(row) == pinned
     assert recorded == [("e1", pinned)] * 2
     with saga_steps.pinning_in(row):
         assert await saga_steps.verified_contact_keys(ORG, "ana") == keyed_hash.contact_keys(pinned)
@@ -749,20 +776,18 @@ def test_a_pin_keeps_the_other_keys_of_the_ledger_detail() -> None:
     pin: a saga that an earlier build's run left with such a record keeps it when pinned."""
     from datetime import datetime
 
-    from server.erasure.domain import receipts
-
     detail = receipts.with_reach("", [], datetime(2026, 1, 2))
-    pinned = saga_steps.pin_detail(["h1"], detail)
-    assert json.loads(pinned) == {**json.loads(detail), saga_steps.PINNED_PERSON_HASHES: ["h1"]}
-    assert saga_steps.pinned_person_hashes({"detail": pinned}) == ["h1"]
+    pinned = receipts.pin_detail(["h1"], detail)
+    assert json.loads(pinned) == {**json.loads(detail), receipts.PINNED_PERSON_HASHES: ["h1"]}
+    assert receipts.pinned_person_hashes({"detail": pinned}) == ["h1"]
     # written as every other writer of the row's `detail` writes it, which reads it back
     assert receipts.with_reach(pinned, [], datetime(2026, 1, 2)) == pinned
-    assert saga_steps.pin_detail(None, detail) == detail
-    assert saga_steps.pin_detail(None) == ""
+    assert receipts.pin_detail(None, detail) == detail
+    assert receipts.pin_detail(None) == ""
     # a `detail` that is no JSON object is kept as it is, by the pin as by the record
     for kept in ("[1]", "not json"):
-        assert saga_steps.pin_detail(["h1"], kept) == kept
-        assert saga_steps.pinned_person_hashes({"detail": kept}) is None
+        assert receipts.pin_detail(["h1"], kept) == kept
+        assert receipts.pinned_person_hashes({"detail": kept}) is None
         assert receipts.with_reach(kept, [], datetime(2026, 1, 2)) == kept
 
 
@@ -821,9 +846,9 @@ async def test_a_replay_after_a_clickhouse_restore_keys_the_hashes_the_saga_pinn
     point = datetime(2026, 1, 1, 12)
     assert await replay.replay(entry, "clickhouse", point) == "completed"
     assert erased == [keyed_hash.contact_keys(pinned)]
-    assert saga_steps.pinned_person_hashes(checkpoints[-1]) == pinned
+    assert receipts.pinned_person_hashes(checkpoints[-1]) == pinned
     await replay.requeue({**entry, "completed_at": None}, "clickhouse", point)
-    assert saga_steps.pinned_person_hashes(checkpoints[-1]) == pinned
+    assert receipts.pinned_person_hashes(checkpoints[-1]) == pinned
     await replay.replay({**entry, "person_hashes": None}, "clickhouse", point)
     assert erased[-1] == []
 

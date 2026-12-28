@@ -276,6 +276,61 @@ async def test_requests_asked_at_once_reserve_their_starts_one_interval_apart() 
     assert clock.waits == [2.0, 4.0]
 
 
+class _LateClock:
+    """A clock each sleep moves to the time it was asked to wake at, `late` seconds past
+    it for each value of `late` in turn, once every other task ran: as a loaded loop
+    wakes the sleepers that wait at once."""
+
+    def __init__(self, *late: float) -> None:
+        self.t, self.late = 100.0, list(late)
+
+    def __call__(self) -> float:
+        return self.t
+
+    async def sleep(self, seconds: float) -> None:
+        wake = self.t + seconds + (self.late.pop(0) if self.late else 0.0)
+        await asyncio.sleep(0)
+        self.t = max(self.t, wake)
+
+
+async def test_a_request_after_one_that_woke_late_starts_an_interval_after_it() -> None:
+    """Fails when a request reserved behind one whose wait ended late starts at the time
+    it reserved, less than the interval after that one started: two turns of one profile
+    would send to the upstream faster than its pacing allows."""
+    clock = _LateClock(1.5)
+    spacing = Spacing(2.0, clock=clock, sleep=clock.sleep)
+    starts: list[float] = []
+
+    async def request() -> None:
+        async with spacing.slot(1000.0):
+            starts.append(clock())
+
+    await request()
+    await asyncio.gather(request(), request())
+    assert starts == [100.0, 103.5, 105.5]
+
+
+async def test_a_request_behind_one_that_woke_late_waits_past_no_deadline() -> None:
+    """Fails when a request reserved behind one that woke late waits out the rest of the
+    interval past its own deadline, rather than raising `StepSpent` with that wait at
+    once, or keeps the start it reserved from the request after it."""
+    clock = _LateClock(1.5)
+    spacing = Spacing(2.0, clock=clock, sleep=clock.sleep)
+    starts: list[float] = []
+
+    async def request(deadline: float = 1000.0) -> None:
+        async with spacing.slot(deadline):
+            starts.append(clock())
+
+    await request()
+    late, spent = await asyncio.gather(request(), request(105.0), return_exceptions=True)
+    assert late is None and isinstance(spent, StepSpent)
+    assert (spent.wait_s, spent.timeout_s) == (1.5, spacing.timeout_s)
+    assert starts == [100.0, 103.5] and clock() == 104.0
+    await request()
+    assert starts == [100.0, 103.5, 105.5]
+
+
 async def test_no_more_requests_than_the_concurrency_are_in_flight_at_once() -> None:
     """Fails when a request starts while the concurrency's worth of others are in
     flight, as two turns of one profile would on an upstream that serves one request at

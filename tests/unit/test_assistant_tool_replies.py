@@ -17,7 +17,7 @@ from server.assistant.app import tools
 from server.core.errors import AssistantUpstreamError
 from server.settings import settings
 from server.transport.mcp_outcome import PAGE_EXPIRED_TEXT, page_expired_result
-from tests.unit._assistant_script import tool_call
+from tests.unit._assistant_script import tool_call, unlabelled
 
 
 def _reply_chars() -> int:
@@ -33,7 +33,7 @@ def _sent(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
         sent.append(arguments)
         return {"results": []}
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     return sent
 
 

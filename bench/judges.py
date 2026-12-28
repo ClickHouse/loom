@@ -33,10 +33,18 @@ from server.llm.chat_completions import ChatCompletions
 from server.observability.cost_accumulator import is_priced_for
 
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
+# Model names a test or a dry run stands in with: grades from one are noise.
+FAKE_JUDGE_PREFIXES = ("fake", "stub", "mock", "echo")
 
 
 def is_claude(model: str) -> bool:
     return model.startswith("claude")
+
+
+def require_real_judge(model: str) -> None:
+    """Refuse a judged run whose judge is no model or a stand-in: its grades would be noise."""
+    if not model or model.lower().startswith(FAKE_JUDGE_PREFIXES):
+        raise SystemExit(f"judge model {model!r} is unknown or fake: no judged numbers")
 
 
 def openai_chat_url() -> str:

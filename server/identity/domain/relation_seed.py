@@ -5,10 +5,11 @@ the validator a registration does (`tests/unit/test_relation_seed.py`). `related
 `backports` are the spellings tracker rows store, so those rows read under `references`
 and `backport_of`.
 
-The decision relations (`RESERVED`) are Loom's own: only decision lineage writes them
-(`item_links_write.assert_lineage_links`), a namespace can neither copy nor hide them for
-links, and their decision end is `addresses.DECISION_END`, which the identity plane
-cannot import (`tests/unit/test_relation_seed.py` holds the two equal)."""
+The decision relations (those `reserved`, `relations.is_reserved`) are Loom's own: only
+decision lineage writes them (`item_links_write.assert_lineage_links`), a namespace can
+neither copy nor hide them for links, and their decision end is `addresses.DECISION_END`,
+which the identity plane cannot import (`tests/unit/test_relation_seed.py` holds the two
+equal)."""
 
 from __future__ import annotations
 
@@ -109,6 +110,14 @@ SEED: Final[tuple[RelationDef, ...]] = (
         description="The item now lives at the other item's address.",
     ),
     RelationDef(
+        "continues",
+        inverse="continued_by",
+        from_types=_ITEM,
+        to_types=_ITEM,
+        origin="seed",
+        description="The item goes on from the other item, the part of one thread before it.",
+    ),
+    RelationDef(
         "decided_in",
         inverse="decided_from",
         direction=("item", "item:decision"),
@@ -150,5 +159,3 @@ SEED: Final[tuple[RelationDef, ...]] = (
         description="A decision in another scope that changes an earlier-said decision.",
     ),
 )
-# The decision relations: written only by decision lineage.
-RESERVED: Final[frozenset[str]] = frozenset(r.name for r in SEED if r.reserved)

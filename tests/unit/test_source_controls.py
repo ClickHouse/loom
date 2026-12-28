@@ -24,6 +24,7 @@ from server.knowledge.domain.source_controls import (
     StateDelta,
     StoredControls,
 )
+from server.knowledge.domain.sources import WORKER_KIND
 
 SID = "11111111-2222-4333-8444-555555555555"
 NOW = datetime(2026, 12, 13, 13, 2, tzinfo=UTC)
@@ -44,6 +45,7 @@ def _row(**over: Any) -> dict[str, Any]:
         "bot_threads_keep_channels": [],
         "bot_threads_keep_authors": [],
         "backfill_days": None,
+        "disclosure": "",
         "version": 7,
         **over,
     }
@@ -98,6 +100,7 @@ class TestDecodeControls:
             ("gdrive", {"secret_allow_patterns": "acme-.*"}),
             ("gdrive", {"secret_allow_patterns": ["x" * 201]}),
             ("gdrive", {"secret_allow_patterns": ["a"] * 51}),
+            ("gdrive", {"disclosure": "everyone"}),
         ],
     )
     def test_a_value_this_build_does_not_write_is_unreadable(
@@ -115,6 +118,24 @@ class TestDecodeControls:
         row = _row(retention_days=365, retention_scope="all")
         got = sc.decode_controls(row, kind="github", source_id=SID).controls
         assert (got.retention_days, got.retention_scope) == (365, "all")
+
+    # Fails when a stored `off` reads as the default, or the default as anything but the
+    # declassify role.
+    def test_a_disclosure_option_decodes(self) -> None:
+        stored = sc.decode_controls(_row(), kind="gdrive", source_id=SID).controls
+        assert (stored.disclosure, stored.discloses) == ("declassify_role", True)
+        off = sc.decode_controls(_row(disclosure="off"), kind="gdrive", source_id=SID).controls
+        assert (off.disclosure, off.discloses) == ("off", False)
+
+    # Fails when a row of another source, or a value this build does not write, allows
+    # disclosure by mistake.
+    def test_disclosure_of_reads_the_sources_own_row(self) -> None:
+        assert sc.disclosure_of(None, SID) == "declassify_role"
+        assert sc.disclosure_of(_row(disclosure="off"), SID) == "off"
+        assert sc.disclosure_of(_row(disclosure="off", source_id="other"), SID) == (
+            "declassify_role"
+        )
+        assert sc.disclosure_of(_row(disclosure="everyone"), SID) == "off"
 
     def test_slack_decodes_its_retention_and_its_reaction(self) -> None:
         assert "slack" in sc.RETENTION_KINDS and sc.REACTION_KINDS == {"slack"}
@@ -193,7 +214,7 @@ class TestBackfillWindow:
 
     def test_an_assigned_source_takes_retention(self) -> None:
         """Fails when retention on an assigned source reads as unreadable, which blocks it."""
-        assert sc.ASSIGNED_KIND in sc.RETENTION_KINDS
+        assert WORKER_KIND in sc.RETENTION_KINDS
         got = sc.decode_controls(_row(retention_days=90), kind="mcp", source_id=SID).controls
         assert got.retention_days == 90
 
@@ -226,25 +247,22 @@ class TestBackfillWindow:
             self.ADDED, now
         ) == sc.retention_cutoff(30, now)
 
-    def test_an_upload_is_kept_out_past_retention_or_before_the_window_with_no_copy(self) -> None:
-        """Fails when an upload past retention is stored, one before the window with no copy
-        is stored, or one with a copy is kept out by the window, which deletes nothing."""
+    def test_an_item_is_past_retention_or_before_the_window_by_its_own_floor(self) -> None:
+        """Fails when an item time inside retention counts as past it, one before the
+        cut-off does not, or the window's floor is not the one that counts back from the
+        source's creation; a source with neither keeps nothing out."""
         now = datetime(2026, 12, 1, tzinfo=UTC)
         old = self.ADDED - timedelta(days=100)
         window = Controls(SID, backfill_days=30)
-        assert window.keeps_out(old, held=False, anchor=self.ADDED, now=now)
-        assert not window.keeps_out(old, held=True, anchor=self.ADDED, now=now)
-        assert not window.keeps_out(
-            self.ADDED - timedelta(days=29), held=False, anchor=self.ADDED, now=now
-        )
+        assert window.before_window(old, self.ADDED)
+        assert not window.before_window(self.ADDED - timedelta(days=29), self.ADDED)
+        assert not window.past_retention(old, now)
         retention = Controls(SID, 30)
-        past = now - timedelta(days=31)
-        assert retention.keeps_out(past, held=False, anchor=self.ADDED, now=now)
-        assert retention.keeps_out(past, held=True, anchor=self.ADDED, now=now)
-        assert not retention.keeps_out(
-            now - timedelta(days=29), held=False, anchor=self.ADDED, now=now
-        )
-        assert not Controls(SID).keeps_out(old, held=False, anchor=self.ADDED, now=now)
+        assert retention.past_retention(now - timedelta(days=31), now)
+        assert not retention.past_retention(now - timedelta(days=29), now)
+        assert not retention.before_window(old, self.ADDED)
+        assert not Controls(SID).past_retention(old, now)
+        assert not Controls(SID).before_window(old, self.ADDED)
 
     def test_a_save_keeps_the_window_sends_one_or_clears_it(self) -> None:
         """Fails when a retention change drops the window, `backfill_all` keeps it, or a sent

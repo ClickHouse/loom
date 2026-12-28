@@ -89,6 +89,32 @@ afterEach(() => {
 });
 
 describe("the corrections of an opened report", () => {
+  it.each([
+    ["applied", "Published"],
+    ["partly_applied", "Partly published"],
+    ["rejected", "Rejected"],
+  ])("shows the current %s plan on the report after the investigation closes", async (plan_state, label) => {
+    vi.mocked(listCorrections).mockResolvedValue({
+      items: [correction({ state: "closed", result: "awaiting_review", plan_state })],
+    });
+    render(<Section reportId={REPORT} />);
+    const link = await screen.findByRole("link", { name: `Correction · ${label}` });
+    expect(target(link)[1]).toMatchObject({ correction: COR });
+    expect(screen.queryByText(/Plan ready|Awaiting review/)).toBeNull();
+  });
+
+  it.each([
+    ["partly_applied", 2, "All changes published. Report resolution pending."],
+    ["rejected", 1, "Rejected. Published 1 of 2 changes."],
+    ["stale", 1, "Stale. Published 1 of 2 changes."],
+  ] as const)("keeps the publication count in a %s report link", async (plan_state, applied_items, expected) => {
+    vi.mocked(listCorrections).mockResolvedValue({
+      items: [correction({ state: "closed", result: "awaiting_review", plan_state, applied_items, plan_items: 2 })],
+    });
+    render(<Section reportId={REPORT} />);
+    expect(await screen.findByRole("link")).toHaveAccessibleName(`Correction · ${expected}`);
+  });
+
   // Fails when the read names no report or another limit, when a row is not the link to
   // its correction in this namespace, when a link is named by its id or by a state word
   // alone, when a later attempt is not in the link's name, or when the rows are reordered.
@@ -113,7 +139,7 @@ describe("the corrections of an opened report", () => {
     expect(target(link)).toEqual(["/admin/review_queue", { tab: "corrections", correction: COR, namespace: "team" }]);
     const rows = screen.getAllByRole("listitem");
     expect(rows.map((row) => within(row).getByRole("link").textContent)).toEqual([
-      "Correction · Plan ready, Awaiting review, attempt 2",
+      "Correction · Awaiting review, attempt 2",
       "Correction · Open",
     ]);
     expect(target(within(rows[0]).getByRole("link"))[1]).toMatchObject({ correction: COR_2 });

@@ -3,7 +3,10 @@
 // and read-only; namespace.tune's one draft that calls a model, entity types, is asked
 // for only when an admin turns it on in the tune card. The types mirror their server
 // models. Its writes are namespace.tune_apply (WRITER), sent from the tune card's
-// dialog, and namespace.register_ontology (ADMIN), an ontology draft's Accept or Reject.
+// dialog; namespace.register_ontology (ADMIN), an ontology draft's Accept or Reject; and
+// namespace.apply_ontology (ADMIN, api/structure.ts), one per namespace for the rejects
+// still held as the page goes (`heldRejects`): it keeps the entry of a name stored since
+// the drafts were read, where the reject's register is refused.
 import { post } from "../api";
 import type { RequestOpts } from "../api";
 
@@ -333,13 +336,10 @@ export async function tuneNamespace(
  *  as namespace.tune drafted it to POST /v1/namespace.register_ontology, an admin's op.
  *  Both carry `if_match_sha256: "absent"`: once the namespace stores an entry of the drafted
  *  kind and name the write is refused with 409 (`termMoved`), and a server a release behind
- *  stores it without the check and names `if_match_sha256` in `ignored_args`.
- *  `keepalive`: sent as the page goes, and allowed to finish after it. */
-export async function decideOntologyDraft(
-  write: TuneApply,
-  opts: { keepalive?: boolean } = {},
-): Promise<{ registered: boolean; ignored_args?: string[] }> {
-  return post("/v1/namespace.register_ontology", write.args, undefined, opts);
+ *  stores it without the check and names `if_match_sha256` in `ignored_args`. The rejects
+ *  held as the page goes are sent as one `namespace.apply_ontology` instead (`heldRejects`). */
+export async function decideOntologyDraft(write: TuneApply): Promise<{ registered: boolean; ignored_args?: string[] }> {
+  return post("/v1/namespace.register_ontology", write.args);
 }
 
 // ===== namespace.tune_apply (server/identity/api/models_namespace_tune.py) =====
@@ -447,7 +447,8 @@ export interface WorklistItem {
 }
 
 /** One waiting thing that is not a memory row. It carries no value or text of the thing it
- *  names, and no count but an entity kind's open suggestions. */
+ *  names, and no count but an entity kind's open suggestions or a person's open decisions,
+ *  in `open_count`. */
 export interface WorklistEntry {
   kind: string;
   /** What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
@@ -472,8 +473,11 @@ export interface WorklistEntry {
    *  relation: one row resting on two upstreams, or on one by two relations, is two
    *  entries with one `ref`. Absent under every other kind. */
   upstream?: { key: string; relation: string };
-  /** Under `entity_suggestion`, the entity kind's open suggestions. Absent under every other
-   *  kind. */
+  /** Under `entity_suggestion`, the entity kind's open suggestions; under
+   *  `decision_owner_inactive`, the person's open decisions, and under
+   *  `kept_person_inactive`, on the person's first entry, the memories kept for the person
+   *  (the person is `label`). Absent under every other kind, on the person's other entries
+   *  and from a server a release behind. */
   open_count?: number;
 }
 

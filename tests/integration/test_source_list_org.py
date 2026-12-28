@@ -30,6 +30,7 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
+from server.core import instances
 from tests.integration import _in_process
 from tests.integration._live_targets import live_targets  # noqa: F401 — fixture reuse
 from tests.integration._resources import grant_rows, seed_namespaces, unique_org
@@ -54,7 +55,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
     import httpx
 
-    from server.auth import machines, revocation
+    from server.auth import revocation
     from server.auth.context import set_current_auth
     from server.settings import settings
     from server.transport import http as http_transport
@@ -66,7 +67,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     async def every_replica_current(ch: Any, migration: int) -> bool | None:
         return True  # this process sends no heartbeat
 
-    monkeypatch.setattr(machines, "fleet_state", every_replica_current)
+    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
     async with _in_process.stores():
         await revocation.refresh()
         app = HTTPApplication()
@@ -429,7 +430,8 @@ async def test_a_backfill_reads_alike_on_both_lists_and_the_cli(
     assert row["first_full_at"] == entry["sync"]["first_full_at"] == ""
     assert row["last_good_pass"] == entry["last_good_pass"] == []
 
-    # The CLI words the list's answer: the same refresh, read once.
+    # The CLI words the list's answer: the same refresh, read once. The served app runs
+    # in-process with no listening port, so the CLI is handed the answer the list gave.
     sent: list[tuple[str, dict[str, Any]]] = []
 
     def post_op(url: str, op: str, body: dict[str, Any], token: str) -> tuple[int, Any]:

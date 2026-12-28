@@ -532,7 +532,7 @@ def test_the_clause_is_built_from_the_prefix_constant(monkeypatch: pytest.Monkey
     """Fails when the prefix or the offset of the source id is written into the term,
     when an empty set yields a term, or when the term names a source without its
     namespace."""
-    monkeypatch.setattr(assigned_source, "_COPY_ADDRESSES", "worker-copy/")
+    monkeypatch.setattr(assigned_source, "COPY_ADDRESSES", "worker-copy/")
     params: dict[str, Any] = {}
     assert (
         assigned_source.withheld_sql([], [], params, fields=lambda pairs: (pairs,)) == ""

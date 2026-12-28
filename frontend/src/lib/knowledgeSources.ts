@@ -12,14 +12,18 @@ import { ApiError } from "./errors";
 import { wieldedRoles } from "./role";
 import type { AppState } from "./state";
 import type { CascadeCounts } from "../api/assistant";
+import { DEFAULT_EVENT_FIELDS, EVENT_FIELDS, type EventKind } from "./discussion";
 import { INHERIT, sentTier, type TierCheck, tierLine } from "./environmentTiers";
 import type { ContractView, SourceCardSummary } from "../api/catalog";
 import type { MailboxVerdict } from "../api/knowledgeSources";
+import type { AppliedOption } from "../api/knowledge";
 import type { SourceProfile } from "./sourceProfile";
 import type { SourceDerivation } from "./sourceDerivation";
 import type { KnowledgeSourceArchiveImport } from "./archiveImport";
 import type { KnowledgeSourceBoard, KnowledgeSourceProposedBoard } from "./sourceBoards";
 import type { KnowledgeSourceUnread } from "./sourceUnread";
+import type { MiningChoice, MiningView } from "./decisionMining";
+import type { KnowledgeSourceOverlap, KnowledgeSourceWarning } from "./sourceCovering";
 
 /** A file whose write a required regression suite holds, as a source's status lists it. */
 export interface HeldDocument {
@@ -91,12 +95,12 @@ export interface KnowledgeSourceSync {
   /** The share of written documents the notifications' syncs wrote, 0 to 1; null until one
    *  wrote any and for anyone but a namespace admin, absent from an older server. */
   hint_share?: number | null;
-  /** Only on an assigned source: how many copies its last full listing no longer named
-   *  and did not retire, because they were more than the share one turn may retire; 0
-   *  when none is held. Absent from an older server. */
+  /** Only on an assigned source: how many documents its last full listing no longer
+   *  named and did not retire, because they were more than the share one turn may retire;
+   *  0 when none is held. Absent from an older server. */
   absent_held?: number;
-  /** With `absent_held` above 0: the copies the source held when that listing was
-   *  measured; 0 otherwise. Absent from an older server. */
+  /** With `absent_held` above 0: the documents the source held when that listing was
+   *  measured, an email thread once; 0 otherwise. Absent from an older server. */
   copies?: number;
   /** Only on an assigned source: true while it is not paused, its last turn ended ok or
    *  importing, and nobody verified it for more than a day; its copies are still stored.
@@ -176,9 +180,9 @@ export interface KnowledgeSourceSync {
    *  `store_deleted_held` counts are not removed yet. Null or absent for every other source
    *  and from an older server. */
   store_deleted?: number | null;
-  /** A recording source that follows Zoom: copies Zoom deleted that Loom holds because
-   *  they are more than it removes at once; none was removed. Null or absent when none is
-   *  held, and from an older server. */
+  /** A recording source that follows Zoom: copies (transcripts and summaries) of meetings
+   *  Zoom deleted or trashed that Loom holds because they are more than it removes at once;
+   *  none was removed. Null or absent when none is held, and from an older server. */
   store_deleted_held?: number | null;
   documents_seen: number;
   changed: number;
@@ -254,6 +258,10 @@ export interface KnowledgeSourceSync {
   /** `notion` only: the blocks the pages the last turn wrote left out of their copies, by
    *  block type. Empty for other kinds; absent from an older server. */
   skipped_blocks?: Record<string, number>;
+  /** A mirrored source's: the embedded parts with their own access, such as a file's
+   *  comments not every reader of the file may read, that the copies the last turn wrote
+   *  left out. Absent from an older server. */
+  parts_left_out?: number;
   /** With `upstream_disabled`: the upstream's reason code, what an admin of the upstream does
    *  and when Loom recorded it; null or absent otherwise. */
   disabled?: UpstreamDisabled | null;
@@ -438,7 +446,7 @@ export interface KnowledgeSourceRepositoryState {
 
 /** Under a repository whose listing is stuck at a page: what Loom does, and what to do. */
 export const STUCK_HINT =
-  "Loom retries this page every turn. If the code host reports an outage, use Sync now once it ends. More retries, which your operator sets, only give the page more time at the smallest size.";
+  "Loom retries this page every turn. If the code host reports an outage, use Sync now once it ends. More retries, which your operator sets, only give the page more time at the smallest size, which your operator can also lower.";
 
 const REPOSITORY_STATUS_WORDS: Record<string, string> = {
   ok: "Read",
@@ -905,6 +913,8 @@ export interface KnowledgeSource {
    *  bot ids and `answer_app` for posts whose metadata event type is `loom_answer`; null or
    *  absent otherwise. */
   exclude_authors?: string[] | null;
+  /** Who may publish rows drawn from the source's items; absent from an older server. */
+  disclosure?: "declassify_role" | "off";
   created_by: string;
   created_at: string;
   sync: KnowledgeSourceSync;
@@ -925,9 +935,13 @@ export interface KnowledgeSource {
   /** How many documents the source's exclusion list keeps out of it; 0 for a source with
    *  no list and for a list the server cannot read. Absent from an older server. */
   excluded?: number;
-  /** Whether decisions are mined from the source's documents; false on a mirrored,
-   *  assigned or rolling Drive source, which is never mined. Absent from an older server. */
+  /** Whether decisions are mined from the source's documents; false on a mirrored or
+   *  rolling Drive source, which is never mined. An assigned source reads its controls'
+   *  switch. Absent from an older server. */
   mine_decisions?: boolean;
+  /** The source's decision mining, to a caller shown its sync block: the one view the
+   *  card's Decision mining block prints. Absent from an older server. */
+  mining?: MiningView | null;
   /** A shared source of a native kind's options, to a caller shown its items; null for a
    *  source that takes none, absent from an older server. */
   kind_options?: KnowledgeSourceKindOptions | null;
@@ -1006,7 +1020,7 @@ export interface SourceExtractor {
   serving?: string | null;
   labels?: number | null;
   lower_bound?: number | null;
-  labels_to_pass?: number | null;
+  labels_to_promote?: number | null;
 }
 
 /** A reference extractor Loom ships, which a profile names as `{default: id}`. */
@@ -1031,7 +1045,8 @@ export function extractorListing(
   return { extractors: entry?.extractors ?? null, defaults: list.extractor_defaults ?? null };
 }
 
-/** The mining switch's label, on the add form and the item editor. */
+/** The mining switch's label: on the card's Decision mining block, the add form's mining
+ *  control, and a not-applied line that names `mine_decisions`. */
 export const MINE_DECISIONS_LABEL = "Mine decisions from these documents";
 /** What the switch does, under it. */
 export const MINE_DECISIONS_HELP =
@@ -1070,6 +1085,11 @@ export interface KnowledgeSourceKindOptions {
   /** github: title patterns whose open boards of the repositories' owners are proposed for
    *  approval, at most BOARD_RULES_MAX; absent from an older server. */
   board_rules?: string[] | null;
+  /** github, and linear team or workspace items: the fields of each issue's history shown as
+   *  History turns after its comments (`EVENT_FIELDS` of the kind); an entry answers the stored
+   *  list, the kind's default when none is stored, and an older server none. [] reads no
+   *  history. */
+  issue_event_fields?: string[] | null;
 }
 
 /** Who reads a private slack source's copies: each channel's current members, or every
@@ -1127,14 +1147,6 @@ export function commentsChoice(s: Pick<KnowledgeSource, "kind" | "kind_options">
   return typeof stored === "boolean" ? stored : null;
 }
 
-/** Whether a source has a mining switch: a shared source its namespace reads, on a server
- *  that states the value. A mirrored, assigned or rolling source is never mined. */
-export function hasMiningSwitch(
-  s: Pick<KnowledgeSource, "kind" | "credential_mode" | "access" | "mine_decisions" | "worker_subject">,
-): boolean {
-  return s.credential_mode === "shared" && s.access === "namespace" && s.mine_decisions !== undefined && !isRolling(s);
-}
-
 /** The least and most days of a rolling Drive source's window, and the window of one that
  *  sets none. */
 export const ROLLING_DAYS_MIN = 2;
@@ -1148,6 +1160,8 @@ export const ROLLING_REDERIVE_HELP =
   "On: each copy is fetched and derived again before its window ends. Off: no copy is derived again; one changes only when its file does.";
 /** Why a rolling source has no mining switch. */
 export const ROLLING_NOT_MINED = "Off: rolling sources are not mined";
+/** Why a source kept in the namespace's mirror has no mining switch. */
+export const MIRRORED_NOT_MINED = "Off: sources kept for their members or attendees are not mined";
 /** A connected or crawl Drive source's window: the defaults, which it cannot change. */
 export const ROLLING_DEFAULT_LINE = `Copies re-derived before they are ${ROLLING_DEFAULT_DAYS} days old: the default for this source type`;
 
@@ -1439,6 +1453,20 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
    *  server. A later server may send a code this dashboard does not know; `evidenceWords`
    *  words each. */
   permission_evidence?: string;
+  /** Of a connected page store or tracker source, to its owner: the items its last complete
+   *  pass did not store because a shared source of the same upstream holds them and admits
+   *  the owner, who reads them there. Null or absent before such a pass counted them, to
+   *  anyone else, for any other source and from an older server; the Coverage section shows
+   *  it above 0 only. */
+  covered?: number | null;
+  /** To a caller shown the source's details: the items it and each other registration of
+   *  its upstream both hold, the most first; a count of copies read per item, a shared
+   *  source's own or the other registration's, goes to a platform admin alone. Null or
+   *  absent before a pass counted them, to anyone else and from an older server. */
+  overlaps?: KnowledgeSourceOverlap[] | null;
+  /** To a caller shown the source's details: why an administrator keeps it beside another
+   *  registration of its upstream; "" for none, absent from an older server. */
+  duplicate_reason?: string;
   /** The documents the source's exclusion list keeps out of it, in the order they were
    *  excluded; [] for a source with no list and for a list the server cannot read.
    *  Absent from an older server. */
@@ -1580,12 +1608,12 @@ export interface KnowledgeSourceList {
    *  older server. */
   slack_private_channels?: boolean;
   /** Whether a slack source of private channels may keep them for each channel's members
-   *  here: the deployment also runs sign-in and mirrored sources. Absent from an older
-   *  server. */
+   *  here: the deployment also runs sign-in and mirrored sources, on and ready. Absent from
+   *  an older server. */
   slack_private_channel_members?: boolean;
   /** Whether a tracker source may keep its private teams for each team's members here,
-   *  for a caller who may add sources: the deployment runs sign-in and mirrored sources.
-   *  Absent from an older server. */
+   *  for a caller who may add sources: the deployment runs sign-in and mirrored sources, on
+   *  and ready. Absent from an older server. */
   linear_private_team_members?: boolean;
   /** How many of the namespace's assigned sources lost their copies to the age bound
    *  within seven days, how many are silent and how many have withheld copies; absent
@@ -1742,7 +1770,7 @@ export function pullsOffLine(repository: string, n: number): string {
 /** How the reading of a repository's pull requests stands, under its switch and its line
  *  in the source's details; "" when every one is read or none is asked for. */
 export function pullsStatusLine(state: KnowledgeSourceRepositoryState | undefined): string {
-  const since = state?.backfill_stamp ? ` (listed from ${state.backfill_stamp.slice(0, 10)} on)` : "";
+  const since = state?.backfill_stamp ? ` (listed up to ${state.backfill_stamp.slice(0, 10)} so far)` : "";
   switch (state?.pulls_status) {
     case "missing_permission":
       return "Pull requests not read: the GitHub App installation needs the Pull requests: read permission.";
@@ -1880,6 +1908,13 @@ export interface KnowledgeSourceAddResult {
   recording_links?: boolean;
   /** The added source's tier check (a dry run's, as the add would store it). */
   tier_check?: TierCheck | null;
+  /** What the server chose for a field the add left out: the mining switch's default for
+   *  the source's origin (`mining_origin`). Absent from an older server. */
+  applied?: AppliedOption[];
+  mining_origin?: string;
+  /** What the add stored the source despite, a dry run's included; absent from an older
+   *  server. */
+  warnings?: KnowledgeSourceWarning[];
 }
 
 export interface KnowledgeSourceCheckResult extends KnowledgeSourceProbe {
@@ -2080,7 +2115,7 @@ const UNAVAILABLE_WORDS = new Map([
   ["auth_off", "Nobody can read the copies while sign-in is off on this deployment."],
   [
     "mirrored_sources_off",
-    "Nobody can read the copies: an operator of this deployment has permission-checked sources turned off.",
+    "Nobody can read the copies: permission-checked sources are turned off on this deployment, or not ready on every server yet.",
   ],
   [
     "worker_copies_off",
@@ -2125,7 +2160,7 @@ export function accessRuleWords(rule: AccessRule | null | undefined, noun: Place
       : code === "unavailable"
         ? worker && rule.reason === "mirrored_sources_off"
           ? // The registration this reason stops is a live one, which keeps no copy.
-            "Nobody can read this source: an operator of this deployment has permission-checked sources turned off, which a live read also needs."
+            "Nobody can read this source: permission-checked sources, which a live read also needs, are turned off on this deployment or not ready on every server yet."
           : (UNAVAILABLE_WORDS.get(rule.reason ?? "") ?? "Nobody can read the copies on this deployment for now.")
         : "This server states a rule this dashboard does not know.";
   return {
@@ -2575,7 +2610,7 @@ export function noRetentionLabel(kind: string, following = false): string {
  *  and the read-only line of a kind that always does. */
 export const STORE_WORDS = {
   label: "Delete transcripts Zoom has deleted",
-  help: "Zoom deletes cloud recordings after your account's retention period. When this is on, Loom deletes its copies of those too, with the decisions mined only from them.",
+  help: "Zoom deletes cloud recordings after your account's retention period, and their owners delete them or move them to the trash. When this is on, Loom deletes its copy of a recording once Zoom says the recording is gone or marks its files deleted, with the decisions mined only from it. An answer that says neither keeps the copy.",
   checkNow: "Check Zoom now",
   checkAgain: "Check again",
   review: "Review and turn on…",
@@ -2588,13 +2623,14 @@ export const STORE_WORDS = {
   heldAction: `Open ${PRIVACY_AND_RETENTION}`,
 } as const;
 
-/** Copies Zoom deleted that Loom holds, more than it removes at once, as two lines: the
- *  count, then the three steps out of the hold. [] when none is held. */
+/** The copies (transcripts and summaries) of meetings Zoom deleted or trashed that Loom
+ *  holds, more than it removes at once, as two lines: the count, then the three steps out of
+ *  the hold. [] when none is held. */
 export function storeHeldLines(held: number | null | undefined): string[] {
   if (!held) return [];
   const copies = held === 1 ? "1 copy" : `${count(held)} copies`;
   return [
-    `Zoom deleted ${copies} at once, more than Loom removes on its own: none was removed.`,
+    `Loom holds ${copies} of meetings Zoom deleted or trashed, more than it removes on its own: none was removed.`,
     STORE_WORDS.heldSteps,
   ];
 }
@@ -3122,7 +3158,7 @@ export const RETIREMENT_HELD = "Retirement held";
  *  (`sync.profile_changed`). */
 export const PROFILE_CHANGED = "Field profile changed: rewriting at next full pass";
 
-/** What an assigned source's row says while a retirement is held: how many copies its
+/** What an assigned source's row says while a retirement is held: how many documents its
  *  last full listing no longer named, of how many, that they stay searchable, and what
  *  releases them. "" when none is held, and for a server that sends no count. */
 export function absentHeldLine(sync: Pick<KnowledgeSourceSync, "absent_held" | "copies">): string {
@@ -3211,14 +3247,14 @@ export const DEPENDENCY_WORDS: Record<string, string> = {
  *  assigned source's `copiesWithheld` line: over a status that waits for nobody (`ok`,
  *  `importing`, never run) the badge says the copies are withheld; a status that names
  *  its own remedy keeps its badge. A source blocked for its environment tier has its
- *  `tierCheck`'s line as the tip, which names both tiers. */
+ *  `tierCheck`'s line as the tip, which names both tiers. `now` is the time a pause or a
+ *  deletion is compared against. */
 export function syncBadge(
   sync: KnowledgeSourceSync,
   credentialMode?: string,
   maxDocuments = 0,
   withheld = "",
-  now: number = Date.now(),
-  tierCheck: TierCheck | null = null,
+  { now = Date.now(), tierCheck = null }: { now?: number; tierCheck?: TierCheck | null } = {},
 ): SyncBadge {
   if (withheld && ["", "ok", "importing"].includes(sync.status))
     return { text: "Copies withheld", tone: "warn", tip: withheld };
@@ -3549,6 +3585,10 @@ export function sharedOnlyKind(kind: string): boolean {
   return kind === "github" || kind === "recording" || kind === "slack";
 }
 
+/** The opening of a recording source's description, whatever its scope. */
+const RECORDING_CREDENTIAL =
+  "Zoom cloud recording transcripts. Paste a server-to-server app's JSON credential (account_id, client_id, client_secret) with read-only scopes;";
+
 /** What the form says about each kind: the dialog's description, what a passed check
  *  read, and what to ask for when no credential is typed. */
 export const KIND_FORM: Record<SourceKind, { about: string; reads: string; noCredential: string }> = {
@@ -3577,8 +3617,7 @@ export const KIND_FORM: Record<SourceKind, { about: string; reads: string; noCre
     noCredential: "Paste the integration token.",
   },
   recording: {
-    about:
-      "Zoom cloud recording transcripts. Paste a server-to-server app's JSON credential (account_id, client_id, client_secret) with read-only scopes; Loom checks it and every meeting id before anything is stored. For Meet notes and transcripts, choose Google Drive.",
+    about: `${RECORDING_CREDENTIAL} Loom checks it and every meeting id before anything is stored. For Meet notes and transcripts, choose Google Drive.`,
     reads: "The credential reads the meetings",
     noCredential: "Paste the read-only credential.",
   },
@@ -3610,8 +3649,8 @@ export const SLACK_PRIVATE_WORDS = {
   namespace: (title: string) => `Everyone with access to ${title}`,
   namespaceHint: "Includes people who are not members of the channel.",
   /** Under the choice where the list does not offer member access: sign-in is on, so the
-   *  deployment has mirrored sources off. */
-  membersOff: "Members of each channel needs mirrored sources, which this deployment has off.",
+   *  deployment has mirrored sources off or not ready on every server yet. */
+  membersOff: "Members of each channel needs mirrored sources, which are off or not ready yet on this deployment.",
   /** The same, on a deployment that runs without sign-in. */
   membersSignInOff: "Members of each channel needs sign-in, which this deployment has off.",
   attest: (title: string) => `The readers of ${title} are the intended audience of these channels`,
@@ -3880,6 +3919,9 @@ export interface SourceForm {
   privateTeamsAttested: boolean;
   /** linear, teams or workspace: whether an archived issue is kept or retired. */
   archived: ArchivedChoice;
+  /** github and linear, teams or workspace: the history fields ticked; null keeps the kind's
+   *  default, which the add then leaves out. */
+  historyFields: string[] | null;
   /** notion: page ids and database ids, or their links. */
   pages: string;
   databases: string;
@@ -3956,8 +3998,9 @@ export interface SourceForm {
   linearCredential: LinearCredential;
   clientId: string;
   clientSecret: string;
-  /** Shared credential only: whether decisions are mined from the documents. */
-  mineDecisions: boolean;
+  /** Shared credential only: whether decisions are mined from the documents; the default
+   *  for the source's origin sends nothing. */
+  mineDecisions: MiningChoice;
   /** Shared credential only: the repository its documents describe (`repoValue`); "" none. */
   repo: string;
   /** Shared credential only: whether its documents are to be tagged `author:<name>`. */
@@ -3978,11 +4021,30 @@ export interface SourceForm {
    *  namespace admin's override reason, sent with a tier only. */
   tier: string;
   tierReason: string;
+  /** Shared: why the source is kept beside another registration of its upstream, which a
+   *  check's `already_registered` warning asks for; sent when it holds text. */
+  duplicateReason: string;
 }
 
 /** Whether the form adds a tracker source of team or workspace items: a shared one. */
 export function linearTeams(f: SourceForm): boolean {
   return f.kind === "linear" && f.credentialMode === "shared" && f.linearScope !== "projects";
+}
+
+/** Why the new shared source the form adds is never mined, shown in place of its mining
+ *  control, whose choice the add then leaves out: a rolling source, or one kept in the
+ *  namespace's mirror (private channels or teams for their members, meetings for their
+ *  attendees); "" when it may be mined. */
+export function addedNotMined(f: SourceForm): string {
+  if (isRolling({ kind: f.kind })) return ROLLING_NOT_MINED;
+  const members = f.kind === "slack" ? f.privateChannels === "members" : linearTeams(f) && f.privateTeams === "members";
+  return members || attendeesOnly(f) ? MIRRORED_NOT_MINED : "";
+}
+
+/** The `mine_decisions` an add sends: the switch for On and Off, none for the default for
+ *  the source's origin or for a source never mined. */
+function addMiningBody(f: SourceForm): { mine_decisions?: boolean } {
+  return f.mineDecisions === "default" || addedNotMined(f) ? {} : { mine_decisions: f.mineDecisions === "on" };
 }
 
 /** Whether the form sends an app's client credentials: a shared tracker source whose
@@ -4103,6 +4165,7 @@ export function emptySourceForm(): SourceForm {
     privateTeams: "",
     privateTeamsAttested: false,
     archived: "keep",
+    historyFields: null,
     pages: "",
     databases: "",
     notionWorkspace: false,
@@ -4143,7 +4206,7 @@ export function emptySourceForm(): SourceForm {
     linearCredential: "key",
     clientId: "",
     clientSecret: "",
-    mineDecisions: true,
+    mineDecisions: "default",
     repo: "",
     authorTags: "default",
     comments: false,
@@ -4154,6 +4217,7 @@ export function emptySourceForm(): SourceForm {
     followStore: false,
     tier: INHERIT,
     tierReason: "",
+    duplicateReason: "",
   };
 }
 
@@ -4519,7 +4583,7 @@ export const ATTENDEES_ONLY_TEXT =
 export const MAX_RECORDING_PEOPLE = 500;
 export const MAX_AUDIENCE_GROUPS = 20;
 
-/** Who reads a source only attendees read, where the review says who reads the copies. */
+/** Who reads a source only attendees read: in the review, and under the destination select. */
 export const ATTENDEES_READ = "Each meeting's attendees read its copy.";
 /** Why a group on an attendees-only source's lists admits nobody. */
 export const AUDIENCE_GROUPS_HELP =
@@ -4623,12 +4687,10 @@ export function needsParticipantsNotice(f: Pick<SourceForm, "kind" | "recordingS
 
 /** What the add form says of a recording source before anything is typed, by scope. */
 export function recordingAbout(scope: RecordingScope): string {
-  const credential =
-    "Zoom cloud recording transcripts. Paste a server-to-server app's JSON credential (account_id, client_id, client_secret) with read-only scopes;";
   if (scope === "users")
-    return `${credential} Loom checks the credential and the first 20 people before anything is stored.`;
+    return `${RECORDING_CREDENTIAL} Loom checks the credential and the first 20 people before anything is stored.`;
   if (scope === "account")
-    return `${credential} Loom checks the credential and counts the account's active users before anything is stored.`;
+    return `${RECORDING_CREDENTIAL} Loom checks the credential and counts the account's active users before anything is stored.`;
   return KIND_FORM.recording.about;
 }
 
@@ -4644,7 +4706,7 @@ export function recordingRefusalText(
     return line ? `People, line ${line}: not a user of this account` : null;
   }
   if (detail.reason === "mirrored_sources_off" && attendeesOnly(f))
-    return "Only attendees needs mirrored sources, which this deployment has off";
+    return "Only attendees needs mirrored sources, which are off or not ready yet on this deployment";
   if (detail.reason === "not_governable" && attendeesOnly(f)) return ATTENDEES_ONLY_TEXT;
   if (detail.reason === "too_many_users" && typeof detail.message === "string") return detail.message;
   return null;
@@ -5206,6 +5268,9 @@ export function sourceFormTouched(f: SourceForm): boolean {
     f.repositories,
     f.githubAppId,
     f.githubInstallationId,
+    f.ignoreLabels,
+    f.ignoreIssueAuthors,
+    f.ignoreCommentAuthors,
     f.credential,
     f.clientId,
     f.clientSecret,
@@ -5215,6 +5280,43 @@ export function sourceFormTouched(f: SourceForm): boolean {
 /** Preserve each selected address; the server resolves and checks its provider and type. */
 export function sourceLinks(text: string): string[] {
   return [...new Set(text.split(/\s+/).filter(Boolean))];
+}
+
+/** The tracker kind whose issue history a shared add's source reads: a github source, or a
+ *  linear one of teams or the workspace; null for any other. */
+export function historyKind(f: SourceForm): EventKind | null {
+  if (f.credentialMode !== "shared") return null;
+  return f.kind === "github" ? "github" : linearTeams(f) ? "linear" : null;
+}
+
+/** `fields` in the kind's order, each once. */
+export function orderedFields(kind: EventKind, fields: readonly string[]): string[] {
+  return EVENT_FIELDS[kind].filter((f) => fields.includes(f));
+}
+
+/** Whether two lists of history fields name the same fields. */
+export function sameFields(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((f) => b.includes(f));
+}
+
+/** `issue_event_fields` as an add sends it: only when the ticked fields differ from the
+ *  kind's default, so an add that keeps it waits for no rolling upgrade. */
+export function historyFieldsBody(
+  kind: EventKind | null,
+  fields: readonly string[] | null,
+): { issue_event_fields?: string[] } {
+  if (kind === null || fields === null || sameFields(fields, DEFAULT_EVENT_FIELDS[kind])) return {};
+  return { issue_event_fields: orderedFields(kind, fields) };
+}
+
+/** A stored source's history fields as its entry answers them, and its kind; null for a
+ *  source that reads no issue history, or from a server that does not answer them. */
+export function storedHistoryFields(
+  s: Pick<KnowledgeSource, "kind" | "kind_options">,
+): { kind: EventKind; fields: string[] } | null {
+  const fields = s.kind_options?.issue_event_fields;
+  if (!Array.isArray(fields) || (s.kind !== "github" && s.kind !== "linear")) return null;
+  return { kind: s.kind, fields: orderedFields(s.kind, fields) };
 }
 
 /** A shared add's `kind_options`: the author tags chosen, on gdrive the comments ticked, on
@@ -5228,6 +5330,7 @@ function addKindOptions(f: SourceForm): { kind_options?: KnowledgeSourceKindOpti
     ...(f.kind === "gdrive" && f.comments ? { include_comments: true } : {}),
     ...(f.kind === "github" && f.privateAttested ? { private_repositories_attested: true } : {}),
     ...(teams && f.archived === "retire" ? { archived: "retire" as const } : {}),
+    ...historyFieldsBody(historyKind(f), f.historyFields),
     ...(teams && f.privateTeams ? { private_teams: { access: f.privateTeams } } : {}),
     ...(teams && f.privateTeams === "namespace" && f.privateTeamsAttested ? { private_teams_attested: true } : {}),
   };
@@ -5265,10 +5368,11 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
       credential: f.credential.trim(),
       backfill_days: Number(f.backfillDays.trim()),
       members_notified: f.membersNotified,
-      ...(f.mineDecisions ? {} : { mine_decisions: false }),
+      ...addMiningBody(f),
       ...(f.repo ? { repo: f.repo } : {}),
       ...slackKindOptions(f),
       ...tierFields(f),
+      ...duplicateReason(f),
       dry_run: dryRun,
     };
   return {
@@ -5290,13 +5394,14 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
             : { config: sentConfig(f) }),
     ...(f.credentialMode === "connected"
       ? { credential_mode: "connected" as const }
-      : // On is the server's default, so only off is sent; no repository is its default too.
+      : // A source never mined sends no switch; no repository is the default.
         {
           credential: sourceCredential(f),
-          ...(f.mineDecisions ? {} : { mine_decisions: false }),
+          ...addMiningBody(f),
           ...(f.repo ? { repo: f.repo } : {}),
           ...addKindOptions(f),
           ...(retention ? { retention } : {}),
+          ...duplicateReason(f),
         }),
     ...(f.kind === "recording" && !attendeesOnly(f) ? { recording_links: f.recordingLinks } : {}),
     ...tierFields(f),
@@ -5313,6 +5418,13 @@ function sentConfig(f: SourceForm): Record<string, unknown> {
     : config;
 }
 
+/** The reason a shared add sends for keeping the source beside another registration of
+ *  its upstream: none while the field is empty. */
+function duplicateReason(f: Pick<SourceForm, "duplicateReason">): { duplicate_reason?: string } {
+  const reason = f.duplicateReason.trim();
+  return reason ? { duplicate_reason: reason } : {};
+}
+
 /** The tier an add sends: none for the deployment's, and the reason only with a tier. */
 function tierFields(f: Pick<SourceForm, "tier" | "tierReason">): { tier?: string; tier_override_reason?: string } {
   if (!sentTier(f.tier)) return {};
@@ -5323,14 +5435,16 @@ function tierFields(f: Pick<SourceForm, "tier" | "tierReason">): { tier?: string
 /** A fingerprint of everything the check read: Add stays off until the form it would
  *  send is the one that passed. */
 export function sourceFormFingerprint(f: SourceForm): string {
-  // Neither the statement, the links switch nor the source's options are what was checked:
-  // changing them keeps the check. A slack source's private access is: the check reads
-  // other scopes and channels for it, and its notice names who finds the copies. So is a
-  // tracker source's: who reads the copies, which the check answers, follows from it.
+  // Neither the statement, the links switch, the source's options nor the reason for
+  // keeping it beside another registration are what was checked: changing them keeps the
+  // check. A slack source's private access is: the check reads other scopes and channels
+  // for it, and its notice names who finds the copies. So is a tracker source's: who reads
+  // the copies, which the check answers, follows from it.
   const {
     members_notified: _,
     recording_links: __,
     kind_options: ___,
+    duplicate_reason: _____,
     ...checked
   } = sourceAddBody("", "", f, true) as Record<string, unknown>;
   if (checked.config && typeof checked.config === "object") {
@@ -5813,6 +5927,7 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   add_links: "the links to add",
   remove_items: "the items to remove",
   mine_decisions: MINE_DECISIONS_LABEL,
+  mining: "the decision mining options",
   backfill_days: "the days of earlier threads to read",
   include: "the file types to pull",
   kind_options: "the source's options",
@@ -5823,6 +5938,8 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   tier: "the environment tier",
   tier_override_reason: "the tier override reason",
   unfurl: "the unfurl setting",
+  disclosure: "the disclosure setting",
+  duplicate_reason: "the reason for keeping both",
 };
 
 /** The `exclude_authors` entry that leaves posts whose metadata event type is `loom_answer`
@@ -5862,12 +5979,6 @@ export function nonBlankLines(text: string): string[] {
     .map((line) => line.trim())
     .filter(Boolean);
 }
-
-/** An add's words: it sends the mining switch only to turn mining off. */
-export const SOURCE_ADD_LABELS: Readonly<Record<string, string>> = {
-  ...SOURCE_FIELD_LABELS,
-  mine_decisions: "decision mining off",
-};
 
 /** The next step after an add stored without the field: the source exists, so adding it
  *  again answers 409. A field no dashboard control sets on every source that exists (the
@@ -6849,7 +6960,7 @@ export const ASSIGN_WORDS = {
   everyone: "Everyone in this namespace",
   listedPeople: "Only the people each document's list names",
   needsFleet: "Needs every replica on this release",
-  mirroredOff: "Needs mirrored sources, which this deployment has off",
+  mirroredOff: "Needs mirrored sources, which are off or not ready yet on this deployment",
   trust: "Trust each list for",
   trustUnit: "Unit",
   hours: "Hours",

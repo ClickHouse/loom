@@ -9,17 +9,28 @@ from server.memory.domain.definitions import PRIVATE_CANDIDATE_KINDS
 from server.settings import settings
 
 
-async def private_candidates_visible(org: str, namespace: str) -> bool:
+async def private_candidates_visible(
+    org: str, namespace: str, *, hides_answer: bool = True
+) -> bool:
     """Whether the caller reads `namespace`'s private candidates."""
-    return bool(await private_candidates_visible_in(org, [namespace]))
+    return bool(await private_candidates_visible_in(org, [namespace], hides_answer=hides_answer))
 
 
-async def private_candidates_visible_in(org: str, namespaces: Sequence[str]) -> list[str]:
+async def private_candidates_visible_in(
+    org: str,
+    namespaces: Sequence[str],
+    *,
+    hides_answer: bool = True,
+    unverified: str | None = None,
+) -> list[str]:
     """Those of `namespaces`, in order, whose private candidates (`PRIVATE_CANDIDATE_KINDS`)
     the caller reads: only a namespace admin does. Asked through one gate, it reads the
     caller's grants once. For a platform admin's checks that no claim or grant covers, it
     reads the org's repository registry once when it asks about two or more namespaces
-    (`repositories_read_once`)."""
+    (`repositories_read_once`). An admin check that could not be verified withholds the
+    candidates and marks the request the server's, unless `hides_answer` is False or
+    `unverified` names the `degraded` entry it notes instead, for namespaces Loom found
+    itself (`authz.CachedGate`)."""
     from server.auth.authz import CachedGate
     from server.auth.context import current_auth
     from server.auth.directory import repositories_read_once
@@ -28,13 +39,15 @@ async def private_candidates_visible_in(org: str, namespaces: Sequence[str]) -> 
     auth = current_auth()
     if auth is None:
         return [] if settings.auth_actually_required() else list(namespaces)
-    gate = CachedGate(auth, org)
+    gate = CachedGate(auth, org, hides_answer=hides_answer, unverified=unverified)
     with repositories_read_once(namespaces):
         return [ns for ns in namespaces if await gate.admits(ns, Role.ADMIN)]
 
 
-async def candidate_visible(org: str, namespace: str, source_kind: str) -> bool:
+async def candidate_visible(
+    org: str, namespace: str, source_kind: str, *, hides_answer: bool = True
+) -> bool:
     """Ordinary learnings remain reader-visible; a private candidate needs admin."""
     return source_kind not in PRIVATE_CANDIDATE_KINDS or await private_candidates_visible(
-        org, namespace
+        org, namespace, hides_answer=hides_answer
     )

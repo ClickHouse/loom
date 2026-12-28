@@ -93,10 +93,10 @@ type Step = { values: SettingValues; preview: Preview };
  * served the subject's rows) and the bots the subject works for are an org admin's, each
  * change a dry run first that says who loses reach, confirmed by its hash; they show only
  * to an org admin. Who declassifies (on a collection, a group it grants) and whether its
- * labelled rows are listed for review are the subject's admins', saved at once. A default label naming namespaces the
- * caller cannot read is locked: a save would drop them. Settings the server could not read
- * lock the whole panel: a change could not be told from the stored value. The bots need a
- * label, so emptying it clears them too.
+ * labelled rows are listed for review are the subject's admins', saved at once. A default
+ * label naming namespaces the caller cannot read is locked: a save would drop them.
+ * Settings the server could not read lock the whole panel: a change could not be told
+ * from the stored value. The bots need a label, so emptying it clears them too.
  *
  * Names are typed, the lists comma-separated, as the dialog's other namespace list is: the
  * dashboard holds no list of every namespace an org admin reads nor of the org's bots, and

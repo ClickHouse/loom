@@ -207,7 +207,7 @@ describe("LibraryCollections", () => {
       expect(await settings(ROWS[0]!)).not.toHaveAttribute("aria-disabled");
     });
 
-    it("opens the collection's settings on four tabs for its admin, reading only its settings", async () => {
+    it("opens the collection's settings on four tabs for its admin, reading its settings, and what Answers lists once shown", async () => {
       useStore.setState({ whoami: { authenticated: true, subject: "a@example.com", org: "acme", roles: ["writer"] } });
       const reads = api.listCollections.mock.calls.length;
       await userEvent.click(await settings(ROWS[1]!));
@@ -224,6 +224,13 @@ describe("LibraryCollections", () => {
         "Nothing to set here yet.",
       );
       expect(api.listCollections.mock.calls.length).toBe(reads);
+      // Answers lists the collections the admin reads: one read, without the Library's counts.
+      fireEvent.mouseDown(within(dialog).getByRole("tab", { name: "Answers" }));
+      await waitFor(() =>
+        expect(api.listCollections.mock.calls.slice(reads).map(([, opts]) => opts?.includeDocumentCounts)).toEqual([
+          undefined,
+        ]),
+      );
       expect(await axeViolations(dialog)).toEqual([]);
       // The footer's Close, after the title bar's.
       await userEvent.click(within(dialog).getAllByRole("button", { name: "Close" }).at(-1)!);
@@ -277,6 +284,51 @@ describe("LibraryCollections", () => {
       await userEvent.click(item);
       expect(useStore.getState().view).toBe("knowledge");
       expect(window.location.pathname).toBe("/documents");
+    });
+  });
+
+  describe("the Decision labelling item", () => {
+    const before = useStore.getState();
+    const pick = (current: CollectionEntry) => {
+      window.history.replaceState(null, "", `/documents?collection=${current.namespace}`);
+      useStore.setState({ identity: { org: "acme", namespace: "team", agent: "loom-ui" }, view: "knowledge" });
+      render(
+        <Picker org="acme" namespace={null} collections={read(ROWS)} current={current} onPick={() => undefined} />,
+      );
+    };
+    afterEach(() => {
+      useStore.setState({ identity: before.identity, view: before.view });
+      window.history.replaceState(null, "", "/");
+    });
+
+    // Fails if a writer of a shared collection cannot reach its decision sample's labelling
+    // from the Library, the page opens on Suites or on the picked namespace, or a viewer
+    // is offered a page whose every write the server refuses.
+    it("a writer of the collection opens its decision labelling", async () => {
+      pick(entry("col-q3", { role: "writer" }));
+      await userEvent.click(screen.getByRole("button", { name: "Actions for col-q3" }));
+      const item = await screen.findByRole("menuitem", { name: "Decision labelling" });
+      expect(item).not.toHaveAttribute("aria-disabled");
+      const names = screen.getAllByRole("menuitem").map((i) => i.textContent);
+      expect(names.indexOf("Decision labelling")).toBe(names.indexOf("Regression suites") + 1);
+      // The suites themselves stay the collection's admin's.
+      expect(screen.getByRole("menuitem", { name: "Regression suites" })).toHaveAttribute("aria-disabled", "true");
+      await userEvent.click(item);
+      expect(useStore.getState().view).toBe("admin:suites");
+      const address = new URLSearchParams(window.location.search);
+      expect(address.get("suites_of")).toBe("col-q3");
+      expect(address.get("suites_tab")).toBe("decision_labelling");
+      expect(address.get("collection")).toBeNull();
+    });
+
+    it("a viewer of the collection sees it unavailable with the writer role", async () => {
+      pick(ROWS[0]!);
+      await userEvent.click(screen.getByRole("button", { name: "Actions for col-plans" }));
+      const item = await screen.findByRole("menuitem", { name: "Decision labelling" });
+      expect(item).toHaveAttribute("aria-disabled", "true");
+      expect(item).toHaveAccessibleDescription("Needs writer on col-plans. An admin of it can grant that.");
+      await userEvent.click(item);
+      expect(useStore.getState().view).toBe("knowledge");
     });
   });
 

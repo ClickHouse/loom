@@ -13,7 +13,12 @@ import re
 
 from clickhouse_connect.driver.exceptions import DatabaseError, DataError, OperationalError
 
-from server.core.errors import BACKEND_NOT_NOW, BackendUnavailableError, OverloadedError
+from server.core.errors import (
+    BACKEND_NOT_NOW,
+    BackendTimeoutError,
+    BackendUnavailableError,
+    OverloadedError,
+)
 from server.settings import settings
 
 # Transient connection failures worth a reconnect-retry. NOT ClickHouseError:
@@ -347,6 +352,12 @@ def error_code(e: BaseException | str) -> int | None:
     `Code: <n>.`, or None."""
     m = _SERVER_CODE.search(str(e))
     return int(m.group(1)) if m else None
+
+
+def timed_out(e: BaseException) -> bool:
+    """Whether a statement ended at its time limit: ClickHouse's (`max_execution_time`,
+    TIMEOUT_EXCEEDED), or this process's (`BackendTimeoutError`)."""
+    return isinstance(e, BackendTimeoutError) or error_code(e) == TIMEOUT_EXCEEDED_CODE
 
 
 def error_name(e: BaseException | str) -> str | None:

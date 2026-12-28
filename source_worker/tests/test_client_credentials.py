@@ -23,9 +23,10 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
+from loom_source_worker._syntax import ProfileRefused
 from loom_source_worker.client_credentials import ClientCredentials, TokenSource
 from loom_source_worker.readers.http_mapped import HttpSite
-from loom_source_worker.service_backend import ProfileRefused, Upstream, parse_profile
+from loom_source_worker.service_backend import Upstream, parse_profile
 from loom_source_worker.sync import SyncLimits, run_turn
 from loom_source_worker.sync_types import ReaderError
 from loom_source_worker.upstream_http import PinnedOrigin
@@ -77,7 +78,7 @@ class _Login:
     Each mint answers the next of `tokens` for `expires_in` seconds; `refusal`, when
     set, answers every mint instead. `api` answers the upstream's requests."""
 
-    def __init__(self, *tokens: str, expires_in: int | None = 3600) -> None:
+    def __init__(self, *tokens: str, expires_in: int | str | None = 3600) -> None:
         self.tokens = list(tokens)
         self.expires_in = expires_in
         self.refusal: httpx.Response | None = None
@@ -151,13 +152,14 @@ async def test_a_client_secret_is_read_again_at_each_mint(tmp_path: Path) -> Non
 
 @pytest.mark.parametrize(
     ("expires_in", "kept_s"),
-    [(3600, 3300), (600, 480), (None, 240)],
+    [(3600, 3300), (600, 480), ("600", 480), (None, 240)],
 )
 async def test_a_token_is_minted_again_before_it_expires(
-    tmp_path: Path, expires_in: int | None, kept_s: int
+    tmp_path: Path, expires_in: int | str | None, kept_s: int
 ) -> None:
     """Fails when a token is kept past its expiry less the refresh margin, or past a
-    fifth of a shorter life before its end, or is minted again while it is fresh."""
+    fifth of a shorter life before its end, or is minted again while it is fresh, or when
+    a life written as a decimal string, as some token endpoints write it, is refused."""
     login = _Login("tok-1", "tok-2", expires_in=expires_in)
     clock = _Clock()
     tokens = login.source(ClientCredentials(**_secret_block(tmp_path)), clock)
@@ -168,6 +170,87 @@ async def test_a_token_is_minted_again_before_it_expires(
     clock.t += 1
     assert await tokens(_soon()) == "tok-2"
     assert len(login.mints) == 2
+
+
+async def test_a_mint_that_fails_for_now_keeps_the_token_until_it_expires(tmp_path: Path) -> None:
+    """Fails when a mint at the refresh point that the token endpoint fails for now ends
+    the call while the token held has not expired, when the endpoint is asked again at
+    each call meanwhile rather than halfway to the expiry, or when an expired token, or
+    one whose client the endpoint refused, is answered."""
+    login = _Login("tok-1", "tok-2", "tok-3")
+    clock = _Clock()
+    tokens = login.source(ClientCredentials(**_secret_block(tmp_path)), clock)
+    assert await tokens(_soon()) == "tok-1"
+
+    login.refusal = httpx.Response(503)
+    clock.t += 3300
+    assert await tokens(_soon()) == "tok-1"
+    clock.t += 149
+    assert await tokens(_soon()) == "tok-1"
+    assert len(login.mints) == 2
+    clock.t += 151
+    with pytest.raises(ReaderError, match="^upstream_unavailable$"):
+        await tokens(_soon())
+    login.refusal = None
+    assert await tokens(_soon()) == "tok-2"
+
+    login.refusal = httpx.Response(401, json={"error": "invalid_client"})
+    clock.t += 3300
+    with pytest.raises(ReaderError, match="^reconnect_required$"):
+        await tokens(_soon())
+
+
+async def test_a_refresh_the_token_endpoint_never_answers_keeps_the_token(
+    tmp_path: Path,
+) -> None:
+    """Fails when a mint at the refresh point that the token endpoint never answers spends
+    the call's whole time and ends it `timeout` while the token held has not expired, or
+    is tried again at the next call rather than halfway to the expiry."""
+    login = _Login("tok-1", "tok-2")
+    clock = _Clock()
+    tokens = login.source(ClientCredentials(**_secret_block(tmp_path)), clock)
+    assert await tokens(_soon()) == "tok-1"
+
+    login.site.hangs = True
+    clock.t += 3300
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 1
+    assert await tokens(deadline) == "tok-1"
+    assert loop.time() < deadline and len(login.site.requests) == 2
+
+    login.site.hangs = False
+    clock.t += 149
+    assert await tokens(_soon()) == "tok-1"
+    assert len(login.site.requests) == 2
+
+
+async def test_a_token_that_expires_within_half_a_call_leaves_the_mint_the_whole_call(
+    tmp_path: Path,
+) -> None:
+    """Fails when a mint is cut at half the call while the token held expires before that
+    half ends: a token endpoint slower than half a call then never answers in time, and
+    the call ends `timeout` past the expiry."""
+    login = _Login("tok-1", "tok-2")
+    loop = asyncio.get_running_loop()
+    offset = [0.0]
+    tokens = TokenSource(
+        ClientCredentials(**_secret_block(tmp_path)),
+        transport=login.site,
+        resolve=login.site.resolve,
+        now=lambda: loop.time() + offset[0],
+        wall=lambda: 1_800_000_000.0,
+    )
+    assert await tokens(_soon()) == "tok-1"
+
+    answer = login.site.handle_async_request
+
+    async def slow(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0.6)  # past half of the call's second
+        return await answer(request)
+
+    login.site.handle_async_request = slow  # type: ignore[method-assign]
+    offset[0] += 3600 - 0.2  # the token held expires within half the call
+    assert await tokens(loop.time() + 1) == "tok-2"
 
 
 async def test_concurrent_callers_share_one_mint(tmp_path: Path) -> None:
@@ -252,7 +335,7 @@ async def test_a_signed_assertion_names_the_client_and_the_token_url(tmp_path: P
         (httpx.Response(200, json={"access_token": "tok-1", "token_type": "mac"}), "protocol"),
         (
             httpx.Response(
-                200, json={"access_token": "tok-1", "token_type": "bearer", "expires_in": "60"}
+                200, json={"access_token": "tok-1", "token_type": "bearer", "expires_in": "1e3"}
             ),
             "protocol",
         ),

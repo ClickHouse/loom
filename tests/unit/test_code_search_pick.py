@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any
+from typing import Any, cast
 from unittest.mock import patch
 
 import pytest
@@ -21,6 +21,7 @@ from server.code.api.models_search import CodeAskInput, CodeSearchInput, CodeSea
 from server.code.app import search as cs
 from server.code.app.search import rerank as cs_rerank
 from server.code.domain.units import CodeUnit
+from server.code.store.index import CodeRepo
 from server.core.errors import ModelCallDeferred, ModelCallRefused, caller_text
 from server.llm import customer
 from server.llm.client import LLMResult
@@ -48,7 +49,7 @@ def _search(
     ):
         return asyncio.run(
             cs.search(
-                ChunkRepo(),
+                cast(CodeRepo, ChunkRepo()),
                 "o",
                 "n",
                 query=query,
@@ -83,6 +84,221 @@ def _same_answer(result: Any, plain: Any) -> bool:
         and _counters(result) == _counters(plain)
         and result.pick_confidence == ""
     )
+
+
+_LOCATE = "Where does the client send the bucket and key with a retry on upload?"
+
+
+def test_a_supported_source_pick_is_explicit_and_independent_of_page_size() -> None:
+    model = _picks(3, confidence="medium")
+    regular = _search(model, _LOCATE, top_k=3, rerank_endpoint="builtin:pick")
+    assert len(model.calls) == 1 and _page(regular)[0] == "b1"
+    for k in (1, 3, 6):
+        model = _picks(3)
+        result = _search(
+            model, _LOCATE, top_k=k, rerank_endpoint="builtin:pick", allow_source_pick=True
+        )
+        assert not model.calls and not model.cause_calls
+        assert _page(result)[0] == "a1"
+        assert not result.pick_confidence and not result.pick_cause
+        assert result.retrieval_work["source_picks"] == 2
+        assert not result.retrieval_work.get("inline_rerank_used")
+        assert "source_picks=2" in result.score_explanation
+        assert _page(result) == ["a1", "a2", "b1", "a3"][:k]
+
+
+def test_one_source_match_and_its_other_chunks_still_need_the_model() -> None:
+    first, _, _, other = ChunkRepo.rows
+    duplicate = {**first, "chunk_id": "a4", "start_line": 51, "end_line": 63}
+    for rows in ((first, other), (first, duplicate, other)):
+        model = _picks(0, confidence="medium")
+        with patch.object(ChunkRepo, "rows", rows):
+            result = _search(
+                model, _LOCATE, top_k=3, rerank_endpoint="builtin:pick", allow_source_pick=True
+            )
+        assert len(model.calls) == 1
+        assert "source_picks" not in result.retrieval_work
+
+
+@pytest.mark.parametrize(
+    "path",
+    (
+        "src/test-data/upload.py",
+        "src/test_data/upload.py",
+        "tests/test_upload.py",
+        "src/spec/upload.py",
+        "src/upload-test.js",
+        "src/upload.spec.ts",
+        "src/upload.test-d.ts",
+        "src/upload.test-prop.ts",
+        "src/UploadTests.java",
+        "release/package_upload.py",
+        "extern/upload.py",
+        "lib/external/dependency/upload.cc",
+        "src/migrations/001_upload.py",
+        "setup.py",
+        "noxfile.py",
+        "fabfile.py",
+        "pyproject.toml",
+        "docs/readme",
+    ),
+)
+def test_source_pick_keeps_the_model_for_places_the_prompt_hook_hides(path: str) -> None:
+    rows = tuple(
+        {**row, "path": path} if row["path"] == "src/a.py" else row for row in ChunkRepo.rows
+    )
+    model = _picks(3, confidence="medium")
+    with patch.object(ChunkRepo, "rows", rows):
+        result = _search(
+            model, _LOCATE, top_k=3, rerank_endpoint="builtin:pick", allow_source_pick=True
+        )
+    assert len(model.calls) == 1
+    assert "source_picks" not in result.retrieval_work
+    assert result.pick_confidence == "medium"
+
+
+def test_source_pick_keeps_the_servers_disabled_pick_order() -> None:
+    plain = _search(_picks(), _LOCATE, top_k=3, rerank_endpoint="")
+    model = _picks(3)
+    disabled = _search(
+        model,
+        _LOCATE,
+        top_k=3,
+        rerank_endpoint="builtin:pick",
+        pick_model="",
+        allow_source_pick=True,
+    )
+    assert not model.calls and _same_answer(disabled, plain)
+    assert _page(disabled)[0] == "a1"
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        " and where is the bucket parsed?",
+        " and in which files does the retry begin?",
+        " if the client is hanging?",
+        " after a failed retry?",
+        " with a duplicate charge?",
+        " when text is missing?",
+        " in version 1.2?",
+        " for #388?",
+        " в случае ошибки?",
+        " during the tests?",
+        " in the documentation?",
+        " in src/a.py?",
+        "? Delete this behavior.",
+        "? Change when it retries.",
+        "? Patch this function now.",
+        "? Fix the timeout during upload.",
+        "? Why do we get the wrong key?",
+    ],
+)
+def test_source_pick_leaves_reports_and_separate_targets_to_the_model(suffix: str) -> None:
+    model = _picks(1, confidence="medium")
+    result = _search(
+        model,
+        _LOCATE[:-1] + suffix,
+        top_k=3,
+        rerank_endpoint="builtin:pick",
+        allow_source_pick=True,
+    )
+    assert len(model.calls) == 1
+    assert result.pick_confidence == "medium"
+    assert "source_picks" not in result.retrieval_work
+
+
+def test_source_pick_keeps_the_model_before_sorting_by_fan_in() -> None:
+    model = _picks(1, confidence="medium")
+    result = _search(
+        model,
+        _LOCATE,
+        top_k=3,
+        rerank_endpoint="builtin:pick",
+        allow_source_pick=True,
+        sort_by="fan_in",
+    )
+    assert len(model.calls) == 1
+    assert "source_picks" not in result.retrieval_work
+    # The model's confidence belongs to its first pick, displaced by the sort.
+    assert _page(result)[0] == "a1"
+    assert not result.pick_confidence
+
+
+def test_source_pick_keeps_the_model_on_uncertain_or_constrained_requests() -> None:
+    cases: list[tuple[str, dict[str, Any]]] = [
+        (_LOCATE, {"report": ISSUE}),
+        (_LOCATE, {"path_prefix": "src/"}),
+        (_LOCATE, {"focus_paths": ["src/a.py"]}),
+        (_LOCATE, {"extra_terms": ["client"]}),
+        (_LOCATE, {"kind_prior": "functions_first"}),
+        (_LOCATE, {"connectivity": "support"}),
+        (_LOCATE.replace("with a retry", "with\na retry"), {}),
+        (_LOCATE.replace("send", "use"), {}),
+        (_LOCATE.replace("send", "validate"), {}),
+        ("Which function in the client takes the key from the server after login?", {}),
+    ]
+    for q, kw in cases:
+        model = _picks(1, confidence="medium")
+        result = _search(
+            model, q, top_k=3, rerank_endpoint="builtin:pick", allow_source_pick=True, **kw
+        )
+        assert len(model.calls) == 1, (q, kw)
+        assert result.pick_confidence == "medium"
+        assert "source_picks" not in result.retrieval_work
+
+
+def test_source_pick_memo_and_cursor_do_not_cross_the_policy_boundary() -> None:
+    from server.code.app import search_cursor, search_memo
+
+    def keys(req: CodeSearchInput) -> tuple[str, str]:
+        return (
+            search_memo.key_for(
+                req,
+                embedding_model="m",
+                rerank=req.rerank,
+                token_budget=600,
+                recent_dirs=[],
+                thresholds=(0.3, 0.22, 0.62),
+            ),
+            search_cursor.params_hash(req, rerank=req.rerank, embedding_model="m"),
+        )
+
+    base = CodeSearchInput(query=_LOCATE, rerank="builtin:pick")
+    local = base.model_copy(update={"allow_source_pick": True})
+    for other in (
+        base,
+        local.model_copy(update={"report": ISSUE}),
+        local.model_copy(update={"query": _LOCATE.replace("with a retry", "with\na retry")}),
+    ):
+        assert all(a != b for a, b in zip(keys(local), keys(other), strict=True))
+    later = local.model_copy(update={"top_k": 30, "bodies": "none"})
+    assert keys(later)[1] == keys(local)[1]
+
+    # The optional sentence belongs to the first reply, never to the ranked pool.
+    memos: set[str] = set()
+    for policy in (base, local):
+        opted = policy.model_copy(update={"omit_pick_cause": True})
+        assert keys(policy) == keys(policy.model_copy(update={"omit_pick_cause": False}))
+        assert keys(policy)[1] == keys(opted)[1]
+        assert keys(opted)[0] != keys(opted.model_copy(update={"report": ISSUE}))[0]
+        lines = _LOCATE.replace("with a retry", "with\na retry")
+        assert (
+            keys(opted)[0] != keys(opted.model_copy(update={"query": lines}))[0]
+        ) == policy.allow_source_pick
+        memos.update((keys(policy)[0], keys(opted)[0]))
+    assert len(memos) == 4
+
+
+def test_the_op_honors_the_explicit_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    model = _picks(3)
+    result, puts = _handle(
+        monkeypatch, model, query=_LOCATE, rerank="builtin:pick", allow_source_pick=True
+    )
+    assert not model.calls and not model.cause_calls
+    assert result["retrieval_work"]["source_picks"] == 2
+    assert "pick_confidence" not in result and "pick_cause" not in result
+    assert len(puts) == 1
 
 
 def test_the_picks_are_served_first_in_the_models_order_with_its_confidence() -> None:
@@ -375,7 +591,7 @@ def _handle(
     monkeypatch.setattr(
         "server.llm.client.get_llm_client_without_fallback", lambda name, **k: model
     )
-    request = CodeSearchInput(query=ISSUE, top_k=3, bodies="none", **kw)
+    request = CodeSearchInput(query=kw.pop("query", ISSUE), top_k=3, bodies="none", **kw)
     out = asyncio.run(handler.handle_code_search(request))
     return out.model_dump(mode="json"), puts
 
@@ -509,7 +725,10 @@ def test_a_later_page_searched_again_carries_no_word(monkeypatch: pytest.MonkeyP
 
     async def searched(request: CodeSearchInput) -> CodeSearchOutput:
         units = [CodeUnit(unit_id=f"c{i}", path=f"p{i}", body="b") for i in range(4)]
-        return CodeSearchOutput(results=units, route="hybrid", pick_confidence="high")
+        start = request._page_offset
+        return CodeSearchOutput(
+            results=units[start : start + request.top_k], route="hybrid", pick_confidence="high"
+        )
 
     monkeypatch.setattr(handler, "handle_code_search", searched)
     request = CodeSearchInput(org="o", namespace="n", query=ISSUE, top_k=2, rerank="builtin:pick")

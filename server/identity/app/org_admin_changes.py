@@ -33,16 +33,21 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 
-async def add(org: str, subject: str, actor: str) -> bool:
-    """Make `subject`, an account of `org`, an org admin of it, again if it was removed, and
-    record who did. Whether this call made it one: False for an account that already was,
-    which the record says too. A subject with no account is refused: a row on a name nobody
-    holds would keep the next sign-up from taking it."""
+async def require_account(org: str, subject: str) -> None:
+    """NotFoundError unless `subject` holds an account in `org`: an org admin row on a name
+    nobody holds would keep the next sign-up from taking it."""
     if not await namespaces_repo.holds_account(org, subject):
         raise NotFoundError(
             f"{subject!r} holds no account in org {org!r}: make an org admin of someone who "
             "has signed in"
         )
+
+
+async def add(org: str, subject: str, actor: str) -> bool:
+    """Make `subject`, an account of `org`, an org admin of it, again if it was removed, and
+    record who did. Whether this call made it one: False for an account that already was,
+    which the record says too. A subject with no account is refused (`require_account`)."""
+    await require_account(org, subject)
     changed = await org_admins.grant(org, subject)
     await audit.emit(
         "org_admin.granted",

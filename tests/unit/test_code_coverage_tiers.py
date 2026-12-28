@@ -911,11 +911,20 @@ async def test_callers_of_a_sql_name_walk_the_class_and_say_so(monkeypatch) -> N
         async def scip_stale_sample(self, org, ns, tier=None, *, limit=3):
             return set()
 
-        def __getattr__(self, name):
-            async def _none(*a, **k):
-                return [] if name != "class_of_method" else None
+        async def get_states(self, org, ns, keys):
+            return {}
 
-            return _none
+        async def call_misses_for_names(self, org, ns, names):
+            return {}
+
+        async def live_call_misses_for_names(self, org, ns, names, **k):
+            return []
+
+        async def scip_covered_paths(self, org, ns, paths):
+            return set()
+
+        async def scip_stale_paths(self, org, ns, paths):
+            return set()
 
     monkeypatch.setattr(cs, "_resolve_symbols", _resolve)
     monkeypatch.setattr(cs, "require_code_intel", lambda: None)

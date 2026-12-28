@@ -40,11 +40,17 @@ _READ: Final = (
 _LISTABLE: Final = " AND per_item = 0 AND NOT " + mirror_name_sql()
 
 
+# What every statement that matches `_found` sends: the bloom index on `person_sha256`
+# serves the match under FINAL only in exact mode, which keeps every granule holding a
+# newer version of a kept row, so a mark, whose hashes are cleared, still outranks the
+# row it judged. Sent rather than left to the server's default, which a profile can turn
+# off.
+_EXACT_FINAL: Final = {"use_skip_indexes_if_final_exact_mode": 1}
+
+
 def _found(namespace_condition: str) -> str:
-    """The rows of a person no confirmation judged yet, under `namespace_condition`. The
-    bloom index on `person_sha256` serves the match under FINAL in exact mode, ClickHouse's
-    default, which keeps every granule holding a newer version of a kept row: a mark,
-    whose hashes are cleared, still outranks the row it judged."""
+    """The rows of a person no confirmation judged yet, under `namespace_condition`, read
+    under `_EXACT_FINAL`."""
     return (
         "org = {org:String}"
         + namespace_condition
@@ -224,7 +230,7 @@ async def for_person(
             f"SELECT {_READ} FROM {TABLE} FINAL WHERE {where}"
             " ORDER BY namespace, row_key, erasure_id LIMIT {lim:UInt32}",
             params,
-            settings=decision_settings(),
+            settings=decision_settings() | _EXACT_FINAL,
         )
     return [_of(r) for r in rows]
 
@@ -248,6 +254,7 @@ async def counts(
             f"SELECT namespace, uniqExact(row_key) AS n FROM {TABLE} FINAL WHERE {where}"
             " GROUP BY namespace ORDER BY namespace",
             params,
+            settings=dict(_EXACT_FINAL),
         )
     return {str(r["namespace"]): int(r["n"]) for r in rows}
 
@@ -286,6 +293,7 @@ async def listed(
             f" FROM {TABLE} FINAL WHERE {where}"
             " GROUP BY namespace, row_key ORDER BY namespace, row_key LIMIT {lim:UInt32}",
             params,
+            settings=dict(_EXACT_FINAL),
         )
     return [
         Listed(

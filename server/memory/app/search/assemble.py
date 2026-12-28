@@ -9,7 +9,7 @@ from typing import Any
 
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app.instruction_hide import count_stated, drop_stated
-from server.memory.app.search import date_window, private
+from server.memory.app.search import date_window, private, type_check
 from server.memory.app.search.anchor_pool import _enforce_agent_scope
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.digest_descent import (
@@ -21,6 +21,7 @@ from server.memory.app.search.replaced import bring_replaced, place_replaced
 from server.memory.app.search.review_filter import enforce_reviewed_only
 from server.memory.app.search.scoring import rows_per_key
 from server.memory.app.search.telemetry import _staged, record_page
+from server.memory.app.search.tiers import _apply_min_body_chars
 from server.memory.app.search.vector_legs import _plane_fields, _stamp_row_fields
 from server.memory.app.search_tag_filter import enforce_hard_tag_filter as _enforce_hard_tag_filter
 from server.memory.app.search_tag_filter import stamp_row_tags
@@ -76,12 +77,12 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
     seated canonical is judged too), then the hard tag belt — after the exchange, because
     the canonical a duplicate is exchanged for entered the pool through no leg's WHERE and
     is the row the belt exists to judge — then the date check under `since` or `until`, the
-    agent-scope drop, the review check under `reviewed_only`, the code-removed note, and
-    then, under the quality filter, the hint cap (`keep_one_hint`), so no earlier drop
-    takes the hint it kept. On the whole fused pool, so a dropped row leaves no hole in
-    top_k and a parked page's tail is as clean as the first page. When asked, the facts the
-    found ones replaced join the pool first and take their places once their successors are
-    named (`replaced`)."""
+    type check under `entity_type`, the agent-scope drop, the review check under
+    `reviewed_only`, the code-removed note, and then, under the quality filter, the hint
+    cap (`keep_one_hint`), so no earlier drop takes the hint it kept. On the whole fused
+    pool, so a dropped row leaves no hole in top_k and a parked page's tail is as clean as
+    the first page. When asked, the facts the found ones replaced join the pool first and
+    take their places once their successors are named (`replaced`)."""
     brought = await bring_replaced(ctx)  # first, so every trim below judges these rows too
     _drop_excluded_keys(ctx)
     pooled = len(ctx.all_hits)
@@ -97,6 +98,8 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
         if _dropped:
             ctx.actual_work["quality_dropped"] = _dropped
     await hide_pool_duplicates(ctx)
+    # Summaries, predecessors and duplicate replacements entered after ranking.
+    ctx.all_hits = _apply_min_body_chars(ctx.all_hits, ctx.input)
     stated = await drop_stated(
         ctx.input.org, ctx.input.namespace, ctx.all_hits, op="memory.search", surface="search"
     )
@@ -111,6 +114,9 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
         ctx.all_hits = await date_window.enforce_date_window(
             ctx.all_hits, ctx.input, ctx.actual_work
         )
+    if type_check.asked(ctx.input):
+        # On the whole pool, so the window is cut from rows naming an entity of the type.
+        ctx.all_hits = await type_check.enforce_entity_type(ctx, ctx.all_hits)
     # No anchor row another agent wrote either.
     ctx.all_hits = _enforce_agent_scope(ctx.all_hits, ctx.input, ctx.actual_work)
     if getattr(ctx.input, "reviewed_only", False):
@@ -275,7 +281,8 @@ async def _assemble_final_hits(
     # facts.
     from server.memory.domain.context_block import session_of_hit as _session_of
 
-    for h in final_hits:
+    # A rejected name can bring any of the ranked tail onto the page.
+    for h in ctx.all_hits:
         if not getattr(h, "session_id", ""):
             _sid = _session_of(h)
             if _sid:

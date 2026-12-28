@@ -25,7 +25,7 @@ from server.settings import settings
 
 # the app, imported at collection: its wiring installs the directory `sent` replaces
 from tests.unit import mcp_probe as mcp_probe
-from tests.unit._assistant_script import tool_call
+from tests.unit._assistant_script import passing_check, tool_call, unlabelled
 from tests.unit.bisect_world import (
     SRC,
     STATS,
@@ -207,6 +207,9 @@ class _Tracker:
 
     async def reads_loom(self) -> bool:
         return False
+
+    async def admitted_on_loom(self) -> bool:
+        return await self.reads_loom()
 
     async def similar_item(self, org: str, ns: str, number: int) -> dict[str, Any]:
         return {"kind": "pr", "number": number, "title": f"crash in {ns}", "body": "the trace"}
@@ -1378,7 +1381,7 @@ async def test_an_assistant_answer_after_a_code_search_of_tracker_records_is_hel
         asked = [{"role": "user", "content": "Which code fixed issue 117585?"}]
         with customer.for_org(ORG, namespace="n"):
             async for _ in agent.run(
-                ORG, "n", token, "viewer", asked, state, reader_digest="reader"
+                ORG, "n", token, "viewer", asked, state, reader_digest="reader", check=passing_check
             ):
                 pass
         return state
@@ -1468,7 +1471,7 @@ async def test_a_phrase_search_whose_closure_a_sources_link_adds_to_is_not_repla
         return {e: [pr_links.issue_address("acme/uploads", 12)] for e in ends}
 
     monkeypatch.setattr(_CodeIndex, "pr_history_search", matched)
-    entry = SimpleNamespace(repo="acme/uploads")
+    entry = SimpleNamespace(remote_repo="acme/uploads")
     monkeypatch.setattr(closing, "repo_for_namespace", lambda org, ns: entry)
     monkeypatch.setattr(item_links_read, "owned_ends", no_own_links)
     monkeypatch.setattr(closing, "_readable", readable)
@@ -1549,7 +1552,7 @@ async def test_a_result_holding_records_of_a_kind_no_call_noted_is_held(monkeypa
                 endpoint_posture.note_quoted(ORG, namespace, records=records)
             return result
 
-        monkeypatch.setattr(tools.Tools, "_request", request)
+        monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
         state = agent.State()
         native = tools.Tools(ORG, "open", "t", "r")
         checked = native.prepare("c1", tool, {"query": "q"}, origin="model_tool", wrapped=False)
@@ -1639,7 +1642,7 @@ async def test_two_tool_calls_at_once_keep_their_notes_apart(monkeypatch) -> Non
             await asyncio.sleep(0)
         return {"results": []}
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     native = tools.Tools(ORG, "open", "t", "r")
     with customer.for_org(ORG, namespace="open"):
         one, two = await asyncio.gather(

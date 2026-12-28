@@ -14,8 +14,8 @@ own deletes: a delete of versions (`chunks.delete_versions`), the retired-versio
 
 A copy of chunk rows writes their copy rows inside ClickHouse, under the key the chunk
 copy gives them: no vector passes through the process. The pick, the hidden flag and the
-label columns are the chunk rows' own, and the vector is their copy rows' (a chunk stores
-none of its own once its copy holds it).
+label columns are the chunk rows' own, and the vector is their copy rows' (a chunk may
+store none of its own: `drops_vector` in `server/knowledge/domain/vector_copy.py`).
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Iterable, Mapping, Sequence
+from datetime import datetime
 from typing import Any, Final
 
 import numpy as np
@@ -30,6 +31,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 from clickhouse_connect.driver.external import ExternalData
 
 from server.core import ch_params, ch_stream, label_scope
+from server.core.background import bounded_gather
 from server.core.ch import (
     CHClient,
     decision_reads,
@@ -43,6 +45,10 @@ from server.core.ch_writes import committed_insert_settings
 from server.core.repo_base import _CHClient, _default_client, _Reads
 from server.core.retention_stamps import STAMP_COLUMNS
 from server.core.vectors.index.domain import COPY_NAMESPACES
+
+# A copy statement stops at the index fill's limit, short of the build's fill limit by
+# the same commit margin, which an erasure's wait for the fills relies on.
+from server.core.vectors.index.domain import FILL_SECONDS as FILL_SECONDS
 from server.core.vectors.search_settings import vector_search_settings
 from server.knowledge.domain.live_chunks import live_chunk_sql, live_copy_sql
 from server.knowledge.domain.vector_copy import COPY_COLUMNS, keyed_copy_sql
@@ -66,20 +72,17 @@ from server.knowledge.store.source_candidates import (
     version_key,
 )
 
-# A copy statement stops at the index fill's limit, short of the build's fill limit by
-# the same commit margin, which an erasure's wait for the fills relies on.
-from server.knowledge.store.vector_index import FILL_SECONDS as FILL_SECONDS
-
 # `vector_copy.TABLE`, spelled out: the statement census of the coded reads and the label
 # scope check read a statement's table from a string of its own module.
 COPY_TABLE: Final = "loom.chunk_ivf"
 
 
-# Every row it writes carries the stamps of its target, which the caller reads. The table
-# is spelled out: tests/unit/test_retention_stamp_census.py reads an INSERT's target from
-# its text, and a computed one escapes its check of the stamps.
+# Every row it writes carries the time and the stamps of its target's chunk copies, which
+# the caller gives, so the copy row expires with its chunk. The table is spelled out:
+# tests/unit/test_retention_stamp_census.py reads an INSERT's target from its text, and a
+# computed one escapes its check of the stamps.
 _INSERT = f"INSERT INTO loom.chunk_ivf ({', '.join((*COPY_COLUMNS, *STAMP_COLUMNS))}) "
-_STAMPS = "now(), {rd:UInt16}, {ord:UInt16}, {wd:UInt16}"
+_STAMPS = "{created_at:DateTime}, {rd:UInt16}, {ord:UInt16}, {wd:UInt16}"
 # The chunk columns the pick of a revision copy reads; `flag` is the copied row's hidden
 # flag, named apart from the stored one its condition may read.
 _PICKED = (
@@ -88,15 +91,25 @@ _PICKED = (
 )
 
 
-def _revision_copy(*, namespace: str, version: str, hidden: str, pick: str, addresses: str) -> str:
+def _revision_copy(
+    *,
+    namespace: str,
+    version: str,
+    hidden: str,
+    pick: str,
+    addresses: str,
+    set_id: str,
+    labels: str = "k.label_set_id, k.reach_removed",
+) -> str:
     """The copy rows of the chunk rows of `{ns:String}` that `pick` selects, their vectors
     read from their own copy rows at `addresses` (`vector_copy.keyed_copy_sql`). A stub
-    (`embedding_dim` 0) holds no vector and gets none. `namespace`, `version` and `hidden`
-    are the SQL expressions of the copied row's own; `set_id`, `cid` and `band` are 0."""
+    (`embedding_dim` 0) holds no vector and gets none. `namespace`, `version`, `hidden`,
+    `set_id` and `labels` are the SQL expressions of the copied row's own; `cid` and
+    `band` are 0."""
     return _INSERT + keyed_copy_sql(
-        f"k.org, {namespace}, k.embedding_model, 0, 0, 0, k.source_uri, k.chunk_idx, "
-        f"{version}, k.flag, k.agent, k.user_id, k.session_id, k.label_set_id, "
-        f"k.reach_removed, c.embed_input_sha256, c.embedding, {_STAMPS}",
+        f"k.org, {namespace}, k.embedding_model, {set_id}, 0, 0, k.source_uri, k.chunk_idx, "
+        f"{version}, k.flag, k.agent, k.user_id, k.session_id, {labels}, "
+        f"c.embed_input_sha256, c.embedding, {_STAMPS}",
         f"SELECT {_PICKED}, {hidden} AS flag FROM loom.chunks "
         f"WHERE org = {{org:String}} AND {pick} AND embedding_dim > 0",
         namespace="{ns:String}",
@@ -105,24 +118,32 @@ def _revision_copy(*, namespace: str, version: str, hidden: str, pick: str, addr
 
 
 # The copy rows of the chunks `chunks.copy_revision` copies into `{to_ns:String}` at
-# `{to_v:UInt64}`, and of a re-flag's, whose hidden flag is its flags' (`FLAGGED_HIDDEN`).
+# `{to_v:UInt64}`, of a re-flag's, whose hidden flag is its flags' (`FLAGGED_HIDDEN`),
+# and of a relabel's, whose label columns are the bound label's. A copy within its
+# namespace keeps its access set; one into another namespace takes set 0, which a
+# mirror's audit stamps.
 _REVISION = {
     "namespace": "{to_ns:String}",
     "version": "{to_v:UInt64}",
     "pick": f"source_uri = {{uri:String}} AND {REVISION_PICK}",
     "addresses": "c.source_uri = {uri:String}",
+    "set_id": "if({to_ns:String} = {ns:String}, c.set_id, 0)",
 }
 COPY_REVISION: Final = _revision_copy(**_REVISION, hidden="hidden")
 COPY_REVISION_FLAGGED: Final = _revision_copy(**_REVISION, hidden=FLAGGED_HIDDEN)
+COPY_REVISION_RELABELLED: Final = _revision_copy(
+    **_REVISION, hidden="hidden", labels="{l_set:UInt64}, {l_removed:Array(String)}"
+)
 
 # The copy rows of the chunks `chunks.copy_revisions` copies, in place, each at its
-# document's new version.
+# document's new version and in its access set.
 COPY_REVISIONS: Final = _revision_copy(
     namespace="{ns:String}",
     version="{to_vs:Array(UInt64)}[indexOf({uris:Array(String)}, k.source_uri)]",
     hidden="hidden",
     pick=f"namespace = {{ns:String}} AND {MOVED_SQL}",
     addresses="c.source_uri IN {uris:Array(String)}",
+    set_id="c.set_id",
 )
 
 
@@ -141,25 +162,35 @@ async def copy_revision_rows(
     to_namespace: str,
     to_version: int,
     stamp: tuple[int, int, int],
+    created_at: datetime,
     flags: ChunkFlags | None = None,
+    labels: tuple[int, Sequence[str]] | None = None,
     ch: _CHClient | None = None,
 ) -> None:
     """The copy rows of the chunks `chunks.copy_revision` copies into `to_namespace` at
-    `to_version`, with the target's retention `stamp`."""
+    `to_version`, with the target's retention `stamp` and the copies' `created_at`:
+    re-flagged with `flags`, or relabelled with `labels` (a label set id and removal
+    entries), as the chunks are."""
+    if flags is not None and labels is not None:
+        raise ValueError("a revision copy re-flags or relabels, not both")
+    params = revision_params(
+        org,
+        namespace,
+        source_uri,
+        revision=revision,
+        upto_version=upto_version,
+        to_namespace=to_namespace,
+        to_version=to_version,
+        stamp=stamp,
+        created_at=created_at,
+        flags=flags,
+    )
+    statement = COPY_REVISION if flags is None else COPY_REVISION_FLAGGED
+    if labels is not None:
+        statement = COPY_REVISION_RELABELLED
+        params |= {"l_set": labels[0], "l_removed": list(labels[1])}
     await (ch or _default_client()).execute(
-        COPY_REVISION if flags is None else COPY_REVISION_FLAGGED,
-        params=revision_params(
-            org,
-            namespace,
-            source_uri,
-            revision=revision,
-            upto_version=upto_version,
-            to_namespace=to_namespace,
-            to_version=to_version,
-            stamp=stamp,
-            flags=flags,
-        ),
-        settings=committed_insert_settings(),
+        statement, params=params, settings=committed_insert_settings()
     )
 
 
@@ -169,24 +200,25 @@ async def copy_revisions_rows(
     moves: Sequence[RevisionMove],
     *,
     stamp: tuple[int, int, int],
+    created_at: datetime,
     ch: _CHClient | None = None,
 ) -> None:
-    """The copy rows of the chunks `chunks.copy_revisions` copies: one statement for
-    every list of moves one set of parameters carries."""
+    """The copy rows of the chunks `chunks.copy_revisions` copies, with its `stamp` and
+    `created_at`: one statement for every list of moves one set of parameters carries."""
     client = ch or _default_client()
     for part in moves_parts(moves):
         await client.execute(
             COPY_REVISIONS,
-            params=moves_revision_params(org, namespace, part, stamp),
+            params=moves_revision_params(org, namespace, part, stamp, created_at),
             settings=committed_insert_settings(),
         )
 
 
 # --- The reads that take a chunk's vector from the copy ---
 
-# Each read takes the vectors of the namespaces it reads from their copies, which hold
-# every one (`vector_copy_state`), and a derived shadow's, which has no copy, from
-# `loom.chunks`.
+# Each read takes the vectors of the namespaces it reads from their copies, which are
+# complete (`server/knowledge/domain/vector_copy.py` says when a copy is), and a derived
+# shadow's, which has no copy, from `loom.chunks`.
 
 # `vectors_by_input`'s statements. By address: the write's own addresses, sent as the
 # external table `listed`, with the digests as `wanted`. The probe: the digests bound as a
@@ -312,17 +344,18 @@ async def distances(
     keys: Sequence[VersionKey],
     *,
     ch: _Reads | None = None,
+    at_once: int,
 ) -> dict[VersionKey, float]:
     """The exact cosine distance from `query` of each of `keys` the copy holds, read from
-    its copy row: `KEYED_BATCH` keys a statement, as a keyed read of the chunks binds. A
-    key with no copy row has no entry. The caller reads the keys under its own scope: this
-    reads only their vectors."""
+    its copy row: `KEYED_BATCH` keys a statement, as a keyed read of the chunks binds, the
+    statements `at_once` at a time, as the caller's own row read sends its. A key with no
+    copy row has no entry. The caller reads the keys under its own scope: this reads only
+    their vectors."""
     client = ch or _default_client()
     wanted = sorted(set(keys))
-    found: dict[VersionKey, float] = {}
-    for at in range(0, len(wanted), KEYED_BATCH):
-        batch = wanted[at : at + KEYED_BATCH]
-        rows = await client.query_all(
+    batches = [wanted[at : at + KEYED_BATCH] for at in range(0, len(wanted), KEYED_BATCH)]
+    reads = [
+        client.query_all(
             _DISTANCES,
             params={
                 "org": org,
@@ -333,6 +366,10 @@ async def distances(
                 "keys": batch,
             },
         )
+        for batch in batches
+    ]
+    found: dict[VersionKey, float] = {}
+    for rows in await bounded_gather(at_once, reads):
         found.update((version_key(r), float(r["distance"])) for r in rows)
     return found
 
@@ -785,9 +822,10 @@ async def chunk_rows(org: str, namespace: str, *, model: str, ch: _CHClient | No
 
 
 async def copy_namespaces(*, model: str, ch: _CHClient | None = None) -> dict[tuple[str, str], int]:
-    """The live chunk rows of `model` that carry a vector, of every (org, namespace)
-    that holds one (`vi.COPY_NAMESPACES`). A read of the whole deployment, given as long
-    as a fill statement."""
+    """The chunk rows of `model` whose write carried a vector and that no erasure
+    stamped, a retired version's too, of every (org, namespace) but a derived shadow that
+    holds one (`vi.COPY_NAMESPACES`). A read of the whole deployment, given as long as a
+    fill statement."""
     with statement_timeout(FILL_SECONDS):
         rows = await (ch or _default_client()).query_all(
             COPY_NAMESPACES,
@@ -1021,6 +1059,44 @@ async def candidates(
     )
     with statement_timeout(seconds):
         return await (ch or _default_client()).query_all(sql, params=params)
+
+
+# A mirror search's read of the reader's access sets (`access_sets.reader_sets`): the
+# (mirror, set id) key ranges, which a typed tuple parameter keeps a key condition, and
+# the copies of the sources the search reads, by the source id each mirrored address ends
+# with (`sources.mirror_uri`).
+_SET_RANGES = "(namespace, set_id) IN {set_ranges:Array(Tuple(String, UInt64))}"
+_OF_SOURCES = "splitByChar('#', source_uri)[-1] IN {source_ids:Array(String)}"
+
+
+async def set_candidates(
+    where: list[str],
+    params: dict[str, Any],
+    *,
+    ranges: Sequence[tuple[str, int]],
+    source_ids: Sequence[str],
+    count: int,
+    ch: _Reads | None = None,
+) -> list[dict[str, Any]]:
+    """The `count` copy rows of a mirror search's scope `where` nearest the query, of the
+    access set key `ranges` and of the sources `source_ids`, codes first, each with its
+    key and distance. `where` is the search's scope over the copy rows
+    (`search._common_where`), the label condition among its terms, and `params` binds it
+    and the query's vector `q`. The ranges only prune: the per-row check decides."""
+    terms = [*where, _SET_RANGES, _OF_SOURCES]
+    sql = (
+        "SELECT namespace, source_uri, chunk_idx, doc_version, "
+        f"cosineDistance(embedding, {{q:Array(Float32)}}) AS distance FROM {COPY_TABLE} "
+        f"WHERE {' AND '.join(terms)} ORDER BY distance ASC LIMIT {{n:UInt32}} "
+        f"{vector_search_settings(limit=count, table=COPY_TABLE)}"
+    )
+    bound = {
+        **params,
+        "set_ranges": [(ns, int(s)) for ns, s in ranges],
+        "source_ids": sorted(set(source_ids)),
+        "n": count,
+    }
+    return await (ch or _default_client()).query_all(sql, params=bound)
 
 
 # --- The upkeep of a clustered copy: an erasure's re-centre and a split ---

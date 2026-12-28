@@ -139,14 +139,14 @@ class _ProcedureMatch(BaseModel):
     # _procedure_status.
     status: ProcedureStatus = "authored"
     # {at, strikes, reason} when the procedure is struck out.
-    quarantined: dict[str, Any] | None = None
+    quarantined: Annotated[dict[str, Any] | None, CONTENT] = None
     # Steps evolve flagged as disproportionately on failed runs: read as
     # pitfalls for this procedure, not as steps to skip.
     fail_prone_steps: Annotated[list[str], CONTENT] = Field(default_factory=list)
     revision: int = 1
     # Topologies the acceptance gate reverted (digest, reason, before/after
     # success). An agent proposing an edit should not re-propose one of these.
-    rejected_revisions: list[dict[str, Any]] = Field(default_factory=list)
+    rejected_revisions: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     # Share of the caller's `recent_tools` this procedure's action nodes
     # cover (0..1), and the fused ranking score similarity + boost*overlap.
     tool_overlap: float = 0.0
@@ -159,12 +159,18 @@ class _ProcedureMatch(BaseModel):
     # name); None when no goal was given or the row has no key vector.
     goal_similarity: float | None = None
     # {total, ok} for the calling agent (when it is a named agent) and per
-    # agent, folded from the ledger on evolve.
+    # agent, folded from the ledger on evolve. Per agent, a match of a copied row
+    # (`source_class` `imported` or `external`) holds the calling agent's entry alone.
     for_agent: dict[str, int] = Field(default_factory=dict)
     run_stats_by_agent: dict[str, dict[str, int]] = Field(default_factory=dict)
     # Who wrote the procedure (`human:<subject>` / `process:<subject>`); "" when unrecorded.
     # context.pack and memory.stack auto-inject only the caller's own.
     actor: str = ""
+    # Provenance class of the memory row the body was read from: asserted | extracted |
+    # observed | derived | imported | external, and `imported` for a row that stores no
+    # class or one this build does not know (`provenance.fenced_class`), so the prompt
+    # fence reads its text as copied.
+    source_class: str = ""
 
 
 class ProcedureMatchOutput(AudienceEcho):
@@ -206,10 +212,17 @@ class _ProcedureSummary(BaseModel):
     tags: Annotated[list[str], CONTENT]
     memory_key: str
     created_at: datetime
+    # Provenance class of the memory row the name, situation and tags were read from, the
+    # listed row for a procedure whose body the list does not read and the strictest of
+    # the two for tags read from the listed row beside a body: asserted | extracted |
+    # observed | derived | imported | external, and `imported` for a row that stores no
+    # class or one this build does not know (`provenance.fenced_class`), so the prompt
+    # fence reads its text as copied.
+    source_class: str = ""
 
 
 class ProcedureListOutput(AudienceEcho):
-    # The namespace's procedures (name, situation, tags, key, creation time).
+    # The namespace's procedures (name, situation, tags, key, creation time, class).
     procedures: list[_ProcedureSummary]
 
 
@@ -332,7 +345,7 @@ class ProcedureEvolveOutput(AudienceEcho):
     # Transitions are "src -> dst" node ids.
     fail_prone_steps: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # Transitions disproportionately on failed runs, as `src -> dst` node ids.
-    fail_prone_transitions: list[str] = Field(default_factory=list)
+    fail_prone_transitions: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # The procedure's folded `{total, ok}` after this call.
     run_stats: dict[str, int] = Field(default_factory=dict)
     # Consecutive failed runs at the end of the trace log, and whether the
@@ -344,6 +357,11 @@ class ProcedureEvolveOutput(AudienceEcho):
     # consecutive runs whose first succeeded, how many of their seconds did,
     # and the rate. A stable procedure reproduces its successes.
     retention: dict[str, float] = Field(default_factory=dict)
+    # Provenance class of the memory row this call read the steps from: asserted |
+    # extracted | observed | derived | imported | external, and `imported` for a row that
+    # stores none or one this build does not know. The prompt fence reads the text beside
+    # a copied class as copied.
+    source_class: str = ""
 
 
 class ProcedureReviseInput(PerItemInput, AudienceInput):
@@ -390,6 +408,11 @@ class ProcedureReviseOutput(AudienceEcho):
     # `opened` (a revision under test), `superseded` (it replaced one under test) or
     # `withdrawn` (the accepted graph was proposed again: nothing is under test).
     outcome: Literal["opened", "superseded", "withdrawn"] = "opened"
+    # Provenance class of the memory row this call read and wrote over: asserted |
+    # extracted | observed | derived | imported | external, and `imported` for a row that
+    # stores none or one this build does not know. The prompt fence reads the steps beside
+    # a copied class as copied.
+    source_class: str = ""
 
 
 class ProcedureForkInput(PerItemInput, AudienceInput):
@@ -429,6 +452,12 @@ class ProcedureForkOutput(AudienceEcho):
     # Lineage: source org, namespace, key, revision, digest, template flag, run stats,
     # who forked it, why, and when.
     forked_from: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
+    # Provenance class of the name and steps: `imported`, or `external` for a source read
+    # as `external`, for a copy into another namespace than its source's; inside one
+    # namespace the class of the source's memory row. A source row that stores no class,
+    # or one this build does not know, is read as `imported`. The prompt fence reads the
+    # text beside a copied class as copied.
+    source_class: str = ""
 
 
 class ProcedureLocateInput(ReplyResume, PerItemInput, AudienceInput):
@@ -466,11 +495,13 @@ class ProcedureLocateOutput(AudienceEcho):
     matched: bool
     # The node the agent is at; `None` when not matched.
     active: Annotated[dict[str, Any] | None, CONTENT] = None
-    # hops[0] = one step ahead, hops[1] = two ahead, ... (dead ends omitted).
+    # hops[0] = one step ahead, hops[1] = two ahead, ... (dead ends omitted); at most
+    # 1024 transitions in all, the first of a stored graph that holds more.
     hops: Annotated[list[list[dict[str, Any]]], CONTENT] = Field(default_factory=list)
-    # When not matched: node ids with no incoming edge, where the procedure starts.
+    # When not matched: node ids with no incoming edge, where the procedure starts; at
+    # most 256.
     entry_nodes: list[str] = Field(default_factory=list)
-    # Next node ids along the proven path from the active node.
+    # Next node ids along the proven path from the active node; at most 256.
     dominant_next: list[str] = Field(default_factory=list)
     # Trajectory window: visits per node in this run, whether the active node
     # is being revisited, and the untaken exits from it.
@@ -488,3 +519,7 @@ class ProcedureLocateOutput(AudienceEcho):
     run_stats: dict[str, int] = Field(default_factory=dict)
     # `{total, ok}` for the calling agent; empty for `*`, `-` or no runs.
     for_agent: dict[str, int] = Field(default_factory=dict)
+    # Provenance class of the procedure's memory row: asserted | extracted | observed |
+    # derived | imported | external, and `imported` for a row that stores none or one this
+    # build does not know. The prompt fence reads the text beside a copied class as copied.
+    source_class: str = ""

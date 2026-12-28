@@ -499,23 +499,25 @@ async def _pages(
 _IDEMPOTENCY = (
     "SELECT idempotency_key, org, subject, body_hash, toString(operation) AS operation, "
     "status_code, response_body, response_headers, created_at, expires_at, row_namespace, "
-    "handler_checks, served_namespaces, served_items FROM loom.idempotency FINAL "
+    "handler_checks, served_namespaces, served_items, touched_labelled "
+    "FROM loom.idempotency FINAL "
     "WHERE expires_at > now()"
 )
 # A done answer as `idempotency._pg_store` leaves it: a claim's lease and a committed
 # answer's revisions keep their defaults. Each answer's served namespaces travel as one
-# JSON array, since `unnest` takes no array of lists of different lengths, and its served
-# items as the JSON `_pg_store` writes.
+# JSON array, since `unnest` takes no array of lists of different lengths, its served
+# items as the JSON `_pg_store` writes, and whether it touched a labelled row as true or
+# null, as `_pg_store` writes it.
 _IDEMPOTENCY_INSERT = (
     "INSERT INTO loom.idempotency (org, key_hash, subject, operation, request_digest, state, "
     "status_code, response_body, response_headers, created_at, expires_at, row_namespace, "
-    "handler_checks, served_namespaces, served_items) SELECT o, k, s, op, d, 'done', c, "
-    "b::jsonb, h::jsonb, ca, ea, rn, hc::jsonb, (SELECT array_agg(n ORDER BY i) FROM "
-    "jsonb_array_elements_text(sn::jsonb) WITH ORDINALITY AS e(n, i)), si::jsonb "
+    "handler_checks, served_namespaces, served_items, touched_labelled) SELECT o, k, s, op, "
+    "d, 'done', c, b::jsonb, h::jsonb, ca, ea, rn, hc::jsonb, (SELECT array_agg(n ORDER BY "
+    "i) FROM jsonb_array_elements_text(sn::jsonb) WITH ORDINALITY AS e(n, i)), si::jsonb, tl "
     "FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], "
     "$6::integer[], $7::text[], $8::text[], $9::timestamptz[], $10::timestamptz[], "
-    "$11::text[], $12::text[], $13::text[], $14::text[]) "
-    "AS t(o, k, s, op, d, c, b, h, ca, ea, rn, hc, sn, si) ON CONFLICT DO NOTHING"
+    "$11::text[], $12::text[], $13::text[], $14::text[], $15::boolean[]) "
+    "AS t(o, k, s, op, d, c, b, h, ca, ea, rn, hc, sn, si, tl) ON CONFLICT DO NOTHING"
 )
 
 
@@ -541,7 +543,8 @@ async def _copy_idempotency(ch: Any, conn: Any) -> int:
     or items Postgres cannot store is left out, and a retry of its key runs the op again,
     as after an answer never stored. A decision read: the copy is what a retry
     replays, behind the roles its handler checked, and records the namespaces and the
-    mirrored documents it served."""
+    mirrored documents it served, and whether it touched a labelled row, so a resend after
+    the switch keeps no payload in the ledger as it would before it."""
     from server.core import pg
     from server.core.ch import decision_reads
     from server.core.datetimes import as_aware_utc
@@ -549,7 +552,7 @@ async def _copy_idempotency(ch: Any, conn: Any) -> int:
     n = 0
     with decision_reads():
         async for page in _pages(ch, _IDEMPOTENCY, (("idempotency_key", "String"),), {}):
-            out: list[list[Any]] = [[] for _ in range(14)]
+            out: list[list[Any]] = [[] for _ in range(15)]
             for r in page:
                 body = _json_or_none(str(r["response_body"] or ""))
                 headers = _json_or_none(str(r["response_headers"] or "{}")) or "{}"
@@ -577,6 +580,7 @@ async def _copy_idempotency(ch: Any, conn: Any) -> int:
                     json.dumps(checks) if checks else None,
                     json.dumps(served) if served else None,
                     json.dumps(items) if items else None,
+                    bool(r["touched_labelled"]) or None,
                 )
                 for col, v in zip(out, values, strict=True):
                     col.append(v)
@@ -605,10 +609,6 @@ _LEDGER_INSERT = (
 )
 
 
-def _json_list(items: Sequence[str] | None) -> str | None:
-    return None if items is None else json.dumps(list(items))
-
-
 async def _copy_ledger(ch: Any, conn: Any) -> int:
     """The erasure ledger's ended requests (completed or abandoned) the Postgres ledger
     keeps, in its shape (`pg_ledger._CH_ROWS`), with what a replay after a ClickHouse
@@ -618,10 +618,9 @@ async def _copy_ledger(ch: Any, conn: Any) -> int:
     from uuid import UUID
 
     from server.core.datetimes import as_aware_utc
-    from server.erasure.app.saga_steps import pinned_person_hashes
     from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX
     from server.erasure.store.ledger import LIVE_LEDGER
-    from server.erasure.store.pg_ledger import _CH_ROWS, _kept_detail
+    from server.erasure.store.pg_ledger import _CH_ROWS, _kept_detail, _pin_json
     from server.settings import settings
 
     select = (
@@ -647,7 +646,7 @@ async def _copy_ledger(ch: Any, conn: Any) -> int:
             [as_aware_utc(r["abandoned_at"]) for r in rows],
             [bool(r["mirror_marked"]) for r in rows],
             [_kept_detail(r) for r in rows],
-            [_json_list(pinned_person_hashes(r)) for r in rows],
+            [_pin_json(r) for r in rows],
         )
         n += len(rows)
     return n

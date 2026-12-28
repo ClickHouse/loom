@@ -1,15 +1,18 @@
 """A namespace's audience label comes from the reach settings it holds, the narrowest rule
 first; a lookup that fails labels every namespace `unknown`, never a wider audience; one
 reply costs one lookup per input, asked of its own namespaces, each read from its cache with
-no statement; a request
-keeps the label it gave first, in every task of it, and a lookup made ahead of its reads
-serves them; and the label is the namespace's, whoever reads."""
+no statement; a lookup reads the public's and everyone's reach at once; a request keeps the
+label it gave first, in every task of it; a lookup made ahead of its reads serves them, and
+one started beside a read and still running when the read ends is cancelled and dropped; and
+the label is the namespace's, whoever reads."""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
+from typing import Any
 
 import pytest
 
@@ -183,6 +186,34 @@ async def test_a_hundred_namespaces_cost_one_lookup_per_input(stub: _Reach) -> N
     assert stub.asked == [frozenset(names)] * 2
 
 
+async def test_one_lookup_derives_the_configured_code_entries_once(
+    stub: _Reach, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each namespace's classification reads the configured code entries, whose
+    derivation parses the configuration and reads every clone directory: a lookup of three
+    namespaces through the wired directory derives them once, not once a namespace."""
+    from server.auth import directory
+    from server.code.domain.index import repos
+    from server.identity.app.directory import IdentityDirectory
+
+    wired = IdentityDirectory()
+    monkeypatch.setattr(directory, "_directory", wired)
+    monkeypatch.setattr(stub, "config_classification", wired.config_classification)
+    derived: list[int] = []
+    parse = repos._configured_from_env
+
+    def configured_from_env(config: Any, errors: dict[str, str]) -> Any:
+        derived.append(1)
+        return parse(config, errors)
+
+    monkeypatch.setattr(repos, "_configured_from_env", configured_from_env)
+
+    labels = await al.audience_labels(ORG, ["team-a", "team-b", "team-c"])
+
+    assert set(labels.values()) == {DEFAULT_LABEL}
+    assert len(derived) == 1
+
+
 async def test_every_input_of_a_label_is_read_from_its_cache_alone(
     stub: _Reach, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -303,12 +334,8 @@ async def test_a_request_keeps_its_labels_under_private_work(stub: _Reach) -> No
     assert stub.calls["restricted_set"] == 1
 
 
-async def test_tasks_that_label_one_namespace_at_once_share_one_lookup(
-    stub: _Reach, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Two sections labelling the same namespace together: one lookup, whose label both
-    answer, and a section cancelled while it waits leaves the lookup to the other."""
-    request_work.begin()
+def _paused(stub: _Reach, monkeypatch: pytest.MonkeyPatch) -> tuple[asyncio.Event, asyncio.Event]:
+    """Hold each lookup in its first read until released: (started, release)."""
     started, release = asyncio.Event(), asyncio.Event()
     unpaused = stub.restricted_set
 
@@ -318,8 +345,18 @@ async def test_tasks_that_label_one_namespace_at_once_share_one_lookup(
         return await unpaused(org)
 
     monkeypatch.setattr(stub, "restricted_set", paused)
+    return started, release
+
+
+async def test_tasks_that_label_one_namespace_at_once_share_one_lookup(
+    stub: _Reach, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two sections labelling the same namespace together: one lookup, whose label both
+    answer, and a section cancelled while it waits leaves the lookup to the other."""
+    request_work.begin()
+    started, release = _paused(stub, monkeypatch)
     first = asyncio.create_task(al.audience_labels(ORG, ["team"]))
-    await started.wait()
+    await asyncio.wait_for(started.wait(), 1)
     second = asyncio.create_task(al.audience_labels(ORG, ["team", "handbook"]))
     third = asyncio.create_task(al.audience_label(ORG, "team"))
     await asyncio.sleep(0)
@@ -367,3 +404,168 @@ async def test_two_callers_of_one_namespace_see_one_label(
         {"all-hands": "internal", "team": "group:g"},
     ]
     assert stub.calls["restricted_set"] == 2
+
+
+async def test_the_public_and_everyone_reach_are_read_at_once(
+    stub: _Reach, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a lookup reads everyone's reach only once the public's is read: each read
+    here waits until the other has started."""
+    stub.public = frozenset({"handbook"})
+    stub.everyone = frozenset({"all-hands"})
+    asked: list[str] = []
+    both = asyncio.Event()
+    unpaused = stub.audience_reads
+
+    async def together(
+        org: str, namespaces: Iterable[str], audience: reach.Audience
+    ) -> frozenset[str]:
+        asked.append(audience.kind)
+        if len(asked) == 2:
+            both.set()
+        await both.wait()
+        return await unpaused(org, namespaces, audience)
+
+    monkeypatch.setattr(reach, "audience_reads", together)
+    labels = await asyncio.wait_for(al.audience_labels(ORG, ["handbook", "all-hands", "team"]), 1)
+    assert sorted(asked) == ["everyone", "public"]
+    assert labels == {"handbook": "public", "all-hands": "internal", "team": "members"}
+
+
+async def test_a_reach_read_that_fails_stops_the_other(
+    stub: _Reach, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the public's reach read failing leaves everyone's reading on: the lookup
+    labels every namespace `unknown`, and the other read has stopped when it answers."""
+    reading = asyncio.Event()
+    stopped: list[str] = []
+
+    async def reads(
+        org: str, namespaces: Iterable[str], audience: reach.Audience
+    ) -> frozenset[str]:
+        if audience.kind == "public":
+            await asyncio.wait_for(reading.wait(), 1)
+            raise ConnectionError("grants unread")
+        reading.set()
+        try:
+            await asyncio.sleep(60)
+        finally:
+            stopped.append(audience.kind)
+        return frozenset()
+
+    monkeypatch.setattr(reach, "audience_reads", reads)
+    with degradations.scoped():
+        labels = await asyncio.wait_for(al.audience_labels(ORG, ["handbook", "team"]), 1)
+    assert labels == dict.fromkeys(["handbook", "team"], UNKNOWN)
+    assert stopped == ["everyone"]
+
+
+async def test_a_lookup_beside_a_read_runs_while_it_reads_and_serves_its_labels(
+    stub: _Reach, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the lookup waits for the read to ask for a label, when the read looks
+    its namespace up a second time, or when the block drops the lookup it finished."""
+    request_work.begin()
+    started, release = _paused(stub, monkeypatch)
+    with al.looking_up(ORG, ["team"]):
+        await asyncio.wait_for(started.wait(), 1)  # while the read does its own work
+        release.set()
+        assert await al.audience_label(ORG, "team") == "members"
+    assert await al.audience_label(ORG, "team") == "members"
+    assert stub.calls["restricted_set"] == 1
+
+
+@pytest.mark.parametrize("ends", ["served_nothing", "raised", "cancelled"])
+async def test_a_lookup_still_running_when_its_block_ends_is_cancelled_and_dropped(
+    stub: _Reach, monkeypatch: pytest.MonkeyPatch, ends: str
+) -> None:
+    """Fails when a read that served nothing to label, failed or was cancelled leaves its
+    lookup reading on, or leaves the cancelled lookup for a later label of the request."""
+    request_work.begin()
+    started, release = _paused(stub, monkeypatch)
+    parked = asyncio.Event()
+
+    async def read() -> None:
+        with al.looking_up(ORG, ["team"]):
+            await asyncio.wait_for(started.wait(), 1)
+            if ends == "raised":
+                raise RuntimeError("the read failed")
+            if ends == "cancelled":
+                parked.set()
+                await asyncio.Event().wait()
+
+    task = asyncio.create_task(read())
+    await asyncio.wait_for(started.wait(), 1)
+    if ends == "cancelled":
+        await asyncio.wait_for(parked.wait(), 1)
+        task.cancel()
+    with contextlib.suppress(RuntimeError, asyncio.CancelledError):
+        await task
+    lookups = request_work.audience_label_lookups()
+    assert (ORG, "team") not in lookups
+    release.set()
+    await asyncio.sleep(0)
+    assert stub.calls == {}  # the cancelled lookup read no further
+    assert await al.audience_label(ORG, "team") == "members"
+    assert stub.calls["restricted_set"] == 1
+
+
+async def test_a_block_leaves_running_a_lookup_another_read_started(
+    stub: _Reach, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a block ending cancels or drops the lookup a sibling read of the request
+    started and still waits on, also when the block asked for one more namespace."""
+    request_work.begin()
+    started, release = _paused(stub, monkeypatch)
+    sibling = asyncio.create_task(al.audience_label(ORG, "team"))
+    await asyncio.wait_for(started.wait(), 1)
+    lookups = request_work.audience_label_lookups()
+    held = lookups[(ORG, "team")]
+    with al.looking_up(ORG, ["team", "handbook"]):
+        pass
+    assert lookups.get((ORG, "team")) is held and (ORG, "handbook") not in lookups
+    release.set()
+    assert await sibling == "members"
+    assert stub.calls["restricted_set"] == 1
+
+
+async def test_a_lookup_beside_a_read_fails_as_a_direct_one_does(
+    stub: _Reach, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a lookup begun beside the read, failing on the label state, gives the
+    read anything but what a direct lookup gives: every namespace `unknown`, one note once
+    an answer serves it, never an empty map."""
+
+    async def unread(*args: object) -> None:
+        raise LabelStateUnavailable()
+
+    monkeypatch.setattr(namespace_labels, "labelled_names", unread)
+    served = []
+    for beside in (False, True):
+        request_work.begin()
+        ahead = al.looking_up(ORG, ["team", "handbook"]) if beside else contextlib.nullcontext()
+        with degradations.scoped(), ahead:
+            await asyncio.sleep(0)
+            assert ((ORG, "team") in request_work.audience_label_lookups()) is beside
+            labels = await al.audience_labels(ORG, ["team", "handbook"])
+            served.append((labels, degradations.current()))
+    assert served[0] == served[1]
+    assert served[1][0] == {"team": UNKNOWN, "handbook": UNKNOWN}
+    assert len(served[1][1]) == 1
+
+
+async def test_a_lookup_beside_a_read_is_kept_under_private_work(stub: _Reach) -> None:
+    """A marked search renders under private work, where the request's lookups are still
+    kept: the lookup begun there serves the read's labels."""
+    request_work.begin()
+    with private_work(), al.looking_up(ORG, ["team"]):
+        await asyncio.sleep(0)
+        assert stub.calls["restricted_set"] == 1
+        assert await al.audience_label(ORG, "team") == "members"
+    assert stub.calls["restricted_set"] == 1
+
+
+async def test_outside_a_request_a_block_starts_no_lookup(stub: _Reach) -> None:
+    with request_work.bind(None), al.looking_up(ORG, ["team"]):
+        await asyncio.sleep(0)
+        assert stub.calls == {}

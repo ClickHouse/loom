@@ -484,6 +484,24 @@ def test_phrase_route_serves_three_pr_rows_without_anchoring_by_default() -> Non
     assert [u.unit_id for u in res.units] == ["a", "c", "b"]
 
 
+@pytest.mark.parametrize("budget", [20, 100])
+def test_abstaining_preview_keeps_the_route_without_budgeting_for_hidden_history(budget):
+    repo = _SearchRepo()
+    with (
+        patch.object(repo, "lexical_search_chunks", return_value=[]),
+        patch.object(repo, "vector_search_chunks", return_value=[]),
+    ):
+        res = _search(
+            repo,
+            "why was the buffer drain changed",
+            route_setting="on",
+            bodies="preview",
+            token_budget=budget,
+        )
+    assert res.abstain and res.route == "history_phrase"
+    assert res.tokens_returned == 0 and res.history == {}
+
+
 def test_section_budget_is_reserved_before_bodies_and_the_ceiling_holds() -> None:
     repo = _SearchRepo()
     res = _search(repo, "what fixed issue 117585", route_setting="number")

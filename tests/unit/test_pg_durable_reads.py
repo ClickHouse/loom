@@ -63,10 +63,12 @@ _NOT_READS = {
         "encode_payload", "decode_payload", "publish_rows", "lock_keys", "purge_records",
         "purge_writer_heads", "close", "closed_now", "write", "write_anonymous", "retire",
     },
-    # What Postgres can store, and the boot's copy and the reconcile's repair, each in its
-    # own transaction, whose reads decide only that transaction's writes.
+    # What Postgres can store, and the boot's copy, the reconcile's repair and the
+    # relabel's store of a head's published label, each in its own transaction, whose
+    # reads decide only that transaction's writes.
     "records_copy": {
         "storable_head", "storable_field", "copy_heads", "copy_fields", "republish",
+        "store_published",
     },
 }  # fmt: skip
 
@@ -94,6 +96,8 @@ _CALLERS = {
     "gauge; sends nothing",
     "server/memory/workers/pg_retention_sweep.py": "reads a sweep's backlog age for a gauge; "
     "sends nothing",
+    "server/memory/workers/record_relabel.py": "Postgres's clock stamps the relabel's start "
+    "and dates a beat it compares; sends nothing",
     "server/knowledge/app/ingest_jobs.py": "a job's status to the caller and the worker's "
     "queue, and the versions knowledge.inspect reads (sends nothing); a job reaches "
     "ClickHouse only from its own save",
@@ -107,6 +111,9 @@ _CALLERS = {
     "server/knowledge/app/restore_reconcile.py": "the reconcile's heads, held sources and "
     "lost dataset sources decide holds and print commands; a held head reaches ClickHouse "
     "through a claim",
+    "server/knowledge/app/pg_delivery.py": "reads a claimed delivery's key again to open "
+    "the row its claim locked, which is all it sends: the rotation that sealed that row "
+    "committed before the claim did",
     "server/knowledge/app/pg_serving.py": "filters what a knowledge search serves; sends nothing",
     "server/knowledge/app/texts_boot.py": "the upgrade's copy step pages the heads by key; "
     "each page's copy and strip run in their own transaction; sends nothing",
@@ -138,7 +145,8 @@ _CALLERS = {
     "server/memory/app/conflicts.py": "refuses a write before its commit",
     "server/memory/app/decision_purge.py": "a decision purge deletes in Postgres before "
     "ClickHouse and sends ClickHouse only deletes; a head its residue check reads keeps "
-    "its key unconfirmed for a later pass",
+    "its key unconfirmed for a later pass; a people-tag clear writes over the heads it "
+    "read, and a head written since answers a contention",
     "server/memory/app/derived_erasure.py": "the heads a person erasure judges decide its "
     "tombstones and redactions, which commit; its residue check counts what a key still "
     "holds and sends nothing",
@@ -162,15 +170,13 @@ _CALLERS = {
     "server/memory/app/pg_delivery.py": "a head that is not the claimed revision is read again "
     "durably, and the document built or settled from that read; the owed audit read only "
     "holds the audit verifier back and sends nothing",
-    "server/memory/app/proposals_ops.py": "the barrier only holds memory.proposals until "
-    "ClickHouse has the queue's rows and refuses it while a delivery is parked; a list to "
-    "the caller, sends nothing",
-    "server/memory/app/records.py": "the heads `memory.record.query` serves (sends nothing); "
-    "a record rewrite's Postgres step only leaves records out of its ClickHouse insert, whose "
-    "rows were read from ClickHouse, and commits the head it rewrites first",
-    "server/memory/app/records_boot.py": "the reconcile's heads are sent again, and the "
-    "records no head holds closed, only through its own commit, which reads the keys' heads "
-    "again under their locks",
+    "server/memory/app/records.py": "the heads `memory.record.query` serves (sends "
+    "nothing); a record rewrite's Postgres step only leaves records out of its ClickHouse "
+    "insert, whose rows were read from ClickHouse, and commits the head it rewrites first",
+    "server/memory/app/records_boot.py": "the reconcile's and the relabel's heads are sent "
+    "again, and the records no head holds closed, only through its own commit, which reads "
+    "the keys' heads again under their locks; the relabel stores a head's published label "
+    "only while the head is still the version read",
     "server/memory/app/restore_reconcile.py": "the redactions a reconcile runs again run "
     "through a commit",
     "server/memory/app/restore.py": "the outcome of the caller's own commit",
@@ -181,7 +187,9 @@ _CALLERS = {
     "server/memory/app/search/payload.py": "a search's usage rows to the caller; sends nothing",
     "server/memory/app/search/overlay.py": "documents a search scores in a ClickHouse read; "
     "stores nothing",
-    "server/memory/app/search/pg_validation.py": "filters what a search serves; sends nothing",
+    "server/memory/app/search/pg_validation.py": "filters what a search serves; "
+    "`admit_review_rows` only holds memory.proposals and memory.dedup_list until ClickHouse "
+    "has the queue's rows and refuses them while a delivery is parked; sends nothing",
     "server/memory/app/sensitivity_sweep.py": "closes facts only of a version ClickHouse holds",
     "server/memory/app/served_duplicates.py": "hides the duplicates a search pooled; sends nothing",
     "server/memory/app/snapshot_rows.py": "a snapshot to the caller; a restore commits",
@@ -217,6 +225,8 @@ _CALLERS = {
     "serve and feed the guidance on the answer, and send nothing; "
     "the pending heads of a proposal decision feed a write, which commits over the "
     "versions read",
+    "server/memory/store/record_query.py": "the records whose head hides them, which a "
+    "record history and a record query at a past time drop; sends nothing",
     "server/memory/store/records.py": "the heads of a key, of a decision and of a run to "
     "the caller; `live_writer_record` filters a request's read, which commits through "
     "`memory.set`",

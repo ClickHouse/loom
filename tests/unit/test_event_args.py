@@ -578,6 +578,21 @@ def test_a_worklist_counts_the_rows_it_listed_and_a_taxonomy_its_tags_and_entiti
     assert "out_served_n" not in read("namespace.summary", summary)
 
 
+def test_a_live_request_finds_only_the_calls_that_answered_rows() -> None:
+    from server.observability.event_args import project_result
+
+    calls = [
+        {"status": "ok", "row_count": 3},
+        {"status": "partial", "row_count": 1},
+        {"status": "ok", "row_count": 0},
+        {"status": "rate_limited", "row_count": 2},
+    ]
+    projected = project_result({"calls": calls}, op_name="live.query")
+    assert projected["out_hits"] == projected["out_served_n"] == "2"
+    refused = {"calls": [{"status": "refused", "row_count": None}]}
+    assert project_result(refused, op_name="live.query")["out_hits"] == "0"
+
+
 def test_a_worklist_answer_is_a_find_only_when_a_kind_holds_a_waiting_thing() -> None:
     from server.observability.event_args import project_result
 
@@ -631,13 +646,45 @@ def test_a_citation_check_records_its_verdict_and_reason_counts() -> None:
         verdict_counts={"found": 1, "not_in_cited_revision": 0, "unchecked": 3},
         reason_counts={"superseded": 2, "missing": 1},
         note="n",
+        state_counts={"resolved": 1, "unresolved": 1, "stale": 2, "quote_not_found": 0},
     )
     assert project_result(out, op_name="knowledge.citations.check") == {
         "out_verdict_counts": "unchecked=3,found=1,not_in_cited_revision=0",
         "out_reason_counts": "superseded=2,missing=1",
+        "out_state_counts": "stale=2,resolved=1,unresolved=1,quote_not_found=0",
     }
     all_found = out.model_copy(update={"reason_counts": {}})
     assert "out_reason_counts" not in project_result(all_found)
+    # The counts are kept on a row no check placed in a namespace too.
+    assert "out_state_counts" in project_result(out, names=False)
+
+
+def test_a_draft_check_keeps_its_counts_and_no_address() -> None:
+    """A draft is digested, and the citations found in it are not on the row: only the
+    counts of their states and reasons are."""
+    from server.knowledge.api.models_citations import (
+        KnowledgeCitationsCheckInput,
+        KnowledgeCitationsCheckOutput,
+        TextCitation,
+    )
+    from server.observability.event_args import project_result
+
+    raw = {"org": "acme", "namespace": "kb", "text": "See https://example.com/secret-page"}
+    row = project_args(raw, KnowledgeCitationsCheckInput)
+    assert row["text"].startswith("sha256:") and "secret" not in json.dumps(row)
+    cited = TextCitation(
+        kind="link", start=4, end=35, ref="https://example.com/secret-page", state="resolved"
+    )
+    out = KnowledgeCitationsCheckOutput(
+        citations=[],
+        verdict_counts={"found": 0, "not_in_cited_revision": 0, "unchecked": 0},
+        note="n",
+        state_counts={"resolved": 1, "unresolved": 0, "stale": 0, "quote_not_found": 0},
+        text_citations=[cited],
+    )
+    projected = project_result(out, op_name="knowledge.citations.check")
+    assert projected["out_state_counts"] == "resolved=1,quote_not_found=0,stale=0,unresolved=0"
+    assert "secret" not in json.dumps(projected)
 
 
 def test_instructions_plan_offer_args_kept() -> None:
@@ -898,6 +945,20 @@ def test_only_the_hits_a_reply_serves_reach_the_ledger() -> None:
     bag = rw.begin()
     _lowered("doc://unserved.md", "k")
     assert "out_marked_sections" not in request_work_columns(bag)
+
+
+def test_a_vector_leg_that_read_a_scan_for_a_cold_graph_reaches_the_ledger() -> None:
+    """Each reason once, comma-joined; a request with none names nothing, and a note
+    outside a request is dropped."""
+    bag = rw.begin()
+    assert "out_vector_fallback" not in request_work_columns(bag)
+    rw.note_vector_fallback("cold")
+    rw.note_vector_fallback("cold")
+    rw.note_vector_fallback("")
+    assert request_work_columns(bag)["out_vector_fallback"] == "cold"
+    for reason in ("a", "b", "c", "d"):
+        rw.note_vector_fallback(reason)
+    assert request_work_columns(bag)["out_vector_fallback"] == "cold,a,b,c"
 
 
 def test_the_ledger_names_how_an_idempotency_key_answered_the_call() -> None:

@@ -6,7 +6,7 @@ caller may take."""
 from __future__ import annotations
 
 import itertools
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import get_args
 
 import pytest
@@ -14,15 +14,22 @@ import pytest
 from server.erasure.domain.scopes import ERASED
 from server.knowledge.domain.removals import PRIVACY_CAUSES
 from server.memory.api.models_decision import DecisionReviewInput
+from server.memory.api.models_trust import RevisionField
 from server.memory.domain.lineage import LineageEdge
 from server.memory.domain.review_copy import PARTICIPANT_COPY, REFUSAL_COPY
 from server.memory.domain.review_state import (
     ADMIN_REQUIRED,
     AS_ADMIN,
     AS_AGENT,
+    BASE_ACTIONS,
+    CORRECTABLE_FIELDS,
+    MINED_ORIGINS,
     NO_PARTICIPANT_EMAILS,
     NOT_PARTICIPANT,
     PERSON_REQUIRED,
+    PROPOSED_REVISION_STALE,
+    REDERIVING,
+    REVIEW_ACTIONS,
     WRITER_REQUIRED,
     Projection,
     ReviewRecord,
@@ -448,6 +455,8 @@ def offered(
     emails: bool = True,
     origin: str = "meeting",
     records: list[ReviewRecord] | None = None,
+    proposed: bool = False,
+    stale: bool = False,
     **row: object,
 ) -> tuple[list[str], dict[str, str]]:
     return allowed_actions(
@@ -455,10 +464,12 @@ def offered(
         is_admin=is_admin,
         caller=caller,
         caller_participant=participant,
-        item_has_emails=emails,
+        item_has_participants=emails,
         origin=origin,
         row=facts(**row),
         records=records or [],
+        proposed=proposed,
+        stale=stale,
     )
 
 
@@ -473,22 +484,59 @@ def test_a_writer_confirms_corrects_and_marks_wrong_and_withdraws_once_confirmed
     )
 
 
-def test_a_viewer_who_took_part_confirms_a_discussion_decision_and_no_more() -> None:
+def test_a_viewer_who_took_part_confirms_a_mined_decision_and_no_more() -> None:
     refused = {"correct": WRITER_REQUIRED, "reject": WRITER_REQUIRED}
-    assert offered(participant=True) == (["confirm"], refused)
-    assert offered(participant=True, origin="chat") == (["confirm"], refused)
+    for origin in MINED_ORIGINS:
+        assert offered(participant=True, origin=origin) == (["confirm"], refused), origin
 
 
 def test_a_viewer_is_told_why_they_may_not_review() -> None:
     edits = {"correct": WRITER_REQUIRED, "reject": WRITER_REQUIRED}
     assert offered() == ([], {"confirm": NOT_PARTICIPANT, **edits})
     assert offered(emails=False) == ([], {"confirm": NO_PARTICIPANT_EMAILS, **edits})
-    for origin in ("document", "recorded"):
-        # A participant flag a read never sets outside meetings and chat changes nothing.
-        assert offered(origin=origin, participant=True) == (
-            [],
-            {"confirm": WRITER_REQUIRED, **edits},
-        )
+    # A participant flag a read never sets for a recorded decision changes nothing.
+    assert offered(origin="recorded", participant=True) == (
+        [],
+        {"confirm": WRITER_REQUIRED, **edits},
+    )
+
+
+def test_every_action_waits_while_the_remaining_sources_state_the_decision_again() -> None:
+    """A version being stated again from its remaining sources holds no text to review:
+    no caller, writer, admin or participant, may take any action on it until it ends."""
+    for caller, proposed in itertools.product((A, P, ""), (False, True)):
+        shown = REVIEW_ACTIONS if proposed else BASE_ACTIONS
+        assert offered(
+            caller=caller,
+            can_write=True,
+            is_admin=True,
+            participant=True,
+            proposed=proposed,
+            rederiving=True,
+        ) == ([], dict.fromkeys(shown, REDERIVING))
+
+
+def test_a_writer_accepts_or_declines_a_pending_revision_and_a_stale_one_only_declines() -> None:
+    assert offered(can_write=True, proposed=True) == (
+        ["confirm", "correct", "reject", "accept", "decline"],
+        {},
+    )
+    assert offered(can_write=True, proposed=True, stale=True) == (
+        ["confirm", "correct", "reject", "decline"],
+        {"accept": PROPOSED_REVISION_STALE},
+    )
+    refused = dict.fromkeys(("correct", "reject", "accept", "decline"), WRITER_REQUIRED)
+    assert offered(participant=True, proposed=True) == (["confirm"], refused)
+    # A decision marked wrong takes neither, and below writer the refusal still says so.
+    assert offered(can_write=True, proposed=True, status="rejected") == ([], {})
+    decide = dict.fromkeys(("accept", "decline"), WRITER_REQUIRED)
+    assert offered(participant=True, proposed=True, stale=True, status="rejected") == ([], decide)
+    assert offered(caller=P, can_write=True, proposed=True, status="rejected") == (
+        [],
+        dict.fromkeys(("withdraw", "accept", "decline"), PERSON_REQUIRED),
+    )
+    # No revision: neither is shown.
+    assert "accept" not in str(offered(can_write=True))
 
 
 def test_a_process_checks_as_a_writer_and_never_edits_marks_or_withdraws() -> None:
@@ -549,8 +597,8 @@ def test_no_actions_on_a_row_that_is_no_decision() -> None:
 
 
 def _every_offer() -> list[tuple[list[str], dict[str, str]]]:
-    """allowed_actions over every caller kind, role, participant flag, item, origin, status
-    and record set a read meets."""
+    """allowed_actions over every caller kind, role, participant flag, item, origin, status,
+    record set, proposed revision and re-derivation a read meets."""
     out = []
     for (
         can_write,
@@ -561,13 +609,15 @@ def _every_offer() -> list[tuple[list[str], dict[str, str]]]:
         origin,
         status,
         records,
+        (proposed, stale),
+        rederiving,
     ) in itertools.product(
         (False, True),
         (False, True),
         (A, P, ""),
         (False, True),
         (False, True),
-        ("meeting", "chat", "document", "recorded"),
+        ("meeting", "chat", "email", "document", "recorded"),
         ("active", "rejected"),
         (
             [],
@@ -576,6 +626,8 @@ def _every_offer() -> list[tuple[list[str], dict[str, str]]]:
             [rec("process_checked", P, 1)],
             [rec("reject", B, 1)],
         ),
+        ((False, False), (True, False), (True, True)),
+        (False, True),
     ):
         out.append(
             offered(
@@ -587,6 +639,9 @@ def _every_offer() -> list[tuple[list[str], dict[str, str]]]:
                 origin=origin,
                 records=records,
                 status=status,
+                proposed=proposed,
+                stale=stale,
+                rederiving=rederiving,
             )
         )
     return out
@@ -598,7 +653,7 @@ def test_only_actions_the_op_takes_are_offered_and_every_refusal_has_its_sentenc
     a sentence for a pair nothing returns (other than a refusal of a call with no person
     behind it, which the op makes for each action)."""
     takes = set(get_args(DecisionReviewInput.model_fields["action"].annotation))
-    assert takes == {"confirm", "correct", "reject", "withdraw"}
+    assert takes == {"confirm", "correct", "reject", "withdraw", "accept", "decline"}
     pairs = set()
     for actions, refusals in _every_offer():
         assert set(actions) | set(refusals) <= takes
@@ -729,13 +784,90 @@ def test_a_mark_refuses_live_and_kept_edges_and_never_one_with_a_privacy_cause()
 def test_unconfirmed_kind_names_a_discussion_decision_no_person_stands_behind() -> None:
     from server.memory.domain.review_state import unconfirmed_kind
 
-    assert unconfirmed_kind("meeting", "unconfirmed") == "meeting"
-    assert unconfirmed_kind("chat", "unconfirmed") == "chat"
+    for origin in MINED_ORIGINS:
+        assert unconfirmed_kind(origin, "unconfirmed") == origin
     for origin, state in (
         ("meeting", "confirmed"),
         ("chat", "corrected"),
+        ("email", "confirmed"),
         ("recorded", "unconfirmed"),
-        ("document", "unconfirmed"),
         ("", ""),
     ):
         assert unconfirmed_kind(origin, state) == "", (origin, state)
+
+
+def test_a_decision_names_its_review_kinds_in_their_order() -> None:
+    from server.memory.domain.review_state import REVIEW_KINDS, row_kinds
+
+    assert row_kinds(unconfirmed=True, lead=True, proposed=True, owner_inactive=True) == (
+        REVIEW_KINDS
+    )
+    assert row_kinds(unconfirmed=False, lead=True, proposed=False, owner_inactive=True) == (
+        "people_lead",
+        "owner_inactive",
+    )
+    assert row_kinds(unconfirmed=False, lead=False, proposed=False, owner_inactive=False) == ()
+
+
+def test_an_owner_or_decision_maker_no_person_confirmed_is_a_lead() -> None:
+    from server.memory.domain.decision_people import People, PersonRef
+    from server.memory.domain.review_state import people_lead
+
+    ann = PersonRef("Ann")
+    assert people_lead(People(owner=ann, owner_basis="field"))
+    assert people_lead(People(decision_maker=ann, decision_maker_basis="asserted"))
+    for basis in ("reviewed", "stated"):
+        assert not people_lead(People(owner=ann, owner_basis=basis))  # type: ignore[arg-type]
+    # A due date alone names no person to check.
+    assert not people_lead(People(due=date(2027, 1, 1), due_basis="field"))
+    assert not people_lead(None)
+
+
+def test_a_revision_names_the_fields_it_changes_as_display_text() -> None:
+    from server.memory.domain.review_state import revision_changes
+
+    current = {
+        "outcome": "Ship on Monday",
+        "reasoning": "Ready",
+        "alternatives": ["Wait"],
+        "owner": "Ann",
+        "decision_maker": "w",
+    }
+    proposed = {
+        "outcome": "Ship on Friday",
+        "reasoning": "Ready",
+        "alternatives": ["Wait", "Cancel"],
+        "owner": "Ben",
+        "due": "2027-01-15",
+        "decision_maker": "w",
+    }
+    assert revision_changes(current, proposed, writer_agent="w") == [
+        ("outcome", "Ship on Monday", "Ship on Friday"),
+        ("alternatives", "Wait", "Wait; Cancel"),
+        ("owner", "Ann", "Ben"),
+        ("due", "", "2027-01-15"),
+    ]
+    assert revision_changes(current, current, writer_agent="w") == []
+
+
+def test_a_revision_reads_stored_alternatives_as_the_list_it_proposes() -> None:
+    """Fails when the stored record's alternatives, one per line, read as none against a
+    proposal's list: an unchanged list would be served as a change, and one the proposal
+    drops as none."""
+    from server.memory.domain.review_state import revision_changes
+
+    current = {"outcome": "Ship on Monday", "alternatives": "Wait\nCancel"}
+
+    def changes(alternatives: list[str]) -> list[tuple[str, str, str]]:
+        proposed = {"outcome": "Ship on Monday", "alternatives": alternatives}
+        return revision_changes(current, proposed, writer_agent="w")
+
+    assert changes(["Wait", "Cancel"]) == []
+    assert changes(["Wait"]) == [("alternatives", "Wait; Cancel", "Wait")]
+    assert changes([]) == [("alternatives", "Wait; Cancel", "")]
+
+
+def test_a_revision_names_the_fields_a_correction_changes() -> None:
+    """Fails when the wire's field names and the fields a revision is compared over drift
+    apart as a correctable field is added."""
+    assert get_args(RevisionField) == CORRECTABLE_FIELDS

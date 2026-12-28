@@ -617,6 +617,39 @@ def test_a_deleted_head_past_the_horizon_is_held_and_a_live_one_follows_or_is_dr
     assert held == [{"a": 3}] and followed == [{"b": 3, "c": 3}]
 
 
+def test_past_the_horizon_the_heads_are_settled_a_page_at_a_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when every head of a namespace past the horizon goes to one hold or one follow,
+    or when the live heads are followed a key page at a time: deleted heads are held a page
+    at a time, and live ones, which a follow reads whole, a smaller page."""
+    from server.knowledge.app import restore_reconcile
+
+    held: list[list[str]] = []
+    followed: list[list[str]] = []
+
+    async def hold_tombstones(org: str, namespace: str, gone: dict[str, int]) -> int:
+        held.append(sorted(gone))
+        return len(gone)
+
+    async def follow_newest(
+        org: str, namespace: str, live: dict[str, int], ch: Any
+    ) -> tuple[set[str], set[str]]:
+        followed.append(sorted(live))
+        return set(live), set()
+
+    monkeypatch.setattr(pg_documents, "hold_tombstones", hold_tombstones)
+    monkeypatch.setattr(documents, "follow_newest", follow_newest)
+    monkeypatch.setattr(restore_reconcile, "FOLLOW_PAGE", 2)
+    gone = [f"kb://gone{i}.md" for i in range(4)]
+    live = [f"kb://live{i}.md" for i in range(5)]
+    past = [_uncovered(u, True) for u in gone] + [_uncovered(u, False) for u in live]
+    settled = asyncio.run(restore_reconcile.settle_past_horizon(past, None, page=3))
+    assert held == [gone[:3], gone[3:]]
+    assert followed == [live[:2], live[2:4], live[4:]]
+    assert settled == restore_reconcile.Settled(held=4, followed=5, dropped=0)
+
+
 def test_a_held_tombstone_blanks_every_text_column_and_keeps_the_heads_metadata() -> None:
     """Fails when a tombstone held past the restore horizon keeps a text column, or blanks
     a column its head keeps, such as the quoted pages' URLs and ranges."""
@@ -667,11 +700,56 @@ def test_after_a_postgres_restore_a_head_behind_clickhouse_follows_it(
     monkeypatch.setattr(documents, "follow_newest", follow_newest)
     monkeypatch.setattr(restore_reconcile, "purged_heads", purged_heads)
     found = asyncio.run(restore_reconcile.documents_ahead(after, ch, apply=apply))
-    assert found == (2 if apply else 1)
+    assert found == restore_reconcile.Ahead(followed=2 if apply else 1, dropped=0)
     assert moved == ([{"behind": 4, "owed": 4}] if apply else [])
     assert asked == ([] if apply else [[("o", "n", "behind"), ("o", "n", "owed")]])
     [statement] = ch.calls
     assert statement.params == {"since": 1_799_539_200_000_000_000}
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_after_a_postgres_restore_the_heads_are_read_a_page_of_sources_at_a_time(
+    monkeypatch: pytest.MonkeyPatch, apply: bool
+) -> None:
+    """Fails when every source a namespace changed past the point goes to one heads read or
+    one follow, or when the applied run leaves a head it dropped out of its counts: each
+    page of sources is read, and in the dry run checked for purged documents, on its own,
+    and the heads behind are followed a smaller page at a time. ClickHouse has lost the row
+    of one source by the time its head follows it."""
+    from server.knowledge.app import restore_reconcile
+
+    uris = [f"kb://{i}.md" for i in range(5)]
+    asked: list[list[str]] = []
+    followed: list[list[str]] = []
+    purged: list[list[Any]] = []
+
+    async def heads(org: str, namespace: str, read: Any, *, columns: Any) -> Any:
+        asked.append(list(read))
+        return {uri: pg_documents.Head({"version": 4}, owed=False) for uri in read}
+
+    async def follow_newest(
+        org: str, namespace: str, read: dict[str, int], c: Any
+    ) -> tuple[set[str], set[str]]:
+        followed.append(sorted(read))
+        return set(read) - {uris[1]}, set(read) & {uris[1]}
+
+    async def purged_heads(c: Any, keys: list[Any]) -> set[Any]:
+        purged.append(keys)
+        return set()
+
+    monkeypatch.setattr(pg_documents, "heads", heads)
+    monkeypatch.setattr(documents, "follow_newest", follow_newest)
+    monkeypatch.setattr(restore_reconcile, "purged_heads", purged_heads)
+    monkeypatch.setattr(restore_reconcile, "FOLLOW_PAGE", 2)
+    rows = [{"org": "o", "namespace": "n", "source_uri": u, "v": 9} for u in uris]
+    ch = RecordingCH().on("FROM loom.documents WHERE version >=", rows)
+    after = datetime(2027, 1, 10, tzinfo=UTC)
+    found = asyncio.run(restore_reconcile.documents_ahead(after, ch, apply=apply, page=3))
+    pages = [uris[:3], uris[3:]]
+    assert asked == pages
+    assert followed == ([uris[:2], uris[2:3], uris[3:]] if apply else [])
+    assert purged == ([] if apply else [[("o", "n", u) for u in page] for page in pages])
+    assert found == restore_reconcile.Ahead(followed=4 if apply else 5, dropped=int(apply))
 
 
 def test_a_delivery_keeps_the_text_its_head_leaves_out() -> None:

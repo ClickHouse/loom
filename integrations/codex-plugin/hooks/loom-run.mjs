@@ -3,7 +3,10 @@
 //
 //   UserPromptSubmit  → on the FIRST prompt of a session, run.begin with the
 //                       prompt as the goal (run_id = cc-<session_id>, or
-//                       the id the server answers instead). Under Claude
+//                       the id the server answers instead); a fork's names
+//                       the run of the session it was made from as
+//                       `parent_run`, so the reads that run recorded are
+//                       this run's too. Under Claude
 //                       Code loom-record's hook keeps the begin in the run
 //                       state and its detached process asks it here, so the
 //                       prompt does not wait for the answer.
@@ -70,6 +73,7 @@ import {
   keepRunBegin,
   lastAssistantText,
   markedBegin,
+  parentRunOf,
   readRecalledStash,
   readRunState,
   runLedgerEnabled,
@@ -206,10 +210,16 @@ async function main() {
       );
       const runId = res.status >= 200 && res.status < 300 && res.body ? res.body.run_id : "";
       if (typeof runId === "string" && runId) writeRunBegun(sessionId, runId);
-      // No answer: stamped anew, so one the prompt's own ask gets after this hook is
-      // dropped. It would mark begun a run that has no close to come. An answer that
-      // ask got during this wait is on disk already and stays: begun, it is closed below.
-      else if (readRunState(sessionId).at === state.at) writeJsonFile(sp, { ...state, at: Date.now() });
+      else {
+        // No answer: stamped anew, so one the prompt's own ask gets after this hook is
+        // dropped. It would mark begun a run that has no close to come. An answer that
+        // ask got during this wait is on disk already and stays: begun, it is closed
+        // below. `ended` says nothing asks this begin again until a resumed session's
+        // prompt does, so a session that keeps the connection cites no run of it
+        // (runCitation's `connection_run`).
+        const now = readRunState(sessionId);
+        if (!now.begun) writeJsonFile(sp, { ...now, at: Date.now(), ended: true });
+      }
       state = readRunState(sessionId);
     }
     if (!state.begun) {
@@ -279,6 +289,13 @@ function withoutRefused(body, res) {
   return rest;
 }
 
+/** Whether run.begin refused `parent_run` alone: a parent it does not find (not
+ *  begun, out of the caller's run family or past retention), or a link to itself
+ *  or past the longest chain. The begin goes again without it. */
+const parentRefused = (res) =>
+  res.status === 404 ||
+  (res.status === 422 && /parent_is_self|parent_chain_too_long/.test(JSON.stringify(res.body ?? "")));
+
 /** Ask the begin `kept` holds for the session of `payload`, the checkout's facts
  *  added unless the session is off (`view`); false when a later hook has written
  *  the run state meanwhile. */
@@ -288,20 +305,30 @@ async function begin(kept, payload, view, opts) {
   const sp = sessionStatePath("run", sessionId);
   const { at } = kept;
   const facts = view.off ? null : checkoutFacts(payload.cwd);
-  const body = { ...markedBegin(kept.body, view), ...facts };
-  const res = await postBoundedResult("run.begin", body, opts);
+  const parentRun = parentRunOf(sessionId);
+  let body = { ...markedBegin(kept.body, view), ...facts, ...(parentRun && { parent_run: parentRun }) };
+  let res = await postBoundedResult("run.begin", body, opts);
+  if (body.parent_run && parentRefused(res)) {
+    const { parent_run: _refused, ...alone } = body;
+    body = alone;
+    res = await postBoundedResult("run.begin", body, opts);
+  }
+  const runId = res.status >= 200 && res.status < 300 && res.body ? res.body.run_id : "";
+  const begun = typeof runId === "string" && runId;
+  // 408, 429 and a 2xx with no usable id may still have opened the run.
+  const transient = res.status === 408 || res.status === 429 || res.status >= 500 || res.status < 300;
+  // A refusal keeps the server's reason, which the notice of a write that could cite no
+  // run gives. Its library is loaded for a refusal alone: this script runs at every prompt.
+  const why = begun || transient ? "" : (await import("../lib/flush-job.mjs")).reasonOf(res);
   // A SessionEnd or a later prompt that came before the answer has written its own
   // state: marked begun now, a run SessionEnd closed would keep a resumed session's
   // next prompt from opening one.
   if (readRunState(sessionId).at !== at) return false;
-  const runId = res.status >= 200 && res.status < 300 && res.body ? res.body.run_id : "";
-  // 408, 429 and a 2xx with no usable id may still have opened the run.
-  const transient = res.status === 408 || res.status === 429 || res.status >= 500 || res.status < 300;
   // The begin's HEAD is where the session's commits start.
-  if (typeof runId === "string" && runId) writeRunBegun(sessionId, runId, { startHead: facts?.head_sha });
+  if (begun) writeRunBegun(sessionId, runId, { startHead: facts?.head_sha });
   else if (transient) writeJsonFile(sp, { attempted: true, body, at: Date.now() });
-  else if (kept.retry) writeJsonFile(sp, { refused: true, attempted: true, body, at: Date.now() });
-  else writeJsonFile(sp, { refused: true, at: Date.now() });
+  else if (kept.retry) writeJsonFile(sp, { refused: true, why, attempted: true, body, at: Date.now() });
+  else writeJsonFile(sp, { refused: true, why, at: Date.now() });
   return true;
 }
 

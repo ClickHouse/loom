@@ -7,7 +7,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../lib/errors";
-import type { CodeCoverage, CodeRepoSummary, CodeTextLanguage, MyNamespaceEntry } from "../api";
+import type { CodeCoverage, CodeRepoSummary, CodeTextLanguage, MyNamespaceEntry, WhoAmI } from "../api";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
 import { invalidateShared } from "../lib/sharedReads";
@@ -379,6 +379,63 @@ describe("HealthTab: Refresh now by role", () => {
     expect(refresh).toHaveAccessibleDescription("Your role on acme/app @ main is still loading.");
     await act(async () => answer([grant("admin")]));
     await waitFor(() => expect(refresh).not.toHaveAttribute("aria-disabled"));
+    refresh.click();
+    await waitFor(() => expect(codeRefresh).toHaveBeenCalled());
+  });
+
+  // An org or platform admin's token that names no `*`: its reach is its own, which covers
+  // no repository at the gate, and code.refresh is no op that administers access.
+  const reach = (role: string): WhoAmI => ({
+    authenticated: true,
+    subject: "a@example.com",
+    org: "dev",
+    roles: [role],
+    namespaces: [],
+    reads_org: true,
+  });
+
+  // Fails if Refresh now goes by the admin claim: it would be offered to a caller the
+  // server refuses.
+  it.each([
+    ["an org admin's own token", "ORG_ADMIN"],
+    ["a platform admin", "PLATFORM_ADMIN"],
+  ])("keeps Refresh now unavailable for %s with no grant on the repository, and sends nothing", async (_, role) => {
+    seed("admin");
+    useStore.setState({ whoami: reach(role), myNamespaces: Object.assign([], { token_roles_read: true }) });
+    render(<HealthTab id={{ org: "dev", namespace: "code-app" }} repo={REPO} />);
+    const refresh = await screen.findByRole("button", { name: "Refresh now" });
+    expect(refresh).toHaveAttribute("aria-disabled", "true");
+    expect(refresh).toHaveAccessibleDescription(
+      "Needs maintainer on acme/app @ main. A maintainer of it can grant that.",
+    );
+    refresh.click();
+    expect(codeRefresh).not.toHaveBeenCalled();
+  });
+
+  it("keeps Refresh now unavailable under that reach on a row the tab added, which answers no role", async () => {
+    seed("admin");
+    const added = { ...grant("jwt"), kind: "code" as const, added: true as const };
+    useStore.setState({ whoami: reach("ORG_ADMIN"), myNamespaces: Object.assign([added], { token_roles_read: true }) });
+    render(<HealthTab id={{ org: "dev", namespace: "code-app" }} repo={REPO} />);
+    const refresh = await screen.findByRole("button", { name: "Refresh now" });
+    expect(refresh).toHaveAccessibleDescription(
+      "Needs maintainer on acme/app @ main. A maintainer of it can grant that.",
+    );
+    refresh.click();
+    expect(codeRefresh).not.toHaveBeenCalled();
+  });
+
+  // Pins the other side: the same caller as a maintainer by grant refreshes; passes before
+  // this change.
+  it("refreshes for an org admin who is a maintainer of the repository by grant", async () => {
+    seed("admin");
+    useStore.setState({
+      whoami: reach("ORG_ADMIN"),
+      myNamespaces: Object.assign([grant("admin")], { token_roles_read: true }),
+    });
+    render(<HealthTab id={{ org: "dev", namespace: "code-app" }} repo={REPO} />);
+    const refresh = await screen.findByRole("button", { name: "Refresh now" });
+    expect(refresh).not.toHaveAttribute("aria-disabled");
     refresh.click();
     await waitFor(() => expect(codeRefresh).toHaveBeenCalled());
   });

@@ -32,14 +32,14 @@ from server.settings import settings
 PURPOSE = "knowledge_crawl.approval"
 _now = time.time
 _CLAIMS = TypeAdapter(AuthorizationClaims)
-# The claims a sealed approval holds: every claim but a bot's flags and `ceiling_bound`
-# (a strict bot's call for a person), which no flagged caller seals (`capture`). The frame
-# is the one a build without flags seals and reads, so either build loads the other's
-# approvals.
+# The claims a sealed approval holds: every claim but a bot's flags, the org_admin role a
+# `read_only` one holds at viewer, and `ceiling_bound` (a strict bot's call for a person),
+# which no flagged caller seals (`capture`). The frame is the one a build without flags
+# seals and reads, so either build loads the other's approvals.
 _CLAIM_FIELDS = frozenset(
     field.name
     for field in dataclasses.fields(AuthorizationClaims)
-    if field.name not in ("bot_flags", "ceiling_bound")
+    if field.name not in ("bot_flags", "org_admin_at_viewer", "ceiling_bound")
 )
 _SIGNING_FIELDS = frozenset(field.name for field in dataclasses.fields(SigningAuthority))
 

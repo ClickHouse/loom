@@ -28,7 +28,7 @@ from __future__ import annotations
 import functools
 import json
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from datetime import UTC, datetime
 from typing import Any, Final, cast, overload
 
@@ -40,6 +40,7 @@ from server.core.datetimes import utc_now as _now
 from server.core.errors import PreconditionFailedError
 from server.identity.app.request_scope import request_narrowed
 from server.identity.domain.read_scope import ReadFilters
+from server.memory.app.labels import NO_LINE, Line
 from server.operations.base import Role
 from server.tasks.api.models_task import (
     InboxPayload,
@@ -47,8 +48,9 @@ from server.tasks.api.models_task import (
     TaskEventPayload,
     TaskPayload,
 )
+from server.tasks.app import per_item
 from server.tasks.app import wakeups as task_wakeups
-from server.tasks.domain.questions import QUESTION_KIND
+from server.tasks.domain.questions import QUESTION_KIND, is_question
 from server.tasks.domain.reminders import REMINDER_KIND, REMINDER_SUBJECT, is_reminder
 from server.tasks.store import pg_task_outbox, pg_tasks
 from server.tasks.store import repo as repo
@@ -321,7 +323,12 @@ def _loads(text: Any, default: Any) -> Any:
         return default
 
 
-def _payload(row: TaskRow) -> TaskPayload:
+def _payload(row: TaskRow, admitted: Collection[int] = frozenset()) -> TaskPayload:
+    """The task as the request reads it: a line kept for another identity reads as the
+    placeholder, and a question's answer as `per_item.question_outcome` reads it with the
+    answer sets `admitted` (`per_item.admitted_answers`; none: an answer that names a set
+    reads as answered privately)."""
+    reason, outcome = per_item.task_text(row, _loads(row.get("outcome"), {}), admitted)
     return TaskPayload(
         task_id=str(row["task_id"]),
         org=row["org"],
@@ -331,7 +338,7 @@ def _payload(row: TaskRow) -> TaskPayload:
         priority=int(row["priority"]),
         disclosure=row["disclosure"],
         status=row["status"],
-        reason=row.get("reason") or "",
+        reason=reason,
         blocked_on=row.get("blocked_on") or "",
         not_before=row.get("not_before"),
         resume_at=row.get("resume_at"),
@@ -347,15 +354,18 @@ def _payload(row: TaskRow) -> TaskPayload:
         attempt=int(row.get("attempt") or 0),
         fence=int(row.get("fence") or 0),
         lease_until=row.get("lease_until"),
-        outcome=_loads(row.get("outcome"), {}),
+        outcome=outcome,
         last_actor=row.get("last_actor") or "",
         created_at=row["created_at"],
         updated_at=row["updated_at"],
         version=int(row["version"]),
+        kept_for_you=per_item.kept_for_you(row),
     )
 
 
 def _event_payload(row: TaskEventRow) -> TaskEventPayload:
+    """The event as the request reads it (`per_item.event_text`)."""
+    reason, note, patch = per_item.event_text(row, _loads(row.get("patch"), {}))
     return TaskEventPayload(
         seq=int(row["seq"]),
         task_id=str(row["task_id"]),
@@ -367,9 +377,9 @@ def _event_payload(row: TaskEventRow) -> TaskEventPayload:
         agent=row.get("agent") or "",
         fence=int(row.get("fence") or 0),
         version=int(row.get("version") or 0),
-        reason=row.get("reason") or "",
-        patch=_loads(row.get("patch"), {}),
-        note=row.get("note") or "",
+        reason=reason,
+        patch=patch,
+        note=note,
         ts=row["ts"],
     )
 
@@ -428,6 +438,10 @@ def _new_version(task: TaskRow, version: int, **changes: Any) -> TaskRow:
     row["task_id"] = str(row["task_id"])
     row["parent_task_id"] = str(row["parent_task_id"]) if row.get("parent_task_id") else None
     row["is_deleted"] = int(row.get("is_deleted") or 0)
+    # A new task, and a row read before its line existed, carry no line.
+    row["item_set_id"] = int(row.get("item_set_id") or 0)
+    row["kept_person"] = str(row.get("kept_person") or "")
+    row["readers"] = list(row.get("readers") or ())
     return cast(TaskRow, row)
 
 
@@ -442,6 +456,7 @@ async def _record(
     patch: dict[str, Any] | None = None,
     source_class: str = "",
     owned: tuple[str, int] | None = None,
+    line: Line = NO_LINE,
     **changes: Any,
 ) -> tuple[TaskRow, int]:
     """Apply ``changes`` as a new version row and log the transition. Returns
@@ -451,7 +466,8 @@ async def _record(
     Under the Postgres authority the UPDATE is guarded on the version ``task`` was read
     at or, for an owner's write, ``owned`` (the caller's agent and fence) on the lease
     as `_load_owned` checks it, and commits with the event's outbox row; a guard that
-    finds the task moved raises `TaskMoved`."""
+    finds the task moved raises `TaskMoved`. `line` is the event's own line: a write that
+    sets the row's passes it in ``changes`` too."""
     if pg.enabled():
         changes = _with_reason(task, reason, changes)
         async with pg_tasks.writing() as w:
@@ -484,6 +500,7 @@ async def _record(
                         note=note,
                         patch=patch,
                         source_class=source_class,
+                        line=line,
                     )
                 ],
             )
@@ -502,6 +519,7 @@ async def _record(
         note=note,
         patch=patch,
         source_class=source_class,
+        line=line,
     )
     return row, seq
 
@@ -537,6 +555,7 @@ async def _log_transition(
     note: str = "",
     patch: dict[str, Any] | None = None,
     source_class: str = "",
+    line: Line = NO_LINE,
 ) -> None:
     """The event for the move from ``task`` to the inserted ``row``, and the wakeups.
     ``source_class`` is set by a write Loom itself makes; a caller's transition leaves
@@ -553,6 +572,7 @@ async def _log_transition(
             note=note,
             patch=patch,
             source_class=source_class,
+            line=line,
         )
     )
     _wake(row)
@@ -570,8 +590,12 @@ def _event_row(
     note: str = "",
     patch: dict[str, Any] | None = None,
     source_class: str = "",
+    line: Line = NO_LINE,
 ) -> TaskEventRow:
-    """The event of a move from `from_status` to the written ``row``."""
+    """The event of a move from `from_status` to the written ``row``, with `line`'s
+    columns when it carries items (an event without leaves them to their defaults). A
+    question's event with no line of its own takes the row's, and every one its readers:
+    it is served to whom the question is."""
     event_row: TaskEventRow = {
         "org": row["org"],
         "inbox": row["inbox"],
@@ -593,6 +617,15 @@ def _event_row(
     }
     if source_class:
         event_row["source_class"] = source_class
+    if is_question(row):
+        if not line.item_set_id:
+            line = per_item.stored_line(row)
+        # Only a kept question's row carries readers; no other task kind has any.
+        if readers := list(row.get("readers") or ()):
+            event_row["readers"] = readers
+    if line.item_set_id:
+        event_row["item_set_id"] = line.item_set_id
+        event_row["kept_person"] = line.kept_person
     return event_row
 
 
@@ -695,7 +728,7 @@ async def _load_task(org: str, task_id: str) -> TaskRow:
     """The row a write starts from, or the missing-task answer: for an unknown id, and for
     a reminder or question the request may not read (`_hidden_by_scope`)."""
     task = await repo.fetch_task(org, task_id)
-    if task is None or _hidden_by_scope(task):
+    if task is None or _hidden_by_scope(task) or await per_item.left_out(org, task):
         raise _not_found()
     return task
 
@@ -745,7 +778,7 @@ async def _drop_lease(task: TaskRow) -> None:
 
 
 async def _readable(task: TaskRow) -> bool:
-    if _hidden_by_scope(task):
+    if _hidden_by_scope(task) or await per_item.left_out(task["org"], task):
         return False
     # The poster's way in needs no read, so the owner check, last, decides alone.
     if _is_poster(task, _caller_subject()):

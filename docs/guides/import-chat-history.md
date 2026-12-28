@@ -461,8 +461,10 @@ Ranking and the excerpt length are in
   and prints `N turn(s) not searchable by meaning (embed failed)` after its summary (and
   in the line of each session). A session or zip import, or a `.jsonl` file, embeds those
   turns when you run the same command again within the namespace's retention. A markdown
-  or JSON file goes through `conversation.append`, which does not embed a turn it
-  already stored.
+  or JSON file goes through `conversation.append`, which embeds each turn after its answer:
+  the repair worker retries a failed embed within
+  `LOOM_CONVERSATION_EMBED_REPAIR_WINDOW_SECONDS`, and the count names only the turns the
+  append answered `embed_failed`.
 - **Codex archived sessions are not read.** Codex moves an archived session out of
   `sessions/`; import one with `--file`.
 - **cursor-agent records no time per message.** Its turns start at the time the chat was

@@ -629,8 +629,9 @@ async def test_the_other_claims_of_a_mark_are_noted_as_served(namespace: dict[st
         hits = await _attach(_hit(A))
     finally:
         read_receipts._notes.reset(token)
-    assert list(notes) == [(MEMORY, "n", B)]
-    assert list(notes[(MEMORY, "n", B)]) == [3]
+    # With them, the hit at the version it serves, whose hash its head confirmed.
+    noted = {key: list(held) for (_, _, key), held in notes.items()}
+    assert noted == {A: [1], B: [3]}
     # The answer's receipt names the hit and the claim its mark carries, at its version.
     answer = MemorySearchInput(org="o", namespace="n", agent="bot", query="q")
     items = read_receipts._hit_items(hits, answer.namespace)
@@ -1283,6 +1284,20 @@ async def test_a_disputed_row_reads_what_its_search_hit_reads(namespace: dict[st
     assert "dispute_unknown" not in listed.reasons
     [other] = listed.model_dump()["definition_dispute"]["others"]
     assert (other["memory_key"], other["version"], other["source_class"]) == (B, 3, "imported")
+
+
+async def test_a_row_of_the_namespaces_derived_shadow_reads_what_the_targets_reads(
+    namespace: dict[str, Any],
+) -> None:
+    """Fails when a listing leaves a definition stored in the addressed namespace's derived
+    shadow, where a labelled write saves it, uncompared, as a row of another namespace."""
+    from server.core.naming import shadow_of
+
+    _put(namespace, (A, THIRTY))
+    _put(namespace, (B, NINETY), version=3, source_class="imported")
+    [target] = await _listed(_served(namespace, A))
+    [shadowed] = await _listed(_served(namespace, A, namespace=shadow_of("n")))
+    assert target.dispute == "unresolved" and dispute_fields(shadowed) == dispute_fields(target)
 
 
 async def test_a_row_with_declared_scopes_reads_none_and_carries_both_scopes(

@@ -99,6 +99,7 @@ def test_the_upsert_carries_every_field_of_the_page_s_copy(world: _Store) -> Non
         "labels": None,
         "derived_from_run": "",
         "derived_from_complete": False,
+        "per_item_outcome": "auto",
     }
     assert json.loads(world.states["wiki"]["detail"])["skipped_blocks"] == {"pdf": 1}
 
@@ -161,6 +162,7 @@ def test_the_turn_map_is_stored_at_the_document_s_key_and_reads_back(
         "turn_permalink": ["", ""],
         "turn_confidence": row["turn_confidence"],  # NaN, which equals nothing
         "turn_author_kind": ["person", "bot"],
+        "turn_kind": [],
         "low_confidence": [],
         "version": 7,
     }

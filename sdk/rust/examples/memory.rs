@@ -15,10 +15,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let key = format!("rust-example-{}-{suffix}", std::process::id());
     let value = format!("Rust SDK memory demo: {key}");
     let outcome: Result<(), Box<dyn Error>> = async {
+        // An empty `labels` declares content from outside Loom, which a bot's write that
+        // read nothing must do.
         let saved = client
             .set(
                 SetRequest::new(&key, value.clone())
                     .memory_type("semantic")
+                    .labels(Vec::<String>::new())
                     .wait_for_verdict(true), // answers once a search finds the memory
             )
             .await?;

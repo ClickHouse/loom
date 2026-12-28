@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from server.auth import namespace_labels, namespace_rows, sharing
+from server.auth import namespace_labels, namespace_rows, reach, sharing
 from server.auth.authz import check_authorized
 from server.auth.context import current_auth
 from server.auth.fail_closed import noting_failures
@@ -23,6 +23,7 @@ from server.core.errors import (
 )
 from server.core.listed_names import quoted_name, quoted_scope
 from server.core.naming import validate_namespace_name
+from server.core.per_item_scope import LIMIT_NAMES
 from server.core.principals import COLLECTION_PREFIX, PERSONAL_PREFIX
 from server.identity.api.models import NamespaceRegisterInput
 from server.identity.api.models_attribution import OptOutEntryOut
@@ -39,11 +40,15 @@ from server.identity.api.models_collections import (
 )
 from server.identity.api.models_labels import LabelSettingsOut
 from server.identity.app import (
+    answer_defaults,
     attribution_settings,
+    decision_categories,
     facet_grouping,
     label_settings,
     namespace_lifecycle,
+    per_item_limits,
     registration,
+    upload_mining,
 )
 from server.identity.app.namespace import (
     delete_namespace,
@@ -454,7 +459,13 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
     else:
         roles = await sharing.roles(auth, input.org, page)
     authorized = [ns for ns in page if roles.get(ns) is not None]
-    administered = [ns for ns in authorized if (r := roles.get(ns)) is not None and r >= Role.ADMIN]
+    # As `namespace.get` serves them: an audience that narrows the request holds no admin's
+    # role, so it reads no opt-out list and each default set filtered.
+    administered = (
+        []
+        if reach.narrowed()
+        else [ns for ns in authorized if (r := roles.get(ns)) is not None and r >= Role.ADMIN]
+    )
     titles, counts, in_sessions, rules, page_settings, nested = await asyncio.gather(
         _titles(input.org, authorized),
         document_counts(input.org, authorized) if input.include_document_counts else _none(),
@@ -466,9 +477,10 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
             _page_opt_outs(input.org, administered),
             _page_label_person_writes(input.org, authorized),
             _page_label_settings(input.org, authorized),
+            _page_answer_defaults(input.org, authorized, administered),
         ),
     )
-    opt_outs, person_writes, label_rules = nested
+    opt_outs, person_writes, label_rules, defaults = nested
     entries = [
         _CollectionEntry(
             namespace=ns,
@@ -483,6 +495,7 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
             attribution_opt_out=opt_outs.get(ns),
             label_person_writes=person_writes.get(ns),
             label_settings=label_rules.get(ns),
+            assistant_default_namespaces=defaults.get(ns, []),
             **page_settings.get(ns, {}),
         )
         for ns in page
@@ -534,24 +547,37 @@ async def _page_rules(org: str, namespaces: list[str]) -> dict[str, DocumentRule
         return {}
 
 
-# The directory columns of a page's settings: the archive and the person grouping.
-_PAGE_SETTINGS = (*namespaces_repo.LIFECYCLE_COLUMNS, "facet_person_grouping")
+# The directory columns of a page's settings: the archive, the person grouping, the
+# decision categories, upload mining and the per-item limits.
+_PAGE_SETTINGS = (
+    *namespaces_repo.LIFECYCLE_COLUMNS,
+    "facet_person_grouping",
+    decision_categories.FIELD,
+    upload_mining.FIELD,
+    *LIMIT_NAMES,
+)
 
 
 async def _page_settings(org: str, namespaces: list[str]) -> dict[str, dict[str, Any]]:
-    """The archive and the person grouping of each of the page's collections, as the
-    caller is served them, from one directory read; none when the read fails, noted: a
-    list answers without them."""
+    """The archive, the person grouping, the decision categories, upload mining and the
+    per-item limits of each of the page's collections, as the caller is served them, from
+    one directory read; none when the read fails, noted: a list answers without them."""
     try:
         with own_write_reads():  # settings set on another replica a moment ago
             rows = await namespaces_repo.directory_columns(org, namespaces, _PAGE_SETTINGS)
             lifecycles = await namespace_lifecycle.served_rows(org, rows)
     except Exception as e:  # noqa: BLE001 — the list answers without the settings
-        # One read holds both, so the archive's reason names the grouping's loss too.
+        # One read holds them all, so the archive's reason names the others' loss too.
         degradations.partial("collection.list", "lifecycle_unread", e)
         return {}
     return {
-        ns: {**lifecycle, "facet_person_grouping": facet_grouping.policy_of(rows[ns])}
+        ns: {
+            **lifecycle,
+            "facet_person_grouping": facet_grouping.policy_of(rows[ns]),
+            **decision_categories.stored(rows[ns]),
+            **upload_mining.stored(rows[ns]),
+            **per_item_limits.stored_of(rows[ns]),
+        }
         for ns, lifecycle in lifecycles.items()
     }
 
@@ -564,6 +590,19 @@ async def _page_label_person_writes(org: str, namespaces: list[str]) -> dict[str
         return {ns: await namespace_labels.label_person_writes(org, ns) for ns in namespaces}
     except namespace_labels.LabelStateUnavailable as e:
         degradations.partial("collection.list", "label_settings_unread", e)
+        return {}
+
+
+async def _page_answer_defaults(
+    org: str, namespaces: list[str], administered: list[str]
+) -> dict[str, list[str]]:
+    """The default answer set of each of the page's collections, as the caller is served
+    it; none when the read fails, noted: a list answers without them."""
+    try:
+        with own_write_reads():  # a set saved on another replica a moment ago
+            return await answer_defaults.served_rows(org, namespaces, administered)
+    except Exception as e:  # noqa: BLE001 — the list answers without the default answer sets
+        degradations.partial("collection.list", "answer_defaults_unread", e)
         return {}
 
 

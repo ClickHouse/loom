@@ -209,6 +209,10 @@ class GraphEdge(_Sparse):
     # Where the item `projected` was read from is stored: its field-class masking reads
     # that item's values, not those of the item the link is from (`field_masking`).
     _projected_from: tuple[str, str] | None = PrivateAttr(default=None)
+    # Where the items whose values mask the link's attributes are stored: its two ends
+    # and every item that asserts it, one of which stored them (`field_masking`). Empty
+    # for a derived link, which carries no attribute.
+    _masked_under: tuple[tuple[str, str], ...] = PrivateAttr(default=())
 
 
 class DerivedWarning(BaseModel):
@@ -263,12 +267,14 @@ class GraphNode(_Sparse):
     """One linked item, listed once however many links reach it."""
 
     # Its address: knowledge.get with `namespace` and this `source_uri` reads it (except
-    # kind `record`: memory.record.query reads an agent's finding).
+    # kind `record`: memory.record.query reads an agent's finding; and kind `decision`:
+    # the decision reads serve a mined decision, titled with its outcome).
     address: str
     # Its title; '' for an entity.
     title: Annotated[str, CONTENT] = ""
     # The kind of source that wrote it, `document` for an item no source wrote, `record`
-    # for an agent's finding (a typed record), or an entity's kind.
+    # for an agent's finding (a typed record), `decision` for a mined decision or one of
+    # its versions, or an entity's kind.
     kind: str
     # The namespace to read it in; '' for an entity.
     namespace: str = ""

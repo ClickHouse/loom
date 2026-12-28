@@ -93,7 +93,8 @@ async def _every_statement(spec: vi.IndexSpec) -> None:
     await index_state.fill_wait_seconds(spec, ORG, ["a"])
     await index_state.fill_wait_seconds(spec, ORG, None)
     await index_state.build_states(spec)
-    await index_state.build_state(spec, ORG, "a")
+    # A spec with scopes builds each scope, and no unit is the namespace-wide one.
+    await index_state.build_state(spec, ORG, "a", spec.scopes[0] if spec.scopes else "")
     await index_state.org_build_states(spec, ORG)
     await index_state.state_rows(spec, ORG, fresh=True)
 
@@ -139,6 +140,49 @@ async def test_the_document_index_state_is_postgres_s_alone(ch: RecordingCH, db:
     assert (state.method, state.build, state.reset_reason) == (vi.HNSW, vi.BUILDING, "reembed")
     assert state.ages_ms == {vi.STARTED_AT: 0}
     assert await index_state.pending_drops(DOCUMENT_INDEX, ORG) == []
+
+
+async def test_the_graph_slot_is_read_with_the_build_states_through_the_method_or_build_rows(
+    ch: RecordingCH, db: FakePg
+) -> None:
+    """The build's state reads name each namespace's graph table from its graph slot
+    in the same statement, and the graph slots' own read, as both reach the slot,
+    reaches it from the namespace's `method` or `build` row: the slot is outside the
+    partial index's predicate, so a read of it alone would read every row, and a graph
+    of no override is asked for by its reset and `build` row alone. Fails on a separate
+    statement for the slot, on a slot read with neither row to reach it, or on the slot
+    of a namespace with no `method` row left out."""
+    placed = DOCUMENT_INDEX.tables[2]
+    default = DOCUMENT_INDEX.tables[3]
+    db.put(ORG, "a", vi.METHOD, vi.HNSW)
+    db.put(ORG, "a", vi.BUILD, vi.READY)
+    db.put(ORG, "a", pg_state.GRAPH_SLOT, placed)
+    db.put(ORG, "b", pg_state.GRAPH_SLOT, DOCUMENT_INDEX.tables[1])  # neither row
+    db.put(ORG, "c", vi.RESET, "", {"reason": vi.RESET_AUTO})
+    db.put(ORG, "c", vi.BUILD, vi.READY, {"method": vi.HNSW})
+    db.put(ORG, "c", pg_state.GRAPH_SLOT, default)
+
+    states = await index_state.build_states(DOCUMENT_INDEX)
+    assert [(s.namespace, s.placed) for s in states] == [("a", placed), ("c", default)]
+    assert (await index_state.build_state(DOCUMENT_INDEX, ORG, "a")).placed == placed
+    org = await index_state.org_build_states(DOCUMENT_INDEX, ORG)
+    assert [s.placed for s in org] == [placed, default]
+    assert await index_state.graph_slots(DOCUMENT_INDEX) == {
+        (ORG, "a"): placed,
+        (ORG, "c"): default,
+    }
+    assert db.statements() == [
+        pg_state.BUILD_STATES,
+        pg_state.BUILD_STATE,
+        pg_state.ORG_BUILD_STATES,
+        pg_state.GRAPH_SLOTS,
+    ]
+    reached = (
+        "IN (SELECT org, namespace FROM loom.chunk_vector_state "
+        f"WHERE slot IN ('{vi.METHOD}', '{vi.BUILD}')"
+    )
+    assert all(reached in sql for sql in db.statements())
+    assert _on_state_table(ch, DOCUMENT_INDEX.state_table) == []
 
 
 async def test_the_memory_index_state_stays_in_clickhouse(ch: RecordingCH, db: FakePg) -> None:
@@ -211,7 +255,7 @@ async def test_clickhouse_only_sends_its_statements_and_no_postgres_one(
 ) -> None:
     """With the ClickHouse authority each document state statement is ClickHouse's
     joined one, and no Postgres call is made by core's state module, the postings'
-    store, the erasure's fill wait, the orphan read, the build row's sweep or the
+    store, the erasure's fill wait, the indexed namespaces' read, the build row's sweep or the
     boot's one-time steps."""
     await _every_statement(DOCUMENT_INDEX)
     assert _on_state_table(ch, DOCUMENT_INDEX.state_table) == _in_order(DOCUMENT_INDEX)
@@ -224,7 +268,7 @@ async def test_clickhouse_only_sends_its_statements_and_no_postgres_one(
     await terms_store.write_terms(ORG, "a", terms.FILLING, detail="{}", actor="t")
     await terms_store.request_terms_reset(ORG, "a", actor="t")
     await steps_memory.fill_wait_seconds(steps_memory.TERMS_FILL, ORG, None)
-    await repo.orphans()
+    await repo.indexed()
     await boot.carry_moved_queues(ch)
     assert await terms_store.whole(state) is state
     assert [st.sql for st in ch.calls] == [
@@ -235,7 +279,7 @@ async def test_clickhouse_only_sends_its_statements_and_no_postgres_one(
         terms_store.WRITE_TERMS,
         terms_store.WRITE_TERMS_RESET,
         steps_memory.TERMS_FILL.of_org,
-        repo.ORPHANS,
+        repo.INDEXED,
     ]
     ch.calls.clear()
     await saga_steps.delete_chunk_vector_build_row(ORG, "a")
@@ -253,15 +297,17 @@ async def test_a_read_begun_before_a_forget_keeps_nothing(
     if authority == "postgres":
         FakePg(clock=lambda: NOW_MS).install(monkeypatch).put(ORG, "a", vi.METHOD, vi.BRUTE_FORCE)
 
-        async def below(migration: int, *, live_s: float) -> tuple[int, bool]:
-            return 10**9, False  # the fleet's beats are Postgres's under its authority
+        async def below(migration: int, later: int, *, live_s: float) -> tuple[int, int, None]:
+            return 10**9, 10**9, None  # the fleet's beats are Postgres's under its authority
 
         monkeypatch.setattr(pg_instances, "below", below)
         target: Any = pg
         name, reads = "fetch", (pg_state.STATE, pg_state.ORG_BUILD_STATES)
     else:
         monkeypatch.setattr(settings, "storage_authority", "clickhouse")
-        ch.on("newest_age_ms", [{"newest_age_ms": 10**9, "live": 0}])
+        ch.on(
+            "newest_age_ms", [{"newest_age_ms": 10**9, "later_age_ms": 10**9, "lowest_live": None}]
+        )
         sql = index_state.sql(DOCUMENT_INDEX)
         ch.on(sql.state, lambda *_: [{"namespace": "a", "slot": vi.METHOD, **held_method}])
         ch.on(
@@ -281,7 +327,7 @@ async def test_a_read_begun_before_a_forget_keeps_nothing(
 
     monkeypatch.setattr(target, name, holding)
     before = asyncio.gather(
-        index_state.indexed_namespaces(DOCUMENT_INDEX, ORG),
+        index_state.slot_values(DOCUMENT_INDEX, ORG),
         index_state.verified_states(DOCUMENT_INDEX, ORG),
     )
     for _ in range(5):
@@ -298,18 +344,19 @@ async def test_a_read_begun_before_a_forget_keeps_nothing(
 
 
 async def _reads_hnsw() -> None:
-    assert await index_state.indexed_namespaces(DOCUMENT_INDEX, ORG) == {"a"}
+    values = await index_state.slot_values(DOCUMENT_INDEX, ORG)
+    assert values is not None and values[("a", vi.METHOD)] == vi.HNSW
     verified = await index_state.verified_states(DOCUMENT_INDEX, ORG)
-    assert verified is not None and verified.states["a"].method == vi.HNSW
+    assert verified is not None and verified.states["a", ""].method == vi.HNSW
 
 
 async def test_the_admission_counts_the_graphs_of_both_stores(
     ch: RecordingCH, db: FakePg, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The document index's ready graphs are summed by Postgres, the memory index's by
-    ClickHouse, and the asking namespace's own graph is replaced, not added. The
-    refusal reads three sums of the ready graphs, of the deployment, the org and the
-    namespace, and no row."""
+    """The document index's ready graphs are summed by Postgres, the memory indexes' and
+    the class indexes' by ClickHouse, and the asking namespace's own graph is replaced,
+    not added. The refusal reads three sums of the ready graphs of each index, of the
+    deployment, the org and the namespace, and no row."""
     for ns, size in (("a", 5), ("b", 7)):
         db.put(ORG, ns, vi.METHOD, vi.HNSW)
         db.put(ORG, ns, vi.BUILD, vi.READY, {"graph_bytes": size})
@@ -320,34 +367,81 @@ async def test_the_admission_counts_the_graphs_of_both_stores(
     ch.on(memory.graph_bytes_held, [held])
     build = budget.BuildRequest(ORG, "a", "documents", rows=1_000, dim=4)
     need = budget.graph_model_bytes([1_000], 4)
+
+    async def whole_builds_live(spec: vi.IndexSpec) -> bool:
+        return False
+
+    monkeypatch.setattr(index_state, "whole_builds_live", whole_builds_live)
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", need + 107)
     assert await budget.refusal(build, specs=INDEX_SPECS) == ""
     assert db.sent == [(pg_state.GRAPH_BYTES_HELD, (ORG, "a"))]
-    assert [c.params for c in ch.calls] == [{"org": ORG, "ns": "a"}]
+    # The memory index's sums name no scope of the asking documents namespace; a class
+    # index builds each namespace whole.
+    classes = [{"org": ORG, "ns": "a"}] * (len(INDEX_SPECS) - 2)
+    assert [c.params for c in ch.calls] == [{"org": ORG, "ns": "a", "scope": ""}, *classes]
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", need + 106)
     refused = await budget.refusal(build, specs=INDEX_SPECS)
     assert refused == "vector_index_memory_budget_bytes"
     assert _on_state_table(ch, DOCUMENT_INDEX.state_table) == []
 
 
-async def test_an_orphan_is_a_namespace_postgres_holds_no_method_of(
+async def test_a_graph_a_build_keeps_serving_is_read_and_counted_from_postgres(
+    ch: RecordingCH, db: FakePg
+) -> None:
+    """A build that keeps the graph it replaces serving: Postgres's state read flags its
+    row, which the cached state names in `serving_graphs`, and its sums count that
+    graph's figure in place of the build's own. A build whose searches scan meanwhile
+    is neither flagged nor counted."""
+    building = {vi.STAGING: True, "phase": vi.PHASE_MERGE, vi.GRAPH_BYTES: 7}
+    for ns in ("a", "b"):
+        db.put(ORG, ns, vi.METHOD, vi.HNSW)
+    graph = {"rows": 10, vi.GRAPH_BYTES: 30}
+    db.put(ORG, "a", vi.BUILD, vi.BUILDING, {**building, vi.SERVING: vi.HNSW, vi.GRAPH: graph})
+    db.put(ORG, "b", vi.BUILD, vi.BUILDING, {**building, vi.SERVING: vi.BRUTE_FORCE})
+
+    values = await index_state.slot_values(DOCUMENT_INDEX, ORG)
+    assert values is not None and values.serving_graphs == {("a", vi.BUILD)}
+    held = await pg_state.graph_bytes_held(ORG, "a")
+    assert (held.org, held.namespace) == (30, 30)
+    assert _on_state_table(ch, DOCUMENT_INDEX.state_table) == []
+
+
+async def test_a_clusters_build_that_keeps_its_graph_serving_is_read_from_postgres(
+    ch: RecordingCH, db: FakePg
+) -> None:
+    """Postgres's state read flags a `clusters` row whose build keeps the namespace's
+    graph serving until the clusters verify (`vi.GRAPH_KEPT`), which the cached state
+    names in `serving_graphs` as it does from ClickHouse's detail; a `clusters` row
+    without it is not flagged."""
+    db.put(ORG, "a", vi.CLUSTERS, vi.QUEUED, {vi.GRAPH_KEPT: True})
+    db.put(ORG, "b", vi.CLUSTERS, vi.CLUSTERING, {"method": vi.IVF})
+
+    values = await index_state.slot_values(DOCUMENT_INDEX, ORG)
+    assert values is not None and values.serving_graphs == {("a", vi.CLUSTERS)}
+    assert _on_state_table(ch, DOCUMENT_INDEX.state_table) == []
+
+
+async def test_an_indexed_namespace_holds_a_method_when_postgres_holds_its_row(
     ch: RecordingCH, db: FakePg, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The partitions are read from ClickHouse first, then the method rows from
-    Postgres: a namespace with a method keeps its partitions; one without, or one
-    whose name Postgres cannot store, is an orphan. Fails on a read of ClickHouse's
-    state table, or on the Postgres read first, which would miss a method written
-    between the two."""
+    Postgres: a namespace with a method is flagged so and keeps its partitions; one
+    without, or one whose name Postgres cannot store, is not, and the sweep drops it.
+    Fails on a read of ClickHouse's state table, or on the Postgres read first, which
+    would miss a method written between the two."""
     db.put(ORG, "kept", vi.METHOD, vi.HNSW)
     db.put(ORG, "postings", terms.TERMS, terms.COMPLETE)
     order: list[str] = []
+    # One row per graph table that holds the namespace: an orphan in two tables is one.
+    first, second = repo._TABLES[:2]
     indexed = [
-        {"org": ORG, "namespace": "kept"},
-        {"org": ORG, "namespace": "postings"},
-        {"org": ORG, "namespace": "bad\x00name"},
-        {"org": "other", "namespace": "kept"},
+        {"graph": first, "org": ORG, "namespace": "kept"},
+        {"graph": first, "org": ORG, "namespace": "postings"},
+        {"graph": second, "org": ORG, "namespace": "postings"},
+        {"graph": first, "org": ORG, "namespace": "bad\x00name"},
+        {"graph": second, "org": "other", "namespace": "kept"},
     ]
-    ch.on(repo.INDEXED, lambda *_: order.append("clickhouse") or indexed)
+    ch.on(repo.INDEXED_GRAPHS, lambda *_: order.append("clickhouse") or indexed)
     fetch = db.fetch
 
     async def logged(sql: str, *args: Any) -> list[Any]:
@@ -355,10 +449,16 @@ async def test_an_orphan_is_a_namespace_postgres_holds_no_method_of(
         return await fetch(sql, *args)
 
     monkeypatch.setattr(pg, "fetch", logged)
-    found = await repo.orphans()
-    assert found == [(ORG, "bad\x00name"), (ORG, "postings"), ("other", "kept")]
+    found = await repo.indexed()
+    assert found == [
+        (first, ORG, "kept", True),
+        (first, ORG, "postings", False),
+        (second, ORG, "postings", False),
+        (first, ORG, "bad\x00name", False),
+        (second, "other", "kept", False),
+    ]
     assert order == ["clickhouse", "postgres"]
-    assert [st.sql for st in ch.calls] == [repo.INDEXED]
+    assert [st.sql for st in ch.calls] == [repo.INDEXED_GRAPHS]
     assert db.statements() == [pg_state.SLOT_ROWS]
 
 

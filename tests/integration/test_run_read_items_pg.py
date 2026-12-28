@@ -2,16 +2,19 @@
 two items of one mirror are two rows, a repeated read moves an entry's time forward, two
 delegators' reads stay apart, an MCP read in its session's run that serves one item twice
 records it once per key for a write there, a repeated marker keeps its latest time, a
-writer identity's old marker refuses nothing, the sweep, the erasure steps and a
-document's purge leave none of their rows, and a session's erasure leaves another
-session's read of the same entry. Runs in a database of its own; needs only
+writer identity's old marker refuses nothing and its newest within the window is read back
+as the time its hold runs from, the sweep, the erasure steps and a document's purge leave
+none of their rows, a session's erasure leaves another session's read of the same entry,
+and a person erasure takes the reads naming an address that is no Loom account and marks
+its step, in a reconcile's replay too. Runs in a database of its own; needs only
 LOOM_PG_DSN."""
 
 from __future__ import annotations
 
 import contextlib
+import uuid
 from collections.abc import AsyncIterator
-from datetime import timedelta
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -23,7 +26,8 @@ from server.core import pg
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms
 from server.core.label_scope import ItemRef
 from server.core.request_work import Served
-from server.erasure.store import steps_pg
+from server.erasure.domain.person_hash import person_hash
+from server.erasure.store import mutations, pg_ledger, steps_pg
 from server.knowledge.store import pg_documents
 from server.memory.app import labels, run_reads
 from server.memory.domain import labels as rules
@@ -133,9 +137,13 @@ async def test_two_delegators_reads_stay_apart_and_a_context_keeps_its_own(
         kept = rules.item_evidence(
             got.items,
             got.mirror_reads,
-            incomplete=got.items_incomplete,
+            lost=got.items_lost,
             writer_key=WID_B,
             context=("z@example.com", ""),
+            recorded=True,
+            token_reads=(),
+            unrecorded_until=datetime.min,
+            since=datetime.min,
         )
         assert [e.delegator for e in kept.entries] == ["z@example.com"]
 
@@ -179,7 +187,7 @@ async def test_an_mcp_read_in_its_session_run_records_an_item_a_write_there_carr
         p = run_reads.principal(auth)
         assert p is not None
         ctx = labels.WriteContext(ORG, "team", OPERATIONS_BY_NAME["memory.set"], auth, p, "")
-        run, own = await labels._run_reads(ctx, p, person_reads=True)
+        run, own = await labels._run_reads(ctx, p, person_reads=True, items=True)
         assert own
         evidence = await labels.item_evidence(ctx, run)
         assert {e.item for e in evidence.entries} == {P} and not evidence.incomplete
@@ -198,7 +206,7 @@ async def test_a_repeated_marker_keeps_one_row_at_its_latest_time(
         rows = await admin.fetch("SELECT first_read_at FROM loom.run_read_items")
         assert len(rows) == 1
         assert rows[0]["first_read_at"].replace(tzinfo=None) == later["first_read_at"]
-        assert (await run_reads.reads_of(ORG, "run:r1")).items_incomplete
+        assert (await run_reads.reads_of(ORG, "run:r1")).items_lost == {"run:r1"}
 
 
 async def test_an_old_identity_marker_refuses_nothing_and_a_runs_does(
@@ -213,8 +221,30 @@ async def test_an_old_identity_marker_refuses_nothing_and_a_runs_does(
                 _item("run:r1", ItemRef("", ""), kind="item_incomplete", ago=old),
             ],
         )
-        assert not (await run_reads.reads_of(ORG, "run:r2", extra_keys=(WID_X,))).items_incomplete
-        assert (await run_reads.reads_of(ORG, "run:r1")).items_incomplete
+        assert not (await run_reads.reads_of(ORG, "run:r2", extra_keys=(WID_X,))).items_lost
+        assert (await run_reads.reads_of(ORG, "run:r1")).items_lost == {"run:r1"}
+
+
+async def test_a_writer_identitys_newest_marker_within_the_window_is_its_lost_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the statement does not run, or reads another key's marker, an item entry
+    or a marker older than the window as the one the hold's `Retry-After` runs from."""
+    old = timedelta(seconds=settings.labels_token_run_window_s + 60)
+    marker = _item(WID_X, ItemRef("", ""), kind="item_incomplete", ago=timedelta(minutes=5))
+    async with _authority(monkeypatch):
+        await run_reads_pg.record(
+            [],
+            [
+                marker,
+                _item(WID_X, P),
+                _item(WID_B, ItemRef("", ""), BOT_FOR_X, kind="item_incomplete"),
+                _item("wid:tok:jti-old", ItemRef("", ""), kind="item_incomplete", ago=old),
+            ],
+        )
+        assert await run_reads.identity_lost_at(ORG, WID_X) == marker["first_read_at"]
+        assert await run_reads.identity_lost_at(ORG, "wid:tok:jti-old") is None
+        assert await run_reads.identity_lost_at(ORG, "wid:tok:jti-none") is None
 
 
 async def test_the_sweep_deletes_expired_entries(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -280,3 +310,181 @@ async def test_a_session_erasure_leaves_another_sessions_read_of_the_entry(
         assert sessions == ["s2"]
         got = await run_reads.reads_of(ORG, "run:r2", extra_keys=(WID_X,))
         assert [e.item for e in got.items] == [P]
+
+
+async def test_a_person_erasure_takes_the_reads_naming_their_address_and_keeps_a_users(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A trusted caller's reads for an address that is no Loom account and for an unmapped
+    chat id, and a bot's for an address beyond ASCII, of a run and of its items, are the
+    person's: the values read their spellings, the census counts them up to the recorded
+    second, the delete takes them in pages and marks nothing (the step marks after it,
+    which the replay case below reads), and what it would take that was first read after
+    a time is counted. The run's begin row and a lost item read's marker go with them when
+    the request named a namespace of the erasure as its own. A read that also names a Loom
+    user, of another namespace or of another person, and a begin row of a request in
+    another namespace stay."""
+    fay = principal_of(Claims("fay@example.com", token_id="jti-t", impersonated_by="tc"))
+    tc = principal_of(Claims("tc", token_id="jti-t"))
+    # A bot reading for Émile: the item entry's delegator, under "C", which Postgres's
+    # lower() folds as ASCII alone.
+    emile = principal_of(Claims("Émile@example.com", token_id="jti-b", act="sa:b"))
+    for_fay = run_reads.Ident(namespace="team", actor="fay@example.com")
+    unmapped = run_reads.Ident(namespace="team", user_id="unmapped:U0ACME42", actor="tc")
+    with_user = run_reads.Ident(namespace="team", user_id="u-123", actor="fay@example.com")
+    as_x = run_reads.Ident(namespace="team", actor="x@example.com")
+    for_emile = run_reads.Ident(namespace="team", actor="Émile@example.com")
+    from_other = run_reads.Ident(namespace="other", actor="fay@example.com")
+
+    def run(key: str, p: Any, ident: run_reads.Ident, namespace: str = "team") -> Any:
+        return run_reads._row(ORG, key, "read", namespace, 0, "", p, ident)
+
+    def item(key: str, p: Any, ident: run_reads.Ident) -> Any:
+        person = p.delegator or p.subject
+        return run_reads._row(
+            ORG,
+            key,
+            "item",
+            MIRROR,
+            0,
+            "",
+            p,
+            ident,
+            item=P.source_uri,
+            reader_person=person,
+            delegator=p.delegator,
+        )
+
+    namespaces = ["team", MIRROR]
+    sp = ["fay@example.com", "unmapped:u0acme42", "émile@example.com"]
+    marked: list[tuple[str, str]] = []
+
+    async def mark_step(conn: Any, org: str, erasure_id: str, step: str) -> None:
+        marked.append((erasure_id, step))
+
+    monkeypatch.setattr(settings, "pg_erasure_page_rows", 2)
+    monkeypatch.setattr(pg_ledger, "mark_step", mark_step)
+    async with _authority(monkeypatch) as admin:
+        await run_reads_pg.record(
+            [
+                run("run:fay", fay, for_fay),
+                run_reads._row(ORG, "run:begun", "begin", "", 0, "", fay, for_fay),
+                run_reads._row(ORG, "run:begun-other", "begin", "", 0, "", fay, from_other),
+                run("run:unmapped", tc, unmapped),
+                run("run:user", fay, with_user),
+                run("run:elsewhere", fay, for_fay, "other"),
+                run("run:x", X, as_x),
+            ],
+            [
+                item("run:fay", fay, for_fay),
+                run_reads._row(ORG, "run:lost", "item_incomplete", "", 0, "", fay, for_fay),
+                item("run:unmapped", tc, unmapped),
+                item("run:emile", emile, for_emile),
+                item("run:user", fay, with_user),
+                item("run:x", X, as_x),
+            ],
+        )
+        got = await steps_pg.speaker_pg_values(
+            ORG,
+            namespaces,
+            emails=[person_hash(ORG, "email", a) for a in ("fay@example.com", "Émile@example.com")],
+            slack_ids=[person_hash(ORG, "slack_id", "U0ACME42")],
+        )
+        assert got == sp
+        earlier = naive_utc_now() - timedelta(minutes=1)
+        assert await steps_pg.count_pg_speaker_reads(ORG, namespaces, sp, earlier) == {}
+        assert await steps_pg.count_pg_speaker_reads(ORG, namespaces, sp, naive_utc_now()) == {
+            "pg:loom.run_reads": 3,
+            "pg:loom.run_read_items": 4,
+        }
+        assert await steps_pg.pg_speaker_reads_after(ORG, namespaces, sp, earlier) == 7
+        later = naive_utc_now() + timedelta(minutes=1)
+        assert await steps_pg.pg_speaker_reads_after(ORG, namespaces, sp, later) == 0
+        assert await steps_pg.delete_pg_speaker_reads(ORG, namespaces, sp) == 7
+        assert marked == []
+        assert await steps_pg.count_pg_speaker_reads(ORG, namespaces, sp, naive_utc_now()) == {}
+        assert await steps_pg.pg_speaker_reads_after(ORG, namespaces, sp, earlier) == 0
+        runs = await admin.fetch("SELECT run_key FROM loom.run_reads ORDER BY run_key")
+        assert [r["run_key"] for r in runs] == [
+            "run:begun-other",
+            "run:elsewhere",
+            "run:user",
+            "run:x",
+        ]
+        items = await admin.fetch("SELECT run_key FROM loom.run_read_items ORDER BY run_key")
+        assert [r["run_key"] for r in items] == ["run:user", "run:x"]
+        # With nothing to bind, the delete sends nothing and marks nothing.
+        assert await steps_pg.delete_pg_speaker_reads(ORG, namespaces, []) == 0
+        assert marked == []
+
+
+async def test_a_reconciles_replay_of_a_person_erasure_marks_its_postgres_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`speaker.pg_reads` run by `speaker_saga.replay_steps`, as `loom reconcile` runs it
+    after a Postgres restore, outside any saga scope, deletes the person's reads and
+    records the step in the erasure's ledger row once the org's watermark of runs' reads
+    has moved: `pg_ledger.complete` then closes a row that holds it, and the next
+    reconcile counts no read served since as a later write."""
+    from server.erasure.app import speaker_saga
+
+    fay = principal_of(Claims("fay@example.com", token_id="jti-t", impersonated_by="tc"))
+    for_fay = run_reads.Ident(namespace="team", actor="fay@example.com")
+    eid = str(uuid.uuid4())
+    run = SimpleNamespace(org=ORG, erasure_id=eid, detail={})
+    moved: list[tuple[str, Any]] = []
+
+    @contextlib.asynccontextmanager
+    async def claim(org: str, erasure_id: str) -> AsyncIterator[None]:
+        yield
+
+    async def start_run(*_: Any, **__: Any) -> Any:
+        return run
+
+    async def scope(r: Any) -> tuple[list[str], list[str]]:
+        # The receipts step's scope, which reads ClickHouse: none here.
+        return ["team", MIRROR], ["fay@example.com"]
+
+    async def changed(org: str, subjects: Any = None, *, kind: str) -> None:
+        # The org's watermark of runs' reads, a Postgres write of its own, recorded here
+        # with the steps the ledger row held when it moved.
+        moved.append((kind, await pg_ledger.pg_steps(org, eid)))
+
+    monkeypatch.setattr(speaker_saga, "saga_claim", claim)
+    monkeypatch.setattr(speaker_saga, "start_run", start_run)
+    monkeypatch.setattr(speaker_saga, "receipt_scope", scope)
+    monkeypatch.setattr(speaker_saga.grant_cache, "changed", changed)
+    step = [(n, s) for n, s in speaker_saga.SPEAKER_STEPS if n == steps_pg.PG_SPEAKER_STEP]
+    async with _authority(monkeypatch) as admin:
+        await pg_ledger.record(
+            {
+                "org": ORG,
+                "id": eid,
+                "scope_type": "speaker",
+                "scope_value": "{}",
+                "requested_at": naive_utc_now(),
+            }
+        )
+        await run_reads_pg.record(
+            [run_reads._row(ORG, "run:fay", "read", "team", 0, "", fay, for_fay)],
+            [
+                run_reads._row(
+                    ORG,
+                    "run:fay",
+                    "item",
+                    MIRROR,
+                    0,
+                    "",
+                    fay,
+                    for_fay,
+                    item=P.source_uri,
+                    reader_person=fay.subject,
+                )
+            ],
+        )
+        assert mutations.current_saga() == ("", "")
+        await speaker_saga.replay_steps(ORG, eid, "{}", {}, step)
+        assert await pg_ledger.pg_steps(ORG, eid) == {"speaker.pg_reads"}
+        assert moved == [("run_reads", set())]
+        for table in ("loom.run_reads", "loom.run_read_items"):
+            assert await admin.fetchval(f"SELECT count(*) FROM {table}") == 0

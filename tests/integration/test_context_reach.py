@@ -32,12 +32,14 @@ TEXT = "the on-call rota for the acme storefront"
 def _fleet_current(monkeypatch: pytest.MonkeyPatch) -> None:
     """This process sends no heartbeat, so every fleet gate reads the fleet as current."""
     from server.auth import machines
+    from server.core import instances
 
     async def current(*_: Any) -> bool:
         return True
 
-    for gate in ("fleet_at", "fleet_at_cached", "fleet_state"):
-        monkeypatch.setattr(machines, gate, current)
+    monkeypatch.setattr(machines, "fleet_at", current)
+    for gate in ("fleet_at_cached", "fleet_state"):
+        monkeypatch.setattr(instances, gate, current)
 
 
 @dataclass(frozen=True)
@@ -145,6 +147,7 @@ async def test_a_named_set_reads_only_its_names_and_counts_an_unreadable_one_as_
         assert out["namespaces_unread_count"] == 1
         for leg in (out.get("coverage") or {}).get("legs") or []:
             leg.pop("ms", None)
+            leg.pop("tier", None)  # a time too: `cold` once a statement took long enough
         return out
 
     def over_mcp(text: str) -> dict[str, Any]:

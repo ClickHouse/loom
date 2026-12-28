@@ -1,6 +1,7 @@
 """loom.label_item_sets under the Postgres memory authority, as `label_item_sets` keeps it in
 ClickHouse. The primary key holds every column of a set's row, so a set written again keeps
-every item it held and stores nothing new.
+every item it held and stores nothing new. A disclosure's record names a copy stored under a
+random id (`labels.record_opaque_item_set`).
 
 `item_set_id` is unsigned 64-bit in ClickHouse and `bigint` (signed) here
 (`set_ids.pg_int64`). A set a whole purge retired holds the row of

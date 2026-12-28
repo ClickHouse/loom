@@ -70,6 +70,7 @@ grants_create = Operation(
     audit=True,
     audit_subject=grants_create_audit_subject,
     person_fields=_public_person_fields,
+    administers_access=True,
 )
 
 grants_list = Operation(
@@ -84,6 +85,7 @@ grants_list = Operation(
     # and get 403.
     required_role=Role.VIEWER,
     audit=False,
+    administers_access=True,
 )
 
 # A reconciler's question, an admin's as the grants it then writes are: which people a live
@@ -102,6 +104,7 @@ grants_resolve = Operation(
     audit=True,
     audit_subject=resolve_audit_subject,
     replays=False,
+    administers_access=True,
 )
 
 grants_pending_for_me = Operation(
@@ -130,6 +133,7 @@ grants_revoke = Operation(
     idempotent=True,
     required_role=Role.ADMIN,
     audit=True,
+    administers_access=True,
 )
 
 grants_approve = Operation(
@@ -141,6 +145,7 @@ grants_approve = Operation(
     idempotent=True,
     required_role=Role.ADMIN,
     audit=True,
+    administers_access=True,
 )
 
 # The calling agent's own namespace only, where its token is writer; the
@@ -180,6 +185,7 @@ grants_invite = Operation(
     audit_subject=invite_audit_subject,
     # The answer carries the invite link: the idempotency cache never keeps it.
     replays=False,
+    administers_access=True,
 )
 
 grants_list_invites = Operation(
@@ -192,6 +198,7 @@ grants_list_invites = Operation(
     # The addresses invited are the admins' to see, as the people to approve are.
     required_role=Role.ADMIN,
     audit=False,
+    administers_access=True,
 )
 
 grants_cancel_invite = Operation(
@@ -203,6 +210,7 @@ grants_cancel_invite = Operation(
     idempotent=True,
     required_role=Role.ADMIN,
     audit=True,
+    administers_access=True,
 )
 
 # The person accepting holds no grant on the namespace yet: the link's secret is what

@@ -399,10 +399,11 @@ flowchart LR
    Then it advances `git_head`. A crash re-runs from the last complete commit. Across entries
    the pass takes one commit per entry per round, so a long backlog never holds another
    entry's new commits; a round the budget ends resumes next pass at the entry (org and namespace) it missed.
-3. **Walks** with the share `LOOM_CODE_INGEST_WALK_BUDGET_SHARE` leaves: reconciliation
-   heals, extractor re-chunks (below), then the [registration facts](#registration-facts)
-   of the files that have none yet.
-4. **Brings the Markdown files over as documents** for a repository whose maintainer
+3. **Drains the queued dependents** of each entry that has them, inside the share
+   `LOOM_CODE_INGEST_WALK_BUDGET_SHARE` leaves ([below](#symbols-and-edges)).
+4. **Walks** with what is left: reconciliation heals, extractor re-chunks (below), then the
+   [registration facts](#registration-facts) of the files that have none yet.
+5. **Brings the Markdown files over as documents** for a repository whose maintainer
    turned them on (`code/app/index/repo_documents.py`), after the walk and inside the
    same budget; an entry that never set the option is not in the step, so a pass the
    budget cut before it names only the entries that hold one. The option is the `repo_documents` row
@@ -538,6 +539,11 @@ per method for Ruby, C#, Kotlin, Swift, PHP and Scala, and one per C#, Kotlin, S
 Scala type that holds no method). A chunk id is `uuid5("loom://code/{namespace}/{path}#{scope}@{sha16}")`.
 It is content-addressed, so an unchanged chunk keeps its id and hash and the embed step
 skips it without a lookup. Identical chunks in one file get an ordinal suffix.
+A change to a declaration can give the same body a different symbol id.
+Ingest and snapshot import compare the ordered symbol tags of matching chunks.
+A tag change writes a new version of the row with the same body and vector.
+Comparison and repair use the table that holds the served model's chunks.
+A mirrored row advances the stored version even if the writer's clock lags.
 
 Class skeletons carry compacted presentation text, not physical source coordinates.
 The chunker retains class source outside method chunks as `other` chunks, including
@@ -551,6 +557,19 @@ The shared chunker's stamp moves only the chunk stage, across language families;
 existing indexes need that stage re-derived before missing source becomes readable.
 
 ### Symbols and edges
+
+A file edit can leave parser symbol rows unchanged. When the symbol stage
+keeps rows, a successful parse can write a `declaration_digest` on the file
+row. The digest covers the file path, revision, Git blob ID and the sorted
+identities, names, kinds and spans of all parser declarations a complete
+`code.files` listing can return. A listing can use an earlier parser row only
+if the complete set matches, before it combines parser and compiler rows.
+
+The digest certifies declaration metadata alone. Compiler rows and call
+links still require their own revision checks. A snapshot import clears the
+local digest. A writer that omits the column leaves it empty, so a reader
+requires matching revisions. A reader that ignores the column can withhold
+the optional declarations on a revision mismatch.
 
 A call edge keeps its line key for adjacency. For ordinary calls the parser records
 one `site_ranges` entry per distinct call expression in that row, including nested
@@ -600,11 +619,25 @@ Path shipments carry the ranges in format 3. Use a producer and receiver with
 matching formats. A writer that only knows the line leaves the array empty.
 Reparse a file to recover its parser ranges.
 
-A symbol id is `treesitter.symbol_id(qualified_name, signature)`: the first 128 bits of
-SHA-256 over the name and a normalized signature (whitespace collapsed, defaults
-stripped, so overloads differ). The fast tier, the SCIP converter and the read path all
-call it, so both tiers land a shared symbol under one id. Python and shell qualify names
-by module path, so the many `main()` functions in a test tree stay distinct.
+A symbol id comes from `treesitter.symbol_id(qualified_name, signature)`. It uses
+the first 128 bits of SHA-256 over the name and a normalized signature. The
+normalizer collapses whitespace and strips default arguments. The parser,
+compiler index converter and read path use the same function. Their ids agree
+when the inputs match. Python and shell qualify names by module path, so the
+many `main()` functions in a test tree stay distinct.
+
+A Rust method keeps its type-qualified name. A method in a trait implementation
+also carries the trait and receiver types in its signature, including type
+arguments and references. This distinguishes methods such as `Display::fmt`
+and `Debug::fmt` on one type. The implementation comes before the method
+parameters so default stripping cannot hide it. The parser uses a digest
+when the type text and its separator exceed 192 characters or contain an
+equals sign, a double quote, an exclamation mark, an opening brace or a
+whitespace character literal. This keeps associated type bindings and
+literal values distinct.
+For existing indexes, run `loom code backfill --paths-file` on the affected
+Rust files and their callers. Include the second edge pass so callers see all
+the updated definitions.
 
 Fast-tier edges (`edges_treesitter.py`, `tier='treesitter'`) are resolved by name and
 graded:
@@ -612,6 +645,7 @@ graded:
 | Confidence | Rule                                                                    |
 | ---------- | ----------------------------------------------------------------------- |
 | 1.0        | Unique definition in the same file                                      |
+| 0.9        | Typed receiver or verified static call on an imported Java class        |
 | 0.8        | Method of the enclosing class                                           |
 | 0.6        | Unique match in the repository-wide symbol name table                   |
 | none       | Ambiguous or unknown: no edge; recorded in `code_call_sites_unresolved` |
@@ -621,6 +655,40 @@ count leaves out. Constructor calls (`T x(...)`, `new T`, `make_unique<T>`) are 
 `T::T`. Receiver-type modules (`cpp_receivers.py`, `py_receivers.py`, `ts_receivers.py`,
 `go_receivers.py`) bind member calls. Edge kinds are `calls`, `includes`, `inherits`,
 `overrides`, `uses_type`, `fixture_use`, `reads` and `writes`.
+
+For a TypeScript function or method with overloads, the syntax parser keeps the
+implementation under the declared name, even when a signature repeats its exact
+parameters and return type. Only adjacent overloads in the same declaration list
+and on the same side of a class (static or instance) share that body. Calls and
+source locations then point to the implementation. Each namespace has its own
+declaration list, whether or not the enclosing module exports it.
+In the absence of a body, the parser retains the declarations. Repeated signatures
+in a declaration file and separate bindings in a script keep distinct symbol ids.
+
+For TypeScript and JavaScript, ingest and the pull request overlay check
+repository-wide guesses and unresolved calls against the syntax at each call
+site. A callback parameter, a nested function or a known built-in method
+can rule out a name match. An import, an alias or a shadowed global can
+leave the target uncertain. The check preserves stronger edges and keeps
+a mixed group of unresolved calls together for a fresh parse. When the
+receiver walk recognizes a local callback, it also rejects the return
+type of a namesake in another file. Each walk checks assignments for up
+to 32 names and inspects up to 128 occurrences per name. Beyond those
+limits a name match or an inferred type can still be wrong.
+
+The script call check belongs to the edge stage. A change to it also
+refreshes chunks and guards. With recorded language stamps, that work
+covers the TypeScript family, including JavaScript. A namespace without
+language stamps can require a wider pass.
+
+For a Java `Type.method(...)` call at 0.6, the ingest checks the explicit import and the
+owner's source at the indexed commit. A public static method with one matching fixed
+argument count gets 0.9 and the matching overload's symbol id. The check requires an
+unshadowed type, a single indexed class file under the same source root and a live method
+id. Each caller up to 128 KiB checks at most three class files of up to 64 KiB each.
+The check probes up to nine exact paths per class in the pinned Git tree. A competing
+Java, Kotlin or Scala file or an incomplete probe leaves the original grade in place.
+The cache holds method ids by revision.
 
 `code.callers` and `code.impact` expand a method to its base declarations through
 indexed `overrides` edges or a bounded `inherits` walk from its class. A matching
@@ -640,12 +708,24 @@ cause disclosed when the compiler tier cannot rule it out.
 **Dependents.** Edges resolve against a repository-wide name table, so a commit that
 adds, removes or re-signs a symbol changes the edges of untouched files that name it.
 A Python, TypeScript or JavaScript module can also re-export a different definition
-without changing any symbol. Loom follows live `includes` edges back to importers of
-each changed module. This can revisit an importer after a body-only edit. It cannot
-find an import that never resolved to a file.
+without changing any symbol. A Java method can lose `static` without changing its id.
+Loom follows live `includes` edges back to importers of each changed file. This can revisit
+an importer after a body-only edit. A changed JVM source also triggers one lookup for
+the Java file of the same name in the corresponding source root. Java calls keep their
+original grade when the possible owners would require different reverse lookups.
+With dependent repair on, an unresolved Java call whose name gains a definition goes
+through the parser so it can check the import and overloads.
+
+Reverse lookups cannot find an import that never resolved to a file. If the first pass
+or the cached path list missed the owner, run `loom code backfill --paths-file` on the
+Java callers after the owner is indexed.
 
 `server/code/app/index/dependent_pages.py` looks up the paths of live edges for up to 1,000
-targets at a time. A file that calls a target thousands of times takes one place on the
+targets at a time. The ambiguous targets, every definition of a name the commit adds that
+has more than one, come from the live name table, which a compiler tier keeps writing. A
+batch of them also ends at a target whose hash is a multiple of 512, so a definition added
+or removed changes its own batch, and the next only when it ended its batch or while batches
+end at 1,000 targets. A file that calls a target thousands of times takes one place on the
 page. When the closure pass fills its site limit, the same walk checks the remaining
 declined sites for the names it considered. The commit makes up to eight lookups on 5,000
 paths, with one path of lookahead per lookup. Each read has limits of 10 seconds, 2 million
@@ -659,48 +739,76 @@ the work owed.
 
 `server/code/app/index/dependents.py` re-extracts the affected files' edges at the same
 commit, up to `LOOM_CODE_INGEST_DEPENDENTS_MAX_FILES`. The overflow waits in
-`code_index_state` and drains through reconciliation, or on every `code_ingest` pass while
-reconciliation is off. The `dependents_pending` queue keeps up to
+`code_index_state`. Every `code_ingest` pass drains it in a leg of its own, after the
+commits and before the walk: each entry with paths, lookups or a lap queued re-extracts up
+to `LOOM_CODE_INGEST_DEPENDENTS_DRAIN_PER_PASS` of them in an equal share of the pass time
+left, the walk counting as one more entry, and the time an entry leaves unused goes to the
+ones after it. The `dependents_pending` queue keeps up to
 `LOOM_CODE_INGEST_DEPENDENTS_PENDING_MAX` paths. For the rest, `dependents_scans` holds the
 lookup keys and the last path covered. A drain with an empty queue stores one page of paths
-before advancing its cursor, staging one path at a time with the queue limit at zero. A
-restart can repeat a page. The drain reads the page outside the queue's claim and stores it
-only if the queue is still empty and the same lookup is still first. The drain puts failed
-paths behind outstanding lookups so a broken file cannot block other callers. Files the
-deadline left unstarted stay at the front of the path queue. Before the first index
+before advancing its cursor, staging one path at a time with the queue limit at zero. Within
+an entry's share, the leg drains again while a drain empties the queue and lookups or a lap
+remain, so a pass can take several pages, and a page with no paths that ends its lookup
+costs a read, not a pass. The leg stops once as many of its drains as lookups remain (a lap
+counts as one) moved nothing on, re-extracting or skipping no path and leaving no fewer
+lookups, as a target past the read limit or a retry that fails again does, so such a lookup
+is tried at most once for each lookup remaining in a pass, not once per path of the budget.
+A restart can repeat a page. The drain reads the page outside the queue's claim and stores
+it only if the queue is still empty and the same lookup is still first. The drain puts
+failed paths behind outstanding lookups so a broken file cannot block other callers. Files
+the deadline left unstarted stay at the front of the path queue. Before the first index
 publishes `git_head`, each slice can drain two pages under a shared
-`LOOM_CODE_RECONCILE_HEAL_PER_PASS` budget with a minimum of one path.
+`LOOM_CODE_INGEST_DEPENDENTS_DRAIN_PER_PASS` budget.
 
-The cursor record has a 2 MiB limit including room for paths and retries.
-When only part of a commit fits, Loom saves the batches that fit and keeps
-the step owed. After a drain, a retry with the same revision and targets
-resumes at the first batch that did not fit. `code.index_status` warns
-while repairs remain. The value of `dependents_scans` counts pending lookups
-and retry batches. Its `since` records when the backlog began in Unix seconds.
+The cursor record has a 2 MiB limit including room for paths and retries. A step whose
+lookups all fit saves them beside the record's. One whose lookups do not all fit starts a
+lap instead: a cursor over every live path, in path order, in a `code_index_state` row of
+its own (`dependents_rederive`). The lap reads each path any saved lookup or retry would, so
+the step empties the scan record, and it re-extracts each path's edges the way a lookup's
+paths are re-extracted: edges and declined sites against the current name table, with no
+chunk, symbol or embedding written. The step then completes, its owed record settles and the
+walk goes on, so the commit walk never waits for room. A step whose lookups do not fit while
+a lap runs widens it to one whole lap from where it is: the lap reads on to the last path,
+then from the first path to that position, so every live path is read after the step's
+writes, and a lap that steps keep widening still reaches each path once a lap. A drain that
+starts on an empty path queue stages one page of the lap's live paths before moving the lap
+past it, or one saved lookup's page, in turn while both remain, so a retry that keeps
+failing cannot hold the lap, and the lap cannot hold a later step's lookups for the rest of
+its run. While a lap runs, a step's paths wait as lookups rather than in the path queue, as
+they do while lookups are saved, so later commits cannot keep the queue full and hold the
+lap. A lap costs one re-extraction per live file: a repository of 70,000 files at 700 files
+a pass takes about 100 passes. The extractor re-chunk waits while a step is owed, since it
+would rewrite the symbols and name table the step reads its lookups from, and
+`code.index_status` says it is paused. `code.index_status` warns while repairs remain, and
+says where a lap is. The value of `dependents_scans` counts pending lookups and retry
+batches. Its `since` records when the backlog began in Unix seconds.
 
-A graph read checks the counts in `dependents_owed`, `dependents_pending` and
-`dependents_scans` together. Any outstanding work makes caller and callee lists
-and impact counts lower bounds across the namespace (`repair_pending`). A failed
-read also gives a lower bound (`repair_state_unread`). A test gate keeps measured
-coverage and names the gap in its static links. The graph cache stamp includes
-all three rows because a repair can finish at the same indexed commit.
+A graph read checks the counts in `dependents_owed`, `dependents_pending`,
+`dependents_scans` and `dependents_rederive` together. Any outstanding work makes caller and
+callee lists and impact counts lower bounds across the namespace (`repair_pending`). A
+failed read also gives a lower bound (`repair_state_unread`). A test gate keeps measured
+coverage and names the gap in its static links. The graph cache stamp includes all four rows
+because a repair can finish at the same indexed commit.
 
 A reconciliation that re-ingests, backfills or tombstones files at the branch head changes
-the name table the same way, so it runs the same step over the files it changed, under
-the same caps. Before each write, a commit's round of files and a reconciliation's batch
-record those files' symbols in their own `code_index_state` row (`dependents_owed`), which
-no queue writer rewrites, adding to any record already there. The step reads the change
-from the rows against that record, then drops the files it ran over from it. A worker that
-dies between the writes and the step, a commit sliced across passes, or a step that fails
-leaves them for the next commit's step or the next reconciliation. The watermark moves
+the name table the same way, so it runs the same step over the files it changed, under the
+same caps. Before each write, a commit's round of files and a reconciliation's batch record
+those files' symbols in their own `code_index_state` row (`dependents_owed`), which no queue
+writer rewrites, adding to any record already there. A backfill writes files the index has
+no row for. Once a round's files are read, it records only those that ingest may index: it
+leaves out a file the denylist refuses other than as generated and, when the round is parsed
+ahead, one its parse reads as no language, as neither writes a symbol. The step reads the
+change from the rows against that record, then drops the files it ran over from it. A worker
+that dies between the writes and the step, a commit sliced across passes, or a step that
+fails leaves them for the next commit's step or the next reconciliation. The watermark moves
 with the commit's last file whether or not its step ran.
 
 The commit walk, retirement scan, scheduled reconciliation and `loom code reconcile --heal`
 finish an earlier record before writing new files. Each retries at the recorded revision,
-including reads of sibling files. A record without a revision uses the indexed head.
-This keeps the same checkpoint when the branch tip moves and preserves a name added
-by one commit and removed by the next. A scheduled reconciliation that finds an earlier
-record drains pending paths and retries the record before its next heal.
+including reads of sibling files. A record without a revision uses the indexed head. This
+keeps the record's revision when the branch tip moves and preserves a name added by one
+commit and removed by the next. A scheduled reconciliation that finds an earlier record
+retries it, after the pass's drain leg, and heals nothing until it is gone.
 
 ### An open pull request's files
 
@@ -1626,18 +1734,21 @@ settings the entry records, with no heal of this deployment's recorded over them
 complete snapshot applies at any head and any stamps and, at its end, records its
 header's stamps and settings as the entry's, whole: `index_shipment_stamps` holds the
 stage and language maps and `index_shipment_settings` the settings, each as canonical
-JSON, and a delta is compared with these rows. A stage or language family one build
-knows and another does not is thus recorded and compared alike by both. The entry's rows
-are therefore never of two extractors, and an external entry's stages count as converged
-on its recorded stamps whatever the running ones are. Stage convergence,
-`code.index_status` and `code.paths_status` take them from `index_shipment_stamps` while
-the combined stamp is the one the apply wrote (last, its detail marked `shipment`).
-Otherwise, before a complete snapshot has recorded that row, or after a pass of this
-deployment recorded its own stamps while the entry was local, the first two take the
-per-stage and per-family rows, and `code.paths_status` returns no maps: no delta applies
-then, so a sender ships a complete snapshot. Only constructor coverage, which needs the
-running parser's constructor edges, compares with the running stamps; `code.index_status`
-names the stages and families that differ.
+JSON, and a delta is compared with these rows. It also writes a row per stage and per
+language family, for each the header names, each this build runs and each the entry holds a
+stamp of (empty for one the header lacks), which an ingest pass reads if the entry turns
+local. A stage or language family one build knows and another does not is thus recorded and
+compared alike by both, and its row is at the header's stamp, or empty, on either build. The
+entry's rows are therefore never of two extractors, and an external entry's stages count as
+converged on its recorded stamps whatever the running ones are. Stage convergence,
+`code.index_status` and `code.paths_status` take them from `index_shipment_stamps` while the
+combined stamp is the one the apply wrote (last, its detail marked `shipment`). Otherwise,
+before a complete snapshot has recorded that row, or after a pass of this deployment
+recorded its own stamps while the entry was local, the first two take the per-stage and
+per-family rows, and `code.paths_status` returns no maps or settings: no delta applies then,
+so a sender ships a complete snapshot. Only constructor coverage, which needs the running
+parser's constructor edges, compares with the running stamps; `code.index_status` names the
+stages and families that differ.
 
 An apply leaves two marks. Before it reads any part, the batch takes a cursor, after
 which it takes no part, so every pass reads the same bytes. Right before its first write
@@ -1658,8 +1769,11 @@ namespace as the serial key, and each ClickHouse write goes under the job's leas
 for it, so an erasure's fence waits for the last insert. The apply reads each part by the
 hash its job recorded. A run that stops without settling its batch, at the budget, at a
 wait or 30 seconds before the pass's deadline would cancel it, hands the job back at its
-cursor, and a hand-back does not count toward the three runs a batch may stop in. The
-operations, refusals and alert are in
+cursor, and a hand-back does not count toward the three runs a batch may stop in. After its
+applies a pass reads the backlog and resolves the history bound of each external entry it
+owns again from `index_shipment_chain`; it starts no entry's bound in those last 30
+seconds, and the next pass starts with the entries it did not reach. The operations,
+refusals and alert are in
 [the operations](../operations/code-index-operations.md#the-apply-of-a-shipped-index).
 
 ## The extractor stamp
@@ -1692,19 +1806,19 @@ The stamp is split two ways so a change re-derives as little as possible:
 
 Each pass compares the running stamps with those in `code_index_state`. A moved stage is
 re-derived for every file of that family in every indexed namespace, in paced batches
-(`LOOM_CODE_EXTRACTOR_RECHUNK_PER_PASS`, switch `LOOM_CODE_EXTRACTOR_RECHUNK_ENABLED`).
-The walk goes in path order, and each file's edges resolve against the name table as its
-batch finds it, so when the `symbol` stage moved, a caller that sorts before a definition
-the walk adds or removes resolves against the table from before that change. A walk that
-re-derived symbols is therefore followed by a second walk of the `edge` and `guard`
-stages over the same files, which re-resolves their call sites and declined sites,
-writing no chunks and embedding nothing for a file unchanged since its last ingest (one
-whose bytes at head differ runs every stage, as in any heal). A walk with no files in its
-families completes at once. The stamp and every stage key move only when the
-second walk completes, so a stamp that moves again re-plans from the stamps the namespace
-last converged on; during the second walk `code.impact` reads the symbols as current,
-because the walk's stages no longer name `symbol`. An empty recorded stamp is recorded,
-never acted on. So:
+(`LOOM_CODE_EXTRACTOR_RECHUNK_PER_PASS`, switch `LOOM_CODE_EXTRACTOR_RECHUNK_ENABLED`). It
+waits while a dependents step is owed ([symbols and edges](#symbols-and-edges)). The walk
+goes in path order, and each file's edges resolve against the name table as its batch finds
+it, so when the `symbol` stage moved, a caller that sorts before a definition the walk adds
+or removes resolves against the table from before that change. A walk that re-derived
+symbols is therefore followed by a second walk of the `edge` and `guard` stages over the
+same files, which re-resolves their call sites and declined sites, writing no chunks and
+embedding nothing for a file unchanged since its last ingest (one whose bytes at head differ
+runs every stage, as in any heal). A walk with no files in its families completes at once.
+The stamp and every stage key move only when the second walk completes, so a stamp that
+moves again re-plans from the stamps the namespace last converged on; during the second walk
+`code.impact` reads the symbols as current, because the walk's stages no longer name
+`symbol`. An empty recorded stamp is recorded, never acted on. So:
 
 - a code change to a module in `EXTRACTOR_MODULES` re-indexes every repository in the
   affected families, which takes hours on a large deployment; comments and docstrings
@@ -1747,14 +1861,20 @@ its declarations. A worker of an earlier build that is still running can index a
 again, and the next scan of a current worker retires it again.
 
 The hourly check in `code_ingest` (`LOOM_CODE_RECONCILE_ENABLED`,
-`LOOM_CODE_RECONCILE_INTERVAL_SECONDS`) re-ingests up to
-`LOOM_CODE_RECONCILE_HEAL_PER_PASS` stale paths through `ingest_file`; only new content
-is embedded. Queued dependents drain first from the same budget. While paths are stale,
-missing or gone, the heal keeps what it owes, up to `LOOM_CODE_RECONCILE_HEAL_RESERVE_SHARE`
-(half by default) of the budget, and the drain takes the rest, since the heal's own
-dependents refill that queue. By hand: `loom code reconcile --heal`, which re-resolves the dependents of what it
-healed the same way. The `loom.code.entries_with_stale_files` gauge counts the entries whose
-stale paths outnumber one pass's heal.
+`LOOM_CODE_RECONCILE_INTERVAL_SECONDS`) re-ingests up to `LOOM_CODE_RECONCILE_HEAL_PER_PASS`
+stale paths through `ingest_file`; only new content is embedded. The queued dependents are
+not its to drain: each pass's drain leg takes them before the walk. By hand:
+`loom code reconcile --heal`, which re-resolves the dependents of what it healed the same
+way. The `loom.code.entries_with_stale_files` gauge counts the entries whose stale paths
+outnumber one pass's heal.
+
+The same check then lists the paths at head inside the entry's scope that have no
+`code_files` row, such as a widened prefix list or a file the commit walk never reached, and
+ingests them with what the stale paths left of the heal batch. A file read there that ingest
+refuses (a binary, a file of no language) is recorded in `code_ingest_refusals`, one row a
+path naming the blob it refused. The next check leaves the path out while the head holds it
+at that blob, and retires the row once the head no longer holds the path, the path has a
+file row or the scope excludes it. A path whose blob changed is tried again.
 
 ## Watermarks and coverage
 
@@ -1778,16 +1898,16 @@ What callers see is in [freshness](../features/code-index/freshness.md).
 
 ## PR history, backports and tracker links
 
-| Table                                                  | Writer                                                                  | Holds                                                                                              |
-| ------------------------------------------------------ | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `code_pr_history`, `code_pr_reviews`, `code_gh_items`  | `code_pr_history` (GitHub or Forgejo REST, or the mirror's git history) | Merged PRs with files, review comments, issues. A rate limit or 5xx leaves the cursor unmoved.     |
-| `code_pr_decision_reads`                               | `code_pr_history`, in a trunk whose read-back is on                     | Merged PR descriptions queued for read-back, one row per PR and stripped text.                     |
-| `code_context_packs`, `code_review_briefs`             | `code_ingest` at the merge commit, or on demand                         | Per-PR context pack and reviewer's brief.                                                          |
-| `code_backport_gaps`                                   | `code_backport_gaps` (nightly; needs `code_pr_history`)                 | Per backport-labelled trunk PR, one row per release-branch namespace: covered, owed, not affected. |
-| `code_test_map`, `code_symbol_stats`, `code_unit_risk` | `code_graph_stats` (weekly), `loom code crossref`                       | Test↔source map, symbol fan-in, per-unit risk.                                                     |
-| `code_coverage_files`                                  | `code_coverage_import` (daily), `loom code coverage-import`             | Per source file, the line ranges a per-test coverage run executed.                                 |
-| `qa_link_candidates`                                   | `tracker_links` (daily)                                                 | Top merged PRs per recent issue, ranked by BM25F, stack frames in the diff and closing mentions.   |
-| `qa_item_embeddings`                                   | `tracker_embed`                                                         | Vectors of tracker issues and PRs in the embedding window; keys and filter facts, no text.         |
+| Table                                                  | Writer                                                                  | Holds                                                                                                                                                                            |
+| ------------------------------------------------------ | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `code_pr_history`, `code_pr_reviews`, `code_gh_items`  | `code_pr_history` (GitHub or Forgejo REST, or the mirror's git history) | Merged PRs with files, review comments, issues. A rate limit or 5xx leaves the cursor unmoved.                                                                                   |
+| `code_pr_decision_reads`                               | `code_pr_history`, in a trunk whose read-back is on                     | Merged PR descriptions queued for read-back, one row per PR and stripped text.                                                                                                   |
+| `code_context_packs`, `code_review_briefs`             | `code_ingest` at the merge commit, or on demand                         | Per-PR context pack and reviewer's brief.                                                                                                                                        |
+| `code_backport_gaps`                                   | `code_backport_gaps` (nightly; needs `code_pr_history`)                 | Per backport-labelled trunk PR, one row per release-branch namespace: covered, owed, not affected.                                                                               |
+| `code_test_map`, `code_symbol_stats`, `code_unit_risk` | `code_graph_stats` (weekly), `loom code crossref`                       | Test↔source map, symbol fan-in, per-unit risk. A due risk row is copied, not rebuilt, while the namespace's `unit_risk_inputs` state row holds (`server/code/app/unit_risk.py`). |
+| `code_coverage_files`                                  | `code_coverage_import` (daily), `loom code coverage-import`             | Per source file, the line ranges a per-test coverage run executed.                                                                                                               |
+| `qa_link_candidates`                                   | `tracker_links` (daily)                                                 | Top merged PRs per recent issue, ranked by BM25F, stack frames in the diff and closing mentions.                                                                                 |
+| `qa_item_embeddings`                                   | `tracker_embed`                                                         | Vectors of tracker issues and PRs in the embedding window; keys and filter facts, no text.                                                                                       |
 
 `code.repo.set_source` links a repository to its trackers, in order; the first is the
 primary, whose numbers are the repository's issue and PR numbers. The links are the
@@ -1840,6 +1960,7 @@ after one on N. Other processes keep the rows they read for up to
 | `code_hook_events`                                             | RMT with 180-day TTL                                                                          | One row per local read or search a code hook checked ([agent-use telemetry](agent-use-telemetry.md)). |
 | `code_commit_cache`                                            | RMT(`created_at`), `(org, namespace, key)`, by day, 7-day TTL                                 | Payloads one indexed commit fixes ([per-commit caches](#per-commit-caches)).                          |
 | `code_repair_done`                                             | RMT, keyed by namespace, Git head, path and tombstone identity and version                    | Exact tombstones a completed repair wrote. `code.branch.diff` uses them when checking publication.    |
+| `code_ingest_refusals`                                         | RMT(`version`), `(org, namespace, path)`                                                      | Files a backfill read and ingest refused, with the blob ([reconciliation](#reconciliation)).          |
 
 `code_symbols` is sorted by tier and qualified name, so the definitions of one file are
 spread over the namespace. A read of the definitions of some paths (`keyed_by_index` in
@@ -2477,6 +2598,23 @@ History anchors and `sort_by: "fan_in"` apply after the reranker, as they do aft
 every relevance stage, and saturation leaves every unit up to the last one the
 reranker ordered where they put it.
 
+A caller setting both `rerank: "builtin:pick"` and `allow_source_pick: true`
+allows the server to answer a single location question from indexed source before
+calling the configured pick model. The option defaults to false. It has no effect
+without a pick model. A low-risk search must have a leading file supported by both
+retrieval legs and by at least two distinct definitions. The check compares the
+question with the names and body openings of up to 40 ranked units. A competing
+file within one word of the leading score keeps the model call. Separate reports,
+constrained searches and questions with signs of a failure also keep that call.
+
+A source pick puts its two supporting definitions first in the unit ranking
+for a single namespace. It skips files the prompt hook hides and carries no
+model confidence or cause. `retrieval_work.source_picks` counts the definitions
+chosen before pagination. A later page, a file preview or a combined search can
+show different units. For this option the memo and
+cursor distinguish the exact query text, since a line break can introduce a
+second request.
+
 `rerank: "builtin:pick"` is the listwise pick, a reranker for a query that reads as a
 bug report: twelve words or more, or the vocabulary of a failure. One call of the
 deployment's pick model reads the report, cut at 4,000 characters, against one line for
@@ -2505,7 +2643,12 @@ word for how sure it is:
   rely on its units, make no call. Neither does a reply whose page carries no pick with
   text among its first three, with or without time left: a short deadline does not mark
   it `partial`.
-  A second call of the pick model then reads the
+  A caller that needs only the ranking and confidence can set `omit_pick_cause: true`.
+  This skips the second call before the deadline check, including on a report.
+  `retrieval_work.pick_cause_omitted` is 1 when a confident pick has text to explain
+  and the caller declined the explanation. The reply stays eligible for the memo under
+  a separate key. The cursor identifies the same ranking either way.
+  With the default `false`, a second call of the pick model reads the
   report and the indexed chunk of each of the first three picks the page carries, and
   answers one sentence that names the definition at fault and why it produces the
   symptom, or the word `NONE` when the code shown does not let it tell. The instruction

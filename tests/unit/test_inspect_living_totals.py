@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from server.auth import authz
 from server.knowledge.api.models_inspect import InspectDocument
 from server.knowledge.app import anchor_views, inspect_living, marks_read
 from server.knowledge.app.marks_read import DocumentMarks, PageMarks
@@ -225,7 +226,7 @@ async def test_repository_totals_leave_out_namespaces_the_caller_cannot_read(
     patch(document_marks, "repo_open_count", count)
     patch(document_marks, "daily_events", daily)
     patch(marks_read, "current_auth", lambda: None)
-    patch(marks_read, "row_reach", reach)
+    patch(authz, "row_reach", reach)  # as `readable_among` asks it with auth off
     patch(marks_read, "marks_for", page)
     (repo,) = await inspect_living.repositories("acme", ["r1"], TODAY, _namespaces())
     assert repo.open_marks == 3

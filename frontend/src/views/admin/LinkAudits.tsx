@@ -18,7 +18,7 @@ import { ApiError } from "../../lib/errors";
 import { fmtInt } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
 import { pct, toPromote } from "../../lib/linkAudit";
-import { isOpAbsentNotMissing } from "../../lib/opAbsent";
+import { isOpAbsent } from "../../lib/opAbsent";
 import { setViewParam, useIdentity } from "../../lib/state";
 import { useUrlParam } from "../../lib/useUrlParam";
 
@@ -60,9 +60,9 @@ export function intervalWords(a: Pick<LinkAudit, "lower_bound" | "upper_bound">)
 
 /** What it takes to promote the version, in words; null when nothing does or its links
  *  serve strong. */
-export function promoteWords(a: Pick<LinkAudit, "serving" | "verdict" | "labels_to_pass">): string | null {
+export function promoteWords(a: Pick<LinkAudit, "serving" | "verdict" | "labels_to_promote">): string | null {
   if (a.serving !== "lead") return null;
-  const k = a.labels_to_pass;
+  const k = a.labels_to_promote;
   if (k != null) return toPromote(k);
   return a.verdict === "below_floor" ? "Change the rule and apply a new version to audit it again." : null;
 }
@@ -233,7 +233,7 @@ function ExtractorAudit({ source, extractor }: { source: string; extractor: stri
   );
 
   if (error !== null) {
-    if (isOpAbsentNotMissing(error))
+    if (isOpAbsent(error))
       return (
         <p className="m-0 text-sm text-text-muted" role="status">
           Link audits are not available on this server yet.

@@ -7,7 +7,8 @@ from server.operations.reply_shape import ReplyShape
 
 live_query = Operation(
     name="live.query",
-    maturity="experimental",
+    maturity="stable",
+    contract=1,
     input_model=LiveQueryInput,
     output_model=LiveQueryOutput,
     handler=receipted_live_query,

@@ -1033,7 +1033,10 @@ async def _purge_owed(
     """The purges earlier visits' thread rewrites still owe: each runs once ClickHouse has
     its rewrite (no delivery of the head owed) and no hold covers the thread. Settled:
     those that ran, and those with nothing to purge, a document gone whole or a rewrite
-    that never committed (a head below its revision). Answers what stays owed."""
+    that never committed (a head below its revision). Under the Postgres authority the
+    step is refused (`HeadUnpublished` or `HeadMoved`, 409) before it purges or settles
+    while an address it would settle with nothing purged has a head above the row the
+    facts read answered, or a head and no row there. Answers what stays owed."""
     if not owed:
         return {}
     uris = sorted(owed)
@@ -1049,6 +1052,8 @@ async def _purge_owed(
             settled[uri] = revision
         elif uri not in unpublished and not held.covers(source_names_of(head.tags), uri):
             due[uri] = revision
+    # Asked before the visit purges or drops: `settled` holds only what nothing is purged for.
+    await document_removals.refuse_unpublished(src.org, src.namespace, sorted(settled), heads)
     settled |= _except(due, await _purge_below(src, due))
     await _owe(src, drop=settled)
     return _except(owed, settled)
@@ -1155,9 +1160,10 @@ async def _store_leg(
     whose head is gone already, or that is still the source's copy (tagged with it, and
     the same document the record names), is removed; any other is cancelled (written
     again since, which the sync does only when Zoom listed the transcript). Under the
-    Postgres authority a batch is refused (`HeadMoved`, 409) before it cancels while an
-    address it would cancel has a head above the row the facts read answered. Answers
-    whether every id was drained; the controls moving stops the leg."""
+    Postgres authority a batch is refused (`HeadUnpublished` or `HeadMoved`, 409) before
+    it cancels while an address it would cancel has a head above the row the facts read
+    answered. Answers whether every id was drained; the controls moving stops the
+    leg."""
     tag = domain.source_tag(src.name)
     pass_id = new_pass_id()
     for change_id in change_ids:
@@ -1460,9 +1466,10 @@ async def _stale_copies(
     """Each stored copy noted in `rule_stale` (by a turn's exclusion or refused write, or
     by the thread leg's cut) under a swept, active rule: deleted when its head is still
     the source's; then the handled entries leave the sync state (`_edit_stale`). Under
-    the Postgres authority the step is refused (`HeadMoved`, 409) before it removes a
-    copy or drops an entry while an address it would drop without a removal has a head
-    above the row the facts read answered, or a head and no row there."""
+    the Postgres authority the step is refused (`HeadUnpublished` or `HeadMoved`, 409)
+    before it removes a copy or drops an entry while an address it would drop without a
+    removal has a head above the row the facts read answered, or a head and no row
+    there."""
     ours = {a: r for a, r in stale.items() if rules.active(r) and r in leg.done}
     if not ours or await _rules_moved(src, version):
         return

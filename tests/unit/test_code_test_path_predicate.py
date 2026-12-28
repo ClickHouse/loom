@@ -46,8 +46,11 @@ def _sql_skips(path: str) -> bool:
     sql = skip_tests_sql("path")
     prefixes = re.findall(r"startsWith\(path, '((?:[^'\\\\]|\\\\.)*)'\)", sql)
     likes = re.findall(r"path LIKE '((?:[^'\\\\]|\\\\.)*)'", sql)
-    return any(path.startswith(_unescape(x)) for x in prefixes) or any(
-        _like(path, _unescape(x)) for x in likes
+    patterns = re.findall(r"match\(path, '([^']+)'\)", sql)
+    return (
+        any(path.startswith(_unescape(x)) for x in prefixes)
+        or any(_like(path, _unescape(x)) for x in likes)
+        or any(re.search(_unescape(x), path) for x in patterns)
     )
 
 
@@ -68,6 +71,11 @@ def _unescape(literal: str) -> str:
         "pkg/a_test.go",
         "ui/a.test.ts",
         "ui/a.spec.ts",
+        "ui/a.test-d.ts",
+        "ui/a.spec-d.mts",
+        "ui/a.test-prop.ts",
+        "ui/a.test-prop.ts.tmp",
+        "ui/a.test-data.ts",
         "src/Common/MemoryTracker.cpp",
     ],
 )

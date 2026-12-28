@@ -1,7 +1,8 @@
 # The governance journal's drain. A change commits its outbox row first and the drainer
 # appends it to the journal store within seconds; a row still waiting after 60 s means the
-# store is down or the drainer does not run, and a restore now would miss the changes made
-# since. With no journal store the drainer exports no reading, and nothing fires.
+# store is down, or the drainer does not run or falls behind, and a restore now would miss
+# the changes made since. With no journal store the drainer exports no reading, and
+# nothing fires.
 groups:
   - name: loom-governance-journal
     rules:

@@ -85,9 +85,13 @@ CODE_AUDIENCE = "code_audience"
 # policy, but kept and dropped as an org value is. They govern reads only, so `changed`
 # leaves the policy where it is for them.
 FIELD_CLASSES = "field_classes"
+# The open publication requests of the org, by holder (`server.auth.namespace_labels.
+# open_request_count`): they govern reads only, as the field classes do.
+PUBLICATION_REQUESTS = "publication_requests"
 # The kinds whose change in a batch (`announced`) also moves the org's policy; `changed`
-# moves it for every kind but `FIELD_CLASSES`.
+# moves it for every kind but those of `_READS_ONLY`, which no write's verdict reads.
 _POLICY_KINDS = frozenset({GRANTS, GROUPS, COLLECTIONS})
+_READS_ONLY = frozenset({FIELD_CLASSES, PUBLICATION_REQUESTS})
 
 
 @dataclass(frozen=True, slots=True)
@@ -506,7 +510,7 @@ async def _changed_in_postgres(org: str, subjects: Iterable[str] | None, kind: s
     try:
         async with pg.transaction() as conn:
             notices = await pg_generations.bump(conn, org, [kind])
-            if kind != FIELD_CLASSES:
+            if kind not in _READS_ONLY:
                 await pg.bump_policy_in(conn, org)
     finally:
         invalidate(org, subjects, kind=kind)
@@ -523,10 +527,13 @@ class _Change:
 
 @dataclass(slots=True)
 class Writing:
-    """One `writing` transaction: its connection, and the changes its block records."""
+    """One `writing` transaction: its connection, the changes its block records, and the
+    steps its block hands back to run once it commits (a namespace's creation hooks,
+    `server.core.namespace_creation`)."""
 
     conn: Any
     changes: list[_Change]
+    after: list[Callable[[], Awaitable[None]]] = field(default_factory=list)
 
     def changing(
         self,
@@ -548,14 +555,15 @@ async def writing() -> AsyncIterator[Writing]:
     each change (`Writing.changing`). Its tail bumps the generations, then the policy last,
     since every memory commit of the org waits on that lock. Once the commit returns, or
     fails with an unknown outcome, this process drops the changes; only a commit sends the
-    notices."""
+    notices and runs the block's steps (`Writing.after`)."""
     from server.core import pg, pg_generations
 
     changes: list[_Change] = []
+    after: list[Callable[[], Awaitable[None]]] = []
     notices: list[str] = []
     try:
         async with pg.transaction() as conn:
-            yield Writing(conn, changes)
+            yield Writing(conn, changes, after)
             notices = await _bump(conn, changes)
     except BaseException as e:
         if pg.may_have_committed(e):
@@ -563,6 +571,8 @@ async def writing() -> AsyncIterator[Writing]:
         raise
     _drop(changes)
     await pg_generations.notify(notices)
+    for step in after:
+        await step()
 
 
 async def _bump(conn: Any, changes: list[_Change]) -> list[str]:
@@ -912,52 +922,72 @@ def _pg_read_sql() -> str:
     """`_read_in_postgres`'s statement: the person's rows of the registry's head, read only
     when `$3` (the subject has aliases) is true, the held and capping spellings folded from
     them as `_read` describes, the verified aliases of the held accounts' persons that tie
-    them (`GrantMap`: at most `$5`, read on the aliases' primary key; the org's registry
-    rows are read once for the accounts that hold one of their addresses, `holders`, and
-    only when there is one), and the grants of those spellings, one
+    them (`GrantMap`: at most `$5`, read on the aliases' primary key, each address then
+    probed for another account that holds it, one probe of the org's handles and one of its
+    emails, on the indexes of their address forms), and the grants of those spellings, one
     `namespace_grants_by_subject` descent each, with the field classes their live rows of
     held spellings list, joined by commas. `released_aliases <> '{}'` is the predicate of
     the index that holds the released spellings' keys; `$4` is the public principal, whose
     tied row ranks 0 for any other subject. The helpers are imported here: their modules
-    import this one."""
+    import this one. Each person index that holds `org` is probed with the org and one
+    spelling (`pg_grants.person_grants`, docs/architecture/storage-layout.md)."""
     from server.core import pg_grants
     from server.core.pg_registry import equals, folded, index_key, index_keys
 
     owner, contact = folded("n.owner_email"), folded("n.contact_email")
-    # Each address folded as `GrantMap` compares it with an ASCII address.
+    # Each address folded as `GrantMap` compares it with an ASCII address: the expressions
+    # of the `namespaces_owner_address` and `namespaces_contact_address` indexes.
     as_owner = folded("replace(n.owner_email, U&'\\212A', 'k')")
     as_contact = folded("replace(n.contact_email, U&'\\212A', 'k')")
 
     held = f"{LIVE_GRANT} AND lower(subject) = ANY(t.held) AND (lower(subject) <> $4 OR $2 = $4)"
-    return f"""WITH ties AS (
-    SELECT {owner} AS owner, {contact} AS contact, n.released_aliases,
-        n.contact_email <> '' AND $2 IN ({owner}, {contact}) AS own,
-        n.active AND {pg_grants.VERIFIED_EMAIL} AS holds
-    FROM loom.namespaces AS n
-    WHERE $3 AND n.org = $1
-        AND ((n.contact_email <> '' AND ({equals(owner, "$2")} OR {equals(contact, "$2")}))
-            OR (n.released_aliases <> '{{}}'
-                AND {index_keys("n.released_aliases")} @> ARRAY[{index_key("$2::text")}]
-                AND n.released_aliases @> ARRAY[$2::text]))
+    grants = pg_grants.person_grants(
+        "namespace, subject, role, status, revoked_at, expires_at, field_classes",
+        spellings="t.held || t.capping",
+    )
+    # `ties`' columns, computed in each part: over the parts' union, the planner may check
+    # `holds` by reading every link once rather than each row's link by its key. The parts
+    # hold no row twice, so none is checked twice.
+    tie = (
+        f"{owner} AS owner, {contact} AS contact, n.released_aliases,"
+        f" n.contact_email <> '' AND $2 IN ({owner}, {contact}) AS own,"
+        f" n.active AND {pg_grants.VERIFIED_EMAIL} AS holds"
+    )
+    # `aliased` probes the two address indexes once per alias; its `OFFSET 0` is the rule
+    # `pg_registry.each_spelling` states. MATERIALIZED runs the probes once: the statement
+    # inlines `tied`, which copies `t.held`, and with it `aliased`, into each use.
+    return f"""WITH released AS MATERIALIZED (
+    SELECT n.org, {tie} FROM loom.namespaces AS n
+    WHERE $3 AND n.released_aliases <> '{{}}'
+        AND {index_keys("n.released_aliases")} @> ARRAY[{index_key("$2::text")}]
+        AND n.released_aliases @> ARRAY[$2::text]
+), ties AS (
+    SELECT {tie} FROM loom.namespaces AS n
+    WHERE $3 AND n.org = $1 AND n.contact_email <> '' AND {equals(owner, "$2")}
+    UNION ALL
+    SELECT {tie} FROM loom.namespaces AS n
+    WHERE $3 AND n.org = $1 AND n.contact_email <> '' AND {equals(contact, "$2")}
+        AND {owner} <> $2
+    UNION ALL
+    SELECT owner, contact, released_aliases, own, holds FROM released
+    WHERE org = $1 AND NOT own
 ), proved AS (
     SELECT a.person, a.address FROM loom.person_aliases AS a
     WHERE a.org = $1 AND a.state = 'verified'
         AND a.person = ANY(ARRAY(SELECT owner FROM ties WHERE own AND holds))
         AND octet_length(a.address) = length(a.address)
     ORDER BY a.person, a.address LIMIT $5
-), holders AS MATERIALIZED (
-    SELECT {owner} AS holder, {as_owner} AS owned,
-        CASE WHEN n.contact_email <> '' AND {pg_grants.VERIFIED_EMAIL}
-            THEN {as_contact} END AS verified
-    FROM loom.namespaces AS n
-    WHERE EXISTS (SELECT 1 FROM proved) AND n.org = $1
-        AND ({as_owner} = ANY(ARRAY(SELECT address FROM proved))
-            OR {as_contact} = ANY(ARRAY(SELECT address FROM proved)))
-), aliased AS (
+), aliased AS MATERIALIZED (
     SELECT p.person, p.address FROM proved AS p
     WHERE NOT EXISTS (
-        SELECT 1 FROM holders AS h
-        WHERE h.holder <> p.person AND p.address IN (h.owned, h.verified)
+        SELECT 1 FROM loom.namespaces AS n
+        WHERE n.org = $1 AND {equals(as_owner, "p.address")} AND {owner} <> p.person
+        OFFSET 0
+    ) AND NOT EXISTS (
+        SELECT 1 FROM loom.namespaces AS n
+        WHERE n.org = $1 AND {equals(as_contact, "p.address")} AND {owner} <> p.person
+            AND n.contact_email <> '' AND {pg_grants.VERIFIED_EMAIL}
+        OFFSET 0
     )
 ), tied AS (
     SELECT ARRAY[$2::text]
@@ -978,8 +1008,7 @@ FROM tied AS t, LATERAL (
             coalesce(string_agg(array_to_string(field_classes, ','), ',')
                 FILTER (WHERE {held} AND cardinality(field_classes) > 0), '') AS classes,
             min(expires_at) FILTER (WHERE {held}) AS ends
-        FROM loom.namespace_grants
-        WHERE org = $1 AND lower(subject) = ANY(t.held || t.capping)
+        FROM {grants} AS x
         GROUP BY namespace
     ) AS r
 ) AS g"""

@@ -12,7 +12,7 @@ from collections import Counter
 from typing import Any, NamedTuple, cast
 
 import server.memory.store as memory_repo
-from server.core import label_scope, naming
+from server.core import label_scope
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import sha256_value
 from server.identity.app.request_scope import request_scope
@@ -41,7 +41,6 @@ from server.memory.api.models_import import (
 from server.memory.app import labels
 from server.memory.app.bulk_labels import write_labelled
 from server.memory.app.provenance import writer_actor
-from server.memory.domain import labels as label_rules
 from server.memory.domain.import_keys import import_key
 from server.memory.domain.labels import LabelSet
 from server.memory.domain.memory_import import (
@@ -52,6 +51,7 @@ from server.memory.domain.memory_import import (
     repeat_outcome,
     skip_reasons,
 )
+from server.memory.domain.set_chunk_session import SetChunks
 from server.memory.store import categories
 from server.observability import audit
 
@@ -80,13 +80,15 @@ _STORED_AS: dict[str, Reason] = {
 
 
 class _Answer(NamedTuple):
-    """An entry's outcome, its reason, for an identity_duplicate the key holding it, and
-    for a refused entry why, as its bulk result's `next` says it."""
+    """An entry's outcome, its reason, for an identity_duplicate the key holding it, for a
+    refused entry why, as its bulk result's `next` says it, and for a written one what its
+    row's chunk step did with its text (on a dry run, would do)."""
 
     outcome: Outcome
     reason: Reason
     held_by: str = ""
     message: str = ""
+    chunks: SetChunks = SetChunks()
 
 
 async def handle_memory_import(input: MemoryImportInput) -> MemoryImportOutput:
@@ -125,7 +127,7 @@ async def handle_memory_import(input: MemoryImportInput) -> MemoryImportOutput:
     answers, labelled = await _write(input, keys, first, skip)
     results: list[_MemoryImportResult] = []
     for i, key in enumerate(keys):
-        outcome, reason, held_by, message = answers[key]
+        outcome, reason, held_by, message, _ = answers[key]
         label = labelled.get(key) if first[key] == i else None
         stored = outcome == "written" and not input.dry_run
         if first[key] != i:
@@ -140,26 +142,30 @@ async def handle_memory_import(input: MemoryImportInput) -> MemoryImportOutput:
                 # The hash results are recorded under, for an entry a required suite holds.
                 content_sha256=content_shas[key] if reason == "checks_required" else "",
                 message=message,
-                **(labels.reply_fields(label, stored=stored) if label is not None else {}),
+                **(labels.row_fields(label, stored=stored) if label is not None else {}),
             )
         )
     await _categorize(input, results, category_ids, stored_links, linkable=linkable)
     # Only the first entry of a key is labelled; a repeat is answered as it was.
     applied = sum(input.entries[i].labels is not None for k, i in first.items() if k in labelled)
-    return _output(input, results, labels_applied=applied)
+    out = _output(
+        input, results, labels_applied=applied, chunks=[a.chunks for a in answers.values()]
+    )
+    out.applied = labels.per_item_applied(labelled.values())
+    return out
 
 
 async def _key_heads(input: MemoryImportInput, keys: list[str], scope: Any) -> list[dict[str, Any]]:
     """The newest version of each key across the identity's sessions that the request is
-    served, under the namespace or its derived shadow (`label_rules.pair_of` under the
+    served, under the namespace or its derived shadow (`labels.served_by` under the
     request's label scope of the namespace), as a keyed write compares against it. A key
     with no live version the request is served answers the namespace's deleted head, if
     any: a version the request is not served is never compared, so no entry is skipped
-    against text its writer cannot read. The derived shadow is read only when the scope
-    admits a label set there, since no version under it is served otherwise."""
+    against text its writer cannot read. The derived shadow is read only when the request
+    may read a row there (`label_scope.reads_shadows`), since no version under it is
+    served otherwise."""
     label = await label_scope.scope(input.org, [input.namespace])
-    shadow = naming.shadow_of(input.namespace)
-    names = [input.namespace, shadow] if label.shadows.get(shadow) else [input.namespace]
+    names = [input.namespace, *label_scope.reads_shadows(label, [input.namespace])]
     held = await asyncio.gather(
         *(
             memory_repo.key_heads_across_sessions(
@@ -172,11 +178,16 @@ async def _key_heads(input: MemoryImportInput, keys: list[str], scope: Any) -> l
     for ns, found in zip(names, held, strict=True):
         for r in found:
             versions.setdefault(str(r["memory_key"]), []).append(_labelled_head(ns, r))
+    # Every key's live versions at once: a capped shadow's unknown sets take one read.
+    served = await labels.served_by(
+        input.org,
+        {key: [r for r in rows if not r["deleted"]] for key, rows in versions.items()},
+        label,
+    )
     heads: list[dict[str, Any]] = []
-    for rows in versions.values():
-        served = label_rules.pair_of([r for r in rows if not r["deleted"]], label).served
+    for key, rows in versions.items():
         own = next((r for r in rows if r["namespace"] == input.namespace), None)
-        head = served or (own if own is not None and own["deleted"] else None)
+        head = served[key] or (own if own is not None and own["deleted"] else None)
         if head is not None:
             heads.append(head)
     return heads
@@ -188,6 +199,7 @@ def _labelled_head(namespace: str, row: dict[str, Any]) -> dict[str, Any]:
         **row,
         "namespace": namespace,
         "version": int(row.get("head_version") or 0),
+        "input_namespaces": list(row.get("head_input_namespaces") or ()),
         "label_set_id": int(row.get("head_label_set_id") or 0),
         "reach_removed": list(row.get("head_reach_removed") or ()),
     }
@@ -225,6 +237,8 @@ async def _write(
         conflict_check_cap=len(pending),
         # A re-run must not reinforce the same rows again, so no run reinforces any.
         reinforce=False,
+        # A long item is found by the passages past its excerpt too, as a memory.set value is.
+        chunk_long_values=True,
     )
     proposed = set(bulk.proposed)
     for i, result in zip(pending, bulk.written, strict=True):
@@ -246,7 +260,8 @@ def _entry_outcome(
     is stored as a proposal, whatever its verdict."""
     verdict = result.conflict_verdict
     if result.version:
-        return _Answer("written", "proposed" if proposed else _STORED_AS.get(verdict, ""))
+        reason: Reason = "proposed" if proposed else _STORED_AS.get(verdict, "")
+        return _Answer("written", reason, chunks=result._set_chunks)
     if verdict in REFUSED:
         return _Answer("refused", _CHECK_OF[verdict], message=result.next)
     if verdict in LABEL_REFUSALS:
@@ -269,6 +284,7 @@ def _bulk_input(
         user_id=input.user_id,
         session_id=input.session_id,
         run_id=input.run_id,
+        per_item_outcome=input.per_item_outcome,
         # The source already distilled these facts; the conflict verdict judges updates.
         detect_updates=False,
         entries=[
@@ -337,10 +353,15 @@ async def _categorize(
 
 
 def _output(
-    input: MemoryImportInput, results: list[_MemoryImportResult], *, labels_applied: int
+    input: MemoryImportInput,
+    results: list[_MemoryImportResult],
+    *,
+    labels_applied: int,
+    chunks: list[SetChunks],
 ) -> MemoryImportOutput:
-    """The response: the totals, each entry's result and how many entries' `labels` were
-    applied."""
+    """The response: the totals, each entry's result, how many entries' `labels` were
+    applied, and how many written texts had chunks stored and of those were clipped
+    (`chunks`, one per text the import answered)."""
     counts = Counter(r.outcome for r in results)
     return MemoryImportOutput(
         totals=_MemoryImportTotals(
@@ -358,4 +379,6 @@ def _output(
         ),
         skipped_protected=[r.key for r in results if r.reason == PROTECTED],
         labels_applied=labels_applied,
+        chunked=sum(c.chunked for c in chunks),
+        clipped=sum(c.clipped for c in chunks),
     )

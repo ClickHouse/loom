@@ -1,8 +1,9 @@
-"""A write's label over HTTP, on a server that enforces auth: a bot's `memory.set` that
-declares nothing after reading nothing is stored whole without a label, and its receipt
-names the bot's writer rule; `knowledge.upsert` refuses the same write; a declaration that
-names an access mirror is refused, with no row stored. Skips on a server that does not
-enforce auth (an auth-off server labels no write)."""
+"""A write's label over HTTP, on a server that enforces auth: a bot's `memory.set` or
+`knowledge.upsert` that declares nothing after reading nothing is refused 422
+`derivation_required` with nothing stored, and the same set declaring `labels: []` is
+stored whole, its receipt naming the bot's writer rule; a declaration that names an access
+mirror is refused, with no row stored. Skips on a server that does not enforce auth (an
+auth-off server labels no write)."""
 
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ import pytest
 
 from tests.integration._eventually import wait_until
 from tests.integration._resources import unique_org
+from tests.integration.label_world import assert_derivation_required
 
 MIRROR = "acl-0123456789abcdef01234567"
 
@@ -58,20 +60,20 @@ def _receipt(ch_client: Any, org: str, key: str) -> dict[str, Any] | None:
     return next((s for s in subjects if s.get("memory_key") == key), None)
 
 
-def test_an_undeclared_bot_set_is_stored_whole_without_a_label(
+def test_an_undeclared_bot_set_is_refused_and_its_declared_twin_stored(
     space: _Space, ch_client: Any
 ) -> None:
     value = f"The quarterly review moves to Thursday ({uuid.uuid4().hex[:8]})."
     row = {"agent": "a", "memory_key": "review/day"}
-    wrote = space.post("memory.set", {**row, "value": value})
+    assert_derivation_required(space.post("memory.set", {**row, "value": value}))
+    assert space.post("memory.get", row).json()["found"] is False
+    # `labels: []` declares content from outside Loom: stored whole, in the target.
+    wrote = space.post("memory.set", {**row, "value": value, "labels": []})
     assert wrote.status_code == 200, wrote.text[:400]
     answer = wrote.json()
-    assert (answer["label_checked"], answer["label_unchecked_reason"]) == (
-        False,
-        "derivation_required",
-    )
+    assert (answer["label_checked"], answer["input_namespaces"]) == (True, [])
+    assert "label_unchecked_reason" not in answer
     got = space.post("memory.get", row)
-    assert got.status_code == 200, got.text[:400]
     assert (got.json()["found"], got.json()["value"]) == (True, value)
     receipt = wait_until(
         lambda: _receipt(ch_client, space.org, row["memory_key"]),
@@ -79,29 +81,19 @@ def test_an_undeclared_bot_set_is_stored_whole_without_a_label(
     )
     assert receipt is not None
     assert (receipt["writer_rule"], receipt["writer_kind"]) == ("bot", "service_account")
-    assert (receipt["label_checked"], receipt["label_unchecked_reason"]) == (
-        False,
-        "derivation_required",
+    assert (receipt["label_checked"], receipt["declaration"]) == (True, "external")
+    assert "label_unchecked_reason" not in receipt
+
+
+@pytest.mark.parametrize("op", ["memory.set", "knowledge.upsert"])
+def test_an_undeclared_bot_write_is_refused_stable_op_or_not(space: _Space, op: str) -> None:
+    key = uuid.uuid4().hex[:8]
+    body = (
+        {"agent": "a", "memory_key": f"notes/{key}", "value": "Review notes."}
+        if op == "memory.set"
+        else {"source_uri": f"notes/{key}.md", "content": "Review notes."}
     )
-
-
-def test_an_undeclared_bot_upsert_is_refused(space: _Space) -> None:
-    def refused() -> httpx.Response | None:
-        doc = {"source_uri": f"notes/{uuid.uuid4().hex[:8]}.md", "content": "Review notes."}
-        r = space.post("knowledge.upsert", doc)
-        # Until the server has read every live replica's heartbeat at its release, no read
-        # is recorded, and such a write is stored unchecked instead.
-        unchecked = r.status_code == 200 and r.json().get("label_checked") is False
-        return None if unchecked else r
-
-    r = wait_until(refused, max_wait=60, interval=2, description="the run-reads gate to open")
-    assert r.status_code == 422, r.text[:400]
-    detail = r.json()["detail"]
-    assert (detail["code"], detail["reason"], detail["namespaces"]) == (
-        "VALIDATION_FAILED",
-        "derivation_required",
-        [],
-    )
+    assert_derivation_required(space.post(op, body))
 
 
 def test_a_declared_mirror_is_refused_and_nothing_is_stored(space: _Space, ch_client: Any) -> None:

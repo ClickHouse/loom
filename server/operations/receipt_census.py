@@ -27,7 +27,7 @@ DIRECTORY = (
     "procedures, collections or inboxes"
 )
 OTHER_RECORD = (
-    "a record of a kind the receipt store does not model (a task, run, question, "
+    "a record of a kind the receipt store does not model (a task, run, answer label, question, "
     "conversation, structured record, tracker item, report, correction, dataset, digest, "
     "working-memory block or session brief)"
 )
@@ -87,13 +87,14 @@ _ASSISTANT_OPS: Final = ("assistant.ask",)
 # memory.append_batch stores episodic rows, which carry no embedding, so its write runs no
 # conflict check and serves no peers to receipt.
 _WRITE_OPS: Final = (
-    "context.offload", "entity.decide", "experiment.record", "hypothesis.record", "knowledge.add",
-    "knowledge.bulk_add", "knowledge.dataset_approve", "knowledge.delete", "knowledge.draft_decide",
-    "knowledge.update_metadata", "knowledge.upsert", "memory.append_batch", "memory.consolidate",
-    "memory.import_curated", "memory.move", "memory.record.write", "memory.set_aside",
-    "namespace.guide_set", "observe.record", "procedure.evolve", "procedure.fork",
-    "procedure.revise", "question.answer", "question.ask", "requirement.record", "run.intent",
-    "session.brief_save", "skill.decide", "skill.fork", "skill.save", "stewardship.review",
+    "context.offload", "decision.review", "entity.decide", "experiment.record", "hypothesis.record",
+    "knowledge.add", "knowledge.bulk_add", "knowledge.dataset_approve", "knowledge.delete",
+    "knowledge.draft_decide", "knowledge.update_metadata", "knowledge.upsert",
+    "memory.append_batch", "memory.consolidate", "memory.import_curated", "memory.move",
+    "memory.record.write", "memory.set_aside", "namespace.guide_set", "observe.record",
+    "procedure.evolve", "procedure.fork", "procedure.revise", "question.answer", "question.ask",
+    "requirement.record", "run.intent", "session.brief_save", "skill.decide", "skill.fork",
+    "skill.save", "stewardship.review",
 )  # fmt: skip
 
 # knowledge.source.update receipts the items its dry run's preview lists, around that branch
@@ -111,7 +112,10 @@ _CONFIG_OPS: Final = (
     "memory.definitions.list", "memory_schema.list", "namespace.confirm_ontology",
     "namespace.export_ontology", "namespace.guide_get", "namespace.guide_history",
     "namespace.list_ontology", "namespace.register_ontology", "namespace.set_inherited_ontology",
-    "org.model_calls",
+    "namespace.plan_ontology", "namespace.apply_ontology",
+    "org.model_calls", "org.register_ontology", "org.list_ontology",
+    "org.set_inherited_ontology", "org.export_ontology", "org.plan_ontology",
+    "org.apply_ontology",
     "org.set_model_calls", "policy.list", "policy.set", "stewardship.assign", "stewardship.get",
     "stewardship.list",
 )  # fmt: skip
@@ -123,6 +127,7 @@ _DIRECTORY_OPS: Final = (
 )  # fmt: skip
 
 _OTHER_RECORD_OPS: Final = (
+    "assistant.feedback.list",
     "conversation.get", "conversation.list", "conversation.list_saved_messages",
     "conversation.search", "conversation.search_saved_messages", "conversation.threads",
     "knowledge.corrections.apply", "knowledge.corrections.cancel",
@@ -165,7 +170,6 @@ _INSPECT_OPS: Final = (
     "code.session_timeline", "conflicts.list", "conflicts.propose_revision", "curator.status",
     "decision.review_queue", "entity.history", "entity.suggestions", "erasure.speaker_preview",
     "knowledge.dedup_list", "knowledge.gaps.list", "knowledge.inspect", "knowledge.source.held",
-    "learnings.list",
     "memory.auto_retirements", "memory.backlinks", "memory.chain", "memory.change_requests",
     "memory.changes", "memory.clean_up", "memory.definitions.disputes", "memory.lineage",
     "memory.proposals", "memory.provenance", "memory.search_trace", "memory.search_trace_log",

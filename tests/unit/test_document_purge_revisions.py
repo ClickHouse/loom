@@ -164,30 +164,28 @@ async def test_under_postgres_the_named_revisions_deliveries_and_copies_go_first
     published copy, whose text would stay for the restore horizon, or its residue does not
     count one."""
     pg_documents = document_purge.pg_documents
-    sent: list[tuple[str, list[tuple[str, int]]]] = []
+    sent: list[tuple[Any, ...]] = []
 
-    async def deliveries(org: str, ns: str, pairs: list[tuple[str, int]]) -> list[float]:
-        sent.append(("deliveries", list(pairs)))
+    async def deleted(
+        org: str, ns: str, pairs: list[tuple[str, int]], *, sagas: list[str]
+    ) -> list[float]:
+        sent.append(("deliveries and copies", list(pairs), list(sagas)))
         return [0.5]
 
     async def waited(leases: list[float]) -> None:
-        sent.append(("wait_out", []))
-
-    async def copies(org: str, ns: str, pairs: list[tuple[str, int]]) -> None:
-        sent.append(("copies", list(pairs)))
+        sent.append(("wait_out", leases))
 
     async def left(org: str, ns: str, pairs: list[tuple[str, int]]) -> int:
         return len(pairs)
 
     monkeypatch.setattr(document_purge.pg, "enabled", lambda: True)
     monkeypatch.setattr(document_purge.pg, "wait_out", waited)
-    monkeypatch.setattr(pg_documents, "delete_revision_deliveries", deliveries)
-    monkeypatch.setattr(pg_documents, "delete_revision_copies", copies)
+    monkeypatch.setattr(pg_documents, "delete_revisions", deleted)
     monkeypatch.setattr(pg_documents, "revision_deliveries_left", left)
     monkeypatch.setattr(pg_documents, "revision_copies_left", left)
     ch = _client()
-    plan = await document_purge.purge_revisions(ORG, NS, {URI: [1, 3]}, ch=ch)
-    assert sent == [("deliveries", [(URI, 1)]), ("wait_out", []), ("copies", [(URI, 1)])]
+    plan = await document_purge.purge_revisions(ORG, NS, {URI: [1, 3]}, ch=ch, sagas=["e1"])
+    assert sent == [("deliveries and copies", [(URI, 1)], ["e1"]), ("wait_out", [0.5])]
 
     ch = RecordingCH()
     ch.on("SELECT count() AS n FROM", [{"n": 0}])

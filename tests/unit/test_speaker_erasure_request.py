@@ -629,3 +629,42 @@ def test_a_name_that_normalizes_to_blank_is_refused(req: dict[str, Any]) -> None
             requester="ops",
             preview_sha256="0" * 64,
         )
+
+
+async def test_the_person_keys_the_preview_recorded_are_stored_in_the_scope(world: World) -> None:
+    """The keys are read from the record's one namespace-less row and stored sorted, and
+    no saga item holds them."""
+    d = sw.meeting(PLANNING, [("Ana Ruiz", SHIP)])
+    world.add(d)
+    world.preview(d, person_keys=["k2", "k1"])
+    out = await speaker_saga.prepare(_body(world), decisions_reach="scope")
+    assert parse_speaker_scope(out.scope_value).person_keys == ("k1", "k2")
+    assert not [k for k in world.item_store if k[0] != PREVIEW_ID]
+
+
+async def test_a_record_whose_upstream_ids_name_no_record_stores_no_key(world: World) -> None:
+    d = sw.meeting(PLANNING, [("Ana Ruiz", SHIP)])
+    world.add(d)
+    world.preview(d, person_keys=[])
+    out = await speaker_saga.prepare(_body(world), decisions_reach="scope")
+    assert json.loads(out.scope_value)["person_keys"] == []
+    assert parse_speaker_scope(out.scope_value).person_keys == ()
+
+
+@pytest.mark.parametrize("fleet_ready", [True, False])
+async def test_a_record_without_person_keys_is_refused_stale_before_the_rollout_wait(
+    world: World, fleet_ready: bool
+) -> None:
+    """An earlier build's preview wrote no person-keys row, and the upstream ids' keys can
+    no longer be computed: the request is refused as a gone record is, before any wait for
+    the fleet, and writes nothing."""
+    d = sw.meeting(PLANNING, [("Ana Ruiz", SHIP)])
+    world.add(d)
+    world.preview(d, person_keys=None)
+    if not fleet_ready:
+        world.fleet_runs = 0
+    with pytest.raises(PreconditionFailedError) as e:
+        await speaker_saga.prepare(_body(world), decisions_reach="scope")
+    assert e.value.extra.get("reason") == "preview_stale"
+    assert e.value.message == speaker_saga._RECORD_GONE
+    assert world.calls == [] and world.entries == {}

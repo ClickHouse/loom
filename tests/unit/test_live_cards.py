@@ -19,8 +19,8 @@ from unittest.mock import ANY
 
 import pytest
 
-from server.auth import machines
 from server.auth import reach as auth_reach
+from server.core import instances
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.knowledge.app import catalog_fetch, catalog_section
 from server.knowledge.app.catalog_section import RankedCard
@@ -461,10 +461,12 @@ def _world(
     audiences: Mapping[str, list[str]] | None = None,
     namespaces: Sequence[str] = ("alpha", "beta", "gamma"),
     credential_mode: CredentialMode = "service",
+    tier: str = "",
 ) -> RecordingCH:
     """`count` registrations, `src000` on, taken in turn across `namespaces`, each with
     the approved spec of `_keys_spec`, where `audiences` sets an operation's audience by
-    its id, and each reading as `credential_mode`."""
+    its id, each reading as `credential_mode` and stored with `tier` ('' takes the
+    deployment's)."""
     parsed, _ = _keys_spec(audiences)
     rows, ops, headers = [], [], []
     for i in range(count):
@@ -473,6 +475,7 @@ def _world(
             clickhouse_registration(f"src{i:03d}", namespace=ns, credential_mode=credential_mode),
             active_spec=parsed.digest,
             credential_mode=credential_mode,
+            tier=tier,
         )
         # The columns the registration read selects.
         rows.append({c: v for c, v in row.columns().items() if c not in sources.ROWS_LEFT_OUT})
@@ -796,7 +799,7 @@ def _fleet(monkeypatch: pytest.MonkeyPatch, state: bool | None) -> list[int]:
         asked.append(migration)
         return state
 
-    monkeypatch.setattr(machines, "fleet_state_cached", fleet_state_cached)
+    monkeypatch.setattr(instances, "fleet_state_cached", fleet_state_cached)
     return asked
 
 

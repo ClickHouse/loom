@@ -201,6 +201,45 @@ export function primerPackText(result) {
   return rendered.slice(0, rendered[start - 1] === "\n" ? start - 1 : start) + rendered.slice(after);
 }
 
+// The bytes of the quoted section names the own-sections line lists, joined: the plugin's
+// own bound, which keeps the line short. Past it the line names none.
+const OWN_SECTION_NAMES_MAX = 2048;
+
+/** The line naming the caller's own profile sections that carry per-item entries
+ *  and that the start pack served: `own_sections` of the `include_per_item` entry
+ *  in its `applied`. Loading such a section is a per-item read: the session's
+ *  writes carry its items, whether the server then keeps or labels them, so the
+ *  line names the ways to end that: the `automatic_per_item` setting (and the MCP
+ *  URL's `include_per_item`) at false, or deleting the sections, and a new
+ *  session. The server counts a per-item read toward the reader's later writes
+ *  for its per-item read window (`LOOM_LABELS_TOKEN_RUN_WINDOW_S`), so those
+ *  ways hold once that window has passed since the sections were last loaded.
+ *  The plugin's own entry (`ownEntry`) holds that URL in its `server_url`
+ *  option, and any other client in its MCP entry. It names no item; sections
+ *  whose names are too long to list are counted. "" when the pack served none. */
+export function ownSectionsLine(result, { ownEntry = false } = {}) {
+  const entry = (Array.isArray(result?.applied) ? result.applied : []).find((e) => e?.field === "include_per_item");
+  const own = entry?.served?.own_sections;
+  const labels = Array.isArray(own) ? own.filter((label) => typeof label === "string" && label) : [];
+  if (!labels.length) return "";
+  const names = labels.map((label) => JSON.stringify(label)).join(", ");
+  const one = labels.length === 1;
+  const verb = one ? "carries" : "carry";
+  const said =
+    Buffer.byteLength(names) <= OWN_SECTION_NAMES_MAX
+      ? `your profile section${one ? "" : "s"} ${names} ${verb}`
+      : `${labels.length} of your profile sections ${verb}`;
+  const [them, which, was] = one ? ["it", "section", "it was"] : ["them", "sections", "they were"];
+  const url = ownEntry ? "server_url" : "the MCP server's URL";
+  return (
+    `# Loom: ${said} restricted items: loading ${them} is a per-item read, so this session's writes carry ` +
+    "those items too, and readers the items' access lists leave out cannot read those writes. " +
+    `To end that, set automatic_per_item to false (and include_per_item=false in ${url}) ` +
+    `or delete the ${which}, and start a new session; the writes of a session that does not load ${them} ` +
+    `stop carrying those items once the server's per-item read window has passed since ${was} last loaded.`
+  );
+}
+
 /** The line that names the repository's memory tag, or "" without a repository:
  *  hook captures carry the tag, and a fact the model saves about the repository
  *  needs it to be recalled with them. The plugin's own entry (`ownEntry`) gets

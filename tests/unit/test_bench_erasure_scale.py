@@ -372,7 +372,6 @@ async def test_timed_calls_put_the_functions_back_however_the_block_ends() -> No
 
 
 def test_the_server_seams_the_harness_drives_are_there() -> None:
-    from server.auth import machines
     from server.core import instances
     from server.erasure.domain import failure_reason
     from server.erasure.store import ledger
@@ -393,7 +392,7 @@ def test_the_server_seams_the_harness_drives_are_there() -> None:
             getattr(ledger, scan)
         )
     assert "cfg" in params(recovery.run_pass)
-    assert {"ch", "migration"} <= params(machines.fleet_state)
+    assert {"ch", "migration"} <= params(instances.fleet_state)
     assert instances.schema_version() > 0
     assert instances.TABLE == "loom.instances"  # its `heartbeat_at` tells a beat since a restart
     assert recovery.RecoveryResult().resumed == 0

@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 
+from server.core import instances
 from tests.integration._archived import (  # noqa: F401 — fixture reuse
     ARCHIVED_ON,
     NEW,
@@ -34,7 +35,9 @@ from tests.integration._archived import (  # noqa: F401 — fixture reuse
 from tests.integration._eventually import acl_change_adopted_async
 from tests.integration._resources import unique_org
 
-OWNER = "owner@example.com"
+# No owner: a server that requires a token takes its caller or a person of the org as
+# one, and no case reads the owner.
+OWNER = ""
 
 
 async def _search(client: Any, bearer: str, world: World, **options: Any) -> dict[str, Any]:
@@ -336,7 +339,7 @@ async def test_an_archive_field_waits_for_every_replica_and_writes_nothing(
     async def one_replica_behind(ch: Any, migration: int) -> bool | None:
         return False
 
-    monkeypatch.setattr(machines, "fleet_state", one_replica_behind)
+    monkeypatch.setattr(instances, "fleet_state", one_replica_behind)
     sent = {**at, "owner_email": OWNER, "archived_on": ARCHIVED_ON}
     r = await post(served, admin, "namespace.register", sent)
     assert r.status_code == 503, r.text[:300]
@@ -362,13 +365,21 @@ async def test_a_collections_archive_is_set_by_its_admin_and_listed_as_its_reade
     body = {"org": org, "namespace": col, **sent}
     r = await post(served, owner, "collection.settings_set", body)
     assert r.status_code == 200, r.text[:300]
-    assert r.json() | {"archived_down_rank_factor": None} == {
+    assert r.json() == {
         "namespace": col,
         "changed": True,
         "archived_on": ARCHIVED_ON,
         "preferred_namespaces": [other],
         "archived_down_rank_factor": None,
+        "decision_categories": [],  # none stored: decisions are mined into the defaults
         "attribution_preview": None,  # the call changes no attribution opt-out list
+        # The call names no label setting: it previews and stores none.
+        "label_person_writes": None,
+        "label_preview": None,
+        "label_settings": None,
+        # The call names no per-item limit: it stores neither.
+        "recall_per_item": None,
+        "bulk_per_item": None,
     }
     again = await post(served, owner, "collection.settings_set", body)
     assert again.json()["changed"] is False

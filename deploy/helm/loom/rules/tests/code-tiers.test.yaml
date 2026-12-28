@@ -29,7 +29,7 @@ tests:
               tier: clang
             exp_annotations:
               summary: 50 entries are failing the clang code-index tier for operator-side or shared causes
-              description: Failing entries across several orgs point at a host, the egress path, a git proxy credential or an indexer image. The code plane dashboard's failing-tiers tile splits them by kind and owner; /v1/health (code_tier_failing) and code.repos tier_health give each entry's fix.
+              description: Failing entries across several orgs point at a host, the egress path, a git proxy credential, an indexer image or the dependents drain's pace. The code plane dashboard's failing-tiers tile splits them by kind and owner; /v1/health (code_tier_failing) and code.repos tier_health give each entry's fix.
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomcodetiersfailing
       - eval_time: 80m
         alertname: LoomCodeTiersFailingRose
@@ -71,7 +71,7 @@ tests:
               tier: clang
             exp_annotations:
               summary: 50 entries are failing the clang code-index tier for operator-side or shared causes
-              description: Failing entries across several orgs point at a host, the egress path, a git proxy credential or an indexer image. The code plane dashboard's failing-tiers tile splits them by kind and owner; /v1/health (code_tier_failing) and code.repos tier_health give each entry's fix.
+              description: Failing entries across several orgs point at a host, the egress path, a git proxy credential, an indexer image or the dependents drain's pace. The code plane dashboard's failing-tiers tile splits them by kind and owner; /v1/health (code_tier_failing) and code.repos tier_health give each entry's fix.
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomcodetiersfailing
       - eval_time: 80m
         alertname: LoomCodeTiersFailingRose
@@ -199,7 +199,7 @@ tests:
               tier: clang
             exp_annotations:
               summary: 300 entries are failing the clang code-index tier for operator-side or shared causes
-              description: Failing entries across several orgs point at a host, the egress path, a git proxy credential or an indexer image. The code plane dashboard's failing-tiers tile splits them by kind and owner; /v1/health (code_tier_failing) and code.repos tier_health give each entry's fix.
+              description: Failing entries across several orgs point at a host, the egress path, a git proxy credential, an indexer image or the dependents drain's pace. The code plane dashboard's failing-tiers tile splits them by kind and owner; /v1/health (code_tier_failing) and code.repos tier_health give each entry's fix.
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomcodetiersfailing
       - eval_time: 80m
         alertname: LoomCodeTiersFailingRose
@@ -245,7 +245,7 @@ tests:
               tier: clang
             exp_annotations:
               summary: 10 entries are failing the clang code-index tier for operator-side or shared causes
-              description: Failing entries across several orgs point at a host, the egress path, a git proxy credential or an indexer image. The code plane dashboard's failing-tiers tile splits them by kind and owner; /v1/health (code_tier_failing) and code.repos tier_health give each entry's fix.
+              description: Failing entries across several orgs point at a host, the egress path, a git proxy credential, an indexer image or the dependents drain's pace. The code plane dashboard's failing-tiers tile splits them by kind and owner; /v1/health (code_tier_failing) and code.repos tier_health give each entry's fix.
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomcodetiersfailing
       - eval_time: 80m
         alertname: LoomCodeTiersFailingRose

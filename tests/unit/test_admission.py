@@ -359,7 +359,8 @@ async def test_a_claim_upload_reserves_from_its_own_pool_under_the_worker_cap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A source worker's original past the plain upload cap is taken, from a pool of its
-    own: a plain upload still finds the whole upload pool free while it runs."""
+    own: a plain upload still finds the whole upload pool free while it runs, and a plain
+    upload of the original's size is refused at the plain cap."""
     monkeypatch.setattr(settings, "knowledge_source_worker_max_original_bytes", 3 * MIB)
     claim = {"X-Loom-Source-Claim": "c1"}
     gate = _Gate()
@@ -382,6 +383,9 @@ async def test_a_claim_upload_reserves_from_its_own_pool_under_the_worker_cap(
         assert [(await t).status_code for t in (first, plain)] == [200, 200]
         over = await c.post(admission.UPLOAD_PATH, content=b"u" * (3 * MIB + 1), headers=claim)
         assert over.status_code == 413
+        # The fixture's plain cap is 2 MiB: the claim's own cap admits nothing else.
+        plain_over = await c.post(admission.UPLOAD_PATH, content=b"u" * 3 * MIB)
+        assert plain_over.status_code == 413
 
 
 def test_bytes_held_beside_the_body_take_their_pool_for_the_block_alone(

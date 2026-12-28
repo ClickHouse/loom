@@ -225,9 +225,10 @@ an owner's deletion shares with a namespace erasure and an org's deletion
 (`pg_mcp_worker_enrollment.delete_accounts`, mapped to `erasure.request`) is held to
 `source_worker.owner_delete`'s tables by the strict-guard cases in
 `tests/unit/test_connected_account_contracts.py`. The index reset of a provider rebuild
-(`provider_index.reset_derived_index`) empties each table of `INDEX_SPECS` in a loop the
-scan does not follow, so the scan reads only its catalogue index: a strict-guard case in
-`tests/unit/test_provider_rebuild_inventory.py` holds all three tables to
+(`provider_index.reset_derived_index`) empties each index table and its staging table
+(`vector_index_ddl.INDEX_TABLES`) in a loop the scan does not follow, so the scan reads
+only its catalogue index: a strict-guard case in
+`tests/unit/test_provider_rebuild_inventory.py` holds all five tables to
 `provider.index_reset`'s.
 
 The graph deletes of a decision purge (`decision_purge.delete_graph`, whose table arrives in
@@ -263,7 +264,9 @@ by effect:
   Postgres connection the caller passes, under a savepoint so that a refused insert does not
   abort that transaction. A widening record that fails, refused by the outbox or by the body
   bounds, leaves the change in place and is counted (`FAILED["widening_after_write"]`): the
-  record it lacks is the audit event of a widening, which a restore never replays;
+  record it lacks is the audit event of a widening, which a restore never replays
+  (`record_widening`). A widening that writes its own record after its change (a
+  disclosure, a source's `disclosure` turned back on) records it the same way;
 - a write that changes both writes both, and an ordinary change writes none.
 
 Under the Postgres authority a caller whose Postgres write refuses text Postgres cannot
@@ -386,6 +389,10 @@ conflict, a blacklist sweep, a decision's cascade), and its row does not say whi
 guard leaves memory version rows out. Memory deletes and redactions record through
 `removal()` on their paths (`memory.delete`, `memory.redact` and the others in
 `REMOVAL_PATHS`).
+
+The guard names a statement's unqualified table `loom.<table>`, or `content.<table>` when a
+content shard's client sent it, as the erasure census names a shard's tables
+([content shards](content-shards.md#registries)).
 
 On Postgres the guard is shown the statements of pooled connections, and reads a removal
 from a `DELETE FROM` or a `TRUNCATE` among them. It does not observe a statement on a
@@ -698,8 +705,12 @@ lists the others for the operator
 ([the operator's steps](../operations/backup-and-recovery.md#replaying-the-governance-journal)).
 A record is selected when it was committed at or after its table group's replay start, the
 group's backup point less the write margin; a record that reaches every group (an erasure)
-from the earliest. Every restrictive record after the anchor is opened before anything is
-applied, so a fault found late cannot leave a run half done. The outbox rows the journal
+from the earliest. A table that joined a second group (`backup_groups.MOVES`, such as the
+namespaces' label settings) takes the earlier of its two groups' starts, since the restore
+took it from either path by the layouts they name, which `--point` does not carry
+([backup layouts](../operations/backup-and-recovery.md#backup-layouts)). Every restrictive
+record after the anchor is opened before anything is applied, so a fault found late cannot
+leave a run half done. The outbox rows the journal
 lacks are read whether or not the outbox's store was restored, appended, and replayed after
 the journal's own records: restored, they are changes the drainer had not appended when
 the backup was taken; not, those it had not appended when the workers stopped, and nothing
@@ -753,27 +764,39 @@ before the clear's recorded time, to the microsecond, and weighing each lock at 
 second, so a row a lock kept from the clear stays once the lock has lapsed. An erasure runs
 again under the requester, times and mirror mark of its `erasure.receipt`; one with no
 receipt did not complete, and is left to the recovery worker, which runs its saga again
-under the requester and urgency its request record names. Without the Postgres authority,
-a speaker erasure run again finds its decisions again (`discover`): the restore took back
-the items its saga recorded, which no other store holds. It finds them from the preview
-record its saga erases by, so one whose preview record the restore took back too is listed
-for re-issue. The evidence records change nothing and are never selected; the report
+under the requester and urgency its request record names, when that record was committed in
+the 88 days before the run started, the five days for a session erasure (a day inside the
+days the recovery worker resumes, so a first pass within a day of the run's start still
+reads the request), and is listed for re-issue when it is older; the record of one the
+reconcile of a ClickHouse restore prints for a new request is skipped. Without the Postgres
+authority, a speaker erasure run again finds its decisions again (`discover`): the restore
+took back the items its saga recorded, which no other store holds. It finds them from the
+preview record its saga erases by, so one whose preview record the restore took back too is
+listed for re-issue. The evidence records change nothing and are never selected; the report
 counts each kind the run read. Under the Postgres authority after a ClickHouse restore, a
 removal whose ClickHouse rows are all projections the reconcile writes again from their
 Postgres heads (memory rows with their search documents and vectors: a blacklist sweep) is
-carried by that republication. A document's chunks live in ClickHouse alone, so no
-document removal is. Every other removal (a memory or version delete, which retires a
-procedure's run ledger too, a document deletion or move, which takes its datasets, a held
-value's or an opted-out person's purge, a source removal or retirement) retires what was
-derived from its rows through its own path, has no replay here, and is listed.
+carried by that republication. A document's chunks live in ClickHouse alone, so no document
+removal is. Every other removal (a memory or version delete, which retires a procedure's
+run ledger too, a document deletion or move, which takes its datasets, a held value's or an
+opted-out person's purge, a source removal or retirement) retires what was derived from its
+rows through its own path, has no replay here, and is listed.
 
 An erasure keeps the documents a legal hold names only through the holds it reads, so a
 hold placed after the point that the run cannot make again (its record names the hold by
-its key alone) would let an erasure of its org delete them. Every erasure of that org that
-completed after the hold, by its receipt or by the erasure ledger under the Postgres
-authority, or that has no receipt and may have been running when the hold was placed, is
-therefore listed instead of run: the operator places the hold again, then makes those
-erasures again. A hold covers documents alone, so a redaction or a clear runs.
+its key alone) would let an erasure of its org delete them. Every erasure of that org, a
+session erasure apart, that completed after the hold, by its receipt or by the erasure
+ledger under the Postgres authority, or that has no completion and may have been running
+when the hold was placed (one with no receipt, or under the Postgres authority one the
+reconcile counts as still open), is therefore listed, and the run neither runs it nor
+writes its checkpoint again: an applied run writes the restored ledger row of each that
+would still run as `failed` with "replay after a restore pending", which no recovery
+worker resumes, writes nothing to Postgres for any, and publishes no knowledge document it
+held for publication while one that completed waits; the operator places the hold again,
+then runs the reconcile again, which replays each completed one and leaves each open one
+to the recovery worker once the hold's record reads `held`. A session erasure deletes no
+document and reads no hold, so the run runs or requeues it as one of any org. A hold
+covers documents alone, so a redaction or a clear runs.
 
 Each replay runs inside `governance_journal.replaying(record_id)`: `record` writes no
 outbox row and answers that record's id, so a change made again is not journalled a second
@@ -836,16 +859,16 @@ journal's coverage starts there: a record lost in the window is one more of the 
 N-1 never writes. The journal's Postgres tables are new and N-1 never reads them.
 
 N-1 writes no evidence record: an erasure it completes has no receipt, so a reconcile
-after a restore leaves it to the recovery worker, and a pack it exports has no record.
-N-1's erasure request record names no requester or urgency, so an erasure it requested
-that the recovery worker resumes from the journal names the reconcile as its requester and
-runs at normal urgency. A
-restore N-1 reconciles leaves no `restore.reconciled` record, so `verify-chain` reports a
-window sealed again after it as `journal_rewrite`. N-1's audit verifier writes its
-progress row without `journalled_through` and `journalled_record`, so N's next checkpoint
-leg walks from the oldest checkpoint again, handing each record under the id it had. N
-keeps an erasure's scope whole up to the request's bound where N-1 named a scope over 4 KB
-by its digest; either build's reconcile reads both forms.
+after a restore reads it as one that did not complete, and a pack it exports has no
+record. N-1's erasure request record names no requester or urgency, so an erasure it
+requested that the recovery worker resumes from the journal names the reconcile as its
+requester and runs at normal urgency. A restore N-1 reconciles leaves no
+`restore.reconciled` record, so `verify-chain` reports a window sealed again after it as
+`journal_rewrite`. N-1's audit verifier writes its progress row without
+`journalled_through` and `journalled_record`, so N's next checkpoint leg walks from the
+oldest checkpoint again, handing each record under the id it had. N keeps an erasure's
+scope whole up to the request's bound where N-1 named a scope over 4 KB by its digest;
+either build's reconcile reads both forms.
 
 The drainer seals `requester`, which an erasure's request and receipt and a source rule's
 governed-write record carry, by the sealed fields of its own build. The journal store

@@ -53,6 +53,9 @@ _KNOWLEDGE = {
             "similarity": 0.52,
             "tags": ["kind:runbook"],
             "section": "Release > Freeze",
+            # A document written in Loom: a hit that names no class is read as copied,
+            # and its line is fenced under a nonce no recorded answer can hold.
+            "source_class": "asserted",
         }
     ],
 }
@@ -666,6 +669,7 @@ def _knowledge_text(bodies: str) -> str:
         tags=[],
         distance=0.4,
         similarity=0.6,
+        source_class="asserted",
     )
     payload = {
         "memory": {"results": []},
@@ -727,6 +731,31 @@ def test_the_text_carries_the_facet_counts_the_structured_result_holds() -> None
     # An answer without counts prints no block.
     plain = search_answer({**payload, "facet_counts": None}, {"query": "q"}, "team")
     assert "Facet counts" not in plain["content"][0]["text"]
+
+
+def test_facet_counts_that_list_no_value_print_no_fence_note() -> None:
+    """Fails when the note on the fence markers is printed for a counts block that fenced
+    nothing: each field `none`, or only its other and no-value counts."""
+    from server.memory.domain import prompt_fence
+    from server.transport.mcp_tools import search_answer
+
+    counted = {
+        "owner": {"values": [], "other_count": 0, "distinct_values": 0, "missing": 0},
+        "team": {"values": [], "other_count": 4, "distinct_values": 3, "missing": 1},
+    }
+    payload = {
+        **{name: {"results": []} for name in ("memory", "knowledge", "profile", "conversations")},
+        "facet_counts": counted,
+    }
+    text = str(search_answer(payload, {"query": "q"}, "team")["content"][0]["text"])
+    assert "Facet counts" in text and prompt_fence.UNTRUSTED_NOTE not in text
+    listed = {**counted, "team": {**counted["team"], "values": [{"value": "ops", "count": 2}]}}
+    text = str(
+        search_answer({**payload, "facet_counts": listed}, {"query": "q"}, "team")["content"][0][
+            "text"
+        ]
+    )
+    assert prompt_fence.UNTRUSTED_NOTE in text
 
 
 @pytest.mark.parametrize("writer", ["pr-bot", "claude-code"])
@@ -1060,7 +1089,9 @@ def test_the_text_names_the_sections_not_searched() -> None:
 
     def lines(payload: dict[str, Any], reviewed_only: bool = False, **arguments: Any) -> list[str]:
         asked = {"query": "freeze", **arguments}
-        out = search_answer(payload, asked, "team", reviewed_only=reviewed_only)
+        out = search_answer(
+            payload, asked, "team", narrowed="reviewed_only" if reviewed_only else None
+        )
         return str(out["content"][0]["text"]).splitlines()
 
     text = lines(_reviewed_payload(), reviewed_only=True)
@@ -1114,6 +1145,107 @@ def test_the_text_of_a_reviewed_only_search_reads_the_validated_flag() -> None:
 _NOT_RUN_SECTIONS = ("knowledge", "profile", "conversations")
 
 
+def _typed_payload(type_check: dict[str, Any] | None = None) -> dict[str, Any]:
+    """An `entity_type` answer as the fan-out assembles it: a `reviewed_only` one's
+    sections, each naming the type filter, and the memory section's `type_check`."""
+    payload = _reviewed_payload()
+    for name in _NOT_RUN_SECTIONS:
+        payload[name] = {"results": [], "skipped": "entity_type"}
+    payload["memory"]["type_check"] = type_check or {"ranked_only": [], "skipped": []}
+    return payload
+
+
+def test_the_text_of_a_typed_search_names_what_it_did_not_search() -> None:
+    """Fails when a typed answer reads as complete: the corpora the type left out, each
+    namespace checked on its ranked results or not searched, and the hits left out
+    unchecked are each named."""
+    check = {"ranked_only": ["team"], "skipped": ["ops"], "partial": True}
+    text = str(_rendered(_typed_payload(check), entity_type="account")["content"][0]["text"])
+    assert text.splitlines()[:5] == [
+        "loom_search 'q': 2 memory hits.",
+        "Not searched (entity_type filters memories only): knowledge, profile, "
+        "conversations, tracker",
+        "entity_type account checked on ranked results alone in team, so fewer results may show.",
+        "entity_type account is not an accepted entity type in ops; ops not searched.",
+        "Some hits could not be type-checked and were left out.",
+    ]
+    # A check with nothing to say adds no line; reviewed_only beside it names itself.
+    plain = str(_rendered(_typed_payload(), entity_type="account")["content"][0]["text"])
+    assert plain.splitlines()[2:3] != ["Some hits could not be type-checked and were left out."]
+    assert not any(line.startswith("entity_type") for line in plain.splitlines())
+    both = _rendered(_typed_payload(), entity_type="account", reviewed_only=True)
+    assert str(both["content"][0]["text"]).splitlines()[:2] == [
+        "loom_search 'q': 2 memory hits verified by another person.",
+        "Not searched (reviewed_only): knowledge, profile, conversations, tracker",
+    ]
+
+
+def test_a_later_page_names_its_check_without_a_type_its_call_did_not_send() -> None:
+    """A page call answers the `type_check` its search parked, and may send no
+    `entity_type`: the page is read as parked. Fails when its text names a type the call
+    did not send, such as `None`, or leaves a line of the check out."""
+    check = {"ranked_only": ["team"], "skipped": ["ops"], "partial": False}
+    page = _rendered(_typed_payload(check), page="page/abc@2", sections=["memory"])
+    lines = str(page["content"][0]["text"]).splitlines()
+    assert lines[1:3] == [
+        "The search's entity_type checked on ranked results alone in team, so fewer results "
+        "may show.",
+        "The search's entity_type is not an accepted entity type in ops; ops not searched.",
+    ]
+    assert not any("None" in line for line in lines)
+
+
+@pytest.mark.parametrize(
+    "toolset", ["core", "tasks", "tracker", "readonly", "all", "coding", "atomic"]
+)
+def test_every_tier_serves_entity_type_and_names_what_it_left_unsearched(
+    monkeypatch: pytest.MonkeyPatch, toolset: str
+) -> None:
+    """A `loom_search` call that sends `entity_type`, on each tier whether its listing
+    shows the field or not (`coding`, `atomic`). Fails when a tier drops or refuses the
+    field, names it in `ignored_args`, or the text leaves out what the type did not search."""
+    import server.transport.mcp_call as mcp_call
+    from server.memory.app.loom_search import handler as handler_mod
+    from server.transport import mcp_tools
+
+    _make_harness(monkeypatch)
+    sent: list[str | None] = []
+
+    async def _sections(plan: SearchPlan, deadline: Any) -> tuple[dict[str, Any], Coverage]:
+        sent.append(plan.input.entity_type)
+        payload = _typed_payload()
+        return payload, Coverage.model_validate(payload.pop("coverage"))
+
+    for mod in (handler_mod, mcp_tools):
+        monkeypatch.setattr(mod, "search_sections", _sections, raising=False)
+    params = {"name": "loom_search", "arguments": {"query": "q", "entity_type": "account"}}
+    result = asyncio.run(
+        mcp_call._call_tool(1, params, _principal(), "claude-code", "s1", toolset)
+    )["result"]
+    assert result["isError"] is False, result
+    assert "ignored_args" not in result["structuredContent"]
+    assert sent == ["account"]
+    assert (
+        "\nNot searched (entity_type filters memories only): knowledge, profile, "
+        "conversations, tracker\n" in result["content"][0]["text"]
+    )
+
+
+def test_the_mcp_search_tool_schema_describes_entity_type() -> None:
+    """Fails when the listed field lacks its description: before its first answer, a model
+    learns only from it what the field keeps, and that it serves memories alone. Where it
+    is listed is the listing budget's test."""
+    from server.transport import mcp_tools
+
+    tools = asyncio.run(mcp_tools._tools_descriptor(toolset="core"))
+    (search,) = [d for d in tools if d["name"] == "loom_search"]
+    assert search["inputSchema"]["properties"]["entity_type"] == {
+        "type": "string",
+        "description": "Only memories naming an entity of this type or a subtype.",
+    }
+    assert "entity_type" not in search["inputSchema"]["required"]
+
+
 def test_an_answer_at_another_time_counts_the_sections_its_legs_searched() -> None:
     """Fails when the text of a search at another time prints a zero count for a corpus
     its coverage names skipped (`not_at_record_time`), or leaves out the documents it
@@ -1135,6 +1267,39 @@ def test_an_answer_at_another_time_counts_the_sections_its_legs_searched() -> No
     out = search_answer(payload, {"query": "freeze"}, "team")
     first = str(out["content"][0]["text"]).splitlines()[0]
     assert first == "loom_search 'freeze': 1 memory, 0 knowledge hit."
+
+
+def test_a_page_counts_no_zero_for_a_section_read_partly_that_it_serves_no_hit_of() -> None:
+    """A page restates each leg its first answer read partly, with no hit where it reads
+    no ref of that section, and the coverage summary names the leg. Fails when the count
+    line of a page prints a zero for such a section, as for one searched with nothing
+    found; when the first answer, which searched it, prints none; or when a page whose
+    budget cut that section's hits leaves out the count that says how many."""
+    from server.transport.mcp_tools import SearchCut, search_answer
+
+    partly = {"state": "partial", "reason": "fanout_limit", "namespaces": ["ops"], "hits": 0}
+    legs = [
+        {"leg": "memory", "state": "searched", "hits": 1},
+        {"leg": "knowledge", **partly},
+        {"leg": "conversations", **partly},
+    ]
+    payload = {
+        **_reviewed_payload(1),
+        **{name: {"results": []} for name in _NOT_RUN_SECTIONS},
+        "coverage": {"complete": False, "summary": "", "legs": legs},
+    }
+
+    def counts(cut: SearchCut | None = None, **arguments: Any) -> str:
+        out = search_answer(payload, {"query": "freeze", **arguments}, "team", cut=cut)
+        return str(out["content"][0]["text"]).splitlines()[0]
+
+    assert counts() == "loom_search 'freeze': 1 memory, 0 knowledge, 0 conversation hit."
+    assert counts(page="page/p@2") == "loom_search 'freeze': 1 memory hit."
+    rest = {"tool": "loom_search", "arguments": {"page": "page/p@4"}}
+    left_out = SearchCut({"reason": "reply_budget", "dropped": 2, "next": rest}, {"knowledge": 2})
+    assert counts(left_out, page="page/p@2") == (
+        "loom_search 'freeze': 1 memory, 0 knowledge (2 more cut) hit."
+    )
 
 
 @pytest.mark.parametrize("explain", [False, True])
@@ -1189,6 +1354,7 @@ def _rendered(
     arguments = {"query": "q", **arguments}
     call = SimpleNamespace(
         op=OPERATIONS_BY_NAME["search.query"],
+        toolset=None,
         input_obj=SearchInput(org="o", namespace="alice", **arguments),
         arguments=arguments,
         rl_ns="alice",
@@ -1544,6 +1710,8 @@ def test_a_meeting_hit_names_its_turns_under_one_legend() -> None:
             similarity=0.6,
             title="Weekly sync" if discussion else "",
             source_link=link if discussion else None,
+            # Written in Loom, so its line prints as written.
+            source_class="asserted",
         )
         h.discussion = discussion
         return h.model_dump()
@@ -1707,6 +1875,7 @@ def _transcript_text(spans: list[dict[str, Any]], bodies: str = "excerpt") -> st
         tags=[],
         distance=0.4,
         similarity=0.6,
+        source_class="asserted",
     )
     hit.discussion = said
     payload = {

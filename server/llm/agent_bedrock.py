@@ -12,7 +12,7 @@ from server.clients._http import get_model_client, refuse_off_gateway
 from server.core import request_tail, shielded
 from server.core.errors import AssistantUpstreamError, GatewayRequiredError
 from server.llm import customer
-from server.llm.agent import ToolCall, Turn, cache_marker, count, model_stream
+from server.llm.agent import ToolCall, Turn, count, model_stream
 from server.llm.agent_http import MAX_REASONING_CHARS, anthropic_messages
 from server.llm.billing import Usage
 from server.observability.provider_health import recording
@@ -172,7 +172,7 @@ class BedrockAgentModel:
                 messages,
                 tools,
                 max_tokens,
-                cache_point(cache_marker(self.model)),
+                cache_point(turn.cache_marker),
                 thinking=turn.thinking,
             ),
         }
@@ -183,7 +183,7 @@ class BedrockAgentModel:
         parser = BedrockStream(turn)
         buffer = EventStreamBuffer()
         with recording("bedrock:assistant"):
-            turn.sent = True
+            turn.mark_sent()
             async with model_stream(
                 get_model_client(),
                 "POST",

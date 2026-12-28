@@ -23,7 +23,7 @@ import { ApiError } from "../lib/errors";
 import { errorLine } from "../lib/errorWords";
 import { formatValue, listTimeTitle } from "../lib/format";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
-import { isOpAbsent, isOpAbsentNotMissing } from "../lib/opAbsent";
+import { isOpAbsent } from "../lib/opAbsent";
 import {
   ABSENT,
   coverageLine,
@@ -138,7 +138,8 @@ function shownMemory(memory: MemoryDetail, namespace: string, agent: string): Sh
 
 function shownDocument(doc: KnowledgeDocument, namespace: string, uri: string): Shown | null {
   if (!doc.found || doc.source_uri !== uri || (doc.namespace && doc.namespace !== namespace)) return null;
-  const partial = coverageLine(doc.coverage);
+  // An older server sends the extraction report only as `coverage`.
+  const partial = coverageLine(doc.extraction === undefined ? doc.coverage : doc.extraction);
   return {
     // The title is part of what the hash covers, so it is part of what is read.
     text: doc.title ? `${doc.title}\n\n${doc.content ?? ""}` : (doc.content ?? ""),
@@ -274,7 +275,7 @@ export function StewardshipReviewDialog({
         setChoice("");
         setAgain((n) => n + 1);
       } else if (reported) setFailure(isOpAbsent(e) ? ABSENT : errorLine(e));
-      else if (isOpAbsentNotMissing(e)) setNoReports(true);
+      else if (isOpAbsent(e)) setNoReports(true);
       else setFailure(errorLine(e));
     } finally {
       if (mounted.current) setBusy(false);

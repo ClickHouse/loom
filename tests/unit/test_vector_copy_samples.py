@@ -1,5 +1,5 @@
 """The `ivf` build's reads of the coded copy and the centroid table
-(`server/knowledge/store/vector_copy.py`, `server/knowledge/store/vector_centroids.py`):
+(`server/knowledge/store/vector_copy.py`, `server/core/vectors/index/vector_centroids.py`):
 vectors read off a RowBinary response (`server/core/ch_stream.py`), the rewrite's walk
 in key order, and the delete of the rows a rewrite moved. Most run their statements on
 clickhouse-local against the tables of schemas/schema.sql, and skip without it.
@@ -30,9 +30,8 @@ import numpy as np
 import pytest
 
 from server.core import ch_params, ch_stream
-from server.core.vectors.index import ivf
+from server.core.vectors.index import ivf, vector_centroids
 from server.knowledge.domain import vector_copy
-from server.knowledge.store import vector_centroids
 from server.knowledge.store import vector_copy as copy_repo
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 

@@ -66,6 +66,8 @@ def held_change(holder: PinnedHolder, written: Any, value: Any) -> RefusedChange
         value=value,
         users=frozenset({holder.user_id, str(row_field(written, "user_id"))}),
         high=holder.high or row_field(written, "sensitivity") == HIGH,
+        # What `holder` is labelled with is not read: a labelled text is asked of nobody.
+        apart=bool(row_field(written, "input_namespaces")),
     )
 
 

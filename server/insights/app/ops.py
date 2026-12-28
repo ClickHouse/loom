@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
+from dataclasses import asdict
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from server.core.errors import caller_text
@@ -30,6 +32,7 @@ from server.insights.api.models_ops import (
 )
 from server.insights.app.incidents import org_whole_read
 from server.insights.store import ops as ops_store
+from server.knowledge.app import mirror_readiness
 from server.knowledge.domain.session_refs import GAP_EXTRACTION_OFF
 from server.memory.app.projection_failures import ABANDONED_SEP, TEXT_REASON
 
@@ -1051,9 +1054,6 @@ def _governance_bypass_check() -> OpsHealthCheck:
 async def _governance_journal_check() -> OpsHealthCheck:
     """The governance journal's store, drain and recovery target: deployment-wide, so a
     platform admin's alone."""
-    from dataclasses import asdict
-    from datetime import datetime
-
     from server.workers import governance_journal_health
 
     h = await governance_journal_health.health()
@@ -1227,7 +1227,7 @@ async def handle_ops_capabilities(input: OpsCapabilitiesInput) -> OpsCapabilitie
         ),
         egress=await egress.egress_state(),
         access_lists="enforced" if await assigned_sources.access_lists_stored() else "pending",
-        mirrored_sources=bool(settings.knowledge_mirrored_sources_enabled),
+        mirrored_sources=await mirror_readiness.serving(),
         bot_flags=await bot_flags.state(),
         audience=await reach.state(),
         assistant_audience="enforced",

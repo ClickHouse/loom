@@ -369,6 +369,9 @@ _KINDS: tuple[tuple[str, re.Pattern[str]], ...] = (
         ),
     ),
     ("harness", re.compile(r"^(?:\w+: )?harness exit", re.IGNORECASE | re.MULTILINE)),
+    # a dependents step of the previous version found its scan record full and raised
+    # `ScanQueueFull`, during a rolling upgrade; this version starts a lap instead
+    ("dependents_backlog", re.compile(r"\bScanQueueFull\b")),
 )
 
 
@@ -812,6 +815,21 @@ def fix_for(kind: str, text: str, *, name_where: bool = True) -> str:
         )
     if kind == "harness":
         return "The indexer failed: the error holds the tail of its output."
+    if kind == "dependents_backlog":
+        return (
+            "A worker of the previous version found the dependents repair queue full, so "
+            "the next commit waits until the drain frees room, and a first index runs its "
+            "slice again each pass until then. A worker of this version completes the "
+            "step, as a lap that re-derives every file's links when its lookups do not fit, "
+            "which clears this record; until the upgrade completes, a drain re-extracts up to "
+            "LOOM_CODE_INGEST_DEPENDENTS_DRAIN_PER_PASS queued files within the pass "
+            "budget, and raising it catches up sooner. If the worker log reads 'dependents "
+            "scan record write passes its size limit', the drain itself cannot write the "
+            "record: no setting clears it and the entry stays stalled, so report it as a "
+            "defect with that log line. code.index_status shows the queue's size and where "
+            "a lap is in its state (dependents_pending, dependents_scans, "
+            "dependents_rederive)."
+        )
     if kind == "shipment":
         return (
             "A shipped index was refused (the error names the first difference): ship from "
@@ -845,15 +863,16 @@ REASONS: dict[str, str] = {
     "jvm_build": "JVM build failed",
     "jvm_dependency": "JVM dependency unavailable",
     "shipment": "shipped index refused",
+    "dependents_backlog": "repair queue full",
     "unknown": "unclassified error",
 }
-# Whose fix each kind is, for the fleet gauges: `tenant` for the tenant's own
-# submodules, pins or build; `operator` for the host's disk, the operator's egress
-# proxy, Loom's own concurrent git and the host's file modes; `shared` where either can
-# be the cause (a credential the operator's git proxy holds or the tenant revoked, a
-# host one cannot reach, a timeout, an indexer crash, an unclassified error). An
-# operator-side cause fails many orgs' entries at once, so shared failures page only
-# above the fleet rules' entry and org floors.
+# Whose fix each kind is, for the fleet gauges: `tenant` for the tenant's own submodules,
+# pins or build; `operator` for the host's disk, the operator's egress proxy, Loom's own
+# concurrent git, the host's file modes and the dependents repair queue's pace; `shared`
+# where either can be the cause (a credential the operator's git proxy holds or the tenant
+# revoked, a host one cannot reach, a timeout, an indexer crash, an unclassified error). An
+# operator-side cause fails many orgs' entries at once, so shared failures page only above
+# the fleet rules' entry and org floors.
 OWNER_BY_KIND: dict[str, str] = {
     "submodule_url": "tenant",
     "pin_missing": "tenant",
@@ -870,6 +889,7 @@ OWNER_BY_KIND: dict[str, str] = {
     "egress": "operator",
     "git_lock": "operator",
     "permission": "operator",
+    "dependents_backlog": "operator",
     "credential": "shared",
     "network": "shared",
     "timeout": "shared",

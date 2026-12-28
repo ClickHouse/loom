@@ -87,15 +87,15 @@ flowchart LR
 
 ## `cost.summary`
 
-| Field                                        | Meaning                                                                                                                                                                                                                                                                                            |
-| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `org`, `from_date`, `to_date`                | required; `to_date` is inclusive                                                                                                                                                                                                                                                                   |
-| `namespace`                                  | one namespace; omit for an org-wide roll-up across the namespaces you can read                                                                                                                                                                                                                     |
-| `group_by`                                   | any of `namespace`, `agent`, `day`, `operation` (the default), `memory_key`, `user_id`, `model`, `traffic_class`, `instance_label`, `build_commit`, `bot`, `source`, `idp_group`; or one of `prompt_id`, `run_id`, `session_id` alone ([by turn, run and session](#spend-by-turn-run-and-session)) |
-| `agent`, `operation`                         | filters                                                                                                                                                                                                                                                                                            |
-| `user_id`, `traffic_class`, `instance_label` | filters that force an events scan                                                                                                                                                                                                                                                                  |
-| `include_cache`                              | read the exact-prompt LLM response cache's totals (default on)                                                                                                                                                                                                                                     |
-| `measures`                                   | any of `storage`, `index_memory`, `compute`, read beside the ledger's sums ([storage, index memory and compute](#storage-index-memory-and-compute)); none by turn, run or session                                                                                                                  |
+| Field                                        | Meaning                                                                                                                                                                                                                                                                                                       |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `org`, `from_date`, `to_date`                | required; `to_date` is inclusive                                                                                                                                                                                                                                                                              |
+| `namespace`                                  | one namespace; omit for an org-wide roll-up across the namespaces you can read                                                                                                                                                                                                                                |
+| `group_by`                                   | any of `namespace`, `agent`, `day`, `operation` (the default), `memory_key`, `user_id`, `model`, `traffic_class`, `instance_label`, `build_commit`, `bot`, `source`, `removal`, `idp_group`; or one of `prompt_id`, `run_id`, `session_id` alone ([by turn, run and session](#spend-by-turn-run-and-session)) |
+| `agent`, `operation`                         | filters                                                                                                                                                                                                                                                                                                       |
+| `user_id`, `traffic_class`, `instance_label` | filters that force an events scan                                                                                                                                                                                                                                                                             |
+| `include_cache`                              | read the exact-prompt LLM response cache's totals (default on)                                                                                                                                                                                                                                                |
+| `measures`                                   | any of `storage`, `index_memory`, `compute`, read beside the ledger's sums ([storage, index memory and compute](#storage-index-memory-and-compute)); none by turn, run or session                                                                                                                             |
 
 Each row carries `ops`, `errors`, `tokens` (LLM input plus output), `embed_tokens`,
 `cost_usd`, `unpriced_ops`, `latency_p50_ms` / `p95` / `p99`, `response_tokens`,
@@ -123,11 +123,12 @@ counts in `unpriced_ops` only for a verified platform admin without namespace-ro
 restrictions, since its model is shown to nobody else.
 
 Grouping or filtering by a dimension the roll-up lacks (`memory_key`, `user_id`, `model`,
-`traffic_class`, `instance_label`, `build_commit`, `bot`, `source`, `idp_group`) switches
-to a scan of `agent_events`: same shape, more reads. Per-row `cache_hits`,
-`cache_read_tokens`, `cache_write_tokens` and `response_tokens` are filled only on the
-scan path and on turn, run and session rows; a roll-up row reads `response_tokens` as
-`null` and the two prompt-cache fields as 0. `include_cache` changes neither of them.
+`traffic_class`, `instance_label`, `build_commit`, `bot`, `source`, `removal`,
+`idp_group`) switches to a scan of `agent_events`: same shape, more reads. Per-row
+`cache_hits`, `cache_read_tokens`, `cache_write_tokens` and `response_tokens` are filled
+only on the scan path and on turn, run and session rows; a roll-up row reads
+`response_tokens` as `null` and the two prompt-cache fields as 0. `include_cache` changes
+neither of them.
 
 Grouped by `model`, each model an op called gets its own spend and tokens, read from the
 ledger row's `cost_by_model`: an op that answers on a cheap model and escalates to a
@@ -171,6 +172,11 @@ bench by label.
   id (its namespace was erased, or a newer source took its name), never held it, or the
   source lives in a namespace the summary does not read. A row of no source reads
   `source` `''`. Rows written before a build that records the source read `''`.
+- **`removal`** is the privacy removal a row's calls answer, the `args['removal_id']` of
+  its ledger row: the calls that state a decision again from its remaining sources after
+  a removal took one (`worker.decision_rederive`,
+  [re-derivation](../../architecture/decision-lineage.md#re-derivation)), each booked to
+  the remaining source it reads. Every other row reads `''`.
 - **`idp_group`** is each identity-provider group (`group:<id>`) the calling subject is a
   member of when the summary runs, as grants read them. Group history is not kept, so
   a member who left a group no longer counts in it, back to the start of the window.
@@ -208,11 +214,11 @@ follow items a namespace admin may not be admitted to.
 
 `measures` adds three figures the ledger does not hold:
 
-| Measure        | Row field            | What it counts                                                                                                                                                                                                                     |
-| -------------- | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `storage`      | `storage_bytes`      | bytes on disk today: each active part's `bytes_on_disk` in each table keyed by `org` and `namespace`, times the namespace's share of the part's rows                                                                               |
-| `index_memory` | `index_memory_bytes` | bytes of the namespace's loaded vector index graphs (documents and memories) today, as their build rows record them; a graph not ready since its build began, or whose row does not say how its bytes were counted, counts nothing |
-| `compute`      | `compute_cpu_s`      | ClickHouse CPU seconds (user plus system) of the statements tagged with the operation and request id of a summary's ledger row, over the window, on every replica                                                                  |
+| Measure        | Row field            | What it counts                                                                                                                                                                                                                                                                                                                                                                                                       |
+| -------------- | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `storage`      | `storage_bytes`      | bytes on disk today: each active part's `bytes_on_disk` in each table keyed by `org` and `namespace`, times the namespace's share of the part's rows                                                                                                                                                                                                                                                                 |
+| `index_memory` | `index_memory_bytes` | bytes of the namespace's loaded vector index graphs (documents and memories) today, as their build rows record them: a ready graph, the graph a rebuild keeps serving, and the graphs of a build the memory budget admitted, from its admission until it is ready, beside the graph it keeps serving until its swap; a build not yet admitted, or a row that does not say how its bytes were counted, counts nothing |
+| `compute`      | `compute_cpu_s`      | ClickHouse CPU seconds (user plus system) of the statements tagged with the operation and request id of a summary's ledger row, over the window, on every replica                                                                                                                                                                                                                                                    |
 
 Storage and index memory are per namespace: they fill rows grouped by `namespace` alone,
 and the single row when `group_by` is empty, where they are the scope's sum. A namespace
@@ -252,10 +258,10 @@ What the measures leave out:
   row. Storage apportions each part's own bytes by its rows over fewer tables, so the two
   differ for the same org.
 - **Compute** counts statements tagged `<op> <request id>`: requests, a registered
-  source's sync turn (`worker.<name>.turn st_<id>`), and its mining leg
-  (`worker.knowledge_source_sync st_<id>`) and `loom rechunk --source` run
-  (`cli.rechunk st_<id>`) once a document of it spent. A mining leg or rechunk run that
-  spent nothing, a removed source's retirement, other worker passes, private work (whose
+  source's sync turn (`worker.<name>.turn st_<id>`), and its decision mining
+  (`worker.decision_mining st_<id>`) and `loom rechunk --source` run
+  (`cli.rechunk st_<id>`) once a document of it spent. Decision mining or a rechunk run
+  that spent nothing, a removed source's retirement, other worker passes, private work (whose
   statements carry an empty `log_comment`) and statements already rotated out of
   `system.query_log` count nothing. A request id a caller chose (`X-Request-Id`) and
   reused for calls of the same operation in the org counts the statements of all of them
@@ -605,7 +611,7 @@ a file's, its path in the checkout, and with a failed command's, its program and
 A row without a key declared none. The cause can name a file, so it goes to no span and no
 metric, and the row of a call in a restricted namespace, under no org or namespace, or to
 an op that retains no payload keeps the trigger without it. The erasure of a user or a
-speaker writes `<erased>` over the cause on the ledger rows it scrubs. A
+speaker writes `<erased>` over the cause on the person's ledger rows. A
 [marked](../../architecture/document-sources.md) request's row keeps none of the three.
 `empty_packs` counts the packs that rendered no section; a `memory.for_file` row records no
 such count.

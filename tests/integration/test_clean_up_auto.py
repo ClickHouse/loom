@@ -1,10 +1,11 @@
 """The automatic clean-up over a running server: a misleading memory leaves search at once,
 an Undo brings it back before and after the expiry sweep, and it is not taken again; and what
-`memory.list` with `deleted_only` answers around that sweep.
+`memory.list` with `deleted_only` answers around that sweep and after a delete.
 
 The clean-up's pass runs in this process, on the stores of the server under test. It reads
 every namespace that turned the clean-up on, so each test asserts on its own org. The first
-test writes through the ops, so it holds under either memory authority.
+test and the one of the rows a restore would refuse write through the ops, so they hold
+under either memory authority.
 
 Skips without LOOM_BASE_URL and without an explicit ClickHouse target
 (tests/integration/conftest.py). No provider is called."""
@@ -220,6 +221,76 @@ async def test_deleted_only_lists_an_expired_memory_behind_newer_live_ones(
     assert await deleted() == {"swept": None, "expired": True}
     await _call(space, "memory.sweep_expired")
     assert await deleted() == {"swept": None, "expired": None}
+
+
+async def test_deleted_only_says_which_deleted_rows_a_restore_would_refuse(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """Five deleted memories: a text and a JSON object a delete removed, one an expiry
+    removed that holds the deleted text in another case and spacing, one an expiry
+    removed that no deletion names, and one of another user, removed by an expiry, that
+    holds the deleted text whole. Each user's list marks the first alone, the row whose
+    whole text the delete recorded for its own user. `memory.restore` refuses the first
+    three and restores the last two: an entry without the mark says nothing."""
+    space = _Space(control_plane_url, ch_client)
+    kept, expiring = {"agent": "bot"}, {"agent": "bot", "ttl_seconds": 1}
+    written: dict[str, tuple[Any, dict[str, Any]]] = {
+        "deleted": ("The deploy window is Friday", kept),
+        "record": ({"door": "east", "shift": "night"}, kept),
+        "respelled": ("Reminder for ops: the  DEPLOY window is friday, as agreed.", expiring),
+        "expired": ("The rollback window is Monday", expiring),
+        "others": ("The deploy window is Friday", expiring | {"user_id": "ines"}),
+    }
+    for key, (value, how) in written.items():
+        await _call(space, "memory.set", memory_key=key, value=value, **how)
+
+    def whose(key: str) -> dict[str, Any]:
+        """The identity `key` was written under, as a read or a restore names it."""
+        how = written[key][1]
+        return {"memory_key": key} | {k: how[k] for k in ("agent", "user_id") if k in how}
+
+    async def lapsed() -> bool:
+        found = [
+            await _call(space, "memory.get", **whose(key))
+            for key, (_value, how) in written.items()
+            if "ttl_seconds" in how
+        ]
+        return not any(row["found"] for row in found)
+
+    await eventually(lapsed, interval=0.2, description="the three memories to expire")
+    await _call(space, "memory.sweep_expired")
+    # After the sweep: the delete refuses the text `respelled` holds, for a later write too.
+    for key in ("deleted", "record"):
+        removed = await _call(space, "memory.delete", agent="bot", memory_key=key)
+        assert removed["tombstoned"] is True
+
+    # Per key: the mark the list gives the row, and whether `memory.restore` refuses it.
+    answers = {
+        "deleted": (True, True),
+        "record": (None, True),
+        "respelled": (None, True),
+        "expired": (None, False),
+        "others": (None, False),
+    }
+
+    async def marked() -> bool:
+        """Each deleted row's mark, on the list of the user it was written for."""
+        marks: dict[str, bool | None] = {}
+        for user in ({}, {"user_id": "ines"}):
+            page = await _call(space, "memory.list", agent="bot", deleted_only=True, **user)
+            marks |= {e["memory_key"]: e.get("restore_refused") for e in page["entries"]}
+        return marks == {key: mark for key, (mark, _refused) in answers.items()}
+
+    # A list that could not read the policy in its time leaves the marks out and answers.
+    await eventually(marked, description="the list marks the row whose whole text was deleted")
+    for key, (_mark, refused) in answers.items():
+        asked = whose(key)
+        if refused:
+            answer = await _call(space, "memory.restore", status=422, **asked)
+            detail = answer["detail"]
+            assert (detail["code"], detail["reason"]) == ("VALIDATION_FAILED", "forgotten")
+        else:
+            assert (await _call(space, "memory.restore", **asked))["restored"] is True
 
 
 @rows_are_clickhouse_s

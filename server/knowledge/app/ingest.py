@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from server.auth import machines
-from server.core import org_quota, pg
+from server.core import instances, org_quota, pg
 from server.core.ch import get_client
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.document_formats import (
@@ -565,7 +565,7 @@ async def handle_knowledge_formats(input: KnowledgeFormatsInput) -> KnowledgeFor
     A format the server converts itself is always available. Audio and video are
     available once their transcriber declares them and every live replica transcribes,
     with the longest media transcribed."""
-    gated = await machines.fleet_at_cached(media.MEDIA_MIGRATION)
+    gated = await instances.fleet_at_cached(media.MEDIA_MIGRATION)
     # The services and the media routes are read at once, each within its bound.
     media_formats = asyncio.gather(*(_media_format(fmt, gated=gated) for fmt in MEDIA_FORMATS))
     served, formats = await asyncio.gather(extractors.format_availability(), media_formats)

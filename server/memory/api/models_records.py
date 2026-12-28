@@ -314,6 +314,8 @@ class MemoryRecordQueryInput(ReplyResume, PerItemInput, AudienceInput):
 
 class MemoryRecordRow(BaseModel):
     record_id: str
+    # The schema the record is written under.
+    schema_name: str = ""
     memory_key: str = ""
     memory_id: str = ""
     record: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
@@ -349,7 +351,8 @@ class MemoryRecordQueryOutput(AudienceEcho):
     rows: list[MemoryRecordRow]
     # True when more records matched than `limit`.
     truncated: bool = False
-    # Set when `known_as_of` or `as_of` was sent: what the answer covers.
+    # What the answer covers: the past-time block when `known_as_of` or `as_of` was sent,
+    # else the records read and what the request's audience withheld.
     coverage: Coverage | None = None
 
 
@@ -365,6 +368,8 @@ class MemoryRecordHistoryInput(ReplyResume, PerItemInput, AudienceInput):
 class MemoryRecordHistoryOutput(AudienceEcho):
     # One row per stored version of the record, newest first.
     rows: list[MemoryRecordRow]
+    # What the answer covers: the versions read and what the request's audience withheld.
+    coverage: Coverage | None = None
 
 
 class MemoryRecordConflictsInput(ReplyResume, PerItemInput, AudienceInput):

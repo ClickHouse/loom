@@ -48,11 +48,20 @@ CLASSIFIED: dict[str, str] = {
     # memory.copy_to and memory.cross_promote embed the copy in the call; a copy rule's run
     # queues a stub for the proposal it stores.
     "memory/app/copy_ops.py": WRITES_THE_VECTOR,
+    # A row declassified in place has its vectors written again under its new label; a row
+    # moved to its target is queued for the embedding worker, as a copy is.
+    "memory/app/declassify_places.py": WRITES_THE_VECTOR,
+    # The removal of people tags from a decision's heads: a kept decision of a person
+    # erasure, or a removal's plan for the versions of a mined decision.
+    "memory/app/decision_purge.py": CHANGES_NO_SEARCHABLE_ROW,
     "memory/app/expiry.py": CHANGES_NO_SEARCHABLE_ROW,
+    # An item re-point stores each row again where it is under its new label set, its
+    # vectors written again under that label (`labels.relabel_in_place`).
+    "memory/app/labels.py": WRITES_THE_VECTOR,
     # Pin, unpin, touch and tombstones; memory.delete_version puts back a head whose own
     # writer stored its vector.
     "memory/app/handlers.py": CHANGES_NO_SEARCHABLE_ROW,
-    # A keyed write's tombstone of the key's version under the other name.
+    # memory.lock and memory.unlock: a version row that carries the head's text forward.
     "memory/app/lock.py": CHANGES_NO_SEARCHABLE_ROW,
     "memory/app/move.py": CHANGES_NO_SEARCHABLE_ROW,  # the source's redirect; memory.set writes the destination
     # The team's memory with its search document, whose vectors its commit stages under the

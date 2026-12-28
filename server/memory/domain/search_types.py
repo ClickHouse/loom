@@ -12,14 +12,20 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol
 
+from server.core.ch_params import any_one_of, has_one_of
 from server.core.label_scope import LabelScope
 from server.core.naming import target_of
 
 if TYPE_CHECKING:
     from clickhouse_connect.driver.external import ExternalData
 
+    from server.memory.domain.decision_filters import DecisionFilter
+
 # The agent of a promoted row's embedding: shared rows are not agent-scoped.
 SHARED_AGENT = "_shared"
+
+# The assembler ranks by score again after the fact query and any substitutions.
+TAG_DEMOTION = -1000.0
 
 # the score components of the rows a search's anchor and recent tiers place
 TIER_COMPONENTS: tuple[str, ...] = ("anchor_first", "recent_first")
@@ -58,6 +64,35 @@ class Overlay:
     documents: tuple[dict[str, Any], ...]
     replaced: Mapping[tuple[str, str, str, str], int]
     tables: OverlayTables
+
+
+# The most entity names a leg binds with `hasAny`, which the bloom filter index on
+# `entities` (1% false positives a name) prunes granules for: a granule passes falsely
+# with probability 1 - 0.99^n, about half at 64 names. A longer set is bound with
+# `arrayExists(v -> v IN names, ...)`, which builds one set where `hasAny` compares each
+# element with every name, and which the index cannot use, as it would prune nothing.
+SKIP_INDEX_NAMES = 64
+
+
+@dataclass(frozen=True)
+class TypeNames:
+    """The entity names a typed search's legs bind in one namespace (`type_check`), and
+    the term each column binds them in, made on its first use: cutting thousands of names
+    into parameters renders every name (`ch_params.any_one_of`), and a search binds the
+    same names in each of its legs."""
+
+    names: tuple[str, ...]
+    _terms: dict[str, tuple[str, dict[str, list[str]]]] = field(
+        default_factory=dict, compare=False, repr=False
+    )
+
+    def term(self, column: str) -> tuple[str, dict[str, list[str]]]:
+        """The term that keeps a row whose array `column` holds one of the names, and its
+        parameters: `hasAny` up to `SKIP_INDEX_NAMES` names, else `arrayExists`."""
+        if column not in self._terms:
+            bind = has_one_of if len(self.names) <= SKIP_INDEX_NAMES else any_one_of
+            self._terms[column] = bind(column, self.names, "etype")
+        return self._terms[column]
 
 
 @dataclass(frozen=True)
@@ -135,6 +170,15 @@ class SearchQuery:
     # decides on each row's head (`date_window`).
     since: datetime | None = None
     until: datetime | None = None
+    # Under `entity_type`, narrow every leg built on the query to rows whose search copy
+    # names one of these entities: a superset of the rows the search's type check serves
+    # (`type_check`). None reads unfiltered; no name reads no row.
+    entity_names: TypeNames | None = None
+    # Internal, never on the wire: the people and origin a decision read keeps
+    # (`server/memory/domain/decision_filters.py`), which every leg built on `_build_where`
+    # applies with the request's other filters; its window rides as `since` and `until`.
+    # None = no such filter.
+    decision_filter: DecisionFilter | None = None
     category_soft: bool = False
     category_boost: float = 0.3
     confidence_weight: float = 0.1
@@ -253,6 +297,13 @@ class SearchQuery:
     # from it. None = not loaded yet: `labelled` fills it, and a leg refuses it while a
     # loader is installed (unit tests and the CLI read the plain filter).
     label: LabelScope | None = None
+    # Whether the fact leg records how it ranked the namespace in the request's report and
+    # its notes (`memory_vector_leg.record`). A supplemental leg over a namespace the main
+    # leg searched (a sub-query, a set-expansion phrase) does not, nor does a pass merged
+    # into its parent's answer (the quality recipe's retry) or the count of a namespace
+    # the request's audience cut (`audience_count`), which serves none of its rows, so
+    # coverage and `degraded` say how the answer's own fact statement was ranked.
+    reports_vector_leg: bool = True
     # Recency-intent boost. When the query is asking about
     # CURRENT state ("what is my latest X", "where do I work now",
     # "what is my most recent Y"), bias the rank_score toward rows
@@ -342,9 +393,9 @@ class SearchHit:
     # Optional bridge back to the raw source resource (conversation,
     # imported artifact, document, CI run, etc.) the fact came from.
     source_resource_id: str = ""
-    # The row's entities (loom.memory_embeddings.entities) — transient, read
-    # by the handler to explain a graph-mode hit's path.
-    entities: list[str] = field(default_factory=list)
+    # None when the leg did not read the entities. An empty list means
+    # the current version has no references, even if a past version did.
+    entities: list[str] | None = None
     # The session the memory was written under (loom.memory_embeddings.
     # session_id). Provenance for the caller: a bench scores source recall
     # against gold evidence sessions, an agent groups hits by the
@@ -408,6 +459,8 @@ class SearchHit:
     chunk: ChunkRef | None = None
     # A record hit's memory as the record names it; None on every other plane. Not on the wire.
     record_parent: RecordParent | None = None
+    # A chunk can show a different type from the memory that supplied it.
+    chunk_parent_type: str = ""
 
 
 def row_identity(row: Mapping[str, Any]) -> RowIdentity | None:
@@ -436,6 +489,21 @@ def row_namespace(row: Mapping[str, Any]) -> str:
     """The namespace of the memory row a leg read (`SearchHit.row_namespace`); '' when the
     leg did not read it."""
     return str(row.get("namespace") or "")
+
+
+def split_chunk_key(memory_key: str) -> tuple[str, int | None]:
+    """`chunk:<session_id>:<chunk_index>` → (session_id, chunk_index); ("", None)
+    when the key is not a chunk id. The session id keeps its own colons."""
+    if not memory_key.startswith("chunk:"):
+        return "", None
+    body = memory_key[len("chunk:") :]
+    session_id, sep, idx_s = body.rpartition(":")
+    if not sep or not session_id:
+        return "", None
+    try:
+        return session_id, int(idx_s)
+    except ValueError:
+        return "", None
 
 
 @dataclass(frozen=True)
@@ -469,19 +537,41 @@ class RecentNote(NamedTuple):
     repo: str = ""
 
 
+class RankedHistory(NamedTuple):
+    """Decisions on this page that can explain a later result, by hit identity."""
+
+    base: str
+    omitted: frozenset[int]
+    positions: dict[int, int]
+    warned: frozenset[int]
+
+
 class PageFilters(NamedTuple):
     """The filters a parked `memory.search` page's rows were kept by, which every later page
-    of the list checks again: `reviewed_only`, the date window and the hard tag filter, as
-    the page stores them."""
+    of the list checks again: `reviewed_only`, the date window, the hard tag filter, the
+    entity type and the tags to demote."""
 
     reviewed_only: bool
     date_window: list[str | None] | None
     tag_filter: list[Any] | None
+    entity_type: str | None = None
+    demote_tags: tuple[str, ...] = ()
+
+    @classmethod
+    def from_payload(cls, payload: Mapping[str, Any]) -> PageFilters:
+        return cls(
+            bool(payload.get("reviewed_only")),
+            payload.get("date_window"),
+            payload.get("tag_filter"),
+            payload.get("entity_type"),
+            tuple(payload.get("demote_tags") or ()),
+        )
 
 
 # What became of the read of the caller's private notes: '' when the read looks for none,
-# `cut` when the section that reads them gave no answer.
-NotesRead = Literal["", "read", "failed", "cut"]
+# `cut` when the section that reads them gave no answer, `untyped` when the search's
+# `entity_type` names no accepted type in the caller's home, which it then did not read.
+NotesRead = Literal["", "read", "failed", "cut", "untyped"]
 
 
 @dataclass(slots=True)
@@ -494,9 +584,27 @@ class Looked:
     # The namespaces whose read failed or ran out of time.
     failed: list[str] = field(default_factory=list)
     notes: NotesRead = ""
+    # The caller's home when the search's `entity_type` left its notes unread (`notes` is
+    # `untyped`; their answer's `type_check.skipped` names it) or checked them on their
+    # ranked hits alone (`type_check.ranked_only` names it). The team's ledger row names
+    # it in neither.
+    home: str = ""
     # Whether the read of a code scope's repository, which joins the search, was dropped.
     # Apart from `failed`: the search may read the repository's namespace itself.
     repo_dropped: bool = False
+    # Whether it read its namespaces one tier at a time in a scoped token's priority
+    # order, so `unreached` are the ones a tier ended it before. False for a fan-out read
+    # private first, which ends before the public ones, and for a named set, which reads
+    # every name.
+    token_tiers: bool = False
+
+    @property
+    def tier_stopped(self) -> tuple[str, ...]:
+        """The namespaces the vector search of the question ended before at a tier of a
+        scoped token's order, which the search's memory leg names (`fanout_leg`). The legs
+        that read every namespace in scope, the session summaries among them, still read
+        those, so a hit of one of them may be served."""
+        return self.unreached if self.token_tiers else ()
 
     def read(self, scope: Iterable[str]) -> list[str]:
         """The namespaces of `scope` it read to the end."""

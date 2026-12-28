@@ -5,8 +5,8 @@ token from `/oauth/token`, which copies the row's narrowing flags into the token
 server both read, carrying the claim a bot's row gives it:
 
 - a token carrying a flag this build does not enforce is refused 503 `bot_flags_pending`
-  with a 30-second retry before anything is read or any ledger row written, on HTTP and,
-  where a call needs a bearer, on MCP;
+  with a 30-second retry before anything is read or any ledger row written, on HTTP and
+  on MCP, where a call needs a bearer and where it needs none;
 - a grants-only bot's read of a restricted namespace it holds admin on is answered as one
   of a namespace that does not exist, its ledger row names the refusal, and it writes no
   read receipt; it grants and revokes for persons up to its maximum role, and every other
@@ -14,8 +14,9 @@ server both read, carrying the claim a bot's row gives it:
 - a strict bot acting for a person reads only what that person may read, within its own
   roles, a repository included;
 - `public` holds no grant on a plain namespace and is no name self-signup gives, and a
-  grant an older account of that handle holds stays its person's, through their verified
-  email, until it is revoked.
+  grant row under it is the public principal's alone: it serves no person an account made
+  before the handle was reserved ties to it, and a revoke of that person's email leaves
+  it.
 
 The server counts each refusal in `loom.auth.refusals`, a counter of its own process:
 tests/unit/test_request_metrics.py reads it."""
@@ -218,7 +219,8 @@ def _written(base: str, org: str, ns: str) -> None:
     """`ns` exists, holding one memory."""
     writer = _token(org, [ns], role="writer", flags=None, subject="sa:bot-flags-writer")
     body = {"org": org, "namespace": ns, "agent": "itest", "memory_key": "fact/1"}
-    r = _post(base, writer, "memory.set", {**body, "value": _FACT})
+    # `labels: []`: the writer, a bot, declares content from outside Loom.
+    r = _post(base, writer, "memory.set", {**body, "value": _FACT, "labels": []})
     assert r.status_code == 200, r.text[:300]
 
 
@@ -280,7 +282,8 @@ def test_a_flag_this_server_does_not_enforce_is_refused_before_any_read(
     assert _claim(token) == bot_flags.to_claim(bot_flags.from_row(bot_flags.to_row(flags)))
     writer = mint_test_token(org=org, namespaces=[ns], roles=["writer"])
     at = {"org": org, "namespace": ns}
-    fact = {**at, "agent": "itest", "memory_key": "fact/1", "value": _FACT}
+    # `labels: []`: the writer, a bot, declares content from outside Loom.
+    fact = {**at, "agent": "itest", "memory_key": "fact/1", "value": _FACT, "labels": []}
     assert _post(base, writer, "memory.set", fact).status_code == 200
     refused: list[str] = []
     for op, body in (
@@ -289,18 +292,22 @@ def test_a_flag_this_server_does_not_enforce_is_refused_before_any_read(
         ("assistant.ask", {"question": "when is the launch?"}),
     ):
         refused.append(f"flags-{uuid.uuid4().hex}")
-        # The bot calls the server it signed in to: MCP on a server that admits a call
-        # without a bearer serves a refused bearer as none.
+        # The bot calls the server it signed in to, one process: the barrier below orders
+        # that process's ledger rows.
         r = _post(signed_in, token, op, {**at, **body}, request_id=refused[-1])
         assert r.status_code == 503, r.text[:300]
         assert r.headers["Retry-After"] == "30"
         detail = r.json()["detail"]
         assert (detail["code"], detail["reason"]) == ("AUTH_UNAVAILABLE", "bot_flags_pending")
         assert "launch moved" not in r.text
-        m = _mcp(signed_in, token, op, {**at, **body})
-        assert m.status_code == 503 and m.headers["Retry-After"] == "30", m.text[:300]
-        data = m.json()["error"]["data"]
-        assert (data["code"], data["reason"]) == ("AUTH_UNAVAILABLE", "bot_flags_pending")
+        # On MCP too: the server the bot signed in to, and the suite's, which may admit a call
+        # without a bearer.
+        for server in (signed_in, base):
+            m = _mcp(server, token, op, {**at, **body})
+            said = (server, m.text[:300])
+            assert m.status_code == 503 and m.headers["Retry-After"] == "30", said
+            data = m.json()["error"]["data"]
+            assert (data["code"], data["reason"]) == ("AUTH_UNAVAILABLE", "bot_flags_pending"), said
     who = _whoami(signed_in, token)
     assert who.status_code == 503 and who.headers["Retry-After"] == "30"
 
@@ -347,7 +354,8 @@ def test_a_grants_only_bot_reads_nothing_and_calls_no_other_op(
     assert _claim(granter) == {"grants_only": True, "grants_only_max_role": "viewer"}
     assert _claim(twin) is None
     fact = {"org": org, "namespace": held, "agent": "itest", "memory_key": "fact/1"}
-    wrote = _post(base, twin, "memory.set", {**fact, "value": _FACT})
+    # `labels: []`: the twin, a bot, declares content from outside Loom.
+    wrote = _post(base, twin, "memory.set", {**fact, "value": _FACT, "labels": []})
     assert wrote.status_code == 200, wrote.text[:300]
 
     def answer(token: str, op: str, namespace: str, body: dict[str, Any]) -> httpx.Response:
@@ -730,13 +738,12 @@ def test_public_holds_no_grant_on_a_plain_namespace(
     assert "public" not in {str(g["subject"]).lower() for g in grants}
 
 
-def test_a_grant_an_older_account_named_public_holds_is_its_persons_until_revoked(
+def test_a_grant_row_under_public_is_not_an_older_accounts_persons(
     control_plane_url: str, mint_test_token: Mint
 ) -> None:
-    """Fails when a grant under the handle `public`, which an account made before the
-    handle was reserved holds, stops serving its person's verified email before it is
-    revoked, survives a revoke of that email, or when a new grant to the email is written
-    under the handle."""
+    """Fails when a grant row under `public` serves the person of an account made before
+    the handle was reserved, when a revoke of that person's email or their own leave takes
+    the row, or when a new grant to the email is written under the handle."""
     base, org = control_plane_url, unique_org("bot-tie")
     team, other, email = f"team-{_hex()}", f"other-{_hex()}", f"x-{_hex()}@example.com"
 
@@ -752,14 +759,11 @@ def test_a_grant_an_older_account_named_public_holds_is_its_persons_until_revoke
     admin = mint_test_token(org=org, namespaces=[team, other], roles=["admin"])
     fact = {"org": org, "namespace": team, "agent": "itest", "memory_key": "fact/1"}
     wrote = _post(base, person, "memory.set", {**fact, "value": _FACT})
-    assert wrote.status_code == 200, wrote.text[:300]
+    assert wrote.status_code == 403, wrote.text[:300]
     revoked = _post(base, admin, "grants.revoke", {"org": org, "namespace": team, "subject": email})
-    assert revoked.status_code == 200 and revoked.json()["revoked"] is True, revoked.text[:300]
-    wait_until(
-        lambda: _post(base, person, "memory.set", {**fact, "value": "x"}).status_code == 403,
-        max_wait=30,
-        description="the revoked grant refuses the write",
-    )
+    assert revoked.status_code == 200 and revoked.json()["revoked"] is False, revoked.text[:300]
+    left = _post(base, person, "namespace.leave", {"org": org, "namespace": team})
+    assert left.status_code == 200 and left.json()["left"] is False, left.text[:300]
     r = _post(
         base,
         admin,
@@ -768,8 +772,14 @@ def test_a_grant_an_older_account_named_public_holds_is_its_persons_until_revoke
     )
     assert r.status_code == 422, r.text[:300]
     assert r.json()["detail"]["reason"] == "public_reserved"
+    # The two namespaces under test alone: the person's own place is not this case's.
     grants = _stores(base, lambda ch: stored_grants(ch, org))
-    assert [g for g in grants if g["namespace"] == other] == []
+    held = {
+        (g["namespace"], str(g["subject"]), g["revoked_at"])
+        for g in grants
+        if g["namespace"] in (team, other)
+    }
+    assert held == {(team, "public", None)}
 
 
 @pytest.mark.slow

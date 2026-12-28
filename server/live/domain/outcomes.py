@@ -43,6 +43,10 @@ _BREAKER_CLASSES: Final = frozenset({"", "timeout", "other"})
 # The bounds an engine stops a leg at itself, which end an answer, not an outage.
 _OWN_BOUNDS: Final = frozenset({"bytes", "hits", "series"})
 
+# The statuses of a `live.query` call that answered, whose rows an answer may cite;
+# every other is a refusal of the call.
+ANSWERED: Final = ("ok", "partial")
+
 # The fixed reasons a live call is refused with.
 REFUSAL_REASONS: Final = frozenset(
     {
@@ -204,7 +208,8 @@ REPLY_BUDGET_TOO_SMALL: Final = (
     "budget allows ({bound_by}). Ask for fewer fields, or a larger reply_chars when the "
     "bound is the call's."
 )
-_JSON_VALUE: Final = " Send it as a JSON number or boolean, not as a string."
+# What a refusal of a number or boolean sent as a string adds.
+JSON_VALUE_HINT: Final = " Send it as a JSON number or boolean, not as a string."
 # The longest parameter name and identifier a sentence repeats.
 _NAME_CHARS: Final = 64
 _IDENTIFIER_CHARS: Final = 128
@@ -284,7 +289,7 @@ def param_invalid_text(
     if schema["type"] == "datetime":
         text += f" {TIME_FORMATS}"
     elif schema["type"] in ("int", "float", "bool") and isinstance(value, str):
-        text += _JSON_VALUE
+        text += JSON_VALUE_HINT
     return text
 
 

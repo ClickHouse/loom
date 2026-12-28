@@ -25,7 +25,7 @@ import threading
 import time
 import types
 import unittest.mock
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -105,6 +105,36 @@ def no_blacklisted_values(monkeypatch):
         return None
 
     monkeypatch.setattr("server.memory.store.refusals.check_clickhouse", no_refusal)
+
+
+@pytest.fixture
+def no_key_versions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A capture's write finds no stored version of its keys under the target or its
+    derived shadow (`labels.key_pairs`), so each fact goes to the batch path the test
+    fakes."""
+    from server.memory.app import labels
+
+    async def none(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(labels, "key_pairs", none)
+
+
+@pytest.fixture
+def every_row_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An evidence export's caller reads every row its chunks and links name: the reads of
+    the rows it hides (`hidden_keys`, `withheld_writer_keys`) answer none, and no live row
+    holds a key they are asked about."""
+    import server.memory.store as memory_repo
+
+    async def no_keys(*_a: Any, **_k: Any) -> memory_repo.HiddenKeys:
+        return memory_repo.HiddenKeys(set(), set())
+
+    async def no_writers(*_a: Any, **_k: Any) -> set[Any]:
+        return set()
+
+    monkeypatch.setattr(memory_repo, "hidden_keys", no_keys)
+    monkeypatch.setattr(memory_repo, "withheld_writer_keys", no_writers)
 
 
 @pytest.fixture(autouse=True)
@@ -360,6 +390,36 @@ def _person_identities_closed() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _decision_marks_unset() -> Iterator[tuple[Callable[[], Awaitable[bool]], ...]]:
+    """The decision lineage, people, revision, maker backfill, versions, links and removals
+    marks read unset, with no fleet read; a test of a write after them sets them with
+    `monkeypatch.setattr(decision_gates, ...)`. Yields the real `lineage_ready`,
+    `people_ready`, `revision_ready`, `maker_backfill_ready`, `versions_ready`,
+    `links_ready` and `removals_ready`, for the test of the gates themselves. (Not
+    `monkeypatch`, as `_no_usage_meter_state` says.)"""
+    from server.memory.app import decision_gates
+
+    async def unset() -> bool:
+        return False
+
+    names = (
+        "lineage_ready",
+        "people_ready",
+        "revision_ready",
+        "maker_backfill_ready",
+        "versions_ready",
+        "links_ready",
+        "removals_ready",
+    )
+    real = tuple(getattr(decision_gates, name) for name in names)
+    for name in names:
+        setattr(decision_gates, name, unset)
+    yield real
+    for name, gate in zip(names, real, strict=True):
+        setattr(decision_gates, name, gate)
+
+
+@pytest.fixture(autouse=True)
 def _no_speaker_suppressions() -> Iterator[None]:
     """Every write reads its namespace's speaker suppressions; here a namespace has none,
     with no read. A test of suppression replaces them with
@@ -435,6 +495,25 @@ def _no_lifecycle_read() -> Iterator[None]:
     lifecycle.read = unread  # type: ignore[assignment]
     yield
     lifecycle.read = real  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
+def _no_stored_advice() -> Iterator[Any]:
+    """context.pack's advice is stored nowhere: the process that asks computes it, with no
+    lease. A test of the store asks for this fixture, whose value is the real `read` and
+    `write`. (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
+    from server.memory.store import stored_advice as store
+
+    async def unread(key: Any) -> None:
+        return None
+
+    async def unwritten(key: Any, computed_at: Any, body: Any) -> None:
+        return None
+
+    real = (store.read, store.write)
+    store.read, store.write = unread, unwritten  # type: ignore[assignment]
+    yield real
+    store.read, store.write = real  # type: ignore[assignment]
 
 
 @pytest.fixture(autouse=True)
@@ -1739,6 +1818,7 @@ _SHARED_THREAD_PREFIXES = (
     "asyncio_",
     "loom-object-store",
     "loom-blacklist",
+    "loom-sweep",
     "loom-archive",
     "loom-overlay-parse",
     "loom-overlay-bind",
@@ -2170,6 +2250,26 @@ def _no_doctor_models_read(request: pytest.FixtureRequest) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_extractor_ontology_read(request: pytest.FixtureRequest) -> Iterator[None]:
+    """The entity extractor reads each namespace's ontology snapshot before its calls
+    (`entity_extractor._snapshot`) with the server's client: in unit tests no namespace has
+    one, with no read, so the calls stay untyped and a ClickHouse listening on this host
+    decides nothing, unless a test is marked `extractor_ontology` and answers
+    `namespace_ontology.load_snapshot` itself. Set by hand, as `_no_doctor_models_read`."""
+    from server.memory.workers import entity_extractor
+
+    read = entity_extractor._snapshot
+    if not request.node.get_closest_marker("extractor_ontology"):
+
+        async def _unread(org: str, namespace: str) -> None:
+            return None
+
+        entity_extractor._snapshot = _unread  # type: ignore[assignment]
+    yield
+    entity_extractor._snapshot = read  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
 def _no_grant_rows(request: pytest.FixtureRequest) -> Iterator[None]:
     """The namespace gate caps a token's claim at the grant its subject holds
     there (`authz.claim_cap`), read through the grant cache. Unit fakes answer
@@ -2218,14 +2318,16 @@ def _no_grant_rows(request: pytest.FixtureRequest) -> Iterator[None]:
 @pytest.fixture(autouse=True)
 def _no_label_state(request: pytest.FixtureRequest) -> Iterator[None]:
     """Every gate check reads its org's namespace label settings (`namespace_labels`)
-    through the grant cache, and a labelled read its org's removal entries. Unit fakes
-    answer statements by shape, so no namespace has a label setting and no org a removal
-    entry, with no read, unless a test is marked `label_state`."""
+    through the grant cache, a labelled read its org's removal entries, and a keyed call
+    whether its org holds a label set. Unit fakes answer statements by shape, so no
+    namespace has a label setting and no org a removal entry or a label set, with no read,
+    unless a test is marked `label_state`."""
     from server.auth import namespace_labels
     from server.core import label_scope
 
     before = namespace_labels._load
     removals = namespace_labels._load_removals
+    any_set = namespace_labels._load_any_set
     if not request.node.get_closest_marker("label_state"):
 
         async def _none(org: str) -> namespace_labels._OrgState:
@@ -2234,16 +2336,36 @@ def _no_label_state(request: pytest.FixtureRequest) -> Iterator[None]:
         async def _no_removals(org: str) -> tuple[label_scope.Removal, ...]:
             return ()
 
+        async def _no_set(org: str) -> bool:
+            return False
+
         namespace_labels._load = _none  # type: ignore[assignment]
         namespace_labels._load_removals = _no_removals  # type: ignore[assignment]
+        namespace_labels._load_any_set = _no_set  # type: ignore[assignment]
     # A test that boots the token state installs the label scope loader and its bot
     # resolver; the next one starts without them.
     loader, bot_of = label_scope._loader, namespace_labels._bot_of
     yield
     namespace_labels._load = before  # type: ignore[assignment]
     namespace_labels._load_removals = removals  # type: ignore[assignment]
+    namespace_labels._load_any_set = any_set  # type: ignore[assignment]
     namespace_labels._unread_at.clear()
+    namespace_labels._sets_unread_at.clear()
     label_scope._loader, namespace_labels._bot_of = loader, bot_of
+
+
+@pytest.fixture(autouse=True)
+def _mirror_readiness_green() -> Iterator[None]:
+    """Mirror readiness reads the census, the fleet and the label migrations, which unit
+    fakes do not hold: each test starts with readiness kept green, so the mirrored sources
+    switch alone decides what it serves. `test_mirror_readiness` starts from none kept.
+    (Set by hand, not through `monkeypatch`, as the fixtures above.)"""
+    from server.knowledge.app import mirror_readiness
+
+    kept = mirror_readiness._kept
+    mirror_readiness._kept = (math.inf, True)
+    yield
+    mirror_readiness._kept = kept
 
 
 @pytest.fixture(autouse=True)

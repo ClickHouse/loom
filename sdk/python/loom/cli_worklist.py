@@ -25,8 +25,10 @@ reports), or the command that settles one: for `channel_pending_notice`
 the server CLI's `loom knowledge source update`, which prints the channel's notice and the
 command that confirms it, with the dashboard place to use without it and how to settle a
 channel without reading it, the same for `channel_proposed`, whose channel a person adds
-the app to after confirming it, and for any other kind `loom call <operation>` on its
-settling operation, to which `--help` adds the operation's fields. When no new suggestions are
+the app to after confirming it, for `label_item_gone` and `kept_person_inactive` the
+`loom call memory.delete_unreadable` that deletes one by its id, and for any other kind
+`loom call <operation>` on its settling operation, to which `--help` adds the operation's
+fields. When no new suggestions are
 being made, a fourth line under `link_suggestion` says why: they are off, or their cost
 limit is reached. Nothing is listed. One line counts the kinds with nothing waiting,
 `nothing waiting in the other N kinds`, or, when nothing waits at all,
@@ -51,8 +53,13 @@ the window with their grades, and its steward with what keeps the steward from a
 and who acts instead. It never prints a value or an id. A row of `evidence_changed`
 prints after its key whether the document it cites changed (`source_changed`) or is gone
 (`source_gone`). Anything else that waits prints its reference first, which is what the
-kind's command takes; then its label when that says more, its state, what it names with
-the agent of a memory, for how long it has waited, and its steward.
+kind's command takes; then its label when that says more, its state or, for a kind that
+counts, `N open` (an entity kind's open suggestions, or under `decision_owner_inactive` the
+person's open decisions and under `kept_person_inactive`, on the person's first row, the
+memories kept for the person), what it names with the agent of a memory, for how long it
+has waited, and its steward. Under each row of `label_item_gone` and `kept_person_inactive`
+a `settle:` line is the `loom call memory.delete_unreadable` that deletes that memory by
+its id, printed as the kind's command is.
 
 `--kind upstream_changed` lists the memories resting on an upstream key that changed
 after they were written or confirmed, under one header per upstream key: the key, how it
@@ -133,12 +140,18 @@ READ_COMMANDS: Mapping[str, tuple[str, str]] = {
     "definition_dispute": ("definitions disputes --term REF --namespace {ns}", ""),
     # Among the curator's drafts, not the newest candidates of every producer.
     "curator_draft": ("learnings show REF --source-kind curator_draft --namespace {ns}", ""),
+    # Among the proposed operations, with the golden parameters an approval would add.
+    "live_operation": ("learnings show REF --source-kind live_operation --namespace {ns}", ""),
     "review": (
         "stewardship show --kind KIND REF --namespace {ns}",
         "; KIND: its target's kind, memory or document; a memory also takes `--agent AGENT`,"
         " the agent in its brackets",
     ),
     "discussion_decision": ("review show REF --namespace {ns}", ""),
+    "decision_owner_inactive": (
+        "review list --kind owner_inactive --namespace {ns}",
+        "it lists the decisions whose owner left, every departed owner's",
+    ),
     # No command reads one duplicate: the pairs list holds the ids and the canonical key
     # memory.dedup_resolve takes, which a worklist row does not carry.
     "duplicate": (
@@ -193,6 +206,13 @@ READ_COMMANDS: Mapping[str, tuple[str, str]] = {
         "call memory.get_by_id memory_id=REF",
         "; its names_replaced says what was replaced",
     ),
+    # A row's first cell is the labeler; the run is its target key, which the list reads.
+    "answer_report": (
+        "call assistant.feedback.list run_id=RUN include_notes:=true --namespace {ns}",
+        "RUN: a row's target key, listed with `--kind answer_report`; it lists the run's"
+        " labels with their notes, and `assistant.feedback.close` takes the run and the"
+        " labeler, the row's first cell",
+    ),
 }
 
 # The command that settles one row of a kind, when `loom call` on its settling op is not
@@ -224,6 +244,14 @@ SETTLE_COMMANDS: Mapping[str, tuple[str, str]] = {
     ),
 }
 
+# The kinds each of whose rows `--kind` prints with the `loom call` that settles it: the
+# settling op, and the field the row's reference fills. A memory that reads for nobody is
+# deleted by its id, which only the entry carries.
+ENTRY_CALLS: Mapping[str, tuple[str, str]] = {
+    "label_item_gone": ("memory.delete_unreadable", "memory_id"),
+    "kept_person_inactive": ("memory.delete_unreadable", "memory_id"),
+}
+
 # Under `link_suggestion`, why no new suggestions are being made, by the kind's
 # `paused_reason`; another value prints `PAUSED_ANY`.
 PAUSED_LINES: Mapping[str, str] = {
@@ -237,16 +265,18 @@ PAUSED_LINES: Mapping[str, str] = {
 PAUSED_ANY = "Suggestions are paused."
 
 
-def _between(low: int, high: int) -> Callable[[str], int]:
-    """An argparse type: a whole number from `low` to `high`, the operation's bounds."""
+def _between(low: int, high: int | None = None) -> Callable[[str], int]:
+    """An argparse type: a whole number from `low` to `high`, the operation's bounds, or
+    of `low` or more when the operation sets no `high`."""
 
     def whole(text: str) -> int:
         try:
             number = int(text)
         except ValueError:
             number = low - 1
-        if not low <= number <= high:
-            raise argparse.ArgumentTypeError(f"takes a whole number from {low} to {high}")
+        if number < low or (high is not None and number > high):
+            bounds = f"of {low} or more" if high is None else f"from {low} to {high}"
+            raise argparse.ArgumentTypeError(f"takes a whole number {bounds}")
         return number
 
     return whole
@@ -364,6 +394,12 @@ def _kind_lines(
             f"  settle one with `{command}`"
             f" (REF: a row's first cell, listed with `--kind {name}`{settle[1]})"
         )
+    elif call := ENTRY_CALLS.get(str(kind.get("kind"))):
+        command = _call_command(call[0], {call[1]: "REF"}, program, namespace, session)
+        lines.append(
+            f"  settle one with `{command}`"
+            f" (REF: a row's first cell; `--kind {name}` prints each row's command)"
+        )
     elif settle_op:
         words = ["call", settle_op, "--namespace", "{ns}"]
         lines.append(
@@ -466,9 +502,9 @@ def _reference(entry: Mapping[str, Any]) -> str:
 
 def _entry_line(entry: Mapping[str, Any]) -> str:
     """One waiting thing that is not a memory row: its reference, its label when that
-    says more, its state, what it names, for how long it has waited and its steward. A
-    memory that names something of a replaced decision prints its key, its writer and that
-    mark, which says the rest."""
+    says more, its state or its count, what it names, for how long it has waited and
+    its steward. A memory that names something of a replaced decision prints its key, its
+    writer and that mark, which says the rest."""
     if isinstance(named := entry.get("replaced"), Mapping):
         memory = f"{_line(entry.get('target_key') or '-')} [{_writer(entry)}]"
         return f"  {_reference(entry)}  {memory}  {_line(named.get('text') or '-')}"
@@ -482,7 +518,8 @@ def _entry_line(entry: Mapping[str, Any]) -> str:
         _reference(entry),
         # A label that repeats the reference or the target's key says nothing more.
         _line(label) if label not in (None, "", entry.get("ref"), entry.get("target_key")) else "",
-        # An entity kind's entry counts its open suggestions.
+        # An entity kind's entry counts its open suggestions, a decision kind's its open
+        # decisions.
         f"{_line(opened)} open"
         if (opened := entry.get("open_count")) is not None
         else _line(entry.get("state") or "-"),
@@ -493,10 +530,18 @@ def _entry_line(entry: Mapping[str, Any]) -> str:
     return "  " + "  ".join(filter(None, cells))
 
 
-def _listed_lines(answer: Mapping[str, Any], kind: str, total: object) -> list[str]:
+def _listed_lines(
+    answer: Mapping[str, Any],
+    kind: str,
+    total: object,
+    program: Sequence[str],
+    namespace: str,
+    session: Sequence[str],
+) -> list[str]:
     """The rows of the kind `--kind` named: how many of its total they are, what the
-    answer could not count, the memory rows, the entries, then what a grade covers and
-    who acts for a steward that cannot."""
+    answer could not count, the memory rows, the entries, each of a kind of `ENTRY_CALLS`
+    with the `settle:` command that settles it, then what a grade covers and who acts for
+    a steward that cannot."""
     items = [i for i in _mappings(answer.get("items")) if i.get("kind") == kind]
     entries = [e for e in _mappings(answer.get("entries")) if e.get("kind") == kind]
     lines = [f"{_line(kind)}: {len(items) + len(entries)} of {_line(total)} listed"]
@@ -511,7 +556,12 @@ def _listed_lines(answer: Mapping[str, Any], kind: str, total: object) -> list[s
     if items and answer.get("runs_evidence") == "unavailable":
         lines.append("  the runs could not be read")
     lines += [_item_line(i, answer) for i in items]
-    lines += [_entry_line(e) for e in entries]
+    call = ENTRY_CALLS.get(kind)
+    for e in entries:
+        lines.append(_entry_line(e))
+        if call and e.get("ref"):
+            settle = _call_command(call[0], {call[1]: e["ref"]}, program, namespace, session)
+            lines.append(f"      settle: {settle}")
     # A grade alone reads as the key's fault: what it covers follows the rows that print
     # one, which are the runs cells that say how many runs are stored here.
     covers = answer.get("graded_covers")
@@ -655,7 +705,7 @@ def render(
     if kind == UPSTREAM and read is not None:
         lines += _upstream_lines(answer, read, program, namespace, session)
     elif kind and read is not None:
-        lines += _listed_lines(answer, kind, read.get("total", 0))
+        lines += _listed_lines(answer, kind, read.get("total", 0), program, namespace, session)
     return "\n".join(lines)
 
 

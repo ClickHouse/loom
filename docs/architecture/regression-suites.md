@@ -555,6 +555,14 @@ refusal.
   candidate passes when no required suite covers its key, or when the state of its hash
   under the covering suite is `satisfied` at the suite's current revision. The identity
   of the row does not matter: a covered key is held under every agent, user and session.
+  A labelled write, stored in the namespace's derived shadow, answers to the suites of the
+  namespace it is written to: a shadow has none of its own. Its row is compared with what
+  its key serves in the target too, so a labelled pin or restatement of that text is no
+  candidate. A write, an update or a copy that repeats a version its writer is not served is
+  refused as any other text is (`early_admission.refuse_hidden_text`, asked before the
+  commit). A `memory.amend` asks too, for the review rule and the memory protection: a suite
+  judges only the newest row of a key, which there is the copy of the head. The state of a
+  text's results is told for every text a writer sends, whether or not a version holds it.
 - **What never is.** A pin, a tag, a lock, an expiry, a change between `active` and
   `conflicted`, a deletion, a rejection and a proposal write no new served content.
 - **The read.** The commit function reads the suites before it takes its fences or opens its

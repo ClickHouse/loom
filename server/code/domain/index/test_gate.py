@@ -57,6 +57,8 @@ from functools import partial
 from pathlib import PurePosixPath
 from typing import Any
 
+from server.code.domain.index.test_conventions import TS_TEST_VARIANT
+
 # Evidence kinds, strongest first. The integer is the sort key and the name rides the wire
 # as `why`; keep the order stable — the plugin renders it.
 CHANGED_TEST = "changed_test"
@@ -95,6 +97,7 @@ _TEST_FILE_RE = re.compile(
     r"|[^/]+\.(test|spec)\.(ts|js|tsx|jsx|mjs|cjs)|[^/]*Tests?\.(java|kt|cs|swift|php)"
     r"|[^/]*(Tests?|Spec|Suite|IT)\.scala"  # ScalaTest's `FolioSpec`, MUnit's `FolioSuite`
     r"|gtest_[^/]+\.(cpp|cc)|[^/]+-test\.(cpp|cc))$"  # `-test.cpp`
+    rf"|{TS_TEST_VARIANT.pattern}"
 )
 TEST_PATH_PATTERN = f"(?:{_TEST_DIR_RE.pattern}|{_TEST_FILE_RE.pattern})"
 
@@ -104,17 +107,22 @@ def is_test_path(path: str) -> bool:
     tests/, test/ or spec/, or a test-named file. Fixture and data files under tests/
     count too — a changed fixture is still something to re-run against."""
     p = (path or "").strip().lstrip("./")
-    return bool(p) and (bool(_TEST_DIR_RE.search(p)) or is_test_named(p))
+    return bool(p) and (bool(_TEST_DIR_RE.search(p)) or is_test_named(path))
 
 
 def is_test_named(path: str) -> bool:
     """A file whose own name marks it a test (test_x.py, x_test.go, XTest.java,
     gtest_x.cpp), as against a fixture that is a test path only by its directory."""
-    return bool(_TEST_FILE_RE.search((path or "").strip().lstrip("./")))
+    raw = (path or "").strip()
+    # Stripping a root dotfile's leading dot can erase its test suffix.
+    return bool(_TEST_FILE_RE.search(raw.lstrip("./")) or TS_TEST_VARIANT.search(raw))
 
 
 def _stem(path: str) -> str:
-    name = PurePosixPath(path).stem.lower()
+    base = PurePosixPath(path)
+    name = (
+        TS_TEST_VARIANT.sub("", base.name) if TS_TEST_VARIANT.search(base.name) else base.stem
+    ).lower()
     # 02345_foo_bar.sql -> foo_bar; test_foo -> foo; foo_test -> foo
     name = re.sub(r"^\d+_", "", name)
     name = re.sub(r"^test_?", "", name)
@@ -177,8 +185,11 @@ def _compile_overrides(raw: str) -> list[tuple[re.Pattern[str], str]]:
 def run_command_for(test_path: str, overrides_json: str = "") -> tuple[str, bool]:
     """(run, run_unknown). `run` is '' when no recipe matches; then
     run_unknown is True and the row says so instead of guessing."""
-    p = (test_path or "").strip().lstrip("./")
-    pp = PurePosixPath(p)
+    # Strip current-directory components, never the dot from a hidden name.
+    pp = PurePosixPath((test_path or "").strip())
+    if not pp.name or pp.is_absolute() or ".." in pp.parts:
+        return "", True
+    p = pp.as_posix()
     ctx = {
         "path": p,
         "dir": str(pp.parent) if str(pp.parent) != "." else ".",
@@ -260,8 +271,11 @@ RUN_FIRST = 5
 
 def _stem_key(path: str) -> str:
     """A test file's directory and its name up to the first dot (`a.sql`, `a.expected`), a
-    dotfile's whole name (`.env`)."""
+    dotfile's whole name (`.env`) or the full name of a type or property test."""
     p = PurePosixPath(path)
+    # A sibling runtime suite need not run type checks or property tests.
+    if TS_TEST_VARIANT.search(p.name):
+        return str(p)
     return f"{p.parent}/{p.name.split('.', 1)[0] or p.name}"
 
 

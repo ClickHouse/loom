@@ -16,8 +16,8 @@ from typing import Any
 import httpx
 import pytest
 from loom.agent import Agent
+from loom.errors import from_response
 from loom.integrations import langgraph as lg
-from loom.memory import MemorySearchHit, MemorySearchResult
 from loom.session_protection import (
     AutomaticCaptureSuppressed,
     SessionProtection,
@@ -52,17 +52,6 @@ class _FakeMemory:
         self.deletes.append(key)
         return self.rows.pop(key, None) is not None
 
-    async def search(self, query: str, **kw: Any) -> MemorySearchResult:
-        self.searches.append({"query": query, **kw})
-        return MemorySearchResult(
-            [
-                MemorySearchHit(
-                    memory_key=k, memory_type="semantic", content_excerpt="", similarity=s
-                )
-                for k, s in self.ranked
-            ]
-        )
-
     async def list(self, **kw: Any) -> dict[str, Any]:
         self.lists.append(kw)
         prefix = kw.get("prefix") or ""
@@ -85,8 +74,24 @@ class _FakeAgent:
     def __init__(self, memory: _FakeMemory) -> None:
         self.memory = memory
         self.agent = "bot"
-        self.transport = SimpleNamespace(session_protection=None)
+        self.namespace = "support"
+        self.transport = SimpleNamespace(session_protection=None, automatic_per_item="own")
         self.closed_on: asyncio.AbstractEventLoop | None = None
+
+    async def automatic_read(
+        self, op: str, body: dict[str, Any], **identity: Any
+    ) -> dict[str, Any]:
+        """Every read the store makes is one it makes on its own."""
+        mem = self.memory
+        if op == "memory.get":
+            return await mem.get(body["memory_key"]) or {"found": False}
+        if op == "memory.list":
+            return await mem.list(**body)
+        if op == "memory.bulk_get":
+            return await mem.bulk_get(body["memory_keys"])
+        assert op == "memory.search"
+        mem.searches.append({**body, **identity})
+        return {"results": [{"memory_key": k, "similarity": s} for k, s in mem.ranked]}
 
     async def close(self) -> None:
         self.closed_on = asyncio.get_running_loop()
@@ -95,6 +100,24 @@ class _FakeAgent:
 def _store(**kw: Any) -> tuple[lg.LoomStore, _FakeMemory]:
     mem = _FakeMemory()
     return lg.LoomStore(_FakeAgent(mem), **kw), mem  # type: ignore[arg-type]
+
+
+# A bot's write refused for declaring nothing when its run read nothing.
+UNDECLARED = {"code": "VALIDATION_FAILED", "reason": "derivation_required", "namespaces": []}
+
+
+class _RefusingMemory(_FakeMemory):
+    """Refuses each set that declares no `labels` with `UNDECLARED`, keeping its arguments."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.refused: list[dict[str, Any]] = []
+
+    async def set(self, key: str, value: Any, **kw: Any) -> dict[str, Any]:
+        if "labels" not in kw:
+            self.refused.append(kw)
+            raise from_response({"detail": UNDECLARED}, 422)
+        return await super().set(key, value, **kw)
 
 
 # ---- mapping ----
@@ -156,6 +179,16 @@ def test_put_get_delete_round_trip_with_tags_ttl_and_index_false() -> None:
     store.delete(("users", "alice"), "prefs")
     assert mem.deletes == ["lg/users/alice/prefs"]
     assert store.get(("users", "alice"), "prefs") is None
+
+
+def test_a_put_refused_for_declaring_nothing_goes_once_more_declaring_outside_content() -> None:
+    mem = _RefusingMemory()
+    store = lg.LoomStore(_FakeAgent(mem))  # type: ignore[arg-type]
+    store.put(("users", "alice"), "prefs", {"seat": "aisle"})
+    [(key, value, kw)] = mem.sets
+    assert (key, value, kw["labels"]) == ("lg/users/alice/prefs", {"seat": "aisle"}, [])
+    assert mem.refused == [{k: v for k, v in kw.items() if k != "labels"}]
+    assert store.get(("users", "alice"), "prefs").value == {"seat": "aisle"}
 
 
 def test_search_with_a_query_ranks_then_fetches_values_and_applies_prefix_filter_and_paging() -> (

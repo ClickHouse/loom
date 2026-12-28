@@ -18,7 +18,7 @@ from datetime import datetime
 from typing import Any, Final
 
 from server.core import governance_journal, naming, pg
-from server.core.datetimes import as_aware_utc
+from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.errors import ValidationError
 from server.memory.domain.run_reads import (
     BEGIN,
@@ -175,6 +175,12 @@ WHERE org = $1 AND run_key = ANY($2::text[]) AND kind = '{ITEM_INCOMPLETE}'
   AND expires_at > now() AND {_IN_WINDOW}
 LIMIT $3
 """
+# The newest item incomplete marker of one writer identity key within its window.
+_ITEM_LOST_AT: Final = f"""
+SELECT max(first_read_at) FROM loom.run_read_items
+WHERE org = $1 AND run_key = $2 AND kind = '{ITEM_INCOMPLETE}' AND expires_at > now()
+  AND first_read_at >= $3
+"""
 _PARENTS: Final = f"""
 SELECT namespace AS parent, min(first_read_at) AS first_at FROM loom.run_reads
 WHERE org = $1 AND run_key = ANY($2::text[]) AND kind = '{PARENT}' AND expires_at > now()
@@ -311,6 +317,15 @@ async def incomplete_of(
         return set()
     rows = await _statement(pg.fetch, _INCOMPLETE, org, held, limit, as_aware_utc(since))
     return {(str(r["run_key"]), str(r["kind"])) for r in rows}
+
+
+async def item_lost_at(org: str, key: str, since: datetime) -> datetime | None:
+    """When `key`, a writer identity key, last marked lost item reads from `since` on: the
+    newest such marker's time in naive UTC, None for none."""
+    if pg.unstorable(org) or not pg.storable([key]):
+        return None
+    at = await _statement(pg.fetchval, _ITEM_LOST_AT, org, key, as_aware_utc(since))
+    return None if at is None else to_naive_utc(at)
 
 
 async def parents_of(org: str, keys: Sequence[str], limit: int) -> list[str]:

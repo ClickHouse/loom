@@ -104,12 +104,20 @@ def _assign_notes(
 
 
 def qualify_revision(
-    base: str, admin: str, worker: str, org: str, *, held: str, digest: str, **sent: Any
+    base: str,
+    admin: str,
+    worker: str,
+    org: str,
+    *,
+    held: str,
+    digest: str,
+    reader: str = "pages",
+    **sent: Any,
 ) -> None:
     """Qualify the revision `digest` of `notes`'s spec, mounted beside the assigned `held`:
-    a namespace admin asks for it, and a worker holding both digests runs the turn bound
-    to it, whose report, with what `sent` adds to its last commit, is recorded for an
-    approval to carry."""
+    a namespace admin asks for it, and a worker of `reader` holding both digests runs the
+    turn bound to it, whose report, with what `sent` adds to its last commit, is recorded
+    for an approval to carry."""
     at = {"org": org, "namespace": HOME, "name": "notes"}
     asked = _post(
         base, admin, "knowledge.source.sync_now", {**at, "qualify": True, "profile_digest": digest}
@@ -117,7 +125,7 @@ def qualify_revision(
     assert asked.status_code == 200, asked.text[:300]
     poll = {
         "org": org,
-        "readers": ["pages"],
+        "readers": [reader],
         "profile_digests": [held, digest],
         "features": ["qualify_revision"],
     }

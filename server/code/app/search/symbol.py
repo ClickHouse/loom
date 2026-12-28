@@ -10,7 +10,8 @@ from itertools import zip_longest
 from typing import Any
 
 from server.code.api.models_navigation import OUTLINE_DEFAULT_KINDS
-from server.code.app.search.shape import _IDENTIFIER_RE, is_code_word, names_symbol
+from server.code.app.search.shape import _IDENTIFIER_RE, SymbolProbe, is_code_word, names_symbol
+from server.code.app.search.shared import fill_page
 from server.code.app.search.state import CodeSearchResult
 from server.code.app.search.window import _exclude
 from server.code.app.spans import code_span, span_attrs
@@ -24,7 +25,6 @@ from server.code.domain.search_scope import SearchScope
 from server.code.domain.units import (
     CodeUnit,
     _card_of,
-    budget_units,
     unit_from_chunk,
     unit_from_symbol,
 )
@@ -50,6 +50,7 @@ async def _symbol_shaped_route(
     result: CodeSearchResult,
     work: dict[str, Any],
     *,
+    probe: SymbolProbe | None,
     exclude_unit_ids: list[str] | None,
     top_k: int,
     token_budget: int,
@@ -61,23 +62,50 @@ async def _symbol_shaped_route(
     Returns None when `result` is final (answered exactly, or abstained), a
     `SearchScope` when the hybrid legs should run confined to the identifier's chunks,
     False to run them as before."""
-    result.route = "symbol_exact"
     limit = top_k + len(exclude_unit_ids or ())
-    found, matched = await _exact_units(
-        repo, org, ns, model, query.strip(), path_prefix, limit, work
+    rows, matched = await _exact_rows(
+        repo,
+        org,
+        ns,
+        model,
+        probe.name if probe else query.strip(),
+        path_prefix,
+        limit,
+        work,
+        probe=probe,
     )
+    found = [unit_from_symbol(r) if "symbol_id" in r else unit_from_chunk(r) for r in rows]
     units = _exclude(found, exclude_unit_ids, work) if exclude_unit_ids else found
+    # An inconclusive probe cannot justify restricting the other legs.
+    if probe and not units:
+        return False
+    result.route = "symbol_exact"
+    if bodies == "preview":
+        from server.code.app.symbol.edit_reads import _revision
+
+        result.preview_revisions = {
+            (unit.unit_id, unit.pointer): _revision(row)
+            for unit, row in zip(found, rows, strict=True)
+            if "symbol_id" in row or "indexed_commit" in row
+        }
     if units:
         for u in units:
             u.via = "symbol"
         selected = units[:top_k]
         with code_span("search.bodies", route="symbol_exact"):
             if bodies == "auto":
-                await _fill_symbol_bodies(repo, org, ns, model, selected)
-            else:
+                await _fill_symbol_bodies(repo, org, ns, model, selected[result.page_offset :])
+            elif bodies == "none":
                 selected = [_card_of(unit) for unit in selected]
-            result.units, result.tokens_returned = budget_units(
-                selected, token_budget, bodies=bodies
+            await fill_page(
+                repo,
+                org,
+                ns,
+                result,
+                selected,
+                top_k=top_k,
+                bodies=bodies,
+                token_budget=token_budget,
             )
         result.retrieval_risk = "low"
         result.retrieval_confidence = 0.95
@@ -129,7 +157,28 @@ async def _symbol_shaped_route(
     return False
 
 
-async def _exact_units(
+def _answers_question(probe: SymbolProbe, rows: list[dict[str, Any]]) -> bool:
+    if len(rows) != 1:
+        return False
+    row = rows[0]
+    name = probe.name if "::" in probe.name else probe.name.replace(".", "::")
+    if not ("::" + row["qualified_name"]).endswith("::" + name):
+        return False
+    # A method signature alone can come from a contract. Local functions
+    # are indexed only from a named declaration with a body.
+    kind = str(row["kind"])
+    parts = name.rsplit("::", 2)
+    key = "::".join(parts[-2:]) if kind == "local_function" else parts[-1]
+    if row["name"] != key:
+        return False
+    if probe.intent == "implementation":
+        return kind == "local_function"
+    if kind in {"function", "method", "local_function"}:
+        return True
+    return not probe.call and kind in {"class", "struct", "interface", "enum", "type"}
+
+
+async def _exact_rows(
     repo: CodeRepo,
     org: str,
     ns: str,
@@ -138,23 +187,30 @@ async def _exact_units(
     path_prefix: str,
     limit: int,
     work: dict[str, Any],
-) -> tuple[list[CodeUnit], str]:
-    """(the units `token` names, how it names them): by its spelling in the symbol table,
+    *,
+    probe: SymbolProbe | None,
+) -> tuple[list[dict[str, Any]], str]:
+    """(the rows `token` names, how it names them): by its spelling in the symbol table,
     by that in upper case, then by a path in the file table, which can name a file with
     nothing to serve (`_FILE_MATCH` and no unit). A heading or a test's statement spelled
     like a file (`## values.yaml`) answers only when no file has the name."""
     file = parse_file(token)
-    mentions: list[CodeUnit] = []
-    if names_symbol(token):
+    mentions: list[dict[str, Any]] = []
+    if probe or names_symbol(token):
         work["symbol_queries"] += 1
         with code_span("search.symbol_leg") as sp:
-            rows = await _symbol_rows(repo, org, ns, token)
+            rows = await _symbol_rows(repo, org, ns, token, path_prefix)
+            if probe and probe.intent == "package":
+                rows = [r for r in rows if r["qualified_name"] == token]
+            elif probe and not _answers_question(probe, rows):
+                rows = []
             span_attrs(sp, results=len(rows))
-        units = [unit_from_symbol(r) for r in rows]
+        if probe and probe.intent != "package":
+            return rows, "exact symbol-table match"
         if file and all(r["kind"] in AFTER_DEFINITIONS for r in rows):
-            mentions = units
-        elif units:
-            return units, "exact symbol-table match"
+            mentions = rows
+        elif rows:
+            return rows, "exact symbol-table match"
     # An all-lower-case identifier is the way a person types a constant
     # (`logical_error` for `LOGICAL_ERROR`); one more keyed symbol read on the
     # upper-case spelling serves the definition exactly instead of scoping the
@@ -162,11 +218,10 @@ async def _exact_units(
     if folded := _case_folded_symbol_spelling(token):
         work["symbol_queries"] += 1
         with code_span("search.symbol_leg", spelling=folded) as sp:
-            rows = await _symbol_rows(repo, org, ns, folded)
+            rows = await _symbol_rows(repo, org, ns, folded, path_prefix)
             span_attrs(sp, results=len(rows))
         if rows:
-            units = [unit_from_symbol(r) for r in rows]
-            return units, f"exact symbol-table match on the upper-case spelling {folded!r}"
+            return rows, f"exact symbol-table match on the upper-case spelling {folded!r}"
     if file:
         work["path_queries"] = 1
         with code_span("search.path_leg") as sp:
@@ -186,7 +241,7 @@ async def _path_route(
     line: int,
     path_prefix: str,
     limit: int,
-) -> list[CodeUnit] | None:
+) -> list[dict[str, Any]] | None:
     """At most `limit` units of the live files `path` names under `path_prefix`; None when
     it names none. With a `line`, each file that reaches it serves the innermost definition
     around it, a container the outline leaves out (an interface, an enum) included, or the
@@ -227,7 +282,7 @@ async def _path_route(
     if not found:
         turns = zip_longest(*(outline(defined[p]) or texts[p] for p in files))
         found = [r for turn in turns for r in turn if r]
-    return [unit_from_symbol(r) if "symbol_id" in r else unit_from_chunk(r) for r in found[:limit]]
+    return found[:limit]
 
 
 async def _fill_symbol_bodies(
@@ -358,9 +413,10 @@ async def _absent_identifier(
     result.route = "identifier_absent"
     result.abstain = True
     result.abstain_code = "identifier_absent"
+    where = "under the requested path prefix" if path_prefix else "in this namespace"
     result.abstain_reason = (
         f"no indexed file mentions the identifier {probe!r}: it is not defined, called or "
-        "named anywhere in this namespace — check the spelling, the branch, or a generated "
+        f"named anywhere {where} — check the spelling, the branch, or a generated "
         "file the index refuses"
     )
     result.retrieval_risk = "abstain"
@@ -388,16 +444,14 @@ async def _fuzzy_symbol_vote(
     repo: Any, org: str, ns: str, query: str, work: dict[str, Any]
 ) -> bool:
     """The fuzzy-symbol leg: votes in route agreement only, never ranks. It needs the
-    query alone, so it runs beside the other legs rather than after the slowest one (its
-    positionCaseInsensitive scan of code_symbols reads ~111 MiB, 77-170 ms). A failed
-    vote is no vote, never a failed search."""
+    query alone, so it runs beside the other legs. A failed vote is no vote."""
     bare = query.strip().split()[-1] if query.strip() else ""
     if not (bare and len(bare) >= 4 and _IDENTIFIER_RE.match(bare)):
         return False
     work["symbol_queries"] += 1
     with code_span("search.symbol_leg", route="fuzzy_vote") as sp:
         try:
-            hit = bool(await repo.symbols_fuzzy(org, ns, bare, limit=1))
+            hit = bool(await repo.symbols_fuzzy(org, ns, bare, vote_only=True))
         except Exception as e:  # noqa: BLE001 — a vote, never a gate
             degradations.partial("code_index", "symbol_vote_dropped", e)
             logger.warning("code.search fuzzy-symbol vote failed: %s", e)
@@ -406,5 +460,10 @@ async def _fuzzy_symbol_vote(
     return hit
 
 
-async def _symbol_rows(repo: CodeRepo, org: str, ns: str, name: str) -> list[dict[str, Any]]:
+async def _symbol_rows(
+    repo: CodeRepo, org: str, ns: str, name: str, prefix: str
+) -> list[dict[str, Any]]:
+    if prefix:
+        rows = await repo.symbols_by_name(org, ns, name, path_prefix=prefix)
+        return [row for row in rows if row["path"].startswith(prefix)][:10]
     return (await repo.symbols_by_name(org, ns, name))[:10]

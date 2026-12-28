@@ -38,6 +38,13 @@ AudienceGrant = Annotated[str, StringConstraints(min_length=1, max_length=140)]
 # `config` the deployment configuration.
 AudienceGrantsSource = Literal["", "op", "config"]
 
+# A compiler tier's producer, as `scip_producer` names it.
+_Producer = Literal["go", "typescript", "clang", "python", "jvm"]
+# Where a repository's pull requests are read from: '' lets the host say (GitHub by its
+# remote); `forgejo` a Forgejo host's REST API; `git` the mirror's first-parent history, for
+# a self-hosted server whose `#N` names a pull request.
+_Forge = Literal["", "forgejo", "git"]
+
 # ============================================================
 # code.repos — readable repositories and permitted access metadata
 # ============================================================
@@ -251,12 +258,14 @@ class CodeRepoSummary(ProjectedRow):
     searchable: bool = True
     # Whether ANY active admin grant exists on the entry — the only signal that says
     # "ownerless, adopt it". `readable=False` does not mean that: a restricted entry is
-    # unreadable to its own maintainer when the sign-in token does not name it.
+    # unreadable to its own maintainer through a token that does not name it and is no
+    # sign-in of theirs.
     # Fail-open to True when the grants read fails (never offer adopt on a guess).
     has_maintainer: bool = True
     # Why an unreadable row was refused, only as much as the join/request buttons
     # already reveal: `token_scope` (restricted; the caller holds a live grant but this
-    # token does not name the namespace — re-sign-in with a token that does),
+    # token, no sign-in of theirs, does not name the namespace — use a sign-in or a token
+    # that names it),
     # `not_member` (no grant; join or request), `closed` (otherwise). Empty on a
     # readable row, and where a grant read of the listing failed.
     unreadable_reason: str = ""
@@ -378,9 +387,9 @@ class CodeRepoAddInput(BaseModel):
     # its name is taken back from a closed restricted one, and so is a repository added
     # by path, whatever is sent.
     join_policy: Literal["open", "approval"] = "open"
-    # `standard` or `restricted` (a reader needs an approved grant and a token that
-    # names the namespace). A name taken back from a soft-deleted restricted row stays
-    # `restricted`.
+    # `standard` or `restricted` (a reader needs an approved grant, and a token that names
+    # the namespace or the reader's own sign-in). A name taken back from a soft-deleted
+    # restricted row stays `restricted`.
     classification: Literal["standard", "restricted"] = "standard"
     access_token: str = Field(
         "",
@@ -418,6 +427,35 @@ class CodeRepoAddInput(BaseModel):
     # The repository's own ignore file, whose patterns are never indexed; '' honours none.
     # Unset: `.loomignore`.
     ignore_file: str | None = None
+    # Where the repository's merged pull requests are read from ('' = the host says). Refused
+    # (BAD_FORGE) on github.com, gitlab.com and bitbucket.org, where the host decides.
+    forge: _Forge = ""
+    # Namespaces this repository's code calls into (a vendored submodule indexed as its own
+    # entry): a definition missing here is looked for there, under the caller's own
+    # authorization. Blank entries and repeats are dropped; more than the deployment's
+    # fan-out cap are refused, since one lookup reads no more.
+    depends_on: list[str] = Field(default_factory=list, fail_fast=True)
+    # Further compiler tiers over the same tree, beside `scip_producer`.
+    scip_extra_producers: list[_Producer] = Field(default_factory=list, fail_fast=True)
+    # The TypeScript projects (directories) when the tree's root is not one.
+    scip_ts_projects: list[str] = Field(default_factory=list, fail_fast=True)
+    # Every member of the org reads the index, as `org_readable` does for an operator's
+    # entry; never a restricted one's. Only a platform admin may set it.
+    org_readable: bool = False
+    # Globs of the remote's branches the mirror carries besides the indexed one
+    # (`release/*`), comma-separated; fetched at each pass, never indexed by this entry.
+    git_extra_branches: str = Field("", max_length=1024)
+    # Whether the entry has its mirror carry the heads of the open pull requests (the PR
+    # overlay). Entries of one remote share a mirror: it carries them while one asks for it.
+    git_fetch_pr_heads: bool = True
+    # The entry is the trunk whose readers its repository's branches take, before one on
+    # `main` or `master`. Refused (TRUNK_EXISTS) where the repository has a trunk here or an
+    # entry of the configuration.
+    trunk: bool = False
+    # A namespace the caller reads, whose vectors are copied where the content is the same.
+    # The first index copies from the repository's nearest indexed branch instead, where one
+    # is nearest. Default '': none.
+    embed_reuse_from: str = ""
     # More branches chosen at add time, each its own index sharing the mirror and
     # inheriting rule, token, git proxy identity, paths and indexing fields; per-branch
     # refusals come back in `skipped`, never undoing the ones registered.
@@ -510,6 +548,21 @@ class CodeRepoAddBranchInput(BaseModel):
     # own value is not true, and where the new branch is registered classified otherwise
     # than its trunk or under a stricter join rule.
     inherits_trunk_access: bool = True
+    # What the branch takes in place of the index's own; None keeps the index's. `forge`,
+    # `depends_on` and the two further-tier fields are as `code.repo.add` takes them.
+    forge: _Forge | None = None
+    depends_on: list[str] | None = Field(default=None, fail_fast=True)
+    scip_extra_producers: list[_Producer] | None = Field(default=None, fail_fast=True)
+    scip_ts_projects: list[str] | None = Field(default=None, fail_fast=True)
+    # A branch is org-readable only when told so here, never one of a restricted index.
+    # Only a platform admin may set it, as for `code.repo.add`.
+    org_readable: bool = False
+    # The branch is its repository's trunk, as for `code.repo.add`, and refused as there.
+    trunk: bool = False
+    # A namespace the caller reads, whose vectors are copied as for `code.repo.add`: the
+    # first index copies from the nearest indexed branch, where one is nearest. None: the
+    # index it is added from.
+    embed_reuse_from: str | None = None
 
 
 class CodeRepoRemoveInput(BaseModel):
@@ -531,6 +584,67 @@ class CodeRepoRemoveInput(BaseModel):
     namespace: str
     # Must equal `namespace`, or the call is refused with CONFIRM_REQUIRED.
     confirm: str = ""
+
+
+class CodeRepoUpdateInput(BaseModel):
+    """Change what a repository added from the page (a registry entry) says about itself
+    without changing what is indexed: where its pull requests are read from, the namespaces
+    it depends on, whether the whole org reads it (a platform admin's) and its access token
+    (a rotation: the new token is checked against the remote, then stored sealed). Name the
+    fields to change; None keeps a field. An operator's entry (listed in the deployment's
+    configuration) changes there. What decides what is indexed (the remote, the branch, the
+    paths and excludes, the compiler tiers and their TypeScript projects, the embedding and
+    contrib rules, the ignore file) is not changed here: naming one is refused, and the way is
+    `code.repo.remove` and `code.repo.add`."""
+
+    org: str
+    namespace: str
+    # Applies at the next pass: the history of merged pull requests reads it then. Refused
+    # (BAD_FORGE) where the entry's remote decides, as for `code.repo.add`.
+    forge: _Forge | None = None
+    # Applies at once (the entry is read per request); `[]` clears.
+    depends_on: list[str] | None = Field(default=None, fail_fast=True)
+    # Applies at once; only a platform admin may set it, and a restricted index is never
+    # org-readable.
+    org_readable: bool | None = None
+    # A new token for a private HTTPS remote: checked with `git ls-remote` of the entry's
+    # branch before it is stored, sealed, never returned. Applies at the next fetch.
+    access_token: str | None = Field(
+        None,
+        min_length=1,
+        description="A rotation of the stored token for the entry's remote.",
+        json_schema_extra=CREDENTIAL,
+    )
+    # Refused with REMOVE_AND_ADD when named: each decides what is indexed.
+    scip_producer: Literal["", "go", "typescript", "clang", "python", "jvm"] | None = None
+    scip_extra_producers: list[_Producer] | None = Field(default=None, fail_fast=True)
+    scip_ts_projects: list[str] | None = Field(default=None, fail_fast=True)
+    repo: str | None = None
+    branch: str | None = None
+    path_prefixes: list[str] | None = Field(default=None, fail_fast=True)
+    exclude: list[str] | None = Field(default=None, fail_fast=True)
+    exclude_generated: bool | None = None
+    embed_exclude: list[str] | None = Field(default=None, fail_fast=True)
+    include_contrib: bool | None = None
+    include_contrib_paths: list[str] | None = Field(default=None, fail_fast=True)
+    ignore_file: str | None = None
+
+
+class CodeRepoUpdateOutput(BaseModel):
+    org: str
+    namespace: str
+    repo: str
+    # The fields written.
+    changed: list[str] = Field(default_factory=list)
+    # Of `changed`: those every process applies within `effective_within_s`, and those the
+    # next ingest pass or fetch applies.
+    applies_at_once: list[str] = Field(default_factory=list)
+    applies_next_pass: list[str] = Field(default_factory=list)
+    # Seconds within which every process re-reads the entry.
+    effective_within_s: int
+    # The fields are stored, but the registry could not be read after: the process that
+    # answered serves the entry as before until its next read.
+    refresh_pending: bool = False
 
 
 class CodeRepoSetAccessInput(BaseModel):

@@ -22,7 +22,7 @@ import pytest
 import server.auth.context as ctx
 from server.auth import aliases, authz, reach, sharing
 from server.auth.jwt import AuthInfo
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendUnavailableError, LoomServerError, WrongCellError
 from server.core.grant_cache import GrantMap
 from server.core.naming import RESERVED_REFUSED
 from server.core.read_envelope import Coverage
@@ -483,34 +483,140 @@ def test_an_items_mirror_namespace_is_never_chosen(
     assert RESERVED_REFUSED in refused["error"]
 
 
-def test_a_fetch_of_items_whose_audience_cannot_be_read_is_ledgered_and_raised(
-    reads: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when an audience whose namespaces cannot be read addresses the call anyway,
-    or is answered as a refusal of a namespace: it is the server's failure, ledgered and
-    raised as the gate raises it."""
+def _search_of_home() -> Any:
+    """A `loom_search` whose filled-in namespace is the caller's home."""
+    from server.memory.api.models_loom_search import SearchInput
+
+    return SearchInput.model_validate({"org": ORG, "namespace": HOME, "query": "coffee"})
+
+
+def _rows_of_refusals(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """The (op, code) of each row MCP writes for a call refused before its handler."""
     import server.transport.mcp_call as mcp_call
 
-    unread = BackendUnavailableError(
-        "the namespace directory could not be read; retry shortly",
-        reason="audience_directory_unread",
-        retryable=True,
-    )
     ledgered: list[tuple[str, str]] = []
-
-    async def _unreadable(org: str, audience: reach.Audience) -> frozenset[str]:
-        raise unread
 
     def _refused(op_name: str, arguments: dict[str, Any], *, error_code: str, **_k: Any) -> bool:
         ledgered.append((op_name, error_code))
         return True
 
-    monkeypatch.setattr(reach, "_namespaces", _unreadable)
     monkeypatch.setattr(mcp_call, "_emit_refused", _refused)
-    with pytest.raises(BackendUnavailableError) as raised:
-        _addressed(_fetch(_items_of(CALLERS_ONLY, SHARED)), "group:q")
-    assert raised.value is unread
-    assert ledgered == [("knowledge.get", unread.code)]
+    return ledgered
+
+
+def _audience_read_raises(monkeypatch: pytest.MonkeyPatch, raised: LoomServerError) -> None:
+    async def _unreadable(org: str, audience: reach.Audience) -> frozenset[str]:
+        raise raised
+
+    monkeypatch.setattr(reach, "_namespaces", _unreadable)
+
+
+def _directory_unread() -> BackendUnavailableError:
+    return BackendUnavailableError(
+        "the namespace directory could not be read; retry shortly",
+        reason="audience_directory_unread",
+        retryable=True,
+    )
+
+
+@pytest.mark.parametrize("op_name", ["knowledge.get", "search.query"])
+@pytest.mark.parametrize("status", [503, 409])
+def test_an_error_met_while_a_call_is_addressed_for_its_audience_is_ledgered_and_answered(
+    reads: dict[str, Any], monkeypatch: pytest.MonkeyPatch, op_name: str, status: int
+) -> None:
+    """A `loom_fetch` of items and a `loom_search`, each addressed under an audience whose
+    namespaces the read raises for. Fails when the call is addressed anyway, is answered
+    as a refusal of a namespace, or leaves the tool call as a raise, which answers the HTTP
+    request with no JSON-RPC frame: a 5xx is the server's failure, the error a gate's 503
+    gets, and a 4xx the caller's to fix, a tool result with its code. Each is ledgered
+    once."""
+    from server.transport.mcp_config import TOOL_EXEC_FAILED
+
+    raised: LoomServerError = _directory_unread() if status == 503 else WrongCellError(ORG)
+    ledgered = _rows_of_refusals(monkeypatch)
+    _audience_read_raises(monkeypatch, raised)
+    asked = _fetch(_items_of(CALLERS_ONLY, SHARED)) if op_name == "knowledge.get" else None
+    out, _ = _addressed(asked or _search_of_home(), "group:q")
+    assert ledgered == [(op_name, raised.code)]
+    if raised.status_code < 500:
+        result = out["result"]
+        assert result["isError"] is True, out
+        body = result["structuredContent"]
+        assert (body["code"], body["status"]) == ("WRONG_CELL", 409)
+        return
+    assert "result" not in out, out
+    error = out["error"]
+    assert (out["id"], error["code"]) == (1, TOOL_EXEC_FAILED)
+    assert error["message"].startswith(f"{op_name} did not run. BACKEND_UNAVAILABLE")
+    data = error["data"]
+    assert (data["code"], data["status"], data["op"]) == (raised.code, 503, op_name)
+    assert data["reason"] == "audience_directory_unread"
+
+
+def test_a_search_whose_audience_cannot_be_read_answers_the_gates_503(
+    reads: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Through the tool call. Fails when the unread audience of a `loom_search` that names
+    no namespace leaves the call as a raise: it is the error a gate's 503 gets, with the
+    code its one ledger row has, and nothing is read for the search."""
+    import server.transport.mcp_call as mcp_call
+    from server.transport.mcp_config import TOOL_EXEC_FAILED
+
+    ledgered = _rows_of_refusals(monkeypatch)
+    _audience_read_raises(monkeypatch, _directory_unread())
+    params = {"name": "loom_search", "arguments": {"query": "coffee", "audience": "group:q"}}
+    out = asyncio.run(mcp_call._call_tool(1, params, auth=_caller()))
+    assert "result" not in out, out
+    error = out["error"]
+    assert error["code"] == TOOL_EXEC_FAILED
+    assert error["message"].startswith("search.query did not run. BACKEND_UNAVAILABLE")
+    data = error["data"]
+    assert (data["code"], data["status"]) == ("BACKEND_UNAVAILABLE", 503)
+    assert data["op"] == "search.query"
+    assert ledgered == [("search.query", "BACKEND_UNAVAILABLE")]
+    assert "plan" not in reads  # nothing was read for the call
+
+
+def test_a_bots_read_for_a_person_whose_bot_row_cannot_be_read_answers_the_gates_503(
+    reads: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the audience step answers an unread bot row as a tool result: a 503 has
+    no refusal body, so that result names `BAD_REQUEST` with no status and no wait, an
+    input error the caller does not retry, while the ledger row names
+    `BACKEND_UNAVAILABLE`. It is the error a gate's 503 gets, with the code the row has."""
+    import server.transport.mcp_call as mcp_call
+    from server.auth import bot_flags
+    from server.transport.mcp_config import TOOL_EXEC_FAILED
+
+    bot = AuthInfo(
+        subject="sa:triage",
+        org=ORG,
+        namespaces=(HOME, SHARED, CALLERS_ONLY),
+        roles=(Role.VIEWER,),
+        is_service_account=True,
+    )
+    unread = AsyncMock(side_effect=BackendUnavailableError("cannot read the bot's row"))
+    ledgered: list[tuple[str, str]] = []
+
+    def _refused(op_name: str, arguments: dict[str, Any], *, error_code: str, **_k: Any) -> bool:
+        ledgered.append((op_name, error_code))
+        return True
+
+    monkeypatch.setattr(bot_flags, "for_subject", unread)
+    monkeypatch.setattr(mcp_call, "_emit_refused", _refused)
+    arguments = {"query": "coffee", "audience": "user:bob", "namespace": SHARED}
+    called = mcp_call._call_tool(1, {"name": "loom_search", "arguments": arguments}, auth=bot)
+    out = asyncio.run(called)
+    unread.assert_awaited_once_with(ORG, "triage")
+    assert "result" not in out, out
+    error = out["error"]
+    assert error["code"] == TOOL_EXEC_FAILED
+    assert error["message"].startswith("search.query did not run. BACKEND_UNAVAILABLE")
+    data = error["data"]
+    assert (data["code"], data["status"]) == ("BACKEND_UNAVAILABLE", 503)
+    assert (data["op"], data["retry_after_s"]) == ("search.query", 1)
+    assert ledgered == [("search.query", "BACKEND_UNAVAILABLE")]
+    assert "plan" not in reads  # nothing was read for the call
 
 
 def test_an_assistant_connections_search_keeps_the_namespace_the_connection_set(

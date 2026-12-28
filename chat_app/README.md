@@ -23,12 +23,14 @@ value from the file. The codes are `unreadable`, `not_a_mapping`, `duplicate_key
 `help_pointer_form`, `email_domains_empty`, `canary_is_person`, `delegation_needs_key`,
 `delegation_return_url_required`, `delegation_state_key_required`,
 `audience_names_person`, `audience_map_not_group`, `audience_map_duplicate`,
-`owner_contact_required` and `personal_namespace`. `serve` then asks Loom what only Loom
-can tell, and refuses the same way with `unmapped_service_refused` and a reason
+`owner_contact_required`, `personal_namespace`, `marks_not_distinct`,
+`history_messages_over_cap`, `command_word_space`, `command_word_duplicate`,
+`home_markdown_unreadable` and `home_markdown_too_long`. `serve` then asks Loom what only
+Loom can tell, and refuses the same way with `unmapped_service_refused` and a reason
 (`audit_reads_required`, `restricted_namespace`, `not_trusted_caller` or `unchecked`)
-before it opens the platform's event connection. With `delegation.enabled` it also
-refuses a `delegation.state_key_file` it cannot read (`unreadable`) or that holds under 32
-bytes (`invalid_value`).
+before it opens the platform's event connection. With `delegation.enabled` it also refuses
+a `delegation.state_key_file` it cannot read (`unreadable`) or that holds under 32 bytes
+(`invalid_value`).
 
 | Key                                | Default                      | Meaning                                                                                                                |
 | ---------------------------------- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
@@ -55,7 +57,27 @@ bytes (`invalid_value`).
 | `audience.group_check_s`           | 3600 (600–86400)             | seconds between counts of the full members outside each group `workspace` or `private` names                           |
 | `audience.public_while_incomplete` | `everyone`                   | a public conversation's audience while that group misses full members: `everyone`, or `keep` the group                 |
 | `ui.help_pointer`                  | `""`                         | where a person gets help, on one line of at most 200 characters with no end mark                                       |
+| `ui.marks.start`                   | `eyes`                       | the platform mark, such as a reaction name, on a question while it is answered                                         |
+| `ui.marks.done`                    | `white_check_mark`           | the mark that replaces `start` once the question is answered or stopped                                                |
+| `ui.marks.failed`                  | `x`                          | the mark that replaces `start` once the question failed                                                                |
 | `ui.marks.limited`                 | `hourglass`                  | the platform mark, such as a reaction name, on a question past `limits.per_person`                                     |
+| `ui.stop_button`                   | `true`                       | a Stop button on the progress message, which only the asker may use                                                    |
+| `ui.late_reply_after_s`            | 60 (10–3600)                 | seconds after its question past which an answer starts with how many messages were posted since                        |
+| `ui.edit_window_s`                 | 240 (10–3600)                | seconds after a direct message within which an edit adding the app's mention asks it, if it has no turn                |
+| `ui.docs_base_url`                 | `""`                         | Loom's documentation, an http(s) URL with no user, query or fragment: a docs source links to its page there            |
+| `ui.dashboard_url`                 | `""`                         | Loom's dashboard, by the same rule: a document with no link links to the library, a cut answer to its run              |
+| `ui.show_statements`               | `false`                      | show a statement the answer ran as written, with its document sets as comments, not as what it counted                 |
+| `ui.owner_line`                    | `true`                       | an answer that found nothing names who maintains its sources, read from Loom acting for the asker                      |
+| `ui.cost_footer`                   | `false`                      | each answer ends with how long it took and what it cost                                                                |
+| `ui.commands.help`                 | `help`                       | the word a direct message holds alone to get the welcome and the commands; `""` turns it off; one word of at most 32   |
+| `ui.commands.sources`              | `sources`                    | the word that lists the sources the asker can search, by the same rule                                                 |
+| `ui.commands.status`               | `status`                     | the word that says whether answers run normally, by the same rule                                                      |
+| `ui.home_markdown_file`            | none                         | the welcome text of the Home, a new conversation and `help`: Markdown, UTF-8, at most 3,000 characters and one message |
+| `ui.suggested_prompts`             | `[]`, at most 4              | prompts a new conversation in the agent view offers, each a `title` of at most 40 and a `message` of at most 300       |
+| `charts.enabled`                   | `true`                       | an answer's charts post after it as images; off, each posts as a table of its rows                                     |
+| `feedback.enabled`                 | `true`                       | an answer offers thumbs up and down that record the voter's label in Loom; Delete shows either way                     |
+| `threads.history_messages`         | 50 (1–50)                    | the newest messages of its thread a follow-up sends; above 50 is refused with `history_messages_over_cap`              |
+| `threads.dm_message_cap`           | 50 (1–500)                   | human messages in a thread of a direct conversation after which a question gets the cap note                           |
 | `store.dsn_file`                   | none                         | a file holding a Postgres DSN: the shared store, for two or more replicas                                              |
 | `store.embedded_file`              | `/var/lib/chat-app/turns.db` | the SQLite file of the embedded store, used without `store.dsn_file`, for exactly one replica                          |
 | `store.retention_days`             | 7 (1–90)                     | days a turn or a fallback feedback row is kept                                                                         |
@@ -174,7 +196,10 @@ Kubernetes with its probes, NetworkPolicy and alert rules.
 
 The suite runs every store case on the embedded store, and on Postgres when
 `LOOM_CHAT_APP_TEST_DSN` names one. Each Postgres case uses a schema of its own and drops
-it.
+it. `uv sync` builds Pillow from the source archive the lock verifies, so it needs a C
+compiler and the JPEG, zlib and FreeType headers
+(`sudo apt-get install -y build-essential libjpeg-dev zlib1g-dev libfreetype-dev` on
+Debian/Ubuntu, `brew install jpeg-turbo freetype` on macOS).
 
 ```bash
 docker run -d --name chat-app-pg -e POSTGRES_PASSWORD=chatapp -p 127.0.0.1:55432:5432 postgres:18

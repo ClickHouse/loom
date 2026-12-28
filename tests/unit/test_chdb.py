@@ -22,10 +22,11 @@ from clickhouse_connect.driver.exceptions import DatabaseError, ProgrammingError
 from clickhouse_connect.driver.external import ExternalData
 from pydantic import ValidationError
 
-from server.core import ch, chdb
+from server.core import bm25, ch, chdb
 from server.core.ch_errors import is_throw_if_refusal
 from server.observability.problems import COMPILER_TIER_SWITCHES
 from server.settings import Settings
+from tests.unit.test_word_split import TEXTS
 
 
 @pytest.mark.parametrize(
@@ -610,9 +611,9 @@ def test_lite_runs_no_sql_access_and_hands_ask_ai_no_sql_tool(
 ) -> None:
     import asyncio
 
-    from server.assistant.app.service import current_definition
+    from server.assistant.app.agent import _named
     from server.assistant.app.tools import Tools
-    from server.assistant.domain.instructions import INSTRUCTIONS
+    from server.assistant.domain import context, instructions
     from server.core.errors import AnalysisUnavailableError
     from server.insights.api.models_analysis import InsightsQueryInput
     from server.insights.app import analysis
@@ -624,12 +625,14 @@ def test_lite_runs_no_sql_access_and_hands_ask_ai_no_sql_tool(
                 InsightsQueryInput(org="o", namespace="n", sql="SELECT 1")
             )
         )
-    assert "insights.query" not in {op.name for op in Tools("o", "n", "t", "r").operations.values()}
+    tools = Tools("o", "n", "t", "r")
+    assert "insights.query" not in {op.name for op in tools.operations.values()}
     # Nor told to call it: a model that did would fail the whole answer.
-    assert "loom_insights_query" not in current_definition().instructions
+    assert "loom_insights_query" not in instructions.for_tools(_named(tools, context.ROSTER))
     monkeypatch.setattr(analysis.settings, "storage", "clickhouse")
-    assert "insights.query" in {op.name for op in Tools("o", "n", "t", "r").operations.values()}
-    assert current_definition().instructions == INSTRUCTIONS
+    tools = Tools("o", "n", "t", "r")
+    assert "insights.query" in {op.name for op in tools.operations.values()}
+    assert "loom_insights_query" in instructions.for_tools(_named(tools, context.ROSTER))
 
 
 _REAL_ENGINE = pytest.mark.skipif(
@@ -675,6 +678,25 @@ def test_the_engine_runs_the_pools_its_config_sets(engine: Path) -> None:
         .result_rows
     )
     assert dict(rows) == {"background_pool_size": "16", "background_schedule_pool_size": "16"}
+
+
+@_REAL_ENGINE
+def test_the_engine_splits_unspaced_text_as_the_query_side_does(engine: Path) -> None:
+    """Fails when the engine's `icu` tokenizer, which the term views and
+    `chunks.unspaced_words` run on Lite, finds other words in a text of Chinese, Japanese,
+    Thai, Lao, Khmer or Myanmar than icu4py finds on the query side, or is missing: a query
+    word would be no term Lite's views counted, or an insert of such text would fail."""
+    client = chdb.sync_client()
+    try:
+        rows = client.query(
+            f"SELECT x, {bm25.words_sql('x')} FROM (SELECT arrayJoin({{t:Array(String)}}) AS x)",
+            parameters={"t": TEXTS},
+        ).result_rows
+    finally:
+        client.close()
+    assert {text: list(words) for text, words in rows} == {
+        text: [text[start:end] for start, end in bm25.word_spans(text)] for text in TEXTS
+    }
 
 
 @_REAL_ENGINE
@@ -1510,6 +1532,47 @@ def test_the_integrity_census_walks_every_org_on_the_engine(
         for table in _CENSUS_TABLES:
             client.command(f"DROP TABLE IF EXISTS loom.{table} SYNC")
         client.close()
+
+
+class _LiteWrites(_LiteReads):
+    """`_LiteReads` whose `execute` answers the rows written as the serving client's does
+    (`ch._written_rows` of the statement's summary)."""
+
+    async def execute(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> int:
+        return ch._written_rows(self.client.command(sql, parameters=params or {}))
+
+
+@_REAL_ENGINE
+async def test_a_registry_field_change_on_the_engine_answers_whether_it_landed(
+    engine: Path,
+) -> None:
+    """The reviewer's repro: a registry row at version 11 changed through the engine.
+    chDB's driver reports no written rows, so a change that landed was answered as a
+    conflict. A change over the row as read lands and answers True, and one over the
+    version it replaced writes nothing and answers False."""
+    from server.code.store.index import CodeRepo
+
+    schema = (Path(__file__).parents[2] / "schemas" / "schema.sql").read_text()
+    start = schema.index("CREATE TABLE IF NOT EXISTS loom.code_repos\n")
+    client = _LiteWrites(chdb.sync_client())
+    client.client.command("CREATE DATABASE IF NOT EXISTS loom")
+    await client.execute(schema[start : schema.index(";", start)])
+    try:
+        await client.execute(
+            "INSERT INTO loom.code_repos (org, namespace, repo, git_remote, git_branch, version) "
+            "VALUES ('o', 'code-api', 'acme/api', 'https://git.example/acme/api.git', 'main', 11)"
+        )
+        store = CodeRepo(ch=client)  # type: ignore[arg-type]
+        read = {"org": "o", "namespace": "code-api", "version": 11}
+        assert await store._change_fields(read, {"forge": "git"})
+        assert not await store._change_fields(read, {"forge": "gitlab"})
+        row = await client.query_one(
+            "SELECT forge, version FROM loom.code_repos FINAL WHERE namespace = 'code-api'"
+        )
+        assert row["forge"] == "git" and int(row["version"]) > 11
+    finally:
+        client.client.command("DROP TABLE IF EXISTS loom.code_repos SYNC")
+        client.client.close()
 
 
 @_REAL_ENGINE

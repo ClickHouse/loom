@@ -181,6 +181,8 @@ describe("entity identity words", () => {
 
   it("reads the rollout and an unread identity from the answer", () => {
     expect(E.rollingOut(new ApiError({ status: 404, code: "UNKNOWN_OP" }))).toBe(true);
+    expect(E.rollingOut(new ApiError({ status: 404, message: "Not Found" }))).toBe(true);
+    expect(E.rollingOut(new ApiError({ status: 404, code: "ORG_NOT_FOUND" }))).toBe(false);
     expect(E.rollingOut(new ApiError({ status: 503, code: "SCHEMA_PENDING" }))).toBe(true);
     expect(E.rollingOut(new ApiError({ status: 503, code: "UNAVAILABLE" }))).toBe(false);
     expect(E.identityUnread(["entity.history: identity_unavailable (timeout)"])).toBe(true);

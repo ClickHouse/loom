@@ -226,7 +226,6 @@ class BlockSpan:
     which have spans of their own: a list item's marker and text, a quoted or nested
     block's lines with the prefix each of them took, a table row's line."""
 
-    block_id: str
     created_by: Mapping[str, Any]  # the block's creator as the store gives it: {id, name?, type?}
     last_edited_by: Mapping[str, Any]  # who last edited the block, likewise
     char_start: int
@@ -250,7 +249,7 @@ def _user(value: Any) -> Mapping[str, Any]:
 
 def _span(block: Mapping[str, Any], start: int, end: int, section: str = "") -> BlockSpan:
     created, edited = _user(block.get("created_by")), _user(block.get("last_edited_by"))
-    return BlockSpan(str(block.get("id") or ""), created, edited, start, end, section)
+    return BlockSpan(created, edited, start, end, section)
 
 
 def _own(block: Mapping[str, Any], text: str) -> _Piece:

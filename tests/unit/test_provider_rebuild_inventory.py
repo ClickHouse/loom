@@ -92,12 +92,19 @@ def test_catalogue_needs_publication_even_when_it_holds_the_only_vectors():
 
 
 def test_a_derive_copy_surface_gets_an_empty_twin():
-    """The coded copy of the chunks' vectors gets a twin, published empty as the cache's
-    is: it is neither re-embedded nor an index table, and its live rows are of the old
+    """The coded copies of the chunks' and memory's vectors get a twin, published empty as
+    the cache's is: neither re-embedded nor an index table, their live rows are of the old
     model."""
-    assert EmbeddingSurface("chunk_ivf", "embedding", "derive_copy") in EMBEDDING_SURFACES
+    for copy in ("chunk_ivf", "memory_ivf", "memory_chunk_ivf"):
+        assert EmbeddingSurface(copy, "embedding", "derive_copy") in EMBEDDING_SURFACES
     assert "derive_copy" not in NO_TWIN_ACTIONS
-    assert EMPTY_TWIN_TABLES == ("chunk_ivf", "embedding_cache", "vector_centroids")
+    assert EMPTY_TWIN_TABLES == (
+        "chunk_ivf",
+        "embedding_cache",
+        "memory_chunk_ivf",
+        "memory_ivf",
+        "vector_centroids",
+    )
     assert set(EMPTY_TWIN_TABLES) <= set(REBUILD_TABLES)
     assert not set(EMPTY_TWIN_TABLES) & set(REEMBED_TABLES)
     assert "chunk_ivf" not in vector_index_ddl.INDEX_TABLES
@@ -144,7 +151,22 @@ async def test_publication_truncates_and_redeclares_every_index_at_the_new_width
             "GRANULARITY 100000000",
         )
     ] + [truncate("knowledge_catalog_index")]
-    assert TABLES == ("chunk_vectors", "memory_vectors")
+    assert TABLES == (
+        "chunk_vectors",
+        "memory_vectors",
+        "chunk_vectors_staging",
+        "memory_vectors_staging",
+        *(
+            table
+            for cls in ("code", "conversations", "entities", "tracker", "other")
+            for table in (f"{cls}_hnsw", f"{cls}_hnsw_staging")
+        ),
+        "memory_chunk_vectors",
+        "memory_chunk_vectors_staging",
+        "chunk_vectors_2",
+        "chunk_vectors_3",
+        "chunk_vectors_4",
+    )
 
 
 @pytest.mark.asyncio

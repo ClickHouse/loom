@@ -176,7 +176,10 @@ async def test_a_team_channel_answer_never_shows_what_only_the_member_reads(
             "thread",
             "map",
         )
-        [asked] = fake_loom.members_asked
+        # Asked once to read the question, and again past the kept result just before the
+        # answer is posted.
+        first, asked = fake_loom.members_asked
+        assert first == asked
         persons = ["member-1@example.com", "member-2@example.com"]
         assert (asked["group"], asked["persons"]) == (TEAM, persons)
 

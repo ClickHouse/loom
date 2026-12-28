@@ -615,7 +615,9 @@ def test_every_touched_function_is_drawn_first_and_highlighted(env):
     assert out.epistemic == "exact" and out.causes == []
 
 
-@pytest.mark.parametrize("key", ["dependents_owed", "dependents_pending", "dependents_scans"])
+@pytest.mark.parametrize(
+    "key", ["dependents_owed", "dependents_pending", "dependents_scans", "dependents_rederive"]
+)
 def test_a_change_diagram_tracks_repairs_at_a_fixed_commit(env, key):
     diff, env["rows"] = _many(1, 1)
     assert _call(diff=diff).epistemic == "exact"

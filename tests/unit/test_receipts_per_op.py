@@ -18,9 +18,9 @@ from typing import Any
 
 import pytest
 
-from server.auth import aliases, machines, reach, unmapped_person
+from server.auth import aliases, reach, unmapped_person
 from server.auth.jwt import AuthInfo
-from server.core import request_work
+from server.core import instances, request_work
 from server.identity.domain.read_scope import pinned_user
 from server.live.domain import digests
 from server.live.domain.model import LegResult
@@ -132,7 +132,7 @@ def directory(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(aliases, "verified_owner", _owner)
     monkeypatch.setattr(aliases, "canonical_subject", _canonical)
-    monkeypatch.setattr(machines, "fleet_at_cached", _fleet)
+    monkeypatch.setattr(instances, "fleet_at_cached", _fleet)
 
 
 def _serve(

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +19,6 @@ from tests.integration.test_compliance_export import (  # noqa: F401 — fixture
     Mint,
     _export,
     _post,
-    _window,
     audit_key,
     org_shape,
 )
@@ -35,14 +35,23 @@ def _undated(files: dict[str, bytes]) -> dict[str, Any]:
 def test_another_orgs_activity_leaves_every_file_the_same(
     control_plane_url: str, org_shape: dict[str, str], mint_test_token: Mint, tmp_path: Path
 ) -> None:
-    body = {"org": SHAPE_ORG, "sections": ACCESS, **_window(1)}
+    # The server clamps a future `until` to each request's time, and the manifest holds the
+    # window, so the second export sends the first one's. The access sections list current
+    # state.
+    until = datetime.now(UTC)
+    body = {
+        "org": SHAPE_ORG,
+        "sections": ACCESS,
+        "since": (until - timedelta(days=1)).isoformat(),
+        "until": until.isoformat(),
+    }
     (tmp_path / "before").mkdir()
-    _, before = _export(control_plane_url, org_shape["platform"], body, tmp_path / "before")
+    manifest, before = _export(control_plane_url, org_shape["platform"], body, tmp_path / "before")
     other = unique_org("evidence-busy")
     owner = mint_test_token(
         org=other, roles=["writer", "admin", "org_admin"], subject="busy-owner@example.com"
     )
-    namespaces = [f"busy-{i}-{uuid.uuid4().hex[:6]}" for i in range(5)]
+    namespaces = [f"col-busy-{i}-{uuid.uuid4().hex[:6]}" for i in range(5)]
     for namespace in namespaces:
         for op, sent in (
             ("collection.create", {"namespace": namespace}),
@@ -71,6 +80,7 @@ def test_another_orgs_activity_leaves_every_file_the_same(
     assert made.status_code == 200, made.text
     acl_change_adopted()
     (tmp_path / "after").mkdir()
-    _, after = _export(control_plane_url, org_shape["platform"], body, tmp_path / "after")
+    again = {**body, **manifest["window"]}
+    _, after = _export(control_plane_url, org_shape["platform"], again, tmp_path / "after")
     assert _undated(after) == _undated(before)
     assert not any(other.encode() in data for data in after.values())

@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Sequence
-from typing import Any
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from typing import Any, cast
 
 from clickhouse_connect.driver.external import ExternalData
 
@@ -17,6 +17,7 @@ from server.core.background import gather_or_cancel
 from server.core.ch import pool_has_room, stops_when_cut
 from server.core.hashing import hash_text
 from server.core.repo_base import _default_client
+from server.memory.app.retrieval import memory_vector_leg
 from server.memory.app.retrieval.chunks import _search_memory_chunks
 from server.memory.app.retrieval.fact_rank import (
     _fact_boost_terms,
@@ -31,7 +32,7 @@ from server.memory.app.retrieval.gap_leg import gap_leg_sql, overlaid
 from server.memory.app.retrieval.key_axis import resolve_key_axis
 from server.memory.app.retrieval.label import labelled
 from server.memory.app.retrieval.lexical import _bm25_precursor, compound_match
-from server.memory.app.retrieval.pool import _finish_pool
+from server.memory.app.retrieval.pool import SetRowsAhead, _finish_pool
 from server.memory.app.retrieval.retry import (
     _query_all_retrying_empty_block,
     _spanned,
@@ -176,30 +177,47 @@ def _fact_rows_task(
     q: SearchQuery,
     params: dict[str, Any],
     fact_sql: str,
-    gap: tuple[str, ExternalData] | None = None,
+    gap: tuple[str, ExternalData] | None,
+    *,
+    plan: Callable[[], Awaitable[memory_vector_leg.MemoryLegPlan]],
+    keyed_sql: Callable[[], Awaitable[str]],
 ) -> Awaitable[list[dict[str, Any]]]:
-    """Phase 7 of `vector_search`: the fact leg's read as one awaitable, with the gap leg
-    beside it (`gap`, its statement and tables) and the overlay merged into its rows
-    (`gap_leg.overlaid`), and the reinforcement fold riding inside."""
-    fact_rows_task = _spanned(
-        "ch.query.memory_embeddings.ann",
-        _query_all_retrying_empty_block(ch, fact_sql, params),
-    )
+    """Phase 7 of `vector_search`: the fact leg's read as one awaitable, which plans the
+    scope (`plan`), reads its scan `fact_sql` or the keys its graph proposed
+    (`keyed_sql`, `memory_vector_leg.fact_rows`), with the gap leg beside it (`gap`, its
+    statement and tables, in the order of either), records the plan its rows were read
+    by unless its query says not to (`SearchQuery.reports_vector_leg`), and merges the
+    overlay into its rows (`gap_leg.overlaid`), with the reinforcement fold riding
+    inside."""
+    limit = int(params["internal_limit"])
+
+    def read(sql: str, own: Mapping[str, Any]) -> Awaitable[list[dict[str, Any]]]:
+        return _query_all_retrying_empty_block(ch, sql, {**params, **own} if own else params)
 
     async def _with_overlay() -> list[dict[str, Any]]:
+        planned = await plan()
+        fact = _spanned(
+            "ch.query.memory_embeddings.ann",
+            memory_vector_leg.fact_rows(planned, read, fact_sql, keyed_sql, limit=limit),
+        )
+        served: memory_vector_leg.FactRows
         found: list[dict[str, Any]] = []
         if gap is None:
-            fact_rows: list[dict[str, Any]] = await fact_rows_task
+            served = await fact
         else:
             sql, data = gap
             gap_task = _spanned(
                 "ch.query.memory_gap", ch.query_all(sql, params, external_data=data)
             )
-            fact_rows, found = await gather_or_cancel(fact_rows_task, gap_task)
+            served, found = cast(
+                tuple[memory_vector_leg.FactRows, list[dict[str, Any]]],
+                await gather_or_cancel(fact, gap_task),
+            )
+        if q.reports_vector_leg:
+            memory_vector_leg.record(served.plan)
         if q.overlay is None:
-            return fact_rows
-        limit = int(params["internal_limit"])
-        return overlaid(q.overlay, fact_rows, found, mode=q.search_mode, limit=limit)
+            return served.rows
+        return overlaid(q.overlay, served.rows, found, mode=q.search_mode, limit=limit)
 
     # The usage fold's reinforcement lives in a side table;
     # read it for the candidates by key (one primary-key statement, ~25 KB,
@@ -226,9 +244,11 @@ async def _gather_legs(
     q: SearchQuery,
     params: dict[str, Any],
     rows_task: Awaitable[list[dict[str, Any]]],
+    ahead: SetRowsAhead,
 ) -> tuple[list[dict[str, Any]], list[SearchHit], list[SearchHit], list[SearchHit]]:
     """Phase 8 of `vector_search`: run the fact leg beside the chunk, lexical
-    and record legs, and return the fact rows plus each optional leg's hits."""
+    and record legs, and return the fact rows plus each optional leg's hits. The chunk leg
+    starts `ahead`."""
     # Gather every result-independent leg in parallel — facts, chunks, the
     # BM25-only lexical union, records. None consumes another's output (the
     # lexical dedup against the vector-leg keys runs post-gather), so sequencing would
@@ -241,7 +261,7 @@ async def _gather_legs(
     chunks_task = (
         _spanned(
             "ch.query.memory_chunks",
-            _search_memory_chunks(ch, q, params),
+            _search_memory_chunks(ch, q, params, ahead),
         )
         if _plane_enabled(q, "chunk")
         else None
@@ -296,7 +316,9 @@ def _fact_rows_to_hits(
             rank_score=float(r["rank_score"]),
             temporal_anchor=_iso_date(str(r.get("temporal_anchor", ""))),
             temporal_confidence=float(r.get("temporal_confidence") or 0.0),
-            entities=[str(x) for x in (r.get("entities") or [])],
+            entities=[str(x) for x in entities]
+            if (entities := r.get("entities")) is not None
+            else None,
             valid_at=_iso_date(str(r.get("valid_at", ""))),
             status=str(r.get("status") or ""),
             version=int(r.get("version") or 0),
@@ -484,14 +506,28 @@ async def _vector_search(q: SearchQuery, ch: _CHClient) -> list[SearchHit]:
 
     key_axis = await resolve_key_axis(q, ch=ch)
     fact_sql = await _fact_leg_sql(q, ch, where, params, t, key_axis)
-    rows_task = _fact_rows_task(ch, q, params, fact_sql, gap_leg_sql(q, where, t, key_axis))
-    rows, chunk_hits, lexical_pool, record_hits = await _gather_legs(ch, q, params, rows_task)
 
-    hits = _fact_rows_to_hits(rows, q, t.lexical_score_expr)
-    hits = await _merge_leg_hits(ch, q, hits, chunk_hits, lexical_pool, record_hits)
+    # The scope's method picks the read, inside the fact leg's task: its scan, or the
+    # keys its graph proposes.
+    def plan() -> Awaitable[memory_vector_leg.MemoryLegPlan]:
+        return memory_vector_leg.plan_leg(q, where, params, ch=ch)
 
-    hits = _rerank_fact_pool(hits, q)
-    return await _finish_pool(ch, hits, q)
+    def keyed_sql() -> Awaitable[str]:
+        return _fact_leg_sql(q, ch, where, params, t, key_axis, keyed=True)
+
+    gap = gap_leg_sql(q, where, t, key_axis)
+    rows_task = _fact_rows_task(ch, q, params, fact_sql, gap, plan=plan, keyed_sql=keyed_sql)
+    ahead = SetRowsAhead()
+    try:
+        rows, chunk_hits, lexical_pool, record_hits = await _gather_legs(
+            ch, q, params, rows_task, ahead
+        )
+        hits = _fact_rows_to_hits(rows, q, t.lexical_score_expr)
+        hits = await _merge_leg_hits(ch, q, hits, chunk_hits, lexical_pool, record_hits)
+        hits = _rerank_fact_pool(hits, q)
+        return await _finish_pool(ch, hits, q, ahead.task)
+    finally:
+        await ahead.close()
 
 
 async def vector_search_trace(

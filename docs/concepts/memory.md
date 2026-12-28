@@ -115,10 +115,9 @@ flowchart LR
 1. **Write.** `memory.set` runs its checks ([below](#how-a-write-is-judged)), embeds the
    value inline, and inserts the memory row, its embedding row, verbatim chunks for long
    values and a hash-only audit row. If the inline embed fails, the call fails and nothing
-   is written. A new key's write that answers `pending` stores its row first and is
-   embedded and judged after the answer.
-   `memory.set_from_messages` has the LLM pick the durable facts in a transcript and
-   writes through the same bulk path.
+   is written. A write that answers `pending` stores its row first and is embedded and
+   judged after the answer. `memory.set_from_messages` has the LLM pick the durable facts in
+   a transcript and writes through the same bulk path.
 2. **Derive.** Workers add what is too slow for the write path: entity tags
    (`entity_extractor`), deferred extraction (`extraction_queue`), consolidated facts,
    gate recalibration, and usage folded into ranking signals (`usage_fold`). Derived rows
@@ -155,6 +154,11 @@ is stored and served as that string: no op answers it in another spelling, and
 the hash `memory.get` serves, which `if_match_sha256` takes, equal to the one the write
 answered.
 
+The JSON column names a field by its path, so it cannot hold an object that gives one path
+two values, such as `{"a.b": 1, "a": {"b": 2}}`, or a value and members, such as
+`{"a": 1, "a.b": 2}`. Such a value is stored in the row's text alone and every op serves it
+as written. Its JSON column holds `{}`.
+
 An op reads the object from the row's text. Three reads take it from the row's JSON column
 instead: the [SQL views](../reference/sql-surface.md#sql_v1_memories), the `value_json`
 field of `namespace.snapshot`, and an op's read of a row whose text is no object (an
@@ -176,6 +180,16 @@ delete, a restore) carries the row's text byte for byte: the spacing and key ord
 writer stored, a whole float as `1.0`, a null member. A row whose text was written by a
 build that copies the served value holds the object as ClickHouse renders it, and keeps
 that text until `memory.set` stores the key's value again.
+
+Under the Postgres authority `memory.get` serves and hashes a head's text, whatever its JSON
+column holds. A row restored from a snapshot made on ClickHouse, or reinstated by
+`namespace.rollback` from ClickHouse's history, holds the object in that column as ClickHouse
+renders it (a whole float as an integer, no null member). `memory.set` counts a value as said
+again when its hash is the one stored with the row: that of the text, except in a row
+[verified on ClickHouse](../features/memory/history-and-provenance.md#snapshots-namespacesnapshot-and-namespacerestore).
+A read at a past time comes from ClickHouse's copy and serves an object as the
+JSON type renders its text. A number `memory.aggregate` reads and the SQL views come from
+that copy's JSON column.
 
 The full column list is in the [schema reference](../reference/schema.md). A searchable
 memory also has a row in `loom.memory_embeddings`: vectors for the value and the key,
@@ -495,11 +509,12 @@ A searchable `memory.set` runs these checks in order:
 6. **Insert** into `loom.memory` and `loom.memory_embeddings`, supersession, entity
    projection and one hash-only row in `loom.audit_log`.
 
-Under ClickHouse alone, a new key's write that does not wait answers `pending` once its
-row is stored, and is judged after the answer: a text close to a pinned peer is then
-stored and flagged `conflicted`, not refused. A write that sends
-`wait_for_verdict: true`, or comes over MCP, runs step 5 before step 6
-([a verdict reached after the answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
+A write that does not wait, a new key or under ClickHouse alone a key's next value, answers
+`pending` once its row is stored, under the Postgres authority once it is committed, and is
+judged after the answer: a text close to a pinned peer is then stored and flagged
+`conflicted`, not refused. A write that sends `wait_for_verdict: true`, or comes over MCP,
+runs step 5 before step 6 ([a verdict reached after the
+answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
 
 A non-searchable type or a `high`-sensitivity row skips the peer search: it has no
 embedding to compare. `dry_run=true` runs every check and writes nothing, which answers
@@ -1147,6 +1162,16 @@ The links are read where the code is:
   `namespace_version`, so a client that polls with `known_version` reads `private_entries`,
   `private_total` and `private_namespace` on every answer. When the notes could not be read
   in time, or the reply has no room for them, `degraded` names `private_notes_unread`.
+- A `memory.list` with `deleted_only` marks with `restore_refused` the deleted entries
+  whose whole text a deletion or an erasure refused, for a caller who holds the role
+  `memory.restore` needs on the namespace;
+  [Automatic clean-up](../features/memory/retention-and-erasure.md#automatic-clean-up) says
+  which entries are looked up and which reads get no mark. The role read and the lookup
+  start only when the pool of the store that holds them has a free slot, and are cut at
+  most 200 ms after they start; under the Postgres memory authority the list then waits for
+  the cut read's connection, one second at most. When the caller's role or the policy
+  cannot be read, or not in that time, no entry carries a mark and `degraded` names
+  `restore_refusals_unread`.
 - A link compares a memory with the repository as indexed. What a coding session wrote
   of code as it was before a change the session then made (the cause of a bug it fixed,
   its fix record) is marked for a second comparison, which only the caller can make: a

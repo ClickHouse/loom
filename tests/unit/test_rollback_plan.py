@@ -4,11 +4,13 @@ FULL OUTER JOIN of live heads and heads-as-of-T. CH-free."""
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from unittest.mock import AsyncMock
 
 import pytest
 
 from server.core.errors import ValidationError
 from server.core.past_time import record_bound_ns
+from server.memory.app.namespace_rollback import Checked
 from server.memory.domain.rollback import plan_rollback
 
 pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
@@ -36,6 +38,11 @@ def _r(key: str, now: int, at: int, tomb: int = 0) -> dict:
         "version_at": at,
         "tombstoned_now": tomb,
     }
+
+
+async def _no_refusal(*_a: object, **_k: object) -> Checked:
+    """`refuse_before_writes` of a plan no blacklist pattern or deletion refuses."""
+    return Checked({}, 0)
 
 
 def test_the_rollback_bound_is_the_last_ns_of_the_microsecond_and_naive_means_utc() -> None:
@@ -74,7 +81,7 @@ async def test_the_plan_reads_versions_up_to_the_end_of_the_microsecond_asked(
     out = await handler.handle_namespace_rollback(
         NamespaceRollbackInput(org="o", namespace="n", as_of=as_of)
     )
-    assert thresholds == [out.version_at]
+    assert thresholds == [out.version_at] * 2  # the namespace and its derived shadow
     assert stamped <= out.version_at < stamped + 1_000
 
 
@@ -141,7 +148,7 @@ async def test_apply_reinstates_the_historical_row_and_tombstones_the_newborn(
 
     import server.embedding as embedding
     import server.memory.store as store
-    from server.memory.app.namespace_rollback import Applied, apply_rollback
+    from server.memory.app.namespace_rollback import Applied, apply_rollback, refuse_before_writes
 
     def _row(key: str, version: int, value: str) -> store.MemoryRow:
         return store.MemoryRow(
@@ -191,8 +198,11 @@ async def test_apply_reinstates_the_historical_row_and_tombstones_the_newborn(
             inserted.extend(rows)
 
     plan = plan_rollback([_r("old", now=300, at=200), _r("new", now=300, at=0)])
-    applied = datetime(2026, 2, 1)
-    await apply_rollback("o", "n", plan, applied_at=applied, ch=_CH(), applied=Applied())
+    applied, ch = datetime(2026, 2, 1), _CH()
+    checked = await refuse_before_writes("o", [("n", plan)], applied_at=applied, ch=ch)
+    await apply_rollback(
+        "o", "n", plan, applied_at=applied, ch=ch, applied=Applied(), checked=checked
+    )
 
     by_key = {r["memory_key"]: r for r in inserted}
     assert by_key["old"]["tombstoned_at"] is None and by_key["old"]["version"] > 200
@@ -256,7 +266,9 @@ async def test_the_answer_counts_what_was_applied(monkeypatch: pytest.MonkeyPatc
     async def _earliest(*_a: object, **_k: object) -> int:
         return 1
 
-    async def _rows(*_a: object, **_k: object) -> list:
+    async def _rows(org: str, namespace: str, *_a: object, **_k: object) -> list:
+        if namespace != "n":
+            return []
         return [_r("kept", now=300, at=200), _r("erased", now=300, at=200)]
 
     async def _apply(*_a: object, applied: memory_rollback.Applied, **_k: object) -> None:
@@ -271,6 +283,7 @@ async def test_the_answer_counts_what_was_applied(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(memory_rollback, "earliest_version", _earliest)
     monkeypatch.setattr(memory_rollback, "change_rows", _rows)
     monkeypatch.setattr(memory_rollback, "apply_rollback", _apply)
+    monkeypatch.setattr(memory_rollback, "refuse_before_writes", _no_refusal)
     monkeypatch.setattr("server.observability.audit.emit", _emit)
     monkeypatch.setattr("server.identity.app.namespace.resolve_subject", lambda: "human:t")
     out = await handler.handle_namespace_rollback(
@@ -334,8 +347,8 @@ async def test_a_rollback_a_503_cuts_off_is_audited_with_what_landed(
     async def _earliest(*_a: object, **_k: object) -> int:
         return 1
 
-    async def _rows(*_a: object, **_k: object) -> list:
-        return [_r("a", now=300, at=200), _r("b", now=300, at=200)]
+    async def _rows(org: str, namespace: str, *_a: object, **_k: object) -> list:
+        return [_r("a", now=300, at=200), _r("b", now=300, at=200)] if namespace == "n" else []
 
     async def _apply(*_a: object, applied: memory_rollback.Applied, **_k: object) -> None:
         applied.reinstated += 1  # the first batch landed
@@ -350,6 +363,7 @@ async def test_a_rollback_a_503_cuts_off_is_audited_with_what_landed(
     monkeypatch.setattr(memory_rollback, "earliest_version", _earliest)
     monkeypatch.setattr(memory_rollback, "change_rows", _rows)
     monkeypatch.setattr(memory_rollback, "apply_rollback", _apply)
+    monkeypatch.setattr(memory_rollback, "refuse_before_writes", _no_refusal)
     monkeypatch.setattr("server.observability.audit.emit", _emit)
     monkeypatch.setattr("server.identity.app.namespace.resolve_subject", lambda: "human:t")
     with pytest.raises(AdmissionContendedError):
@@ -401,7 +415,7 @@ async def test_the_plan_is_read_after_the_namespace_is_published(
             NamespaceRollbackInput(org="o", namespace="n", as_of=datetime.now(UTC), dry_run=dry_run)
         )
     owed = pg_memory.MEMORY_ROW if dry_run else pg_memory.SEARCHED
-    assert order == [f"admit ['n'] owed={owed}", "earliest"]
+    assert order == [f"admit ['n', 'n~derived'] owed={owed}", "earliest"]
 
 
 # ------------------------------------------------- a required regression suite
@@ -509,8 +523,8 @@ def _rollback(monkeypatch: pytest.MonkeyPatch, rows: list[dict], ch: object = No
     async def _earliest(*_a: object, **_k: object) -> int:
         return 1
 
-    async def _rows(*_a: object, **_k: object) -> list:
-        return rows
+    async def _rows(org: str, namespace: str, *_a: object, **_k: object) -> list:
+        return rows if namespace == "n" else []  # the derived shadow holds no change
 
     audited: list[dict] = []
 
@@ -765,3 +779,126 @@ async def test_a_refusal_at_a_later_batch_is_audited_with_what_landed(
     assert refused.value.hash_read == ChecksRequiredError.ROLLED_BACK_ROW_READ
     assert sorted(inserted) == keys[:_INSERT_BATCH]
     assert [(a["reinstate"], a["completed"]) for a in audited] == [(_INSERT_BATCH, False)]
+
+
+@pytest.mark.suite_gate
+async def test_the_answer_names_no_row_of_the_shadow_the_caller_does_not_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the dry run's `sample` or `held`, or the refusal of its apply, names a
+    row of the derived shadow the caller's label scope leaves out: another person's kept
+    row, and a row whose documents' lists refuse the caller. Their keys and hashes reach
+    the caller through no read. Each is held and counted all the same, and the shadow row
+    the caller reads is named."""
+    from server.core import label_scope
+    from server.core.errors import ChecksRequiredError
+    from server.identity.app import namespace_rollback as handler
+    from server.memory.app import namespace_rollback as memory_rollback
+
+    history = _History(monkeypatch)
+    shadow = "n~derived"
+    # Each key's label set and entries: the caller's kept row, another person's, and a row
+    # labelled with documents whose lists refuse the caller.
+    labels = {
+        f"{_PREFIX}mine": (1, ("user:owner#kept",)),
+        f"{_PREFIX}theirs": (2, ("user:someone#kept",)),
+        f"{_PREFIX}refused": (3, ("n#1",)),
+    }
+    rows = []
+    for key, (label_set_id, entries) in labels.items():
+        over = {"namespace": shadow, "label_set_id": label_set_id, "input_namespaces": entries}
+        history.versions[(key, 200)] = _memory(key, 200, f"{key} as of T", **over)
+        history.heads[key] = _memory(key, 300, "now", **over)
+        rows.append(_r(key, now=300, at=200))
+
+    async def _rows(org: str, namespace: str, *_a: object, **_k: object) -> list:
+        return rows if namespace == shadow else []
+
+    _rollback(monkeypatch, [])
+    monkeypatch.setattr(memory_rollback, "change_rows", _rows)
+    readable = label_scope.LabelScope(targets=("n",), shadows={shadow: (1,)})
+    monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=readable))
+
+    out = await handler.handle_namespace_rollback(_input(dry_run=True))
+    assert (out.reinstate, out.held_total) == (3, 3)
+    assert [m["memory_key"] for m in out.sample] == [f"{_PREFIX}mine"]
+    assert [h.memory_key for h in out.held] == [f"{_PREFIX}mine"]
+    with pytest.raises(ChecksRequiredError) as refused:
+        await handler.handle_namespace_rollback(_input(dry_run=False))
+    assert refused.value.extra["held_total"] == 3
+    assert [h["memory_key"] for h in refused.value.extra["held"]] == [f"{_PREFIX}mine"]
+    assert refused.value.message.endswith("; 2 more keys are held.")
+    assert "theirs" not in refused.value.message and "refused" not in refused.value.message
+
+    # None of the held rows is the caller's to read: the refusal counts them alone.
+    hidden = label_scope.LabelScope(targets=("n",))
+    monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=hidden))
+    out = await handler.handle_namespace_rollback(_input(dry_run=True))
+    assert (out.sample, out.held, out.held_total) == ([], [], 3)
+    with pytest.raises(ChecksRequiredError) as refused:
+        await handler.handle_namespace_rollback(_input(dry_run=False))
+    assert refused.value.extra == {"held": [], "held_total": 3}
+    assert refused.value.message.startswith(
+        "3 keys are held by a required regression suite in rows the caller may not read"
+    )
+
+
+async def test_the_derived_shadow_is_rolled_back_by_its_own_history(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A labelled or kept version is stored in the namespace's derived shadow: the rollback
+    plans it from the shadow's history and applies it there, so it comes back with the
+    entries it carried, within the one bound of `max_keys` the namespace's keys share."""
+    from server.identity.api.models import NamespaceRollbackInput
+    from server.identity.app import namespace_rollback as handler
+    from server.memory.app import namespace_rollback as memory_rollback
+
+    changes = {
+        "n": [_r("plain", now=300, at=200)],
+        "n~derived": [_r("kept", now=300, at=200), _r("labelled", now=300, at=0)],
+    }
+    limits: list[tuple[str, int]] = []
+
+    async def _rows(org: str, namespace: str, *_a: object, limit: int, **_k: object) -> list:
+        limits.append((namespace, limit))
+        return changes[namespace]
+
+    applied_to: list[tuple[str, list[str]]] = []
+
+    async def _apply(
+        org: str, namespace: str, plan: object, *, applied: memory_rollback.Applied, **_k: object
+    ) -> None:
+        actions = plan.reinstate + plan.remove  # type: ignore[attr-defined]
+        applied_to.append((namespace, [a.memory_key for a in actions]))
+        applied.reinstated += len(plan.reinstate)  # type: ignore[attr-defined]
+
+    async def _no_hold(*_a: object, **_k: object) -> list:
+        return []
+
+    checked: list[list[str]] = []
+
+    async def _check(org: str, plans: list, **_k: object) -> Checked:
+        checked.append([name for name, _ in plans])
+        assert not applied_to  # both names are checked before either writes
+        return Checked({}, 0)
+
+    async def _readable(org: str, shadow: str, actions: list, **_k: object) -> list:
+        return actions  # the caller reads every row of the shadow
+
+    audited = _rollback(monkeypatch, [])
+    monkeypatch.setattr(memory_rollback, "change_rows", _rows)
+    monkeypatch.setattr(memory_rollback, "apply_rollback", _apply)
+    monkeypatch.setattr(memory_rollback, "held_by_suite", _no_hold)
+    monkeypatch.setattr(memory_rollback, "refuse_before_writes", _check)
+    monkeypatch.setattr(memory_rollback, "readable", _readable)
+    out = await handler.handle_namespace_rollback(
+        NamespaceRollbackInput(
+            org="o", namespace="n", as_of=datetime.now(UTC), max_keys=2, dry_run=False
+        )
+    )
+    assert limits == [("n", 2), ("n~derived", 1)]
+    assert checked == [["n", "n~derived"]]
+    assert applied_to == [("n", ["plain"]), ("n~derived", ["kept"])]
+    assert (out.reinstate, out.remove, out.truncated) == (2, 0, True)
+    assert [m["memory_key"] for m in out.sample] == ["plain", "kept"]
+    assert audited[0]["reinstate"] == 2

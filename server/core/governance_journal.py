@@ -63,6 +63,7 @@ from server.core.governance_fields import (
 from server.core.logging_config import request_id_var
 from server.core.sql_comments import LEADING_COMMENTS
 from server.core.store import governance_outbox as outbox
+from server.core.vectors.index.classes import CLASS_INDEXES
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -219,6 +220,9 @@ _DOCUMENTS = frozenset(
         "loom.documents",
         "loom.chunks",
         "loom.chunk_vectors",
+        "loom.chunk_vectors_2",
+        "loom.chunk_vectors_3",
+        "loom.chunk_vectors_4",
         "loom.chunk_terms",
         "loom.chunk_ivf",
         "pg:loom.knowledge_heads",
@@ -249,6 +253,11 @@ _DATASETS = frozenset({"loom.datasets", "loom.dataset_rows", "pg:loom.knowledge_
 _DOCUMENT_REMOVAL = _DOCUMENTS | _DATASETS
 _SOURCES = _DOCUMENT_REMOVAL | {"loom.knowledge_sources", "loom.knowledge_source_listings"}
 _EVERY = frozenset({ALL})
+# Each vector class's graph index table and its staging table, and its state table.
+_CLASS_GRAPHS = frozenset(
+    table for spec in CLASS_INDEXES.values() for table in (spec.index_table, spec.staging_table)
+)
+_CLASS_STATES = frozenset(spec.state_table for spec in CLASS_INDEXES.values())
 # The Postgres tables an authority migration's pre-copy holds a scope's content in
 # (`authority_copy.SCOPE_TABLES`); its journal floor (`SUMMARY_TABLES`) holds none.
 _AUTHORITY_COPY = frozenset(
@@ -260,11 +269,15 @@ _AUTHORITY_COPY = frozenset(
 )
 
 # What a purge below a floor deletes: every row and original of a document's versions
-# below it, their extractor audit samples, and the link, alias and facet keys the owner no
-# longer asserts, with the target checks of those links.
+# below it, their extractor audit samples and the decision sample rows pinned to them, and
+# the link, alias and facet keys the owner no longer asserts, with the target checks of
+# those links. A version's rows in an index build's staging table leave with the build's
+# drop, as its index rows do.
 _DOCUMENT_PURGE = _DOCUMENT_REMOVAL | {
+    "loom.chunk_vectors_staging",
     "loom.document_blobs",
     "loom.blob_uploads",
+    "loom.decision_strata",
     "loom.discussion_turns",
     "loom.document_anchors",
     "loom.document_parses",
@@ -561,7 +574,21 @@ _PATHS: dict[str, PathRule] = {
     ),
     "provider.index_reset": PathRule(
         "replace",
-        frozenset({"loom.chunk_vectors", "loom.memory_vectors", "loom.knowledge_catalog_index"}),
+        frozenset(
+            {
+                "loom.chunk_vectors",
+                "loom.chunk_vectors_2",
+                "loom.chunk_vectors_3",
+                "loom.chunk_vectors_4",
+                "loom.memory_vectors",
+                "loom.memory_chunk_vectors",
+                "loom.chunk_vectors_staging",
+                "loom.memory_vectors_staging",
+                "loom.memory_chunk_vectors_staging",
+                "loom.knowledge_catalog_index",
+            }
+        )
+        | _CLASS_GRAPHS,
         "worker",
         reason=(
             "clears the old model's indexes at publication. The new indexes are built from "
@@ -707,6 +734,9 @@ _PATHS: dict[str, PathRule] = {
             {
                 "loom.chunks",
                 "loom.chunk_vectors",
+                "loom.chunk_vectors_2",
+                "loom.chunk_vectors_3",
+                "loom.chunk_vectors_4",
                 "loom.chunk_terms",
                 "loom.chunk_ivf",
                 "loom.discussion_turns",
@@ -740,11 +770,23 @@ _PATHS: dict[str, PathRule] = {
             "generations no read routes by"
         ),
     ),
+    # An access mirror's sets (`mirror_access_sets`): a stored list's re-stamp and a sync
+    # turn's upkeep.
+    "knowledge.mirror_access_sets": PathRule(
+        "housekeeping",
+        frozenset({"loom.chunk_ivf", "loom.vector_access_sets"}),
+        ("op", "worker"),
+        reason=(
+            "moves an access mirror's coded-copy rows to the access set of their document's "
+            "list, each deleted row written first under its new set; drops a set no copy row "
+            "holds once its grace has passed, which a later write of the set adds again"
+        ),
+    ),
     "knowledge.document_purge": PathRule(
         "housekeeping",
         # A whole purge also takes the rest of `document_purge.WHOLE_ONLY`: the address's
         # ingestions, drafts, marks, links, derivation records, per-item labels' references
-        # and item reads, and the decision proposals that quote it.
+        # and item reads, the decision proposals that quote it and its mining state.
         _DOCUMENT_PURGE
         | {
             "loom.knowledge_ingestions",
@@ -760,6 +802,7 @@ _PATHS: dict[str, PathRule] = {
             "loom.run_reads",
             "pg:loom.run_read_items",
             "loom.decision_proposals",
+            "loom.decision_mining",
         },
         # The purge workers, and `loom reconcile` after a Postgres restore, which deletes
         # the head of a document whose removal is purged.
@@ -796,41 +839,56 @@ _PATHS: dict[str, PathRule] = {
             "and a namespace's own before the worker writes them again after a reset"
         ),
     ),
-    # Every partition drop of a vector index build and its sweep's delete of a build row,
-    # the document index's and the memory index's alike
-    # (`server/core/vectors/index/build.py`).
+    # Every partition drop of a vector index build, of a graph table or its staging
+    # table, and its sweep's delete of a build row, the document index's, the memory
+    # indexes' and each vector class's alike (`server/core/vectors/index/build.py`).
     "vector_index.build": PathRule(
         "housekeeping",
         frozenset(
             {
                 "loom.chunk_vectors",
+                "loom.chunk_vectors_2",
+                "loom.chunk_vectors_3",
+                "loom.chunk_vectors_4",
                 "loom.memory_vectors",
+                "loom.memory_chunk_vectors",
+                "loom.chunk_vectors_staging",
+                "loom.memory_vectors_staging",
+                "loom.memory_chunk_vectors_staging",
                 "loom.chunk_vector_state",
                 "loom.memory_vector_state",
             }
-        ),
+        )
+        | _CLASS_GRAPHS
+        | _CLASS_STATES,
         "worker",
         reason=(
-            "drops index partitions no search reads, before the build copies them again, "
-            "once the index is turned off and for a namespace with no method row: their "
-            "rows are copies of vectors their source tables hold, or of rows already "
-            "deleted from those tables on a path of their own; and deletes the build row "
+            "drops index and staging partitions no search reads, before the build copies "
+            "them again, once its staging rows are moved in or no longer needed, once the "
+            "index is turned off and for a namespace with no method row: their rows are "
+            "copies of vectors their source tables hold, or of rows already deleted from "
+            "those tables on a path of their own; and deletes the build row "
             "of a namespace with no method row, which a build wrote behind an erasure "
             "that deleted the namespace's index state"
         ),
     ),
-    # The deletes of a document namespace's `ivf` build
-    # (`server/knowledge/app/vector_ivf_build.py`), its rewrite's and its prune's.
+    # The deletes of a namespace's `ivf` builds, its documents'
+    # (`server/knowledge/app/vector_ivf_build.py`) and its memories'
+    # (`server/memory/app/vector_ivf_build.py`): their rewrites', prunes' and memory's
+    # upkeep.
     "vector_index.ivf_build": PathRule(
         "housekeeping",
-        frozenset({"loom.chunk_ivf", "loom.vector_centroids"}),
+        frozenset(
+            {"loom.chunk_ivf", "loom.memory_ivf", "loom.memory_chunk_ivf", "loom.vector_centroids"}
+        ),
         "worker",
         reason=(
             "deletes the coded copy rows an `ivf` build's rewrite inserted again under their "
             "cluster, which serve in their place; the centroid generations below the one "
-            "the namespace serves, once no read routes by them; both are copies or means of "
-            "chunk vectors, and a removal of chunk rows deletes their copy rows on its own "
-            "path"
+            "the namespace serves, once no read routes by them; and a memory copy's rows of "
+            "versions no longer their key's head and of namespaces no longer `ivf`, which no "
+            "read serves; all are copies or means of vectors, and a removal of their source "
+            "rows deletes those on its own path"
         ),
     ),
     "conflict.unallow": PathRule(
@@ -896,6 +954,14 @@ _PATHS: dict[str, PathRule] = {
         "housekeeping",
         _MEMORY
         | {
+            # A memory index build's staging copies leave with its index's at the rebuild,
+            # and the chunk index's copies of the purged chunks the same way; the memory
+            # copies' rows go at the `ivf` build's purge.
+            "loom.memory_vectors_staging",
+            "loom.memory_chunk_vectors",
+            "loom.memory_chunk_vectors_staging",
+            "loom.memory_ivf",
+            "loom.memory_chunk_ivf",
             "loom.memory_versions",
             "loom.memory_chunks",
             "loom.memory_records",
@@ -913,6 +979,7 @@ _PATHS: dict[str, PathRule] = {
             "loom.code_answers",
             "loom.derived_facts",
             "loom.decision_proposals",
+            "loom.decision_rederivations",
             "loom.decision_reviews",
             "loom.entity_type_rows",
             "loom.entity_vectors",
@@ -1045,6 +1112,7 @@ _PATHS: dict[str, PathRule] = {
                 "loom.instance_transfer_parts",
                 "loom.code_paths_parts",
                 "loom.agent_run_claims",
+                "loom.capture_inbox",
                 "loom.idempotency",
                 "loom.instance_transfers",
                 "loom.erasure_hold_waits",
@@ -1065,6 +1133,16 @@ _PATHS: dict[str, PathRule] = {
             "drops queue, outbox, delivery, staging, claim and challenge rows once their work "
             "is done, a worker's cursors and owed items, and an account link nothing "
             "activated, or a row the authority holds a copy of; no reader is served them"
+        ),
+    ),
+    "knowledge.decision_mining": PathRule(
+        "housekeeping",
+        frozenset({"loom.decision_mining"}),
+        "worker",
+        reason=(
+            "deletes the mining state of a document the decision mining worker reads as "
+            "removed or no longer finds: its address and revisions, never its text, which no "
+            "reader is served"
         ),
     ),
     "knowledge.catalog_index_purge": PathRule(
@@ -1820,19 +1898,32 @@ async def governed_write[T](
         else:
             result = await write()
     if widening and (wrote is None or wrote(result)):
-        try:
-            if pg_conn is None:
-                await record(widening)
-            else:
-                # Under a savepoint: a refused insert would otherwise abort the caller's
-                # transaction, and the change with it.
-                async with pg_conn.transaction():
-                    await record(widening, pg_conn=pg_conn)
-        # ValueError: a body `canonical` refuses, which the change must not answer for now
-        except (GovernanceOutboxUnavailable, ValueError) as e:
-            FAILED["widening_after_write"] += 1
-            log.error("governance widening record not written for %s: %s", table, type(e).__name__)
+        await record_widening(widening, what=table, pg_conn=pg_conn)
     return result
+
+
+async def record_widening(
+    changes: Change | Sequence[Change], *, what: str, pg_conn: Any = None
+) -> bool:
+    """The records of a widening change once its write returned, or inside `pg_conn`'s
+    transaction under a savepoint. One that fails leaves the change in place: it is logged
+    under `what` and counted (`FAILED["widening_after_write"]`), since the record it misses
+    is a restore's audit event of a widening and the change is already made. False then,
+    so a caller that answers the change may name the missing record."""
+    try:
+        if pg_conn is None:
+            await record(changes)
+        else:
+            # Under a savepoint: a refused insert would otherwise abort the caller's
+            # transaction, and the change with it.
+            async with pg_conn.transaction():
+                await record(changes, pg_conn=pg_conn)
+    # ValueError: a body `canonical` refuses, which the change must not answer for now
+    except (GovernanceOutboxUnavailable, ValueError) as e:
+        FAILED["widening_after_write"] += 1
+        log.error("governance widening record not written for %s: %s", what, type(e).__name__)
+        return False
+    return True
 
 
 # -- the guard -----------------------------------------------------------------------------
@@ -1927,14 +2018,16 @@ def _check(table: str) -> None:
         raise GovernanceBypass(table, site)
 
 
-def _qualified(table: str) -> str:
+def _qualified(table: str, database: str) -> str:
     table = table.strip("`")
-    return table if "." in table else f"loom.{table}"
+    return table if "." in table else f"{database}.{table}"
 
 
-def observe_insert(table: str, rows: Sequence[Mapping[str, Any]]) -> None:
-    """`CHClient.insert`: a governance table's rows, or a content table's removal rows."""
-    t = _qualified(table)
+def observe_insert(table: str, rows: Sequence[Mapping[str, Any]], database: str = "loom") -> None:
+    """`CHClient.insert`: a governance table's rows, or a content table's removal rows. An
+    unqualified table is `database`'s: `content` for a content shard's client, whose tables
+    the census names `content.<table>`."""
+    t = _qualified(table, database)
     if t in GOVERNANCE_TABLES or ((tomb := TOMBSTONES.get(t)) and any(tomb(r) for r in rows)):
         _check(t)
 
@@ -1950,9 +2043,10 @@ _CH_WRITE = re.compile(
 
 
 @functools.lru_cache(maxsize=4096)
-def _ch_target(sql: str) -> tuple[str, bool] | None:
-    """The table a ClickHouse write statement writes and whether it removes rows; None for
-    any other statement (a read, DDL, an ALTER that changes no row)."""
+def _ch_target(sql: str, database: str) -> tuple[str, bool] | None:
+    """The table a ClickHouse write statement writes, an unqualified one in `database`, and
+    whether it removes rows; None for any other statement (a read, DDL, an ALTER that
+    changes no row)."""
     m = _CH_WRITE.match(sql)
     if m is None:
         return None
@@ -1961,12 +2055,13 @@ def _ch_target(sql: str) -> tuple[str, bool] | None:
     if is_alter and not alter:
         return None
     removes = bool(m["delete"] or m["truncate"]) or alter.startswith(("DELETE", "DROP"))
-    return _qualified(m["t"]), removes
+    return _qualified(m["t"], database), removes
 
 
-def observe_statement(sql: str) -> None:
-    """`CHClient.execute`: an `INSERT … SELECT`, a mutation, a lightweight delete or update."""
-    found = _ch_target(sql)
+def observe_statement(sql: str, database: str = "loom") -> None:
+    """`CHClient.execute`: an `INSERT … SELECT`, a mutation, a lightweight delete or update,
+    an unqualified table in `database` (`observe_insert`)."""
+    found = _ch_target(sql, database)
     if found is not None:
         table, removes = found
         if table in GOVERNANCE_TABLES or (removes and table in _census):

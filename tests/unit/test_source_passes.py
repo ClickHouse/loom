@@ -393,7 +393,7 @@ def test_records_wait_for_the_fleet_and_never_fail_the_turn(
         assert migration == store.PASSES_MIGRATION
         return fleet["ready"]
 
-    monkeypatch.setattr(app.machines, "fleet_at_cached", fleet_at)
+    monkeypatch.setattr(app.instances, "fleet_at_cached", fleet_at)
     asyncio.run(app.record([_record()]))
     assert ch.inserted("knowledge_source_passes") == [] and counted == [("waiting", 1)]
     fleet["ready"] = True
@@ -425,7 +425,7 @@ def _coverage_ch(
     async def ready(migration: int) -> bool:
         return True
 
-    monkeypatch.setattr(app.machines, "fleet_at_cached", ready)
+    monkeypatch.setattr(app.instances, "fleet_at_cached", ready)
     return ch
 
 

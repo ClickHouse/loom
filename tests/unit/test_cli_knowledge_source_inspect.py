@@ -19,6 +19,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceDocument,
     KnowledgeSourceExclusion,
     KnowledgeSourceInspectOutput,
+    KnowledgeSourceMiningView,
     KnowledgeSourceRevocation,
     KnowledgeSourceSync,
     KnowledgeSourceUnshare,
@@ -26,7 +27,8 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.domain.source_profile import SourceProfile
 from server.knowledge.store.sources import DOCUMENTS_LIMIT
-from tests.unit.test_cli_knowledge_source import RECORD_RESULTS, _answers, _run
+from tests.unit.knowledge_source_cli import answer_every_call, run_source
+from tests.unit.test_cli_knowledge_source import RECORD_RESULTS
 
 SCOPE = ["--namespace", "docs", "--org", "acme"]
 INSPECT = ["inspect", *SCOPE, "--name", "notes"]
@@ -110,8 +112,8 @@ def _shown(
     argv: list[str] = INSPECT,
 ) -> list[str]:
     """The lines a 200 answer prints on standard output."""
-    _answers(monkeypatch, 200, answer)
-    assert _run(argv) == 0
+    answer_every_call(monkeypatch, 200, answer)
+    assert run_source(argv) == 0
     return capsys.readouterr().out.split("\n")[:-1]
 
 
@@ -123,8 +125,8 @@ def test_inspect_prints_each_section_of_an_assigned_source(
     reordered or worded otherwise, when a default the server dumps (an empty text, a
     zero, an empty list, `silent: false`, `config`) prints a line, or when the held
     retirement is not named on standard error."""
-    sent = _answers(monkeypatch, 200, _assigned())
-    assert _run(INSPECT) == 0
+    sent = answer_every_call(monkeypatch, 200, _assigned())
+    assert run_source(INSPECT) == 0
     assert sent == [
         {"op": "knowledge.source.inspect", "org": "acme", "namespace": "docs", "name": "notes"}
     ]
@@ -144,6 +146,7 @@ def test_inspect_prints_each_section_of_an_assigned_source(
         f"uri_prefix: {PREFIX}",
         "mine_decisions: no",
         "discover_org_wide: no",
+        "disclosure: declassify_role",
         "access_rule:",
         "  reader_policy: collection_wide",
         "  stores_copy: yes",
@@ -314,6 +317,33 @@ def test_an_admin_s_profile_prints_its_counts_and_never_its_text(
     assert "  container: none" in bare and "  extractors: 0 rules" not in bare
 
 
+def test_a_source_s_decision_mining_prints_the_card_s_lines(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the view prints as its raw fields rather than the lines the source card
+    prints (`sdk/testdata/mining_view_lines.json`), or an answer without it prints a block."""
+    view = KnowledgeSourceMiningView(
+        origin="issue",
+        default_reason="origin_not_listed",
+        daily_budget_usd=25.0,
+        quiet_period_s=21_600,
+    )
+    lines = _shown(monkeypatch, capsys, _plain(kind="linear", mining=view))
+    assert lines[-5:] == [
+        "Decision mining: off. Off by default: issue sources are not mined until their decision "
+        "quality check passes.",
+        "Mines everything",
+        "Daily budget: $25 (deployment default)",
+        "Spent today (UTC): $0",
+        "Quiet period: 6 h (deployment default)",
+    ]
+    assert not any(line.startswith("mining:") for line in lines)
+    never = KnowledgeSourceMiningView(not_mined="Decisions are mined only from a source shown.")
+    lines = _shown(monkeypatch, capsys, _plain(mining=never))
+    assert lines[-1] == "Decision mining: not mined. Decisions are mined only from a source shown."
+    assert not any("Decision mining" in line for line in _shown(monkeypatch, capsys, _plain()))
+
+
 def test_an_admin_s_unread_record_prints_under_not_read(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -426,14 +456,22 @@ def test_a_value_that_is_empty_absent_or_zero_prints_no_line(
         "mine_decisions: no",
         "discover_org_wide: no",
     ]
+    # The server answers every source's disclosure option, whose default is a word: it
+    # prints after the identity fields and before the blocks.
+    disclosure = "disclosure: declassify_role"
     # The empty `sync` a caller without the source's details is answered holds
     # `silent: false`: it prints no header.
-    assert _shown(monkeypatch, capsys, _plain()) == defaults
+    assert _shown(monkeypatch, capsys, _plain()) == [*defaults, disclosure]
     silent = _plain(sync=KnowledgeSourceSync(silent=True))
-    assert _shown(monkeypatch, capsys, silent) == [*defaults, "sync:", "  silent: yes"]
+    assert _shown(monkeypatch, capsys, silent) == [*defaults, disclosure, "sync:", "  silent: yes"]
     # 0 withheld copies is a withheld source that holds none; null is one not withheld.
     withheld = _plain(sync=KnowledgeSourceSync(copies_withheld=0))
-    assert _shown(monkeypatch, capsys, withheld) == [*defaults, "sync:", "  copies_withheld: 0"]
+    assert _shown(monkeypatch, capsys, withheld) == [
+        *defaults,
+        disclosure,
+        "sync:",
+        "  copies_withheld: 0",
+    ]
 
     # `identity_stream: false` is every source whose worker reads no users and groups.
     streamed = _plain(identity_stream=True, identity_kind="employee")
@@ -441,10 +479,12 @@ def test_a_value_that_is_empty_absent_or_zero_prints_no_line(
         *defaults,
         "identity_stream: yes",
         "identity_kind: employee",
+        disclosure,
     ]
     rule = KnowledgeSourceAccessRule(reader_policy="unavailable", stores_copy=False)
     assert _shown(monkeypatch, capsys, _plain(access_rule=rule)) == [
         *defaults,
+        disclosure,
         "access_rule:",
         "  reader_policy: unavailable",
         "  stores_copy: no",
@@ -491,8 +531,8 @@ def test_what_the_answer_is_missing_goes_to_standard_error(
 
     transport = ("ignored_args", "did_you_mean", "degraded")
     missing = {"ignored_args": ["nam"], "degraded": ["knowledge: mirror_unread", "titles: cut"]}
-    _answers(monkeypatch, 200, answer | missing)
-    assert _run(argv) == 0
+    answer_every_call(monkeypatch, 200, answer | missing)
+    assert run_source(argv) == 0
     printed = capsys.readouterr()
     assert not any(line.startswith(transport) for line in printed.out.splitlines())
     assert printed.err.splitlines() == [
@@ -505,8 +545,8 @@ def test_what_the_answer_is_missing_goes_to_standard_error(
 
     guessed = {"ignored_args": ["nam"], "did_you_mean": {"nam": "name"}}
     guessed |= {"degraded": ["titles:\ncut"]}
-    _answers(monkeypatch, 200, answer | guessed)
-    assert _run(argv) == 0
+    answer_every_call(monkeypatch, 200, answer | guessed)
+    assert run_source(argv) == 0
     printed = capsys.readouterr()
     assert not any(line.startswith(transport) for line in printed.out.splitlines())
     assert printed.err.splitlines()[len(waiting) :] == [
@@ -515,8 +555,8 @@ def test_what_the_answer_is_missing_goes_to_standard_error(
     ]
     assert printed.err.splitlines()[len(waiting) :] == notes(answer | guessed)
 
-    _answers(monkeypatch, 200, answer | missing)
-    assert _run([*argv, "--json"]) == 0
+    answer_every_call(monkeypatch, 200, answer | missing)
+    assert run_source([*argv, "--json"]) == 0
     printed = capsys.readouterr()
     assert json.loads(printed.out) == answer | missing
     assert printed.err.splitlines() == waiting
@@ -538,13 +578,13 @@ def test_a_marked_answer_says_it_holds_private_text(
     """Fails when the text form prints the server's mark as a line of the source, or
     does not say on standard error that the answer holds private text, or when the JSON
     form loses the mark or adds the sentence to it."""
-    _answers(monkeypatch, 200, answer)
-    assert _run(argv) == 0
+    answer_every_call(monkeypatch, 200, answer)
+    assert run_source(argv) == 0
     printed = capsys.readouterr()
     assert not any(line.startswith("mirrored") for line in printed.out.splitlines())
     assert printed.out.splitlines()[0] == f"name: {answer['name']}"
     assert printed.err.splitlines()[-1] == PRIVATE
-    assert _run([*argv, "--json"]) == 0
+    assert run_source([*argv, "--json"]) == 0
     printed = capsys.readouterr()
     assert json.loads(printed.out) == answer and printed.err == ""
 
@@ -603,8 +643,8 @@ def test_inspect_json_prints_the_answer_whole(
     """Fails when `--json` drops or rewords a field of the answer, or when the held
     retirement is missing from standard error or mixed into the JSON."""
     answer = _assigned(documents=_documents(60))
-    _answers(monkeypatch, 200, answer)
-    assert _run([*INSPECT, "--json"]) == 0
+    answer_every_call(monkeypatch, 200, answer)
+    assert run_source([*INSPECT, "--json"]) == 0
     printed = capsys.readouterr()
     assert json.loads(printed.out) == answer
     assert printed.err.splitlines() == [HELD]
@@ -625,8 +665,8 @@ def test_files_a_suite_holds_are_named_with_the_command_that_records_results(
         content_sha256=sha,
     )
     sync = KnowledgeSourceSync(status="ok", checks_held=[held], checks_held_total=4)
-    _answers(monkeypatch, 200, _plain(name="notes", sync=sync))
-    assert _run(INSPECT) == 0
+    answer_every_call(monkeypatch, 200, _plain(name="notes", sync=sync))
+    assert run_source(INSPECT) == 0
     printed = capsys.readouterr()
     assert printed.err.splitlines() == [
         "notes: 4 file(s) held by a required regression suite",
@@ -731,8 +771,8 @@ def test_a_refused_inspect_prints_the_code_and_exits_1(
     """Fails when a name the namespace lacks exits 0, prints a line on standard output,
     or loses the refusal's code."""
     refusal = {"detail": {"code": "SOURCE_NOT_FOUND", "message": "no document source 'notes'"}}
-    _answers(monkeypatch, 404, refusal)
-    assert _run(INSPECT) == 1
+    answer_every_call(monkeypatch, 404, refusal)
+    assert run_source(INSPECT) == 1
     printed = capsys.readouterr()
     assert printed.out == ""
     assert printed.err.splitlines() == [
@@ -757,8 +797,8 @@ def test_check_prints_the_probe_and_exits_0(
         summary="120+ documents listed",
         checked_at="2026-03-01T08:00:00+00:00",
     ).model_dump(mode="json")
-    sent = _answers(monkeypatch, 200, probe)
-    assert _run(CHECK) == 0
+    sent = answer_every_call(monkeypatch, 200, probe)
+    assert run_source(CHECK) == 0
     assert sent == [
         {"op": "knowledge.source.check", "org": "acme", "namespace": "docs", "name": "decks"}
     ]
@@ -776,7 +816,7 @@ def test_check_prints_the_probe_and_exits_0(
         *(f"  {title}" for title in titles),
     ]
     assert printed.err == ""
-    assert _run([*CHECK, "--json"]) == 0
+    assert run_source([*CHECK, "--json"]) == 0
     printed = capsys.readouterr()
     assert json.loads(printed.out) == probe and printed.err == ""
 
@@ -798,12 +838,12 @@ def test_check_words_an_estimated_count_of_people_in_its_summary_alone(
         summary=summary,
         checked_at="2026-03-01T08:00:00+00:00",
     ).model_dump(mode="json")
-    _answers(monkeypatch, 200, probe)
-    assert _run(CHECK) == 0
+    answer_every_call(monkeypatch, 200, probe)
+    assert run_source(CHECK) == 0
     lines = capsys.readouterr().out.splitlines()
     assert f"summary: {summary}" in lines and "users: 9000" in lines
     assert not any(line.startswith("users_estimated") for line in lines)
-    assert _run([*CHECK, "--json"]) == 0
+    assert run_source([*CHECK, "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["users_estimated"] is True
 
 
@@ -822,8 +862,8 @@ def test_check_prints_its_transcription_projection_as_sentences_after_the_text(
         checked_at="2026-03-01T08:00:00+00:00",
         transcription=_projection(),
     ).model_dump(mode="json")
-    _answers(monkeypatch, 200, probe)
-    assert _run(CHECK) == 0
+    answer_every_call(monkeypatch, 200, probe)
+    assert run_source(CHECK) == 0
     printed = capsys.readouterr()
     lines = printed.out.splitlines()
     assert lines[-len(DRIVE_LINES) - 2 :] == [
@@ -833,7 +873,7 @@ def test_check_prints_its_transcription_projection_as_sentences_after_the_text(
     ]
     assert not any(line.startswith("transcription") for line in lines)
     assert printed.err == ""
-    assert _run([*CHECK, "--json"]) == 0
+    assert run_source([*CHECK, "--json"]) == 0
     printed = capsys.readouterr()
     assert json.loads(printed.out) == probe and printed.err == ""
 
@@ -847,8 +887,8 @@ def test_check_exits_1_when_the_source_was_not_reached(
     probe = KnowledgeSourceCheckOutput(
         name="decks", reachable=False, summary=summary, checked_at="2026-03-01T08:00:00+00:00"
     ).model_dump(mode="json")
-    _answers(monkeypatch, 200, probe)
-    assert _run(CHECK) == 1
+    answer_every_call(monkeypatch, 200, probe)
+    assert run_source(CHECK) == 1
     printed = capsys.readouterr()
     assert printed.out.splitlines() == [
         "name: decks",
@@ -859,7 +899,7 @@ def test_check_exits_1_when_the_source_was_not_reached(
         "checked_at: 2026-03-01T08:00:00+00:00",
     ]
     assert printed.err == ""
-    assert _run([*CHECK, "--json"]) == 1
+    assert run_source([*CHECK, "--json"]) == 1
     printed = capsys.readouterr()
     assert json.loads(printed.out) == probe and printed.err == ""
 
@@ -873,10 +913,10 @@ def test_check_exits_1_when_the_answer_does_not_say_it_was_reached(
     answer = {"name": "decks", "summary": "listed"}
     if reached is not None:
         answer["reachable"] = reached
-    _answers(monkeypatch, 200, answer)
-    assert _run(CHECK) == 1
+    answer_every_call(monkeypatch, 200, answer)
+    assert run_source(CHECK) == 1
     assert capsys.readouterr().out.splitlines()[0] == "name: decks"
-    assert _run([*CHECK, "--json"]) == 1
+    assert run_source([*CHECK, "--json"]) == 1
     assert json.loads(capsys.readouterr().out) == answer
 
 
@@ -911,8 +951,8 @@ def test_a_refused_check_prints_the_code_and_exits_1(
 ) -> None:
     """Fails when a refused probe, or one no server answered, exits 0, prints a line on
     standard output, or loses the refusal's code."""
-    _answers(monkeypatch, status, answer)
-    assert _run([*CHECK, *form]) == 1
+    answer_every_call(monkeypatch, status, answer)
+    assert run_source([*CHECK, *form]) == 1
     printed = capsys.readouterr()
     assert printed.out == "" and printed.err.splitlines() == [line]
 
@@ -923,13 +963,13 @@ def test_both_commands_need_a_name_and_a_namespace(
 ) -> None:
     """Fails when a command with no `--name` or no `--namespace` sends a request, or
     does not name the flag left out."""
-    sent = _answers(monkeypatch, 200, {"name": "notes"})
+    sent = answer_every_call(monkeypatch, 200, {"name": "notes"})
     for given, missing in (
         (["--namespace", "docs"], "--name"),
         (["--name", "notes"], "--namespace"),
     ):
         with pytest.raises(SystemExit) as refused:
-            _run([command, *given])
+            run_source([command, *given])
         assert refused.value.code == 2 and sent == []
         assert f"the following arguments are required: {missing}" in capsys.readouterr().err
 
@@ -1025,8 +1065,8 @@ def test_a_slack_source_names_its_waiting_channels_and_the_command_that_confirms
     read = KnowledgeSourceChannel(id="C0000READ", name="eng-api", follow="reading")
     notice = "Loom now reads the public messages of this channel."
     entry = _plain(kind="slack", name="notes", channels=[read, *waiting], notice=notice)
-    _answers(monkeypatch, 200, entry)
-    assert _run(INSPECT) == 0
+    answer_every_call(monkeypatch, 200, entry)
+    assert run_source(INSPECT) == 0
     err = capsys.readouterr().err.strip().split("\n")
     assert err[0] == f"#eng-0 (C00000000) waits for its notice since {since}"
     assert err[CONFIRM_CHANNELS] == "and 2 more" and err[-1] == SETTLE_UNREAD
@@ -1036,12 +1076,12 @@ def test_a_slack_source_names_its_waiting_channels_and_the_command_that_confirms
     assert again.confirm_channel == [f"C{n:08d}" for n in range(CONFIRM_CHANNELS)]
     assert (again.notice_sha256, again.members_notified) == (sha256_text(notice), True)
     # Without a notice, no command; nothing waits, no line.
-    _answers(monkeypatch, 200, _plain(kind="slack", name="notes", channels=waiting[:1]))
-    assert _run(INSPECT) == 0
+    answer_every_call(monkeypatch, 200, _plain(kind="slack", name="notes", channels=waiting[:1]))
+    assert run_source(INSPECT) == 0
     err = capsys.readouterr().err.strip().split("\n")
     assert err[-2] == "Loom could not build the notice. Check again."
-    _answers(monkeypatch, 200, _plain(kind="slack", name="notes", channels=[read]))
-    assert _run(INSPECT) == 0
+    answer_every_call(monkeypatch, 200, _plain(kind="slack", name="notes", channels=[read]))
+    assert run_source(INSPECT) == 0
     assert "waits for its notice" not in capsys.readouterr().err
 
 
@@ -1077,8 +1117,10 @@ def test_a_slack_source_names_its_offers_with_the_waiting_ones_and_the_app_step_
         ),
     ]
     notice = "Loom now reads the public messages of this channel."
-    _answers(monkeypatch, 200, _plain(kind="slack", name="notes", channels=channels, notice=notice))
-    assert _run(INSPECT) == 0
+    answer_every_call(
+        monkeypatch, 200, _plain(kind="slack", name="notes", channels=channels, notice=notice)
+    )
+    assert run_source(INSPECT) == 0
     err = capsys.readouterr().err.strip().split("\n")
     at = err.index(f"#eng-api (C0000ENG1) waits for its notice since {since}")
     assert err[at + 1] == f"#eng-web (C0000ENG2) proposed since {since}"
@@ -1098,8 +1140,8 @@ def test_a_slack_source_names_its_offers_with_the_waiting_ones_and_the_app_step_
         update={"id": "C0000ENG4", "follow": "pending_notice", "pending_since": since}
     )
     offers = [channels[1], rewaiting]
-    _answers(monkeypatch, 200, _plain(kind="slack", name="notes", channels=offers))
-    assert _run(INSPECT) == 0
+    answer_every_call(monkeypatch, 200, _plain(kind="slack", name="notes", channels=offers))
+    assert run_source(INSPECT) == 0
     err = capsys.readouterr().err
     assert f"#eng-web (C0000ENG4) waits for its notice since {since}" in err
     assert SETTLE_UNOFFERED in err and SETTLE_UNREAD not in err
@@ -1108,14 +1150,18 @@ def test_a_slack_source_names_its_offers_with_the_waiting_ones_and_the_app_step_
 def test_a_slack_source_counts_its_channels_waiting_for_the_mining_notice(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when a read channel waiting for the notice that names mining is not counted,
-    named, or confirmed by the printed command, or is said to be settled by removing the
-    app."""
+    """Fails when a read channel waiting for the notice that names mining is not counted
+    in the mining block, or counted twice, named, or confirmed by the printed command, or
+    is said to be settled by removing the app."""
     import shlex
 
     from server.cli.knowledge_source_inspect import SETTLE_UNMINED, SETTLE_UNREAD
     from server.core.hashing import sha256_text
-    from server.knowledge.api.models_sources import KnowledgeSourceChannel
+    from server.knowledge.api.models_sources import (
+        KnowledgeSourceChannel,
+        KnowledgeSourceMiningNotice,
+        KnowledgeSourceMiningView,
+    )
     from tests.unit.test_cli_knowledge_source import _command
 
     since = "2026-12-14T09:00:00+00:00"
@@ -1127,20 +1173,28 @@ def test_a_slack_source_counts_its_channels_waiting_for_the_mining_notice(
     ]
     read = KnowledgeSourceChannel(id="C0000READ", name="eng-api", read_from=since)
     notice = "Loom now reads the public messages of this channel, and a model reads them."
-    entry = _plain(kind="slack", name="notes", channels=[read, *unmined], notice=notice)
-    _answers(monkeypatch, 200, entry)
-    assert _run(INSPECT) == 0
-    err = capsys.readouterr().err.strip().split("\n")
-    assert err[:3] == [
-        "Waiting for the mining notice: 2 channels",
+    waiting = KnowledgeSourceMiningNotice(
+        count=2, channels=[c.id for c in unmined], notice_sha256=sha256_text(notice)
+    )
+    mining = KnowledgeSourceMiningView(mine_decisions=True, pending_notice=waiting)
+    entry = _plain(
+        kind="slack", name="notes", channels=[read, *unmined], notice=notice, mining=mining
+    )
+    answer_every_call(monkeypatch, 200, entry)
+    assert run_source(INSPECT) == 0
+    printed = capsys.readouterr()
+    counted = "Waiting for the mining notice: 2 channels"
+    assert printed.out.splitlines().count(counted) == 1
+    err = printed.err.strip().split("\n")
+    assert err[:2] == [
         f"#eng-1 (C0000MIN1) waits for the mining notice since {since}",
         f"#eng-2 (C0000MIN2) waits for the mining notice since {since}",
     ]
-    said, _, command = err[3].partition("Post the notice in each, then run: ")
+    said, _, command = err[2].partition("Post the notice in each, then run: ")
     again = _command(shlex.split(command)[1:])
     assert said == "" and again.confirm_channel == ["C0000MIN1", "C0000MIN2"]
     assert again.notice_sha256 == sha256_text(notice)
-    assert err[4:] == [SETTLE_UNMINED] and SETTLE_UNREAD not in err
+    assert err[3:] == [SETTLE_UNMINED] and SETTLE_UNREAD not in err
 
 
 def test_a_recording_source_without_the_participants_scope_says_which_it_lacks(
@@ -1150,8 +1204,8 @@ def test_a_recording_source_without_the_participants_scope_says_which_it_lacks(
     probe = KnowledgeSourceCheckOutput(
         name="decks", documents=3, participants="unavailable", missing_scope=scope
     ).model_dump(mode="json")
-    _answers(monkeypatch, 200, probe)
-    assert _run(CHECK) == 0
+    answer_every_call(monkeypatch, 200, probe)
+    assert run_source(CHECK) == 0
     lines = capsys.readouterr().out.splitlines()
     assert "participants: unavailable" in lines and f"missing_scope: {scope}" in lines
     shown = _shown(
@@ -1177,15 +1231,15 @@ def test_a_recording_source_lists_each_option_scope_it_lacks(
     probe = KnowledgeSourceCheckOutput(
         name="decks", documents=3, participants="available", missing_scopes=missing
     ).model_dump(mode="json")
-    _answers(monkeypatch, 200, probe)
-    assert _run(CHECK) == 0
+    answer_every_call(monkeypatch, 200, probe)
+    assert run_source(CHECK) == 0
     lines = capsys.readouterr().out.splitlines()
     assert "missing_scopes: 1" in lines and f"  meeting_transcripts\t{scope}" in lines
     shown = _shown(monkeypatch, capsys, _plain(kind="recording", missing_scopes=missing))
     assert "missing_scopes: 1" in shown and f"  meeting_transcripts\t{scope}" in shown
     # --json prints the answer as it came.
-    _answers(monkeypatch, 200, probe)
-    assert _run([*CHECK, "--json"]) == 0
+    answer_every_call(monkeypatch, 200, probe)
+    assert run_source([*CHECK, "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["missing_scopes"] == missing
     # None lacking prints no section.
     plain = _shown(monkeypatch, capsys, _plain(kind="recording"))
@@ -1238,6 +1292,25 @@ def test_a_slack_source_prints_its_opt_out_reaction(
     assert not any(line.startswith("optout_reaction") for line in unset)
 
 
+def test_an_issue_source_prints_its_history_fields_on_one_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when inspect leaves out the fields a source shows as History turns, prints no
+    word for a source that reads no history, or prints the line for an answer without
+    the list."""
+
+    def history(options: dict[str, Any] | None) -> list[str]:
+        shown = _shown(monkeypatch, capsys, _plain(kind="github", kind_options=options))
+        return [line for line in shown if line.startswith("History fields")]
+
+    assert history({"issue_event_fields": ["status", "assignee"]}) == [
+        "History fields: status, assignee"
+    ]
+    assert history({"issue_event_fields": []}) == ["History fields: none"]
+    assert history({"private_repositories_attested": True}) == []
+    assert history(None) == []
+
+
 def test_a_repository_stuck_at_a_page_prints_stuck_since_when_and_the_command_to_sync(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1260,8 +1333,8 @@ def test_a_repository_stuck_at_a_page_prints_stuck_since_when_and_the_command_to
     sync = KnowledgeSourceSync(status="failed", repositories=[stuck, refused])
     entry = _plain(kind="github", name="issues", sync=sync)
     argv = ["inspect", "--namespace", "team-a", "--org", "acme", "--name", "issues"]
-    _answers(monkeypatch, 200, entry)
-    assert _run(argv) == 0
+    answer_every_call(monkeypatch, 200, entry)
+    assert run_source(argv) == 0
     out, err = capsys.readouterr()
     lines = out.split("\n")
     at = lines.index("repositories: 2")
@@ -1280,18 +1353,48 @@ def test_a_repository_stuck_at_a_page_prints_stuck_since_when_and_the_command_to
         STUCK_STEP.format(command=command),
     ]
     # The JSON form names it on standard error too.
-    _answers(monkeypatch, 200, entry)
-    assert _run([*argv, "--json"]) == 0
+    answer_every_call(monkeypatch, 200, entry)
+    assert run_source([*argv, "--json"]) == 0
     assert command in capsys.readouterr().err
     # A repository that is not stuck prints neither line.
-    _answers(
+    answer_every_call(
         monkeypatch,
         200,
         _plain(kind="github", name="issues", sync={"repositories": [refused.model_dump()]}),
     )
-    assert _run(argv) == 0
+    assert run_source(argv) == 0
     out, err = capsys.readouterr()
     assert "stuck" not in out and "stuck" not in err
+
+
+def test_a_repository_s_pull_requests_print_their_status_count_and_listing_stamp(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the text form leaves out a repository's pull request cells, so an
+    operator never reads that the App lacks the pull request permission."""
+    from server.knowledge.api.models_sources import KnowledgeSourceRepositoryState
+
+    refused = KnowledgeSourceRepositoryState(
+        repository="acme/api", status="ok", documents=12, pulls_status="missing_permission"
+    )
+    listing = KnowledgeSourceRepositoryState(
+        repository="acme/web",
+        status="ok",
+        documents=3,
+        pulls_status="backfilling",
+        pull_documents=4,
+        backfill_stamp="2026-11-02T10:00:00Z",
+    )
+    sync = KnowledgeSourceSync(status="ok", repositories=[refused, listing])
+    answer_every_call(monkeypatch, 200, _plain(kind="github", name="issues", sync=sync))
+    argv = ["inspect", "--namespace", "team-a", "--org", "acme", "--name", "issues"]
+    assert run_source(argv) == 0
+    lines = capsys.readouterr().out.split("\n")
+    at = lines.index("repositories: 2")
+    assert lines[at + 1 : at + 3] == [
+        "  acme/api\tok\t\t\t\t\t12\tmissing_permission",
+        "  acme/web\tok\t\t\t\t\t3\tbackfilling\t4\t2026-11-02T10:00:00Z",
+    ]
 
 
 def test_a_mail_sources_mailboxes_print_with_their_lines() -> None:

@@ -25,7 +25,7 @@ from server.core.errors import OverloadedError
 from server.erasure.domain.scopes import ERASED, PERSON_COLUMNS
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentRow
-from server.memory.domain import labels as label_rules
+from server.memory.app import labels as write_labels
 from server.memory.domain.labels import Pair
 from server.observability.otel import traced
 
@@ -230,20 +230,17 @@ async def document_pair(org: str, namespace: str, source_uri: str) -> Pair[Docum
     the same for both names (`claim_name`). A write reads it before its claim, since the
     label it computes from the served document decides where the write is stored and the
     write is embedded before the claim: it reads the head it lands over, and the other
-    name's document it removes, again under the claim."""
+    name's document it removes, again under the claim. A person's kept version of the
+    document is on the pair's kept side (`labels.document_pair`)."""
     # not served: a write's prior rows; the caller serves no text
-    scope = await label_scope.scope(org, [naming.target_of(namespace)])
     found = await asyncio.gather(
         *(
             documents_repo.get_one(org, name, source_uri, own_write=True)
             for name in naming.key_names(namespace)
         )
     )
-    pair = label_rules.pair_of([row for row in found if row is not None], scope)
-    if pair.served is not None:
-        # The call's audit rows name the document it is served only to its label's readers.
-        audit_label.note(pair.served)
-    return pair
+    # The call's audit rows name the document it is served only to its label's readers.
+    return await write_labels.document_pair(org, namespace, [r for r in found if r is not None])
 
 
 async def served_document(
@@ -282,7 +279,7 @@ async def served_documents(
     org: str, namespace: str, source_uris: Sequence[str]
 ) -> dict[str, dict[str, Any]]:
     """The live document at each of `source_uris` the request is served, by address, as
-    `served_document` chooses one, with its version and label columns alone
+    `served_document` chooses one, with its version, revision and label columns alone
     (`documents_repo.head_reach`): one read of each name for every address, the names read
     at once. An address with no served document is absent. Each one served is noted for
     the request's audit rows that name its address (`audit_label.note`)."""
@@ -299,8 +296,9 @@ async def served_documents(
         for uri, row in found.items():
             held.setdefault(uri, []).append(row)
     out: dict[str, dict[str, Any]] = {}
-    for uri, rows in held.items():
-        if (served := label_rules.pair_of(rows, scope).served) is not None:
+    # Every address at once: a capped shadow's unknown sets take one read.
+    for uri, served in (await write_labels.served_by(org, held, scope)).items():
+        if served is not None:
             out[uri] = served
             audit_label.note({**served, "org": org, "source_uri": uri})
     return out

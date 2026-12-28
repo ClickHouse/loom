@@ -200,8 +200,9 @@ def _shape(at: str, e: ShapeError, form: Mapping[str, Any] | None = None) -> lis
 
 
 def op_field(i: int, op: Operation, loc: Sequence[int | str]) -> str:
-    """The key the set sent the field at `loc` of its `i`th operation's stored definition
-    under, in the operation's object (`mapped.object_loc`)."""
+    """The path, in the spec the set sent, of the field at `loc` of the `i`th operation's
+    stored definition: under `live_ops[i]`, the key of the operation's object it was read
+    from (`mapped.object_loc`)."""
     names = [p.name for p in op.params]
     return spec_domain.field_path(("live_ops", i, *mapped.object_loc(loc, names)))
 
@@ -232,7 +233,9 @@ def _operation(
     found: list[SpecRefusal] = []
     roles = mapped.item_roles(op)
     columns = {name for name, _ in op.columns}
-    if roles is not None and not {v for v in roles.model_dump().values() if v} <= columns:
+    # An empty role is checked too, as it names no column: only an unset one is left out.
+    named = {v for v in roles.model_dump().values() if v is not None} if roles else set()
+    if not named <= columns:
         found.append(SpecRefusal(f"{at}.item", "shape", "item_roles_not_columns"))
     if op.kind == "get" and not _required_string(op, "id"):
         found.append(SpecRefusal(at, "get_needs_id", op.id))
@@ -301,6 +304,12 @@ def parse_spec(
     return replace(out, digest=spec_digest(spec_domain.canonical(out)))
 
 
+def attested(op: Operation) -> bool:
+    """Whether the approved operation sends POST, which its admin attested only reads: a
+    spec with an unattested one is never stored (`parse_spec`)."""
+    return mapped.sends_post(op.body["live_op"])
+
+
 def spec_input(spec: Spec) -> tuple[Mapping[str, Any], tuple[str, ...]]:
     """The set that gives a stored spec again, which an approval parses against the
     source as it is now: its operations' objects, and the POSTs among them, which a stored
@@ -308,7 +317,7 @@ def spec_input(spec: Spec) -> tuple[Mapping[str, Any], tuple[str, ...]]:
     ops = [spec.operations[i] for i in sorted(spec.operations)]
     return (
         {"live_ops": [op.body["live_op"] for op in ops]},
-        tuple(op.id for op in ops if mapped.sends_post(op.body["live_op"])),
+        tuple(op.id for op in ops if attested(op)),
     )
 
 
@@ -322,6 +331,9 @@ def _golden_code(reply: WorkerLiveOpReply | str, op: Operation) -> str | None:
         return reply if reply in ("denied", "reconnect", "timeout") else "upstream_error"
     if reply.status == "refused" and reply.reason == "mapping_changed":
         return "mapping_changed"
+    if reply.status == "refused" and reply.reason == "param_invalid":
+        # The worker's schema refuses the golden parameters: no retry passes.
+        return "golden_params_invalid"
     if reply.status == "cut_off":
         # The golden parameters ask for more than the operation's byte bound: no retry passes.
         return "cut_off"
@@ -349,7 +361,8 @@ async def check_spec(
     failed and its code (`mapping_changed`, `denied`, `reconnect`, `columns_missing`,
     `cut_off` for an answer past the operation's byte bound, `upstream_error`, `timeout`,
     `no_account`, or `golden_params_invalid` for golden parameters that no longer bind,
-    sending nothing); a worker or profile no longer configured fails its own item."""
+    sending nothing, or that the worker's schema refuses); a worker or profile no longer
+    configured fails its own item."""
     from server.knowledge.app.mcp_worker_read import LiveOpScope, WorkerReadRefused
 
     opts = MappedOptions.model_validate_json(row.engine_json)

@@ -630,6 +630,8 @@ class ScriptedLoom:
             sensitivity=body.get("sensitivity") or "",
         )
         wrote = {name: row[name] for name in ("memory_key", "content_sha256", "status")}
+        # As a server that computes a write's label answers every stored write.
+        wrote["label_checked"] = True
         if review and proposed and HELD_WRITE_SAYS_NOTHING not in self.wrong:
             wrote["advisories"] = [REVIEW_REQUIRED]
         return 200, wrote
