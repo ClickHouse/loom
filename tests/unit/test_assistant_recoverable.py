@@ -336,7 +336,7 @@ def _doc_set_unsupplied() -> dict[str, Any]:
 def test_an_argument_the_op_refuses_comes_back_to_the_model_as_one_call(
     monkeypatch: pytest.MonkeyPatch, tool: str, args: dict[str, Any], refusal: Any, code: str
 ) -> None:
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     answer, events = run_answer(
         monkeypatch,
         "How many refunds were filed?",
@@ -358,7 +358,7 @@ def test_a_statement_the_database_refused_is_corrected_and_its_result_cited(
 ) -> None:
     """The model reads the database's own refusal of a column the table lacks, runs the
     corrected statement, and a citation of that statement verifies."""
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     # Loaded before any statement runs, as `load_secrets` loads it.
     monkeypatch.setattr(analysis, "_setting_names", boundary.SettingNames("SQL_"))
     wrong = "SELECT owner, count() FROM documents GROUP BY owner"

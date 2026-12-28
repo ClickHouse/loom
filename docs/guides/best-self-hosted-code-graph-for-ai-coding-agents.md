@@ -94,12 +94,12 @@ You can also add a repository without a restart, through `code.repo.add` or **Re
 
 ### 3. Connect Claude Code, Codex, or Cursor
 
-Point the client at `/mcp?toolset=coding`. That toolset lists the code operations. A single-user server on the same machine needs no token. [Connect a coding agent](../getting-started/connect-a-coding-agent.md).
+Point the client at `/mcp?toolset=coding&schema_profile=compact`. That toolset lists the code operations. A single-user server on the same machine needs no token. [Connect a coding agent](../getting-started/connect-a-coding-agent.md).
 
 Claude Code, against Loom Lite:
 
 ```bash
-claude mcp add --transport http loom "http://127.0.0.1:7777/mcp?toolset=coding" -s user
+claude mcp add --transport http loom "http://127.0.0.1:7777/mcp?toolset=coding&schema_profile=compact" -s user
 ```
 
 Codex and Cursor use the same URL. Cursor takes it as the MCP entry `url`. On a shared server, install the plugin with the server URL and a writer token, as the connect page shows.

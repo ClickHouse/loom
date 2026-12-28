@@ -632,7 +632,11 @@ marks of a repository document read and the sections that describe a symbol, mas
 before its budget counts them), a citation check's discussion, the passage around
 each quote a correction's citations are served with (cut on both sides), the title,
 description and tags `knowledge.update_metadata` answers with, a draft decision's answer,
-the title of each document `governance.labelled_list` names (a listed row, a cited item, a
+the documents a decision's answers name: those that rest on it (`decision.record`,
+`decision.outcome`, `memory.backlinks`) and the one it was mined from (a search's quote,
+the source of a decision history and of a proposed revision, the review queue's item with
+no turn around a quote of a revision whose text or turn lines spell a hidden value), the
+title of each document `governance.labelled_list` names (a listed row, a cited item, a
 declared write) and a dry run of `governance.declassify` lists, the knowledge entries of a
 stack (`memory.stack`, and a context pack's), the passages a run's reliance record serves
 (`run.reliance`), the items a search links to its hits (`expand.links`: a node by its own
@@ -697,18 +701,21 @@ live leg whose rows cannot be masked reads `unavailable: reach_unverified`. A st
 knowledge entries cannot be masked serves none of them, and `degraded` names
 `memory.stack: knowledge_dropped`; a search whose linked items cannot be masked expands no
 hit, its `links_expand` leg reads `unavailable` and `degraded` names
-`search: links_expand_dropped`. Off a collection a role that cannot be read is no admin's:
-a caller whose check as an admin of the namespace cannot be verified, and a bot, a trusted
-caller or a person audience whose role by its grants cannot be read, read the classes the
-grant maps list and never every class, and a service account whose own grant cannot be
-read takes no role from its creator. A read that masks is then served, with those classes.
-A read that refuses a hidden class (the reads above that mask nothing, a facet filter and
-an original file's download) answers 503 `field_classes_unavailable` where the class is
-hidden only in namespaces read that way, as the request may read it and the call can be
-sent again, and its 403 where a class is hidden in a namespace whose roles were all read.
-No class is written until every live replica masks
-([rolling upgrades](rolling-upgrades.md), rule 777). `loom.read.masked_values` counts what
-was masked, by class and surface.
+`search: links_expand_dropped`; a decision's answers whose documents cannot be masked
+serve no title, topic or turn of them, and `degraded` names the read left out
+(`resting_documents_unread`, `decision_trust: item_facts_unread`,
+`decision_trust: quoted_facts_unread` or `decision_trust: turn_context_unread`). Off a
+collection a role that cannot be read is no admin's: a caller whose check as an admin of
+the namespace cannot be verified, and a bot, a trusted caller or a person audience whose
+role by its grants cannot be read, read the classes the grant maps list and never every
+class, and a service account whose own grant cannot be read takes no role from its
+creator. A read that masks is then served, with those classes. A read that refuses a
+hidden class (the reads above that mask nothing, a facet filter and an original file's
+download) answers 503 `field_classes_unavailable` where the class is hidden only in
+namespaces read that way, as the request may read it and the call can be sent again, and
+its 403 where a class is hidden in a namespace whose roles were all read. No class is
+written until every live replica masks ([rolling upgrades](rolling-upgrades.md), rule
+777). `loom.read.masked_values` counts what was masked, by class and surface.
 
 The stored answer of a keyed write is replayed only to the caller it was built for, whose
 key holds the subject, the pinned end user and each party the call runs through

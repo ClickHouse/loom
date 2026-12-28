@@ -118,6 +118,13 @@ The hook's index lookups are reads it makes on its own: each asks per-item conte
 the hook sends nothing more from that session
 ([per-item content in automatic reads](../features/integrations/claude-code.md#per-item-content-in-automatic-reads)).
 
+The default whole-file threshold is 800 lines. Set `--shunt-max-lines` on
+`loom install` to lower it for a smaller repository. Ranged reads stay local unless
+you set a positive `--shunt-read-cap`. The hook can answer longer ranges when the
+file is unchanged and the index covers the requested lines. The flags save
+`shunt_max_lines` and `shunt_read_cap` in `~/.loom/config.json`.
+`LOOM_SHUNT_MAX_LINES` and `LOOM_SHUNT_READ_CAP` override the saved values.
+
 ## What is recorded
 
 Code lookups, and the paths and line ranges of the local reads and searches the hook
@@ -146,6 +153,17 @@ none. Lines named `client:code-hook:checkout`, `base`, `local-files`,
 checkout, whether it can tell which files are unchanged since the indexed commit, who it
 records as, and the events waiting to be posted. [The agent got a wrong answer from the index](code-hook-wrong-answer.md) says
 what each line means and what to do about it.
+
+The `thresholds` line shows the active limits and their sources. The `local-runs`
+line counts reasons for this checkout among the last 1,000 decisions across
+checkouts. For example, `under_max_lines` means a short read ran locally and
+`hit` means the index answered. The private log under `~/.loom/state` stores a
+checkout identifier and the reason. `LOOM_SHUNT_REPORT=off` stops these writes
+and hides the counts.
+
+When the checkout has no matching remote or index, reads and searches run
+locally. Doctor explains how to add the repository. Claude Code and Codex
+also show this advice once per checkout in each session.
 
 ## Remove the hook
 

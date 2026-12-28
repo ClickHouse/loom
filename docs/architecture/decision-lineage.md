@@ -1185,8 +1185,9 @@ rest on it (`server/knowledge/app/resting_documents.py`): one prefix read of
 source_uri) order; of those, the ones `link_targets.readable` lets the caller know of;
 then their heads (`link_targets.document_heads`, no title or text, following the
 Postgres document authority), which decide the live ones and the count; then the titles
-of the ones listed, at most 20. A listed document the titles read no longer finds is
-named by its source_uri, so the list and the count agree. A readable document past the
+of the ones listed, at most 20, and, where a field class is hidden from the request, the
+item values those titles are masked by. A listed document the titles read no longer finds
+is named by its source_uri, so the list and the count agree. A readable document past the
 first 1,000 is neither listed nor counted. `memory.backlinks` answers the same list for a
 decision key, up to its `limit`.
 

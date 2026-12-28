@@ -5,8 +5,9 @@
 //                       prompt as the goal (run_id = cc-<session_id>, or
 //                       the id the server answers instead); a fork's names
 //                       the run of the session it was made from as
-//                       `parent_run`, so the reads that run recorded are
-//                       this run's too. Under Claude
+//                       `parent_run`, and a resumed session's the run its
+//                       earlier begin answered where that is another id, so
+//                       the reads that run recorded are this run's too. Under Claude
 //                       Code loom-record's hook keeps the begin in the run
 //                       state and its detached process asks it here, so the
 //                       prompt does not wait for the answer.

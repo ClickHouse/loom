@@ -22,9 +22,10 @@ from functools import partial
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Final, cast
 
-from server.auth import reach
+from server.auth import namespace_labels, reach
 from server.core import bm25, cut_deadline, per_item_scope, request_work, scan_slots
 from server.core.background import gather_or_cancel
+from server.core.ch import stops_when_cut
 from server.core.datetimes import to_naive_utc
 from server.core.diagnostics import private_work
 from server.core.errors import error_code
@@ -59,6 +60,7 @@ from server.memory.api.models_context import (
     ContextPackInput,
     ContextPackOutput,
     ContextUseGuidance,
+    KeptCount,
     OutOfDateSlot,
     ScopedEnded,
 )
@@ -72,13 +74,14 @@ from server.memory.api.models_working_memory import WorkingMemoryRenderInput
 from server.memory.app import private_notes
 from server.memory.app.decision_trust import TrustFields, apply_trust, trust_fields
 from server.memory.app.instruction_hide import drop_stated
+from server.memory.app.kept_count import kept_count
 from server.memory.app.provenance import writer_actor
 from server.memory.app.read_receipts import document_item, hit_item, note_row, other_claims
 from server.memory.app.scope_ended import scoped_ended
 from server.memory.app.scratchpad import carried, note_served_blocks
 from server.memory.app.search import taken_up
 from server.memory.app.search.guidance import hit_trust_row
-from server.memory.app.search.payload import _get_call
+from server.memory.app.search.payload import _apply_bodies, _apply_snippets, _get_call
 from server.memory.app.serve_line import (
     OUT_OF_LINE_SLACK,
     UNSETTLED_SLACK,
@@ -145,6 +148,7 @@ from server.memory.domain.evidence_pack import (
 )
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.lineage import DISCUSSION_ORIGINS
+from server.memory.domain.memory_kinds import served_whole
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.provenance import copied_of, names_copied
 from server.memory.domain.quote_turns import turn_labels
@@ -429,6 +433,9 @@ class _PackState:
     # The weekly count of the caller's ended session and branch memories
     # (`ContextPackOutput.scoped_ended`).
     scoped_ended: ScopedEnded | None = None
+    # The count of the caller's kept rows, when the request sent `kept_count`
+    # (`ContextPackOutput.kept`).
+    kept: KeptCount | None = None
     # The read behind the startup slot (`_start_out_of_date`), running beside the
     # sections; None when the pack asked for no slot.
     out_of_date: asyncio.Task[OutOfDateSlot | None] | None = None
@@ -616,8 +623,11 @@ def _vocabulary_dropped(st: _PackState, error: Exception) -> None:
     st.vocabulary_failed = True
 
 
-# How long the startup slot's read may take, when the request's deadline leaves more.
-_SLOT_TIMEOUT_S = 1.5  # not a setting: bounds what the slot adds to a session start
+# How long an optional read of a session start may take (the startup slot's, the count of
+# kept rows), when the request's deadline leaves more.
+# not a setting: the session-start pack sends no deadline, so this keeps either read from
+# holding the primer
+_START_READ_TIMEOUT_S = 1.5
 
 
 def _start_out_of_date(st: _PackState) -> None:
@@ -631,7 +641,7 @@ def _start_out_of_date(st: _PackState) -> None:
     tag = current_request_repo()
     if input.mode != "startup" or not input.attention_slot or not tag:
         return
-    seconds = max(0.0, min(_SLOT_TIMEOUT_S, st.sections_left()))
+    seconds = max(0.0, min(_START_READ_TIMEOUT_S, st.sections_left()))
     read = out_of_date_slot(input.org, input.namespace, repo_tag=f"repo:{tag}")
     st.out_of_date = asyncio.create_task(asyncio.wait_for(read, seconds))
 
@@ -2233,6 +2243,7 @@ def _hit_evidence(
     checks = tuple(check_lines(getattr(h, "check_flags", None) or ()))
     return EvidenceItem(
         citation=_hit_citation(h, home),
+        whole=served_whole(h),
         text=_code_now(h, event or label.startswith(served_label.UPSTREAM_MARK)) + served,
         served_label=label,
         names_lead=replaced_names.lead(h),
@@ -2369,7 +2380,12 @@ def _cut_lines(
     budget, each cut to its share of it; the hits printed; and whether one was left out, also
     when its label filled its share and it has no line."""
     budget = _section_budget(input, name, tokens) - _fence_reserve(name, whole)
-    evidence = cut_to_fit(whole, [_get_call(h, input) for h in hits], char_budget=budget)
+    evidence = cut_to_fit(
+        whole,
+        [_get_call(h, input) for h in hits],
+        char_budget=budget,
+        query=input.query if input.snippet_chars is not None else "",
+    )
     packed = pack_evidence(evidence, char_budget=budget)
     hit_behind = {id(item): h for item, h in zip(evidence, hits, strict=True)}
     printed = [hit_behind[id(item)] for item in packed.kept]
@@ -2382,9 +2398,20 @@ def _standing_only(hits: list[Any]) -> list[Any]:
     return [h for h in hits if not record_kinds.pursuit(getattr(h, "kind_state", None))]
 
 
+async def _pack_snippets(
+    hits: list[Any], search: MemorySearchInput, chars: int | None, *, read_clipped: bool
+) -> None:
+    """Find the matching part of a summary before applying its shorter body limit."""
+    if chars is None or not hits:
+        return
+    request = search.model_copy(update={"snippet_chars": chars, "short_summaries": True})
+    # Home excerpts have already had their dates resolved by the search.
+    await _apply_snippets(hits, request, read_clipped=read_clipped, dates_resolved=read_clipped)
+    _apply_bodies(hits, request)
+
+
 async def _pack_memories(st: _PackState) -> None:
     input = st.input
-    default_section_tokens = st.default_section_tokens
     memories = _runs(st.wanted, input, "memories")
     notes = _wants_private_notes(st)
     if not memories and not (notes and input.query):
@@ -2403,9 +2430,7 @@ async def _pack_memories(st: _PackState) -> None:
     # The block assembler runs inside memory.search, so thread pack's
     # per-section budget down in TOKENS to match it. _section_budget
     # returns chars (tokens*4); convert back.
-    _memories_token_budget = (
-        _section_budget(input, "memories", default_section_tokens.get("memories", 300)) // 4
-    )
+    room = _section_budget(input, "memories", st.default_section_tokens.get("memories", 300))
     others = await _taken_up_scope(st)
     st.asked_taken_up = bool(others)
     # The user SENTINEL ("-") means unset; memory.search reads None as "no filter", so
@@ -2426,10 +2451,10 @@ async def _pack_memories(st: _PackState) -> None:
         exclude_keys=input.exclude_keys,
         auto_touch=False,
         quality_filter=True,  # facts, not junk
-        # The write-time clip whatever the namespace's retrieval defaults set; the pack
-        # budgets tokens itself.
+        # The pack budgets the excerpts itself, independent of namespace defaults.
         bodies="full",
-        short_summaries=True,  # a summary's head, so it leaves the budget to the rest
+        # The assembler charges the summary head even when _pack_snippets cuts it later.
+        short_summaries=input.snippet_chars is None,
         recipe=(
             "quality"
             if input.mode == "debug"
@@ -2444,7 +2469,7 @@ async def _pack_memories(st: _PackState) -> None:
         # Unset, the search follows the deployment's default scope.
         namespace_scope="taken_up" if others else None,
     )
-    search_input._context_pack_block_tokens = int(_memories_token_budget)
+    search_input._context_pack_block_tokens = room // 4
     search_input._reader_session_id = named(input.session_id)
     # A pack runs on every chat turn: its read costs embeddings and ClickHouse reads,
     # and no LLM call in any mode, while the recipe keeps its recall width, less the
@@ -2469,6 +2494,13 @@ async def _pack_memories(st: _PackState) -> None:
     )
     with scope:
         out = await handle_memory_search(search_input)
+    # Reading another body after the side searches finish would bypass their deadline.
+    await _pack_snippets(
+        [*out.private_results, *out.taken_up_results],
+        search_input,
+        input.snippet_chars,
+        read_clipped=False,
+    )
     _put_private_hits(st, out)
     if not memories:
         return
@@ -2505,12 +2537,18 @@ async def _pack_memories(st: _PackState) -> None:
                 for h in hits
                 if not (getattr(h, "governed", None) and _governed_names(h) & plan.shadow)
             ]
+    decision_hits = []
     if input.include_decisions and st.wanted("decisions"):
         decision_hits = [h for h in hits if str(getattr(h, "memory_type", "") or "") == "decision"]
         if decision_hits:
             dec_ids = {id(h) for h in decision_hits}
             hits = [h for h in hits if id(h) not in dec_ids]
-            await _pack_decisions_from_hits(st, decision_hits, actors, out)
+    # Read past the clip only for the rows the section kept. Decisions need their
+    # stored statement intact until the pack has matched it to its record.
+    await _pack_snippets(hits, search_input, input.snippet_chars, read_clipped=True)
+    # A deadline during the body read must leave both sections unpublished.
+    if decision_hits:
+        await _pack_decisions_from_hits(st, decision_hits, actors, out)
     # Put whatever the home search found: a taken-up row is the answer exactly when
     # the pack's own namespace has none. No await from here to the `memories` put, so
     # a deadline that stops this section leaves the taken-up one out with it.
@@ -2563,11 +2601,22 @@ def _put_memories(
             changed_in=session_change.changed_in(tags_of[id(h)]),
         )
         section.add(item, h)
-    lines = section.with_other_claims()
     room = _section_budget(input, "memories", st.default_section_tokens.get("memories", 300))
-    room -= _fence_reserve("memories", lines)
+    if input.snippet_chars is not None:
+        overhead = len(DATA_NOTE) + len("\n\n<memories>\n\n</memories>")
+        room = min(room, input.token_budget * 4 - overhead)
     if hidden:
         room -= len(hidden) + 1  # the lines and their newline lead the section
+    if input.snippet_chars is not None:
+        # Fit before attaching dispute labels and recording receipts by item identity.
+        section.items = cut_to_fit(
+            section.items,
+            [""] * len(hits),
+            char_budget=room - _fence_reserve("memories", section.items),
+            query=input.query,
+        )
+    lines = section.with_other_claims()
+    room -= _fence_reserve("memories", lines)
     packed = pack_evidence(
         lines,
         char_budget=room,
@@ -2600,7 +2649,8 @@ def _put_memories(
         extra_chars=packed.names_chars,
         extra_meta={
             "evidence_groups": packed.groups,
-            "evidence_truncated": packed.truncated,
+            "evidence_truncated": packed.truncated
+            or (input.snippet_chars is not None and any(not i.text for i in section.items)),
             "abstain": out.abstain,
             "abstain_reason": out.abstain_reason,
             "retrieval_confidence": out.retrieval_confidence,
@@ -3049,6 +3099,32 @@ async def _pack_scoped_ended(st: _PackState) -> None:
         st.scoped_ended = await scoped_ended(input.org, input.namespace, since)
 
 
+# The count of the caller's kept rows runs beside the sections too, under this name; it is
+# no section and renders nothing. The pack waits for it as for a section, for at most
+# `_START_READ_TIMEOUT_S`.
+_KEPT = "kept"
+
+
+async def _pack_kept(st: _PackState) -> None:
+    """The count of the caller's kept rows a pack that sends `kept_count` answers. One that
+    fails is noted and leaves no count, as one the deadline cuts does, and none is named in
+    the pack's cut. One that runs past `_START_READ_TIMEOUT_S` or a bound on the label sets
+    it reads or their items does so again at each of the person's session starts: it is
+    noted all the same, and logged at debug rather than warned of each time. ClickHouse
+    stops the count's reads when the pack stops waiting for them."""
+    try:
+        with stops_when_cut():
+            async with asyncio.timeout(_START_READ_TIMEOUT_S):
+                st.kept = await kept_count(st.input.org)
+    except TimeoutError:
+        past = f"ran past {_START_READ_TIMEOUT_S}s"
+        degradations.partial("context.pack", f"{_KEPT}_dropped", past)
+        log.debug("context.pack: kept count %s", past)
+    except namespace_labels.LabelSetsPastBound as error:
+        degradations.partial("context.pack", f"{_KEPT}_dropped", error)
+        log.debug("context.pack: kept count refused: %s", error)
+
+
 # The sections a pack runs, in `_section_work`'s order: the order of its coverage legs. No
 # leg names `private_notes`: every caller's pack would say something of them.
 _PACK_SECTIONS: tuple[str, ...] = (
@@ -3112,6 +3188,8 @@ async def _gather_sections(
     }
     if not input.reviewed_only:
         sections[_SCOPED_ENDED] = _as_listing(_pack_scoped_ended(st))
+    if input.kept_count:
+        sections[_KEPT] = _optional_section(_KEPT, _as_listing(_pack_kept(st)))
     # A pack that runs no other section waits for the advisory ones like any section. A
     # section whose scope already failed (`st.failed`) returns at once and does not count.
     runs_others = any(
@@ -3124,7 +3202,9 @@ async def _gather_sections(
     if timed_out:
         # an unfinished count leaves no section out: the pack answers no count. Nor do the
         # private notes, whose read runs, and is cut, for a caller who has none too.
-        st.cut.extend(name for name in stopped if name not in (_SCOPED_ENDED, _PRIVATE_NOTES))
+        st.cut.extend(
+            name for name in stopped if name not in (_SCOPED_ENDED, _KEPT, _PRIVATE_NOTES)
+        )
         # the decisions section is written from the memories section's hits
         if "memories" in st.cut and input.include_decisions and st.wanted("decisions"):
             st.cut.append("decisions")
@@ -3206,6 +3286,7 @@ def _clone_pack(prefix: _PackState) -> _PackState:
         cut=list(prefix.cut),
         not_ready=list(prefix.not_ready),
         scoped_ended=prefix.scoped_ended,
+        kept=prefix.kept,
         # the resolved value only: no render waits for the read
         out_of_date_slot=prefix.out_of_date_slot,
         failed=dict(prefix.failed),
@@ -3460,6 +3541,7 @@ def _render_checked_pack(
             f"deadline {input.deadline_ms} ms: {', '.join(st.cut)} not finished" if st.cut else ""
         ),
         scoped_ended=st.scoped_ended,
+        kept=st.kept,
         out_of_date=st.out_of_date_slot,
         coverage=_pack_coverage(st, empty=section_count == 0),
         vocabulary_manifest=st.vocabulary.manifest if st.vocabulary is not None else None,

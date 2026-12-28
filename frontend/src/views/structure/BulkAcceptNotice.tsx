@@ -1,8 +1,8 @@
 import { useState } from "react";
-import { Button } from "@clickhouse/click-ui/Button";
 import { isOrgScope, type OntologyEntry, scopeWords, starterOf } from "../../api/structure";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { Alert, Unavailable } from "../../components/ui";
+import { BusyButton } from "../../components/ui/BusyButton";
 import { docsCount, docsText } from "../../lib/docsText";
 import { andList } from "../../lib/format";
 import { applyTerms } from "../../lib/ontologyRefusals";
@@ -30,12 +30,14 @@ export function pendingByStarter(
  * listing them, it accepts in one apply that keeps each term's source (`applyTerms`), so
  * every row still reads "From starter engineering@1". At the org scope that confirm is the
  * org plan's reach ("Accept 13 terms from engineering@1 for 14 namespaces?"), asked between
- * the plan and the apply. Only a term the fresh export still
- * holds as pending is accepted: one another admin accepted, rejected or retired after the
- * list was read plans `same` and stays as they left it, as `loom ontology accept --source`
- * leaves it. A viewer's Accept all is unavailable with the apply op's role reason. The page
- * says the outcome: `onAccepted` with the toast's sentence, which counts the terms written,
- * `onFailed` with the failure.
+ * the plan and the apply; `onChecking` is told when the export and plan of that reach start
+ * and end, for the page to say "Checking reach…", while Accept all keeps the focus, busy.
+ * Only a term the fresh export still holds as pending is accepted: one another admin
+ * accepted, rejected or retired after the list was read plans `same` and stays as they left
+ * it, as `loom ontology accept --source` leaves it. A viewer's Accept all is unavailable
+ * with the apply op's role reason. The page says the outcome: `onAccepted` with the toast's
+ * sentence, which counts the terms written, `onFailed` with the failure: a failed export or
+ * plan as `PlanUnread`, since only those reads were sent.
  */
 export function BulkAcceptNotice({
   scope,
@@ -43,6 +45,7 @@ export function BulkAcceptNotice({
   applyReason,
   onAccepted,
   onFailed,
+  onChecking,
 }: {
   scope: { org: string; namespace: string };
   entries: readonly OntologyEntry[];
@@ -50,6 +53,7 @@ export function BulkAcceptNotice({
   applyReason: string | null;
   onAccepted: (said: string) => void;
   onFailed: (err: unknown, starter: string) => void;
+  onChecking: (on: boolean) => void;
 }) {
   const [busy, setBusy] = useState<string | null>(null);
   const orgScope = isOrgScope(scope);
@@ -66,13 +70,19 @@ export function BulkAcceptNotice({
       }));
     if (!ok) return;
     setBusy(starter);
+    if (orgScope) onChecking(true);
     try {
       const keys = terms.map(({ kind, name }) => ({ kind, name }));
       const answer = await applyTerms(
         scope,
         keys,
         (t) => (t.status === "pending" ? { ...t, status: "accepted" } : t),
-        orgScope ? (plan) => confirmBulkReach(starter, terms.length, plan.reach) : undefined,
+        orgScope
+          ? (plan) => {
+              onChecking(false);
+              return confirmBulkReach(starter, terms.length, plan.reach);
+            }
+          : undefined,
       );
       if (!answer) return;
       const { written } = answer.applied;
@@ -84,6 +94,7 @@ export function BulkAcceptNotice({
     } catch (err) {
       onFailed(err, starter);
     } finally {
+      if (orgScope) onChecking(false);
       setBusy(null);
     }
   };
@@ -93,16 +104,18 @@ export function BulkAcceptNotice({
         <div key={starter} className="mt-2 flex flex-wrap items-center gap-2">
           <Alert role="status" state="info" text={docsCount("ui.structure.bulk.pending", terms.length, { starter })} />
           <Unavailable reason={applyReason}>
-            <Button
+            {/* Busy, not disabled, while it runs: the focus stays on it, and a Cancel of the
+                reach confirm gives it back there. */}
+            <BusyButton
               type="secondary"
               htmlType="button"
-              loading={busy === starter}
+              busy={busy === starter}
               onClick={() => {
                 if (busy === null) void accept(starter, terms);
               }}
             >
               {docsCount("ui.structure.bulk.accept", terms.length, { starter })}
-            </Button>
+            </BusyButton>
           </Unavailable>
         </div>
       ))}
