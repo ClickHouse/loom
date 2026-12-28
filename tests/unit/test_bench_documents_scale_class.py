@@ -23,7 +23,13 @@ from bench import documents_scale as ds
 from bench import documents_scale_class as dsc
 from bench import documents_scale_corpus as cf
 from bench import documents_scale_load as dsl
-from server.core.vectors.index.classes import VECTOR_CLASSES, VECTOR_COLUMNS, Excluded, columns_of
+from bench._gate import Verdict
+from server.core.vectors.index.classes import (
+    VECTOR_CLASSES,
+    VECTOR_COLUMNS,
+    Excluded,
+    scanned_columns,
+)
 from server.core.vectors.search_settings import shortlist_multiplier_at
 from server.settings import Settings, settings
 from server.settings._live import is_live
@@ -236,13 +242,13 @@ def test_a_run_that_does_not_admit_marks_every_row_not_evidence(
     assert run.result["legs"]["graph"]["documents"]["reason"] == f"measured; {dsc.NOT_EVIDENCE}"
 
 
-def test_a_leg_the_server_lacks_is_withheld_naming_what_is_missing() -> None:
+def test_a_leg_the_run_does_not_measure_is_withheld_naming_it() -> None:
     run = _run()
     assert dsc.run_legs(run, ["ivf", "concurrency"], admitted=True) == "withheld"
     legs = run.result["legs"]
-    assert legs["ivf"]["leg"]["reason"] == f"not built: {dsc.NO_IVF}"
+    assert legs["ivf"]["leg"]["reason"] == dsc.NO_IVF
     assert legs["concurrency"]["leg"]["reason"] == (
-        f"not built: the server has no setting {dsc.CONCURRENT_SETTING}"
+        f"the class run does not measure {dsc.CONCURRENT_SETTING}"
     )
 
 
@@ -280,11 +286,19 @@ def test_one_probe_under_the_floor_fails_the_probe_rule() -> None:
     assert dsc.choose_cell([_cell(10, 1.0, probes)]) is None
 
 
-@pytest.mark.parametrize("cls", ["memory", "documents"])
-def test_a_class_with_no_passing_cell_plans_its_default_method_exact(cls: Any) -> None:
-    out, measured = dsc.grid_outcome(cls, [_cell(10, 1.0, (0.5,) * 10)], "rabitq")
+def test_a_class_with_no_passing_cell_plans_its_default_method_exact() -> None:
+    out, measured = dsc.grid_outcome("memory", [_cell(10, 1.0, (0.5,) * 10)], "rabitq")
     assert out["verdict"] == "fail"
-    assert measured == [dsc.Measured(f"vector_method_default_{cls}", "exact", "codes-grid")]
+    assert measured == [dsc.Measured("vector_method_default_memory", "exact", "codes-grid")]
+
+
+def test_documents_with_no_passing_cell_plan_the_graph_fallback_exact_too() -> None:
+    out, measured = dsc.grid_outcome("documents", [_cell(10, 1.0, (0.5,) * 10)], "rabitq")
+    assert out["verdict"] == "fail" and "graph fallbacks read exact" in out["reason"]
+    assert measured == [
+        dsc.Measured("vector_method_default_documents", "exact", "codes-grid"),
+        dsc.Measured("vector_graph_fallback", "exact", "codes-grid"),
+    ]
 
 
 def test_a_grid_with_no_cell_of_the_live_codec_stores_nothing() -> None:
@@ -616,8 +630,40 @@ def test_the_comparison_with_the_scan_is_withheld_at_class_10m() -> None:
     rows: dict[str, Any] = {}
     dsc.ivf_vs_scan(run, rows.__setitem__)
     assert rows == {"comparison": dsc.row("withheld", "runs at class 100m only")}
-    with pytest.raises(dsc.NotBuilt, match="no probe-list"):
+    with pytest.raises(dsc.Withheld, match="does not measure the probe-list"):
         dsc.ivf_vs_scan(_run(cls="100m"), rows.__setitem__)
+
+
+@pytest.mark.parametrize(
+    ("got", "verdict", "reason"),
+    [
+        ({"copy_rows": 5, "misses": []}, "pass", "the vector bytes hold their bars"),
+        (
+            {"copy_rows": 5, "misses": ["a is over 1", "b is over 2"]},
+            "fail",
+            "a is over 1; b is over 2",
+        ),
+    ],
+)
+def test_the_stored_bytes_row_is_the_documents_legs_judged(
+    monkeypatch: pytest.MonkeyPatch, got: dict[str, Any], verdict: Verdict, reason: str
+) -> None:
+    monkeypatch.setattr(ds, "stored_bytes", lambda _docs, _keep: dict(got))
+    run = _run()
+    run.load = dsl.LoadRun(object(), {}, [])  # type: ignore[arg-type]
+    rows: dict[str, Any] = {}
+    dsc.stored_bytes(run, rows.__setitem__)
+    assert rows == {"documents": dsc.row(verdict, reason, copy_rows=5)}
+
+
+def test_a_store_with_no_copy_row_withholds_the_stored_bytes_leg(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ds, "stored_bytes", lambda _docs, _keep: {"not_built": "no copy row"})
+    run = _run()
+    run.load = dsl.LoadRun(object(), {}, [])  # type: ignore[arg-type]
+    with pytest.raises(dsc.NotBuilt, match="not built: no copy row"):
+        dsc.stored_bytes(run, lambda _n, _r: pytest.fail("a row was put"))
 
 
 # --- statements ---------------------------------------------------------------------------
@@ -660,6 +706,7 @@ def test_every_setting_the_run_writes_is_live() -> None:
             for scan in ("codes", "exact")
             for c in VECTOR_CLASSES
         ),
+        "vector_graph_fallback",
         "vector_hnsw_ef_search",
         "vector_hnsw_rescore_multiplier",
         "vector_index_part_budget",
@@ -873,14 +920,15 @@ def _columns(table: str) -> set[str]:
     return set(re.findall(r"^\s+`(\w+)`", found.group(1), re.M))
 
 
-def test_the_scope_loaders_cover_every_vector_class_by_its_base_column() -> None:
+def test_the_scope_loaders_cover_every_vector_class_by_the_column_its_scan_reads() -> None:
     classes = {c for c in VECTOR_COLUMNS.values() if not isinstance(c, Excluded)}
     assert classes == set(cf.SCOPE_LOADERS) == set(VECTOR_CLASSES)
     for cls, loader in cf.SCOPE_LOADERS.items():
-        assert (loader.table, loader.column) == columns_of(cls)[0]  # type: ignore[arg-type]
+        assert (loader.table, loader.column) == scanned_columns(cls)[0]  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("cls", sorted(cf.SCOPE_LOADERS))
+# Documents go in through the documents harness's loader, which writes each chunk's copy row.
+@pytest.mark.parametrize("cls", sorted(set(cf.SCOPE_LOADERS) - {"documents"}))
 def test_each_loader_writes_columns_its_table_has(cls: str) -> None:
     loader = cf.SCOPE_LOADERS[cls]
     held = _columns(loader.table)
@@ -1028,14 +1076,19 @@ def test_a_worker_status_that_cannot_be_read_names_no_stall(
     assert dsc.worker_idle(_run(), dsc.GRAPH_BUILDER) == ""
 
 
+def _status(serving: str, phase: str, **scope: Any) -> dict[str, Any]:
+    """A vector search status answer whose documents scope serves `serving` in `phase`."""
+    listed = {"scope": "", "configured": "hnsw", "serving": serving, "phase": phase, **scope}
+    other = {"vector_class": "memory", "scopes": [{"scope": "", "phase": "ready"}]}
+    return {"classes": [other, {"vector_class": "documents", "scopes": [listed]}]}
+
+
 def test_a_graph_no_worker_builds_is_withheld_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
     def handle(request: httpx.Request) -> httpx.Response:
         path = request.url.path
         if path == "/v1/admin/workers.status":
             return httpx.Response(200, json={"workers": {dsc.GRAPH_BUILDER: {"state": "stalled"}}})
-        if path == "/v1/knowledge.vector_search_status":
-            return httpx.Response(200, json={"state": "building", "serving": False})
-        return httpx.Response(200, json={"refusal": "", "state": "building"})
+        return httpx.Response(200, json=_status("codes_first", "building"))
 
     transport = httpx.MockTransport(handle)
     monkeypatch.setattr(
@@ -1045,6 +1098,35 @@ def test_a_graph_no_worker_builds_is_withheld_at_once(monkeypatch: pytest.Monkey
     )
     monkeypatch.setattr(time, "sleep", lambda _s: pytest.fail("waited for no worker"))
     with pytest.raises(dsc.NotBuilt, match=f"the {dsc.GRAPH_BUILDER} worker is stalled"):
+        dsc.set_method(_run(), "class-documents-3000000", "hnsw")
+
+
+def test_a_graph_is_waited_for_until_its_scope_serves_it_ready(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    statuses = iter(
+        [_status("codes_first", "building"), _status("hnsw", "warming"), _status("hnsw", "ready")]
+    )
+
+    def handle(path: str, body: dict[str, Any]) -> httpx.Response:
+        if path == "/v1/knowledge.vector_search_status":
+            assert body["vector_class"] == "documents"
+            return httpx.Response(200, json=next(statuses, None) or pytest.fail("polled on"))
+        if path == "/v1/admin/workers.status":
+            return httpx.Response(200, json={"workers": {dsc.GRAPH_BUILDER: {"state": "healthy"}}})
+        return httpx.Response(200, json=_status("codes_first", "queued"))
+
+    _serve(monkeypatch, handle)
+    got = dsc.set_method(_run(), "class-documents-3000000", "hnsw")
+    assert (got["serving"], got["phase"]) == ("hnsw", "ready")
+
+
+def test_a_failed_graph_build_is_withheld_naming_its_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    failed = _status("codes_first", "failed", reason="recall_check_failed")
+    _serve(monkeypatch, lambda _p, _b: httpx.Response(200, json=failed))
+    with pytest.raises(dsc.NotBuilt, match="phase failed, reason recall_check_failed"):
         dsc.set_method(_run(), "class-documents-3000000", "hnsw")
 
 
@@ -1205,8 +1287,13 @@ def test_a_write_that_cannot_reach_the_server_is_counted(monkeypatch: pytest.Mon
 
 
 def test_the_scan_is_set_with_no_dry_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A dry run's refusal is the one a graph would be refused with.
-    sent = _serve(monkeypatch, lambda _p, _b: httpx.Response(200, json={"refusal": "over budget"}))
+    # A dry run is refused as the set of a graph would be.
+    sent = _serve(
+        monkeypatch,
+        lambda _p, body: httpx.Response(
+            409 if body.get("dry_run") else 200, json={"detail": "over budget"}
+        ),
+    )
     dsc.set_method(_run(), "ns", dsc.SCAN)
     assert sent == [
         ("/v1/knowledge.vector_search_set", {"org": ds.ORG, "namespace": "ns", "method": dsc.SCAN})

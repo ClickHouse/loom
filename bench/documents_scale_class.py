@@ -27,8 +27,8 @@ The legs (`LEGS`), each a row per class or per measurement with a verdict:
   scan of the scope's live rows, read once a class. A cell passes at a mean recall@10 of
   0.99 with no probe under 0.95; the chosen cell is the passing one of least median CPU.
   It stores `vector_codes_first_multiplier_<class>`; a class with no passing cell plans
-  its default method `exact`. The codec is fixed when a table is created, so it is
-  reported only.
+  its default method `exact`, and documents `vector_graph_fallback` `exact` too. The
+  codec is fixed when a table is created, so it is reported only.
 - `thresholds`: a ladder of scopes per class, each searched 300 times at 4 a second
   beside the load mix, once by the class's codes-first statement and once by its exact
   statement, up to the first rung past both targets once three are held; straight lines
@@ -42,8 +42,9 @@ The legs (`LEGS`), each a row per class or per measurement with a verdict:
   documents graph's recall and cost over `vector_hnsw_ef_search` x
   `vector_hnsw_rescore_multiplier` (stored: the smallest `ef`, then the smallest rescore
   multiplier, that meets the probe rule), the cold-load time, the merge-rebuild CPU and
-  the parts a scope's graph takes.
-- `ivf`: withheld as not built: the server serves no probe-list method.
+  the parts a scope's graph takes. Every other class's row is withheld: the sweep
+  searches documents alone.
+- `ivf`: withheld: the run does not measure the probe-list method.
 - `part-budget`: the planning and restart-load time of a scratch graph table at 500 to
   5,000 parts; stores the most parts planned within 25 ms and attached within 60 s as
   `vector_index_part_budget`.
@@ -53,12 +54,12 @@ The legs (`LEGS`), each a row per class or per measurement with a verdict:
   scope on its graph, beside the mix, over `vector_filter_postfilter_min_share` x
   `vector_filter_fetch_multiplier`; no graph statement may ask for more than
   `vector_index_candidate_ceiling` rows.
-- `concurrency`: withheld as not built: the server has no
+- `concurrency`: withheld: the run does not measure
   `vector_scan_concurrent_read_min_rows`.
 - `scoped`: each scoped class at ten times its largest scope, beside the mix, against
   its latency and CPU bars, and the memory write's statements against the conflict bar.
-- `ivf-vs-scan`: at class `100m` only, and withheld as not built there, as `ivf` is.
-- `stored-bytes`: the documents harness's leg of that name, when this checkout has it.
+- `ivf-vs-scan`: at class `100m` only, and withheld there, as `ivf` is.
+- `stored-bytes`: the documents harness's leg of that name, on the load mix's store.
 
 The graph legs read each answer's `vector_methods` and `vector_index_skipped`: a search
 the graph did not rank measured the scan, and withholds the sweep or rung it belongs to
@@ -123,13 +124,13 @@ from bench.documents_scale_remedy import probe_recalls
 from bench.scale_load import (
     BASE_TS,
     EMBED_MODEL,
-    _env,
     _pct,
     _save,
     bar_verdict,
     ch_client,
     ch_kwargs,
     flush_logs,
+    harness_env,
     op_reads,
     open_loop_at,
     rate_shortfall,
@@ -268,7 +269,7 @@ MAX_IN_FLIGHT: Final = 128
 SPEND_CAP: Final = "spend cap reached"
 NOT_EVIDENCE: Final = "not evidence"
 ADMISSION: Final = "a class run for admission needs a listed corpus with real vectors"
-NO_IVF: Final = "the server serves no probe-list (ivf) method"
+NO_IVF: Final = "the class run does not measure the probe-list (ivf) method"
 
 
 class SetupRefused(Exception):
@@ -436,9 +437,10 @@ def grid_outcome(
     cls: VectorClass, cells: Sequence[GridCell], live_codec: str
 ) -> tuple[Row, list[Measured]]:
     """The class's grid row and what it stores: the chosen cell's multiplier, or with no
-    passing cell the class's default method `exact`. A chosen cell on a codec other than
-    the live table's is information: the codec is fixed when a table is created. With no
-    cell of the live codec measured, nothing is stored."""
+    passing cell the class's default method `exact`, and for documents the graph's
+    fallback `exact` too. A chosen cell on a codec other than the live table's is
+    information: the codec is fixed when a table is created. With no cell of the live
+    codec measured, nothing is stored."""
     live = [c for c in cells if c.codec == live_codec]
     if not live:
         raise NotBuilt(f"no cell of the live codec {live_codec} was measured")
@@ -453,18 +455,17 @@ def grid_outcome(
     )
     if chosen is None:
         best = min(cells, key=lambda c: (-c.recall.mean, c.cpu_ms), default=None)
-        name = f"vector_method_default_{cls}"
+        planned = [Measured(f"vector_method_default_{cls}", "exact", "codes-grid")]
         reason = "no cell meets the recall rules: the class reads exact until an admin acts"
         if cls == "documents":
+            # A graph that cannot serve a search reads its fallback, the coded copy by default.
+            planned.append(Measured("vector_graph_fallback", "exact", "codes-grid"))
             reason = (
-                "no cell meets the recall rules: namespaces with no method read exact until an "
-                "admin acts; a graph's fallback still reads the codes scan"
+                "no cell meets the recall rules: namespaces with no method and graph fallbacks "
+                "read exact until an admin acts"
             )
         figures = {"best": best.figures() if best else None}
-        return (
-            row("fail", reason, codec=codec, cells=shown, **figures, **other),
-            [Measured(name, "exact", "codes-grid")],
-        )
+        return row("fail", reason, codec=codec, cells=shown, **figures, **other), planned
     measured = Measured(f"vector_codes_first_multiplier_{cls}", chosen.multiplier, "codes-grid")
     return (
         row(
@@ -1286,11 +1287,20 @@ def worker_idle(run: ClassRun, name: str, *, grace_s: float = 0.0) -> str:
     )
 
 
+def scope_status(answer: Mapping[str, Any]) -> dict[str, Any]:
+    """The documents class's whole-namespace scope of a `knowledge.vector_search_status`
+    or `knowledge.vector_search_set` answer; {} when it lists none."""
+    for listed in answer.get("classes") or ():
+        if listed.get("vector_class") == "documents":
+            return next((dict(s) for s in listed.get("scopes") or () if s.get("scope") == ""), {})
+    return {}
+
+
 def set_method(run: ClassRun, namespace: str, method: str) -> dict[str, Any]:
     """Set the documents namespace's method, a graph after its dry run, and wait until it
-    serves (at once for the scan); NotBuilt when the server refuses it, or no worker
-    builds it. A dry run's `refusal` is the one a graph would be refused with: the scan is
-    never refused, so it takes none."""
+    serves (at once for the scan): the scope's status. NotBuilt when the server refuses
+    it, or no worker builds it. A dry run is refused as the set would be, by an answer
+    other than 200: the scan is never refused, so it takes none."""
     scope = {"org": ds.ORG, "namespace": namespace}
     with run.http() as http:
         if method != SCAN:
@@ -1298,24 +1308,29 @@ def set_method(run: ClassRun, namespace: str, method: str) -> dict[str, Any]:
                 "/v1/knowledge.vector_search_set",
                 json={**scope, "method": method, "dry_run": True},
             )
-            refusal = _server_says(dry) if dry.status_code != 200 else dry.json().get("refusal")
-            if refusal:
-                raise NotBuilt(f"{method} on {namespace}: {refusal}")
+            if dry.status_code != 200:
+                raise NotBuilt(f"{method} on {namespace}: {_server_says(dry)}")
         r = http.post("/v1/knowledge.vector_search_set", json={**scope, "method": method})
         if r.status_code != 200:
             raise NotBuilt(f"{method} on {namespace} answered {r.status_code}: {_server_says(r)}")
         if method == SCAN:
-            return dict(r.json())
+            return scope_status(r.json())
         builder = BUILDERS.get(method)
         waited = 0.0
         while True:
-            status = http.post("/v1/knowledge.vector_search_status", json=scope).json()
-            if status.get("serving") and status.get("state") == "ready":
-                return dict(status)
-            if waited >= run.index_wait_s or status.get("state") == "failed":
+            status = scope_status(
+                http.post(
+                    "/v1/knowledge.vector_search_status",
+                    json={**scope, "vector_class": "documents"},
+                ).json()
+            )
+            phase = status.get("phase")
+            if status.get("serving") == method and phase == "ready":
+                return status
+            if waited >= run.index_wait_s or phase == "failed":
                 raise NotBuilt(
                     f"{namespace}'s {method} did not serve within {waited:,.0f} s "
-                    f"(state {status.get('state')}, reason {status.get('reason') or '-'})"
+                    f"(phase {phase}, reason {status.get('reason') or '-'})"
                 )
             if builder and (
                 idle := worker_idle(run, builder, grace_s=BUILDER_FIRST_PASS_S - waited)
@@ -1529,12 +1544,13 @@ def graph_copy(run: ClassRun, q: str, rows: int, parts: int, namespace: str) -> 
     part, as a graph table is written."""
     name = f"hnsw_{q}"
     partition = f"id % {parts}" if parts > 1 else ""
+    source = cf.SCOPE_LOADERS["documents"]
     table = run.scratch.create(name, vlb.ddl(f"{BENCH_DB}.{name}", run.dim, q, partition))
     try:
         run.ch.command(
             f"INSERT INTO {table} SELECT toUInt32(rowNumberInAllBlocks()), embedding FROM ("
-            "SELECT CAST(embedding AS Array(BFloat16)) AS embedding FROM loom.chunks "
-            "WHERE org = {org:String} AND namespace = {ns:String} "
+            f"SELECT CAST({source.column} AS Array(BFloat16)) AS embedding "
+            f"FROM loom.{source.table} WHERE org = {{org:String}} AND namespace = {{ns:String}} "
             "AND embedding_model = {em:String} LIMIT {rows:UInt64})",
             parameters={"org": ds.ORG, "ns": namespace, "em": run.corpus.model, "rows": rows},
             settings={**INDEX_INSERT_SETTINGS, "max_insert_threads": 2},
@@ -1707,12 +1723,12 @@ def graph(run: ClassRun, put: Put) -> None:
     except WITHHOLDS as e:
         put("documents", row("withheld", str(e)))
     for cls in VECTOR_CLASSES[1:]:
-        put(cls, row("withheld", f"not built: no op sets a {cls} scope's method in this build"))
+        put(cls, row("withheld", "the graph sweep searches documents alone"))
     put("quantization", declared_quantizations(run))
 
 
 def ivf(_run: ClassRun, _put: Put) -> None:
-    raise NotBuilt(NO_IVF)
+    raise Withheld(NO_IVF)
 
 
 def planning_ms(run: ClassRun, table: str, parts: int) -> float:
@@ -1960,7 +1976,7 @@ def metadata_filter(run: ClassRun, put: Put) -> None:
 
 
 def concurrency(_run: ClassRun, _put: Put) -> None:
-    raise NotBuilt(f"the server has no setting {CONCURRENT_SETTING}")
+    raise Withheld(f"the class run does not measure {CONCURRENT_SETTING}")
 
 
 def report_entry(run: ClassRun, cls: VectorClass, namespace: str) -> dict[str, Any] | None:
@@ -2031,8 +2047,8 @@ def scoped_class(run: ClassRun, cls: VectorClass) -> Row:
     recommended = (report_entry(run, cls, namespace) or {}).get("recommended") or []
     if recommended:
         method = (
-            f"the report recommends {recommended[0]}; no op sets a {cls} scope's method in "
-            "this build: the class default serves"
+            f"the report recommends {recommended[0]}; the leg sets no method: the class "
+            "default serves"
         )
     elif idle := worker_idle(run, THRESHOLD_WATCH):
         method = f"no threshold report: {idle}; the class default serves"
@@ -2085,15 +2101,21 @@ def ivf_vs_scan(run: ClassRun, put: Put) -> None:
     if run.cls != "100m":
         put("comparison", row("withheld", "runs at class 100m only"))
         return
-    raise NotBuilt(NO_IVF)
+    raise Withheld(NO_IVF)
 
 
 def stored_bytes(run: ClassRun, put: Put) -> None:
-    leg = ds.SPECIAL.get("stored-bytes")
-    if leg is None:
-        raise NotBuilt("this checkout has no stored-bytes leg")
+    """The documents harness's `stored-bytes` leg on the load mix's store, as a row: a
+    miss fails it, and a store with no copy row withholds it."""
     assert run.load is not None, "the run attaches the load mix for every leg of MIXED"
-    put("documents", leg(run.load.docs, lambda _row: None))
+    got = ds.stored_bytes(run.load.docs, lambda _row: None)
+    if "not_built" in got:
+        raise NotBuilt(got["not_built"])
+    misses = got.pop("misses")
+    if misses:
+        put("documents", row("fail", "; ".join(misses), **got))
+        return
+    put("documents", row("pass", "the vector bytes hold their bars", **got))
 
 
 # Each leg's measurement, in the order `LEGS` runs them.
@@ -2241,7 +2263,7 @@ def run_class(args: argparse.Namespace) -> int:
         return 3
     if corpus is None:
         raise SetupRefused(refusal)
-    env = _env(args.env)
+    env = harness_env(args.env)
     base_url = args.base_url or env.get("LOOM_BASE_URL", "")
     if not base_url:
         raise SetupRefused("no server: pass --base-url or set LOOM_BASE_URL")

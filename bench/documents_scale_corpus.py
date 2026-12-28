@@ -233,10 +233,10 @@ class ScopeRefused(Exception):
 
 @dataclass(frozen=True)
 class ScopeLoader:
-    """How a scope of one vector class is written from a staged corpus: the class's base
-    table and vector column, the SQL of each column the load sets beside `org`,
-    `namespace`, `embedding_model` and `embedding_dim` (over the corpus row's number `r`
-    and `text`, and the scope's `{agent:String}`), and the SQL of a row's key as text,
+    """How a scope of one vector class is written from a staged corpus: the table and
+    vector column a scan of the class reads, the SQL of each column the load sets beside
+    `org`, `namespace`, `embedding_model` and `embedding_dim` (over the corpus row's number
+    `r` and `text`, and the scope's `{agent:String}`), and the SQL of a row's key as text,
     which a read returns to compare its hits by. `own`, where set, is the condition that
     keeps the loader's rows apart from rows the server writes into the scope."""
 
@@ -247,12 +247,13 @@ class ScopeLoader:
     own: str = ""
 
 
-# Each class's base table, the table of its base column (`classes.columns_of`). A scope
-# is one namespace of the bench org; a row whose class keys by agent takes the scope's
-# agent, and its user and session are '-'.
+# Each class's table as a scan of it reads it (`classes.scanned_columns`): the documents'
+# coded copy, which their loader writes before each chunk, and every other class's base
+# table. A scope is one namespace of the bench org; a row whose class keys by agent takes
+# the scope's agent, and its user and session are '-'.
 SCOPE_LOADERS: Final[dict[str, ScopeLoader]] = {
     "documents": ScopeLoader(
-        "chunks",
+        "chunk_ivf",
         "embedding",
         {},
         "concat(source_uri, '#', toString(chunk_idx))",

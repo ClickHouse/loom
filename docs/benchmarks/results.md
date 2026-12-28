@@ -3004,8 +3004,9 @@ whose op or setting the build lacks is withheld as "not built":
   30 and 100, against the exact scan. A multiplier is raised to the server's shortlist
   floor, and multipliers raised to one value are one cell. The passing cell of least
   median CPU sets `vector_codes_first_multiplier_<class>`; a class with no passing cell
-  sets `vector_method_default_<class>` to `exact`. A column's codec is fixed when its
-  table is created, so the codec is reported, not set.
+  sets `vector_method_default_<class>` to `exact`, and documents `vector_graph_fallback`
+  to `exact` too. A column's codec is fixed when its table is created, so the codec is
+  reported, not set.
 - `thresholds`: scopes of 50,000 to 4,000,000 rows, up to the class's largest, each
   searched 300 times at 4 a second beside the [load mix](#load-mix), once by the
   codes-first statement and once by the exact one, up to the first scope past both bars
@@ -3024,8 +3025,9 @@ whose op or setting the build lacks is withheld as "not built":
   `vector_hnsw_rescore_multiplier` (4 to 16). The smallest `ef`, then the smallest
   rescore multiplier, that meets the probe rule sets both. Each answer's `vector_methods`
   and `vector_index_skipped` must show that the graph ranked it: a cell with any other
-  search measured the scan, and withholds the sweep.
-- `ivf`: withheld as not built: the server serves no probe-list method.
+  search measured the scan, and withholds the sweep. The sweep searches documents alone,
+  so every other class's row is withheld.
+- `ivf`: withheld: the run does not measure the probe-list method.
 - `part-budget`: the planning time and restart attach time of a scratch graph table at
   500, 1,000, 2,500 and 5,000 parts, its merges stopped again after each attach and each
   count read from `system.parts`; the most parts planned within 25 ms and attached within
@@ -3041,14 +3043,15 @@ whose op or setting the build lacks is withheld as "not built":
   cell beside a withheld load mix, or with a search the graph did not rank, withholds the
   leg and ends the sweep there. A search whose filter kept too few of the graph's rows
   (`filtered`) reads the scan as the settings ask and withholds nothing.
-- `concurrency`: withheld as not built: the server has no
+- `concurrency`: withheld: the run does not measure
   `vector_scan_concurrent_read_min_rows`.
 - `scoped`: each scoped class at ten times its largest expected scope, beside the load
   mix, against its p95 and CPU bars; and the statements of `memory.set` against the
   conflict read's 0.2 s of CPU, an upper bound since it counts all of the write's
   statements.
-- `ivf-vs-scan`: at `100m` only, and withheld as not built there, as `ivf` is.
-- `stored-bytes`: the documents harness's leg of that name, when the checkout has it.
+- `ivf-vs-scan`: at `100m` only, and withheld there, as `ivf` is.
+- `stored-bytes`: `bench/documents_scale.py`'s leg of that name on the load mix's store,
+  the bytes the document vectors take on disk: a miss of its bars fails the row.
 
 **Settings.** The measured values form a plan, and every setting in it is live. Without
 `--apply-settings` the run prints it and changes nothing. With it, each setting is
