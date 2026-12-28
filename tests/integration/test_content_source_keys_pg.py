@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import json
 import os
 import uuid
 from collections import Counter
@@ -31,6 +32,7 @@ from server.knowledge.store import source_keys
 from server.settings import settings
 from tests.integration._content_shards import Shards, own_shards
 from tests.integration._pg_database import own_database
+from tests.integration._pg_plans import explained_nodes, rolled_back
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
@@ -418,6 +420,57 @@ async def test_a_refused_orgs_retirement_stops_before_and_during_its_table_pass(
     assert not await refused_turns()
     assert (await _speaker(org))[1] == 1
     assert await _generations(org) == [1, 2]
+
+
+async def test_a_table_page_reads_the_orgs_two_wraps_once_not_once_a_row(cell: str) -> None:
+    """A table page of 1,000 source keys, its held rows skipped or waited for, reads the
+    org's wraps of the retired generation and the next once and re-wraps nothing when the
+    next is missing; the retirement re-wraps every key, and each opens as before."""
+    org = unique_org("keys-one-join")
+    await _namespace(org, "team")
+    sources = await pg.fetch(
+        "INSERT INTO loom.knowledge_sources "
+        "(org, namespace, name, source_id, version, org_cursor, active, pending_delete) "
+        "SELECT $1, 'team', 'src-' || i, gen_random_uuid(), 1, 'X', true, false "
+        "FROM generate_series(1, 1000) AS i RETURNING source_id",
+        org,
+    )
+    addresses = [("team", s["source_id"]) for s in sources]
+    made = await _writer(org, *addresses)
+    assert len(made) == 1000
+    await _owe(org)
+    heap, _ = await key_retirement.heap_order(org)
+    assert await key_retirement.claim(org, heap)
+    t = content_keys.RETIRED_KEY_TABLES[0]
+    conn = await asyncpg.connect(cell)
+    try:
+        async with rolled_back(conn):
+            await conn.execute(key_retirement._table_page_end(t, None), org)
+            end = await conn.fetchrow(key_retirement._PAGE_END)
+        assert int(end["rows"]) == 1000
+        args = (org, 1, *json.loads(end["last"]))
+        # Each statement runs, so each runs in a transaction rolled back.
+        for lock in (key_retirement._SKIP_HELD, key_retirement._WAIT_HELD):
+            explain = key_retirement._EXPLAIN + key_retirement._table_rewrap(t, None, lock)
+            async with rolled_back(conn):
+                nodes = explained_nodes(await conn.fetchval(explain, *args))
+            wraps = [n for n in nodes if n.get("Relation Name") == "content_key_wraps"]
+            assert wraps and {n["Actual Loops"] for n in wraps} == {1}, lock
+        async with rolled_back(conn):
+            await conn.execute(
+                "DELETE FROM loom.content_key_wraps WHERE org = $1 AND generation = 2", org
+            )
+            page = key_retirement._table_rewrap(t, None, key_retirement._SKIP_HELD)
+            assert await conn.execute(page, *args) == "UPDATE 0"
+    finally:
+        await conn.close()
+    outcome: Counter[str] = Counter()
+    while (r := await key_retirement.next_in_progress([])) is not None:
+        await content_key_retire._step(r, outcome, set())
+    assert outcome["retired"] == 1 and await _generations(org) == [2]
+    assert {row[3] for row in await _rows(org)} == {2}
+    opened = await _read(org, *((ns, s, 1) for ns, s in addresses))
+    assert opened == {(ns, s, 1): made[(ns, s)][1] for ns, s in addresses}
 
 
 async def test_a_held_row_of_a_key_table_is_waited_for_then_rewrapped(cell: str) -> None:

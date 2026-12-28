@@ -1381,6 +1381,13 @@ stored answer (`replays=False`): its handler answers every repeat. A dry run of
 `knowledge.source.update` answers what its caller may read then, so it keeps none either
 (`dry_run_replays=False`), while the op's other calls keep theirs. `knowledge.synthesize`
 answers from the documents its caller may read then and keeps none (`replays=False`).
+`skill.review` and `memory.change_request_decide` admit only a person's own call, which
+their handlers alone check, and keep none (`replays=False`); a dry run of `skill.decide`,
+which its handler alone judges, keeps none either (`dry_run_replays=False`), while a
+decision that landed keeps its answer. A `memory.set` or `memory.update_by_id` that names
+`disclosure` keeps none, a preview or a confirm (`Operation.keeps_answer`): its handler
+alone checks the person's dashboard session and their rights over each item and the
+target, so it decides every repeat, while the two ops' other calls keep theirs.
 Whatever an op declares, a call that kept the proof of a mirrored copy for the check
 before its answer is sent stores no answer, so its repeat runs the handler.
 `tracker.source.remove` and `tracker.source.set_mapping` decide a restricted namespace

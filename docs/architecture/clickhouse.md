@@ -5145,6 +5145,12 @@ old-tombstone purge, a page of the deferred removal records and the waiting eras
 active hold covers), each a decision statement at sequential consistency in the store
 function that sends it (the two purge statements also when the statement reads none, with
 no active hold to read), and the head tags a document purge reads for its hold check, the
+statements a hold update or release counts what it lets run by (the deferred removal
+records and the waiting erasure rows that the targets it lets go cover and no target or
+hold left covers, each a decision statement at sequential consistency in the store function
+that sends it, and the row of each source those records name, read in the app's
+`legal_holds._runnable`, which says whether this build runs them, a Postgres statement
+under the Postgres authority), whose answers say whether the change needs its confirm, the
 directory read of a person's spellings, the revocation snapshot and the keyed and outright
 revocation reads, the grant load, the namespace rules that decide a shared write
 (`review_gate._read_or_refuse`), the reads of the restricted or closed directory rows of
@@ -5214,12 +5220,13 @@ reads of legal holds that only fill an answer, those with a statement of their o
 (the holds an admin's document and source reads show, a hold's counts by source and by
 repository, the pages of the hold ops, the head tags of the document targets in the answer
 of a get, a list or a release that writes no hold row, the count of a source's held
-documents that a source removal reports), and so does the version of a namespace's holds,
-which only tells a leg where to look again; the head tags of the document targets in the
-answer of a place, an update or a release that writes one, the title of the one document
-an admin's refusal names and, for the documents a hold lists, the erasures waiting on them
-and the other holds that keep them are read through the reads above and are decision
-statements with them.
+documents that a source removal reports, the documents an update or a release lets go), and
+so do the first addresses whose decisions such a change counts, the addresses another hold
+or a target left still keeps and the version of a namespace's holds, which only tells a leg
+where to look again; the head tags of the document targets in the answer of a place, an
+update or a release that writes one, the title of the one document an admin's refusal names
+and, for the documents a hold lists, the erasures waiting on them and the other holds that
+keep them are read through the reads above and are decision statements with them.
 No statement under
 `server/` turns the query cache or the condition cache on, in SQL text, a settings mapping
 or the JSON default of `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`
