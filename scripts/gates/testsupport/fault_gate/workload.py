@@ -765,7 +765,7 @@ class Workload:
         return sum(self.rates[kind].values())
 
     async def _loop(
-        self, org: str, kind: str, send: Callable[[schedule.Op], Awaitable[None]]
+        self, org: str, kind: str, send: Callable[[schedule.Op], Awaitable[object]]
     ) -> None:
         period = len(self.orgs) / self.rate(kind)
         rates = self.rates[kind] if self.rates is not None else None
