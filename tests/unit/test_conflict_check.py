@@ -1179,6 +1179,15 @@ async def test_a_current_restatement_below_the_duplicate_threshold_is_no_dispute
                 "The gate is open. The delay {}. The limit changed from 20 to 40.",
             ]
         ],
+        *[
+            (f"The delay is 2ms. {tail}", f"The delay {change}. {tail}")
+            for tail in [
+                "The deadline changed from March 9 to March 12.",
+                "The retry count changed from 20 to 40. The gate is open.",
+                "The response time changed from 5ms to 6ms.",
+            ]
+            for change in ["is 2ms, up from 1ms", "changed from 1ms to 2ms"]
+        ],
     ],
 )
 async def test_newest_wins_does_not_retire_a_change_that_agrees_on_the_present(

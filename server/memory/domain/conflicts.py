@@ -1288,9 +1288,14 @@ def _current_readings(text: str, peer: str) -> str:
     counterparts = _READING_GAP.split(peer)
     for i in range(first, len(sentences)):
         sentence = sentences[i]
-        if not _CHANGE_WORD.search(sentence) or not _LIMIT_TERM.search(sentence):
+        counterpart = counterparts[i] if i < len(counterparts) else ""
+        # The first pass can reach a shared change on only one side.
+        # Read it on both, even if it describes a different property.
+        if not _CHANGE_WORD.search(sentence) or (
+            sentence != counterpart and not _LIMIT_TERM.search(sentence)
+        ):
             continue
-        current, prior = _stated_values(sentence, counterparts[i] if i < len(counterparts) else "")
+        current, prior = _stated_values(sentence, counterpart)
         if prior:
             # Removing “, up from 9.” also consumes the full stop.
             sentences[i] = current.rstrip(".") + "." if sentence.endswith(".") else current

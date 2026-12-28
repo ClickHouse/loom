@@ -2800,6 +2800,15 @@ async def test_a_count_and_a_duration_do_not_displace_each_other(
                 "The gate is open. The delay {}. The limit changed from 20 to 40.",
             ]
         ],
+        *[
+            (f"The delay is 2ms. {tail}", f"The delay {change}. {tail}")
+            for tail in [
+                "The deadline changed from March 9 to March 12.",
+                "The retry count changed from 20 to 40. The gate is open.",
+                "The response time changed from 5ms to 6ms.",
+            ]
+            for change in ["is 2ms, up from 1ms", "changed from 1ms to 2ms"]
+        ],
     ],
 )
 async def test_a_restatement_of_the_current_claim_is_not_another_update(
@@ -3973,10 +3982,17 @@ async def test_a_shared_change_stays_intact_when_the_deadline_quotes_an_old_date
 @pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("verdict", ["contradiction", "update"])
 @pytest.mark.parametrize("current", ["2ms", "3ms"])
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "The limit changed from 20 to 40. The gate is open.",
+        "The deadline changed from March 9 to March 12.",
+        "The retry count changed from 20 to 40. The gate is open.",
+    ],
+)
 async def test_a_shared_middle_change_preserves_the_first_reading(
-    row_env: NS, reverse: bool, verdict: str, current: str
+    row_env: NS, reverse: bool, verdict: str, current: str, tail: str
 ) -> None:
-    tail = "The limit changed from 20 to 40. The gate is open."
     a = f"The delay is 2ms. {tail}"
     b = f"The delay changed from 1ms to {current}. {tail}"
     _pair_values(row_env, *((a, b) if reverse else (b, a)))
