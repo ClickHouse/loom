@@ -694,17 +694,18 @@ request's org-wide scope leaves rows out; otherwise that one scope keeps them al
 caller with nothing to leave out in its org sends no label column and loads no other
 scope.
 
-The conflict check, the dedupe reads and the pinned-peer statement take the condition
-too, so a write is judged only against the rows its caller may read, and a hidden row
-reads as absent to the request; a dedupe read of the rows a search pooled, or of the ids
-they name, scopes each namespace by its target. A `memory.bulk_set` entry folds into a
-keeper of its bytes only when the caller may read the keeper's newest version
-(`bulk_set._bulk_identity_dupes`, and `admits` on the Postgres keepers' heads), and only
-into a row of the batch's own namespace, where the entry is reinforced. A write by key that
-first lists the key's live rows (`memory.update`, `memory.amend`,
-`memory.apply_everywhere`) lists them under the condition, as its read by id does, so a
-hidden row makes no key ambiguous. `memory.conflicts` and `memory.proposals` name no
-conflicting peer the caller may not read, not even by its id, under any read scope
+The conflict check, the dedupe reads and the pinned-peer statement take the condition too,
+so a write is judged only against the rows its caller may read, and a hidden row reads as
+absent to the request; a dedupe read of the rows a search pooled, or of the ids they name,
+scopes each namespace by its target and renders the condition on `loom.memory`, so it
+judges the caller's own rows of a set read on those rows alone as the legs ranked them. A
+`memory.bulk_set` entry folds into a keeper of its bytes only when the caller may read the
+keeper's newest version (`bulk_set._bulk_identity_dupes`, and `admits` on the Postgres
+keepers' heads), and only into a row of the batch's own namespace, where the entry is
+reinforced. A write by key that first lists the key's live rows (`memory.update`,
+`memory.amend`, `memory.apply_everywhere`) lists them under the condition, as its read by
+id does, so a hidden row makes no key ambiguous. `memory.conflicts` and `memory.proposals`
+name no conflicting peer the caller may not read, not even by its id, under any read scope
 (`conflicts.ids_in_scope`), and `memory.conflicts` says that one was left out
 (`conflict_with_hidden`); `memory.dedup_list` names no canonical the caller may not read.
 
@@ -796,20 +797,22 @@ parked page is served to whoever sends its handle, so its next read tests each r
 the label condition of the caller reading it (`guidance._label_denied`): a fact or anchor
 row on its head, read in the namespace it is stored in, and a chunk, record or observation
 row on the label columns its leg read with it. The head names its writer, so the caller's
-own rows of a set read on those rows alone pass as on the first page, and the label
-columns name none, so no chunk, record or observation of such a set passes. A row of a
-shadow that neither test can reach is left out, and the page counts a row the condition
-leaves out with the rows it withholds, not with the stale ones. `memory.ask`'s own lookups
-(identifiers, completions, a mention window, the bridge read) read the namespace and label
-columns with each row, and the observation, interval, record and chunk legs note each row
-they serve with its label columns. The model's window can hold a row the answer's
-`results` leave out, and every synthesis prompt names the ranked rows the window leaves
-out by count, dates and key, so the ask notes each row of its settled window and each
-ranked row the window leaves out for the run's record, with the label columns its leg read
-or, without them, its namespace's fallback (`read_receipts.note_window`). A parked page
-runs no leg, so it notes each record or observation row it serves, and each chunk with no
-parent memory: the receipt names no row of either. The hit's read receipt and the run's
-record name the shadow, so a write made after the search takes the row's label.
+own rows of a set read on those rows alone pass as on the first page. A chunk of such a row
+reaches a page folded into its row's hit (`pool.fold_set_chunks`), which is tested on that
+head, and the record and observation legs, whose condition names no writer, rank no row of
+such a set on the first page either. A row of a shadow that neither test can reach is left
+out, and the page counts a row the condition leaves out with the rows it withholds, not
+with the stale ones. `memory.ask`'s own lookups (identifiers, completions, a mention
+window, the bridge read) read the namespace and label columns with each row, and the
+observation, interval, record and chunk legs note each row they serve with its label
+columns. The model's window can hold a row the answer's `results` leave out, and every
+synthesis prompt names the ranked rows the window leaves out by count, dates and key, so
+the ask notes each row of its settled window and each ranked row the window leaves out for
+the run's record, with the label columns its leg read or, without them, its namespace's
+fallback (`read_receipts.note_window`). A parked page runs no leg, so it notes each record
+or observation row it serves, and each chunk with no parent memory: the receipt names no
+row of either. The hit's read receipt and the run's record name the shadow, so a write made
+after the search takes the row's label.
 
 `label_scope.terms` gives a read both forms of one scope: the whole condition for the
 rows it serves and the names alone for the tables beside them that hold no label column

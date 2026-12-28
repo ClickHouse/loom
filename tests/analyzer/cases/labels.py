@@ -7,13 +7,13 @@ renders a removal test on `reach_removed`, and one whose removal summary could n
 versions. A search under `own` rows whose scope reads a shadow set that carries items
 ("own") reads the caller's own rows of it: by the writer on `loom.memory`, and on its
 search documents by the memory row each is of (`label_scope.OWN_ACTOR_KEYS`), as the read
-of a chunk's parent classes by `memory.get` and `memory.ask` does too. These
-cases drive the cases that read memory rows again under each form, with the loader
-answering `label_scope.scope` and a leg driven alone reading the same scope
-(`_common.NARROWING`), so the analyzer resolves the label columns in every place a
-statement puts them. A read under a scope an open publication request widens renders the
-requested version's term (`label.requested`), and the counts of what an audience withheld
-for their label read those rows alone (`label.withheld_count`).
+of a chunk's parent classes by `memory.get` and `memory.ask` and the reads of a search's
+duplicate and successor steps do too. These cases drive the cases that read memory rows
+again under each form, with the loader answering `label_scope.scope` and a leg driven
+alone reading the same scope (`_common.NARROWING`), so the analyzer resolves the label
+columns in every place a statement puts them. A read under a scope an open publication
+request widens renders the requested version's term (`label.requested`), and the counts of
+what an audience withheld for their label read those rows alone (`label.withheld_count`).
 """
 
 from __future__ import annotations
@@ -157,6 +157,21 @@ async def _parent_classes(ch: RecordingCH, c: dict[str, Any]) -> None:
     await lookups.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch)
     with probation.holding_out(True):
         await lookups.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch)
+
+
+async def _duplicate_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads a search's duplicate and successor steps judge its pooled rows by: their
+    status, the canonicals and successors they name, and the ids a read may show."""
+    import server.memory.store as M
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.domain.search_types import RowKey
+
+    rows = [RowKey(NS, "a", "-", "-", "k1"), RowKey(NS, "a", "-", "-", "k2")]
+    ids = ["00000000-0000-0000-0000-000000000001"]
+    await M.status_by_rows(ORG, rows, scope=WHOLE_NAMESPACE, ch=ch)
+    await M.canonical_rows_by_ids(ORG, [NS], ids, scope=WHOLE_NAMESPACE, ch=ch)
+    await M.superseded_successors(ORG, rows[:1], scope=WHOLE_NAMESPACE, ch=ch)
+    await M.live_ids_in_scope(ORG, [NS], ids, scope=WHOLE_NAMESPACE, ch=ch)
 
 
 def _under_forms(drive: Drive) -> Drive:
@@ -395,6 +410,14 @@ def cases() -> list[Case]:
             "label.own.parent_classes",
             "server.memory.store.lookups",
             _under_forms(_parent_classes),
+            {"label": ("own",)},
+        )
+    )
+    out.append(
+        Case(
+            "label.own.duplicate_reads",
+            "server.memory.store.dedup",
+            _under_forms(_duplicate_reads),
             {"label": ("own",)},
         )
     )

@@ -3825,17 +3825,18 @@ async def _newest_in_scope(
     where: str = "",
 ) -> list[Any]:
     """`columns` of the newest live head of each id in each namespace of `namespaces`'
-    targets inside `scope` and the request's label scope (and `where`): a namespace is
-    scoped by its target (`naming.target_of`), as a read by id scopes its row. The filters
-    run before the pick, as ClickHouse's `LIMIT 1 BY` reads do: a newer copy of the id
-    under another key that fails them hides no older one."""
+    targets inside `scope` and the request's label scope (and `where`), the caller's own
+    heads of a set read on those heads alone by `actor`: a namespace is scoped by its
+    target (`naming.target_of`), as a read by id scopes its row. The filters run before the
+    pick, as ClickHouse's `LIMIT 1 BY` reads do: a newer copy of the id under another key
+    that fails them hides no older one."""
     nss = {target_of(n) for n in namespaces if not pg.unstorable(n)}
     if not memory_ids or not nss or pg.unstorable(org):
         return []
     args: list[Any] = [[UUID(mid) for mid in memory_ids], org]
     filters = (
         "memory_id = ANY($1::uuid[]) AND org = $2 AND "
-        + await label_scope.where_pg(args, org=org, targets=nss)
+        + await label_scope.where_pg(args, org=org, targets=nss, table="loom.memory")
         + pg_scope_and(scope, args)
         + _live_sql(include_tombstoned=False, include_expired=True)
         + where

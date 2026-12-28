@@ -320,14 +320,17 @@ keeps each chunk by the row it was cut from, judged by those key reads
 ([labels](labels.md#reading-labelled-rows)). The reads beside a search's legs render the
 condition on the table each reads, so they keep the rows the legs ranked: the found rows'
 tags and the entities the mention boost weighs on the embeddings, and the found rows'
-usage, the shadow a hit's audience label is read from (`hit_labels._homes`) and, under the
-Postgres memory authority, the heads each hit is checked against on the memory table. A
-hit names its target, so its row's tags and usage are matched in the shadow the row is
-stored in. The read of a chunk's parent classes that `memory.get` and `memory.ask` run
-after their chunk reads takes the same condition on the embeddings. A page served from
-parked hits tests a fact or anchor hit on its row's head, which names its writer, so it
-serves the caller's own rows the first page ranked, and a chunk, record or observation on
-the label columns its leg read, which name none, so it serves none of those of such a set.
+usage, the shadow a hit's audience label is read from (`hit_labels._homes`), the status,
+canonical and successor reads that hide a duplicate and name a replaced row's successor,
+and, under the Postgres memory authority, the heads each hit is checked against on the
+memory table. A hit names its target, so its row's tags and usage are matched in the
+shadow the row is stored in, and a duplicate's canonical by its target. The read of a
+chunk's parent classes that `memory.get` and `memory.ask` run after their chunk reads
+takes the same condition on the embeddings. A page served from parked hits tests a fact
+or anchor hit on its row's head, which names its writer, so it serves the caller's own
+rows the first page ranked. A chunk of such a row reaches a page folded into its row's
+hit, tested on that head, and the record and observation legs, whose condition names no
+writer, rank no row of such a set on any page.
 A read whose statement names neither serves none of the caller's own labelled rows: a read
 by key and a search at another time are among them, and their vector leg lets none in
 either ([past-time reads](../features/memory/past-time-reads.md)). The profile reads its

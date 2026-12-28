@@ -936,8 +936,8 @@ async def test_a_parked_row_read_on_the_readers_own_rows_is_served_to_its_writer
     """A later page tests a parked fact on its head, which names its writer: a row of a set
     the reading caller reads on its own rows alone (one that carries items under `own`, or
     one a collection limit refuses) is served when the caller wrote it, as its first page
-    served it, and another writer's is not. A chunk of the set names no writer, so the
-    page serves none of it."""
+    served it, and another writer's is not. A chunk of such a row reaches a page folded
+    into its row's hit, so it is tested on the same head and served with the row."""
     from server.core import label_scope, per_item_scope
     from server.core.per_item_scope import Items, PerItemScope
 
@@ -955,11 +955,49 @@ async def test_a_parked_row_read_on_the_readers_own_rows_is_served_to_its_writer
     monkeypatch.setattr(guidance, "guidance_heads", heads)
     page = search_pages.unparked(search_pages.parked_row(_shadow_hit()))
     assert page is not None
-    chunk = _parked_leg_hit("chunk", "n~derived", (7, (), ()), identity=("a", "u", "s"))
     with per_item_scope.bound(PerItemScope(Items.ADMITTED, rows, own_actor="sa:x")):
-        assert await guidance.label_withheld(_INPUT, [page, chunk]) == ({1} if served else {0, 1})
+        withheld = await guidance.label_withheld(_INPUT, [page, _folded_chunk_hit()])
         kept = await guidance.attach_search_guidance(_INPUT, [page], parked=True)
+    assert withheld == (set() if served else {0, 1})
     assert kept == ([page] if served else [])
+
+
+def _folded_chunk_hit() -> _MemorySearchHit:
+    """A set chunk of the row `_shadow_hit` serves, made into its row's hit by the pool's
+    fold (`pool.fold_set_chunks`), as a page parks and reads it back."""
+    from server.memory.app.retrieval.pool import ChunkId, SetChunkRow, fold_set_chunks
+    from server.memory.app.search.vector_legs import _stamp_row_fields
+    from server.memory.domain.search_types import SearchHit
+
+    agent, user, session, key = _KEY[2:]
+    chunk = SearchHit(
+        memory_key=f"chunk:memory.set:{key}:0",
+        memory_type="semantic",
+        content_excerpt="a deployed excerpt",
+        distance=0.1,
+        rank_score=0.9,
+        source="chunk",
+        parent_memory_key=key,
+        identity=(agent, user, f"memory.set:{key}"),
+        row_namespace="n~derived",
+        label=(7, (), ()),
+        chunk_sha256="b" * 64,
+    )
+    row = SetChunkRow((agent, user, session), 42, (), "asserted", False, "a" * 64, "semantic")
+    (folded,) = fold_set_chunks([chunk], {ChunkId(agent, user, key, 0, "b" * 64): row})
+    assert (folded.source, folded.memory_key, folded.identity) == ("fact", key, row.identity)
+    wire = _MemorySearchHit(
+        memory_key=key,
+        memory_type="semantic",
+        content_excerpt="a deployed excerpt",
+        distance=0.1,
+        similarity=0.9,
+        version=42,
+        namespace="n",
+    )
+    hit = search_pages.unparked(search_pages.parked_row(_stamp_row_fields(folded, wire)))
+    assert hit is not None
+    return hit
 
 
 @pytest.mark.asyncio

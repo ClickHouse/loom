@@ -614,13 +614,14 @@ async def _label_denied(
     """The indexes of parked `hits` the reading caller's label condition leaves out
     (`label_scope.admits`). A parked page is served to whoever sends its handle, so the
     scope that ranked its rows is not the one that reads them. A hit of `keys` (a fact or
-    anchor row, `_head_tested`) is tested on its row's current head in `rows` (None when
-    the read failed), which names its writer, so the reading caller's own rows of a set
-    read on those rows alone pass as on its first page; any other hit on the label
-    columns its leg read (`_row_label`: a chunk, a record, an observation), which name no
-    writer, so none of those passes. A hit stored in a derived shadow that neither can
-    test is left out: one whose head is gone or was not read, and one whose leg read no
-    label columns. A hit of a target that neither tests passes."""
+    anchor row, `_head_tested`, as a set chunk folded into its row's hit is) is tested on
+    its row's current head in `rows` (None when the read failed), which names its writer,
+    so the reading caller's own rows of a set read on those rows alone pass as on its
+    first page; any other hit on the label columns its leg read (`_row_label`: a chunk of
+    a target's row, a record, an observation), which name no writer, as no leg that ranks
+    such a hit lets a row in by its writer. A hit stored in a derived shadow that neither
+    can test is left out: one whose head is gone or was not read, and one whose leg read
+    no label columns. A hit of a target that neither tests passes."""
     stored = [hit_row(hit, input.namespace)[0] for hit in hits]
     tested = [i for i, hit in enumerate(hits) if i in keys or hit._row_label is not None]
     if not tested and not any(is_shadow(ns) for ns in stored):

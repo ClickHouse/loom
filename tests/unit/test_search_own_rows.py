@@ -7,9 +7,11 @@ of the entities the mention boost weighs take the same term on the embeddings, a
 of their usage counters the writer column of `loom.memory`. A hit of the caller's own row
 is labelled by the shadow it is stored in, and carries the tags and usage of its row there,
 and under the Postgres authority the heads a hit is checked against keep the caller's own
-by writer, and the private fold reads its heads in the shadow too. The read of a chunk's
-parent classes that `memory.get` and `memory.ask` run after their chunk reads takes the
-embeddings' term too."""
+by writer, and the private fold reads its heads in the shadow too. Under either authority
+the reads of a hit's duplicate status, its canonical and its successor keep the caller's
+own rows by writer, so the caller's own duplicate is replaced by its own canonical. The
+read of a chunk's parent classes that `memory.get` and `memory.ask` run after their chunk
+reads takes the embeddings' term too."""
 
 from __future__ import annotations
 
@@ -43,6 +45,8 @@ SCOPE = LabelScope(
 EARLIER = PerItemScope(Items.ADMITTED, Rows.OWN, own_actor=ME)
 # The writer term of a read of `loom.memory`: the caller's rows of the set that carries items.
 WRITER_TERM = "(label_set_id IN {ls_l0_k:Array(UInt64)} AND actor = {ls_o:String})"
+# The id of a canonical, and of a successor, a hit names.
+NAMED_ID = "00000000-0000-0000-0000-0000000000c1"
 
 
 @pytest.fixture
@@ -292,6 +296,14 @@ def _pg_reads() -> list[Any]:
             lambda: pg_memory.duplicate_status(ORG, [row], scope=WHOLE_NAMESPACE),
             id="duplicate_status",
         ),
+        pytest.param(
+            lambda: pg_memory.active_heads_by_ids(ORG, [NS], [NAMED_ID], scope=WHOLE_NAMESPACE),
+            id="active_heads_by_ids",
+        ),
+        pytest.param(
+            lambda: pg_memory.keys_by_ids(ORG, [NS], [NAMED_ID], scope=WHOLE_NAMESPACE),
+            id="keys_by_ids",
+        ),
     ]
 
 
@@ -299,9 +311,10 @@ def _pg_reads() -> list[Any]:
 async def test_the_postgres_heads_a_hit_is_checked_against_keep_the_readers_own(
     earlier: None, scoped: None, monkeypatch: pytest.MonkeyPatch, read: Any
 ) -> None:
-    """Fails when a head read the Postgres authority checks a search hit against renders
-    `own` without the writer: the caller's own heads of a set that carries items would
-    read as gone, and their hits would be dropped."""
+    """Fails when a head read the Postgres authority checks a search hit, or the canonical
+    or successor it names, against renders `own` without the writer: the caller's own heads
+    of a set that carries items would read as gone, and their hits would be dropped, or
+    their canonical or successor unnamed."""
     from server.core import pg
 
     statements: list[tuple[str, tuple[Any, ...]]] = []
@@ -314,13 +327,159 @@ async def test_the_postgres_heads_a_hit_is_checked_against_keep_the_readers_own(
     await read()
     sql, args = statements[0]
     term = re.search(
-        r"\(c\.namespace = (\$\d+)::text AND \(c\.row->>'label_set_id'\)::numeric"
-        r" = ANY\((\$\d+)::numeric\[\]\) AND c\.row->>'actor' = (\$\d+)::text\)",
+        r"\((?:c\.)?namespace = (\$\d+)::text AND \((?:c\.)?row->>'label_set_id'\)::numeric"
+        r" = ANY\((\$\d+)::numeric\[\]\) AND (?:c\.)?row->>'actor' = (\$\d+)::text\)",
         sql,
     )
     assert term is not None, sql
     shadow, sets, actor = (args[int(n[1:]) - 1] for n in term.groups())
     assert (shadow, sets, actor) == (SHADOW, [ITEMS], ME)
+
+
+def _dedup_reads() -> list[Any]:
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.domain.search_types import RowKey
+    from server.memory.store import dedup
+
+    row = RowKey(SHADOW, "a", "u1", "s1", "k")
+    ids = [NAMED_ID]
+    return [
+        pytest.param(
+            lambda ch: dedup.status_by_rows(ORG, [row], scope=WHOLE_NAMESPACE, ch=ch),
+            id="status_by_rows",
+        ),
+        pytest.param(
+            lambda ch: dedup.canonical_rows_by_ids(ORG, [NS], ids, scope=WHOLE_NAMESPACE, ch=ch),
+            id="canonical_rows_by_ids",
+        ),
+        pytest.param(
+            lambda ch: dedup.superseded_successors(ORG, [row], scope=WHOLE_NAMESPACE, ch=ch),
+            id="superseded_successors",
+        ),
+        pytest.param(
+            lambda ch: dedup.live_ids_in_scope(ORG, [NS], ids, scope=WHOLE_NAMESPACE, ch=ch),
+            id="live_ids_in_scope",
+        ),
+    ]
+
+
+@pytest.mark.parametrize("read", _dedup_reads())
+async def test_the_duplicate_and_successor_reads_keep_the_readers_own(
+    earlier: None, scoped: None, monkeypatch: pytest.MonkeyPatch, read: Any
+) -> None:
+    """Fails when a ClickHouse read the duplicate or successor step of a search judges a
+    hit by renders `own` without the writer: the caller's own duplicate would be served
+    beside its canonical, its own canonical dropped, or its successor unnamed."""
+    from server.core import pg
+
+    statements: list[tuple[str, dict[str, Any]]] = []
+
+    class _CH:
+        async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
+            statements.append((sql, params))
+            return []
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    await read(_CH())
+    [(sql, params)] = statements
+    assert "FROM loom.memory FINAL" in sql and WRITER_TERM in sql
+    assert (params["ls_l0_k"], params["ls_o"]) == ([ITEMS], ME)
+
+
+def _own_duplicate_hit() -> Any:
+    """A wire hit of the caller's own row stored in the shadow, which the write-time dedup
+    marked a duplicate of another of the caller's rows of its set."""
+    from server.memory.api.models_search import _MemorySearchHit
+
+    hit = _MemorySearchHit(
+        memory_key="dup",
+        memory_type="semantic",
+        content_excerpt="a copy",
+        distance=0.1,
+        similarity=0.9,
+        rank_score=0.9,
+        status="active",
+        namespace=NS,
+    )
+    hit._row_namespace = SHADOW  # type: ignore[attr-defined]
+    hit._row_identity = ("a", "u1", "s1")  # type: ignore[attr-defined]
+    return hit
+
+
+def _own_row(key: str, **cols: Any) -> dict[str, Any]:
+    """The caller's own row of the set that carries items, stored in the shadow."""
+    from tests.unit.memory_rows import projection_row
+
+    return projection_row(
+        org=ORG, namespace=SHADOW, agent="a", user_id="u1", session_id="s1", memory_key=key, **cols
+    )
+
+
+_CANONICAL = {
+    "memory_id": NAMED_ID,
+    "memory_type": "semantic",
+    "value": "the canonical text",
+    "version": 3,
+    "source_class": "asserted",
+    "label_set_id": ITEMS,
+    "actor": ME,
+}
+
+
+def _ch_answers(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """ClickHouse's answer to the duplicate step's reads: the caller's own rows, when the
+    statement keeps them by their writer."""
+    if WRITER_TERM not in sql or params.get("ls_o") != ME:
+        return []
+    if "AS row_status" in sql:
+        return [{**_own_row("dup"), "row_status": "duplicate", "canonical_id": NAMED_ID}]
+    return [{**_own_row("canon", **_CANONICAL), "canonical_id": NAMED_ID}]
+
+
+def _pg_answers(sql: str, args: tuple[Any, ...]) -> list[dict[str, Any]]:
+    """The Postgres authority's answer to the duplicate step's reads of the heads: the
+    caller's own heads, when the statement keeps them by their writer."""
+    from server.memory.domain.head_row import TYPED_HEAD_FIELDS
+    from server.memory.store import pg_memory
+    from tests.unit.memory_rows import CONTENT_KEY, sealed
+
+    writer = re.search(r"row->>'actor' = \$(\d+)::text", sql)
+    if writer is None or args[int(writer[1]) - 1] != ME:
+        return []
+    if "AS row_status" in sql:
+        return [{**_own_row("dup"), "row_status": "duplicate", "canonical_id": NAMED_ID}]
+    row = _own_row("canon", **_CANONICAL)
+    typed = {col: row[col] for col in TYPED_HEAD_FIELDS}
+    return [{**typed, "row": sealed(pg_memory.encode_row(row)), "content_key": CONTENT_KEY}]
+
+
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+async def test_the_readers_own_duplicate_is_replaced_by_its_own_canonical(
+    earlier: None, scoped: None, monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """Fails when the duplicate step leaves out the caller's own duplicate of a set that
+    carries items, so it is served beside its canonical; leaves out its own canonical, so
+    the duplicate is dropped with no substitute; or matches the canonical, stored in the
+    shadow, by that name, while the hit names the target."""
+    from server.core import pg
+    from server.memory.app import served_duplicates
+    from server.memory.store import dedup
+
+    class _CH:
+        async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
+            return _ch_answers(sql, params)
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        return _pg_answers(sql, args)
+
+    monkeypatch.setattr(pg, "enabled", lambda: authority == "postgres")
+    monkeypatch.setattr(dedup, "_default_client", lambda: _CH())
+    monkeypatch.setattr(pg, "fetch", fetch)
+    ctx = SimpleNamespace(input=_input(), all_hits=[_own_duplicate_hit()], actual_work={})
+    await served_duplicates.hide_pool_duplicates(ctx)
+    [seated] = ctx.all_hits
+    assert (seated.memory_key, seated.resolved_from) == ("canon", "dup")
+    assert ctx.actual_work == {"duplicates_hidden": 1, "duplicates_resolved": 1}
 
 
 async def test_a_set_chunks_postgres_row_is_the_readers_own(

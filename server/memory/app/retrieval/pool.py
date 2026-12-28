@@ -484,11 +484,15 @@ async def _row_values(
     keys = sorted({(r["agent"], r["user_id"], r["session_id"], r["memory_key"]) for r in rows})
     if pg.enabled():
         label = label_of(q)
-        names = [q.namespace, *label_scope.reads_shadows(label, [q.namespace], table="loom.memory")]
+        names = label_scope.read_names(label, table="loom.memory")
         heads = await pg_memory.heads_by_keys([(q.org, ns, *k) for ns in names for k in keys])
         return {
-            RowKey(q.namespace, *key[2:]): (str(h["value"]), str(h["memory_type"]))
-            for key, h in heads.items()
+            # The read's namespace, not the head's: a head names the shadow it is stored in.
+            RowKey(q.namespace, agent, user_id, session_id, key): (
+                str(h["value"]),
+                str(h["memory_type"]),
+            )
+            for (_org, _ns, agent, user_id, session_id, key), h in heads.items()
             if label_scope.admits(h, label, table="loom.memory")
         }
     params: dict[str, Any] = {"org": q.org, "rows": keys}
