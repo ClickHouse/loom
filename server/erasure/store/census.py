@@ -38,10 +38,8 @@ from server.erasure.domain.receipts import NONCURRENT_RESIDUE, BucketReach
 from server.erasure.domain.scopes import (
     MEMORY_PRINCIPALS,
     RESOLVER,
-    SESSION_NAMESPACE_COLUMNS,
     WRITER,
     parse_session_scope,
-    session_columns,
 )
 from server.erasure.store import memory_names, steps_held
 from server.erasure.store.mutations import (
@@ -93,7 +91,6 @@ from server.erasure.store.predicates import (
     RUN_READ_READER_UP_TO,
     RUN_ROW_CALLER_UP_TO,
     RUN_STATE_CALLER_UP_TO,
-    SESSION_THREAD,
     SESSION_TURN_COPIES,
     STEWARD_OR_ACTOR,
     STRATA_NS_EQ,
@@ -120,7 +117,7 @@ from server.erasure.store.predicates import (
     USER_SUMMARY_IDS,
     USER_SUMMARY_VECTORS,
     USER_WINDOW_KEYS,
-    session_pred,
+    table_session_pred,
     user_params,
 )
 from server.erasure.store.provider_copies import copy_residue
@@ -217,9 +214,11 @@ class Substrate:
     # count zero and pass the census with the row live.
     sequential: bool = False
     # The step that owns the table in the session scope; "" → not counted there. The
-    # session's rows are found by `scopes.SESSION_TABLES`, or org-wide when `ns_pred` is
-    # "1", or by `session_where` for a table that has no session column or whose session's
-    # rows its namespace's derived shadow holds too.
+    # session's rows are found by the table's session predicate (`table_session_pred`, by
+    # `scopes.SESSION_TABLES`, in the derived shadow too for a table of
+    # `scopes.SESSION_SHADOW_TABLES`, there alone for one of
+    # `scopes.SESSION_SHADOW_ONLY_TABLES`), or org-wide when `ns_pred` is "1", or by
+    # `session_where` for a table that has no session column.
     session_step: str = ""
     session_where: str | None = None
     # The rows of the scope no count takes as residue (None: every row is).
@@ -254,9 +253,8 @@ class Substrate:
     def predicate(self, scope_type: str) -> str | None:
         """The rows of a scope (namespace|user_id|session), one namespace's by
         `{ns:String}`; None when the scope does not count the table. A session's rows are
-        found by `session_where`, by the columns `session_columns` names, in the namespace
-        of the column `SESSION_NAMESPACE_COLUMNS` names, or org-wide for a substrate whose
-        `ns_pred` is "1" (the transfer orgs)."""
+        found by `session_where`, by the table's session predicate (`table_session_pred`),
+        or org-wide for a substrate whose `ns_pred` is "1" (the transfer orgs)."""
         if not self.counted_in(scope_type):
             return None
         if scope_type == "session":
@@ -266,8 +264,7 @@ class Substrate:
                 return self.session_where
             if self.ns_pred == "1":
                 return "1"
-            ns_column = SESSION_NAMESPACE_COLUMNS.get(self.table, "namespace")
-            return session_pred(*session_columns(self.table), namespace_column=ns_column)
+            return table_session_pred(self.table)
         return (self.ns_pred or NS_EQ) if scope_type == "namespace" else self.user_pred
 
     def counted(self, scope_type: str) -> tuple[str, ...]:
@@ -468,11 +465,14 @@ _CENSUS: tuple[Substrate, ...] = (
         "change_requests.delete",
         session_step="change_requests.delete",
     ),
+    # A session scope counts a capture's chunks in the derived shadow alone
+    # (`scopes.SESSION_SHADOW_ONLY_TABLES`).
     Substrate(
         "loom.memory_chunks",
         f"({USER_CHUNKS} OR {USER_SUMMARY_CHUNKS})",
         "memory_chunks.tombstone",
         "memory_chunks.tombstone",
+        session_step="memory_chunks.tombstone",
     ),
     Substrate(
         "loom.memory_belief_sources",
@@ -643,7 +643,6 @@ _CENSUS: tuple[Substrate, ...] = (
         "conversations.tombstone",
         "conversations.tombstone",
         session_step="conversations.tombstone",
-        session_where=SESSION_THREAD,
     ),
     Substrate(
         "loom.conversation_threads",
@@ -651,7 +650,6 @@ _CENSUS: tuple[Substrate, ...] = (
         "conversations.tombstone",
         "conversations.tombstone",
         session_step="conversations.tombstone",
-        session_where=SESSION_THREAD,
     ),
     Substrate(
         "loom.conversation_embeddings",
@@ -659,7 +657,6 @@ _CENSUS: tuple[Substrate, ...] = (
         "conversations.tombstone",
         "conversations.tombstone",
         session_step="conversations.tombstone",
-        session_where=SESSION_THREAD,
     ),
     # The projection of the Postgres authority's message heads: a user's by saver.
     Substrate(
@@ -668,7 +665,6 @@ _CENSUS: tuple[Substrate, ...] = (
         "conversations.tombstone",
         "conversations.tombstone",
         session_step="conversations.tombstone",
-        session_where=SESSION_THREAD,
         pg_only=True,
     ),
     Substrate(

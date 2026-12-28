@@ -117,7 +117,9 @@ async def _readers(team: Writes, namespace: str, mint_test_token: Any, org: str 
 
 
 async def _found(team: Writes, who: str, namespace: str, key: str, **more: Any) -> bool:
-    body = {"namespace": namespace, "agent": AGENT, "memory_key": key, **more}
+    """Whether `who`'s `memory.get` of `key` serves it among every row `who`'s access admits."""
+    body = {"namespace": namespace, "agent": AGENT, "memory_key": key, "include_per_item": True}
+    body |= more
     return bool((await team.w.ok(who, "memory.get", body))["found"])
 
 

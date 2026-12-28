@@ -40,14 +40,16 @@ def _model() -> str:
 
 async def _after_pass(after: build.AfterPass) -> dict[str, int]:
     """The checks of the moves to a scan or to clusters, then the `ivf` builds, then the
-    upkeep of the clustered copies, then the copy count, over the `hnsw` pass's state
-    read, inside its budget, of which the first two leave the upkeep its end; the `ivf`
-    builds take their slots from the builds in flight it left. The count comes last: it
-    begins only while the budget is unspent, as each turn does, and its read may then
-    take a fill statement's time, which no later turn waits behind. The deletes the
-    build names a journal path for are its own (`vector_index.ivf_build`); the others,
-    copy rows moved into another cluster and centroid generations no read routes by, are
-    the upkeep's housekeeping (`knowledge.vector_upkeep`)."""
+    upkeep of the clustered copies, then the copy count and the fill of the shadows it
+    lists, over the `hnsw` pass's state read, inside its budget, of which the first two
+    leave the upkeep its end; the `ivf` builds take their slots from the builds in flight
+    it left. The count comes last: it begins only while the budget is unspent, as each
+    turn does, and its read may then take a fill statement's time, which no later turn
+    waits behind; its shadow fill begins no statement past the budget but for its least
+    share. The deletes the build names a journal path for are its own
+    (`vector_index.ivf_build`); the others, copy rows moved into another cluster and
+    centroid generations no read routes by, are the upkeep's housekeeping
+    (`knowledge.vector_upkeep`)."""
     with governance_journal.not_journalled("knowledge.vector_upkeep"):
         outcome = await vector_method_move.run_once(after)
         outcome |= await vector_ivf_build.run_once(after)

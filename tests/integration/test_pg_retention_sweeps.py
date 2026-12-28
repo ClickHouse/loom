@@ -122,6 +122,8 @@ async def test_expired_rows_go_across_passes_and_live_ones_stay(
             "swept_conversation_states_jobs": 0,
             "swept_shared_jobs": 0,
             "swept_record_jobs": 0,
+            "expired_run_reads": 0,
+            "expired_run_read_items": 0,
         }
         assert await admin.fetchval("SELECT count(*) FROM loom.idempotency") == 10
         assert await admin.fetchval("SELECT count(*) FROM loom.memory_deliveries") == 0
@@ -268,9 +270,12 @@ async def test_a_batch_from_the_cursor_walks_no_dead_head_under_a_held_horizon(
             assert run.deleted["expired_keys"] == 2_000
             second = list(seen)
             age, batch = second[0], second[1]
+            seen_all = first + second
         finally:
             await holder.close()
-        assert all(e.indexes == {"idempotency_expiry"} for e in first + second)
+        # Each statement also reads which orgs another cell holds: by `tenancy_not_held` or by
+        # a scan of the small table, as the planner chooses.
+        assert all(e.indexes - {"tenancy_not_held"} == {"idempotency_expiry"} for e in seen_all)
         assert first[1].args[2:] == (False, held.token)
         first_age, *first_batches = first
         assert first_age.args == (None,) and first_batches[0].args[1] is None

@@ -68,19 +68,22 @@ Content-Type: application/json
 {"org": "acme", "namespace": "col-support", "query": "When is the renewal?", "audience": "group:support"}
 ```
 
-Under any audience but the person, a read also leaves out the person's own collection,
-the rows of any one user, documents mirrored under one person's access and live reads of
-a connected account. A collection the person reads and the audience does not is refused
-as one that does not exist, and dropped from a read over many, such as the search above
+Under any audience but the person, a read also leaves out the person's own collection, the
+rows of any one user, inside the
+[session reach](../architecture/security.md#session-reach) the session turns only their
+writers read, documents mirrored under one person's access and live reads of a connected
+account. A collection the person reads and the audience does not is refused as one that
+does not exist, and dropped from a read over many, such as the search above
 (`namespace_scope` defaults to `all_mine`). Once the audience costs a read a namespace,
-each leg it searched answers `partial` with reason `audience`, so the answer does not
-read as complete, and its summary names nothing the audience may not read. The documents
-leg, and the memory leg of an `all_mine` search, count instead, in
+each leg it searched answers `partial` with reason `audience`, so the answer does not read
+as complete, and its summary names nothing the audience may not read. The documents leg,
+and the memory leg of an `all_mine` search, count instead, in
 `coverage.withheld.audience`, the candidates of the namespaces the audience cut that their
 rankings held ahead of the last result served, and stay `searched` unless the audience
 also cost them what no count covers: mirrored documents, or memories of one user. An
 answer that lost nothing is complete for the audience. The count is for the host; the
-summary never states it ([withheld and trimmed](../reference/read-envelope.md#withheld-and-trimmed)).
+summary never states it
+([withheld and trimmed](../reference/read-envelope.md#withheld-and-trimmed)).
 
 A code search over several repositories (`namespaces`, or `repo_group`) searches those
 the audience reads and counts the matches of the rest in `coverage.withheld.audience`,
@@ -238,21 +241,21 @@ per person and audience (`token_for(person, audience="group:support")`).
 
 ## What Loom enforces and what the host does
 
-| Check                                                                                               | Enforced by                                                  |
-| --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| The token names one person; no header or body field names another                                   | Loom ([identity](../architecture/sharing.md#identity))       |
-| A read under an audience serves what both the person and the audience may read, and no more         | Loom                                                         |
-| It leaves out the person's own collection, a user's rows, mirrored documents and connected accounts | Loom                                                         |
-| A revoked grant or a removed group member stops reading within the grant poll                       | Loom ([consistency](../architecture/sharing.md#consistency)) |
-| Each answer echoes the audience it was served for                                                   | Loom                                                         |
-| Each search hit and document fetch names its audience label                                         | Loom                                                         |
-| Which audience a destination's readers are                                                          | Host                                                         |
-| Every read of a request carries that audience                                                       | Host                                                         |
-| The agent's tool arguments cannot name a collection, a user, an audience or a search scope          | Host                                                         |
-| Retrieved text stays in the conversation it was retrieved for                                       | Host                                                         |
-| A reply goes to the destination its audience was chosen for                                         | Host                                                         |
-| A reply draws only on items whose audience label fits its destination                               | Host                                                         |
-| A reply is dropped when its destination gained a reader or an answer lacks the echo                 | Host                                                         |
+| Check                                                                                                                                                                 | Enforced by                                                  |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| The token names one person; no header or body field names another                                                                                                     | Loom ([identity](../architecture/sharing.md#identity))       |
+| A read under an audience serves what both the person and the audience may read, and no more                                                                           | Loom                                                         |
+| It leaves out the person's own collection, a user's rows, session turns only their writers read (inside the session reach), mirrored documents and connected accounts | Loom                                                         |
+| A revoked grant or a removed group member stops reading within the grant poll                                                                                         | Loom ([consistency](../architecture/sharing.md#consistency)) |
+| Each answer echoes the audience it was served for                                                                                                                     | Loom                                                         |
+| Each search hit and document fetch names its audience label                                                                                                           | Loom                                                         |
+| Which audience a destination's readers are                                                                                                                            | Host                                                         |
+| Every read of a request carries that audience                                                                                                                         | Host                                                         |
+| The agent's tool arguments cannot name a collection, a user, an audience or a search scope                                                                            | Host                                                         |
+| Retrieved text stays in the conversation it was retrieved for                                                                                                         | Host                                                         |
+| A reply goes to the destination its audience was chosen for                                                                                                           | Host                                                         |
+| A reply draws only on items whose audience label fits its destination                                                                                                 | Host                                                         |
+| A reply is dropped when its destination gained a reader or an answer lacks the echo                                                                                   | Host                                                         |
 
 Loom knows the audience a read names, never who is in a conversation. The second half of
 the table is a convention of the host, not a disclosure guarantee of the server: see

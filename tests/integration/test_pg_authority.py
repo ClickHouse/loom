@@ -34,6 +34,7 @@ from tests.integration._authority_reports import (
     sets_ledgered,
     timeless,
 )
+from tests.integration._deliveries import published as _published
 from tests.integration._eventually import eventually
 from tests.integration._held_insert import HeldInsert
 from tests.integration._publisher_wait import publisher_wait_s
@@ -333,23 +334,6 @@ _OVER_SETTLED = (
     "lease_token = EXCLUDED.lease_token, lease_until = EXCLUDED.lease_until, "
     "fenced_until = EXCLUDED.fenced_until, held = false"
 )
-
-
-async def _published(pg_conn: Any, org: str, ns: str | None = None) -> None:
-    """Wait until every delivery of `org`, or of its namespace `ns`, has landed: a
-    memory.set may answer at its commit, and the server's publication lanes send it
-    within a pass or two."""
-
-    async def landed() -> bool:
-        owed = await pg_conn.fetchval(
-            "SELECT count(*) FROM loom.memory_deliveries WHERE org = $1 "
-            "AND ($2::text IS NULL OR namespace = $2) AND NOT settled",
-            org,
-            ns,
-        )
-        return owed == 0
-
-    await eventually(landed, description="the org's deliveries published")
 
 
 async def _records_sent(pg_conn: Any, org: str, ns: str) -> None:
@@ -680,10 +664,12 @@ async def test_a_write_is_not_merged_into_bytes_a_key_was_rewritten_from(
     lands under its own key: the key holds them no more, whatever ClickHouse holds yet."""
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     value = f"the rewritten keeper's fact {uuid.uuid4().hex[:6]}"
-    assert (await call("memory.set", _set(ns, "a", value))).status_code == 200
+    assert (
+        await call("memory.set", _set(ns, "a", value, wait_for_verdict=True))
+    ).status_code == 200
     await _published(pg_conn, org)
     assert (await call("memory.set", _set(ns, "a", "another fact"))).status_code == 200
-    out = await call("memory.set", _set(ns, "b", value))
+    out = await call("memory.set", _set(ns, "b", value, wait_for_verdict=True))
     assert out.status_code == 200, out.text
     assert (out.json()["conflict_verdict"], int(out.json()["version"]) > 0) == ("clear", True)
     for key in ("a", "b"):
@@ -2077,7 +2063,9 @@ async def test_concurrent_restatements_under_other_keys_see_each_other(
     one fact written at once under six keys, only the first lands as a new fact."""
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     value = "the staging cluster runs clickhouse twenty six point nine"
-    out = await asyncio.gather(*(call("memory.set", _set(ns, f"k{i}", value)) for i in range(6)))
+    out = await asyncio.gather(
+        *(call("memory.set", _set(ns, f"k{i}", value, wait_for_verdict=True)) for i in range(6))
+    )
     assert all(r.status_code == 200 for r in out), [r.text for r in out]
     verdicts = [r.json().get("conflict_verdict") for r in out]
     assert verdicts.count("clear") == 1, verdicts
@@ -2091,7 +2079,11 @@ async def test_a_pinned_peer_holds_against_a_close_write(call: Any, pg_conn: Any
     pinned = await call("memory.pin", rule)  # `labels: []`: content from outside Loom
     assert pinned.status_code == 200, pinned.text
     r = await call(
-        "memory.set", {**_set(ns, "other", "the on-call rotation is weekly"), "agent": "b"}
+        "memory.set",
+        {
+            **_set(ns, "other", "the on-call rotation is weekly", wait_for_verdict=True),
+            "agent": "b",
+        },
     )
     assert r.status_code == 200, r.text
     assert r.json()["conflict_verdict"] == "merge", r.json()
@@ -2113,7 +2105,9 @@ async def test_an_unpublished_commit_is_published_by_the_next_admission(
     row, and the search document built from the revision (as the delivery worker
     does, through the same `pg_delivery.publish_claims`)."""
     ns = f"pg-{uuid.uuid4().hex[:8]}"
-    first = (await call("memory.set", _set(ns, "k", "written and published"))).json()
+    first = (
+        await call("memory.set", _set(ns, "k", "written and published", wait_for_verdict=True))
+    ).json()
     # Published first, so no stage row serves the stalled revision below.
     await _published(pg_conn, org, ns)
     # A later revision of `k` committed by a writer that stopped before publishing.
@@ -2125,7 +2119,9 @@ async def test_an_unpublished_commit_is_published_by_the_next_admission(
             ns,
         )
         await _unpublished_revision(pg_conn, org, ns, seq)
-    r = await call("memory.set", _set(ns, "k2", "a second fact in the namespace"))
+    r = await call(
+        "memory.set", _set(ns, "k2", "a second fact in the namespace", wait_for_verdict=True)
+    )
     assert r.status_code == 200, r.text
     assert (
         await pg_conn.fetchval(
@@ -3594,6 +3590,9 @@ async def test_the_status_before_a_version_is_read_from_the_authoritys_journal(
             body = _set(namespace, "k", f"v{n}", user_id="u", session_id="s")
             written = await call("memory.set", body)
             assert written.status_code == 200, written.text
+    # A revision whose identity is rewritten below no longer finds its content key, so no
+    # lane may still owe it.
+    await _published(pg_conn, org)
     revisions_sql = (
         "SELECT namespace, seq, memory_id, version FROM loom.memory_journal "
         "WHERE org = $1 AND namespace = $2 ORDER BY version"
@@ -4428,7 +4427,9 @@ async def test_another_users_head_of_the_key_never_vouches_for_a_deleted_hit(
         ("user-b", "the editor of choice is emacs"),
         ("user-a", "the editor of choice is vim"),
     ):
-        r = await call("memory.set", _set(ns, "pref/editor", value, user_id=user))
+        r = await call(
+            "memory.set", _set(ns, "pref/editor", value, user_id=user, wait_for_verdict=True)
+        )
         assert r.status_code == 200, r.text
     query = {"namespace": ns, "agent": "a", "query": "which editor of choice", "top_k": 5}
     before = (await call("memory.search", query)).json()
@@ -7857,7 +7858,8 @@ async def test_an_erasure_run_again_waits_out_what_an_earlier_run_removed(
 
     held, idle = (f"pg-{uuid.uuid4().hex[:8]}" for _ in range(2))
     for ns in (held, idle):
-        assert (await call("memory.set", _set(ns, "k", "a fact"))).status_code == 200
+        made = await call("memory.set", _set(ns, "k", "a fact", wait_for_verdict=True))
+        assert made.status_code == 200, made.text
     await _published(pg_conn, org)
     seq = await pg_conn.fetchval(
         "SELECT seq FROM loom.memory_journal WHERE org = $1 AND namespace = $2", org, held
@@ -7893,7 +7895,9 @@ async def test_an_erasure_page_outlasts_the_session_idle_limit_across_its_twin_i
     from server.memory.store import refusals
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
-    assert (await call("memory.set", _set(ns, "k", "a fact"))).status_code == 200
+    assert (
+        await call("memory.set", _set(ns, "k", "a fact", wait_for_verdict=True))
+    ).status_code == 200
     await _published(pg_conn, org)
     insert = refusals.insert_clickhouse
 
@@ -8887,7 +8891,9 @@ async def test_a_trace_leaves_out_a_candidate_whose_head_moved_on(
         ("moved", "postgres keeps the heads"),
         ("kept", "postgres keeps the journal"),
     ):
-        assert (await call("memory.set", _set(ns, key, value))).status_code == 200
+        assert (
+            await call("memory.set", _set(ns, key, value, wait_for_verdict=True))
+        ).status_code == 200
     # The head of `moved` now carries content its search document was not built from.
     await pg_conn.execute(
         "UPDATE loom.memory_current SET content_sha256 = repeat('0', 64) "
@@ -8989,10 +8995,12 @@ async def test_a_redacted_head_is_not_served_until_a_new_value_is_written(
     """A scrubbed head keeps its hash, so its old search document would still match it:
     search leaves it out and counts it. A new value written over it is served."""
     ns = f"pg-{uuid.uuid4().hex[:8]}"
-    first = (await call("memory.set", _set(ns, "k", "the office is in Berlin"))).json()
-    # A first write answers at its commit, and a search may score it from Postgres: the
-    # old search document must exist before the head is scrubbed, or there is no stale
-    # hit for validation to count.
+    first = (
+        await call("memory.set", _set(ns, "k", "the office is in Berlin", wait_for_verdict=True))
+    ).json()
+    # The write waited for its verdict, so a search finds its vectors, from Postgres until
+    # they are published: the old search document must exist before the head is scrubbed,
+    # or there is no stale hit for validation to count.
     before = (
         await call(
             "memory.search", {"namespace": ns, "query": "office Berlin", "auto_touch": False}
@@ -11563,7 +11571,10 @@ async def test_a_refusal_step_does_not_wait_for_a_vector_send_and_the_erasure_wa
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     excerpt = f"an excerpt only the held fill carries {uuid.uuid4().hex}"
-    made = await call("memory.set", _set(ns, "k", f"a fact {uuid.uuid4().hex}", classify=False))
+    made = await call(
+        "memory.set",
+        _set(ns, "k", f"a fact {uuid.uuid4().hex}", classify=False, wait_for_verdict=True),
+    )
     assert made.status_code == 200, made.text
     await _published(pg_conn, org)
     head = await _head_row(pg_conn, org, ns)
@@ -11747,12 +11758,19 @@ async def test_a_set_flagged_a_conflict_leaves_its_writers_document_at_the_flagg
             {"namespace": ns, "owner_email": "test-suite", "conflict_threshold": 0.60},
         )
         assert registered.status_code == 200, registered.text
-        peer = await sent("memory.set", _set(ns, "style", "Always use 2-space indentation"))
+        peer = await sent(
+            "memory.set", _set(ns, "style", "Always use 2-space indentation", wait_for_verdict=True)
+        )
         assert peer.status_code == 200, peer.text
         await eventually(flushed, description="the peer's document published")
         flagged = await sent(
             "memory.set",
-            _set(ns, "style_v2", "Always use 2-space indentation throughout the project"),
+            _set(
+                ns,
+                "style_v2",
+                "Always use 2-space indentation throughout the project",
+                wait_for_verdict=True,
+            ),
         )
         assert flagged.status_code == 200, flagged.text
         assert flagged.json()["conflict_verdict"] == "conflict", flagged.json()

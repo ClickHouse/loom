@@ -3825,6 +3825,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("derived_from_run", "label_checked"),
             ("labels", "label_checked"),
             ("if_record_version", ""),
+            ("ttl_seconds", ""),
             ("audience", "audience"),
         ],
     ),
@@ -80689,6 +80690,40 @@ pub struct KnowledgeSourceContainer {
     pub failing_item_ids: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceRevalidationLastPass {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "complete")]
+    Complete,
+    #[serde(rename = "partial")]
+    Partial,
+    #[serde(rename = "error")]
+    Error,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceRevalidation {
+    #[serde(default = "default_knowledge_source_revalidation_rotation_started_at")]
+    pub rotation_started_at: String,
+    #[serde(default = "default_knowledge_source_revalidation_previous_rotation_ended_at")]
+    pub previous_rotation_ended_at: String,
+    #[serde(default = "default_knowledge_source_revalidation_last_pass")]
+    pub last_pass: KnowledgeSourceRevalidationLastPass,
+    #[serde(default = "default_knowledge_source_revalidation_last_checked")]
+    pub last_checked: Integer,
+    #[serde(default = "default_knowledge_source_revalidation_last_retired")]
+    pub last_retired: Integer,
+    #[serde(default = "default_knowledge_source_revalidation_last_moved")]
+    pub last_moved: Integer,
+    #[serde(default = "default_knowledge_source_revalidation_last_held")]
+    pub last_held: Integer,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceSync {
@@ -80912,6 +80947,8 @@ pub struct KnowledgeSourceSync {
     pub containers_total: Integer,
     #[serde(default = "default_knowledge_source_sync_lagging_container")]
     pub lagging_container: String,
+    #[serde(default = "default_knowledge_source_sync_revalidated")]
+    pub revalidated: Option<KnowledgeSourceRevalidation>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -121985,6 +122022,12 @@ pub struct MemoryRecordWriteInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub ttl_seconds: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub if_record_version: Option<Option<String>>,
     #[serde(
         default,
@@ -122020,6 +122063,7 @@ impl MemoryRecordWriteInput {
             fields,
             valid_at: None,
             valid_to: None,
+            ttl_seconds: None,
             if_record_version: None,
             source_class: None,
             include_per_item: None,
@@ -122095,6 +122139,14 @@ impl MemoryRecordWriteInput {
     }
     pub fn valid_to_null(mut self) -> Self {
         self.valid_to = Some(None);
+        self
+    }
+    pub fn ttl_seconds(mut self, ttl_seconds: impl Into<Integer>) -> Self {
+        self.ttl_seconds = Some(Some(ttl_seconds.into()));
+        self
+    }
+    pub fn ttl_seconds_null(mut self) -> Self {
+        self.ttl_seconds = Some(None);
         self
     }
     pub fn if_record_version(mut self, if_record_version: impl Into<String>) -> Self {

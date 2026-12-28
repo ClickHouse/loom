@@ -74,16 +74,16 @@ async def _chunk(org: str, uri: str, content: str, version: int) -> tuple[str, i
 
 
 async def stored(rows: list[dict[str, Any]]) -> None:
-    """Store chunk rows as a write does, their copy rows first (`vector_copy.copy_rows`;
-    a derived shadow's take none), each chunk keeping its vector. A column a row leaves
-    out takes the chunk table's default."""
+    """Store chunk rows as a write does once every live process copies a derived
+    shadow's chunks, their copy rows first (`vector_copy.copy_rows`), each chunk keeping
+    its vector. A column a row leaves out takes the chunk table's default."""
     from server.core.ch import get_client
     from server.knowledge.domain import vector_copy
     from server.knowledge.store import vector_copy as copy_repo
 
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
     full = [{"agent": "-", "user_id": "-", "session_id": "-", "created_at": now, **r} for r in rows]
-    copies = vector_copy.copy_rows([r for r in full if vector_copy.holds(r["namespace"])])
+    copies = vector_copy.copy_rows(full)
     if copies:
         await copy_repo.insert_copy_rows(copies)
     await get_client().insert("loom.chunks", full)

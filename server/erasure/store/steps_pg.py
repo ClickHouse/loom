@@ -4492,18 +4492,23 @@ def _kept_needles(spellings: Sequence[str]) -> list[str]:
     return [f'"kept_person": {json.dumps(s)}' for s in spellings]
 
 
-async def _count_kept_tasks(conn: Any, org: str, spellings: Sequence[str]) -> int:
-    """The tasks that hold a line kept for one of the user's `spellings`, updated up to the
-    second the erasure was recorded in (`predicates.TASK_KEPT_LINE_UP_TO`), and the events
-    kept for one of them that the outbox has not sent yet."""
+async def _count_kept_tasks(
+    conn: Any, org: str, spellings: Sequence[str], besides: Sequence[UUID]
+) -> int:
+    """The tasks but `besides` that hold a line kept for one of the user's `spellings`,
+    updated up to the second the erasure was recorded in
+    (`predicates.TASK_KEPT_LINE_UP_TO`), and the events kept for one of them that the outbox
+    has not sent yet."""
     from server.erasure.store import mutations
 
     names = [s for s in spellings if not pg.unstorable(s)]
     tasks = await conn.fetchval(
-        f"SELECT count(*) FROM loom.tasks WHERE {_KEPT_TASK} AND updated_at < $3",
+        f"SELECT count(*) FROM loom.tasks WHERE {_KEPT_TASK} AND updated_at < $3 "
+        "AND task_id <> ALL($4::uuid[])",
         org,
         names,
         mutations.recorded() + timedelta(seconds=1),
+        list(besides),
     )
     unsent = await conn.fetchval(_KEPT_UNSENT, org, _kept_needles(names))
     return int(tasks or 0) + int(unsent or 0)
@@ -6252,7 +6257,8 @@ async def _scope_tasks(
         # kept line does (`_count_kept_tasks`).
         before = mutations.recorded() + timedelta(seconds=1)
         blanks = sum(r["updated_at"] < before for r in answered)
-        kept = await _count_kept_tasks(conn, org, spellings)
+        # A question kept for them is one of `named`, which the step deletes whole.
+        kept = await _count_kept_tasks(conn, org, spellings, named)
         return {"pg:loom.tasks": len(named) + blanks + kept}
     tasks = await conn.fetchval(
         "SELECT count(*) FROM loom.tasks WHERE org = $1 AND namespace = ANY($2::text[])",

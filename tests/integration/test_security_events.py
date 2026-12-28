@@ -81,8 +81,23 @@ def transmitter(world: World, monkeypatch: pytest.MonkeyPatch) -> EventTransmitt
     return fake_event_transmitter(monkeypatch, audience=AUDIENCE, orgs=[world.org])
 
 
+@pytest.fixture
+def stopped(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The subjects whose connected accounts a revocation stopped: the served app is not
+    started, so it binds no lifecycle of its own."""
+    from server.auth import account_lifecycle
+
+    subjects: list[str] = []
+
+    async def stop(named: list[str], **_: Any) -> None:
+        subjects.extend(named)
+
+    monkeypatch.setattr(account_lifecycle, "_stopper", stop)
+    return subjects
+
+
 async def test_a_session_revoked_event_ends_the_persons_earlier_tokens_and_sessions(
-    world: World, transmitter: EventTransmitter
+    world: World, transmitter: EventTransmitter, stopped: list[str]
 ) -> None:
     from server.auth import oauth
 
@@ -96,7 +111,7 @@ async def test_a_session_revoked_event_ends_the_persons_earlier_tokens_and_sessi
     assert await _authenticated(w, earlier) and await _authenticated(w, others)
 
     await _pushed(w, transmitter.session_revoked(w.ada, now - 30))
-    assert not await _authenticated(w, earlier)
+    assert not await _authenticated(w, earlier) and stopped == [w.ada]
     # The sign-in session that began before the event refreshes no more: the refresh grant
     # mints through `issue_tokens`, which reads the person's revocations from the store.
     session: Any = {
@@ -120,7 +135,7 @@ async def test_a_session_revoked_event_ends_the_persons_earlier_tokens_and_sessi
 
 
 async def test_an_event_for_a_person_no_listed_org_holds_revokes_nothing(
-    world: World, transmitter: EventTransmitter
+    world: World, transmitter: EventTransmitter, stopped: list[str]
 ) -> None:
     """The transmitter lists the world's org: a person signed in to another org only is not
     its to name, and another org's person of the same name at another domain is untouched
@@ -137,6 +152,7 @@ async def test_an_event_for_a_person_no_listed_org_holds_revokes_nothing(
     now = int(time.time())
 
     await _pushed(w, transmitter.session_revoked(outsider, now - 30))
+    assert stopped == []
     await _pushed(w, transmitter.session_revoked(w.ada, now - 30))
     # Read from the store, as every mint and refresh reads it.
     assert not await revocation.subjects_revoked(

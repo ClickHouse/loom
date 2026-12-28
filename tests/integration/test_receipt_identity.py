@@ -5,9 +5,9 @@ ada; ada and the delegated bot also read a source's mirrored copy. Each read's r
 names the bot behind it, the person it was made for and the audience its answer was
 addressed to, a mirrored copy's in the private store, and the request's ledger row names
 the same bot and audience. Ada's login handle is not her address: the delegated reads name
-her by the handle in `person` and the audience, and by the address in `actor`. Her user
-erasure by the handle then takes every receipt that names her, in both stores, and keeps
-the bot's own."""
+her by the handle in `person` and the audience, and by the address in `actor`. Another account
+stores that address too, so her user erasure by the handle takes the receipts that name her
+by the handle, one by the address takes the rest, and the bot's own is kept."""
 
 from __future__ import annotations
 
@@ -32,11 +32,10 @@ COPY = "the refund desk closes at noon on Fridays"
 
 @pytest.fixture(autouse=True)
 def one_process_fleet(monkeypatch: pytest.MonkeyPatch) -> None:
-    """This process sends no heartbeat: every fleet gate reads the fleet as current, and
-    the receipt gate reads every replica at the receipt tables' migration."""
+    """This process sends no heartbeat: every fleet gate, the receipts' and the labels'
+    among them, reads the fleet as current."""
     from server.auth import machines
     from server.core import instances
-    from server.memory.store import read_receipts as store
     from server.settings import settings
 
     async def current(*_: Any) -> bool:
@@ -44,7 +43,7 @@ def one_process_fleet(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(machines, "fleet_at", current)
     monkeypatch.setattr(instances, "fleet_at_cached", current)
-    monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": store.MIGRATION_V2}])
+    monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": 10**6}])
     monkeypatch.setattr(settings, "read_receipts_enabled", True)
 
 
@@ -156,7 +155,12 @@ async def test_each_receipt_names_the_bot_the_person_and_the_audience(world: Wor
         ledger = await _rows(w, table, ["bot", "audience"], ids, " AND kind = 'request'")
         assert ledger == {k: (v[1], v[3]) for k, v in reads.items()}, table
 
+    # Two accounts store her address, so an erasure under the handle leaves the rows that
+    # name her by the address to one under the address.
     await saga_steps._step_delete_read_receipts_by_user(w.org, handle)
+    left = {rid[kind] for kind in ("person", "bot", "acting_for")}
+    assert set(await _rows(w, "loom.read_receipts", ["actor"], ids)) == left
+    await saga_steps._step_delete_read_receipts_by_user(w.org, w.ada)
     assert set(await _rows(w, "loom.read_receipts", ["actor"], ids)) == {rid["bot"]}
     assert await _rows(w, "loom.read_receipts_private", ["actor"], ids) == {}
 
@@ -178,7 +182,7 @@ async def test_a_label_scopes_nothing(world: World) -> None:
     held = {"in_the_session": {"session_id": session}, "in_no_session": {}}
     text = {key: f"the {word} desk {key} closes at noon" for key in held}
     for key, scope in held.items():
-        note = {"agent": "w", "memory_key": key, "value": text[key]}
+        note = {"agent": "w", "memory_key": key, "value": text[key], "labels": []}
         note["wait_for_verdict"] = True  # the searches below read it
         r = await call_op(w, writer, "memory.set", {**place, **scope, **note})
         assert r.status_code == 200, r.text[:400]

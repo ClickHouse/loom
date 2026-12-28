@@ -1259,6 +1259,41 @@ def test_an_assistant_worklist_result_is_cut_to_the_tool_result_bound(
     assert _kinds_with_text(whole) == [k["kind"] for k in whole["kinds"]]
 
 
+@pytest.mark.parametrize("more_kinds", [0, 10])
+def test_an_assistant_worklist_result_that_lists_no_rows_fits_the_tool_result_bound(
+    monkeypatch: pytest.MonkeyPatch, more_kinds: int
+) -> None:
+    """Fails when the `namespace.worklist` result an assistant connection returns for a call
+    that names no kind, to a caller counted in every kind, is over the bound
+    `Tools._request` refuses a result over, with this build's catalogue or one ten kinds
+    longer, or when it leaves a kind out or carries a null count."""
+    import contextvars
+    from dataclasses import replace
+
+    from server.memory.domain import worklist
+    from server.observability.assistant_call import set_assistant_call
+    from server.settings import settings
+    from tests.unit.test_native_assistant import _widest_worklist_answer
+
+    more = tuple(replace(worklist.KINDS[-1], kind=f"synthetic_{n}") for n in range(more_kinds))
+    monkeypatch.setattr(worklist, "KINDS", worklist.KINDS + more)
+    arguments = {"org": "acme", "namespace": "team", "kinds": [], "limit": 5}
+
+    def served() -> dict[str, Any]:
+        set_assistant_call(True)
+        widest = _widest_worklist_answer(worklist.KINDS[0].kind, 5)
+        answer = {**widest, "items": [], "entries": []}
+        return _served(monkeypatch, "namespace.worklist", arguments, answer)
+
+    structured = contextvars.copy_context().run(served)["structuredContent"]
+    assert len(json.dumps(structured, ensure_ascii=False)) <= (
+        settings.assistant_max_tool_result_chars
+    )
+    assert structured["items"] == [] and structured["entries"] == []
+    assert [k["kind"] for k in structured["kinds"]] == [k.kind for k in worklist.KINDS]
+    assert not [k["kind"] for k in structured["kinds"] if None in k.values()]
+
+
 def test_an_assistant_worklist_replay_is_cut_as_the_served_answer_was(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

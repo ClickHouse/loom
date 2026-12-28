@@ -15622,6 +15622,17 @@ type KnowledgeSourceRepositoryState struct {
 	BackfillStamp *string `json:"backfill_stamp,omitempty"`
 }
 
+// KnowledgeSourceRevalidation is a model used by Loom operations.
+type KnowledgeSourceRevalidation struct {
+	RotationStartedAt       *string `json:"rotation_started_at,omitempty"`
+	PreviousRotationEndedAt *string `json:"previous_rotation_ended_at,omitempty"`
+	LastPass                *string `json:"last_pass,omitempty"`
+	LastChecked             *int64  `json:"last_checked,omitempty"`
+	LastRetired             *int64  `json:"last_retired,omitempty"`
+	LastMoved               *int64  `json:"last_moved,omitempty"`
+	LastHeld                *int64  `json:"last_held,omitempty"`
+}
+
 // KnowledgeSourceRevocation is a model used by Loom operations.
 type KnowledgeSourceRevocation struct {
 	State     string             `json:"state"`
@@ -15846,6 +15857,7 @@ type KnowledgeSourceSync struct {
 	Containers                    *[]KnowledgeSourceContainer             `json:"containers,omitempty"`
 	ContainersTotal               *int64                                  `json:"containers_total,omitempty"`
 	LaggingContainer              *string                                 `json:"lagging_container,omitempty"`
+	Revalidated                   Optional[KnowledgeSourceRevalidation]   `json:"revalidated,omitempty"`
 }
 
 // KnowledgeSourceSyncFields is a model used by Loom operations.
@@ -21315,6 +21327,7 @@ type MemoryRecordWriteInput struct {
 	Fields              map[string]RecordFieldInput `json:"fields"`
 	ValidAt             Optional[string]            `json:"valid_at,omitempty"`
 	ValidTo             Optional[string]            `json:"valid_to,omitempty"`
+	TTLSeconds          Optional[int64]             `json:"ttl_seconds,omitempty"`
 	IfRecordVersion     Optional[string]            `json:"if_record_version,omitempty"`
 	SourceClass         Optional[string]            `json:"source_class,omitempty"`
 	IncludePerItem      json.RawMessage             `json:"include_per_item,omitempty"`

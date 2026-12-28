@@ -517,9 +517,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
     intent naming that user in `retired[]` stays until N erases the user again, or the
     intent is resolved and its TTL ends it. A projection repair on N-1 leaves every projection kind N adds
     (rule 3), `triples_follow_owed`, `entity_edges_drop_undeclared`,
-    `entity_edges_restore`, `sensitivity_facts_owed` and `memory_belief_sources_apart`
-    among them, active as `unsupported_projection`; N's repair replays them once N-1
-    stops serving.
+    `entity_edges_restore`, `sensitivity_facts_owed`, `memory_belief_sources_apart` and
+    `memory_chunks_apart` among them, active as `unsupported_projection`; N's repair
+    replays them once N-1 stops serving.
 18. **A new revocation key** (such as SCIM's `SCIM_PREFIX`): N-1 does not read
     it, so a token it revokes still works on an N-1 replica. The feature that writes
     it is turned on only once no N-1 replica serves: SCIM provisioning
@@ -11072,10 +11072,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
        lease.
      - N-1 does not know the two settings; `loom settings` lists them on N alone.
 
-     The pass retires nothing and writes no alias, so a rollback leaves `revalidate`
-     unread and nothing else behind. `tests/unit/test_revalidation_core.py` (a state
-     without the key starts a rotation, and an unknown key in it stays) checks N's side;
-     the mixed-version gate does not check this rule.
+     N's pass retires nothing and writes no alias (rule 1030 adds what a complete pass
+     applies), so a rollback leaves `revalidate` unread and nothing else behind.
+     `tests/unit/test_revalidation_core.py` (a state without the key starts a rotation,
+     and an unknown key in it stays) checks N's side; the mixed-version gate does not
+     check this rule.
 
 517. **A keyed write applies once, and a keyed call fails closed** (migration
      `286_memory_client_op_id.sql`: `client_op_id` on `loom.memory` and
@@ -21539,7 +21540,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      (`441_chunk_vectors_in_copy.sql`, no statement;
      `vector_copy.VECTORS_IN_COPY_MIGRATION`): before it applies the migration, the
      runner copies, inside ClickHouse, the copy rows lacking for the chunks no erasure
-     stamped, a retired version's too, of every namespace but a derived shadow that holds
+     stamped, a retired version's too, of every namespace that holds
      chunk vectors of a model the copies are for (the models the `ready` rows name, or
      every model while none does) and has no `ready` copy of that model
      (`prechecks.copy_backfill_complete`, which reads the `copy/documents` rows N-1's
@@ -21559,7 +21560,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      chunk is written without its copy row and no erasure runs: the first release
      after 1.4 is a full stop. N reads the vectors of every namespace but a
      derived shadow from the copy, whatever its row says, as N-1 reads every
-     `ready` one (rule 878), and writes every copy row with no gate: N-1 writes and
+     `ready` one (rule 878), and writes every copy row with no gate but a derived
+     shadow's (`chunk_writes.shadow_copied`, rule 1031): N-1 writes and
      erases the copy too. One read of N is the exception: an access mirror's per-item
      read ranks its chunks' own vectors, which a mirror keeps. N stores a chunk of a
      namespace whose vector is in the copy
@@ -25487,6 +25489,225 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       with the word, `tests/unit/test_absent_share_guard.py` that a commit after another
       turn's groups measures them again and that one after N-1 counted observations under
       N's groups pools them, and the mixed-version gate does not check this rule.
+
+1025. **A typed record past its `valid_to` is not served as current** (no migration; no
+      stored shape changes; wire change: `ttl_seconds` on `memory.record.write`). N's
+      `memory.record.query` with no time field and the records leg of `memory.search`
+      serve no record whose `valid_to` has passed, and `memory.record.query` with
+      `known_as_of` none whose `valid_to` had passed by that time; a links read shows no
+      finding of such a record and `knowledge.links.confirm` answers 404 for it; a record
+      write of the key folds nothing of it and reads it as none for `if_record_version`,
+      and still supersedes it. A requirement, hypothesis, experiment or decision record
+      stays current on those reads and writes whatever its `valid_to`, as the kind's reads
+      serve it. N stores `valid_to` as the write time plus `ttl_seconds`, and refuses with
+      422 a write that sends both or that sends `ttl_seconds` for one of those kinds. N-1
+      serves such a record as current, as a search hit too, shows its finding, folds onto
+      it and answers 409 `PRECONDITION_FAILED` to an `if_record_version: "absent"` write
+      over it. It reads no `ttl_seconds`: it names the field in `ignored_args` and stores
+      the record with no end, so a record written that way on N-1 never ends.
+      `APPLIED_FIELDS` names the field, so the SDKs raise `NotAppliedError` with `stored`
+      true for such a write. While both builds serve, a client that needs a record to end
+      sends `valid_to`, which both builds store, and a read on N-1 still serves the record
+      past it. Both builds write and read the same rows, so nothing waits for the fleet.
+      **Rollback**: N-1 serves records past their `valid_to` again; no step is needed.
+      `tests/unit/test_record_ttl.py`, `tests/unit/test_record_write_cas.py` and
+      `tests/unit/test_scoped_record_rows_sql.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1026. **A capture drawn from per-item reads stores its turns with its facts once every
+      live build erases them there** (`507_capture_turns_apart_gate.sql`, a migration with
+      no statement; `label_scope.CAPTURE_TURNS_MIGRATION`; projection kind
+      `memory_chunks_apart` added; nothing removed). N stores the evidence rows and
+      raw-turn chunks of a `memory.set_from_messages` call that per-item reads attribute
+      in the target's derived shadow, beside a fact it stores apart and under the call's
+      user (`labels.attribution_of`), which a fact whose own label settles otherwise does
+      not share, the chunks with the facts' label and one of them as their parent, and
+      records no user correction or learning candidate for it. N's session erasure deletes
+      and counts those evidence rows and, before them, those chunks
+      (`scopes.SESSION_SHADOW_ONLY_TABLES`), through whose rows alone a person erasure
+      finds a chunk's user. N-1's session erasure deletes and counts a session's evidence
+      rows in the target alone and none of its chunks, and its person erasure erases a
+      fact N stored apart and leaves the turns stored beside it: either would leave such
+      turns behind and pass its census. N stores them there only once
+      `instances.fleet_at_cached` says every live process runs migration 507; before that
+      it stores none of such a call's turns and names
+      `memory_evidence: projection_skipped` in `degraded`, and its facts are stored apart
+      with no evidence link, so no such turn exists while N-1 serves. N-1 stores such a
+      call's turns in the target for every reader of it, as it stores any capture's, and
+      records its user corrections and learning candidates. N commits the chunks' links
+      before the chunks and records a failed write of either as `memory_chunks_apart`, its
+      payload naming the call's evidence ids, which N-1 leaves active (rule 17), since N-1
+      would write the chunks with no label, which no read of the shadow serves. N records
+      no `memory_chunk_sources` failure for them: N-1 and N replay that kind by linking
+      every chunk of the session to every turn of its source, which in the shadow would
+      link one capture's chunks to another's turns, so a person erasure would delete
+      chunks it keeps and leave chunks it erases. A rollback below migration 507 is
+      refused by `loom doctor --rollback-to` while `loom.memory_evidence` holds a row in a
+      derived shadow, or `loom.memory_chunks` a capture's raw-turn chunk there
+      (`rollback_capture_turns`): N-1's session erasure would leave those turns and pass
+      its census, and its person erasure would leave the turns beside a fact it erases.
+      Its `memory.evidence` would read a row's turns under its target alone, and its
+      session reads would read their evidence rows with no label condition, counting such
+      a turn toward who may delete the session for every caller. Erasing those sessions on
+      N first, or a user erasure of the user they are stored under, or a namespace
+      erasure, deletes them. `tests/unit/test_extraction_stored_apart.py`,
+      `tests/unit/test_erasure_session_scope.py`, `tests/unit/test_session_lexical.py`,
+      `tests/unit/test_speaker_derived_step.py`, `tests/unit/test_apart_turns_sql.py` and
+      `tests/unit/test_doctor_rollback.py` check N's side; the mixed-version gate does not
+      check this rule.
+
+1027. **An assistant connection's worklist answer that lists no rows leaves out each kind's
+      null counts on N, and over the tool result bound carries kinds as their counts** (no
+      migration, no stored form changed; `?toolset=assistant` alone): where the
+      `namespace.worklist` op lists no rows, N's result leaves out each of
+      `groups_total`, `open_conflicts`, `open_total` and `paused_reason` that is null. It
+      keeps every kind's `reason`, `settle_op`, `settle_role` and `listing_role` where the
+      answer then fits the tool result bound; where it does not, N carries kinds without
+      those four fields, as an answer that lists rows carries the kinds it lists no row of,
+      until the answer fits: the kinds with nothing waiting from the last, then the others
+      from the last. N-1 sends each null count and every kind's text, which puts the answer
+      to a caller counted in every kind over the bound; N-1's built-in assistant then ends
+      that answer with `result_bound`, where N's reads every kind's total. An answer that
+      lists rows is the same on both builds, and so is the op over HTTP and on every other
+      toolset. The reader is a model, which reads an absent count as it reads a null one,
+      and a kind without its text as it reads one beside listed rows. On
+      `?schema_profile=full` both builds declare a kind with no required field, so a client
+      that checks `structuredContent` against either build's listing accepts either answer.
+      The built-in assistant calls the tools of the replica that runs the answer, in process
+      (rule 654), so one answer reads one build's shape. The op is read-only; an idempotent
+      replay stores the op's full output, which is the same on both builds, and each build
+      shapes the answer it replays as it shapes one it serves. A rollback leaves nothing
+      behind. `tests/unit/test_native_assistant.py` and
+      `tests/unit/test_mcp_lean_results.py` check N's side; the mixed-version gate does not
+      check this rule.
+
+1028. **A claim handed back with no insert out leaves no sender to wait for**
+      (Postgres migration `196_memory_deliveries_quiet_token.sql` adds a column with a
+      default; no wire change). N's `pg_memory.hold_back` records in `quiet_token` the
+      claim that handed a delivery back with none of its inserts out, when no claim
+      before it can have one out, and N's completion deletes a delivery whose claims
+      before its own were all such, unless a refused send of it was sent again. N-1
+      neither reads nor writes the column: a claim it hands back reads on N as one that
+      may still send, so N keeps that delivery settled for the insert bound, and N-1
+      keeps every delivery claimed more than once. A row kept longer only makes an
+      erasure wait longer, so no gate holds the rollout, and a rollback needs no step.
+      `tests/integration/test_pg_lanes.py` checks N's side; the mixed-version gate does
+      not check this rule.
+
+1029. **A `memory.ask` for an audience that narrows the read serves no stored answer and
+      stores none** (no migration; no wire change; `LOOM_MEMORY_ASK_PRECEDENTS`, off by
+      default, or a request's `precedents: true`). N computes no precedent key for such
+      an ask, so it reads no row of `loom.memory_ask_precedents` for it and writes none.
+      N-1 computes one from the question and the request's shape, which holds an
+      audience only where the body names it, so with either on N-1 serves and stores an
+      answer for an audience that the `X-Loom-Audience` header or the token names under
+      the key of the same ask made for the caller alone. Where content reads are made
+      for an audience, keep the setting off and send no `precedents: true` on such an
+      ask until every server is on N. The rows N-1 stored need no change: N serves one
+      only to an ask no audience narrows, whose caller reads every row an answer made
+      for an audience was written from. It serves one before retrieval until a write to
+      a namespace it read, or `LOOM_MEMORY_ASK_PRECEDENTS_FAST_MAX_AGE_HOURS`, ends it,
+      and after retrieval only over the same rows. A rollback needs no step.
+      `tests/unit/test_memory_ask_precedents.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
+1030. **A complete revalidation pass retires the copies it confirmed gone or moved** (no
+      migration): once the revalidator has gone through every copy it was handed, N's
+      pass gives each moved copy's new address its `moved` aliases
+      (`item_links_write.record_move`), then retires each copy reported gone and the
+      address each moved copy left, and keeps in the `revalidate` entry of the source's
+      sync state `take`, the most copies the next pass hands, and the pass's
+      `last.retired`, `last.relocated` and `last.held`
+      ([revalidation](document-sources.md#revalidation)). N-1 is rule 516's N, whose pass
+      applies nothing. While both builds serve:
+      - N-1's pass moves its cursor past the copies reported gone or moved, so they come
+        back in the next rotation, when N's pass applies them.
+      - Before the link writers' gate (`links_open`), `record_move` writes nothing, as
+        for a sync's own move check, and N's pass retires the old address all the same.
+      - N-1 hands the setting's count whatever `take` holds, and writes the entry over
+        the one it read, so `take` stays. Its `last` holds no `retired`, `relocated` or
+        `held`, which N's status block reads as 0.
+      - A pass of either build and a turn of the other never overlap: both take the
+        source's turn lease.
+
+      A rollback leaves `take` unread, the `moved` aliases live, and the retirements as
+      they are, each with the removal record and audit row of any sync retirement.
+      `tests/unit/test_revalidation_pass.py` and `tests/unit/test_revalidation_rotation.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1031. **A derived shadow's chunks are copied by label set and read as key ranges of the
+      copy once every live process runs migration 508** (migration 508, a gate with no
+      statement; no setting, no wire field added or removed). N-1 writes a shadow's
+      chunks with no copy row, and its search would rank a shadow's copy rows beside its
+      chunks: it scans the chunks of a readable shadow, and its copy reads of the target
+      name the target's readable shadows, under the label condition the copy rows carry
+      as the chunks do. So N writes a shadow's copy rows only while
+      `instances.fleet_state_cached(508)` holds (`chunk_writes.shadow_copied`), from each
+      writer that copies chunks: a batch, a move, a re-flag and a tag rewrite, each row
+      in its chunk's label set (`chunk_ivf.set_id`). While a process below 508 is live, N
+      writes the chunks alone, as N-1 does; while the fleet cannot be read, N refuses the
+      write with a retryable 503 before it stores anything. An embedding rebuild's twin
+      copies no shadow's rows in either build, so its verification counts the same rows
+      whichever build staged a page, and N's publication marks every shadow's copy
+      unfilled. N fills a shadow's copy after the daily copy count, from the place the
+      row keeps, then re-stamps the shadow's set-0 rows into their label sets and writes
+      that row; the same shadows are filled again after `COUNT_RETRY_SECONDS` while one
+      is left unfilled, or while a process below 508 beat within the lag before: its live
+      window, the fleet read's cache, and a write's deadline and insert limit, by which a
+      writer that read the fleet then has committed its chunks (`shadow_copy.lag_ms`). A
+      row left in set 0 is served before the re-stamp and after it, since every read's
+      ranges take set 0. Each walk from the start stamps its start on the row
+      (`vi.STARTED_AT`). A beat of a process below 508 less than the lag after that
+      start, or after it, as in a rollback, makes the shadow's copy stale
+      (`shadow_copy.stale`), since such a process, or a writer whose fleet read it kept,
+      may have written a shadow's chunks with no copy row: N reads a shadow through the
+      copy only where the target's `copy/documents/derived` row says `ready` for the
+      search's model and is not stale, from a read of the beats and the rows kept
+      `vi.STATE_CACHE_SECONDS`, and scans its chunks, which keep their vectors,
+      otherwise; N's next fill walks a stale shadow again from the start, its first
+      statement writing the row unfilled. The check holds on the store's clock whichever
+      N process makes it, so a restart or a lease move refills nothing a beat did not
+      make stale. A rollback leaves the shadow copy rows N wrote: N-1 ranks each such
+      chunk from its copy row and from its chunk, so the chunk can take two places of
+      N-1's vector leg, and the fused answer lists it once; the label condition keeps out
+      every row the reader may not read. An erasure waits out each fill statement through
+      the start it records on that row (`saga_steps.wait_out_copy_fill`), which N-1's
+      erasure does not read; N-1 writes no shadow copy row, and its erasure deletes the
+      shadow's copy rows by namespace or by user as N's does.
+      `tests/unit/test_chunk_copy_writes.py` checks that a shadow's chunks take no copy
+      row while a process below 508 is live and that the write is refused while the fleet
+      cannot be read, and `tests/unit/test_shadow_copy.py` and
+      `tests/integration/test_derived_shadow_methods.py` check N's side; the
+      mixed-version gate does not check this rule.
+
+1032. **A read for an audience that narrows it reads session turns only where every
+      reader of the namespace reads every session, and no kept turn stored for one
+      user** (no migration; no wire field added or removed). Under an audience that
+      narrows the read, N builds the session reach with no writer list and no own
+      namespace (`knowledge.app.session_reach.session_reach`). `memory.recall`, the
+      dated turns, the literal turns and the waiting batches `memory.ask` reads, and
+      `conversation.search_saved_messages` then read session turns only in a namespace
+      whose Record conversations switch is on, where every reader of the namespace reads
+      every session, inside its retention window. N-1 builds the reach from the caller
+      alone, so under the same audience it also reads the turns the caller's writer list
+      wrote in a namespace that does not record conversations, and every session of a
+      namespace that is the caller's own. N's `memory.recall`, and with it the dated
+      turns `memory.ask` reads, also holds its page and its count to the request's read
+      scope (`memory.app.recall.handle_memory_recall`), under such an audience the rows
+      of no one user, where N-1's reads the kept turns of every user. So while both
+      builds serve, the same read for an audience can hold a turn of the caller's own
+      sessions, or a kept turn stored for one user, on N-1 and not on N. N answers from
+      the turns it reads: it refuses nothing more than N-1, and `degraded` names no turn
+      left out for this reason. A read for the caller alone, or for an audience that
+      narrows nothing, reads the same turns on both builds, but for the dated turns of a
+      `memory.ask` whose request names `read_scope` `own_session` under a token that
+      allows a wider scope: N holds them to the request's session, where N-1 reads that
+      user's kept turns of every session. Both builds store the same rows, no operator
+      step is needed, and a rollback needs none. `tests/unit/test_session_reach.py`,
+      `tests/unit/test_session_search.py`, `tests/unit/test_memory_recall.py`,
+      `tests/unit/test_ask_literal_evidence.py` and
+      `tests/unit/test_pending_evidence.py` check N's side; the mixed-version gate does
+      not check this rule.
 
 ## What checks them
 

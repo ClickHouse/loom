@@ -15,7 +15,7 @@ from server.knowledge.store import conversations as conversation_repo
 from server.memory.app import pending_evidence as P
 from server.observability import degradations
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
-from tests.unit.session_reach_fakes import every_session, reader_of
+from tests.unit.session_reach_fakes import every_session, read_for_a_group, reader_of
 
 
 def _batch(
@@ -192,6 +192,35 @@ async def test_a_waiting_turn_is_read_inside_the_callers_session_reach(
         )
     mine = ["pending:q1:0", "pending:q4:0"]
     assert read == ([f"pending:q{n}:0" for n in range(1, 6)] if recording else mine)
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("recording", [False, True], ids=["own_sessions", "every_session"])
+async def test_a_waiting_turn_for_an_audience_is_read_only_where_every_session_is_read(
+    monkeypatch: pytest.MonkeyPatch, recording: bool
+) -> None:
+    """The waiting-batch statement run on the table. Read for an audience that narrows
+    it, the turns of a batch the caller's own token owns are not read in a namespace that
+    is not the caller's own and does not record conversations, where only a session's
+    writers read it. Where the namespace records conversations every reader reads every
+    session, so the caller's batch and another owner's are both read. Either way the read
+    holds the rows of no one user, so a batch queued for a user is not read, and the
+    turns left out are no degradation of the answer. Fails when an ask for an audience
+    reads the caller's own sessions."""
+    with reader_of(monkeypatch, ORG, TEAM, recording=recording) as me:
+        batches = (
+            _queued("q1", session="s1", owner=me, user="-"),
+            _queued("q2", session="s2", owner="process:sa:other", user="-"),
+            _queued("q3", session="s3", owner=me),
+        )
+        alone = await _waiting_read(*batches)
+        with read_for_a_group(ORG), degradations.unit():
+            for_a_group = await _waiting_read(*batches)
+            noted = degradations.current()
+    every = ["pending:q1:0", "pending:q2:0", "pending:q3:0"]
+    assert alone == (every if recording else ["pending:q1:0", "pending:q3:0"])
+    assert for_a_group == (["pending:q1:0", "pending:q2:0"] if recording else [])
+    assert noted == []
 
 
 @needs_clickhouse

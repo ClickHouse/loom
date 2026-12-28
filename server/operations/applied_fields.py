@@ -565,8 +565,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "stage": "",
     },
     # A server a release behind writes the record unconditionally, whatever the key's
-    # active record is; `ignored_args` alone tells.
-    "memory.record.write": {**_RUN_LABEL_FIELDS, "if_record_version": ""},
+    # active record is, and stores one sent with `ttl_seconds` with no end, so reads keep
+    # serving it; `ignored_args` alone tells.
+    "memory.record.write": {**_RUN_LABEL_FIELDS, "if_record_version": "", "ttl_seconds": ""},
     "memory.set": {
         **_LABEL_FIELDS,
         **_PER_ITEM_FIELDS,

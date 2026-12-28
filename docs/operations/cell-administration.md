@@ -262,11 +262,11 @@ another cell or importing it does not carry its cap: set it again there.
 ### Size a cell's search scan slots
 
 Under the Postgres authority every ClickHouse read of an org's memory, document and
-conversation searches runs under one of its scan slots, counted across the cell in
-`loom.org_scan_slots` ([search cost per
-tenant](../architecture/failure-and-recovery.md#search-cost-per-tenant)). The cell overlay
-(`deploy/helm/loom/values-cell.yaml`) sets them for a cell under that authority; all are
-live.
+conversation searches but a streamed one runs under one of its scan slots, counted across
+the cell in `loom.org_scan_slots`
+([search cost per tenant](../architecture/failure-and-recovery.md#search-cost-per-tenant)).
+The cell overlay (`deploy/helm/loom/values-cell.yaml`) sets them for a cell under that
+authority; all are live.
 
 | Setting                               | Cell value | Why                                                                                                                                  |
 | ------------------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------ |
@@ -278,12 +278,14 @@ live.
 
 A slot then runs at most 2 statements of 2 threads, so one org runs at most (8 + 30) × 4 =
 152 ClickHouse threads, whatever the size of the namespaces it searches, and every org past
-its own slots at most the pool's 30 × 4 = 120 together. Size the cell's ClickHouse for its
-peak plus those 120 threads, at the busy share its peak is sized at, until a load test with
-the pool held shows that a quiet org's searches keep their latency without the headroom.
-Pinned this way, a search runs longer than an unpinned one and no longer fits the 200 ms
-budget of a full-precision search at any namespace size, so measure its latency on the cell
-with these values.
+its own slots at most the pool's 30 × 4 = 120 together. A search's streamed reads run
+outside the slots, at most four a process ([search cost per
+tenant](../architecture/failure-and-recovery.md#search-cost-per-tenant)). Size the cell's
+ClickHouse for its peak plus those 120 threads, at the busy share its peak is sized at,
+until a load test with the pool held shows that a quiet org's searches keep their latency
+without the headroom. Pinned this way, a search runs longer than an unpinned one and no
+longer fits the 200 ms budget of a full-precision search at any namespace size, so measure
+its latency on the cell with these values.
 
 ### Check a cell's scan slots under load
 

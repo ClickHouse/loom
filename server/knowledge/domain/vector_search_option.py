@@ -157,10 +157,11 @@ MIRROR_FIXED: Final = f"{_MIRROR_READ}; this scope has no method to set."
 NO_MIRROR: Final = "This namespace has no mirrored sources, so it has no mirror scope."
 
 # The scope of a namespace's derived shadow: the rows written from reads of other
-# namespaces, each read only by a reader its label set admits. Its rows are scanned:
-# a graph would rank them before that per-reader predicate, and no coded copy, which
-# clusters are built over, holds them. A memory search ranks a shadow's memories in the
-# statement that ranks the namespace's, by its own scan, so memory's takes no set.
+# namespaces, each read only by a reader its label set admits. Its rows are scanned, a
+# document shadow's through the coded copy by the reader's label sets as key ranges: a
+# graph would rank them before that per-reader predicate, and no build clusters them. A
+# memory search ranks a shadow's memories in the statement that ranks the namespace's,
+# by its own scan, so memory's takes no set.
 REASON_LABEL_PREDICATE: Final = "label_predicate"
 REASON_NO_DERIVED_SCOPE: Final = "no_derived_scope"
 LABEL_PREDICATE: Final = (
@@ -169,8 +170,8 @@ LABEL_PREDICATE: Final = (
     "(docs/architecture/vector-index-methods.md)."
 )
 DERIVED_UNCLUSTERED: Final = (
-    "A derived shadow takes no IVF in this release: no coded copy holds its rows, so it "
-    "is read by an exact or compressed scan."
+    "A derived shadow takes no IVF in this release: no build clusters its rows, so it is "
+    "read by an exact or compressed scan."
 )
 NO_DERIVED_SCOPE: Final = (
     "The {cls} class has no derived shadow: only documents, memory and conversations "

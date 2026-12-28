@@ -36,7 +36,7 @@ from server.knowledge.domain.hidden_text import HiddenMarks, HiddenSpan
 from server.knowledge.domain.source_controls import Controls, StoredControls
 from server.knowledge.store import chunks as chunk_store
 from server.knowledge.store import held_items
-from server.knowledge.store.documents import DocumentRow
+from server.knowledge.store.documents import DocumentRow, build_document_row
 from server.knowledge.store.pg_documents import HeadMoved
 from server.settings import settings
 from tests.unit.embedder_tokens import set_windows
@@ -543,12 +543,15 @@ async def _not_landed(
     p = SimpleNamespace(
         body=body, now=datetime(2026, 1, 1), embedder=SimpleNamespace(model_name="m")
     )
-    held = screening.HeldWrite([{"source_uri": "docs/a.md", "match_hmac": "h1"}], [{"x": 1}])
+    doc = build_document_row(
+        prior=None, org=ORG, namespace=NS, source_uri=body.source_uri, content="text", version=5
+    )
+    held = screening.HeldWrite([{"source_uri": body.source_uri, "match_hmac": "h1"}], [{"x": 1}])
     with pytest.raises(type(refusal)):
         await writes._store_text(
             p,
             None,
-            {"version": 5},
+            doc,
             [],
             None,
             None,

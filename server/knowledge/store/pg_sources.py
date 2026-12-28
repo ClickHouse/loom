@@ -431,7 +431,8 @@ async def kinds_of(
     if not (held or wanted) or not _held(org):
         return []
     found = await pg.fetch(
-        f"SELECT namespace, name, source_id::text AS source_id, kind FROM {TABLE} "
+        f"SELECT namespace, name, source_id::text AS source_id, {MERGED_KIND} AS merged_kind "
+        f"FROM {TABLE} "
         "WHERE org = $1 AND ((namespace, name) IN (SELECT * FROM unnest($2::text[], $3::text[])) "
         "OR source_id::text = ANY($4::text[]))",
         org,
@@ -440,7 +441,8 @@ async def kinds_of(
         wanted,
     )
     return [
-        (str(r["namespace"]), str(r["name"]), str(r["source_id"]), str(r["kind"])) for r in found
+        (str(r["namespace"]), str(r["name"]), str(r["source_id"]), str(r["merged_kind"]))
+        for r in found
     ]
 
 

@@ -137,14 +137,18 @@ class FieldClassesUnavailable(BackendUnavailableError):
     under a hidden field could not be read; nothing was served. (Values past one read's
     bound mask the items' texts whole.) A read that masks nothing also answers it where a
     class is hidden from the request only in a namespace whose classes were read while a
-    role could not be (`_refused`). Resend after `retry_after_s`."""
+    role could not be (`_refused`). Resend after `retry_after_s`. Where an answer is
+    served without the part that raised it, `degraded` names the reason alone
+    (`noted_as`)."""
+
+    noted_as = "field_classes_unavailable"
 
     def __init__(self) -> None:
         super().__init__(
             "The field classes of what this read serves could not be read, so nothing was "
             "served; try again in a few seconds.",
             retry_after_s=5,
-            reason="field_classes_unavailable",
+            reason=self.noted_as,
         )
 
 

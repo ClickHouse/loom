@@ -88,7 +88,8 @@ async def test_a_run_the_writer_may_not_cite_has_one_answer(client: Any) -> None
     await run_reads.begin(org, "y0", Y)
     old = run_reads._row(org, "run:x9", "begin", "", 0, "", X, run_reads.Ident(actor="sa:x"))
     old["first_read_at"] = naive_utc_now() - timedelta(days=31)
-    await run_reads.store.insert([old])
+    # As it is: the store stamps `first_read_at` when it writes a record.
+    await client.insert("loom.run_reads", [old])
     bodies = []
     for run in ("never-begun", "o0", "x9", "y0"):
         with pytest.raises(DerivationUnknownError) as e:
@@ -171,6 +172,8 @@ async def _granted_to_everyone(org: str, names: list[str]) -> None:
                 "granted_at": now,
                 "granted_by": "user:admin@example.com",
                 "revoked_at": None,
+                "expires_at": None,
+                "reason": "",
                 "version": time.time_ns(),
             }
             for n in names
