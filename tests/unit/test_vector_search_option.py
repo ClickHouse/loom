@@ -2495,6 +2495,7 @@ _TEMPLATES = [
     rules.DERIVED_UNCLUSTERED,
     rules.NO_DERIVED_SCOPE,
     rules.MEMORY_SHADOW_FIXED,
+    rules.DERIVED_NO_FALLBACK,
     reference.BELOW_MIN_SIZE,
     reference.BUDGET_SHARE,
     reference.BUDGET_MOST,

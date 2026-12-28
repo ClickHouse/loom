@@ -7,9 +7,9 @@ A defect these fail on: a graph or clusters accepted for a shadow, whose rows a 
 ranks before the per-reader label predicate and no coded copy holds; a `derived` scope
 taken for a class no shadow holds rows of; a memory set accepted that no memory
 statement reads, or a memory scope that reports another scan than the fact statement's;
-a slot written under the shadow's reserved name, or a build queued for a scan; a shadow
-that reads the namespace-wide row or the class default, either of which can name a
-graph; a status that leaves out the scope of a class the shadow holds rows of, reads
+a slot written under the shadow's reserved name, or a build queued for a scan; a
+fallback set or shown for a shadow, which takes no graph; a shadow that reads the
+namespace-wide row or the class default, either of which can name a graph; a status that leaves out the scope of a class the shadow holds rows of, reads
 the shadow's tables in a statement of their own beside the namespace's, or shows a
 viewer its rows or refusals.
 """
@@ -172,6 +172,26 @@ async def test_clusters_are_refused_for_a_shadow_no_coded_copy_holds(
         assert refused.value.extra["reason"] == "method_unavailable"
         assert refused.value.message == rules.DERIVED_UNCLUSTERED
     assert world.written == []
+
+
+@pytest.mark.parametrize("asked", [{"fallback": "copy"}, {"method": "exact", "fallback": "exact"}])
+async def test_a_shadow_takes_no_fallback(world: World, asked: dict[str, str]) -> None:
+    """A fallback is what a graph scope reads while its graph cannot serve, and a shadow
+    takes no graph: a set that names one is refused, and the scope's status carries none
+    beside the whole namespace's."""
+    world.shadowed = frozenset({"documents"})
+    for dry_run in (True, False):
+        with pytest.raises(ValidationError) as refused:
+            await option.handle_vector_search_set(
+                VectorSearchSetInput(
+                    org=ORG, namespace=NS, scope=DERIVED_SCOPE, dry_run=dry_run, **asked
+                )
+            )
+        assert refused.value.extra["reason"] == "fallback_not_offered"
+        assert refused.value.message == rules.DERIVED_NO_FALLBACK
+    assert world.written == []
+    scopes = _scopes(await _status(vector_class="documents"), "documents")
+    assert scopes[""].fallback is not None and scopes[DERIVED_SCOPE].fallback is None
 
 
 @pytest.mark.parametrize("cls", sorted(set(VECTOR_CLASSES) - SHADOWED_CLASSES))

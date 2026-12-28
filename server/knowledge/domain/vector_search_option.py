@@ -177,6 +177,10 @@ MEMORY_SHADOW_FIXED: Final = (
     "A derived shadow's memories are ranked by the memory scan, in the statement that "
     "ranks the namespace's own; this scope has no method to set."
 )
+DERIVED_NO_FALLBACK: Final = (
+    "A derived shadow takes no graph, so it has no fallback to set: its rows are always "
+    "read by an exact or compressed scan."
+)
 # The methods a derived shadow's scope does not take, each with the reason and the
 # sentence a set of it is refused with.
 DERIVED_REFUSALS: Final[Mapping[str, tuple[str, str]]] = {
@@ -457,6 +461,15 @@ def valid_scope(cls: VectorClass, scope: str) -> bool:
 
 def invalid_scope(cls: VectorClass, scope: str) -> str:
     return INVALID_SCOPE.format(scope=scope or "''", cls=cls, scopes=_SCOPES_TAKEN[cls])
+
+
+def fallback_refusal(cls: VectorClass, scope: str) -> str | None:
+    """The sentence a set of a fallback on a scope of `cls` is refused with: a class but
+    documents reads its exact path, and a derived shadow takes no graph whose fallback it
+    could read; None for any other documents scope."""
+    if cls != "documents":
+        return FALLBACK_NOT_OFFERED
+    return DERIVED_NO_FALLBACK if scope == DERIVED_SCOPE else None
 
 
 def derived_refusal(cls: VectorClass, requested: str | None) -> tuple[str, str] | None:

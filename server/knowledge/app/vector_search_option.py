@@ -9,7 +9,8 @@ follows a later change of the default too. Every refusal comes before any write,
 dry run meets the same ones:
 
 - 422 `nothing_to_set` for a set that names neither, `fallback_not_offered` for a
-  fallback on any class but documents, whose scopes take the exact path;
+  fallback on any class but documents, whose scopes take the exact path, and on the
+  scope `derived`, which takes no graph (`rules.fallback_refusal`);
 - 422 `invalid_scope` for documents' `mirror` on a namespace with no live access mirror,
   and `mirror_remedy` for `hnsw` or `ivf` on it: a namespace's mirrored sources take no
   graph or clusters;
@@ -785,7 +786,7 @@ async def _scope(
         reason = read_only.reason
     fields: dict[str, Any] = {"reason": reason}
     facts: dict[str, Any] = {}
-    if cls == "documents":
+    if cls == "documents" and scope != DERIVED_SCOPE:  # a derived shadow takes no graph
         fields["fallback"] = state.fallback
     if docs is not None:
         fields["rows"] = docs.rows
@@ -1429,7 +1430,7 @@ async def _refuse_request(input: VectorSearchSetInput) -> None:
     """The refusals of a set that read none of the class's state, in the order a caller
     meets them: nothing to set, the documents scope `mirror`, a derived shadow's refusal
     (`rules.derived_refusal`), a read-only scope, a scope the class does not take, and a
-    fallback on a class other than documents."""
+    fallback the class or the scope does not read (`rules.fallback_refusal`)."""
     cls, scope = input.vector_class, input.scope
     if input.method is None and input.fallback is None:
         raise ValidationError(rules.NOTHING_TO_SET, reason="nothing_to_set")
@@ -1442,8 +1443,8 @@ async def _refuse_request(input: VectorSearchSetInput) -> None:
         raise ValidationError(read_only.refusal, reason="scope_not_settable")
     if not rules.valid_scope(cls, scope):
         raise ValidationError(rules.invalid_scope(cls, scope), reason="invalid_scope")
-    if input.fallback is not None and cls != "documents":
-        raise ValidationError(rules.FALLBACK_NOT_OFFERED, reason="fallback_not_offered")
+    if input.fallback is not None and (no_fallback := rules.fallback_refusal(cls, scope)):
+        raise ValidationError(no_fallback, reason="fallback_not_offered")
 
 
 async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchSetOutput:

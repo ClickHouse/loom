@@ -89,7 +89,7 @@ class VectorSearchSetInput(BaseModel):
     # What a documents scope reads while its graph cannot serve a search: copy, its coded
     # copy (through its clusters once they are verified), or exact, a full-precision
     # scan. Null leaves it as it is. Refused for any other class, whose scopes take the
-    # exact path.
+    # exact path, and for the derived shadow, which takes no graph.
     fallback: RequestedFallback | None = None
     # True states what the change costs and writes nothing.
     dry_run: bool = False
@@ -280,7 +280,8 @@ class ScopeStatus(BaseModel):
     progress: int | None = Field(default=None, ge=0, le=100)
     # documents: what a search reads while the scope's graph cannot serve it: copy, its
     # coded copy (through its clusters once they are verified), or exact, a
-    # full-precision scan; null for another class.
+    # full-precision scan; null for another class and for the derived shadow, which
+    # takes no graph.
     fallback: RequestedFallback | None = None
     # recall@10 of the index against the exact scan, from its last check; for ivf, the
     # check of the serving generation or of a build under way or failed, so null while a
