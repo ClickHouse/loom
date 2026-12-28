@@ -25021,6 +25021,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       stored, so a rollback needs no step. `tests/unit/test_parked_refs.py` and
       `tests/unit/test_parked_recent.py` check N's side; the mixed-version gate does not
       check this rule.
+1005. **A publication request and its decline keep no stored answer** (no migration;
+      wire change: `replays` of `memory.publish_request` and `memory.publish_decline` in
+      `GET /v1/operations` and `ops.capabilities`). N declares both `replays=False`, as
+      rule 763 does for its two ops: it neither stores the answer of a keyed call nor
+      reads one, so a repeat of the key runs the handler, which admits only the person's
+      own call and answers the request the first call opened with `requested: false`,
+      or `declined: false` for the request the first call declined. N-1 stores the
+      answer for 24 hours and serves it, with `X-Idempotent-Replay: true`, to a repeat
+      of the same caller who holds viewer on the namespace the answer records; it runs
+      the handler for an answer that records none. A call is answered by the build of
+      the replica it reaches: while both serve, a repeat that reaches an N-1 replica can
+      be served the answer N-1 stored for the key, and one that reaches N runs. N takes
+      no in-progress claim for either op, so a duplicate that reaches N while the first
+      call runs is answered by the handler, where N-1 answers 503
+      `IDEMPOTENT_IN_PROGRESS`; two requests that read the same last request store one
+      request, as their ids are equal. A key reused with another body runs on N and is
+      409 `IDEMPOTENT_CONFLICT` on N-1. A first call on N leaves no claim and no answer,
+      so a repeat of it that reaches N-1 runs the handler there, and N-1 stores that
+      call's answer for 24 hours. An answer N-1 stored expires unread once every replica
+      runs N, and a rollback needs no step.
+      `tests/unit/test_replay_by_id_row_namespace.py` and
+      `tests/unit/test_idempotency_no_replay_ops.py` check N's side, and the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 

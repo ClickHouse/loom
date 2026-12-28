@@ -4988,6 +4988,8 @@ pub(crate) const NO_REPLAY_OPS: &[&str] = &[
     "knowledge.source.worker_resources",
     "knowledge.synthesize",
     "memory.instructions_sync",
+    "memory.publish_decline",
+    "memory.publish_request",
     "namespace.list",
     "org.create",
     "org.delete",

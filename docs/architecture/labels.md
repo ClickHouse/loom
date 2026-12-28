@@ -3927,6 +3927,12 @@ request not naming the caller is answered `declined: false`, as a missing one is
 holder's own call declines, as only the person's own call requests: an agent's token or a bot
 acting for them is refused 403 `person_only` before anything is read.
 
+Neither op keeps a stored answer (`replays=False`): each admits only a person's own call,
+which its handler alone checks, so a call sent again with its idempotency key is decided
+again. A request sent again answers the request its first call opened, with
+`requested: false`, and a decline sent again answers `declined: false`, as for any closed
+request.
+
 A disclosure of a kept row is bound to the target of an open request naming the caller that
 the call names, else to the row's own target, else to the newest such request's: a holder
 who reads the row through requests alone and names another target is answered as for a
