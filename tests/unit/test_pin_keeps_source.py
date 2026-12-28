@@ -6,6 +6,7 @@ request says."""
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -13,7 +14,11 @@ import pytest
 from server.core.errors import ValidationError
 from server.core.hashing import served_content_sha256
 from server.knowledge.domain import citation_pointer
+from server.live.domain.proven import ProvenValue, record_key, record_tags, table_tags
+from server.live.store import proven as proven_store
 from server.memory.api.models_crud import MemorySetInput
+from server.memory.api.models_user_corrections import UserCorrectionsAcceptInput
+from server.memory.app import user_corrections_ops
 from server.memory.app import write as write_mod
 from server.memory.app.handlers import handle_memory_pin
 from server.memory.domain.delete_marks import (
@@ -26,6 +31,7 @@ from server.memory.domain.delete_marks import (
 )
 from server.memory.domain.grounding import CITED
 from server.memory.domain.memory_types import PROVEN_QUERY
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.memory_store import MemoryStore, Recorded, wire_memory_store
 
 KEY, VALUE = "runbook/deploy", "Deploys freeze on Friday."
@@ -87,8 +93,8 @@ def _input(**fields: Any) -> MemorySetInput:
     )
 
 
-def _head(store: MemoryStore) -> dict[str, Any]:
-    head = store.head(memory_key=KEY)
+def _head(store: MemoryStore, key: str = KEY) -> dict[str, Any]:
+    head = store.head(memory_key=key)
     assert head is not None
     return dict(head)
 
@@ -99,7 +105,7 @@ async def _stored(store: MemoryStore, trace: str, **fields: Any) -> dict[str, An
     write = _input(**fields)
     write._trace = trace
     await write_mod.handle_memory_set(write)
-    return _head(store)
+    return _head(store, write.memory_key)
 
 
 async def _published(store: MemoryStore) -> dict[str, Any]:
@@ -253,6 +259,62 @@ async def test_a_pin_of_a_proven_record_keeps_the_live_planes_trace(store: Memor
     after = _head(store)
     assert _source(after) == _source(before) == (PROVEN, "derived", "")
     assert (after["memory_type"], after["pinned"]) == (PROVEN_QUERY, 1)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_pinned_proven_record_sent_back_with_its_type_and_tags_is_offered(
+    store: MemoryStore, tmp_path: Path
+) -> None:
+    """The offer's candidates read runs on the version the pin stored: it selects a record
+    by its type, the live plane's trace, its registration and its `live-table:` tags."""
+    value = ProvenValue(
+        statement="SELECT count() FROM shop.orders WHERE day = {p1:String}",
+        params=[{"name": "p1", "type": "String"}],
+        example={"p1": "Friday"},
+        statement_digest="d" * 64,
+        shape="5" * 64,
+        tables=["shop.orders"],
+        registration="n/orders",
+        source_id="src-1",
+        columns=[("count()", "UInt64")],
+        run="0123456789ab",
+    )
+    record = {
+        "agent": "-",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": record_key("orders", value.shape, "run-1"),
+        "memory_type": PROVEN_QUERY,
+        "value": value.model_dump(mode="json"),
+        "tags": record_tags("orders", value.tables),
+    }
+    await _stored(store, PROVEN, source_class="derived", **record)
+    await handle_memory_pin(_input(**record))
+    pinned = _head(store, record["memory_key"])
+    assert pinned["pinned"] == 1 and _source(pinned) == (PROVEN, "derived", "")
+    ch = KeptCH(tmp_path, ddl("memory"))
+    await ch.insert("loom.memory", [pinned])
+    tags = table_tags(value.tables)
+    offered = await proven_store.example_keys("o", "n", "orders", "src-1", tags, ch=ch)  # type: ignore[arg-type]
+    assert offered == [record["memory_key"]]
+
+
+async def test_the_pin_an_accepted_correction_makes_of_a_row_keeps_its_source(
+    store: MemoryStore,
+) -> None:
+    """`memory.user_corrections.accept` pins a row that states the correction as the row
+    stands: its value, type and tags, and no source field."""
+    before = await _stored(store, RULE, **COPY)
+    row = await store.get_by_id(before["memory_id"], org="o", namespace="n")
+    assert row is not None
+    accept = UserCorrectionsAcceptInput(
+        org="o", namespace="n", agent="a", offer_id=f"uc_{'0' * 16}", apply_to="team"
+    )
+    out = await user_corrections_ops._pin_covered(accept, row)
+    after = _head(store)
+    assert out is not None and (out.status, after["pinned"]) == ("pinned", 1)
+    assert _source(after) == (RULE, "imported", "doc-1")
+    assert _moved(before, after) == PIN_MOVES
 
 
 @pytest.mark.parametrize(
