@@ -851,23 +851,30 @@ async def test_a_take_that_uses_up_the_wait_names_the_busy_lease(monkeypatch) ->
 
 
 @pytest.mark.asyncio
-async def test_a_wait_its_timer_ends_names_the_busy_lease(monkeypatch) -> None:
+async def test_a_take_its_timer_ends_names_the_busy_lease(monkeypatch) -> None:
     deadlines = []
     timeout_at = asyncio.timeout_at
+    takes = 0
 
     def deadline(when):
         deadlines.append(timeout_at(when))
         return deadlines[-1]
 
-    async def pause(delay):
+    async def take(name, **kw):
+        nonlocal takes
+        takes += 1
+        if takes == 1:
+            return await _busy_take(name, **kw)
+        # The admission's timer ends the next take, outside the refusal's except block.
         deadlines[0].reschedule(asyncio.get_running_loop().time())
         await asyncio.Event().wait()
 
     name = _fence("org", 7)
     monkeypatch.setattr(writes.asyncio, "timeout_at", deadline)
-    monkeypatch.setattr(writes.leases, "take", _busy_take)
-    monkeypatch.setattr(writes.asyncio, "sleep", pause)
+    monkeypatch.setattr(writes.leases, "take", take)
+    monkeypatch.setattr(writes.asyncio, "sleep", AsyncMock())
     refused = await _admission_refused([name], wait_s=60)
+    assert takes == 2
     assert (refused.kind, refused.fence) == ("admission_deadline", _short(name))
     assert _busy_lease_of(refused) == (name, HOLDER)
 
