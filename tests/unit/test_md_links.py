@@ -282,6 +282,11 @@ def test_prose_before_a_reference_like_line_keeps_the_next_link_visible() -> Non
     assert _raws(text) == ["ok.md"]
 
 
+def test_a_reference_like_line_in_prose_keeps_its_inline_link() -> None:
+    text = "Intro\n[note]: [go](gone.md)\n[image]: ![art](art.md)"
+    assert _raws(text) == ["gone.md"]
+
+
 def test_consecutive_wrapped_definitions_keep_their_original_lines() -> None:
     text = '[a]: a.md "topic\n[bad](x.md)"\n[b]: b.md "more\ntext"\n[ok](ok.md)'
     assert [(link.raw, link.line) for link in _links(text)] == [

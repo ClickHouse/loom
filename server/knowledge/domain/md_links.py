@@ -304,13 +304,14 @@ def _written_links(prose: Iterable[Line]) -> Iterator[tuple[int, int, str]]:
         for number, offset, line in run:
             start = offset - run[0][1]
             clean = masked[start : start + len(line)]
-            # Loom also follows a bare reference on its own line after prose.
-            if clean == line and (ref := _BARE_REFERENCE.fullmatch(line)):
+            inline = False
+            for link in _INLINE.finditer(clean):
+                inline = True
+                if not link.group(1):
+                    yield number, offset + link.start(), link.group(2)
+            # After prose, follow a bare reference only if the line has no inline markup.
+            if not inline and clean == line and (ref := _BARE_REFERENCE.fullmatch(line)):
                 yield number, offset, ref.group(2)
-            else:
-                for link in _INLINE.finditer(clean):
-                    if not link.group(1):
-                        yield number, offset + link.start(), link.group(2)
 
 
 def links(
