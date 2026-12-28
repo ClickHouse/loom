@@ -58,8 +58,8 @@ ledger's entry, or that holds no completion time, one with no receipt or one the
 reconcile counts as still open, is listed for the operator instead of run or requeued
 (`held`, which keeps the entry of each). An applied run writes the restored ledger row
 of each held back that would still run as waiting for a reconcile, and a row that waits
-for each user or namespace erasure held back that the ledger holds no row of
-(`server/cli/restore.py`, `_leave_held_back`), and
+for each user or namespace erasure held back that the ledger holds no row of, by the age
+`erasure_replay.leave_waiting` admits (`server/cli/restore.py`, `_leave_held_back`), and
 the run after the hold is placed again replays each completed one and leaves each open
 one to the recovery worker. A hold covers documents alone, so a redaction or a clear
 runs, and a session erasure, whose steps delete no document and read no hold, is run
@@ -359,7 +359,8 @@ class JournalRun:
     # The erasures this run held back, by org and id, each as the entry that names it: the
     # erasure ledger's, or the one built from the journal's records
     # (`erasure_replay.entry_from_journal`). An applied run writes a waiting row from it
-    # where the ledger holds no row of the erasure.
+    # for a user or namespace erasure the ledger holds no row of
+    # (`erasure_replay.leave_waiting`).
     held: dict[tuple[str, str], Mapping[str, Any]] = field(default_factory=dict)
     uncovered: bool = False  # a change after the earliest replay start may be in no record
     listed: list[str] = field(default_factory=list)  # the changes to make again by hand

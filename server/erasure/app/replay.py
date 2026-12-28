@@ -80,11 +80,12 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   hold its journal replay did not make again the reconcile requeues an open session
   erasure alone: of every other open erasure it writes the restored row, where that row
   would still run, as `failed` with REPLAY_PENDING_REASON (`ledger.leave_to_reconcile`),
-  and where the restored ledger holds no row of a user's or a namespace's it writes one
-  in that state from the entry (`leave_waiting`), as for a completed one it holds back;
-  it writes nothing to Postgres, where the ledger row is left as it is; the run after
-  the hold is placed again requeues it, or a later erasure of the same scope ends its
-  wait when it completes (`saga._end_waits`).
+  and where the restored ledger holds no row of a user's or a namespace's requested less
+  than 88 days before the run started it writes one in that state from the entry
+  (`leave_waiting`), as for a completed one it holds back; it writes nothing to
+  Postgres, where the ledger row is left as it is; the run after the hold is placed
+  again requeues it, or a later erasure of the same scope ends its wait when it
+  completes (`saga._end_waits`).
 - After a Postgres restore, before either runs, the refusal rows the captures of each
   erasure the other store lists recorded, or of one it records as abandoned since the
   point or left pending by a replay, are copied back from ClickHouse's

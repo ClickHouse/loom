@@ -6749,11 +6749,12 @@ def test_an_erasure_held_back_that_the_ledger_holds_no_row_of_is_left_a_waiting_
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Under the Postgres authority after a ClickHouse restore the run holds back `_HELD`,
-    an open user erasure of `org-a` whose ledger entry pins two person hashes and which
-    the restored ledger holds no row of. An applied run exits 3 and leaves the ledger one
-    row, of that erasure: `failed` with the waiting reason and no step done, under the
-    reconcile's actor, with the entry's requester and request time and a `detail` that
-    pins the entry's hashes. It sends Postgres no statement and writes no record to the
+    an open user erasure of `org-a` whose ledger entry pins two person hashes and holds
+    the privacy mark, and which the restored ledger holds no row of. An applied run exits
+    3 and leaves the ledger one row, of that erasure: `failed` with the waiting reason and
+    no step done, under the reconcile's actor, with the entry's requester, request time
+    and privacy mark and a `detail` that pins the entry's hashes. It sends Postgres no
+    statement, the promotion of the mark among them, and writes no record to the
     governance outbox, and the trust read of the run after takes the row with no step
     done."""
     from server.core import governance_journal
@@ -6763,6 +6764,7 @@ def test_an_erasure_held_back_that_the_ledger_holds_no_row_of_is_left_a_waiting_
 
     world = _held_back(monkeypatch, "open")
     world.entry["person_hashes"] = ["h1", "h2"]
+    world.entry["mirror_marked"] = True
     kept = _kept_ledger(monkeypatch, tmp_path)
     sent: list[str] = []
     recorded: list[Any] = []
@@ -6797,7 +6799,7 @@ def test_an_erasure_held_back_that_the_ledger_holds_no_row_of_is_left_a_waiting_
         "attempts": 1,
         "requested_at": world.requested.replace(microsecond=0, tzinfo=None),
         "completed_at": None,
-        "mirror_marked": False,
+        "mirror_marked": True,
         "detail": pin_detail(["h1", "h2"]),
     }
     assert {name: row[name] for name in written} == written

@@ -745,46 +745,60 @@ async def test_the_clickhouse_policy_read_waits_for_an_erasure_left_a_waiting_ro
 ) -> None:
     """Over an empty ledger `live_rows` returns no saga and memory intake is admitted.
     `leave_waiting` writes, through the store's own insert, a waiting row for a user
-    erasure of `org-a` and for a namespace erasure of `org-b`: the policy read then
-    refuses every namespace of `org-a` and the namespace of `org-b`, and admits another
-    namespace of `org-b` and another org. `waiting` returns each row for a later erasure
-    of its scope, and once `end_waits` has ended both the intake is admitted again."""
+    erasure of `org-a`, for a namespace erasure of `org-b` and for a namespace-list
+    erasure of `org-c`: the policy read then refuses every namespace of `org-a`, the
+    namespace of `org-b` and the two namespaces the list of `org-c` names, and admits
+    another namespace of `org-b` and of `org-c` and another org. `waiting` returns each
+    row for a later erasure of its scope, and once `end_waits` has ended the three the
+    intake is admitted again."""
     ch = KeptCH(tmp_path, ddl("memory_refusals"), ddl("erasure_requests"))
     monkeypatch.setattr(ledger, "_default_client", lambda: ch)
-    user, namespace = _SAGA.format("a"), _SAGA.format("b")
-    pairs = [("org-a", user), ("org-b", namespace)]
+    user, namespace, listed = (_SAGA.format(saga) for saga in "abc")
+    pairs = [("org-a", user), ("org-b", namespace), ("org-c", listed)]
+    names = '{"namespaces": ["a", "b"], "external": true}'
     asked = {"requester": "ci", "requested_at": datetime.now(UTC) - timedelta(hours=1)}
     held = [
         {"id": user, "org": "org-a", "scope_type": "user_id", "scope_value": "u1", **asked},
         {"id": namespace, "org": "org-b", "scope_type": "namespace", "scope_value": "a", **asked},
+        {
+            "id": listed,
+            "org": "org-c",
+            "scope_type": "namespace_list",
+            "scope_value": names,
+            **asked,
+        },
     ]
 
     async def refused() -> list[bool]:
-        intake = [("a", "org-a"), ("b", "org-a"), ("a", "org-b"), ("b", "org-b"), ("a", "org-c")]
+        intake = [("a", "org-a"), ("b", "org-a"), ("a", "org-b"), ("b", "org-b")]
+        intake += [("a", "org-c"), ("b", "org-c"), ("c", "org-c"), ("a", "org-d")]
         return [await _refused(ch, ns, org) for ns, org in intake]
 
     assert await ledger.live_rows(pairs, ch=ch) == set()
-    assert await refused() == [False] * 5
+    assert await refused() == [False] * 8
 
     await replay.leave_waiting(held, started_at=datetime.now(UTC))
 
     assert await ledger.live_rows(pairs, ch=ch) == set(pairs)
-    assert await refused() == [True, True, True, False, False]
-    rows = await _stored(ch, "a", "b")
+    assert await refused() == [True, True, True, False, True, True, False, False]
+    rows = await _stored(ch, "a", "b", "c")
     assert {
         saga: (row["org"], row["status"], row["failure_reason"], row["actor"])
         for saga, row in rows.items()
     } == {
         user: ("org-a", "failed", REPLAY_PENDING_REASON, replay.REPLAY_ACTOR),
         namespace: ("org-b", "failed", REPLAY_PENDING_REASON, replay.REPLAY_ACTOR),
+        listed: ("org-c", "failed", REPLAY_PENDING_REASON, replay.REPLAY_ACTOR),
     }
     until = datetime.now(UTC)
     found = await ledger.waiting("org-a", "user_id", "u1", until=until, ch=ch)
     assert [row["id"] for row in found] == [user]
     found = await ledger.waiting("org-b", "namespace", "a", until=until, ch=ch)
     assert [row["id"] for row in found] == [namespace]
-    assert sorted(await ledger.end_waits(pairs, _ENDED_AT, ch=ch)) == [user, namespace]
-    assert await refused() == [False] * 5
+    found = await ledger.waiting("org-c", "namespace_list", names, until=until, ch=ch)
+    assert [row["id"] for row in found] == [listed]
+    assert sorted(await ledger.end_waits(pairs, _ENDED_AT, ch=ch)) == [user, namespace, listed]
+    assert await refused() == [False] * 8
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
