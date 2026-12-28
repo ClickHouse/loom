@@ -106,18 +106,18 @@ async def test_a_save_shows_at_once_and_an_unsave_hides_it(stores: str, ch_clien
     await _save(org, "m1", "u")
 
     listed = await conversation_repo.list_saved_messages(
-        org, NS, "a", scope=_own("u"), user_id="u", listed=100
+        org, NS, "a", scope=_own("u"), user_id="u", listed=100, reach=everyone(NS)
     )
     assert [(r["thread_id"], r["msg_id"], r["content"]) for r in listed] == [("t", "m1", "turn m1")]
     assert listed[0]["saved_at"] is not None
     assert (
         await conversation_repo.list_saved_messages(
-            org, NS, "a", scope=WHOLE_NAMESPACE, user_id="v", listed=100
+            org, NS, "a", scope=WHOLE_NAMESPACE, user_id="v", listed=100, reach=everyone(NS)
         )
         == []
     )
     assert await conversation_repo.saved_message_ids(
-        org, NS, "a", "t", ["m0", "m1"], scope=WHOLE_NAMESPACE, user_id="u"
+        org, NS, "a", "t", ["m0", "m1"], scope=WHOLE_NAMESPACE, user_id="u", reach=everyone(NS)
     ) == {"m1"}
     thread = await conversation_repo.list_thread(org, NS, "a", "t", reach=everyone(NS))
     assert [(r.msg_id, r.user_id) for r in thread] == [("m0", "-"), ("m1", "u"), ("m2", "-")]
@@ -135,7 +135,7 @@ async def test_a_save_shows_at_once_and_an_unsave_hides_it(stores: str, ch_clien
     await state_publish.send(held)
     assert (
         await conversation_repo.list_saved_messages(
-            org, NS, "a", scope=WHOLE_NAMESPACE, user_id="u", listed=100
+            org, NS, "a", scope=WHOLE_NAMESPACE, user_id="u", listed=100, reach=everyone(NS)
         )
         == []
     )
@@ -153,7 +153,7 @@ async def test_a_save_shows_at_once_and_an_unsave_hides_it(stores: str, ch_clien
     assert await conversation_repo.saved_message_owner(org, NS, "a", "t", "m1") is None
     assert (
         await conversation_repo.list_saved_messages(
-            org, NS, "a", scope=WHOLE_NAMESPACE, user_id="u", listed=100
+            org, NS, "a", scope=WHOLE_NAMESPACE, user_id="u", listed=100, reach=everyone(NS)
         )
         == []
     )
@@ -292,7 +292,7 @@ async def test_the_first_boot_copies_the_rows_saved_state(stores: str, ch_client
     }
     assert await states.marked_within(org, [NS], 60)
     listed = await conversation_repo.list_saved_messages(
-        org, NS, "a", scope=WHOLE_NAMESPACE, user_id="u", listed=100
+        org, NS, "a", scope=WHOLE_NAMESPACE, user_id="u", listed=100, reach=everyone(NS)
     )
     assert sorted(r["msg_id"] for r in listed) == ["m0", "m2", "nul\x00id"]
     assert await states.copy_ended()
@@ -341,7 +341,7 @@ async def test_a_copied_save_with_no_head_is_unsaved_in_the_projection(
         assert await state_saves.headless_saved(org, NS, key) is None
     assert (
         await conversation_repo.list_saved_messages(
-            org, NS, "a", scope=WHOLE_NAMESPACE, user_id="u", listed=100
+            org, NS, "a", scope=WHOLE_NAMESPACE, user_id="u", listed=100, reach=everyone(NS)
         )
         == []
     )

@@ -4111,7 +4111,9 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
         default=None,
         pattern=r"^[0-9a-f]{64}$",
         description=_ACK_HASH + " Shared credential only: a connected or crawl add, which "
-        "is mirrored, is refused 422 nothing_to_acknowledge.",
+        "is mirrored, is refused 422 nothing_to_acknowledge. A shared `notion` add that "
+        "sends neither it nor `access: observed` is refused 422 permission_path_missing, "
+        "which lists the offered paths in `paths`.",
     )
     dry_run: bool = Field(
         False,
