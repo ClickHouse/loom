@@ -250,7 +250,7 @@
           "maximum": 100000,
           "minimum": 1000,
           "type": "integer",
-          "description": "Characters allowed in one tool result; oversize results refuse, and an assistant connection's worklist answer drops rows to fit."
+          "description": "Characters allowed in one tool result; oversize results refuse, and an assistant connection's worklist answer drops rows, then the text of its kinds, to fit."
         },
         "assistant_model": {
           "default": "",

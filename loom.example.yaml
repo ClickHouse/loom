@@ -1562,7 +1562,8 @@ settings:
   # assistant_max_context_bytes: 100000
 
   # Characters allowed in one tool result; oversize results refuse, and an assistant
-  # connection's worklist answer drops rows to fit. [restart]
+  # connection's worklist answer drops rows, then the text of its kinds, to fit.
+  # [restart]
   # assistant_max_tool_result_chars: 20000
 
   # Characters of provisional answer text allowed across all model turns. [restart]
