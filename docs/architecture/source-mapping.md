@@ -1425,8 +1425,9 @@ A reader that sets `absence_retires` false, a `column` table's, reports no `abse
 either, whatever its listing named. A reader that says `removal_needs_proof`, a version 2
 mapping's, reports `gone` only when the claim's `proven` names `removal_evidence`, and
 `absent` only when it names `complete_enumeration`: the words the conformance harness
-proved for the spec, less any a qualification the turn ran did not prove. A server that
-names no `proven` proves nothing, and the turn retires nothing on such a reader's word.
+proved for the spec, less any word that a qualification the turn ran did not prove. A
+server that names no `proven` proves nothing, and the turn retires nothing on such a
+reader's word.
 
 What is counted and what ends the turn. A row for a `put` answer holds for a `put_batch`
 entry answered the same way, or answered `failed` with that refusal's code. The word of a

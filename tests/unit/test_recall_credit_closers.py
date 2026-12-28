@@ -17,6 +17,8 @@ from typing import Any
 
 import pytest
 
+from server.core.errors import RateLimitedError
+from server.core.pg import PostgresUnavailableError
 from server.memory.app import recall_credit as rc
 from server.observability import consumer as consumer_mod
 from server.observability.consumer import (
@@ -210,6 +212,99 @@ def test_a_lookup_error_credits_nothing_and_caches_nothing() -> None:
     assert len(rc._CLOSER_CACHE) == 0
 
 
+class _HeldLedger:
+    """The events ledger: each read sets `sent`, waits for `release`, then answers whether
+    the (org, consumer) it asks about is in `closers`, or raises `down` while it is set."""
+
+    def __init__(self, closers: set[tuple[str, str]]) -> None:
+        self.closers = closers
+        self.down: Exception | None = None
+        self.sent = asyncio.Event()
+        self.release = asyncio.Event()
+        self.calls: list[dict[str, Any]] = []
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None
+    ) -> list[dict[str, Any]]:
+        params = params or {}
+        self.calls.append(params)
+        self.sent.set()
+        await self.release.wait()
+        if self.down is not None:
+            raise self.down
+        return [{"seen": 1}] if (params["org"], params["consumer"]) in self.closers else []
+
+
+async def test_misses_of_one_consumer_at_once_share_one_read() -> None:
+    ledger = _HeldLedger({("o", "clickgap")})
+    misses = [
+        asyncio.create_task(rc.consumer_closed_loop("o", "clickgap", ch=ledger)) for _ in range(5)
+    ]
+    await asyncio.sleep(0)
+    ledger.release.set()
+    assert await asyncio.gather(*misses) == [True] * 5
+    assert len(ledger.calls) == 1
+    assert rc._CLOSER_CACHE.get(("o", "clickgap")) is True
+
+
+async def test_a_closer_noted_while_the_read_runs_outlasts_its_answer() -> None:
+    """The closer lands on this worker while the read runs, before its event reaches the
+    ledger: the read's empty answer does not replace the note."""
+    ledger = _HeldLedger(set())
+    miss = asyncio.create_task(rc.consumer_closed_loop("o", "clickgap", ch=ledger))
+    await asyncio.wait_for(ledger.sent.wait(), 1)
+    rc.note_closer("o", "clickgap")
+    ledger.release.set()
+    assert await miss is True
+    assert len(ledger.calls) == 1
+    assert rc._CLOSER_CACHE.get(("o", "clickgap")) is True
+
+
+@pytest.mark.parametrize(
+    ("error", "warnings"),
+    [
+        (RuntimeError("ch down"), 1),  # once for the read, not once per caller
+        # The search's own claim meets these: nothing logs them here.
+        (RateLimitedError("the org holds all its search slots"), 0),
+        (PostgresUnavailableError("Postgres did not answer"), 0),
+    ],
+)
+async def test_a_failed_shared_read_answers_false_to_each_caller_and_caches_nothing(
+    caplog: pytest.LogCaptureFixture, error: Exception, warnings: int
+) -> None:
+    ledger = _HeldLedger({("o", "clickgap")})
+    ledger.down = error
+    misses = [
+        asyncio.create_task(rc.consumer_closed_loop("o", "clickgap", ch=ledger)) for _ in range(3)
+    ]
+    await asyncio.sleep(0)
+    ledger.release.set()
+    assert await asyncio.gather(*misses) == [False] * 3
+    assert len(ledger.calls) == 1
+    assert len(rc._CLOSER_CACHE) == 0
+    assert len([r for r in caplog.records if r.name == rc.log.name]) == warnings
+    # the next miss reads again
+    ledger.down = None
+    assert await rc.consumer_closed_loop("o", "clickgap", ch=ledger) is True
+    assert len(ledger.calls) == 2
+
+
+async def test_misses_of_two_consumers_at_once_each_read_their_own() -> None:
+    ledger = _HeldLedger({("o", "clickgap")})
+    ledger.release.set()
+    answers = await asyncio.gather(
+        rc.consumer_closed_loop("o", "clickgap", ch=ledger),
+        rc.consumer_closed_loop("o", "probe", ch=ledger),
+        rc.consumer_closed_loop("o2", "clickgap", ch=ledger),
+    )
+    assert answers == [True, False, False]
+    assert sorted((c["org"], c["consumer"]) for c in ledger.calls) == [
+        ("o", "clickgap"),
+        ("o", "probe"),
+        ("o2", "clickgap"),
+    ]
+
+
 def test_decide_recall_credit_end_to_end() -> None:
     ch = _CH([{"seen": 1}])
     kw = dict(
@@ -310,7 +405,7 @@ def _run_auto_touch(
     async def _go() -> None:
         consumer_mod.set_current_consumer(*consumer)
         try:
-            await h._schedule_auto_touch(ctx)
+            await h._schedule_auto_touch(ctx, h.launch_recall_decision(ctx.input))
             await _drain()
         finally:
             consumer_mod.set_current_consumer("", "")
@@ -423,6 +518,139 @@ def test_evaluation_read_is_silent(monkeypatch: pytest.MonkeyPatch) -> None:
     ctx.final_hits = []
     assert _run_auto_touch(monkeypatch, ctx) == []
     assert ctx.recall_credit is None
+
+
+# ---------------------------------------------------------------- the started decision
+
+
+async def test_a_pass_starts_its_decision_unless_it_credits_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.app.search import telemetry as h
+
+    ledger = _HeldLedger({("o", "clickgap")})
+    ledger.release.set()
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ledger)
+    merged = _ctx().input
+    merged._merged_into_parent = True
+    consumer_mod.set_current_consumer("clickgap", SOURCE_SELF_REPORTED)
+    try:
+        # a pass that credits nothing starts nothing
+        assert h.launch_recall_decision(_ctx(auto_touch=False).input) is None
+        assert h.launch_recall_decision(merged) is None
+        # a decision the rule makes alone reads no window
+        for static in (_ctx(agent="eval-c2"), _ctx(run_id="run-1")):
+            decision = h.launch_recall_decision(static.input)
+            assert decision is not None
+            await decision
+        assert ledger.calls == []
+        # a miss reads the window with the pass, and the next pass answers from the cache
+        for _ in range(2):
+            decision = h.launch_recall_decision(_ctx().input)
+            assert decision is not None
+            assert (await decision).credited
+        assert len(ledger.calls) == 1
+    finally:
+        consumer_mod.set_current_consumer("", "")
+
+
+async def _touch_with_started_decision(
+    monkeypatch: pytest.MonkeyPatch,
+    ledger: _HeldLedger,
+    decision: asyncio.Task[rc.CreditDecision] | None = None,
+) -> tuple[SimpleNamespace, list[str]]:
+    """Auto-touch of a pass with the decision it started: `decision`, else the one
+    `launch_recall_decision` starts on `ledger`."""
+    from server.memory.app.search import telemetry as h
+    from server.memory.store import usage as mru
+
+    written: list[str] = []
+
+    async def _rec(org: str, ns_keys: dict[str, list[str]], **kw: Any) -> int:
+        written.extend(ns_keys["n"])
+        return 1
+
+    monkeypatch.setattr(mru, "record_usage_for_keys", _rec)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ledger)
+    ctx = _ctx()
+    consumer_mod.set_current_consumer("clickgap", SOURCE_SELF_REPORTED)
+    try:
+        if decision is None:
+            decision = h.launch_recall_decision(ctx.input)
+            assert decision is not None
+        ledger.release.set()
+        await h._schedule_auto_touch(ctx, decision)
+        await _drain()
+    finally:
+        consumer_mod.set_current_consumer("", "")
+    return ctx, written
+
+
+async def test_auto_touch_takes_the_decision_its_pass_started(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _refused() -> rc.CreditDecision:
+        return rc.CreditDecision(False, rc.REASON_NO_CLOSER)
+
+    # the ledger would credit the consumer, so only the started decision refuses it
+    ledger = _HeldLedger({("o", "clickgap")})
+    decision = asyncio.create_task(_refused())
+    await decision
+    ctx, written = await _touch_with_started_decision(monkeypatch, ledger, decision)
+    assert ctx.recall_credit == "not_credited (no_closer)" and written == []
+    assert ledger.calls == []
+
+
+async def test_auto_touch_waits_for_a_started_decision_that_credits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ledger = _HeldLedger({("o", "clickgap")})
+    ctx, written = await _touch_with_started_decision(monkeypatch, ledger)
+    assert ctx.recall_credit == "credited" and written == ["lesson_1"]
+    assert len(ledger.calls) == 1
+
+
+async def test_a_started_decision_whose_read_fails_credits_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ledger = _HeldLedger({("o", "clickgap")})
+    ledger.down = RuntimeError("ch down")
+    ctx, written = await _touch_with_started_decision(monkeypatch, ledger)
+    assert ctx.recall_credit == "not_credited (no_closer)" and written == []
+    assert len(rc._CLOSER_CACHE) == 0
+
+
+async def test_the_decision_is_cancelled_with_its_pass_and_its_read_still_fills_the_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.app.search import telemetry as h
+    from server.memory.app.search.scope import _SearchRun
+
+    ledger = _HeldLedger({("o", "clickgap")})
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ledger)
+    consumer_mod.set_current_consumer("clickgap", SOURCE_SELF_REPORTED)
+    try:
+        decision = h.launch_recall_decision(_ctx().input)
+    finally:
+        consumer_mod.set_current_consumer("", "")
+    assert decision is not None
+    run = _SearchRun(
+        rerank_override="",
+        rerank_cfg_task=None,
+        calibration_task=asyncio.create_task(asyncio.sleep(0)),
+        fanout_task=None,
+        recall_decision_task=decision,
+    )
+    await asyncio.sleep(0)
+    await run.close(failure=RuntimeError("the pass failed"))
+    assert decision.cancelled()
+    # the read it waited on is shared: it runs on and answers the next pass from the cache
+    flight = rc._CLOSER_READS.running(("o", "clickgap"))
+    assert flight is not None
+    ledger.release.set()
+    assert await asyncio.wait_for(flight, 5) is True
+    assert rc._CLOSER_CACHE.get(("o", "clickgap")) is True
+    assert len(ledger.calls) == 1
 
 
 # ---------------------------------------------------------------- the ledger column

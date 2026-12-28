@@ -3614,8 +3614,8 @@ class KnowledgeSettings(BaseModel):
     # How many of a vector class's graph tables, 1 to 4, new graph builds are placed in:
     # the class's first tables. A namespace placed in a table stays there.
     vector_index_tables_per_class: Annotated[int, LIVE] = Field(default=4, ge=1, le=4)
-    # Share, 0.01 to 1.0, of vector_index_part_budget one org's graph partitions may hold in
-    # a documents graph table before its new documents builds are held; 1.0 = no share.
+    # Share, 0.01 to 1.0, of a documents graph table's part budget one org's graph
+    # partitions may hold in it before its new documents builds are held; 1.0 = no share.
     vector_index_parts_per_org_max: Annotated[float, LIVE] = Field(default=1.0, ge=0.01, le=1.0)
     # Live chunks from which a graph of a namespace's documents pays off: below it a scan
     # is as fast, and a dry run of `hnsw` warns `below_min_size`. A namespace that follows
@@ -3682,46 +3682,74 @@ class KnowledgeSettings(BaseModel):
     # Codes an `ivf` read rescores, as a multiple of its candidates, 1 to 100, until a
     # build's recall check raises it for the namespace.
     vector_ivf_codes_multiplier: Annotated[int, LIVE] = Field(default=50, ge=1, le=100)
-    # The scan threshold of documents, 10,000 to 50,000,000: rows of one namespace past
-    # which its coded copy is clustered, set to `ivf` or with its graph asked for (set to
-    # `hnsw` or built by default), and a graph that did not serve when its first clusters
-    # build was queued serves only once they pass their recall check; an `ivf` read's
-    # probes are cut to it, and it is the most rows of the coded copies one search reads
-    # whole.
+    # The scan threshold of documents, 10,000 to 50,000,000: rows of one scope past which
+    # a codes-first scan of it no longer meets the search latency bar. A namespace's coded
+    # copy past it is clustered, set to `ivf` or with its graph asked for (set to `hnsw`
+    # or built by default), and a graph that did not serve when its first clusters build
+    # was queued serves only once they pass their recall check; an `ivf` read's probes are
+    # cut to it, and it is the most rows of the coded copies one search reads whole. The
+    # threshold report measures each scope against it and never changes a method.
     vector_method_threshold_documents: Annotated[int, LIVE] = Field(
         default=2_200_000, ge=10_000, le=50_000_000
     )
-    # The scan threshold of memories, 10,000 to 50,000,000: rows of one namespace past
-    # which its `ivf` coded copy of memories or of memory chunks is clustered and an `ivf`
-    # read's probes are cut to it.
+    # The scan threshold of a memory scope, 10,000 to 50,000,000: rows of one namespace
+    # past which its `ivf` coded copy of memories or of memory chunks is clustered and an
+    # `ivf` read's probes are cut to it. The threshold report measures each memory scope
+    # against it.
     vector_method_threshold_memory: Annotated[int, LIVE] = Field(
         default=1_070_000, ge=10_000, le=50_000_000
     )
     # The scan threshold of a code branch's chunks, summaries and answers, 10,000 to
-    # 50,000,000. Reserved: nothing reads it yet.
+    # 50,000,000.
     vector_method_threshold_code: Annotated[int, LIVE] = Field(
         default=1_070_000, ge=10_000, le=50_000_000
     )
     # The scan threshold of conversations and session summaries, 10,000 to 50,000,000.
-    # Reserved: nothing reads it yet.
     vector_method_threshold_conversations: Annotated[int, LIVE] = Field(
         default=1_070_000, ge=10_000, le=50_000_000
     )
-    # The scan threshold of entities, 10,000 to 50,000,000. Reserved: nothing reads it
-    # yet.
+    # The scan threshold of entities, 10,000 to 50,000,000.
     vector_method_threshold_entities: Annotated[int, LIVE] = Field(
         default=1_070_000, ge=10_000, le=50_000_000
     )
-    # The scan threshold of tracker items, 10,000 to 50,000,000. Reserved: nothing reads
-    # it yet.
+    # The scan threshold of tracker items, 10,000 to 50,000,000.
     vector_method_threshold_tracker: Annotated[int, LIVE] = Field(
         default=1_070_000, ge=10_000, le=50_000_000
     )
     # The scan threshold of categories and query nodes, 10,000 to 50,000,000.
-    # Reserved: nothing reads it yet.
     vector_method_threshold_other: Annotated[int, LIVE] = Field(
         default=1_070_000, ge=10_000, le=50_000_000
     )
+    # The exact-scan threshold of documents, at least 1,000: rows of one scope past which
+    # a full-precision scan no longer meets the search latency bar.
+    vector_method_threshold_exact_documents: Annotated[int, LIVE] = Field(default=300_000, ge=1_000)
+    # The exact-scan threshold of a memory scope, at least 1,000.
+    vector_method_threshold_exact_memory: Annotated[int, LIVE] = Field(default=160_000, ge=1_000)
+    # The exact-scan threshold of a code branch's vectors, at least 1,000.
+    vector_method_threshold_exact_code: Annotated[int, LIVE] = Field(default=160_000, ge=1_000)
+    # The exact-scan threshold of conversations, at least 1,000.
+    vector_method_threshold_exact_conversations: Annotated[int, LIVE] = Field(
+        default=160_000, ge=1_000
+    )
+    # The exact-scan threshold of entities, at least 1,000.
+    vector_method_threshold_exact_entities: Annotated[int, LIVE] = Field(default=160_000, ge=1_000)
+    # The exact-scan threshold of tracker items, at least 1,000.
+    vector_method_threshold_exact_tracker: Annotated[int, LIVE] = Field(default=160_000, ge=1_000)
+    # The exact-scan threshold of categories and query nodes, at least 1,000.
+    vector_method_threshold_exact_other: Annotated[int, LIVE] = Field(default=160_000, ge=1_000)
+    # Share of its method threshold, 0.1 to 1.0, at which knowledge.vector_search_report
+    # lists a vector scope and an incident opens; it stays listed until the clear share.
+    # Above the clear share and at most the check share, a live change included.
+    vector_method_report_share: Annotated[float, LIVE] = Field(default=0.8, ge=0.1, le=1.0)
+    # Share of its method threshold, 0.1 to 2.0, past which a scope reads `over` and
+    # `loom doctor --capacity --check` fails.
+    vector_method_check_share: Annotated[float, LIVE] = Field(default=1.0, ge=0.1, le=2.0)
+    # Share of its method threshold, 0.1 to 1.0, below which a listed scope clears.
+    vector_method_clear_share: Annotated[float, LIVE] = Field(default=0.5, ge=0.1, le=1.0)
+    # Share of a graph scope's vector reads, 0.1 to 1.0, that are filtered, key-range or
+    # version-resolved (at least 100 reads) past which the graph is reported as not
+    # helping its searches; a scope that never built its graph is never reported.
+    vector_method_not_helping_share: Annotated[float, LIVE] = Field(default=0.5, ge=0.1, le=1.0)
     # Candidates an HNSW graph keeps while a search walks it, 16 to 10,000; a read that
     # asks for more candidates keeps that many.
     vector_hnsw_ef_search: Annotated[int, LIVE] = Field(default=256, ge=16, le=10_000)
@@ -4659,6 +4687,21 @@ class KnowledgeSettings(BaseModel):
             raise ValueError(
                 "LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_S must not exceed "
                 "LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_MAX_S"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _check_vector_method_shares(self) -> KnowledgeSettings:
+        """A listed scope clears below a share lower than the one that lists it, and reads
+        `over` at or past it, so the report's states cannot flap at one share."""
+        if not (
+            self.vector_method_clear_share
+            < self.vector_method_report_share
+            <= self.vector_method_check_share
+        ):
+            raise ValueError(
+                "LOOM_VECTOR_METHOD_CLEAR_SHARE must be below LOOM_VECTOR_METHOD_REPORT_SHARE, "
+                "which must not exceed LOOM_VECTOR_METHOD_CHECK_SHARE"
             )
         return self
 
@@ -5706,6 +5749,11 @@ class MemorySettings(BaseModel):
     # Sources a mined decision keeps unfolded: past it, the first and latest by said time stay
     # and the earliest restating sources in between fold (their quotes emptied in place).
     memory_decision_lineage_max_sources: Annotated[int, LIVE] = Field(default=50, ge=2, le=500)
+    # Decision versions one privacy removal states again from their remaining sources: past
+    # it, each other version that removal strips is purged in its pass. 0 purges them all.
+    memory_decision_rederive_max_per_removal: Annotated[int, LIVE] = Field(
+        default=1000, ge=0, le=100_000
+    )
     # Days an open decision's owner may have left (account deactivated or removed) before
     # the decision counts toward the LoomDecisionOwnersInactive alert's gauge.
     memory_decision_owner_inactive_alert_days: Annotated[int, LIVE] = Field(
@@ -10553,6 +10601,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # twice, around two waited state inserts.
     "knowledge.vector_search_status": 1500,
     "knowledge.vector_search_set": 3500,
+    # Reads the threshold watch's state rows of one org or every org, the mirror
+    # registry, the code registry and the watch's newest pass.
+    "knowledge.vector_search_report": 1500,
     "knowledge.gaps.list": 300,
     # server/knowledge/app/reports.py: a write takes the report's claim (Keeper round trips),
     # reads it with FINAL and inserts synchronously; submit and get add the target's read
@@ -10900,6 +10951,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # and a grade of each value (p95 225 ms on one server).
     "memory.definitions.list": 400,
     "memory.delete": 30,
+    # The head and its label set, the items' mirrors, sources and documents read again, then
+    # the tombstone and what follows the row.
+    "memory.delete_unreadable": 800,
     # memory.delete's work plus two committed check inserts and the read after the
     # tombstone: about 2.6x memory.delete's p99 on one server.
     "memory.delete_version": 80,
@@ -12107,6 +12161,9 @@ LLM_MAX_TOKENS: dict[str, int] = {
     # decision.record: the evidence check's quote for each of at most three people fields,
     # as JSON.
     "decision_evidence": 600,
+    # the re-derivation worker: one decision restated from its remaining sources' passages
+    # as JSON, its four texts and up to three quotes.
+    "decision_rederive": 1500,
     # the entity extractor: one memory's entities.
     "entity_extract": 160,
     # the entity extractor in a namespace with entity types: one memory's entities, each an

@@ -985,6 +985,46 @@
   },
   {
     "cli": "server",
+    "words": ["knowledge", "vector-search", "report"],
+    "ops": ["knowledge.vector_search_report"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": ["knowledge", "vector-search", "report", "--org", "acme", "--json"],
+    "answers": {
+      "knowledge.vector_search_report": {
+        "entries": [
+          {
+            "org": "acme",
+            "namespace": "support",
+            "vector_class": "memory",
+            "scope": "shared",
+            "scope_kind": "memory",
+            "configured": "codes_first",
+            "serving": "codes_first",
+            "threshold_state": "report",
+            "not_helping": false,
+            "share": 0.92,
+            "binding": "vector_rows",
+            "scan_cpu_share": 0.31,
+            "scope_vectors": 984400,
+            "projected_p95_ms": 230.0,
+            "cpu_ms_per_search": 460.0,
+            "filtered_share": 0.04,
+            "rate_source": "ledger",
+            "recommended": ["hnsw"],
+            "cost": { "storage_bytes": 1, "memory_bytes": 1288490189, "build_seconds": 2400 },
+            "flags": ["method_threshold_passed"],
+            "evaluated_at": "2026-01-01T00:00:00Z"
+          }
+        ],
+        "next_cursor": null,
+        "last_pass_at": "2026-01-01T00:05:00Z",
+        "report_share": 0.8
+      }
+    }
+  },
+  {
+    "cli": "server",
     "words": ["knowledge", "vector-search", "set"],
     "ops": ["knowledge.vector_search_set"],
     "json": true,

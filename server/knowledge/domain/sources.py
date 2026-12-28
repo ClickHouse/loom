@@ -35,6 +35,7 @@ from server.core.listed_names import quoted_name
 from server.core.principals import READS_AS_LABEL, READS_AS_LABEL_RULE, READS_AS_MAX_LABELS
 from server.knowledge.domain import failures, recording_scope, source_probe_state
 from server.knowledge.domain.access_list import AccessList
+from server.knowledge.domain.native_proof import NATIVE_PROVEN
 from server.knowledge.domain.refusal_text import shown, unknown_keys
 from server.live.domain.cards import CARD_ROOT as LIVE_CARD_ROOT
 from server.settings import settings
@@ -400,6 +401,13 @@ NAMESPACE_ACCESS = "namespace"  # every reader of the namespace
 MIRRORED_ACCESS = "mirrored"  # a reader the store admits, from the namespace's mirror
 
 
+def mirror_capable(kind: str) -> bool:
+    """Whether a source of the native `kind` holding its own credential may be added with
+    MIRRORED_ACCESS: the release's conformance run proves the kind keeps each item's
+    permission list (`document_permissions`)."""
+    return "document_permissions" in NATIVE_PROVEN.get(kind, frozenset())
+
+
 @dataclass(frozen=True)
 class WorkerSourceHistory:
     """Raw columns of a worker row: only `mcp_worker_source.decode_worker_source`
@@ -536,6 +544,15 @@ class KnowledgeSource:
     # Where a group entry of the source's access lists finds its members
     # (`GroupEvidence`); stored in the row's options only when not the default.
     group_evidence: GroupEvidence = field(default_factory=GroupEvidence)
+    # `<kind>:<tenant id>`: the upstream tenant its own credential reads, as the kind
+    # reports it (`source_covering.shared_tenant`), '' while unknown; stored under
+    # TENANT_KEY in a native row's options only when known. A connected source keeps its
+    # tenant in its sync state instead (`source_covering.connected_tenant`).
+    tenant_key: str = ""
+    # Why an administrator keeps the source beside another registration of its tenant, at
+    # most DUPLICATE_REASON_CHARS; '' none. Stored under DUPLICATE_REASON in a native
+    # row's options only when set.
+    duplicate_reason: str = ""
     created_by: str = ""
     active: bool = True
     # On an inactive row: an admin asked for the source's documents to be retired.
@@ -1640,14 +1657,14 @@ def recording_mirrored(src: KnowledgeSource) -> bool:
 
 
 # The option that names who reads a kind's private containers' copies.
-_PRIVATE_OPTION = {"slack": "private_channels", "linear": "private_teams"}
+PRIVATE_OPTION = {"slack": "private_channels", "linear": "private_teams"}
 
 
 def private_access(kind: str, options: Mapping[str, Any]) -> str:
     """Who reads the copies of a Slack source's private channels or a tracker source's
     private teams, from its `private_channels` or `private_teams` option (`members` or
     `namespace`); '' for a source that reads none."""
-    key = _PRIVATE_OPTION.get(kind)
+    key = PRIVATE_OPTION.get(kind)
     private = options.get(key) if key else None
     return str(private.get("access") or "") if isinstance(private, Mapping) else ""
 
@@ -2024,6 +2041,33 @@ def recheck_after(options: Mapping[str, Any]) -> int:
     return value if type(value) is int and value > 0 else 0
 
 
+# The keys of a native source's stored options that hold its upstream tenant
+# (`KnowledgeSource.tenant_key`) and the reason it is kept beside another registration of
+# that tenant (`KnowledgeSource.duplicate_reason`), each written only when set. An older
+# build's rewrite of the row drops both: the tenant is asked again after the source's next
+# turn that ends ok, and a dropped reason is gone until it is recorded again.
+TENANT_KEY = "tenant_key"
+DUPLICATE_REASON = "duplicate_reason"
+DUPLICATE_REASON_CHARS = 200  # not a setting: a stored reason is a sentence, not a document
+# How a registration of a source's upstream in a namespace the caller does not read is
+# named, in the warning of an add and in inspect's overlaps.
+HIDDEN_REGISTRATION = "another registration (an org admin can see where)"
+
+
+def hidden_words(n: int) -> str:
+    """How `n` registrations in namespaces the caller does not read are named."""
+    if n == 1:
+        return HIDDEN_REGISTRATION
+    return f"{n} other registrations (an org admin can see where)"
+
+
+def text_option(options: Mapping[str, Any], key: str) -> str:
+    """A row's stored text option `key`, from its parsed options: '' when absent or not
+    text."""
+    value = options.get(key)
+    return value if isinstance(value, str) else ""
+
+
 # The key of a native source's stored options that pauses its sync; written only as true,
 # and only once every live process honours it (SOURCE_PAUSE_MIGRATION).
 PAUSED = "paused"
@@ -2194,6 +2238,9 @@ SYNC_FIELDS: dict[str, type] = {
     "too_large": int,
     "comments_cut": int,
     "comments_unread": int,
+    # A mirrored source's: the embedded parts with their own access, such as comments
+    # some readers of their file cannot open, the last turn's writes left out.
+    "parts_left_out": int,
     # A page store's: the blocks the pages the last turn wrote left out, by type.
     "skipped_blocks": dict,
     # What the secret screen did over the last turn's writes.
@@ -2635,6 +2682,8 @@ __all__ = [
     "DERIVE_KEY_PREFIX",
     "DISABLED_ACTION",
     "DISCOVER_ORG_WIDE",
+    "DUPLICATE_REASON",
+    "DUPLICATE_REASON_CHARS",
     "DOCUMENTS_BEFORE_GATE",
     "DOCUMENT_MAPS",
     "EVIDENCE_MODES",
@@ -2650,6 +2699,7 @@ __all__ = [
     "GITHUB_BOARDS_MIGRATION",
     "GITHUB_SOURCE_MIGRATION",
     "GROUP_EVIDENCE",
+    "HIDDEN_REGISTRATION",
     "IDENTITY_KIND",
     "IDENTITY_KIND_PATTERN",
     "IDENTITY_STREAM",
@@ -2701,6 +2751,7 @@ __all__ = [
     "POLICY_SOURCE_PERMISSION_CHECKED",
     "POLICY_UNAVAILABLE",
     "PRIVATE_CHANNEL_ID_RE",
+    "PRIVATE_OPTION",
     "PULLS_STATUSES",
     "READS_AS",
     "READS_AS_MAX_CHARS",
@@ -2730,6 +2781,7 @@ __all__ = [
     "SYNC_STATE_CONSUMER",
     "SYNC_STATE_COPY",
     "SYNC_WORKER_ACTOR",
+    "TENANT_KEY",
     "TIER_MIGRATION",
     "TRACKER_ID_RE",
     "UPSTREAM_DISABLED",
@@ -2764,6 +2816,7 @@ __all__ = [
     "group_evidence_value",
     "group_of",
     "has_home",
+    "hidden_words",
     "home",
     "id_list_config",
     "identity_options",
@@ -2785,6 +2838,7 @@ __all__ = [
     "media_kind_of",
     "meeting_id_of",
     "max_items",
+    "mirror_capable",
     "mirror_synced",
     "mirror_uri",
     "mirror_uri_suffix",
@@ -2838,6 +2892,7 @@ __all__ = [
     "sync_shown_state",
     "takes_later_matches",
     "takes_recheck",
+    "text_option",
     "turn_mapped",
     "unique_items",
     "unknown_keys",

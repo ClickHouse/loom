@@ -35,6 +35,13 @@ import { humanizeError } from "../lib/errorWords";
 import { tierRefusal } from "../lib/environmentTiers";
 import { NotAppliedError, notApplied } from "../lib/notApplied";
 import { canCallOwnConnections } from "../lib/ownConnections";
+import {
+  DUPLICATE_REASON_CHARS,
+  DUPLICATE_REASON_HINT,
+  DUPLICATE_REASON_LABEL,
+  type KnowledgeSourceWarning,
+  registeredWarnings,
+} from "../lib/sourceCovering";
 import { useStore } from "../lib/state";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { useReadableRepos } from "../lib/readableRepos";
@@ -432,6 +439,8 @@ function SourceRegistration({
     /** A source with media: what transcribing it would take, or that it could not be read. */
     transcription: KnowledgeSourceTranscription | null;
     transcriptionUnread: boolean;
+    /** Another registration of the same upstream already exists in the org. */
+    warnings: KnowledgeSourceWarning[];
   } | null>(null);
   // A refused slack check or add, one line per channel or reason.
   const [refusal, setRefusal] = useState<string[] | null>(null);
@@ -704,6 +713,7 @@ function SourceRegistration({
           miningLine: miningAppliedLine(out),
           transcription: out.transcription ?? null,
           transcriptionUnread: out.transcription_unread ?? false,
+          warnings: registeredWarnings(out.warnings),
         });
       else {
         const shared = out.access_rule?.reader_policy === "collection_wide";
@@ -944,6 +954,30 @@ function SourceRegistration({
             [rule.policy, ...rule.limits, rule.later].filter(Boolean).map((line) => <p key={line}>{line}</p>)}
           <TranscriptionProjection transcription={checked.transcription} unread={checked.transcriptionUnread} />
         </ProbeResult>
+      )}
+      {/* Another source already reads this upstream: the add goes ahead, with a reason. */}
+      {!worker && checked && answered && checked.warnings.length > 0 && (
+        <div className="space-y-2">
+          {checked.warnings.map((w) => (
+            <Alert key={w.message} state="warning" text={w.message} />
+          ))}
+          {!connected && (
+            <div>
+              <TextField
+                id="ksrc-duplicate-reason"
+                label={DUPLICATE_REASON_LABEL}
+                value={form.duplicateReason}
+                maxLength={DUPLICATE_REASON_CHARS}
+                disabled={busy !== null}
+                onChange={(v) => set("duplicateReason", v)}
+                aria-describedby="ksrc-duplicate-reason-help"
+              />
+              <p id="ksrc-duplicate-reason-help" className="mt-1 text-xs text-text-muted">
+                {DUPLICATE_REASON_HINT}
+              </p>
+            </div>
+          )}
+        </div>
       )}
       {/* A refused add's checklist replaces the one of the check before it. */}
       {!worker && <SourceChecklist lines={refusedChecks ?? lines} />}

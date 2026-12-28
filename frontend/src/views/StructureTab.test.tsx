@@ -2188,17 +2188,20 @@ describe("StructureTab team vocabulary", () => {
     });
 
     // Fails if an org Use, or its Undo, is sent before its dry run's reach is confirmed, or
-    // if the Undo sends `inherit_memory_facts`, which the org op refuses.
+    // asked without the dry run's consequence above the reach, or if the Undo sends
+    // `inherit_memory_facts`, which the org op refuses.
     it("uses a relation for memory facts at the org scope after its reach, and undoes it by Stop using", async () => {
       window.history.replaceState(null, "", "/settings?tab=structure&scope=org");
       const before = causedBy();
       const after = causedBy({ memory_facts: true, sha256: "e".repeat(64) });
       listed(before);
       const reach = reachOf(14, "Memory facts follow this in 12 namespaces; payments and ops keep their own setting.");
+      const use = "caused_by is used for memory facts in org acme; facts written as causes read as caused_by.";
+      const stop = "caused_by is no longer used for memory facts in org acme; facts keep their verb.";
       vi.mocked(api.setInherited)
-        .mockResolvedValueOnce({ ...answered(after, before, false), reach })
+        .mockResolvedValueOnce({ ...answered(after, before, false), consequence: use, reach })
         .mockResolvedValueOnce(answered(after, before))
-        .mockResolvedValueOnce({ ...answered(before, after, false), reach })
+        .mockResolvedValueOnce({ ...answered(before, after, false), consequence: stop, reach })
         .mockResolvedValueOnce(answered(before, after));
       signInOrgAdmin();
       render(<StructureTab />);
@@ -2208,16 +2211,18 @@ describe("StructureTab team vocabulary", () => {
       await waitFor(() => expect(toast).toHaveBeenCalledWith(done, "ok", expect.anything()));
       expect(vi.mocked(confirmAction).mock.calls[0][0]).toEqual({
         title: "Use caused_by for memory facts in 14 namespaces?",
-        message: reach.lines[0],
+        message: `${use}\n${reach.lines[0]}`,
         confirmLabel: "Use for memory facts",
       });
       toastAction(done).run();
       await waitFor(() =>
         expect(toast).toHaveBeenCalledWith("caused_by is no longer used for memory facts in org acme.", "ok"),
       );
-      expect(vi.mocked(confirmAction).mock.calls[1][0].title).toBe(
-        "Stop using caused_by for memory facts in 14 namespaces?",
-      );
+      expect(vi.mocked(confirmAction).mock.calls[1][0]).toEqual({
+        title: "Stop using caused_by for memory facts in 14 namespaces?",
+        message: `${stop}\n${reach.lines[0]}`,
+        confirmLabel: "Stop using for memory facts",
+      });
       expect(vi.mocked(api.setInherited).mock.calls.map((c) => [c[1], c[2], c[3]?.dryRun ?? false])).toEqual([
         [before, "use_for_memory_facts", true],
         [before, "use_for_memory_facts", false],
@@ -2691,7 +2696,8 @@ describe("StructureTab team vocabulary", () => {
 
       // Fails if a seed relation's change at the org scope, which reaches every namespace
       // that inherits the org's state of it, is written before its dry run's reach is
-      // confirmed.
+      // confirmed, or if Stop using is asked without the dry run's consequence, which names
+      // the spellings memory facts stop reading as the relation, above the reach.
       it.each([
         ["Hide in org acme", {}, "", "hide", "Hide caused_by for 14 namespaces?", "caused_by is hidden in org acme."],
         [
@@ -2722,9 +2728,13 @@ describe("StructureTab team vocabulary", () => {
         window.history.replaceState(null, "", `/settings?tab=structure&scope=org${filter}`);
         const before = causedBy(extra);
         listed(before);
-        vi.mocked(api.setInherited)
-          .mockResolvedValueOnce({ ...answered(before, before, false), reach })
-          .mockResolvedValueOnce(answered(before, before));
+        // The org's Stop using, as the org op's dry run says it: the org layer holds no facts
+        // to count.
+        const orgStopSentence =
+          "caused_by is no longer used for memory facts in org acme; facts keep their verb, so facts written as causes no longer read as caused_by.";
+        const isStop = action === "stop_using_for_memory_facts";
+        const dry = { ...answered(before, before, false), reach, ...(isStop ? { consequence: orgStopSentence } : {}) };
+        vi.mocked(api.setInherited).mockResolvedValueOnce(dry).mockResolvedValueOnce(answered(before, before));
         signInOrgAdmin();
         render(<StructureTab />);
         if (control.startsWith("Show"))
@@ -2732,7 +2742,8 @@ describe("StructureTab team vocabulary", () => {
         else await userEvent.click(within(await menuOf("caused_by")).getByRole("menuitem", { name: control }));
         await waitFor(() => expect(toast).toHaveBeenCalledWith(said, "ok", expect.anything()));
         const confirmLabel = control.startsWith("Show") ? "Show again" : control;
-        expect(asked()).toEqual([{ title, message: "Copied in payments.", confirmLabel }]);
+        const message = isStop ? `${orgStopSentence}\nCopied in payments.` : "Copied in payments.";
+        expect(asked()).toEqual([{ title, message, confirmLabel }]);
         expect(vi.mocked(api.setInherited).mock.calls.map((c) => [c[2], c[3]?.dryRun ?? false])).toEqual([
           [action, true],
           [action, false],
@@ -2863,9 +2874,11 @@ describe("StructureTab team vocabulary", () => {
         expect(dryRuns(api.registerOntologyTerm)).toEqual([true, false, true]);
       });
 
-      // Fails if the drop of a shadowed decision relation's copy at the org scope asks the
-      // namespace's confirm, which names no reach, or follows before its reach is confirmed.
-      it("drops a decision relation's copy at the org scope once its reach is confirmed", async () => {
+      // Fails if the drop of a shadowed decision relation's copy at the org scope asks twice,
+      // asks without what the drop keeps or without its reach, offers it as other than the
+      // danger the namespace's confirm offers, follows before its reach is confirmed, or names
+      // a namespace's copy, not the org's, in its row, its menu item or its toast.
+      it("drops a decision relation's copy at the org scope after one danger confirm with its reach", async () => {
         const supersedes = causedBy({
           name: "supersedes",
           inverse: "superseded_by",
@@ -2883,23 +2896,31 @@ describe("StructureTab team vocabulary", () => {
         vi.mocked(confirmAction).mockResolvedValueOnce(false);
         signInOrgAdmin();
         render(<StructureTab />);
+        expect(
+          await screen.findByText(
+            "Org acme keeps its own copy of the supersedes relation's fields, which links no longer use. Register it under another name, point source profiles and schemas at that name, then drop the copy from the row's menu.",
+          ),
+        ).toBeInTheDocument();
         const drop = async () => {
           await userEvent.click(await screen.findByRole("button", { name: "Actions for supersedes" }));
-          await userEvent.click(await screen.findByRole("menuitem", { name: "Drop this namespace's copy" }));
+          await userEvent.click(await screen.findByRole("menuitem", { name: "Drop org acme's copy" }));
         };
         await drop();
         await waitFor(() =>
           expect(asked()).toEqual([
             {
               title: "Follow the seed's supersedes for 14 namespaces?",
-              message: "Copied in payments.",
+              message:
+                "Links already ignore it. The copy's description and memory-facts use stay in org acme.\n" +
+                "Copied in payments.",
               confirmLabel: "Follow the seed",
+              danger: true,
             },
           ]),
         );
         expect(dryRuns(api.setInherited)).toEqual([true]);
         await drop();
-        await waitFor(() => expect(toast).toHaveBeenCalledWith("Dropped this namespace's copy of supersedes", "ok"));
+        await waitFor(() => expect(toast).toHaveBeenCalledWith("Dropped org acme's copy of supersedes", "ok"));
         expect(asked()).toHaveLength(2);
         expect(vi.mocked(api.setInherited).mock.calls.map((c) => [c[2], c[3]?.dryRun ?? false])).toEqual([
           ["follow", true],

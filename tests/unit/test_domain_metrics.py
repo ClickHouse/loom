@@ -259,6 +259,33 @@ def test_assists_are_counted_by_kind(instruments) -> None:
     assert kinds == {"hyde", "rerank"}
 
 
+@pytest.mark.parametrize("transport", ["http", "mcp"])
+@pytest.mark.parametrize(
+    ("work", "expected"),
+    [
+        ({"llm_query_expand_calls": 1, "memo_hit": 1}, []),
+        ({"llm_query_expand_calls": 1, "stage_ms_query_expand": 0}, ["query_expand"]),
+        ({"memo_hit": 1, "stage_ms_query_expand": 3}, ["query_expand"]),
+        (
+            {"memo_hit": 1, "llm_query_expand_calls": 2, "stage_ms_query_expand": 4},
+            ["query_expand"],
+        ),
+    ],
+)
+def test_expansion_assists_count_the_current_request(
+    instruments, monkeypatch, transport, work, expected
+):
+    from server.observability import otel
+
+    spans = []
+    monkeypatch.setattr(otel, "set_search_attributes", lambda **fields: spans.append(fields))
+    m.record_search_quality(
+        "code.search", namespace="ns", result=_response(retrieval_work=work), transport=transport
+    )
+    assert [attrs["kind"] for _, attrs in instruments["_search_assist"].calls] == expected
+    assert [span["assists"] for span in spans] == [expected]
+
+
 def test_assist_flags_are_read_off_the_real_response_model(instruments) -> None:
     """Regression guard for the fabricated-shape trap.
 

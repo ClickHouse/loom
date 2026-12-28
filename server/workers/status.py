@@ -176,6 +176,7 @@ PUBLIC_COUNTS: dict[str, frozenset[str]] = {
             "owners_capped_orgs",
             "owners_unread_orgs",
             "makers_emptied",
+            "versions_rederiving",
         }
     ),
     "doc_decision_links": frozenset(
@@ -193,6 +194,7 @@ PUBLIC_COUNTS: dict[str, frozenset[str]] = {
         }
     ),
     "knowledge_document_purge": frozenset({"purged", "deferred", "left", "records_cleared"}),
+    "knowledge_vector_method_watch": frozenset({"scopes", "listed", "written"}),
     "link_suggestions": frozenset({"done", "skipped", "failed", "suggested", "capped_namespaces"}),
     "discussion_turn_backfill": frozenset({"turn", "marker", "section", "pending"}),
     "knowledge_item_derive": frozenset(

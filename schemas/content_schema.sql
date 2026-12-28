@@ -318,6 +318,7 @@ CREATE TABLE discussion_turns
     `version` UInt64,
     `person_keys` Array(String) DEFAULT [],
     `ins_time` DateTime64(3) DEFAULT now64(3),
+    `turn_kind` Array(LowCardinality(String)) DEFAULT [],
     INDEX speaker_keys_bloom speaker_keys TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX idx_person_keys person_keys TYPE bloom_filter(0.01) GRANULARITY 4
 )
@@ -1119,7 +1120,7 @@ CREATE TABLE postings
 ENGINE = MergeTree
 PARTITION BY ns_id % 64
 ORDER BY (org_id, ns_id, term, level, doc_key8, content_version, chunk)
-SETTINGS index_granularity = 1024, min_compress_block_size = 4096, max_compress_block_size = 4096, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 137438953472, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+SETTINGS index_granularity = 2048, min_compress_block_size = 4096, max_compress_block_size = 4096, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 137438953472, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 CREATE TABLE segments
 (
@@ -1137,7 +1138,10 @@ CREATE TABLE segments
     `hidden` UInt8 DEFAULT 0,
     `hidden_passage` UInt64 DEFAULT 0,
     `hidden_reason` LowCardinality(String) DEFAULT '',
-    `ins_time` DateTime64(3) DEFAULT now64(3)
+    `ins_time` DateTime64(3) DEFAULT now64(3),
+    `window_start` UInt32,
+    `window_end` UInt32,
+    `chunk_count` UInt32
 )
 ENGINE = MergeTree
 PARTITION BY ns_id % 64

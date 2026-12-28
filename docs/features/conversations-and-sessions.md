@@ -112,6 +112,20 @@ read untitled, so its `title_refused` mark never replaces the caller's keys.
   the mark, and the titler then asks once more and marks the thread again.
   `conversation.get` and `conversation.list` still serve the turn in its thread
   ([sensitivity](../architecture/security.md#sensitivity)).
+- **A turn drawn from a per-item read is its reader's.** A turn that
+  `conversation.append`, `conversation.import` or `conversation.save_message` writes after
+  its writer read an item behind a source's permission lists is stored with that read's
+  outcome: kept for its writer (`withheld` with `kept_in`), or stored for the readers every
+  item's list admits (`withheld_from_readers`). `per_item_outcome` (`auto`, `labelled` or
+  `kept`) asks for one, and `applied` says when it was served otherwise. A save of a turn
+  kept for its writer names them by their login handle, as the saved-message reads and
+  `conversation.unsave_message` find it. Such a turn under a msg_id whose vector another
+  reader's live such turn already holds gets no vector of its own. Its answer is the one
+  any new turn gets, so it shows nothing of the other turn: an append answers
+  `not_indexed: "pending"`, and an import, a save or a later re-send `indexed: true`.
+  Search finds it by its words.
+  In a shared conversation the other readers do not read such a turn, and their reads of
+  the thread do not count or number it ([labels](../architecture/labels.md#a-conversation-turn-drawn-from-per-item-reads)).
 
 ### Saving single messages
 
@@ -382,7 +396,9 @@ older matches were left out says so.
     that acts as them (the writer list of [session reach](../architecture/security.md)).
     A caller who wrote none of it gets 404, as for a missing session. One who wrote part
     of it gets 403: a session that holds another writer's turns, or turns from before
-    Loom recorded writers, needs an admin.
+    Loom recorded writers, needs an admin. Only the turns the caller reads count: a turn
+    drawn from a per-item read that is another reader's neither refuses the delete nor
+    shows, and it is erased with the session.
   - **How.** The delete runs a [session erasure](./memory/retention-and-erasure.md#one-session)
     before it answers, and names it (`erasure_id`, `status`). One that has not finished
     (`in_progress`, `failed`) is retried by the recovery worker, and `erasure.status`

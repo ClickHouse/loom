@@ -150,9 +150,10 @@ scope that follows it reads the namespace's copy while the other scope's row ask
 that copy's build, and its scan otherwise ([memory scopes](#memory-scopes)). An
 unreadable state serves the scan. A move of the documents whole-namespace scope to
 `exact`, `codes_first` or `ivf` serves the method it moves from until the index build's
-check of it passes ([below](#moves-to-a-scan-or-to-clusters)). A writer of a slot of another class or
-scope, or of a method other than `hnsw` and `brute_force`, waits until every live process
-runs the migration that adds `vector_class` (`METHOD_SLOTS_MIGRATION`,
+check of it passes ([below](#moves-to-a-scan-or-to-clusters)).
+A writer of a slot of another class or scope, or of a method other than `hnsw` and
+`brute_force`, waits until every live process runs the migration that adds
+`vector_class` (`METHOD_SLOTS_MIGRATION`,
 [rolling upgrades rule 480](rolling-upgrades.md#the-rules)).
 
 ### Memory scopes
@@ -324,7 +325,7 @@ A budget sentence names the setting and the change's own need, never another org
 graphs. A dry run (`dry_run: true`) takes the same refusals and writes nothing; it
 answers the status of the asked class alone and `dry_run`, what the change would cost:
 the partitions and parts it adds and the parts the index table would then hold of
-`vector_index_part_budget`, the loaded and stored bytes, the build, rebuild and cold-load
+its part budget, the loaded and stored bytes, the build, rebuild and cold-load
 times, the dead-row rebuild cadence (the plane's rule: a graph is built again once a
 share of its rows is dead, for documents also once a dead row is 7 days old, at the
 scope's rate of rows written in the last 7 days), the search time of the nearest

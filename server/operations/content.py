@@ -24,6 +24,7 @@ name rule, so each code file path is judged where it is declared.
 
 `CENSUS` gives each op that answers content its census class, which decides how a call
 serves per-item content (`server.core.per_item_scope`); `Operation.census_class` reads it.
+`PER_ITEM_ENTRY` names the ops whose answer carries the count of what that leaves out.
 """
 
 from __future__ import annotations
@@ -81,6 +82,7 @@ __all__ = [
     "EXTRA",
     "NOT_CONTENT_NAMES",
     "NOT_CONTENT_SUFFIXES",
+    "PER_ITEM_ENTRY",
     "REASONS",
     "UNREVIEWED",
     "ContentTag",
@@ -225,6 +227,19 @@ CENSUS: Final[Mapping[str, CensusClass]] = {
     **dict.fromkeys(_RENDERED, CensusClass.RENDERED),
     **dict.fromkeys(_READ, CensusClass.READ),
 }
+
+# The ops whose answer carries the `include_per_item` entry in its `applied`
+# (`per_item_scope.applied_entry`): those whose reads count what the request's scope
+# leaves out (`per_item_scope.counting`, `counting_rows`, `note_left_out`). Only for these
+# does a label scope check items just to count them (`per_item_scope.answers_entry`), and
+# an MCP reply measured as sent adds the entry (`mcp_outcome.reply_adds`). An op with an
+# `applied` and no such read (`knowledge.get`) answers no entry.
+# `tests/unit/test_census_classes.py` checks that each answers it.
+PER_ITEM_ENTRY: Final = frozenset({
+    "context.pack", "knowledge.search", "memory.bulk_get", "memory.export_evidence",
+    "memory.get", "memory.keys", "memory.list", "memory.search", "namespace.snapshot",
+    "profile.render", "search.query",
+})  # fmt: skip
 
 # The reasons a census entry may give, besides "not_content:<why>" in plain words.
 REASONS: Final = frozenset({
