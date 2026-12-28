@@ -457,3 +457,50 @@ def test_a_key_inserted_before_the_guard_can_enable_a_destructive_branch(caller:
     else:
         read = read.replace("if 'path'", "opts['path'] = text\n    if 'path'")
     _check({_WRITER: writer, _LOADER: read}, _QUERY, (), links=_LINKS)
+
+
+@pytest.mark.parametrize("reject", ["if opts: raise TypeError()", "assert not opts"])
+def test_rejection_after_conversion_can_prevent_the_parser_from_returning(reject: str) -> None:
+    read = _VALUES.replace(
+        "def parse_address(fragment):",
+        "def parse_address(path, **opts):\n"
+        "    defaults = {'fragment': None}\n"
+        "    fragment = opts.get('fragment', defaults['fragment'])",
+    ).replace("return Fields", f"{reject}\n    return Fields")
+    writer = _RENDER.replace("self, name", "self, name, **options").replace(
+        "parse_address(name)", "parse_address(name, **options)"
+    )
+    _check({_WRITER: writer, _LOADER: read}, _QUERY, (), links=_LINKS)
+
+
+@pytest.mark.parametrize(
+    "target", ["key in options", "key in options.keys()", "key, value in options.items()"]
+)
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "if key not in ('path', 'fragment'): raise TypeError(key)",
+        "if key in ['path', 'query']: raise TypeError(key)",
+        "assert key in {'fragment', 'path'}",
+        "if key == 'query': raise TypeError(key)",
+        "if key != 'fragment': raise TypeError(key)",
+    ],
+)
+def test_key_validation_must_allow_the_supplied_component(target: str, condition: str) -> None:
+    read = _VALUES.replace(
+        "def parse_address(fragment):",
+        "def parse_address(path, **opts):\n"
+        "    defaults = {'fragment': None}\n"
+        "    fragment = opts.get('fragment', defaults['fragment'])",
+    )
+    writer = _RENDER.replace("self, name", "self, name, **options").replace(
+        "self.parts = parse_address(name)",
+        f"for {target}:\n            {condition}\n        self.parts = parse_address(name, **options)",
+    )
+    _check({_WRITER: writer, _LOADER: read}, _QUERY, _EXPECT, links=_LINKS)
+    rejected = (
+        condition.replace("query", "fragment")
+        if "query" in condition
+        else condition.replace("fragment", "query")
+    )
+    _check({_WRITER: writer.replace(condition, rejected), _LOADER: read}, _QUERY, (), links=_LINKS)
