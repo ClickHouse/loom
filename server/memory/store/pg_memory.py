@@ -149,8 +149,9 @@ UNSENT_TOKEN = 0
 # The token of a delivery's first claim: no earlier holder can still be sending, so a
 # completion under it deletes the delivery at once.
 FIRST_TOKEN = UNSENT_TOKEN + 1
-# No former holder of delivery `d` can still be sending: each up to `quiet_token` handed it
-# back with none of its inserts out (`hold_back`), and a commit's delivery starts with none.
+# No former holder of delivery `d` can still be sending: each up to `quiet_token` let go of
+# it with none of its inserts out (`hold_back`, `hand_over`), and a commit's delivery starts
+# with none.
 _NO_FORMER_SENDER = "d.lease_token <= d.quiet_token + 1"
 # How long after the start of its commit's transaction a delivery is due, unless its writer
 # holds it for follow-ups (`commit_versions`): the publication lanes send it from then.
@@ -1974,16 +1975,19 @@ async def hand_over(seqs: Sequence[tuple[str, str, int]], *, returned: bool) -> 
     at once. The writer sends none of their memory or audit rows. `returned`: every
     follow-up returned, so no insert of the writer's can still land, and the lease ends
     the insert bound ago: the lane that takes them sends their audit rows at once
-    (`pg_delivery._publish`), and a redaction waits nothing for the writer. Otherwise it
-    ends now, and the writer's inserts that may still land are waited out."""
+    (`pg_delivery._publish`), a redaction waits nothing for the writer, and the lane's
+    completion deletes the delivery (`quiet_token`). Otherwise it ends now, and the
+    writer's inserts that may still land are waited out."""
     if not seqs:
         return
     await pg.execute(
         "UPDATE loom.memory_deliveries d "
-        "SET lease_until = LEAST(d.lease_until, now() - make_interval(secs => $5)) "
+        "SET lease_until = LEAST(d.lease_until, now() - make_interval(secs => $5)), "
+        f"quiet_token = CASE WHEN $6 THEN {FIRST_TOKEN} ELSE d.quiet_token END "
         f"FROM {_HELD_LIST} WHERE {_HELD_MATCH} AND NOT d.settled",
         *_held_keys(seqs, FIRST_TOKEN),
         pg.insert_bound_s() if returned else 0.0,
+        returned,
     )
 
 
