@@ -380,7 +380,6 @@ def test_a_longer_codec_name_cannot_confirm_the_first_decoder(codec: str) -> Non
         "    def load_default(self, item): return item\n    load = load_default\n",
         "    del load\n",
         "Reader.load = other\n",
-        "class Other:\n    global load\n    load = None\n",
     ],
 )
 def test_a_replaced_handler_cannot_supply_the_location(replacement: str) -> None:
@@ -424,3 +423,13 @@ def test_type_overloads_before_the_implementation_are_not_replacements() -> None
     catalog = _catalog(files)
     local = catalog.with_sources(sources, expected_commit=_COMMIT)
     assert local and local.shortlist(_CHECKS, expected_commit=_COMMIT) == _PAIR
+
+
+def test_only_a_global_in_the_class_can_redirect_the_method() -> None:
+    changed = _CATCH.replace("    def load", "    global load\n    def load")
+    _check(_CHECKS, changed, _PATTERN, ())
+    for unrelated in (
+        "class Other:\n    global load\n    load = None\n",
+        "    def reset(self):\n        global load\n        load = None\n",
+    ):
+        _check(_CHECKS, _CATCH + unrelated, _PATTERN, _PAIR)

@@ -306,10 +306,11 @@ def sites(
                 continue
             name = path[:-3].replace("/", ".") + "::" + cls.name
             members = _bindings(cls, namespace_only=True)
+            globals_in_class = _scope(cls).redirected if redirected else frozenset()
             for fn in cls.body:
                 if (
                     not isinstance(fn, ast.FunctionDef)
-                    or fn.name in redirected
+                    or fn.name in globals_in_class
                     or (cls.name, fn.name) in changed
                     or fn.decorator_list
                     or bool(getattr(fn, "type_params", ()))
