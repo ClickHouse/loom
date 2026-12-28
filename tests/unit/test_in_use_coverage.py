@@ -70,6 +70,11 @@ EXEMPT: dict[str, str] = {
     "loom.analysis_canary": "the analysis probe's one row, at org '' and namespace '', a scope no tenant uses",
     "loom.instance_transfers": "a platform admin's transfer ledger, keyed by id; its namespaces name what an export copies",
     "loom.document_rules": "the name's document rules (a repository id and a switch); no content, and the namespace erasure deletes them",
+    "loom.content_batch_logs": (
+        "a content writer's batches, sealed as the shard rows are, kept 8 days for a shard's "
+        "restore: keyed by the directory's ids and no name. A namespace erasure deletes the "
+        "rows and gives the name a fresh `ns_id`, so a later owner reads none"
+    ),
     "loom.document_removals": (
         "removal records: an address, its hash and a cause, no content; a record acts only "
         "on the doc_ids it removed, and a later owner's documents carry new ones"

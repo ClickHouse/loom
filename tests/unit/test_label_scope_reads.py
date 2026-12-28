@@ -412,6 +412,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.document_parses:_current_of_live",
             "server.knowledge.store.document_parses:_links_of_live",
             "server.knowledge.store.facet_query:compile_facet_plan",
+            "server.knowledge.store.facet_query:document_count",
             "server.knowledge.store.lexical:keys_ranked",
             "server.knowledge.store.lexical:keys_tie_group",
             "server.knowledge.store.lexical:nearest",
@@ -753,6 +754,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "serves no row, `knowledge.source.inspect` names the other registration only where "
         "the caller reads its namespace, and a count against copies read per item goes only "
         "to a caller shown mirror figures"
+    ),
+    "server.knowledge.store.sources:copy_titles": (
+        "the titles of the pages a source's credential exposes (`notion_paths.exposure`), "
+        "which the store answers that credential too, for the person who acknowledges the "
+        "exposure before the copies are read collection-wide; no op serves it, and one that "
+        "does must keep it to that person"
     ),
     "server.knowledge.store.sources:source_documents": (
         "a source's sync and retirement read every copy the source wrote, which they keep or "

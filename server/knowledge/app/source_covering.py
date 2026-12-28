@@ -166,7 +166,7 @@ def central(src: KnowledgeSource) -> bool:
     return src.access == NAMESPACE_ACCESS or mirror_synced(src)
 
 
-async def registrations_of(org: str, tenant: str) -> list[KnowledgeSource]:
+async def tenant_registrations(org: str, tenant: str) -> list[KnowledgeSource]:
     """The org's active central registrations of `tenant` (`central`), by namespace and
     name: one statement over the org's sources of the tenant's kind that hold their own
     credential."""
@@ -182,7 +182,7 @@ async def warning_for(org: str, tenant: str) -> KnowledgeSourceWarning | None:
     in a namespace the caller reads by its namespace and name, the others only counted."""
     if tenant.partition(":")[0] in _CHANNEL_KINDS:
         return None
-    others = await registrations_of(org, tenant)
+    others = await tenant_registrations(org, tenant)
     if not others:
         return None
     readable = set(
@@ -220,7 +220,7 @@ class Cover:
     stored copies of those items, which the turn retires after its listing (`left`). Its
     tenant's central copies are read once, at its first decision (`_load`); `tenant` is
     '' until known, and `registrations`, the tenant's central registrations
-    (`registrations_of`) that read found, which the turn's overlap count reuses, None
+    (`tenant_registrations`) that read found, which the turn's overlap count reuses, None
     until it ran and when it failed."""
 
     def __init__(self, src: KnowledgeSource, tenant: str) -> None:

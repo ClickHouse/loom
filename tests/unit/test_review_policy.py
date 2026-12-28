@@ -1004,15 +1004,14 @@ def test_the_import_names_a_reason_for_every_refused_verdict() -> None:
     assert set(memory_import._CHECK_OF.values()) <= set(get_args(Reason))
     skipped = _BulkSetResult(memory_key="k", version=0, conflict_verdict=REVIEW_REQUIRED)
     skipped_as = memory_import._entry_outcome("k", skipped, None)
-    assert skipped_as == ("refused", "review_required", "", "")
+    assert skipped_as == memory_import._Answer("refused", "review_required")
     stored = _BulkSetResult(memory_key="k", version=7, conflict_verdict="conflict")
-    assert memory_import._entry_outcome("k", stored, None, proposed=True) == (
-        "written",
-        "proposed",
-        "",
-        "",
+    assert memory_import._entry_outcome("k", stored, None, proposed=True) == memory_import._Answer(
+        "written", "proposed"
     )
-    assert memory_import._entry_outcome("k", stored, None) == ("written", "conflicted", "", "")
+    assert memory_import._entry_outcome("k", stored, None) == memory_import._Answer(
+        "written", "conflicted"
+    )
 
 
 async def _batch(monkeypatch: pytest.MonkeyPatch, state: Any, *keys: str) -> Any:
