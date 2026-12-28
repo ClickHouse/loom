@@ -81,6 +81,7 @@ _OUTSIDE: dict[str, frozenset[str]] = {
             "loom.session_term_freq",
             "loom.tracker_hnsw",
             "loom.tracker_hnsw_staging",
+            "loom.vector_access_sets",
             "loom.vector_centroids",
         }
     ),

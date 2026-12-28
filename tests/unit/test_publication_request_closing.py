@@ -35,6 +35,7 @@ from server.memory.api.models_publish import MemoryPublishDeclineInput, MemoryPu
 from server.memory.app import publish_requests, set_commit, update
 from server.memory.store import publication_requests as store
 from server.memory.store.pg_memory import ContendedBeforeCommitError
+from server.observability import degradations
 
 X = "x@acme.example"
 ROW = "6f1c2a52-9d4e-4b8a-9c5e-1f2a3b4c5d6e"
@@ -647,6 +648,50 @@ async def test_a_list_closes_the_requests_whose_row_moved_on(
     # With no sequentially consistent read, only the requests the plain read shows current.
     monkeypatch.setattr(publish_requests.memory_repo, "heads_by_ids_for_write", unread)
     assert (await publish_requests.requested_waiting("acme", "t", 10, None))[0] == 1
+
+
+# Fails when a list whose sequentially consistent read fails leaves out a request a lagging
+# plain read showed moved on with nothing in `degraded`, so a holder reads a list smaller
+# than it says; or when a close that fails after that read answered notes one.
+async def test_a_list_says_so_when_the_read_that_confirms_a_moved_on_request_fails(
+    monkeypatch: pytest.MonkeyPatch, named: dict[str, Requested]
+) -> None:
+    # A plain read lags the version `LAG`'s request was opened on.
+    plain = {
+        ROW: _head(memory_key="k"),
+        LAG: _head(memory_key="lag", memory_id=LAG, content_sha256="e" * 64),
+    }
+    _serve(monkeypatch, plain, strong={**plain, LAG: _head(memory_key="lag", memory_id=LAG)})
+    named["requests"] = Requested((_open("r1", "t"), _open("r4", "t", mid=LAG)))
+
+    async def items_of_sets(org: str, wanted: Any) -> dict[Any, Any]:
+        return {pair: (3, ()) for pair in wanted}
+
+    async def down(org: str, states: Any) -> None:
+        raise ConnectionError("store unreachable")
+
+    monkeypatch.setattr(publish_requests.labels, "items_of_sets", items_of_sets)
+    monkeypatch.setattr(publish_requests, "_close", down)
+    with degradations.scoped():
+        _, _, entries = await publish_requests.requested_waiting("acme", "t", 10, None)
+        assert [e.ref for e in entries] == ["r1", "r4"]
+        assert degradations.current() == []
+    plain_heads = publish_requests.memory_repo.heads_by_ids_for_write
+
+    async def unread(org: str, namespace: str, ids: Any, *, strong: bool = False) -> Any:
+        if strong:
+            raise ConnectionError("replica unreachable")
+        return await plain_heads(org, namespace, ids)
+
+    monkeypatch.setattr(publish_requests.memory_repo, "heads_by_ids_for_write", unread)
+    note = "publication_requests: moved_on_unconfirmed (ConnectionError)"
+    with degradations.scoped():
+        _, _, entries = await publish_requests.requested_waiting("acme", "t", 10, None)
+        assert [e.ref for e in entries] == ["r1"]
+        assert degradations.current() == [note]
+    with degradations.scoped():
+        assert [r.request_id for r in await publish_requests.requests_view("acme")] == ["r1"]
+        assert degradations.current() == [note]
 
 
 # Fails when the worklist lists a declined request whose row has no live head in its shadow,

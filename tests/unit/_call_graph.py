@@ -248,9 +248,11 @@ def callers_of(
     whose source holds both a name the function is bound to, or its class, and the last
     name of the module that binds it: the import a caller needs. A module that binds it
     again (a package's re-export, an alias, an instance of its class) adds its name. One
-    reached only through a field of another value, such as a hooks object, is not found.
-    It reads the few modules that name each step, where `paths_to` from many starts reads
-    most of the server."""
+    reached only through a field of another value, such as a hooks object, is not found,
+    nor one reached through its module as another module binds it and a caller imports it
+    from there (`from a import store_alias`, then `store_alias.fn()`): the caller's source
+    need not name the function's module. It reads the few modules that name each step,
+    where `paths_to` from many starts reads most of the server."""
     hop: dict[Function, Function | None] = dict.fromkeys(inspect.unwrap(fn) for fn in targets)
     # What callers are looked for by: a function, a name a module gives it or the class
     # that holds it, and that module.

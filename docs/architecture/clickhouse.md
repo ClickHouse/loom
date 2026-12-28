@@ -1695,9 +1695,12 @@ that finds nothing missing issues no insert.
 `brute_force`, once the method row is 90 s old and no fill statement can still commit,
 the pass drops the namespace's partitions and writes `off`. The 90 s are the state
 cache period and a write's time limit, and never less than the 35.25 s a search that
-read the method as `hnsw` may still read the index. A move of a document namespace to
-a scan or to clusters keeps the graph serving until its recall check passes, and its
-partitions are dropped only from that `ready` row
+read the method as `hnsw` may still read the index. That write, as the one that turns
+the index off for the deployment below, reads the `build` row again first and leaves a
+row a set or another process wrote since the pass read it (`domain.same_row`): a move a
+set queued meanwhile stands, and is checked in a later pass. A move of a document
+namespace to a scan or to clusters keeps the graph serving until its recall check
+passes, and its partitions are dropped only from that `ready` row
 ([moves](vector-index-methods.md#moves-to-a-scan-or-to-clusters)); the memory index
 checks no move. Once an hour one read of the index table's namespaces finds those that
 hold index rows, each with whether it holds a `method` row. The pass drops the
@@ -1805,9 +1808,9 @@ those whose graph does not fit (`over_budget`). The cached state reads those lis
 status or a search of a namespace that follows the default costs no count: one the
 lists name reads phase `queued`, reason `backfill_pending` or `over_budget`, and every
 other one with no graph asked for reads `below_minimum`, reason `below_min_size`, which
-a search names in `vector_index_skipped`. An access mirror, a code store or a derived
-shadow gets no such graph and reads `queued`, reason `default_not_built`, which no
-search names.
+a search names in `vector_index_skipped`. A code store or a derived shadow gets no such
+graph and reads `queued`, reason `default_not_built`, which no search names; an access
+mirror reads `codes_first`, its one method, `ready`.
 
 The discovery waits until every live server runs `domain.DEFAULT_GRAPH_MIGRATION`
 (`461_vector_default_graph_gate.sql`, which has no statement) and for the org's upgrade
@@ -4031,6 +4034,16 @@ adapter, with their memory links, that `facts.expire_by_adapter` expires.
   no row), and every one of the namespaces whose
   unserved clusters of an earlier release's copy back-fill it reaches
   ([clusters of the coded copy](#clusters-of-the-coded-copy)).
+
+- **Access sets** (`vector_access_sets`) and an access mirror's copy rows leave by
+  lightweight deletes, each its writer's own request
+  ([access mirrors](vector-index-methods.md#access-mirrors)): a re-stamp deletes a
+  document's copy rows from the sets its old list named once it has written them under
+  the new one, those up to the document's version bound with its address, so a row a
+  write stored since, of a newer version, stays; a sync turn's upkeep deletes the sets
+  no copy row holds once their newest row is an hour old, by the ids and the server time
+  its count read, so the delete takes no subquery and no clock of its own; a namespace
+  erasure deletes the namespace's sets. Neither table carries a projection.
 
 - **Erasure of `chunk_vectors`** drops partitions and deletes no row one by one. The
   `chunk_vectors.drop` step reads the `_partition_id` of the rows in scope in each

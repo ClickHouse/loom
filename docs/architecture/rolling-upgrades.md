@@ -6813,12 +6813,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `head_copied:namespaces`, which copies the namespace registry into its
-     Postgres head and keeps the ClickHouse table as the head's mirror (rule 445), and runs
-     before the task copy because that copy reads from the head the spellings of the
-     users of unfinished erasures, `tasks_copied`, which copies the live tasks and empties
-     the lease KeeperMap
-     (rule 428), `queue_carried:knowledge_uploads`, which copies the knowledge uploads (rule
-     356), `learnings_copied`, which copies the learnings queue (rule 370),
+     Postgres head and keeps the ClickHouse table as the head's mirror (rule 445),
+     `table_copied:sso_links`, which copies every single sign-on link, unlinked ones too,
+     `table_copied:person_aliases`, which copies every person's email alias, removed ones
+     too, these three before the task copy because that copy reads from their heads the
+     spellings of the users of unfinished erasures (rule 980), `tasks_copied`, which copies
+     the live tasks and empties the lease KeeperMap (rule 428),
+     `queue_carried:knowledge_uploads`, which copies the knowledge uploads (rule 356),
+     `learnings_copied`, which copies the learnings queue (rule 370),
      `heads_copied:knowledge_schema_checks`, the schema checks' copy (rule 380),
      `heads_copied:knowledge_reports`, the knowledge reports' copy (rule 561),
      `heads_copied:corrections`, the corrections' copy (rule 572),
@@ -6848,9 +6850,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      owed revocations and drops ClickHouse's `session_refresh` partition, the sign-in
      sessions' refresh grants,
      `table_copied:scim_users`, which copies every SCIM user, deactivated and deleted ones
-     too, `table_copied:sso_links`, which copies every single sign-on link, unlinked ones
-     too, `table_copied:person_aliases`, which copies every person's email alias, removed
-     ones too, `heads_copied:document_catalog` and `heads_copied:document_uploaders`, the
+     too, `heads_copied:document_catalog` and `heads_copied:document_uploaders`, the
      document catalog's and upload records' copies (rule 417),
      `texts_copied:knowledge_published`, which keeps the text of each document head
      committed within the restore horizon as its published copy and stores every head
@@ -24691,6 +24691,30 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      so session protection never waits for readiness. A rollback needs no step: nothing is
      stored. `tests/unit/test_mirror_readiness.py` and `tests/unit/test_per_item_sinks.py`
      check N's side; the mixed-version gate does not check this rule.
+
+995. **An access mirror's search reads the reader's access sets as key ranges of its
+     coded copy** (migration `495_vector_access_sets.sql`, an empty table; setting
+     `vector_access_set_fallback_share`; no wire field added or removed). N-1's
+     namespace erasure has no step for the table and would leave an erased mirror's sets
+     there, so N writes no set row, stamps no copy row with a set and runs no move or
+     upkeep until `instances.fleet_state_cached` says every live process runs
+     migration 495 (`mirror_access_sets.kept`). Until then every copy row takes set 0,
+     and a mirror search reads the whole mirror, as it does for any mirror with no row
+     of set 0. N-1 writes set 0, which every read of N includes, and neither reads nor
+     writes the new table. Set 0's rows count toward the share of the mirror a reader's
+     ranges read, so a mirror N-1 still writes into reads whole until N's sync turns
+     stamp its rows (up to 1,000 documents a turn for each source). A search of either
+     build admits each row by the per-row access check, so the two serve the same rows.
+     The documents scope `mirror` of `knowledge.vector_search_set` and
+     `knowledge.vector_search_status` is N's: N-1 answers `invalid_scope` for it and
+     lists no such row. Before a rollback, delete the rows of `loom.vector_access_sets`,
+     then again once every N process has exited, as rule 48 does: N-1 would keep there
+     the sets of a namespace it erases. A set row holds each access key as its hash, so
+     no row names a person. The copy rows keep their set ids, so a later N reads each
+     mirror whole until its sync turns have written a row of every set its copy rows
+     carry, and then one of set 0. `tests/unit/test_access_sets.py` and
+     `tests/unit/test_vector_search_option.py` check N's side; the mixed-version gate
+     does not check this rule.
 
 ## What checks them
 

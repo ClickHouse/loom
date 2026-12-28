@@ -96,6 +96,7 @@ from server.core.errors import AuthInsufficientError
 from server.core.label_scope import LABEL_READER_MIGRATION, LabelScope
 from server.core.label_scope import ItemRef as LabelItem
 from server.core.store import governance_outbox
+from server.core.vectors.index import access_sets as mirror_ranges
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index import vector_centroids
@@ -198,6 +199,7 @@ from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.domain.speaker_text import PLACEHOLDER
 from server.knowledge.domain.vector_copy import CopyRows
 from server.knowledge.store import (
+    access_sets,
     archive_imports,
     catalog,
     discussion_turns,
@@ -398,6 +400,23 @@ class _SettingsRecorder:
                 yield chunk
 
         yield body()
+
+
+async def _access_sets_count(client: _SettingsRecorder) -> None:
+    """A turn's count of a mirror's access sets, whose read answers its one row: an
+    aggregate with no GROUP BY, here one that calls for no write."""
+    nothing = {"changed": 0, "counted": 1, "unstamped": 0, "unlisted": 0, "cut": 0, "orphans": []}
+    nothing |= {"zero_rows": 0, "zero_total": 0, "copy_rows": 0}
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
+    ) -> list[dict[str, Any]]:
+        await _SettingsRecorder.query_all(client, sql, params, settings)
+        return [nothing]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", query_all)
+        await access_sets.refresh("acme", "acl-0123456789abcdef01234567", model="m1", ch=client)  # type: ignore[arg-type]
 
 
 async def _label_sets_read() -> None:
@@ -2678,6 +2697,22 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "speaker derived gate": _speaker_derived_gate,
     "speaker per-item gate": _speaker_per_item_gate,
     "speaker derived release runners": _speaker_derived_release,
+    # A mirror search's access sets, which decide the key ranges of the copy it reads; the
+    # sets a write finds already written, which it then writes no row of; and a turn's
+    # count, which decides the sets it deletes as holding no copy row.
+    "access_sets.reader_sets": lambda c: mirror_ranges.reader_sets(
+        "acme",
+        ["acl-0123456789abcdef01234567"],
+        ["anyone"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "knowledge.store.access_sets.ensure": lambda c: access_sets.ensure(
+        "acme",
+        "acl-0123456789abcdef01234567",
+        {7: ["anyone"]},
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "knowledge.store.access_sets.refresh": _access_sets_count,
     "speaker added step": _speaker_added_step,
     "person export per-item added rows": _person_export_per_item_added,
     "hold release residue": _hold_release_residue,

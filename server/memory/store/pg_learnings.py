@@ -15,7 +15,6 @@ the aggregate of the candidate's supporter rows and no read aggregates them."""
 
 from __future__ import annotations
 
-import uuid
 from collections import Counter
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
@@ -34,6 +33,7 @@ from server.memory.domain.definitions import (
     PRIVATE_CANDIDATE_KINDS,
     require_draft_kind,
 )
+from server.memory.store.rows import as_uuid
 
 # The private kinds the partial index `learning_candidates_private_kinds` names.
 PRIVATE_KINDS_SQL = ", ".join(f"'{k}'" for k in PRIVATE_CANDIDATE_KINDS)
@@ -148,13 +148,6 @@ async def locked(org: str) -> AsyncIterator[Any]:
             raise LearningsBusy(
                 "the learnings queue is busy; retry shortly", retry_after_s=1
             ) from None
-
-
-def _uuid(value: str) -> uuid.UUID | None:
-    try:
-        return uuid.UUID(str(value))
-    except ValueError:
-        return None
 
 
 def _out(record: Any) -> dict[str, Any]:
@@ -391,7 +384,7 @@ async def _fetch(conn: Any | None, sql: str, *args: Any) -> list[dict[str, Any]]
 async def find_candidate(
     org: str, namespace: str, candidate_id: str, *, conn: Any | None = None
 ) -> dict[str, Any] | None:
-    cid = _uuid(candidate_id)
+    cid = as_uuid(candidate_id)
     if cid is None:
         return None  # an id that is no UUID names no candidate
     rows = await _fetch(
@@ -497,7 +490,7 @@ async def pending_curator_drafts(
     args: list[Any] = [org, namespace, int(limit)]
     narrowed = ""
     if candidate_ids is not None:
-        args.append([u for u in map(_uuid, candidate_ids) if u is not None])
+        args.append([u for u in map(as_uuid, candidate_ids) if u is not None])
         narrowed = " AND candidate_id = ANY($4::uuid[])"
     return await _fetch(
         None,
@@ -533,7 +526,7 @@ async def curator_draft_decisions(
 
 
 async def candidate_kinds(org: str, namespace: str, candidate_ids: list[str]) -> dict[str, str]:
-    ids = [u for u in map(_uuid, candidate_ids) if u is not None]
+    ids = [u for u in map(as_uuid, candidate_ids) if u is not None]
     rows = await _fetch(
         None,
         "SELECT candidate_id::text AS cid, source_kind FROM loom.learning_candidates "
@@ -611,7 +604,7 @@ async def supporter_stats(
 ) -> list[dict[str, Any]]:
     """`learnings.supporter_stats`' rows: `pairs` is a list of (time, user_id,
     session_id)."""
-    ids = [u for u in map(_uuid, candidate_ids) if u is not None]
+    ids = [u for u in map(as_uuid, candidate_ids) if u is not None]
     out = []
     for r in await pg.fetch(SUPPORTER_STATS, org, namespace, ids, pairs):
         times = [to_naive_utc(t) for t in r["times"] or []]
@@ -633,7 +626,7 @@ async def supporter_stats(
 
 
 async def private_candidates_after(org: str, namespace: str, after: str) -> list[dict[str, Any]]:
-    past = _uuid(after) if after else None
+    past = as_uuid(after) if after else None
     if after and past is None:
         return []
     return await _fetch(

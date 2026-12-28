@@ -3739,9 +3739,12 @@ row's live head is not the version it names, and close it, as `withdrawn` when t
 another version and `gone` when it has none, once a read with sequential consistency
 confirms it, so its holders stop counting it: one close for every such request of a list,
 a write these read ops make. A request that read finds on its version, which a lagging
-replica showed moved on, is listed with the head it read. The worklist leaves out a declined
-request whose row has no live head in its shadow, which no new request can settle. Under the
-Postgres authority a close updates only a request still open; in ClickHouse it stores a new
+replica showed moved on, is listed with the head it read. When that read fails, the list
+leaves out every request the plain read showed moved on and names it in `degraded`
+(`publication_requests: moved_on_unconfirmed`); a close that fails is logged and left for a
+later list. The worklist leaves out a declined request whose row has no live head in its
+shadow, which no new request can settle. Under the Postgres authority a close updates only a
+request still open; in ClickHouse it stores a new
 version of each request it reads open just before. The person's drawer shows the request's
 state from one dry run of the row's own target, with beside it one naming no target, whose
 request it shows too when that names another target; a row kept in a personal collection,

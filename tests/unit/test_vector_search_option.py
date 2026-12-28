@@ -2984,3 +2984,133 @@ async def test_a_waiting_graph_reports_a_queued_or_failed_clusters_build(
         rules.REASON_COPY_NOT_CLUSTERED,
     )
     assert (failed.progress, failed.recall, failed.budget_limit) == (None, 0.91, "")
+
+
+# --- The mirror scope: a namespace's mirrored sources ---
+
+_MIRROR = "acl-0123456789abcdef01234567"
+
+
+def _no_mirror_name(answer: Any) -> None:
+    assert _MIRROR not in answer.model_dump_json()
+
+
+@pytest.mark.parametrize("method", [vi.HNSW, vi.IVF])
+async def test_a_graph_or_clusters_on_the_mirror_scope_is_the_mirrors_remedy(
+    world: World, method: str
+) -> None:
+    world.mirror = _MIRROR
+    refused = await _refused(
+        world, ValidationError, rules.REASON_MIRROR_REMEDY, method=method, scope="mirror"
+    )
+    assert refused.message == rules.MIRROR_REMEDY
+    assert not re.search(r"\b[A-Z]{1,3}-?\d", refused.message)  # no design or issue id
+    assert world.slots == {} and world.tables == {}
+
+
+@pytest.mark.parametrize("method", ["codes_first", "exact", vi.DEFAULT, vi.BRUTE_FORCE])
+async def test_any_other_method_on_the_mirror_scope_is_not_settable(
+    world: World, method: str
+) -> None:
+    world.mirror = _MIRROR
+    refused = await _refused(
+        world, ValidationError, "scope_not_settable", method=method, scope="mirror"
+    )
+    assert refused.message == rules.MIRROR_FIXED
+    assert world.slots == {} and world.tables == {}
+
+
+async def test_the_mirror_scope_of_a_namespace_with_no_mirror_is_invalid(world: World) -> None:
+    refused = await _refused(world, ValidationError, "invalid_scope", scope="mirror")
+    assert refused.message == rules.NO_MIRROR
+
+
+async def test_the_mirror_scope_is_a_documents_scope_alone(world: World) -> None:
+    world.mirror = _MIRROR
+    await _refused(world, ValidationError, "invalid_scope", vector_class="memory", scope="mirror")
+    assert rules.valid_scope("documents", "mirror")
+    assert not rules.valid_scope("memory", "mirror")
+
+
+async def test_the_status_lists_the_mirrored_sources_read_only(world: World) -> None:
+    world.mirror, world.mirror_chunks = _MIRROR, 1234
+
+    answer = await _status()
+
+    scope = _scope(answer, scope="mirror")
+    assert (scope.configured, scope.serving, scope.phase, scope.source) == (
+        "codes_first",
+        "codes_first",
+        "ready",
+        "default",
+    )
+    assert (scope.reason, scope.detail) == (
+        rules.REASON_MIRROR_REMEDY,
+        rules.DETAIL[rules.REASON_MIRROR_REMEDY],
+    )
+    assert scope.rows == 1234
+    assert scope.refused == {"hnsw": rules.MIRROR_REMEDY, "ivf": rules.MIRROR_REMEDY}
+    block = next(c for c in answer.classes if c.vector_class == "documents")
+    assert [s.scope for s in block.scopes] == ["", "mirror"]
+    VectorSearchStatusOutput.model_validate(answer.model_dump())
+    _no_mirror_name(answer)
+
+
+async def test_a_namespace_with_no_rows_of_its_own_lists_its_mirror_alone(world: World) -> None:
+    """Every document of the namespace lives in its mirror: the documents class lists the
+    mirror's row and no whole-namespace scope, for an admin and a viewer alike."""
+    world.present, world.mirror, world.mirror_chunks = frozenset(), _MIRROR, 1234
+    for admin in (True, False):
+        world.admin = admin
+        answer = await _status()
+        listed = {c.vector_class: [s.scope for s in c.scopes] for c in answer.classes}
+        assert listed == {"documents": ["mirror"], **{c: [] for c in VECTOR_CLASSES[1:]}}
+        _no_mirror_name(answer)
+    world.mirror = ""
+    assert all(not c.scopes for c in (await _status()).classes)
+
+
+async def test_a_viewer_reads_the_mirrored_sources_without_sizes_or_refusals(
+    world: World,
+) -> None:
+    world.mirror, world.mirror_chunks, world.admin = _MIRROR, 1234, False
+
+    scope = _scope(await _status(), scope="mirror")
+
+    assert (scope.configured, scope.serving, scope.reason) == (
+        "codes_first",
+        "codes_first",
+        rules.REASON_MIRROR_REMEDY,
+    )
+    assert (scope.rows, scope.refused) == (None, {})
+
+
+async def test_a_mirror_that_cannot_be_read_lists_no_mirror_row(world: World) -> None:
+    world.mirror = RuntimeError("down")
+
+    answer = await _status()
+
+    block = next(c for c in answer.classes if c.vector_class == "documents")
+    assert [s.scope for s in block.scopes] == [""]
+
+
+def test_a_mirror_reads_no_slot_for_its_method() -> None:
+    """A mirror's method is its default whatever its slots say, the discovery's row
+    listing it past the graph minimum included, and an unread state changes nothing: it
+    is ready, with no graph to wait for or name."""
+    discovery = {
+        "namespace": "",
+        "slot": vi.DISCOVERY,
+        "value": "done",
+        "detail": json.dumps({vi.WAITING: [_MIRROR], vi.OVER_BUDGET: [_MIRROR]}),
+    }
+    method = {"namespace": _MIRROR, "slot": "method", "value": vi.HNSW, "detail": "{}"}
+    for read in (index_state.SlotValues.of_rows([method, discovery]), None):
+        for scope in ("", "mirror"):
+            state = methods.method_from(read, _MIRROR, "documents", scope)
+            assert (state.configured, state.serving, state.phase) == (
+                "codes_first",
+                "codes_first",
+                "ready",
+            )
+            assert (state.source, state.reason) == ("default", None)

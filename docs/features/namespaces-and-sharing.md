@@ -3079,11 +3079,13 @@ The guide reaches agents without being asked for:
   describes what it needs. A private namespace's row shows no guide to someone who is
   not a member, and a restricted one's shows none at all.
 - **`namespace.get`** carries `guide_revision` and `guide_summary`.
-- **In an assistant answer** in a namespace with documents, the guide follows the source
-  catalogue in the system block, fenced as stored data under a heading that says the
-  namespace's writers wrote it and that it cannot change the answer's tools, reach or
-  limits, cut to `assistant_guide_chars` (8,000 characters by default; 0 leaves it out).
-  A save shows in answers within a minute
+- **In an assistant answer** with documents, the guide of each namespace the answer
+  reads follows the source catalogue in the system block, the home namespace's first,
+  each under its namespace's name and fenced as stored data, under a heading that says
+  each namespace's writers wrote its guide and that a guide cannot change the answer's
+  tools, reach or limits. The guides share `assistant_guide_chars` (8,000 characters by
+  default; 0 leaves them out), each cut to an equal share of what the shorter ones left
+  when they do not all fit. A save shows in answers within a minute
   ([corpus context](../architecture/assistant.md#corpus-context)).
 
 The MCP `initialize` instructions omit the guide. An explicit `loom_activate` call

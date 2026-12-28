@@ -445,6 +445,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _CHUNK_TERMS,
     _chunk_ivf_ns(),
     ("vector_centroids.delete", ((L, "loom.vector_centroids"),)),
+    ("vector_access_sets.delete", ((L, "loom.vector_access_sets"),)),
     _CHUNK_VECTORS_NS,
     _MEMORY_COPIES_NS,
     _MEMORY_CHUNK_VECTORS_NS,

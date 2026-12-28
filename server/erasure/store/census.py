@@ -1136,6 +1136,10 @@ _CENSUS: tuple[Substrate, ...] = (
     # A held namespace's are computed from the documents its holds keep, so its rows are
     # not counted (`steps_held.RETRAINED_TABLES`).
     Substrate("loom.vector_centroids", None, "vector_centroids.delete", None),
+    # The access sets of an access mirror: each distinct access list among its documents,
+    # the hashes of its access keys and its copy rows. A set row names no one, so the
+    # user scope counts none.
+    Substrate("loom.vector_access_sets", None, "vector_access_sets.delete", None),
     Substrate(
         "loom.documents",
         f"({UID} OR {DOCUMENT_PERSON})",
