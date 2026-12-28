@@ -351,15 +351,16 @@ async def test_the_asks_dated_turns_stay_inside_the_requests_session(
 
     with reader_of(monkeypatch, ORG, TEAM, recording=True) as me:
         # Two turns stored for the user `u1`, in the sessions `s3` and `s4`.
+        in_s3, in_s4 = ONE_USERS, MINE
         table = SentCH(
             ddl("memory_evidence"),
-            _kept(3, ONE_USERS, writer=me, user="u1"),
-            _kept(4, MINE, writer=me, user="u1"),
+            _kept(3, in_s3, writer=me, user="u1"),
+            _kept(4, in_s4, writer=me, user="u1"),
         )
         monkeypatch.setattr(session_lexical, "_default_client", lambda: table)
         every_session = await dated()
         in_session = ReadFilters(scope="own_session", user_id="u1", session_id="s3")
         with read_filters_bound(current_auth(), in_session):
             one_session = await dated()
-    assert every_session == [MINE, ONE_USERS]
-    assert one_session == [ONE_USERS]
+    assert every_session == sorted([in_s3, in_s4])
+    assert one_session == [in_s3]

@@ -86,8 +86,8 @@ async def handle_memory_recall(
             org=input.org,
             namespace=input.namespace,
             reach=reach,
-            # The scope the request bound: under an audience that narrows the read, the
-            # rows of no one user, which the token's own scope above does not name.
+            # The scope the request bound, where it is narrower than `scoped`: under an
+            # audience the rows of no one user, in an ask's recall the ask's own session.
             scope=request_scope(),
             tokens=tokens,
             match=input.match,
