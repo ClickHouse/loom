@@ -2909,15 +2909,13 @@ on one lifetime. The `bedrock` route ends the system block and the last message 
 cache point. The tools carry no marker. The `openai`, `local` and `vertex` routes send
 no marker: those providers cache a stable prefix by themselves. The provider ignores a
 prefix shorter than its model's minimum, at most 4,096 tokens. At four characters a
-token the corpus prefix is about 4,900 tokens and the default one longer, and
+token the corpus prefix is about 6,700 tokens and the default one longer, and
 `tests/unit/test_assistant_corpus.py` keeps the corpus prefix above that minimum. On
 chDB storage ([Loom Lite](loom-lite.md)) a statement cannot run as the analyst user, so
 an answer is sent no SQL tool and no SQL instruction, and the corpus prefix is about
-4,100 tokens: on a model with that minimum, a corpus answer may read no prefix another
-answer wrote, while its later turns still read the conversation its earlier turns
-cached. A route whose endpoint refuses the markers, such as a Bedrock model without
-prompt caching, fails its answers with `provider_refused` and runs with
-`assistant_prompt_cache` false, which sends none.
+5,500 tokens, also above that minimum. A route whose endpoint refuses the markers, such
+as a Bedrock model without prompt caching, fails its answers with `provider_refused`
+and runs with `assistant_prompt_cache` false, which sends none.
 
 `assistant_prompt_cache_ttl` is `5m`, the provider's default, sent as no lifetime, or
 `1h`: a write then costs twice the input rate against 1.25 times, and each read within

@@ -17,7 +17,13 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel
 
 from server.memory.domain.prompt_fence import UNTRUSTED_ANY_CLASS_FIELDS, UNTRUSTED_TEXT_FIELDS
-from server.operations.base import mcp_hidden_names, nested_unmarked, without_properties
+from server.operations.base import (
+    mcp_hidden_names,
+    nested_unmarked,
+    strip_titles,
+    without_keywords,
+    without_properties,
+)
 from server.transport.arg_check import asks_namespace
 from server.transport.mcp_runs import CLAIM_RUN_OPS
 
@@ -99,35 +105,6 @@ def _leaf_widen_integer(node: dict[str, Any]) -> dict[str, Any] | None:
     if node.get("type") == "integer" and "anyOf" not in node:
         return {**node, "type": ["integer", "string"]}
     return None
-
-
-def _without_keywords(
-    schema: Any, keywords: frozenset[str], *, _in_properties: bool = False
-) -> Any:
-    """Drop the schema ``keywords`` everywhere. A key inside a ``properties`` mapping is
-    a field NAME, so a model with a field called ``title`` (``task.create``) or
-    ``required`` keeps it — only the keyword goes."""
-    if isinstance(schema, dict):
-        return {
-            k: _without_keywords(v, keywords, _in_properties=(k == "properties"))
-            for k, v in schema.items()
-            if _in_properties or k not in keywords
-        }
-    if isinstance(schema, list):
-        return [_without_keywords(v, keywords) for v in schema]
-    return schema
-
-
-_TITLE = frozenset({"title"})
-
-
-def strip_titles(schema: Any) -> Any:
-    """Drop pydantic's auto-generated per-field `title` keys everywhere.
-
-    694 of them across the roster ("Top K", "User Id", …) — pure token
-    noise for an LLM that already sees the property name. Field semantics
-    live in `description`; titles carry nothing."""
-    return _without_keywords(schema, _TITLE)
 
 
 # A continuation as an MCP result names it (`next_render.render_nexts`): `{tool,
@@ -236,7 +213,7 @@ def _structured_output_schema(model: type[BaseModel]) -> dict[str, Any]:
     schema: Any = model_schema(model)
     for leaf in (*_SCHEMA_LEAF_RULES, _leaf_served_next):
         schema = _walk_schema(schema, leaf)
-    out: dict[str, Any] = _without_keywords(
+    out: dict[str, Any] = without_keywords(
         collapse_nullable(schema, keep_null=True), _OUTPUT_DROPPED
     )
     return out
