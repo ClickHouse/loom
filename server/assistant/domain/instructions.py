@@ -176,8 +176,8 @@ def for_tools(tool_names: Mapping[str, str]) -> str:
     """The instructions an answer is sent, from `tool_names`, the tool name of each op it
     is offered by op name: with the SQL sentence only when it is offered `insights.query`,
     then the worklist paragraph only when it is offered `namespace.worklist`. A deployment
-    whose statements cannot run as their own ClickHouse user offers no SQL tool, and the
-    gate of a narrowed audience serves neither tool (`tools.Tools`)."""
+    where insights.query does not run (`settings.analysis_runs`) offers no SQL tool, and
+    the gate of a narrowed audience serves neither tool (`tools.Tools`)."""
     text = INSTRUCTIONS if "insights.query" in tool_names else INSTRUCTIONS_WITHOUT_SQL
     if "namespace.worklist" in tool_names:
         return f"{text}\n{WORKLIST_INSTRUCTION}"

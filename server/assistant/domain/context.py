@@ -134,8 +134,9 @@ _SQL_CITED = (
     "in a fenced sql block, which is its citation."
 )
 # What the model reads about each tool it is offered, by op: one sentence that names no
-# other tool, since that tool may not be offered (a deployment without a database user per
-# statement is not offered the SQL tool, and `agent._arguments` refuses a call to it).
+# other tool, since that tool may not be offered (a deployment where insights.query does
+# not run, `settings.analysis_runs`, is not offered the SQL tool, and `agent._arguments`
+# refuses a call to it).
 DESCRIPTIONS = {
     "memory.search": (
         "Search this namespace's memories by meaning and keywords; each hit carries "

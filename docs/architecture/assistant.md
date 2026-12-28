@@ -170,9 +170,10 @@ reinforcement, arbitrary run ids and recursive assistant calls. An answer offers
 model one of two fixed rosters of read operations, whatever its question: `ROSTER` in
 `server/assistant/domain/context.py` (20 operations), or in [corpus mode](#corpus-mode)
 `ROSTER` in `server/assistant/domain/corpus.py` (12 operations), each with the SQL tool
-only where each statement runs as its own database user. Each comes with a bounded
-schema, without provider overrides, and with one sentence on what the tool does that
-names no other tool, since a deployment may not offer that other tool.
+only where `insights.query` is switched on and each statement runs as its own database
+user. Each comes with a bounded schema, without provider overrides, and with one sentence
+on what the tool does that names no other tool, since a deployment may not offer that
+other tool.
 Tool results and history are untrusted data and confer no authority. The roster is
 fixed before any tool result exists, and no tool on it takes an address argument
 (`operation`, `spec`, `endpoint`, `url`). A model call to a tool outside it, one with an
@@ -1382,9 +1383,9 @@ counts each error once by its reason
 `server/assistant/domain/instructions.py` holds the instructions. An answer is sent an
 instruction that names a tool only when it is offered that tool (`instructions.for_tools`):
 the SQL sentence with `insights.query`, and the worklist paragraph, after the rest, with
-`namespace.worklist`. A deployment whose statements cannot run as their own database user
-offers no SQL tool, and an answer under a narrowed audience is offered neither
-([audiences](answer-sets.md#audiences)). The host selects
+`namespace.worklist`. A deployment where `insights.query` does not run, switched off or
+without a database user per statement, offers no SQL tool, and an answer under a narrowed
+audience is offered neither ([audiences](answer-sets.md#audiences)). The host selects
 bounded initial context before the first model request, from the asker's questions
 (`server/assistant/domain/context.py`): the question and each earlier `user` message
 whose `speaker` is `asker`, so a person's or a bot's message is history the model reads,
@@ -1841,6 +1842,17 @@ token with `viewer` on the namespaces it names can call it directly, on any tran
 [assistant toolset](../reference/mcp.md#the-assistant-toolset). A token whose
 `read_scope` is narrower than its namespaces is refused it, as every op outside
 `SCOPED_OPS` and `NARROW_SAFE_OPS` is.
+
+A deployment that sets `LOOM_CH_ANALYSIS_ENABLED=false` runs without the op. No process
+writes or probes the analyst user, `loom ch-setup` leaves it unwritten, health reports
+nothing about it, the assistant is not handed the tool, and `insights.query` answers
+`ANALYSIS_UNAVAILABLE`. `insights.catalog` still lists the allowlist. The setting writes
+and drops nothing in ClickHouse: an analyst user written while it was on stays, with its
+profiles, policies and views, until an admin drops them. The user goes first: without its
+scope policy on a table it reads every row there under ClickHouse's default. Its
+`loom_analyst_scope` policies go next and the `loom_analyst_others` policies last: where
+`users_without_row_policies_can_read_rows` is false, a table with a scope policy and no
+`loom_analyst_others` policy serves Loom's own user no rows.
 
 The event catalog has two views. Use `loom.analysis_ordinary_agent_events` for ordinary
 requests and worker events, or `loom.analysis_agent_events` for the request ledger with
@@ -2910,8 +2922,9 @@ cache point. The tools carry no marker. The `openai`, `local` and `vertex` route
 no marker: those providers cache a stable prefix by themselves. The provider ignores a
 prefix shorter than its model's minimum, at most 4,096 tokens. At four characters a
 token the corpus prefix is about 4,900 tokens and the default one longer, and
-`tests/unit/test_assistant_corpus.py` keeps the corpus prefix above that minimum. On
-chDB storage ([Loom Lite](loom-lite.md)) a statement cannot run as the analyst user, so
+`tests/unit/test_assistant_corpus.py` keeps the corpus prefix above that minimum. Where
+`insights.query` does not run, switched off (`LOOM_CH_ANALYSIS_ENABLED=false`) or on chDB
+storage ([Loom Lite](loom-lite.md)), whose statements cannot run as the analyst user,
 an answer is sent no SQL tool and no SQL instruction, and the corpus prefix is about
 4,100 tokens: on a model with that minimum, a corpus answer may read no prefix another
 answer wrote, while its later turns still read the conversation its earlier turns

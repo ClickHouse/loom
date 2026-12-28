@@ -386,6 +386,11 @@ class Settings(
         it ignores a login and refuses `EXECUTE AS`."""
         return self.storage != "chdb"
 
+    def analysis_runs(self) -> bool:
+        """Whether insights.query runs statements here: the operator left it on
+        (`ch_analysis_enabled`) and a statement can run as the analyst user."""
+        return self.ch_analysis_enabled and self.ch_users_per_statement()
+
     def provider_of(self, model: str) -> str:
         """The provider a job's `model` runs on (`server.core.llm_provider.provider_of`)."""
         from server.core.llm_provider import provider_of

@@ -130,20 +130,34 @@ def test_schema_status_accounts_for_boot_views_and_keeps_missing_and_extra_drift
     assert body["drift"] is bool(missing_view or extra_view)
 
 
-def test_schema_status_on_lite_expects_no_analyst_views(client, monkeypatch, tmp_path):
-    # Only the analyst user's setup writes them, and chDB has no analyst user.
+@pytest.mark.parametrize(
+    ("field", "value", "views_left"),
+    [
+        ("storage", "chdb", False),
+        ("ch_analysis_enabled", False, False),
+        ("ch_analysis_enabled", False, True),
+    ],
+)
+def test_schema_status_reports_no_analyst_view_drift_where_the_analyst_does_not_run(
+    client, monkeypatch, tmp_path, field, value, views_left
+):
+    # Only the analyst user's setup writes them: chDB has no analyst user, and a
+    # deployment that switched insights.query off never runs the setup. The switch
+    # drops nothing, so the views a setup wrote before it are expected, not drift.
     from server.insights.app import admin_routes
+    from server.insights.domain.analysis import EVENT_VIEWS
     from server.settings import settings
 
     (tmp_path / "001_base.sql").write_text("CREATE TABLE loom.memory (value UInt8);")
     monkeypatch.setattr(admin_routes, "MIGRATIONS_DIR", tmp_path)
-    monkeypatch.setattr(settings, "storage", "chdb")
+    monkeypatch.setattr(settings, field, value)
 
     async def listed():
-        return ["memory", "_migration_lock"]
+        return ["memory", "_migration_lock", *(EVENT_VIEWS if views_left else ())]
 
     monkeypatch.setattr(admin_repo, "list_loom_tables", listed)
     body = client.get("/v1/admin/schema.status").json()
+    assert (set(EVENT_VIEWS) <= set(body["expected"])) is views_left
     assert (body["missing"], body["extra"], body["drift"]) == ([], [], False)
 
 

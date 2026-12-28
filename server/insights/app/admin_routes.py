@@ -225,12 +225,15 @@ async def admin_schema_status() -> SchemaStatusOutput:
 
     expected = live_objects(MIGRATIONS_DIR.glob("*.sql")) if MIGRATIONS_DIR.exists() else set()
     expected.update(RUNNER_TABLES)
-    if settings.ch_users_per_statement():
+    if settings.analysis_runs():
         # The analyst user's setup writes them, and only where it runs.
         expected.update(EVENT_VIEWS)
 
     # Skip internal MV inner_id.* tables — repo helper filters them.
     present = set(await admin_repo.list_loom_tables())
+    if not settings.ch_analysis_enabled:
+        # Switching insights.query off drops nothing: the views its setup wrote stay.
+        expected.update(present.intersection(EVENT_VIEWS))
     if pg.enabled() and link_queue_view.VIEW not in present:
         # The Postgres authority drops it once the code-link worker's first pass has run.
         expected.discard(link_queue_view.VIEW)
