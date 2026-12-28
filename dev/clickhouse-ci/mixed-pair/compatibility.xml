@@ -1,7 +1,7 @@
 <clickhouse>
-    <!-- The pin an operator holds while a replica on the older release serves: every
-         query of the default profile, the profile of the stack's login, behaves as that
-         release's line. LOOM_CH_COMPATIBILITY is the line, such as 26.8; empty pins
+    <!-- The pin and the join list an operator holds while a replica on the older release
+         serves. Under the pin every query of the default profile, the profile of the
+         stack's login, behaves as that release's line. LOOM_CH_COMPATIBILITY is the line, such as 26.8; empty pins
          nothing. ClickHouse 26.12 sends an older replica a join algorithm's new name,
          which it refuses, so the list the runbook sets leaves that algorithm out. -->
     <profiles>

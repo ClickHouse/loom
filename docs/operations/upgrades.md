@@ -3047,8 +3047,10 @@ before it starts and keeps that window:
    the algorithm `ie_join`, and under the pin a new replica sends the new name, which an
    older one refuses. Keep it as long as the pin, since a rollback mixes the releases again.
 4. Upgrade the replicas one at a time. While their releases differ, `loom upgrade window`
-   fails for each replica whose profile lacks the pin. Parts written during the roll stay
-   readable by both releases.
+   fails for each replica whose profile lacks the pin. A query refused with
+   `Unexpected value of JoinAlgorithm: 'inequality'` means a new replica's profile lacks
+   the `join_algorithm` list of step 3. Parts written during the roll stay readable by
+   both releases.
 5. Keep the pin for 24 hours after the last replica restarted:
    `loom upgrade window --from <release rolled from>` answers
    `keep compatibility = '<line>' until <time>`, and fails if the pin was lifted, or raised

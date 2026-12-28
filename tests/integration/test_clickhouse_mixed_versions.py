@@ -1,6 +1,6 @@
 """A rolling ClickHouse upgrade's mixed pair (`dev/clickhouse_mixed_pair.sh`): ch-1 on the
 oldest release Loom runs on and ch-2 on the release CI tests, both pinned to ch-1's line
-with `compatibility`. What Loom writes through either replica (memories with their
+with `compatibility` and given the upgrade guide's `join_algorithm` list. What Loom writes through either replica (memories with their
 quantized embeddings, a document's text-indexed chunks, a lightweight update's patch part
 and a merge of the chunks) reads the same on the other: every table of the backup groups
 holds the same rows on both, a search through the other finds the document, and a read
@@ -103,7 +103,9 @@ def _same_rows(stack: ReplicaStack, tables: list[str]) -> None:
             description="both replicas hold the same rows",
         )
     except AssertionError as e:
-        raise AssertionError(f"{e}; tables that differ: {differ}") from None
+        read = {t: rows for t, rows in differ.items() if rows}
+        unread = sorted(differ.keys() - read.keys())
+        raise AssertionError(f"{e}; tables that differ: {read}; never read: {unread}") from None
 
 
 def _patch_parts(stack: ReplicaStack, i: int) -> set[str]:
