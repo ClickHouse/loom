@@ -720,6 +720,7 @@ describe("a source's containers", () => {
   it("the row names the container behind longest, and nothing when none is", () => {
     expect(laggingLine({ kind: "slack", sync: { lagging_container: "design" } })).toBe("Behind: design");
     expect(laggingLine({ kind: "linear", sync: { lagging_container: "0b6d7a52" } })).toBe("Behind: project 0b6d7a52");
+    expect(laggingLine({ kind: "github", sync: { lagging_container: "acme/api" } })).toBe("Behind: acme/api");
     expect(laggingLine({ kind: "slack", sync: { lagging_container: "" } })).toBe("");
     expect(laggingLine({ kind: "slack", sync: {} })).toBe("");
   });
