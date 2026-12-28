@@ -50,6 +50,7 @@ from server.knowledge.domain.vector_copy import COPY_COLUMNS
 from server.knowledge.store import access_sets as store
 from server.settings import settings
 from tests.unit import schema_ddl
+from tests.unit.clock_fake import ManualClock
 
 ORG = "acme"
 MIRROR = "acl-0123456789abcdef01234567"
@@ -742,7 +743,7 @@ def upkept(monkeypatch: pytest.MonkeyPatch, restamps: list[tuple[Any, ...]]) -> 
     """The audit's answer (`drift`, or an error to raise) and the sources it was asked
     for (`asked`); each count joins `restamps`. No mirror counted yet."""
     world: dict[str, Any] = {"drift": [], "asked": []}
-    monkeypatch.setattr(app, "_counted_at", {})
+    app._counted.clear()
 
     async def stamp_drift(org: str, namespace: str, source_id: str) -> list[dict[str, Any]]:
         world["asked"].append(source_id)
@@ -827,17 +828,19 @@ async def test_an_audits_move_ends_its_room_before_the_leases_lapse(
 
 
 async def test_a_process_counts_a_mirror_once_however_many_sources_feed_it(
-    upkept: dict[str, Any], restamps: list[tuple[Any, ...]]
+    upkept: dict[str, Any], restamps: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Each source's turn audits its own copies; the mirror's count runs on the first
     and then once `COUNT_EVERY_S` has passed, keyed on the mirror."""
+    clock = ManualClock(1000.0)
+    monkeypatch.setattr("server.core.ttl_cache.time.monotonic", clock.monotonic)
     for source in ("src-1", "src-2"):
         await app.upkeep(ORG, MIRROR, source)
     await app.upkeep(ORG, OTHER_MIRROR, "src-3")
-    # The mirror's last count, a second short of `COUNT_EVERY_S` ago, then that long ago.
-    app._counted_at[(ORG, MIRROR)] -= app.COUNT_EVERY_S - 1
+    # A second short of `COUNT_EVERY_S` after the mirror's last count, then that long after.
+    clock.advance(app.COUNT_EVERY_S - 1)
     await app.upkeep(ORG, MIRROR, "src-1")
-    app._counted_at[(ORG, MIRROR)] -= 1
+    clock.advance(1)
     await app.upkeep(ORG, MIRROR, "src-2")
 
     assert upkept["asked"] == ["src-1", "src-2", "src-3", "src-1", "src-2"]
