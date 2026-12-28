@@ -121,6 +121,7 @@ from server.erasure.store import (
     derived_rows,
     hold_waits,
     ledger,
+    org_scope,
     outside_rows,
     removal_markers,
     speaker_code_rows,
@@ -1742,6 +1743,14 @@ async def _org_deletion_count(client: _SettingsRecorder) -> None:
     assert record.step == org_delete.CLOSE
 
 
+async def _org_batch_logs_count(client: _SettingsRecorder) -> None:
+    """The same count under the Postgres authority of an org with content writers, whose
+    batch logs it counts by the org's id in the content directory, outside the job's own
+    decision reads as in them."""
+    await org_scope.count_batch_logs({7: "acme"}, ch=client)  # type: ignore[arg-type]
+    assert any("content_batch_logs" in sql for sql, _ in client.sent)
+
+
 async def _catalog_walk(client: _SettingsRecorder) -> None:
     """The walk of a held namespace's catalog, which a namespace erasure's step and its
     census read beside a legal hold: one page of one original with no bytes row, so the
@@ -3226,6 +3235,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "person entity plan": lambda c: entity_person_erasure.plan("acme", ["k"], user_id="ada"),
     "person entity rows left": lambda c: saga_steps.entity_person_residue("acme", ["k"], ["eng"]),
     "org deletion count": _org_deletion_count,
+    "org deletion batch log count": _org_batch_logs_count,
     "repository add registry read": _repo_add_registry_read,
     "erased receipt markers": _receipt_marking,
     "provisioning decision": _provisioning_decision,

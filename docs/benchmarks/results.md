@@ -3221,14 +3221,16 @@ first's report with `--other-authority-report`, and admits the class only when t
 report holds what the second holds itself to: a passing failover row of the same class
 on the other authority, a corpus that admits, the reference shape, the build the
 second's server serves, every leg of the class passed, every target met, a passing run
-verdict and a passed restore drill of its own deployment by that build. The drill is
-each deployment's own, since what it restores and times depends on the memory authority
+verdict and a passed restore drill by that build other than the one the second read.
+What a drill restores and times depends on the memory authority, so the second's own
+drill does not time the other deployment's recovery
 ([failover leg](./running.md#failover-leg)); `needs` names each authority not proved,
-then each of these a refused report lacks. A row that does not count carries
-`applies: false`: `ivf-vs-scan`'s arms that are reported with no bar, and the `copy` row
-of a build with nothing to upgrade. Such a row leaves the run's exit status alone too.
-Any other withheld row counts, so a run that could not measure a row exits 3. A run in
-which no row counts measured nothing: it is withheld and exits 3 as well.
+then each of these a refused report lacks, or that it proved the second's own
+authority. A row that does not count carries `applies: false`: `ivf-vs-scan`'s arms that
+are reported with no bar, and the `copy` row of a build with nothing to upgrade. Such a
+row leaves the run's exit status alone too. Any other withheld row counts, so a run that
+could not measure a row exits 3. A run in which no row counts measured nothing: it is
+withheld and exits 3 as well.
 
 **The restart hook.** The cold leg runs `--restart-command` once for each name of
 `--replicas`, through a shell with `{replica}` replaced by that name, as the load mix

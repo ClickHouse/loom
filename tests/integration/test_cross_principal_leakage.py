@@ -29411,9 +29411,9 @@ async def test_shadow_label_ranges(
     read: list[list[tuple[str, int]]] = []
     real = copy_repo.shadow_ranges_sql
 
-    def recorded(pairs: Any, whole: Any, params: dict[str, Any]) -> str:
+    def recorded(pairs: Any, whole: Any, params: dict[str, Any], *, clusters: Any = ()) -> str:
         read.append(list(pairs))
-        return real(pairs, whole, params)
+        return real(pairs, whole, params, clusters=clusters)
 
     monkeypatch.setattr(copy_repo, "shadow_ranges_sql", recorded)
     index_state.forget(DOCUMENT_INDEX, s.org)
@@ -29433,5 +29433,73 @@ async def test_shadow_label_ranges(
     both, alone = s.token(s.c, s.r1, role="viewer"), s.token(s.c, role="viewer")
     await eventually(control, max_wait=30.0, description="the control")
     assert read and read[-1] == [(shadow, 0), (shadow, label)], read
+    for token in (alone, s.token(s.c, role="writer")):
+        assert nonce not in await answered(token)
+
+
+async def test_shadow_label_ranges_through_clusters(
+    shadow_served: _ShadowServed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A filled derived shadow whose method is `ivf` is read through clusters trained
+    within its label sets: set 0 whole and each clustered set the reader holds there
+    within the clusters the query routes to, under the label condition its copy rows
+    carry. A reader of the target alone, who lacks the input namespace, is served no row
+    of the shadow, a row an older writer left in set 0 included; a reader of both is
+    served it through those ranges (the positive control)."""
+    from server.core import ch
+    from server.core.retention_stamps import STAMP_COLUMNS
+    from server.knowledge.domain.vector_copy import COPY_COLUMNS
+    from tests.integration.test_derived_shadow_methods import (
+        build_shadow_clusters,
+        cluster_scale,
+        clustered_pages,
+        mark_filled,
+        routes_read,
+    )
+
+    s = shadow_served
+    cluster_scale(monkeypatch)
+    nonce = f"egret-{uuid.uuid4().hex[:10]}"
+    bot = s.bot(s.r1, s.c)
+    [marked, *_others] = await clustered_pages(s, bot, s.r1, mark=nonce)
+    shadow = f"{s.c}~derived"
+    scope = {"org": s.org, "ns": shadow}
+    labels = await ch.get_client().query_all(
+        "SELECT DISTINCT set_id FROM loom.chunk_ivf WHERE org = {org:String} "
+        "AND namespace = {ns:String}",
+        params=scope,
+    )
+    [label] = [int(r["set_id"]) for r in labels]
+    assert label != 0
+    # A second copy row of the marked chunk in set 0, as an older writer leaves one.
+    columns = (*COPY_COLUMNS, *STAMP_COLUMNS)
+    set_0 = ", ".join("0" if c == "set_id" else c for c in columns)
+    await ch.get_client().execute(
+        f"INSERT INTO loom.chunk_ivf ({', '.join(columns)}) SELECT {set_0} FROM loom.chunk_ivf"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}",
+        params={**scope, "uri": marked},
+    )
+    await mark_filled(s)
+    admin = s.token(s.c, role="admin")
+    r = await s.set(admin, "documents", "ivf")
+    assert r.status_code == 200, r.text[:400]
+    assert (await build_shadow_clusters(s.org, s.c))[-1] == "ready"
+    routes = routes_read(monkeypatch)
+    asked = {"namespace": s.c, "query": f"{nonce} review", "top_k": 10}
+
+    async def answered(token: str) -> str:
+        r = await s.post(token, "knowledge.search", asked)
+        assert r.status_code == 200, r.text[:400]
+        return r.text
+
+    both, alone = s.token(s.c, s.r1, role="viewer"), s.token(s.c, role="viewer")
+
+    async def control() -> bool:
+        return nonce in await answered(both)
+
+    await eventually(control, max_wait=30.0, description="the control")
+    pairs, probed = routes[-1]
+    assert pairs == [(shadow, 0)], routes
+    assert probed and {(ns, k) for ns, k, _c in probed} == {(shadow, label)}, routes
     for token in (alone, s.token(s.c, role="writer")):
         assert nonce not in await answered(token)

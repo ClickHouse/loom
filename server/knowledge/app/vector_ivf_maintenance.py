@@ -97,6 +97,17 @@ tier, written by a release before this one or while the centroids could not be r
 are moved into their nearest cluster once they reach `vector_ivf_target_cluster_rows`,
 as the build's rewrite moves them.
 
+**A derived shadow** (`naming.shadow_of`) keeps its clusters under its target's scope
+`derived` (`shadow_clusters`), trained within its label sets, and takes its own clusters
+lease. Every erasure that reaches its copy rows, every one its `recentre` row records,
+every user erasure that finds it serving or building where the user wrote a document
+and every re-verify of one that holds a row the saga left drops them under that lease
+before the rows go (`drop_shadow_clusters`): once every batch or centroid write the
+build stamped before the lease was taken can no longer commit, its target's
+`generation/documents/derived` row names none, and every centroid of the scope is
+deleted, so reads take the shadow's label sets whole and its build trains again. No
+split or assignment runs in a shadow.
+
 The counts land in the namespace's `maintenance` row (`fresh_rows`, `oversized`), which
 the status reads; the `generation` row has writers outside the lease, which a count
 written there could put back. A namespace whose method is neither `ivf` nor `hnsw` is
@@ -121,7 +132,7 @@ from typing import Any, Final
 
 import numpy as np
 
-from server.core import leases, org_registry
+from server.core import leases, naming, org_registry
 from server.core.ch import decision_reads, query_step_tag, set_query_tag
 from server.core.error_summary import error_summary
 from server.core.hashing import sha256_text
@@ -159,6 +170,9 @@ ERASURE_WAIT_SECONDS: Final = 60.0
 # not a setting: a third of the lease's work window (720 s, `leases.work_left`), which the
 # last means statement, the generation's write and an erasure's deletes after it must fit
 HOLD_SECONDS: Final = 240.0
+# The fill starts a derived shadow's clusters build stamps on its target's row, which an
+# erasure waits out before it drops the shadow's clusters (`drop_shadow_clusters`).
+SHADOW_BUILD_FILL: Final = index_state.slot_fill_wait(DOCUMENT_INDEX, methods.SHADOW_BUILD_SLOT)
 # How long a build's serve waits for the clusters lease.
 # not a setting: a serve that does not win it waits for a later pass, which checks its
 # recall again; the wait only spares that check for a short hold
@@ -573,6 +587,8 @@ async def _erase_in(
     async with clusters_lease(org, namespace, wait_s=ERASURE_WAIT_SECONDS) as mine:
         if not mine:
             raise leases.LeaseBusy(lease_name(org, namespace))
+        if naming.is_shadow(namespace):
+            return await _erase_shadow(org, namespace, delete, models or (), due)
         spent = _hold_budget()
         serving, detail = await generation_row(org, namespace)
         if models is None:
@@ -615,6 +631,60 @@ async def _erase_in(
         if read:
             await vector_recentre.settle(org, namespace, due)
         return deleted
+
+
+async def _erase_shadow(
+    org: str,
+    shadow: str,
+    delete: DeleteRows,
+    models: Sequence[str],
+    due: vector_recentre.Due,
+) -> int:
+    """`_erase_in` of a derived shadow, under its clusters lease: its clusters dropped
+    (`drop_shadow_clusters`) before its erased rows of `models` go, and the clusters its
+    `recentre` row recorded (`due`) settled. The rows deleted."""
+    await drop_shadow_clusters(org, shadow)
+    deleted = 0
+    for model in models:
+        deleted += await delete(shadow, model)
+    await vector_recentre.settle(org, shadow, due)
+    return deleted
+
+
+async def drop_shadow_clusters(
+    org: str, shadow: str, *, sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
+) -> None:
+    """Drop a derived shadow's clusters, under its clusters lease. It first waits out the
+    fill limit since the newest start the build stamped on its target's
+    `build/documents/derived` row: the build stamps each batch that moves copy rows and
+    each write of centroids under the lease, so no stamp is newer than the lease's take,
+    and a statement that a pass stopped or cut off left in flight has committed or ended
+    by then, before anything is deleted. Then its target's
+    `generation/documents/derived` row names no generation, so reads take the shadow's
+    label sets whole once the state they read is that row's, and every centroid of the
+    scope is deleted, of any model and generation, on every replica before it returns,
+    so the build's next hold of the lease finds its generation gone and trains again
+    (`shadow_clusters`). The rows stay under their cluster ids, which a whole read of
+    a set reads."""
+    target, scope = methods.state_address(shadow)
+    wait_s = await index_state.slot_fill_wait_seconds(SHADOW_BUILD_FILL, org, [target])
+    if wait_s > 0:
+        await sleep(wait_s)
+    rows = await index_state.read_slots(
+        DOCUMENT_INDEX, [methods.SHADOW_GENERATION_SLOT], org=org, namespace=target
+    )
+    if rows and (rows[0]["value"] or rows[0]["detail"]):
+        await index_state.write_slot(
+            DOCUMENT_INDEX,
+            org,
+            target,
+            methods.SHADOW_GENERATION_SLOT,
+            "",
+            detail="{}",
+            actor=DOCUMENT_INDEX.actor,
+        )
+    if await vector_centroids.generation_span(org, target, _CLASS, scope) != (0, 0):
+        await vector_centroids.delete_other_generations(org, target, _CLASS, scope, generation=0)
 
 
 async def _keep_only(org: str, namespace: str, generation: int) -> None:
@@ -841,10 +911,14 @@ async def _reverify_in(
     `whole` when given, while its centroids were all taken before the census, else those
     holding a row of `left` under each of `models`. Whether it ended (False: it waits
     for the next run), or the re-centre that stopped at the hold's budget, which the next
-    hold goes on from (`stopped`)."""
+    hold goes on from (`stopped`). A derived shadow's clusters are dropped before the
+    rows go (`_erase_shadow`), as an erasure drops them."""
     async with clusters_lease(org, namespace, wait_s=ERASURE_WAIT_SECONDS) as mine:
         if not mine:
             return False
+        if naming.is_shadow(namespace):
+            await _erase_shadow(org, namespace, delete, models, vector_recentre.Due())
+            return True
         spent = _hold_budget()
         serving, detail = await generation_row(org, namespace)
         read = whole is None or not serving
@@ -891,8 +965,9 @@ async def clear_namespaces(org: str, namespaces: Sequence[str], delete: DeleteNa
     """For a namespace erasure no legal hold narrows: each namespace's copy rows, every
     one of its document centroids, its `generation` and `maintenance` rows and the
     clusters its `recentre` row records, under its clusters lease, so no split or
-    assignment writes one back. The rows deleted. LeaseBusy as for
-    `recentre_and_delete`."""
+    assignment writes one back; a derived shadow's clusters, which its target holds, are
+    dropped (`drop_shadow_clusters`), so its build writes none back. The rows deleted.
+    LeaseBusy as for `recentre_and_delete`."""
     with _erasure_statements():
         deleted = 0
         for ns in sorted(set(namespaces)):
@@ -900,6 +975,8 @@ async def clear_namespaces(org: str, namespaces: Sequence[str], delete: DeleteNa
                 if not mine:
                     raise leases.LeaseBusy(lease_name(org, ns))
                 due = await vector_recentre.due_in(org, ns)
+                if naming.is_shadow(ns):
+                    await drop_shadow_clusters(org, ns)
                 deleted += await delete(ns)
                 await _keep_only(org, ns, 0)
                 await _write_generation_row(org, ns, 0, {})
@@ -1202,15 +1279,15 @@ async def rewrite_batch(
     namespace: str,
     *,
     model: str,
-    cents: ivf.Centroids,
+    cents: ivf.Centroids | None,
     ids: tuple[int, int],
     rows: list[dict[str, Any]],
     deadline: float = math.inf,
 ) -> list[copy_repo.RewriteKey]:
-    """Insert `rows` again, each under its nearest cluster of `cents` and its band; the
-    keys of their former rows, which the caller deletes by literal key and former
-    cluster. [] with nothing written when the clusters are found past `deadline`
-    (`time.monotonic()`).
+    """Insert `rows` again, each under its nearest cluster of `cents` and its band, or
+    with no `cents` in the fresh tier (cluster 0, band 0); the keys of their former rows,
+    which the caller deletes by literal key and former cluster. [] with nothing written
+    when the clusters are found past `deadline` (`time.monotonic()`).
 
     A row whose key a cluster of `ids` holds already, which a pass stopped before its
     delete was applied moved, is not inserted again (`copy_repo.rewritten_keys`). The row
@@ -1218,7 +1295,7 @@ async def rewrite_batch(
     deleted (`drop_unheld`)."""
     keys = [copy_repo.copy_key(r) for r in rows]
     cids, held = await asyncio.gather(
-        asyncio.to_thread(ivf.assign_rows, [r["embedding"] for r in rows], cents),
+        _assigned(rows, cents),
         copy_repo.rewritten_keys(org, namespace, model=model, ids=ids, keys=keys),
     )
     if time.monotonic() > deadline:
@@ -1226,11 +1303,20 @@ async def rewrite_batch(
     inserted = [
         (r, key, cid) for r, key, cid in zip(rows, keys, cids, strict=True) if key not in held
     ]
+    band = cents.band if cents is not None else 0
     await copy_repo.insert_copy_rows(
-        [vector_copy.rewritten(r, cid, cents.band) for r, _key, cid in inserted]
+        [vector_copy.rewritten(r, cid, band) for r, _key, cid in inserted]
     )
     await drop_unheld(org, namespace, model=model, moved=[(key, cid) for _r, key, cid in inserted])
     return keys
+
+
+async def _assigned(rows: Sequence[Mapping[str, Any]], cents: ivf.Centroids | None) -> list[int]:
+    """Each row's nearest cluster of `cents`, off the event loop; the fresh tier with
+    none."""
+    if cents is None:
+        return [0] * len(rows)
+    return await asyncio.to_thread(ivf.assign_rows, [r["embedding"] for r in rows], cents)
 
 
 async def drop_unheld(

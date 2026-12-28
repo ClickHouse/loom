@@ -448,6 +448,28 @@ async def _store_state_on_the_shared_loop(
 
 
 @pytest.fixture(autouse=True)
+async def _cell_rows_read(_store_state_on_the_shared_loop: None) -> None:
+    """Against a cell (`LOOM_CELL` set, as the fault gate's leakage phase runs) an op a test
+    runs in this process needs what a server reads at boot and then on a timer
+    (`boot.start_cell_gate`): the deployment's id, without which the router places no org,
+    and the cell's rows, without which every route answers 503. The pool the read opened is
+    closed, since a test may run its op on a loop of its own (`_in_process.run`)."""
+    from server import boot
+    from server.core import cell, pg, pg_profile
+    from server.settings import settings
+
+    if not (settings.cell and pg.enabled()):
+        return
+    cell.set_operator_orgs(boot.operator_orgs)
+    try:
+        if not cell.deployment_id():
+            cell.set_deployment_id(await pg_profile.deployment_id())
+        assert await cell.refresh(), cell.read_error()
+    finally:
+        await pg.close_pool()
+
+
+@pytest.fixture(autouse=True)
 def _no_dependency_held() -> Iterator[None]:
     """A dependency outage an in-process job or turn confirmed (`dependency_holds`) would
     hold every later pass this process runs: each test ends with none held."""

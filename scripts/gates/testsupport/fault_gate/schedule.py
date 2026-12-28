@@ -85,9 +85,12 @@ _COMMON_ENV: dict[str, str] = {
     "LOOM_CODE_ORG": "ci",
     "LOOM_CODE_NAMESPACE": "code-ci",
     "LOOM_CODE_REPO": "example/ci",
-    # The stub embedder (embedder.py) answers fake-ngram-1024 vectors.
+    # The stub embedder (embedder.py) answers this model's vectors. Under a name without
+    # `fake` the servers would calibrate it as a real model, to thresholds at which facts
+    # that share no more than a few words conflict, and the leakage file's fixtures refuse
+    # to embed with it.
     "LOOM_EMBEDDING_PROVIDER": "compatible",
-    "LOOM_EMBEDDING_MODEL": "fault-gate-stub",
+    "LOOM_EMBEDDING_MODEL": "fake-ngram-1024",
     "LOOM_EMBEDDING_DIM": "1024",
     # The least the boot accepts beside the 30 s revocation cache and keyring refresh: S.
     "LOOM_JWT_REVOCATION_MAX_STALE_SECONDS": "90",

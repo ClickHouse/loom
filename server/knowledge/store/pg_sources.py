@@ -32,6 +32,7 @@ from server.knowledge.domain.source_bindings import (
     WORKER_HISTORY,
 )
 from server.knowledge.domain.sources import (
+    COLLECTION_WIDE_ACK,
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
     NO_ACCESS_KEY,
@@ -163,6 +164,32 @@ async def in_namespaces(
         return []
     live = " AND active" if active else ""
     return await rows(f"org = $1 AND namespace = ANY($2::text[]){live}", org, names, order=order)
+
+
+async def acknowledged_in(org: str, namespaces: Sequence[str]) -> list[dict[str, Any]]:
+    """The active rows of `namespaces` read collection-wide whose options hold a
+    collection-wide acknowledgement, by namespace and name, with the columns
+    `sources.acknowledged_in` reads."""
+    names = _names(namespaces)
+    if not names or not _held(org):
+        return []
+    found = await pg.fetch(
+        f"SELECT {_ACKNOWLEDGED} FROM {TABLE} WHERE org = $1 AND namespace = ANY($2::text[]) "
+        f"AND active AND access = '{NAMESPACE_ACCESS}' AND {_HOLDS_ACK} ORDER BY namespace, name",
+        org,
+        names,
+    )
+    return [_row(r) for r in found]
+
+
+# What a grant's check reads of an acknowledged source (`sources._ACKNOWLEDGED_COLUMNS`):
+# its address, kind, mode, worker and options; no secret, config or item.
+_ACKNOWLEDGED = (
+    "org, namespace, name, source_id::text AS source_id, kind, source_kind, access, "
+    "credential_mode, worker_subject, options_json, active"
+)
+# The rows whose options can hold an acknowledgement; the caller reads each one's.
+_HOLDS_ACK = f"strpos(options_json, '\"{COLLECTION_WIDE_ACK}\"') > 0"
 
 
 # The columns a list of sources reads (`sources._INDEX_COLUMNS`): no secret, config, item
