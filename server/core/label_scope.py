@@ -2154,7 +2154,9 @@ _OWN_CORRECTIONS = (
     "a person's corrections of their own sessions, recorded by the session capture: one "
     "line each of what was wrong and what to do instead, the turn they typed, and the key "
     "and hash of a memory the session was served; an offer is served to its author alone, "
-    "at every include_per_item value, and an event to its author and the namespace's admins"
+    "at every include_per_item value and after the author leaves an item's list, as the "
+    "capture records no item it drew on and stores its own rows for every reader, and an "
+    "event to its author and the namespace's admins"
 )
 _DOCUMENT_PART = (
     "part of a document's stored form (bytes, parses, anchors, links, marks, drafts, held "

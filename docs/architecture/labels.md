@@ -2727,9 +2727,12 @@ row in the namespace itself ([mined decisions](#mined-decisions)), where no item
 checked, so it can be neither kept nor labelled. The reads that attribute the text are
 those that settle a line: the item entries of its run and of its token run
 (`labels._write_evidence`). While they are not all recorded the call is held 503
-`derivation_pending`, as a memory write is. The refusal comes after the call's own checks:
-a decision that is not there still answers 404, and a review the caller may not make
-answers that refusal. A review that writes none of the caller's text (a confirm or
+`derivation_pending`, as a memory write is. As a line, it answers 503 `rollout_incomplete`
+for a bot, or in a namespace that labels people's writes, after a mirror read made before
+every live replica records item entries, and 422 `label_too_wide` (cause `reads`) for a
+run record too large to read. Each refusal comes after the call's own checks: a decision
+that is not there still answers 404, and a review the caller may not make answers that
+refusal. A review that writes none of the caller's text (a confirm or
 withdraw with no note, a decline, a repeat) is not refused. The refusal counts as a
 refused write (`loom.write.derived_from_mirror`). Its message points at `memory.set`,
 whose write is kept or labelled for those items, and at a run that read none once the
@@ -2746,9 +2749,15 @@ person's own correction of their own sessions: what to do instead, in their word
 was wrong, restated from those sessions' turns, and the sessions it was given in.
 `memory.user_corrections.list` serves it to its author alone, from sessions they took
 part in, so `false` does not hold it back: it is served at every `include_per_item`
-value. A memory an offer or an event names is named by key and hash alone. An event
-holds the same fields and the turn's excerpt and is served to its author and the
-namespace's admins, as wide as the capture it came from.
+value. It stays served after its author leaves the list of an item those sessions read,
+though what was wrong is restated from their turns and can carry the item's text. The
+capture records no item it drew on, so neither an offer nor the rows the capture stores
+for every reader of the namespace can be held to an item's current list. Of the two, the
+offer reaches the fewest readers: two lines, shown to the author alone, who read those
+sessions while the list admitted them, until they accept or decline it. A memory an
+offer or an event names is named by key and hash alone. An event holds the same fields
+and the turn's excerpt and is served to its author and the namespace's admins, as wide
+as the capture it came from.
 
 ## One current version per key
 

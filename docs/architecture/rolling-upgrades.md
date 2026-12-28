@@ -24219,6 +24219,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_erasure_export_pages.py` check N's side; the mixed-version gate does
      not check this rule.
 
+980. **Decision and review text drawn from per-item reads is refused, and capture review
+     reads the caller's own kept captures** (no migration; nothing stored). N refuses
+     `decision.record`, `decision.outcome` and a `decision.review` correction, note or
+     reject reason 422 `derived_from_mirror` when the item entries of the writer's run, or
+     of its writer identity's reads within `labels_token_run_window_s`, attribute the
+     text, holds them 503 `derivation_pending` while those reads are not all recorded, and
+     writes nothing ([decisions and user
+     corrections](labels.md#decisions-and-user-corrections)). N-1 stores the same text as
+     an ordinary decision, outcome or review record. So while both serve, such a call, or
+     its retry, that reaches an N-1 replica is stored, and the decision, its outcome or its
+     corrected fields are served to every reader of the namespace, and a note or reason to
+     its writers. That text carries no item, so nothing tells it apart once every replica
+     runs N: its writer revises or deletes it as any other. N's `memory.proposals` counts,
+     lists and previews the caller's own kept captures at `include_per_item: "own"`, and
+     at `true` those of a set a collection limit clamps, and its Postgres barrier waits for
+     their shadow; N-1 reads none of them, so the same listing counts them on an N replica
+     and leaves them out on an N-1 one. N stores nothing N-1 does not, so a rollback needs
+     no step, and N-1 then stores such text again. `tests/unit/test_per_item_write.py`,
+     `tests/unit/test_decision_ops.py`, `tests/unit/test_decision_review_marks.py`,
+     `tests/unit/test_decision_review_revisions.py` and
+     `tests/unit/test_proposals_listing.py` check N's side; the mixed-version gate does not
+     check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

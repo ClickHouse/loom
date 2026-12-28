@@ -385,8 +385,13 @@ def _session(
     args += ["--report", str(report)]
     if peritem is not None:
         args += ["--peritem", peritem]
-    steps = (("--lineage", lineage), ("--surfaces", surfaces), ("--flush", flush))
-    for step, on in (*steps, ("--review", review)):
+    steps = (
+        ("--lineage", lineage),
+        ("--surfaces", surfaces),
+        ("--flush", flush),
+        ("--review", review),
+    )
+    for step, on in steps:
         if on:
             args += [step, "on"]
     if work:

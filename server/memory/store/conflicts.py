@@ -138,10 +138,13 @@ async def ids_in_scope(
     ch: _CHClient, org: str, namespace: str, memory_ids: list[str], scope: ReadFilters
 ) -> set[str]:
     """The ids among `memory_ids` whose rows lie inside `scope`, and whose newest version
-    the namespace's label scope admits, the caller's own kept rows at per-item `own` (by
-    the newest version's writer): every id given, with no statement, while neither scope
-    leaves a row of the namespace out. A row's `conflict_with` has no cap, so the ids are
-    bound a slice at a time; no id, no statement."""
+    the namespace's label scope admits: every id given, with no statement, while neither
+    scope leaves a row of the namespace out. A `conflict_with` names no row of a derived
+    shadow: a flag reads and writes its rows by their namespace and flags none stored in a
+    shadow (`conflicts.mark_peers_conflicted`), so the label scope leaves out such an id
+    only by a removal the request does not hold (`LabelScope.narrows`). A row's
+    `conflict_with` has no cap, so the ids are bound a slice at a time; no id, no
+    statement."""
     ids = set(memory_ids)
     if not ids:
         return set()
@@ -149,10 +152,9 @@ async def ids_in_scope(
     if not (scope.narrowed or label.narrows):
         return ids
     params: dict[str, Any] = {"org": org, "ids": sorted(ids)}
-    writer = ", argMax(actor, version) AS actor" if label.reads_labels else ""
     sql = label_scope.fill(
         f"""
-        SELECT toString(memory_id) AS mid/*newest_label*/{writer}
+        SELECT toString(memory_id) AS mid/*newest_label*/
         FROM loom.memory
         PREWHERE org = {{org:String}} AND /*key*/
         WHERE memory_id IN {{ids:Array(UUID)}}{scope_and(scope, params)}
@@ -161,7 +163,6 @@ async def ids_in_scope(
         """,
         label,
         params,
-        table="loom.memory",
     )
     return {str(r["mid"]) for r in await query_all_sliced(ch, sql, params, "ids")}
 

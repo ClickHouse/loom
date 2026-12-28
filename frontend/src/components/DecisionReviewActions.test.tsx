@@ -20,6 +20,7 @@ import {
   MARKED_WRONG,
   NOT_LINKED,
   PERSON_HELP,
+  REASON_DRAWN_FROM_ITEMS_LINE,
   REOPENED,
   REOPENED_AS_ADMIN,
   WITHDRAWN_EDIT_STAYS,
@@ -321,7 +322,7 @@ describe("DecisionReviewActions", () => {
     await userEvent.click(screen.getByRole("button", { name: "Mark as wrong…" }));
     await userEvent.type(await screen.findByLabelText(/Reason/), "Not decided here");
     await userEvent.click(screen.getByRole("button", { name: "Mark as wrong" }));
-    await waitFor(() => expect(toastErrorLine).toHaveBeenCalledWith(DRAWN_FROM_ITEMS_LINE, drawn));
+    await waitFor(() => expect(toastErrorLine).toHaveBeenCalledWith(REASON_DRAWN_FROM_ITEMS_LINE, drawn));
   });
 
   it("sends only the fields the editor changed, at the text it shows", async () => {

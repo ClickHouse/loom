@@ -42,11 +42,12 @@ async def _pending(
     visible_to: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """The WHERE of the pending proposals the request may read (`label_scope`, on the
-    table that names their writer, so per-item `own` reads the caller's own kept rows)
-    inside `scope`, narrowed by prefix, tags and keys, with its parameters. `captures_of`
-    keeps only captures (session memories waiting for review): '' every capture, an actor
-    the captures that actor wrote; None (the default) every proposal. `visible_to` hides
-    the captures another actor wrote, which wait for their own writer's review: None (the
+    table that names their writer, so it reads the caller's own kept rows at per-item
+    `own` and those of a set a collection limit clamps, `LabelScope.own_only`) inside
+    `scope`, narrowed by prefix, tags and keys, with its parameters. `captures_of` keeps
+    only captures (session memories waiting for review): '' every capture, an actor the
+    captures that actor wrote; None (the default) every proposal. `visible_to` hides the
+    captures another actor wrote, which wait for their own writer's review: None (the
     default) hides none."""
     params: dict[str, Any] = {"org": org}
     where = [
@@ -305,6 +306,8 @@ async def text_floors(
     are bound a slice at a time, each in one slice, which answers its whole history;
     none, no statement."""
     params: dict[str, Any] = {"org": org, "idents": identities}
+    # By name alone (`/*key*/`), at the names the listing located its rows by on
+    # `loom.memory`: the shadow of the caller's own kept rows among them.
     sql = await label_scope.filled(
         _TEXT_FLOORS_SQL, params, org=org, targets=[namespace], table="loom.memory"
     )
