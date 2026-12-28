@@ -775,6 +775,17 @@ memory the condition hides is left out with the parent. The query-spelling roll-
 every row of a namespace, so a search reads it only while its scope leaves no row of the
 namespace out (`LabelScope.narrows`); otherwise it counts the rows it may read.
 
+The change watermark of a `memory.list` answer (`namespace_version`) is the newest version
+among the rows its request may read: the later of the namespace's own newest version and the
+newest among the rows of its shadow the request's scope reads
+(`reads.readable_shadow_version`), those of the person's kept sets alone for a `kept_only`
+list. A write stored in the shadow alone moves it for the readers of that write and for no
+one else, so a `known_version` poll lists the write for a caller who may read it and answers
+`unchanged` to one who may not. The statement takes no `FINAL`: it serves no row, and each
+version is tested on its own label columns. The list's remembered counts key on the
+watermark and on the newest version of the whole shadow, since a revision that adds an entry
+the caller does not hold takes the row out of its list and leaves its watermark as it was.
+
 The agent list skips `FINAL` while the condition names the namespaces alone, which every
 version of a row matches alike; once it reads a label column (`LabelScope.reads_labels`)
 it merges versions first. A cache of a read's answer keys on the scope beside the read's

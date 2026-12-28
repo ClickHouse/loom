@@ -4318,6 +4318,7 @@
 857856a2e180	SELECT memory_id, org, namespace, agent, user_id, session_id, memory_key, memory_type, if(length(toString(value_json)) > ?, ifNull(toString(accurateCastOrNull(value, ?)), toString(value_json)), value)
 857f253c0c00	SELECT count() AS n FROM loom.entities_hnsw_staging WHERE org = {org:String} AND namespace IN {ns:Array(String)}
 8580947567b3	SELECT count() AS n FROM loom.code_search_outcome WHERE org = {org:String} AND (user_id = {uid:String} OR actor IN {label_actors:Array(String)})
+858788b7a5dc	SELECT max(version) AS v FROM loom.memory WHERE org = {org:String} AND ((((namespace = {ls_s0:String} AND label_set_id IN {ls_l0:Array(UInt64)})) AND NOT hasAny(reach_removed, {ls_u0:Array(String)})))
 85a242f21e2c	SELECT count() AS n FROM loom.address_alias_owners WHERE org = {org:String} AND namespace IN {ns:Array(String)}
 85a296a8c8dd	SELECT count() AS n FROM loom.skill_reviews WHERE org = {org:String} AND namespace IN {ns:Array(String)}
 85a36922e5a0	SELECT concat(?, toString(c.session_id), ?, toString(c.chunk_index)) AS memory_key, ? AS memory_type, substring(c.content, ?, ?) AS content_excerpt, c.content AS content_full, c.namespace AS namespace
@@ -7452,6 +7453,7 @@ e508a28612ba	SELECT c.agent AS agent, c.user_id AS user_id, c.session_id AS sess
 e5097a97bb02	SELECT count() AS n FROM loom.live_specs WHERE org = {org:String} AND namespace IN {ns:Array(String)}
 e50c36f81631	SELECT concat(?, toString(c.session_id), ?, toString(c.chunk_index)) AS memory_key, ? AS memory_type, substring(c.content, ?, ?) AS content_excerpt, c.content AS content_full, c.namespace AS namespace
 e514b19e10d1	SELECT memory_key, memory_id, namespace, agent, user_id, session_id, version, content_sha256, memory_type, tags, pinned, verified_by, verified_sha256, sensitivity, files FROM loom.memory FINAL WHERE o
+e524d4fb3612	SELECT max(version) AS v FROM loom.memory WHERE org = {org:String} AND ((((namespace = {ls_s0:String} AND label_set_id IN {ls_l0:Array(UInt64)})) AND NOT hasAny(reach_removed, {ls_u0:Array(String)})))
 e5252260df0e	SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id, e.memory_key AS memory_key, arraySum(arrayMap(t -> if(positionCaseInsensitive(e.content_excerpt_lc, t) > ?, ?, ?), {words:Arr
 e528fc8958b3	SELECT namespace, max(version) AS max_version, count() AS row_count FROM loom.documents WHERE org = {org:String} AND namespace IN {nss:Array(String)} GROUP BY namespace
 e52a9fd5dc89	SELECT memory_key, toString(memory_id) AS id, version, memory_type, toString(status) AS status, source_class, agent, user_id, session_id, actor, updated_at, sensitivity, org, namespace, redacted_at FR

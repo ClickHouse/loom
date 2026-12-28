@@ -1571,9 +1571,10 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput, Decis
     # MemoryGetInput.fields.
     fields: list[str] = Field(default_factory=list, max_length=64)
     # The `namespace_version` a previous answer
-    # carried. When the namespace's newest version is still that one the
+    # carried. When the newest version the request may read is still that one the
     # answer is `unchanged: true` with no rows, no total and no today-count
-    # — a poll that learns "nothing moved" costs one small read. A first page
+    # — a poll that learns "nothing moved" costs one small read, and one more for
+    # a request that reads rows of the namespace's derived shadow. A first page
     # still carries the caller's private notes, which the version leaves out.
     # Omit it (agents, first loads) for the full answer.
     # A decimal STRING on the wire: the version is a nanosecond timestamp
@@ -1769,11 +1770,12 @@ class MemoryListOutput(AudienceEcho, HoldsPrivateNotes):
     # Of `total`, how many were created since UTC midnight today — the true
     # "today" count (not the truncated page count the day-group headers show).
     today: int = 0
-    # The namespace's newest memory version (any
-    # agent, any status — every write moves it). Send it back as
-    # `known_version` to learn cheaply whether anything changed. "" when the
-    # namespace has no rows, the read did not compute it, or a write landed while the
-    # rows were read.
+    # The newest version among the namespace's memories the request may read (any agent,
+    # any status): a write of one moves it, and a write stored for other readers alone
+    # does not. A `kept_only` list's is the newest among the rows it lists. Send it back
+    # as `known_version` to learn cheaply whether anything changed. "" when the request
+    # reads no row there, the read did not compute it, or a write landed while the rows
+    # were read.
     namespace_version: str = ""
     # True when `known_version` matched: entries, total and today were not
     # read and are their defaults, but a first page still carries the private

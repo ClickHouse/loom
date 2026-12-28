@@ -14,7 +14,8 @@ alone reading the same scope (`_common.NARROWING`), so the analyzer resolves the
 columns in every place a statement puts them. A read under a scope an open publication
 request widens renders the requested version's term (`label.requested`), and the counts of
 what an audience withheld for their label read those rows alone (`label.withheld_count`,
-`label.record_audience`).
+`label.record_audience`). A list's change watermark reads the newest version among a
+shadow's rows under the scope (`label.list_watermark`).
 """
 
 from __future__ import annotations
@@ -375,6 +376,19 @@ async def _withheld_count(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _list_watermark(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The part of a list's change watermark read in its namespace's shadow: the newest
+    version among the rows of the sets a scope reads there, less those a removal entry the
+    request does not hold leaves out, and among the rows of a person's kept sets alone."""
+    from server.memory.store import reads
+
+    label = LabelScope(
+        targets=(NS,), shadows={naming.shadow_of(NS): (3, 4)}, unheld={NS: ("team#0:everyone",)}
+    )
+    await reads.readable_shadow_version(ORG, label, ch=ch)
+    await reads.readable_shadow_version(ORG, label, kept_sets=(3,), ch=ch)
+
+
 def cases() -> list[Case]:
     by_name = {c.name: c for c in [*search.cases(), *legs.cases(), *planes.cases()]}
     out = []
@@ -419,6 +433,7 @@ def cases() -> list[Case]:
     )
     out.append(Case("label.requested", "server.memory.store.reads", _requested, {}, _REQUEST_ROWS))
     out.append(Case("label.withheld_count", "server.knowledge.app.search", _withheld_count, {}))
+    out.append(Case("label.list_watermark", "server.memory.store.reads", _list_watermark, {}))
     for name in _OWN_BASES:
         base = by_name[name]
         out.append(

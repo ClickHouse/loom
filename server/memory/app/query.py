@@ -17,7 +17,7 @@ from typing import Any, Literal, TypedDict
 from fastapi import HTTPException
 
 from server.auth.context import current_auth
-from server.core import audit_label, label_scope, naming, per_item_scope, pg, usage_counters
+from server.core import audit_label, label_scope, per_item_scope, pg, usage_counters
 from server.core.ch import caller_shaped, get_client
 from server.core.datetimes import naive_utc_now
 from server.core.past_time import Instants
@@ -239,11 +239,13 @@ def _record_read_exposure(operation: str, input: Any, keys: list[str]) -> None:
 
 
 # A listing's (total, today) counts, keyed by its read scope, its label scope, its filters
-# and the namespace version they were read at, with the version of the namespace's derived
-# shadow for a listing that counts rows of it (`_shadow_version`): a write moves one of the
-# two versions and a grant change the label scope, so an entry is never stale and only the
-# bound drops it. The scopes and the filters are one digest in the key, so a key does not
-# follow the filters and arguments a request sent; the org and the namespace stay as text.
+# and the change watermark they were read at (`_change_watermark`), with the newest version
+# of the namespace's whole derived shadow for a listing that counts rows of it
+# (`_shadow_version`): a write the request may read moves the first, a write stored in the
+# shadow for other readers, which can still take a row out of the listing, the second, and
+# a grant change the label scope, so an entry is never stale and only the bound drops it.
+# The scopes and the filters are one digest in the key, so a key does not follow the filters
+# and arguments a request sent; the org and the namespace stay as text.
 _list_counts_cache: TtlCache[tuple[Any, ...], tuple[int, int]] = TtlCache(
     math.inf, name="memory.list_counts", maxsize=2048
 )
@@ -416,6 +418,33 @@ def _version_misses(input: MemoryListInput, decision_filter: DecisionFilter | No
     )
 
 
+async def _change_watermark(input: MemoryListInput) -> int:
+    """A list's change watermark: the newest version among the rows the request may read.
+    It is the namespace's own newest version or, when that is later, the newest among the
+    rows of its derived shadow the request reads (`reads.readable_shadow_version`): a write
+    stored in the shadow alone, a labelled or kept row of a key the namespace does not hold
+    or a disclosure in place, moves it for the readers of that write and for no one else. A
+    kept list's rows are the person's kept rows of the shadow, so its watermark is the
+    newest version among those (`kept_count.kept_list_sets`, raising as it does). For a
+    request that reads no row of the shadow it is the namespace's own, one read. 0 with no
+    row to read."""
+    import server.memory.store as memory_repo
+    from server.memory.app import kept_count
+
+    own = 0
+    kept: tuple[int, ...] = ()
+    if input.kept_only:
+        kept = await kept_count.kept_list_sets(input.org, input.namespace)
+        if not kept:
+            return 0
+    else:
+        own = await memory_repo.namespace_version(input.org, input.namespace)
+    label = await label_scope.scope(input.org, [input.namespace])
+    if not label_scope.reads_shadows(label, [input.namespace], table="loom.memory"):
+        return own
+    return max(own, await memory_repo.readable_shadow_version(input.org, label, kept_sets=kept))
+
+
 async def _label_views(org: str, rows: Sequence[MemoryRow]) -> dict[str, LabelView | None]:
     """Each row's label view by memory id, the page's disclosure facts read together first
     (`disclosure.prime_row_facts`)."""
@@ -474,13 +503,12 @@ async def _handle_memory_list(
         )
         return _project_entries(out, keep)
 
-    # The namespace's newest version is the change watermark. A poller that sends the one it
-    # has learns "nothing moved" from this one small read instead of the page, the total and the
-    # today-count under FINAL. As a decimal string: the value is above 2^53 and a JavaScript
-    # client rounds a number that large (the watermark would never match). A kept list's rows
-    # are all of the derived shadow, whose writes leave the namespace's own version as it was.
-    watermark = naming.shadow_of(input.namespace) if input.kept_only else input.namespace
-    nsv = await memory_repo.namespace_version(input.org, watermark)
+    # The newest version among the rows the request may read is the change watermark
+    # (`_change_watermark`). A poller that sends the one it has learns "nothing moved" from
+    # that small read instead of the page, the total and the today-count under FINAL. As a
+    # decimal string: the value is above 2^53 and a JavaScript client rounds a number that
+    # large (the watermark would never match).
+    nsv = await _change_watermark(input)
     namespace_version = str(nsv) if nsv else ""
     known = input.known_version
     if (
@@ -534,7 +562,7 @@ async def _handle_memory_list(
     # Sampled before the rows so a poller never misses a write, and again after: a write in
     # between leaves rows newer than the version, so none is served (a pager reads it as moved).
     if namespace_version and not count_only:
-        after = await memory_repo.namespace_version(input.org, watermark)
+        after = await _change_watermark(input)
         if str(after) != namespace_version:
             namespace_version = ""
     truncated = len(rows) > input.limit
@@ -770,12 +798,12 @@ async def _list_counts(
     decision_filter: DecisionFilter | None,
 ) -> tuple[int, int]:
     """The total and today counts, the second 0 for a list that skips it (`_count_today`),
-    remembered per (scope, label scope, namespace version, newest version of the derived
-    shadow (`_shadow_version`), UTC day). Not remembered under an `instruction_state`
-    filter: a sync changes the ids it matches and leaves the namespace version as it was;
-    nor where the rows matched move with no write (`_moves_with_time`), an origin filter's
-    lineage edges among them."""
-    # The two counts under FINAL are remembered per (scope, label scope, namespace version,
+    remembered per (scope, label scope, change watermark, newest version of the whole
+    derived shadow (`_shadow_version`), UTC day). Not remembered under an
+    `instruction_state` filter: a sync changes the ids it matches and leaves the watermark
+    as it was; nor where the rows matched move with no write (`_moves_with_time`), an
+    origin filter's lineage edges among them."""
+    # The two counts under FINAL are remembered per (scope, label scope, change watermark,
     # shadow version, UTC day) — a changed page recomputes them once, not on every poll that
     # saw a change.
     from datetime import UTC, datetime
@@ -858,12 +886,13 @@ async def _list_counts(
 
 
 async def _shadow_version(input: MemoryListInput, label: label_scope.LabelScope) -> int:
-    """The newest version of the namespace's derived shadow, for a list that counts rows
-    of it under `label`: those of a set the request reads, the caller's own kept rows
-    among them. A write stored in the shadow alone, a labelled or kept row of a key the
-    namespace does not hold or a disclosure in place, leaves the namespace's own newest
-    version as it was, so the counts are remembered under both. 0 for a list that reads
-    no row of the shadow, which no such write changes."""
+    """The newest version of the namespace's whole derived shadow, for a list that counts
+    rows of it under `label`: those of a set the request reads, the caller's own kept rows
+    among them. A write stored in the shadow that the request may not read leaves its
+    change watermark as it was (`_change_watermark`) and can still change its counts: a
+    revision that adds an entry the request does not hold takes the row out of its list.
+    So the counts are remembered under both. 0 for a list that reads no row of the shadow,
+    which no such write changes."""
     import server.memory.store as memory_repo
 
     shadows = label_scope.reads_shadows(label, [input.namespace], table="loom.memory")
