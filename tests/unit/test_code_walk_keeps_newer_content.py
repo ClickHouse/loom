@@ -224,8 +224,8 @@ def test_a_round_it_keeps_whole_moves_the_cursor_and_is_timed_by_no_files(
 
 
 class _PackIndex(_Index):
-    """The index as a commit's pack reads it too: each row's blob, from the mirror, and one
-    live symbol of each file, named after it."""
+    """The index as a commit's pack reads it too: each row's blob, from the mirror, and two
+    live symbols of each file, named after it, the second one first."""
 
     def __init__(self, rows: dict[str, str], git_dir: str) -> None:
         super().__init__(rows)
@@ -246,24 +246,25 @@ class _PackIndex(_Index):
         return rows
 
     async def live_symbols_for_paths(self, org: str, ns: str, paths: list[str], tier: str) -> Any:
-        assert tier == "treesitter"
-        name = {p: p.removesuffix(".py") for p in paths}
-        return {
-            p: [
-                {
-                    "qualified_name": name[p],
-                    "signature": "()",
-                    "symbol_id": f"{p}#{name[p]}",
-                    "path": p,
-                    "kind": "function",
-                    "start_line": 1,
-                }
-            ]
-            for p in paths
-        }
+        assert tier == "treesitter" and sequential_reads_active()
+        return {p: [_symbol(p, 2), _symbol(p, 1)] for p in paths}
 
     async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
         pass
+
+
+def _symbol(path: str, line: int) -> dict[str, Any]:
+    """A live symbol row of `path` at `line`, as `live_symbols_for_paths` reads it."""
+    name = f"{path.removesuffix('.py')}{line}"
+    return {
+        "qualified_name": name,
+        "signature": "()",
+        "symbol_id": f"{path}#{name}",
+        "path": path,
+        "kind": "function",
+        "start_line": line,
+        "end_line": line,
+    }
 
 
 def _pack(
@@ -371,28 +372,33 @@ def test_the_pack_of_a_commit_counts_the_files_whose_symbols_it_lacks(
     assert [(p["changed_paths"], p["unlisted_files"]) for p in packs] == [(["f.py", "g.py"], 1)]
 
 
-@pytest.mark.parametrize("fails", [False, True], ids=["read", "a failed read"])
+@pytest.mark.parametrize(
+    "fails", ["", "blob_ids_at", "live_symbols_for_paths"], ids=["read", "git", "symbols"]
+)
 def test_a_kept_file_no_later_commit_changed_has_its_live_symbols_listed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: str
 ) -> None:
     """A heal at F wrote both files E changed. `k.py` is as E left it, so E's pack lists its
     live symbols as it does a written file's; `f.py`, which F changed, is counted as not
-    listed. When the reads fail, the pack is built with both counted."""
+    listed. When the blob or the symbol read fails, the pack is built with both counted."""
     git_dir, c = _history(tmp_path)
     index = _PackIndex({"f.py": c["F"], "k.py": c["F"]}, git_dir)
 
     async def unreadable(*a: Any) -> Any:
-        raise gitrepo.GitError("cat-file failed")
+        raise TimeoutError(f"{fails} timed out")
 
     if fails:
-        monkeypatch.setattr(gitrepo, "blob_ids_at", unreadable)
+        monkeypatch.setattr(gitrepo if fails == "blob_ids_at" else index, fails, unreadable)
     landed, packs = _pack(monkeypatch, index, git_dir, c["D"], c["E"])
     assert landed is None and index.writes == []
     (pack,) = packs
     assert pack["changed_paths"] == ["f.py", "k.py"]
-    listed = {"qualified_name": "k", "signature": "()", "symbol_id": "k.py#k", "path": "k.py"}
+    in_source_order = [
+        {k: v for k, v in _symbol("k.py", line).items() if k not in ("start_line", "end_line")}
+        for line in (1, 2)
+    ]
     assert (pack["changed_symbols"], pack["unlisted_files"]) == (
-        ([], 2) if fails else ([{**listed, "kind": "function"}], 1)
+        ([], 2) if fails else (in_source_order, 1)
     )
 
 

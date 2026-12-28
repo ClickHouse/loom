@@ -25,6 +25,10 @@ logger = logging.getLogger("loom.workers.code_ingest")
 # A review brief cut short during a merge is built on its first read.
 # not a setting: a stuck read must not hold the commit's lane and git_head past the pass
 _BRIEF_SECONDS = 60.0
+# how many of a file's symbols the pack lists, for a file written or kept, with the keys of
+# ingest's `symbol_summaries`
+_PACK_SYMBOLS_PER_FILE = 20
+_PACK_SYMBOL_KEYS = ("qualified_name", "signature", "symbol_id", "path", "kind")
 
 
 class CommitFiles(NamedTuple):
@@ -165,6 +169,7 @@ async def _ingest_commit(
     if matches and changed_paths:
         pr_number = int(matches[-1])
         listed = await _kept_symbols(repo, org, ns, git_dir, sha, files.kept_files, gitrepo)
+        kept_symbols = [s for symbols in listed.values() for s in symbols]
         earlier_files = sum(1 for e in entries[:skip] if e.status != "D")
         pack = await build_pack(
             repo,
@@ -174,7 +179,7 @@ async def _ingest_commit(
             title=subject,
             commit_sha=sha,
             changed_paths=changed_paths,
-            changed_symbols=files.changed_symbols + [s for f in listed.values() for s in f],
+            changed_symbols=files.changed_symbols + kept_symbols,
             unlisted_files=earlier_files + len(files.kept_files) - len(listed),
         )
         await repo.insert_rows(
@@ -249,7 +254,6 @@ async def _ingest_commit_files(
     size = round_size()
     descends: dict[str, bool] = {}
     kept: list[Any] = []
-    kept_files: list[str] = []
     for planned in rounds(entries[done:], size):
         if clock is not None and not clock.can_start(len(planned)):
             break
@@ -313,13 +317,14 @@ async def _ingest_commit_files(
         result.read_misses += reads.misses
         done += len(planned)
         kept += round_kept
-        kept_files += _count_kept(result, round_kept)  # counted once the round lands
+        _count_kept(result, round_kept)  # once the round lands
         if clock is not None:
             # the time of the files it wrote: a kept file costs no blob read and no write
             clock.observe(len(round_entries), time.monotonic() - round_started)
         if on_round is not None and done < len(entries):
             await on_round(done)  # the round is flushed: a kill now loses nothing
     changed_paths += [e.path for e in kept]  # the risk refresh reads their live rows
+    kept_files = [e.path for e in kept if e.status != "D"]
     if kept:
         logger.info(
             "code_ingest: %s commit %s kept %d files (%d deletes) a newer commit wrote",
@@ -331,13 +336,12 @@ async def _ingest_commit_files(
     return CommitFiles(changed_paths, changed_symbols, file_stats, done, kept_files)
 
 
-def _count_kept(result: CodeIngestResult, kept: list[Any]) -> list[str]:
-    """Count `kept` in the pass result; the paths of those that are not deletes."""
-    files = [e.path for e in kept if e.status != "D"]
+def _count_kept(result: CodeIngestResult, kept: list[Any]) -> None:
+    """Count a landed round's kept entries in the pass result."""
+    deletes = sum(1 for e in kept if e.status == "D")
     result.files_done += len(kept)
-    result.kept_newer_files += len(files)
-    result.kept_newer_deletes += len(kept) - len(files)
-    return files
+    result.kept_newer_files += len(kept) - deletes
+    result.kept_newer_deletes += deletes
 
 
 async def _read_round_sources(
@@ -365,30 +369,24 @@ async def _kept_symbols(
     repo: Any, org: str, ns: str, git_dir: str, sha: str, paths: list[str], gitrepo: Any
 ) -> dict[str, list[dict[str, Any]]]:
     """The live symbols of the kept `paths` whose row holds the file as it is at `sha`, by
-    path, listed in the pack as a written file's are: a later commit wrote that row without
-    changing the file again. A file it did change has none, and none are read when a read
-    fails: the pack counts those files as not listed."""
+    path and in source order, listed in the pack as a written file's are: a later commit
+    wrote that row without changing the file again. A file it did change has none, and none
+    are read when a read fails: the pack counts those files as not listed."""
     if not paths:
         return {}
     try:
-        with own_write_reads():  # the rows `newer_content` read
+        with own_write_reads():  # a heal's rows just written through another replica
             rows = await repo.file_rows_for_paths(org, ns, paths)
-        held = (await gitrepo.blob_ids_at(git_dir, [sha], set(rows)))[sha]
-        same = [p for p, row in rows.items() if row["blob_sha"] and row["blob_sha"] == held.get(p)]
-        live = await repo.live_symbols_for_paths(org, ns, same, "treesitter") if same else {}
+            held = (await gitrepo.blob_ids_at(git_dir, [sha], set(rows)))[sha]
+            same = [p for p, row in rows.items() if row["blob_sha"] == held.get(p)]
+            live = await repo.live_symbols_for_paths(org, ns, same, "treesitter") if same else {}
     except Exception as e:  # noqa: BLE001 — the pack is written all the same, without them
         logger.warning("code_ingest: %s commit %s kept files' symbols unread: %s", ns, sha[:12], e)
         return {}
     return {
         path: [
-            {
-                "qualified_name": s["qualified_name"],
-                "signature": s["signature"],
-                "symbol_id": s["symbol_id"],
-                "path": path,
-                "kind": s["kind"],
-            }
-            for s in sorted(symbols, key=lambda s: s["start_line"])[:20]
+            {key: s[key] for key in _PACK_SYMBOL_KEYS}
+            for s in sorted(symbols, key=lambda s: s["start_line"])[:_PACK_SYMBOLS_PER_FILE]
         ]
         for path, symbols in live.items()
     }
@@ -516,7 +514,7 @@ def _count_file(
     result.edges_new += stats.edges_new
     result.described += stats.described
     # only symbols in files that actually changed matter for the pack
-    changed_symbols.extend(stats.symbol_summaries[:20])
+    changed_symbols.extend(stats.symbol_summaries[:_PACK_SYMBOLS_PER_FILE])
 
 
 async def _refresh_unit_risk(

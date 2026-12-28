@@ -28,6 +28,7 @@ _LIB_HELPER = b"namespace DB {\nint other() { return 1; }\nint helper() { return
 _LIB_OTHERS = b"namespace DB {\nint other() { return 1; }\nint others() { return 3; }\n}\n"
 _CALLER = b"namespace DB {\nint run0() { return helper(); }\n}\n"
 _CALLER_FUTURE = b"namespace DB {\nint run0() { return future(); }\n}\n"
+_CALLER_PLUS = b"namespace DB {\nint run0() { return helper() + 1; }\n}\n"
 
 
 class _Killed(BaseException):
@@ -43,12 +44,12 @@ def _git(work: Path, *args: str) -> str:
     ).stdout.strip()
 
 
-def _commit(work: Path, files: dict[str, bytes]) -> str:
+def _commit(work: Path, files: dict[str, bytes], message: str = "change") -> str:
     for path, body in files.items():
         (work / path).parent.mkdir(parents=True, exist_ok=True)
         (work / path).write_bytes(body)
     _git(work, "add", "-A")
-    _git(work, "commit", "-qm", "change")
+    _git(work, "commit", "-qm", message)
     return _git(work, "rev-parse", "HEAD")
 
 
@@ -358,13 +359,14 @@ async def _lib_rows(repo: Any, cfg: Any) -> list[list[str]]:
 
 
 async def test_the_walk_behind_a_heal_keeps_the_rows_the_heal_wrote(env) -> None:
-    """The heal writes `src/lib.cpp` with `helper` at the branch tip and binds the caller;
-    the walk then reaches an older commit whose `lib.cpp` has no `helper`. It keeps the
-    tip's rows instead of writing that blob over them, so the caller stays bound."""
-    from server.code.app.index import gitrepo, pass_commit
-
+    """The heal writes `src/lib.cpp` with `helper` at the branch tip, and the caller as an
+    older PR left it; the walk then reaches that PR, whose `lib.cpp` has no `helper`. It
+    keeps the tip's rows instead of writing that blob over them, so the caller stays bound,
+    and the PR's pack lists the caller's symbols, which are the PR's own."""
     repo, cfg, work, first = env
-    walked = _commit(work, {"src/lib.cpp": _LIB_OTHERS})
+    walked = _commit(
+        work, {"src/lib.cpp": _LIB_OTHERS, "src/caller0.cpp": _CALLER_PLUS}, "Edit lib (#7)"
+    )
     tip = _commit(work, {"src/lib.cpp": _LIB_HELPER})
 
     assert await _heal(repo, cfg, work) == 0
@@ -376,18 +378,16 @@ async def test_the_walk_behind_a_heal_keeps_the_rows_the_heal_wrote(env) -> None
     landed, result = await _step(repo, cfg, first, walked)
 
     assert landed is True and result.errors == []
-    assert (result.kept_newer_files, result.kept_newer_deletes) == (1, 0)
+    assert (result.kept_newer_files, result.kept_newer_deletes) == (2, 0)
     assert await _lib_rows(repo, cfg) == healed, "no row of the older blob was written"
     assert await _bound(repo, cfg) == (1, []), "the caller of helper stays bound"
     assert await _git_head(repo, cfg) == walked
-    # the pack lists the live symbols of a kept file only where they are the walked blob's
-    paths = ["src/lib.cpp", "src/caller0.cpp"]
-    listed = await pass_commit._kept_symbols(
-        repo, cfg.org, cfg.namespace, cfg.git_dir, walked, paths, gitrepo
-    )
-    assert {p: [s["qualified_name"] for s in symbols] for p, symbols in listed.items()} == {
-        "src/caller0.cpp": ["DB::run0"]
-    }
+    stored = await repo.context_pack(cfg.org, cfg.namespace, 7)
+    # `merge_commit_sha` is a FixedString(40), read as bytes
+    assert stored is not None and stored["merge_commit_sha"] == walked.encode()
+    header = stored["pack"].splitlines()[1]
+    assert header.endswith("symbols touched: 1 · symbols of 1 file not listed")
+    assert "`DB::run0" in stored["pack"]
 
     landed, result = await _step(repo, cfg, walked, tip)  # the commit the heal wrote at
 
