@@ -1809,13 +1809,14 @@ The gate passes on zero violations of these checks:
   file `tests/integration/test_cross_principal_leakage.py` also runs whole against the
   replicated deployments, where a skip fails the gate.
 - **The stores agree.** Under the Postgres authority every Postgres memory head is in
-  ClickHouse at its key, memory id and version on each replica, with its search document;
-  every document head is in ClickHouse at its version; the security mirrors match their
-  heads. Under ClickHouse-only, with one store, replica 2 holds what replica 1 holds of the
-  workload's memory heads, search documents and document heads, so a write lost on the
-  replica no server reads fails the gate too. The gate reads replica 1, then replica 2
-  once it has synced. Workers still run while it reads, so a key the replicas hold
-  differently is read again, up to three reads, and only a difference that stays fails.
+  ClickHouse at its key, memory id and version on each replica, with a search document of
+  its text; every document head is in ClickHouse at its version; the security mirrors
+  match their heads. Under ClickHouse-only, with one store, replica 2 holds what replica 1
+  holds of the workload's memory heads, search documents and document heads, so a write
+  lost on the replica no server reads fails the gate too. The gate reads replica 1, then
+  replica 2 once it has synced. Workers still run while it reads, so a key the stores or
+  the replicas hold differently is read again, up to three reads, and only a difference
+  that stays fails.
 - **No cold scanned read** (`content` only). No search statement on a content shard reads a
   byte of a scanned table (`vector_codes`, `vector_centres`) from the object store, loads a
   mark or a primary index, or misses the mark cache, outside the windows in which its
@@ -1928,15 +1929,15 @@ failover](../operations/backup-and-recovery.md#after-a-postgres-failover)) is ju
 it by hand.
 
 At a rung's volume the oracle cannot read every row, so each check narrows. I1 reads back
-the keys the gate seeded and the writes acknowledged within 60 s of a fault's start or heal,
-and reads by key the Postgres head of each one it does not find, which tells a tombstone
-from a lost write, and the version history of each one it finds above its acknowledged
-version. The ledger keeps only the reads a read check could fault and counts the
-rest. I2 scans only the scopes the erasures covered. For R both stores sum, per org and
-namespace, the first 64 bits of the MD5 of each head's canonical text (Postgres has no
-`cityHash64`), of each live head's key and version against its newest search document with a
-vector, and of each document head, and the keys are compared only in the partitions whose
-sums differ.
+the keys the gate seeded and the writes acknowledged within 60 s of a fault's start or
+heal, and reads by key the Postgres head of each one it does not find, which tells a
+tombstone from a lost write, and the version history of each one it finds above its
+acknowledged version. The ledger keeps only the reads a read check could fault and counts
+the rest. I2 scans only the scopes the erasures covered. For R both stores sum, per org
+and namespace, the first 64 bits of the MD5 of each head's canonical text (Postgres has no
+`cityHash64`), of each live head's key and content hash against its newest search document
+with a vector, and of each document head, and the keys are compared only in the partitions
+whose sums differ.
 
 ## Invariants
 
