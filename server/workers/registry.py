@@ -552,6 +552,12 @@ _WORKERS: tuple[_Worker, ...] = (
         "capture_sweep_interval_seconds",
         runs_under="clickhouse",
     ),
+    # Always on under the Postgres authority: the one walk over the record heads that sends
+    # again each one its projection shows with other label columns than its writer's row.
+    # Once the walk has passed, a pass reads nothing.
+    _Worker(
+        "record_relabel", "server.memory.workers.record_relabel", None, 60, runs_under="postgres"
+    ),
     # Always on: deletes the KeeperMap keys a dead process left behind.
     _Worker(
         "keeper_sweep",
@@ -1720,6 +1726,13 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "copy_rule_runs": _picks(
         "server.memory.store.copy_rules.due", "server.memory.workers.copy_rule_runs._pass"
     ),
+    "record_relabel": _picks(
+        "server.memory.app.records_boot.relabel_page",
+        (
+            "server.memory.app.records_boot.relabel_page",
+            "server.memory.app.records_boot.next_round",
+        ),
+    ),
     "label_upkeep": _picks(
         ("server.memory.store.label_removals.orgs", "server.memory.store.declassify.review_orgs"),
         (
@@ -2222,5 +2235,24 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
     "server.core.pg_mirrors._CLAIM": (
         "no leader write: the mirror sender of whichever serving process holds its table's "
         "lease claims, under a SKIP LOCKED claim and its token"
+    ),
+    "server.memory.store.records_copy.republish": (
+        "(a) `loom reconcile` sends it too; (b) the keys' record locks, under which it sends "
+        "only a head no write replaced since its read"
+    ),
+    "server.core.mode_steps.advance": (
+        "a deposed pass's cursor sets the record relabel back at most: the pages read again "
+        "send only a head whose projection row still differs from its writer's row or its "
+        "stored label"
+    ),
+    "server.core.mode_steps.mark_passed": (
+        "only a pass that read every head and then finds no beat below the record labels "
+        "after the walk started writes it; the beat stays, so a pass after a restart deletes "
+        "the row instead"
+    ),
+    "server.core.mode_steps.forget": (
+        "(a) `loom reconcile` sends it too; a deposed pass's delete starts the record relabel "
+        "again at most, and a deposed cursor written after it is deleted again, since the "
+        "beat that called for the delete stays"
     ),
 }

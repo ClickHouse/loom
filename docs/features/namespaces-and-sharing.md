@@ -249,7 +249,9 @@ then the same call with `preview_sha256=<hash>` in place of `dry_run:=true`. The
 holds a SHA-256 of each email and display name salted by the org, with no secret in it,
 never the address: `namespace.get` and `collection.list` read it back to an administrator
 as a masked hint (`a•••@example.com`) and when each person was added, and as null to
-anyone else. Only an administrator changes it too: the owner completing a first write's
+anyone else, an administrator under an audience that narrows the request included
+([audience-scoped retrieval](../guides/audience-scoped-retrieval.md)), since that
+audience reads the answer too. Only an administrator changes it too: the owner completing a first write's
 registration ([registering a namespace](#registering-a-namespace)), who sets the
 namespace's other settings, is refused 403 `AUTH_INSUFFICIENT` on a call that sends either
 field, its dry run included, before anything is counted. Removing a person does not bring
@@ -439,6 +441,7 @@ answers, as [the attribution opt-out](#attribution-opt-out) shows.
 | `label_person_writes`                                   | Governance | admin     | no      | `label_person_writes=true`                 |
 | `declassify_review`                                     | Governance | admin     | no      | `declassify_review=true`                   |
 | `decision_categories`                                   | Governance | admin     | no      | `decision_categories:='["billing"]'`       |
+| `mine_uploads`                                          | Governance | admin     | no      | `mine_uploads=true`                        |
 
 The five label fields are explained in [labels](../architecture/labels.md#default-label):
 `working_for` needs a default label, `declassify_role` takes `group:<id>` on a collection

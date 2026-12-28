@@ -20,7 +20,7 @@ from server.core.ch_errors import is_passing_state
 from server.core.errors import BACKEND_NOT_NOW
 from server.observability import degradations
 
-_MAX_BODY_CHARS = 6000  # not a setting: bound inspection to a single default retrieval chunk
+MAX_BODY_CHARS = 6000  # not a setting: bound inspection to a single default retrieval chunk
 _MIN_DOC_CHARS = 80  # not a setting: short summaries often repeat across unrelated methods
 
 
@@ -71,7 +71,7 @@ _FORWARD = re.compile(
 def _documented(unit: CodeUnit, name: str) -> tuple[str, str]:
     # A complete indexed function has its documentation before the physical lines.
     # Only trust that prefix when it also occurs as the function's own docstring.
-    if len(unit.body) > _MAX_BODY_CHARS:
+    if len(unit.body) > MAX_BODY_CHARS:
         return "", ""
     lines = unit.body.removesuffix("\n").split("\n")
     start = len(lines) - (unit.end_line - unit.start_line + 1)
@@ -117,7 +117,7 @@ def _pairs(files: list[CodeUnit], terms: frozenset[str]) -> list[tuple[int, int,
     return pairs
 
 
-async def _load(
+async def checked_chunks(
     repo: CodeRepo, org: str, ns: str, model: str, candidates: dict[int, CodeUnit]
 ) -> dict[int, CodeUnit]:
     """Accept one live row per ranked location. Never put indexed bodies on the page."""
@@ -175,7 +175,7 @@ async def delegate_slot(
     else:
         needed = {k: files[k] for i, j, _, _ in pairs for k in (i, j)}
         needed[len(files)] = other
-        units = await _load(repo, org, ns, model, needed)
+        units = await checked_chunks(repo, org, ns, model, needed)
         if not units:
             return None
     for i, j, name, owner in pairs:

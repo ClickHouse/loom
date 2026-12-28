@@ -5066,6 +5066,43 @@ loom call knowledge.source.update namespace=team name=support 'mining:={"daily_b
 loom call knowledge.source.update namespace=team name=support 'mining:={"reset": ["select"], "exclude": [{"facet": "status", "values": ["draft"]}]}'
 ```
 
+#### Mining uploads
+
+A namespace or a collection whose `mine_uploads` is on also mines its uploads: the
+documents no source wrote, those with no `source:` tag, such as a file ingested with
+`knowledge.ingest` or an [uploaded meeting transcript](../guides/transcript-uploads.md).
+A document the code index wrote from a repository's Markdown file, or a live source's
+schema card, carries no such tag either and is no upload. The worker mines the uploads as
+one more source of the namespace, which no registry row holds: the pass's scan of the
+namespace matches each upload to it, turning the switch on backfills the namespace's live
+uploads, and they are mined under their own lease with the deployment's quiet period
+(`knowledge_mining_quiet_period_seconds`) and daily budget
+(`knowledge_source_mining_daily_budget_usd`). An upload that records no source revision
+is mined at the hash of its title and text, which the model reads: a new text or title of
+it is mined again, and a change of its tags, a rechunk, a reindex or the same file
+ingested again is not. A machine-authored upload, such as an agent's, is never mined. The
+decisions are written to the namespace as a source's are, and a meeting transcript's
+cite the turn of each quote and its offset into the recording, as a synced meeting's do.
+The uploads' calls book in `cost.summary` grouped by `source` to an id the server derives
+from the org and the namespace, named `Uploaded files in <namespace>`, the name Health's
+**Decision mining spend** shows. Turning the switch off stops the worker before the
+uploads' next document and deletes nothing.
+
+The switch takes effect only on a deployment that runs the `decision_mining` worker, which
+runs with the sync worker (`LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED=true`, off by default). A
+deployment with no source still needs that setting on for its uploads to be mined; with it
+off, the switch is stored and served, and nothing is mined.
+
+An admin sets the switch on a namespace with `namespace.register` and on a collection with
+`collection.settings_set`; `namespace.get` and `collection.list` read it back, and the
+settings dialog's Governance tab edits it as **Mine uploads** ([dashboard](dashboard.md)).
+A write that sets it is refused with 503 `rollout_incomplete` until every live server runs
+the build that keeps it:
+
+```bash
+loom call collection.settings_set org=acme namespace=col-meetings mine_uploads=true
+```
+
 #### A conversation's decisions
 
 A meeting transcript, a Slack thread or channel day, an issue thread and an email thread
@@ -11522,6 +11559,8 @@ source's](#a-recording-source) transcript, one section per five minutes and a pa
 per speaker turn, and the job writes the transcript's turn map beside it, so a search hit,
 `knowledge.get` and `context.pack` name who spoke and when as they do for a synced
 meeting. A `.vtt` upload reads exactly as the same file synced from the meeting store.
+A namespace whose `mine_uploads` is on mines it for decisions with no other step
+([mining uploads](#mining-uploads)).
 
 Words the vendor scored below `LOOM_KNOWLEDGE_TRANSCRIPT_LOW_CONFIDENCE` (0.6) are
 reported beside the text, never changed in it: a hit's `discussion.low_confidence_spans`

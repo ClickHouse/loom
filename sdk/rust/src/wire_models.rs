@@ -3221,6 +3221,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("dry_run", ""),
             ("facet_person_grouping", ""),
             ("label_person_writes", "label_person_writes"),
+            ("mine_uploads", ""),
             ("recall_per_item", "recall_per_item"),
             ("working_for", ""),
         ],
@@ -3329,6 +3330,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("label_person_writes", "label_person_writes"),
             ("link_suggestions", ""),
             ("memory_protection", "memory_protection"),
+            ("mine_uploads", ""),
             ("writer_proposals", "writer_proposals"),
             ("preferred_namespaces", ""),
             ("protected_prefixes", "document_rules"),
@@ -40638,6 +40640,8 @@ pub struct CollectionEntry {
     pub archived_down_rank_factor: Option<f64>,
     #[serde(default = "default_collection_entry_decision_categories")]
     pub decision_categories: Option<Vec<String>>,
+    #[serde(default = "default_collection_entry_mine_uploads")]
+    pub mine_uploads: Option<bool>,
     #[serde(default = "default_collection_entry_assistant_default_namespaces")]
     pub assistant_default_namespaces: Vec<String>,
     #[serde(default = "default_collection_entry_attribution_opt_out")]
@@ -40957,6 +40961,8 @@ pub struct CollectionSettingsSetOutput {
     pub archived_down_rank_factor: Option<f64>,
     #[serde(default = "default_collection_settings_set_output_decision_categories")]
     pub decision_categories: Vec<String>,
+    #[serde(default = "default_collection_settings_set_output_mine_uploads")]
+    pub mine_uploads: bool,
     #[serde(default = "default_collection_settings_set_output_attribution_preview")]
     pub attribution_preview: Option<AttributionPreview>,
     #[serde(default = "default_collection_settings_set_output_label_person_writes")]
@@ -41050,6 +41056,12 @@ pub struct CollectionSettingsSetInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub mine_uploads: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub assistant_default_namespaces: Option<Option<Vec<String>>>,
     #[serde(
         default,
@@ -41138,6 +41150,7 @@ impl CollectionSettingsSetInput {
             preferred_namespaces: None,
             archived_down_rank_factor: None,
             decision_categories: None,
+            mine_uploads: None,
             assistant_default_namespaces: None,
             attribution_opt_out_add: None,
             attribution_opt_out_remove: None,
@@ -41201,6 +41214,14 @@ impl CollectionSettingsSetInput {
     }
     pub fn decision_categories_null(mut self) -> Self {
         self.decision_categories = Some(None);
+        self
+    }
+    pub fn mine_uploads(mut self, mine_uploads: bool) -> Self {
+        self.mine_uploads = Some(Some(mine_uploads));
+        self
+    }
+    pub fn mine_uploads_null(mut self) -> Self {
+        self.mine_uploads = Some(None);
         self
     }
     pub fn assistant_default_namespaces(
@@ -130155,6 +130176,8 @@ pub struct NamespaceGetOutput {
     pub archived_down_rank_factor: Option<f64>,
     #[serde(default = "default_namespace_get_output_decision_categories")]
     pub decision_categories: Option<Vec<String>>,
+    #[serde(default = "default_namespace_get_output_mine_uploads")]
+    pub mine_uploads: Option<bool>,
     #[serde(default = "default_namespace_get_output_assistant_default_namespaces")]
     pub assistant_default_namespaces: Option<Vec<String>>,
     #[serde(default = "default_namespace_get_output_assistant_max_namespaces")]
@@ -134381,6 +134404,12 @@ pub struct NamespaceRegisterInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub mine_uploads: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub assistant_default_namespaces: Option<Option<Vec<String>>>,
     #[serde(
         default,
@@ -134496,6 +134525,7 @@ impl NamespaceRegisterInput {
             preferred_namespaces: None,
             archived_down_rank_factor: None,
             decision_categories: None,
+            mine_uploads: None,
             assistant_default_namespaces: None,
             attribution_opt_out_add: None,
             attribution_opt_out_remove: None,
@@ -134915,6 +134945,14 @@ impl NamespaceRegisterInput {
     }
     pub fn decision_categories_null(mut self) -> Self {
         self.decision_categories = Some(None);
+        self
+    }
+    pub fn mine_uploads(mut self, mine_uploads: bool) -> Self {
+        self.mine_uploads = Some(Some(mine_uploads));
+        self
+    }
+    pub fn mine_uploads_null(mut self) -> Self {
+        self.mine_uploads = Some(None);
         self
     }
     pub fn assistant_default_namespaces(
@@ -177182,6 +177220,9 @@ fn default_collection_entry_archived_down_rank_factor() -> Option<f64> {
 fn default_collection_entry_decision_categories() -> Option<Vec<String>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_collection_entry_mine_uploads() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_collection_entry_assistant_default_namespaces() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -177235,6 +177276,9 @@ fn default_collection_settings_set_output_archived_down_rank_factor() -> Option<
 }
 fn default_collection_settings_set_output_decision_categories() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_collection_settings_set_output_mine_uploads() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_attribution_preview_held() -> Integer {
     serde_json::from_str("0").expect("schema default")
@@ -191505,6 +191549,9 @@ fn default_namespace_get_output_archived_down_rank_factor() -> Option<f64> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_get_output_decision_categories() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_get_output_mine_uploads() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_get_output_assistant_default_namespaces() -> Option<Vec<String>> {

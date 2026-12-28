@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from server.auth import namespace_labels, namespace_rows, sharing
+from server.auth import namespace_labels, namespace_rows, reach, sharing
 from server.auth.authz import check_authorized
 from server.auth.context import current_auth
 from server.auth.fail_closed import noting_failures
@@ -48,6 +48,7 @@ from server.identity.app import (
     namespace_lifecycle,
     per_item_limits,
     registration,
+    upload_mining,
 )
 from server.identity.app.namespace import (
     delete_namespace,
@@ -458,7 +459,13 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
     else:
         roles = await sharing.roles(auth, input.org, page)
     authorized = [ns for ns in page if roles.get(ns) is not None]
-    administered = [ns for ns in authorized if (r := roles.get(ns)) is not None and r >= Role.ADMIN]
+    # As `namespace.get` serves them: an audience that narrows the request holds no admin's
+    # role, so it reads no opt-out list and each default set filtered.
+    administered = (
+        []
+        if reach.narrowed()
+        else [ns for ns in authorized if (r := roles.get(ns)) is not None and r >= Role.ADMIN]
+    )
     titles, counts, in_sessions, rules, page_settings, nested = await asyncio.gather(
         _titles(input.org, authorized),
         document_counts(input.org, authorized) if input.include_document_counts else _none(),
@@ -541,19 +548,20 @@ async def _page_rules(org: str, namespaces: list[str]) -> dict[str, DocumentRule
 
 
 # The directory columns of a page's settings: the archive, the person grouping, the
-# decision categories and the per-item limits.
+# decision categories, upload mining and the per-item limits.
 _PAGE_SETTINGS = (
     *namespaces_repo.LIFECYCLE_COLUMNS,
     "facet_person_grouping",
     decision_categories.FIELD,
+    upload_mining.FIELD,
     *LIMIT_NAMES,
 )
 
 
 async def _page_settings(org: str, namespaces: list[str]) -> dict[str, dict[str, Any]]:
-    """The archive, the person grouping, the decision categories and the per-item limits
-    of each of the page's collections, as the caller is served them, from one directory
-    read; none when the read fails, noted: a list answers without them."""
+    """The archive, the person grouping, the decision categories, upload mining and the
+    per-item limits of each of the page's collections, as the caller is served them, from
+    one directory read; none when the read fails, noted: a list answers without them."""
     try:
         with own_write_reads():  # settings set on another replica a moment ago
             rows = await namespaces_repo.directory_columns(org, namespaces, _PAGE_SETTINGS)
@@ -567,6 +575,7 @@ async def _page_settings(org: str, namespaces: list[str]) -> dict[str, dict[str,
             **lifecycle,
             "facet_person_grouping": facet_grouping.policy_of(rows[ns]),
             **decision_categories.stored(rows[ns]),
+            **upload_mining.stored(rows[ns]),
             **per_item_limits.stored_of(rows[ns]),
         }
         for ns, lifecycle in lifecycles.items()

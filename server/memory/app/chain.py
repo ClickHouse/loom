@@ -214,7 +214,7 @@ async def handle_memory_chain(input: MemoryChainInput) -> MemoryChainOutput:
             if h.key not in placed or h.hop < placed[h.key].hop:
                 placed[h.key] = h
     keys = [seed, *sorted(placed, key=lambda k: (placed[k].hop, k))]
-    rows = {k: _newest(heads[k].values()) for k in keys}
+    rows = {k: _shown_rows(heads[k].values()) for k in keys}
 
     async def decision() -> DecisionRow | None:
         if any(h.memory_type == "decision" for h in rows[seed]):
@@ -364,7 +364,7 @@ async def _decision_leg(
     for ns, of_ns in zip(wanted, read, strict=True):
         for h in of_ns:
             at.setdefault((ns, h.memory_key), []).append(h)
-    decided = {e.node: _newest(at.get((e.namespace, e.memory_key), ())) for e in ends}
+    decided = {e.node: _shown_rows(at.get((e.namespace, e.memory_key), ())) for e in ends}
     by_ns: dict[str, dict[str, list[KindHead]]] = defaultdict(dict)
     for e in ends:
         if not e.version_id and decided[e.node]:
@@ -416,7 +416,7 @@ def _linked(name: str, rows: Collection[KindHead]) -> chain_text.NodeFacts:
     """`_named` of a decision a lineage link joins: its mined row, which holds the link,
     else its newest row."""
     mined = next((h for h in rows if _mined(h)), None)
-    return _named(name, mined or _newest(rows)[0])
+    return _named(name, mined or _shown_rows(rows)[0])
 
 
 def _version_row(head: KindHead, end: ChainEnd) -> ChainRow:
@@ -500,9 +500,13 @@ def _leg_edges(
     return out
 
 
-def _newest(heads: Iterable[KindHead]) -> list[KindHead]:
-    """A node's rows as an answer shows them: newest first, at most ROWS_SHOWN."""
-    return sorted(heads, key=lambda h: (h.created_at, h.memory_id), reverse=True)[:ROWS_SHOWN]
+def _shown_rows(heads: Iterable[KindHead]) -> list[KindHead]:
+    """A node's rows as an answer shows them: newest first, at most ROWS_SHOWN. A mined
+    row older than those takes the last place, since a decision link's sentence names its
+    end by that row (`_linked`) and must name a row its node shows."""
+    ordered = sorted(heads, key=lambda h: (h.created_at, h.memory_id), reverse=True)
+    mined = next((h for h in ordered[ROWS_SHOWN:] if _mined(h)), None)
+    return ordered[:ROWS_SHOWN] if mined is None else [*ordered[: ROWS_SHOWN - 1], mined]
 
 
 class _Facts(NamedTuple):
