@@ -1693,6 +1693,7 @@ describe("Health → Sources → Duplicates", () => {
           status: 422,
           code: "VALIDATION_FAILED",
           message: "rows: unknown value",
+          detail: { code: "VALIDATION_FAILED", errors: [{ loc: ["rows"] }] },
         });
       },
     );
@@ -1702,6 +1703,29 @@ describe("Health → Sources → Duplicates", () => {
     await waitFor(() => expect(orgCalls("duplicates")).toHaveLength(1));
     expect(screen.queryByRole("table", { name: "Duplicates" })).toBeNull();
     expect(screen.queryByText("Duplicates")).toBeNull();
+  });
+
+  // Fails when a 422 that names no `rows` value, which an older server's refusal names,
+  // hides the Duplicates table rather than showing its error.
+  it("shows another refusal of the duplicates read as the table's error", async () => {
+    asOrgAdmin();
+    answer(
+      () => page({ sources: [synced()] }),
+      undefined,
+      () => {
+        throw new ApiError({
+          status: 422,
+          code: "VALIDATION_FAILED",
+          message: "page_size: too large",
+          detail: { code: "VALIDATION_FAILED", errors: [{ loc: ["page_size"] }] },
+        });
+      },
+    );
+    render(<HealthSources />);
+    await syncedTable();
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Couldn't load duplicates");
+    expect(screen.getByText("Duplicates")).toBeTruthy();
   });
 
   it("shows a collection admin no Duplicates table", async () => {

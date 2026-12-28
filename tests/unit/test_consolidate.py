@@ -1,8 +1,9 @@
 """knowledge.source.consolidate over fakes of its reads and writes: what a dry run lists
 (who loses reach and who is named, the grants that keep it, the items only a retiring copy
 holds and who is told their names, the rows carrying a copy no survivor's stands in for),
-the hash a confirm needs, what a confirm does for each outcome and that a confirm sent
-again after a crash redoes nothing a step finished, the refusals of a registration
+the hash a confirm needs and the outcomes it covers, what a confirm reads before its hash
+matches and under the tenant's lease, what a confirm does for each outcome and that a
+confirm sent again after a crash redoes nothing a step finished, the refusals of a registration
 Duplicates does not list, of an extension that cannot be made, of copies that cannot be
 found and of labelled rows no label entry can carry over, and the readiness rule that
 blocks a survivor."""
@@ -55,6 +56,7 @@ TEAM = "col-team"
 OPS = "col-ops"
 MIRROR = "acl-team"
 TENANT = "notion:ws1"
+TEAM_COPIES = f"source:wiki@{TEAM}"  # the retiring registration's copies, collection-wide
 
 
 def _clocks(at: datetime | None, state: str = "current") -> str:
@@ -116,6 +118,9 @@ class World:
     removed: list[str] = field(default_factory=list)
     updated: list[list[dict[str, Any]]] = field(default_factory=list)
     kept: list[tuple[str, str]] = field(default_factory=list)
+    # (read, copy set) of each read of the copies, the item check, the labelled rows and
+    # the decision tally, in order
+    reads: list[tuple[str, str]] = field(default_factory=list)
     grant_reads: int = 0
     person: bool = True
     marked: bool = True
@@ -148,14 +153,17 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         return {ns: w.homes.get(ns, MIRROR) for ns in namespaces if w.homes.get(ns, MIRROR)}
 
     async def held_items(org: str, cs: documents.CopySet, **_: Any) -> int:
+        w.reads.append(("held_items", tag(cs)))
         return len(w.held.get(tag(cs), set()))
 
     async def shared_items(org: str, own: documents.CopySet, other: documents.CopySet) -> int:
+        w.reads += [("shared_items", tag(own)), ("shared_items", tag(other))]
         return len(w.held.get(tag(own), set()) & w.held.get(tag(other), set()))
 
     async def item_addresses(
         org: str, own: documents.CopySet, other: documents.CopySet, *, after: str, limit: int
     ) -> documents.AddressPage:
+        w.reads.append(("item_addresses", tag(own)))
         mine, theirs = w.held.get(tag(own), set()), w.held.get(tag(other), set())
         stored = sorted(u for u in (a + own.suffix for a in mine) if u > after)[:limit]
         page = documents.AddressPage([], [], stored[-1] if len(stored) == limit else "")
@@ -164,6 +172,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         return page
 
     async def source_decisions(org: str, ns: str, name: str) -> decision_lineage.SourceTally:
+        w.reads.append(("source_decisions", ""))
         return decision_lineage.SourceTally(unfrozen=2, frozen=1)
 
     async def readers_in(
@@ -206,9 +215,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         return {(nss[0], ids[0]): (datetime.now(UTC), w.clocks)} if w.clocks else {}
 
     async def check(org: str, items: list[ItemRef]) -> ItemsChecked:
+        w.reads.append(("check", ""))
         return ItemsChecked(frozenset(i for i in items if i.source_uri in w.admitted))
 
     async def rows_carrying_items(org: str, items: Any, limit: int) -> tuple[int, bool]:
+        w.reads.append(("rows_carrying_items", ""))
         return len([i for i in items if i.source_uri in w.labelled]), False
 
     async def row_in_scope(org: str, ns: str, role: Any = None, **_: Any) -> bool:
@@ -455,9 +466,50 @@ def test_per_item_copies_on_a_request_that_reads_no_mirror_are_refused(world: Wo
 
 
 def test_a_confirm_needs_the_dry_runs_hash(world: World) -> None:
+    """Fails when a confirm without the dry run's hash reads any copies before it is
+    refused, or one with a stale hash reads more than the counts its hash covers."""
     assert _refused(dry_run=False).extra["reason"] == "preview_required"
+    assert world.reads == []
     assert _refused(dry_run=False, preview_sha256="0" * 64).extra["reason"] == "preview_changed"
+    assert {read for read, _ in world.reads} == {"held_items", "shared_items"}
     assert world.journal == [] and world.removed == []
+
+
+def test_an_outcome_changed_since_the_dry_run_asks_for_a_new_one(world: World) -> None:
+    """Fails when a confirm retires a registration its dry run showed as extended, whose
+    readers that dry run left out, once the survivor's listing holds its items: the
+    outcome is in the hash, so the confirm answers preview_changed and removes nothing."""
+    p1, p2 = {"type": "page", "id": "p1"}, {"type": "page", "id": "p2"}
+    world.rows[(SURVIVOR, "wiki")] = replace(world.rows[(SURVIVOR, "wiki")], items=[p1])
+    world.rows[(TEAM, "wiki")] = replace(world.rows[(TEAM, "wiki")], items=[p1, p2])
+    dry = _call(extend=True)
+    assert dry.retiring[0].outcome == "extend" and dry.losing_reach == []
+    world.held[f"source:wiki@{SURVIVOR}"].add("v1")  # the survivor's next listing holds it
+    refused = _refused(dry_run=False, preview_sha256=dry.preview_sha256, extend=True)
+    assert refused.extra["reason"] == "preview_changed"
+    assert world.journal == [] and world.removed == [] and world.updated == []
+    again = _call(extend=True)
+    assert again.retiring[0].outcome == "retire" and again.losing_reach == ["person:bo"]
+
+
+def test_a_confirm_that_waited_on_another_skips_what_that_one_retired(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a confirm reads its registrations before it holds the tenant's lease: one
+    that waited while another confirm retired a registration removes it a second time and
+    records the steps again."""
+    sent = _call().preview_sha256
+
+    @contextlib.asynccontextmanager
+    async def after_another(name: str, **_: Any) -> AsyncIterator[None]:
+        # The confirm that held the lease first retired the registration meanwhile.
+        world.rows[(TEAM, "wiki")] = replace(world.rows[(TEAM, "wiki")], active=False)
+        yield
+
+    monkeypatch.setattr(leases, "cluster_lease", after_another)
+    out = _call(dry_run=False, preview_sha256=sent)
+    assert [r.done for r in out.retiring] == [True]
+    assert world.removed == [] and world.journal == []
 
 
 def test_a_confirm_from_no_person_is_refused(world: World) -> None:
@@ -642,13 +694,21 @@ def test_a_registration_duplicates_does_not_list_is_refused(world: World) -> Non
     assert _refused().extra["reason"] == "not_central"
 
 
+def _retiring_copies_read(world: World) -> bool:
+    """Whether any read reached the retiring registration's copies."""
+    return any(copies == TEAM_COPIES for _, copies in world.reads)
+
+
 def test_more_than_one_copy_per_item_blocks_the_survivor(world: World) -> None:
+    """Fails when a survivor whose items are stored more than the bound times per item is
+    taken, or is refused only after the retiring registration's copies are read."""
     world.others = [_src("other", "wiki")]
     world.held["source:wiki@other"] = {"u1"}
     refused = _refused()
     assert refused.code == "PRECONDITION_FAILED"
     assert refused.extra["reason"] == "consolidation_blocked"
     assert refused.extra["measure"] == "copies_per_item"
+    assert not _retiring_copies_read(world)
     world.others = [_src("other", "wiki", duplicate_reason="segmentation")]
     assert _call().dry_run  # a kept registration with its reason is reported apart
 
@@ -673,6 +733,7 @@ def test_a_permission_lag_past_its_bound_for_a_week_blocks_the_survivor(world: W
     _per_item(world, SURVIVOR)
     world.clocks = _clocks(datetime.now(UTC) - timedelta(days=9), "withheld")
     assert _refused().extra["measure"] == "permission_lag"
+    assert not _retiring_copies_read(world)  # the readiness is checked first
 
 
 def test_a_permission_clock_not_known_blocks_a_per_item_survivor(world: World) -> None:

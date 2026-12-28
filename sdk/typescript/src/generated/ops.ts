@@ -14935,7 +14935,7 @@ export interface KnowledgeSourceConsolidateInput {
   dry_run?: boolean;
   /** The confirm: the dry run's preview_sha256 for the same values. */
   preview_sha256?: string;
-  /** Add the entries of each retiring registration's item list that the survivor's lacks, for each that holds items the survivor does not; that registration is retir */
+  /** Add the entries of each retiring registration's item list that the survivor's lacks, for each that holds items the survivor does not, and leave it in place; 422 */
   extend?: boolean;
   /** Keep each retiring registration that holds items the survivor does not, with this reason as its duplicate_reason; it stays in Duplicates. */
   keep_reason?: string;

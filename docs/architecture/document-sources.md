@@ -3337,7 +3337,7 @@ a request marked as reading one, as private work.
 
 The dry run reads the following, with the live grants on every lineage named read once.
 The confirm reads again under the lease what it decides on, never who loses reach or the
-offers:
+offers, and reads the item names, labelled rows and decisions only once its hash matches:
 
 - who loses reach: the people `collection_readers` counts on the namespace of each
   registration the confirm retires and not on the survivor's; while `everyone` reads such a
@@ -3377,22 +3377,29 @@ read collection-wide refuses `labels_not_repointable` (409) while a labelled or 
 carries its copy of an item the survivor holds too (`_require_repointable`): retiring it
 would serve the row to nobody, where the readers of its namespace who read the survivor
 should keep it. The dry run reads the first page of its copies; the confirm reads every
-page before it changes anything. A registration kept with `keep_reason`, or extended,
-stays, and its rows with it.
+page once its hash matches, before it changes anything. A registration kept with
+`keep_reason`, or extended, stays, and its rows with it.
 
-`preview_sha256` covers the registrations by id, `extend`, `keep_reason` and the live
-grants on every lineage named, never a count. `extend` adds the entries of a retiring
+`preview_sha256` covers the registrations by id with the `outcome` of each, `extend`,
+`keep_reason` and the live grants on every lineage named, never a count. An outcome that
+changed since the dry run answers `preview_changed`, as an extended registration's does
+once the survivor's next listing holds its items and it retires, so a new dry run lists
+its readers before any confirm removes it. `extend` adds the entries of a retiring
 registration's item list that the survivor's lacks; where the survivor reads no item list,
 or its list names every entry already, it adds nothing and refuses `not_extendable` (422),
 since only the survivor's selection and its next listing decide whether it takes those
 items. A confirm takes a survivor's list that names every entry as the extension in place,
 as a confirm sent again after its `extend` step ran finds it: it records the step under
 the same id and adds nothing. The confirm is a person's act over HTTP
-(`document_rules.require_person("consolidation")`); it runs under the cluster lease of
-the org and tenant, checks the survivor's readiness and the hash, then for each retiring
-registration records each step before running it as a `source_consolidation` evidence
-record (`governance_journal.EVIDENCE_KINDS`, which `loom reconcile` reads and never makes
-again), with a record id every attempt at the same confirm shares
+(`document_rules.require_person("consolidation")`), and one without a hash is refused
+before any read (`preview_required`). It runs under the cluster lease of the org and
+tenant and reads the registrations inside it, so a confirm that waited on another finds
+what that one retired as retired. It checks the survivor's readiness, reads each retiring
+registration's counts, checks the hash, and only then reads the rest of what the dry run
+shows and every page of the labels check. Then for each retiring registration it records
+each step before running it as a `source_consolidation` evidence record
+(`governance_journal.EVIDENCE_KINDS`, which `loom reconcile` reads and never makes again),
+with a record id every attempt at the same confirm shares
 (`governance_journal.evidence_change`). Only the reads of copies in a mirror run as
 private work, on a request marked as reading one, which keeps its logs and metrics
 private; the steps' writes run outside it and keep their traces.
@@ -3416,8 +3423,9 @@ private; the steps' writes run outside it and keep their traces.
   derived-record rule to the rest.
 
 Each step is idempotent, so a confirm sent again after a failure repeats none a previous
-attempt finished: it skips a registration already retired, writes no edge, label entry or
-item list entry twice and no second record. Links name an item's upstream address, which
+attempt finished: it skips a registration already retired, by it or by another confirm it
+waited on, and writes no edge, label entry or item list entry twice and no second record.
+Links name an item's upstream address, which
 the survivor's copy shares, so none is rewritten. A busy tenant lease answers
 `OVERLOADED`; a lease a step takes past it answers as that step does.
 

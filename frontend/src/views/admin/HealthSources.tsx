@@ -27,6 +27,7 @@ import { useVisiblePoll } from "../../lib/hooks";
 import {
   kindLabel,
   laggingLine,
+  pathWord,
   rateWords,
   statusBadge,
   syncBadge,
@@ -40,11 +41,11 @@ import {
   type SyncProbe,
 } from "../../lib/knowledgeSources";
 import { breakerLine } from "../../lib/liveSources";
+import { refusedField } from "../../lib/notApplied";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { hasOrgAdminClaim, hasPlatformAdminClaim } from "../../lib/role";
 import { progressWords } from "../../lib/sourceColumns";
 import {
-  accessWords,
   breakerCell,
   DETAIL_CUT,
   DUPLICATE_COLUMNS,
@@ -356,9 +357,10 @@ function OrgSources({ org, onRefused }: { org: string; onRefused: () => void }) 
 }
 
 /** Whether a read of `rows` failed as a server a release behind refuses a value of `rows` it
- *  does not know: the table it fills is one that server does not serve. */
+ *  does not know, a 422 naming the field: the table it fills is one that server does not
+ *  serve. Any other 422 is the table's error. */
 function olderRows(rows: OrgSourcesRequest["rows"], e: unknown): boolean {
-  return rows === "duplicates" && e instanceof ApiError && e.status === 422;
+  return rows === "duplicates" && refusedField(e, ["rows"]) === "rows";
 }
 
 const fromOrgRow = (r: OrgSourcePage["sources"][number]): SyncedRow => ({
@@ -953,7 +955,7 @@ function DuplicatesTable({
           { label: mono(r.namespace) },
           { label: <span className="text-xs">{r.name}</span> },
           { label: <span className="text-xs">{kindLabel(r.kind)}</span> },
-          { label: <span className="text-xs">{accessWords(r.access)}</span> },
+          { label: <span className="text-xs">{pathWord(r)}</span> },
           { label: <span className="text-xs">{othersWords(r.others, r.hidden)}</span>, overflowMode: "wrap" },
           { label: <span className="text-xs">{r.duplicate_reason || ABSENT}</span>, overflowMode: "wrap" },
           {

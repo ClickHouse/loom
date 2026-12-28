@@ -4554,8 +4554,9 @@ and a registration Duplicates does not list is refused (422, `not_central` or
   whether `extend` can add its items (`extendable`), and what the confirm does with it
   (`outcome`);
 - `preview_sha256`: the confirm sends it back with `dry_run: false`. It covers the
-  registrations, `extend`, `keep_reason` and the live grants on every lineage named, so
-  a grant confirmed since asks for a new dry run (`preview_changed`).
+  registrations with the `outcome` of each, `extend`, `keep_reason` and the live grants on
+  every lineage named, so a grant confirmed since, or an outcome that changed, asks for a
+  new dry run (`preview_changed`).
 
 A registration that holds items the survivor does not is retired with them unless the
 call sends `extend: true`, which adds the entries of its item list the survivor's lacks
@@ -4565,7 +4566,9 @@ survivor reads no item list, or its list names every entry already, `extend` add
 nothing and the call answers `BAD_CONFIG` (422, `reason: not_extendable`): the survivor's
 selection and next listing decide whether it takes those items. A confirm sent again after
 its extension ran finds the survivor's list naming every entry, takes that as the
-extension in place and adds nothing. The confirm records each step before it runs, and
+extension in place and adds nothing. Once the survivor's next listing holds the extended
+registration's items, its outcome is `retire` and the old hash answers `preview_changed`:
+the new dry run lists its readers before a confirm retires it. The confirm records each step before it runs, and
 each step is idempotent, so one sent again after a failure repeats none a previous attempt
 finished. It answers `done` per registration, and lists
 no one losing reach: that is the dry run's to say.

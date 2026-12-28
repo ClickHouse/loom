@@ -6279,12 +6279,8 @@ class KnowledgeSourceConsolidateInput(BaseModel):
     extend: bool = Field(
         False,
         description="Add the entries of each retiring registration's item list that the "
-        "survivor's lacks, for each that holds items the survivor does not; that "
-        "registration is retired by a consolidation after the survivor's next listing holds "
-        "them. 422 not_extendable when the survivor reads no item list or already lists "
-        "every entry of such a registration's, but in a confirm, which takes such a list as "
-        "the extension in place, as a confirm sent again after a failure finds it, and adds "
-        "nothing.",
+        "survivor's lacks, for each that holds items the survivor does not, and leave it in "
+        "place; 422 not_extendable where none can be added.",
     )
     keep_reason: _Reason = Field(
         "",

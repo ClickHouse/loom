@@ -24,25 +24,29 @@ Duplicates lists (`source_covering.duplicable`). The dry run answers, under one
   rows carrying a per-item copy of one of those, which a retirement leaves served to
   nobody, and the decisions mined from its copies.
 
-The lineage grants are read once per plan, and the hash covers the registrations, the
-options and those grants, never a count. Reads of a registration's copies held in a mirror
-run on a request marked as reading one, as private work; the writes run outside it. A
-confirm is a person's act over HTTP (`document_rules.require_person`). It reads the
-survivor's readiness and the retiring registrations again, never who loses reach, under
-one cluster lease per tenant, and records each step before it runs it as a
-`source_consolidation` evidence record, with a record id the same for every attempt. A
-confirm sent again after a failure repeats no step, since each is idempotent: an edge or
-a label already re-pointed is left as it is, an extension in place adds nothing, and a
-retired registration is skipped. For each retiring registration it keeps the
-registration with `keep_reason` as its duplicate reason, or extends the survivor's item
-list with the entries of its list the survivor's lacks and leaves it until the survivor's
-next listing holds its items (`extend`), or retires it. Retiring maps each item both hold
-to the survivor's copy, page by page: the decisions citing a collection-wide retiring copy
-gain an edge at the survivor's copy whose pass names the consolidation
-(`decision_lineage.repoint_edges`; a copy in a mirror is never mined, so no decision cites
-one), and per-item label entries name the survivor's copy where both are per item
-(`labels.repoint_items`), until no live row carries a retiring copy the re-point moves
-(`labels.repoint_left`). Then the registration is removed with its copies
+The lineage grants are read once per plan, and the hash covers the registrations with
+the outcome of each, the options and those grants, never a count: a registration whose
+outcome changed since the dry run, as an extended one retires once the survivor holds its
+items, asks for a new dry run, which lists its readers. Reads of a registration's copies
+held in a mirror run on a request marked as reading one, as private work; the writes run
+outside it. A confirm is a person's act over HTTP (`document_rules.require_person`), and
+one without a hash is refused before any read. Under one cluster lease per tenant it
+reads the registrations, the survivor's readiness and each retiring registration's counts
+again, never who loses reach, checks the hash, and only then reads the rest of what the
+dry run shows. It records each step before it runs it as a `source_consolidation`
+evidence record, with a record id the same for every attempt. A confirm sent again after
+a failure repeats no step, since each is idempotent: an edge or a label already
+re-pointed is left as it is, an extension in place adds nothing, and a registration
+already retired, by it or by another confirm it waited on, is skipped. It keeps each
+retiring registration with `keep_reason` as its duplicate reason, or extends the
+survivor's item list with the entries of its list the survivor's lacks and leaves it until
+the survivor's next listing holds its items (`extend`), or retires it. Retiring maps each
+item both hold to the survivor's copy, page by page: the decisions citing a
+collection-wide retiring copy gain an edge at the survivor's copy whose pass names the
+consolidation (`decision_lineage.repoint_edges`; a copy in a mirror is never mined, so no
+decision cites one), and per-item label entries name the survivor's copy where both are
+per item (`labels.repoint_items`), until no live row carries a retiring copy the re-point
+moves (`labels.repoint_left`). Then the registration is removed with its copies
 (`sources.handle_knowledge_source_remove`), which records its own removal and whose
 cascade keeps each decision citing a live copy elsewhere and applies the derived-record
 rule to the rest. A label entry naming an item only the retiring copy holds is then served
@@ -128,6 +132,11 @@ from server.operations.base import Role, grant_rank
 OP: Final = "knowledge.source.consolidate"
 # An evidence kind (`governance_journal.EVIDENCE_KINDS`): a restore never makes it again.
 JOURNAL_KIND: Final = "source_consolidation"
+# What a confirm sent without its dry run's hash is told.
+_PREVIEW_NEEDED: Final = (
+    "a consolidation needs the preview_sha256 of its dry run "
+    "(knowledge.source.consolidate with dry_run=true)"
+)
 # Not settings: the readiness a survivor shows before it takes the tenant's copies, how
 # many times its items are stored across the tenant's registrations kept without a
 # reason, and how far past its bound its permission clock runs.
@@ -135,7 +144,7 @@ COPIES_PER_ITEM_MAX: Final = 1.05
 LAG_MISSED_S: Final = 7 * 86_400
 # not a setting: the copies one page of the confirm's map reads
 _PAGE: Final = 1000
-# not a setting: the first page of a retiring registration's copies a dry run reads, split
+# not a setting: the first page of a retiring registration's copies `_shown` reads, split
 # by whether the survivor holds each item: it names those only it holds, counts their
 # labelled rows, and checks the labelled rows of the shared ones (`_require_repointable`)
 _DRY_RUN_PAGE: Final = 2000
@@ -158,6 +167,9 @@ class _Retiring:
     view: ConsolidateRetiring
     # The entries of its item list the survivor's lacks: what `extend` adds.
     added: list[dict[str, object]]
+    # Retired with per-item copies of items a collection-wide survivor holds, which no
+    # label entry can name there (`_require_repointable`).
+    stranded: bool = False
 
 
 @dataclass(frozen=True)
@@ -204,34 +216,45 @@ async def handle_knowledge_source_consolidate(
     if input.extend and input.keep_reason:
         raise ValidationError("send extend or keep_reason, not both", field="keep_reason")
     if not input.dry_run:
-        document_rules.require_person("consolidation")
+        return await _confirm(input)
     await _require_admin(input)
-    survivor, retiring = await _parties(input, confirming=not input.dry_run)
-    parties = [survivor, *retiring]
-    if input.dry_run:
-        with _mirror_reads(parties):
-            plan = await _plan(input, survivor, retiring)
-            reach = await _reach(plan)
-            offers = await _offers(plan, reach.keeps)
-        return _answer(input, plan, reach, offers)
+    survivor, retiring = await _parties(input, confirming=False)
+    with _mirror_reads([survivor, *retiring]):
+        plan = await _plan(input, survivor, retiring)
+        await _detail(input, plan)
+        reach = await _reach(plan)
+        offers = await _offers(plan, reach.keeps)
+    return _answer(input, plan, reach, offers)
+
+
+async def _confirm(input: KnowledgeSourceConsolidateInput) -> KnowledgeSourceConsolidateOutput:
+    """The confirm, under the tenant's lease: the registrations are read inside it, so one
+    that waited on another confirm finds what that one retired as retired."""
+    document_rules.require_person("consolidation")
+    await _require_admin(input)
+    if not input.preview_sha256:  # refused before any read of the registrations
+        raise PreconditionFailedError(_PREVIEW_NEEDED, reason="preview_required")
+    tenant = (await _registration(input.org, input.survivor, active=True)).tenant_key
     async with contextlib.AsyncExitStack() as held:
-        lease = f"consolidate:{_lease_key(input.org, survivor.tenant_key)}"
         try:
             await held.enter_async_context(
-                leases.cluster_lease(lease, ttl_s=_LEASE_TTL_S, wait_s=_LEASE_WAIT_S)
+                leases.cluster_lease(
+                    f"consolidate:{_lease_key(input.org, tenant)}",
+                    ttl_s=_LEASE_TTL_S,
+                    wait_s=_LEASE_WAIT_S,
+                )
             )
         except leases.LeaseBusy:
             raise OverloadedError(
                 "another consolidation of this upstream is running; retry once it ends"
             ) from None
-        with _mirror_reads(parties):
+        survivor, retiring = await _parties(input, confirming=True)
+        with _mirror_reads([survivor, *retiring]):
             plan = await _plan(input, survivor, retiring)
-        widening.require_preview(
-            input.preview_sha256,
-            plan.preview_sha256,
-            needs="a consolidation needs the preview_sha256 of its dry run "
-            "(knowledge.source.consolidate with dry_run=true)",
-        )
+            widening.require_preview(
+                input.preview_sha256, plan.preview_sha256, needs=_PREVIEW_NEEDED
+            )
+            await _detail(input, plan)
         done = [await _run(input, plan, r) for r in plan.retiring]
     note_budget_shape("confirm")  # after the removals, which note their own
     out = _answer(input, plan, _NO_ONE, [])
@@ -274,7 +297,8 @@ async def _parties(
 ) -> tuple[KnowledgeSource, list[KnowledgeSource]]:
     """The survivor and the retiring registrations, each an active registration of one
     tenant that Duplicates lists (`source_covering.duplicable`). A confirm also takes a
-    retiring registration it already retired, which its hash still names by id."""
+    retiring registration already retired, by an earlier attempt or by another confirm it
+    waited on, which its hash still names by id."""
     with sequential_reads():
         survivor = await _registration(input.org, input.survivor, active=True)
         retiring = [
@@ -342,7 +366,7 @@ async def _plan(
         retiring=views,
         lines=lines,
         granted=granted,
-        preview_sha256=_hash(input, survivor, retiring, granted),
+        preview_sha256=_hash(input, survivor, views, granted),
     )
 
 
@@ -362,17 +386,19 @@ def _copies(src: KnowledgeSource, homes: Mapping[str, str]) -> documents.CopySet
 def _hash(
     input: KnowledgeSourceConsolidateInput,
     survivor: KnowledgeSource,
-    retiring: Sequence[KnowledgeSource],
+    retiring: Sequence[_Retiring],
     granted: Sequence[collection_readers.Grant],
 ) -> str:
-    """The registrations by id, the options, and the live grants on each lineage named:
-    a grant confirmed after the dry run changes who loses reach, so it asks for a new one."""
+    """The registrations by id with each one's outcome, the options, and the live grants on
+    each lineage named: a grant confirmed after the dry run, or an outcome changed since,
+    changes who loses reach, so either asks for a new one. A registration retired by an
+    earlier attempt keeps the outcome `retire` its dry run showed."""
     return widening.decision_hash(
         {
             "op": OP,
             "org": input.org,
             "survivor": survivor.source_id,
-            "retiring": sorted(s.source_id for s in retiring),
+            "retiring": {r.src.source_id: r.view.outcome for r in retiring},
             "extend": input.extend,
             "keep_reason": input.keep_reason,
         },
@@ -391,29 +417,49 @@ async def _retiring(
     view = ConsolidateRetiring.model_validate({"namespace": src.namespace, "name": src.name})
     added = _extension(survivor, src)
     view.extendable = bool(added)
-    if copies is None:  # retired by an earlier attempt at the same confirm
+    if copies is None:  # retired by an earlier attempt, as `retire`
         view.done = True
         return _Retiring(src, None, view, added)
     view.items = await documents.held_items(org, copies)
     view.shared = await documents.shared_items(org, copies, own)
     view.only_here = max(0, view.items - view.shared)
-    per_item = src.access in MIRROR_ACCESS
-    # A per-item copy whose survivor is read collection-wide: no label entry names that.
-    stranded = per_item and survivor.access not in MIRROR_ACCESS and view.shared > 0
+    view.outcome = _outcome(input, survivor, src, view)
+    stranded = (
+        view.outcome == "retire"
+        and view.shared > 0
+        and src.access in MIRROR_ACCESS
+        and survivor.access not in MIRROR_ACCESS
+    )
+    return _Retiring(src, copies, view, added, stranded)
+
+
+async def _detail(input: KnowledgeSourceConsolidateInput, plan: _Plan) -> None:
+    """What each retiring registration still active shows beyond its counts, read side by
+    side, in a confirm only once its hash matches: the items only it holds (`_name`) and
+    their labelled rows (`_labelled`) among its first copies, and the decisions mined from
+    its copies; and for one `stranded`, the labelled rows no label entry can carry over,
+    which refuse (`_require_repointable`)."""
+    await bounded_gather(_AT_ONCE, [_shown(input, plan, r) for r in plan.retiring])
+
+
+async def _shown(input: KnowledgeSourceConsolidateInput, plan: _Plan, r: _Retiring) -> None:
+    org, src, copies, view = input.org, r.src, r.copies, r.view
+    if copies is None:  # retired by an earlier attempt: nothing of it is left to show
+        return
     first = documents.AddressPage([], [], "")
-    if view.only_here or stranded:
-        first = await documents.item_addresses(org, copies, own, after="", limit=_DRY_RUN_PAGE)
+    if view.only_here or r.stranded:
+        first = await documents.item_addresses(
+            org, copies, plan.copies, after="", limit=_DRY_RUN_PAGE
+        )
     if view.only_here:
         await _name(org, src, copies, first.only, view)
-        if per_item:
+        if src.access in MIRROR_ACCESS:
             await _labelled(org, copies, first.only, view)
     # Edges cite the source's documents in its namespace: a mirror's are never mined.
     tally = await decision_lineage.source_decisions(org, src.namespace, src.name)
     view.decisions, view.decisions_kept = tally.unfrozen + tally.frozen, tally.frozen
-    view.outcome = _outcome(input, survivor, src, view)
-    if stranded and view.outcome == "retire":
-        await _require_repointable(org, src, own, copies, first, every=not input.dry_run)
-    return _Retiring(src, copies, view, added)
+    if r.stranded:
+        await _require_repointable(org, src, plan.copies, copies, first, every=not input.dry_run)
 
 
 def _outcome(
@@ -504,10 +550,9 @@ async def _require_repointable(
     first; a confirm reads every page."""
     while True:
         refs = [ItemRef(copies.namespace, a + copies.suffix) for a in page.shared]
-        rows, _more = await labels.rows_carrying_items(org, refs, _LABELLED_ROWS_MAX)
-        if rows:
+        if (await labels.rows_carrying_items(org, refs, 1))[0]:  # whether any row does
             raise PreconditionFailedError(
-                f"at least {rows} labelled or kept rows carry per-item copies of source "
+                "labelled or kept rows carry per-item copies of source "
                 f"{src.name!r} of items the survivor holds collection-wide, and a label "
                 "entry names only a per-item copy: retiring it would serve them to nobody. "
                 "Pick a survivor read per item, or consolidate once those rows are gone",

@@ -27,14 +27,6 @@ export const LIVE_COLUMNS = ["Namespace", "Name", "Engine", "Breaker", "Outcomes
 /** The duplicate registrations' columns, in order; the last holds Consolidate…. */
 export const DUPLICATE_COLUMNS = ["Namespace", "Name", "Kind", "Read", "Also registered", "Kept because", ""] as const;
 
-/** How a registration's copies are read, as the Duplicates table words it. */
-export function accessWords(access: string): string {
-  if (access === "namespace") return "Collection-wide";
-  if (access === "mirrored") return "Per item";
-  if (access === "observed") return "Observed";
-  return access;
-}
-
 /** The other registrations of a duplicate's tenant: those the caller sees by path, then how
  *  many more are in namespaces it does not read. */
 export function othersWords(others: { namespace: string; name: string }[], hidden: number): string {
