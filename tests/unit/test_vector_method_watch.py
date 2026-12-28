@@ -16,10 +16,16 @@ import pytest
 from server.core import org_registry, pg
 from server.core.errors import AuthInsufficientError
 from server.core.vectors import codes_state
-from server.core.vectors.index import methods, pg_state, thresholds
+from server.core.vectors.index import budget, methods, pg_state, thresholds
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import VECTOR_CLASSES
-from server.core.vectors.index.domain import REPORT_KINDS, HeldBytes, Move, ReportSlot
+from server.core.vectors.index.domain import (
+    REPORT_KINDS,
+    HeldBytes,
+    Move,
+    ReportSlot,
+    graph_slot,
+)
 from server.core.vectors.index.state import SlotValues
 from server.knowledge.api.models_vector_search import VectorSearchReportInput
 from server.knowledge.app import vector_search_report as report_app
@@ -28,7 +34,7 @@ from server.knowledge.domain.vector_method_report import EXPIRED_S, REWRITE_S
 from server.knowledge.domain.vector_search_option import NO_RECOMMENDATION, no_recommendation
 from server.knowledge.store import vector_method_watch as store
 from server.knowledge.workers import vector_method_watch as watch
-from server.memory.domain.vector_index import state_spec
+from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX, state_spec
 from server.settings import settings
 
 MIRROR = "acl-0123456789abcdef01234567"
@@ -64,18 +70,23 @@ class World:
         self.live_read: list[tuple[str, str]] = []
         self.live_settings: list[Any] = []
         self.live_days: list[int] = []
-        # The rows each namespace's memory graph build copies, and the namespaces read.
+        # The rows each namespace's memory graph build copies, the namespaces read, and
+        # whether each read priced the chunk graph too.
         self.memory_rows: dict[tuple[str, str], int] = {}
         self.memory_read: list[tuple[str, str]] = []
+        self.memory_chunks: list[bool] = []
         # The (class, org, namespace)s whose class graph rows were read.
         self.class_read: list[tuple[str, str, str]] = []
         # The graph bytes already held, of the deployment, the org and the namespace, and
         # the (org, namespace)s whose graph the budget weighed.
         self.graph_bytes = HeldBytes(0, 0, 0)
         self.budget_read: list[tuple[str, str]] = []
-        # The documents `generation` rows, and how many times the pass read them.
+        # The `generation` rows, each of the documents' state table unless its `table`
+        # names another, and the slots of each read of them.
         self.generations: list[dict[str, Any]] = []
-        self.generations_read = 0
+        self.generations_read: list[list[str]] = []
+        # The indexes whose build states the pass read.
+        self.build_states_read: list[Any] = []
 
     def slot_rows(self) -> list[store.SlotRow]:
         """What the slots hold after the writes so far."""
@@ -97,12 +108,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         yield w.held
 
     async def slot_values(spec: Any, org: str) -> SlotValues:
-        if spec in (DOCUMENT_INDEX, state_spec("memory")):
-            return w.values[spec == state_spec("memory")]
+        # The chunk index reads the memory index's state table.
+        if spec in (DOCUMENT_INDEX, MEMORY_INDEX, MEMORY_CHUNK_INDEX):
+            return w.values[spec != DOCUMENT_INDEX]
         return w.class_values.get(spec.state_table, SlotValues())
-
-    async def none(*_: Any, **__: Any) -> list[Any]:
-        return []
 
     async def width(*_: Any, **__: Any) -> int:
         return 1024
@@ -154,8 +163,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         return w.live.get((org, namespace), 10_000_000)
 
     async def memory_graph_rows(org: str, namespace: str, scope: str, *, chunks: bool) -> int:
-        assert not chunks  # the watch prices a scope's own graph
         w.memory_read.append((org, namespace))
+        w.memory_chunks.append(chunks)
         return w.memory_rows.get((org, namespace), 2_000_000)
 
     async def class_graph_rows(cls: str, org: str, namespace: str) -> int:
@@ -163,11 +172,16 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         return 1_500_000
 
     async def read_slots(spec: Any, slots: Any, **_: Any) -> list[dict[str, Any]]:
-        assert list(slots) == [methods.GENERATION_SLOT]
-        if spec != DOCUMENT_INDEX:
-            return []
-        w.generations_read += 1
-        return w.generations
+        w.generations_read.append(list(slots))
+        return [
+            g
+            for g in w.generations
+            if g["slot"] in slots and g.get("table", DOCUMENT_INDEX.state_table) == spec.state_table
+        ]
+
+    async def build_states(spec: Any, org: str, **_: Any) -> list[Any]:
+        w.build_states_read.append(spec)
+        return []
 
     async def graph_bytes_held(spec: Any, org: str, namespace: str, **_: Any) -> HeldBytes:
         if spec == DOCUMENT_INDEX:
@@ -178,7 +192,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(watch.leases, "holding", holding)
     monkeypatch.setattr(watch.index_state, "slot_values", slot_values)
     monkeypatch.setattr(watch.index_state, "declared_width", width)
-    monkeypatch.setattr(watch.index_state, "org_build_states", none)
+    monkeypatch.setattr(watch.index_state, "org_build_states", build_states)
     monkeypatch.setattr(watch.index_state, "read_slots", read_slots)
     monkeypatch.setattr(org_registry, "work_refused", refused)
     monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: True)
@@ -479,20 +493,89 @@ def test_the_graph_rows_and_the_budget_are_read_only_for_a_namespace_told_a_grap
         assert detail["cost"]["memory_bytes"] > 0
 
 
-def test_a_memory_scope_is_told_the_graph_a_set_of_its_class_builds(world: World) -> None:
-    """A set of `hnsw` for the memory class builds one graph of both memory scopes: past
-    its threshold a memory scope is told it, with the graph's estimate, and a refusal of
-    every graph of the class is named in its place."""
-    world.sizes = [store.Sized("memory", "acme", "support", "shared", 984_400, graphed=True)]
+def test_a_memory_scope_is_told_its_own_graph_priced_with_the_chunk_graph_a_set_builds(
+    world: World,
+) -> None:
+    """A set of `hnsw` on a memory scope builds that scope's own graph and, while neither
+    memory scope asks for a graph yet, the namespace's chunk graph beside it: past its
+    threshold the scope is told `hnsw` with the estimate of both, and the budget weighs
+    the rows of both. Once the other scope asks for a graph, the chunk graph is built
+    already and the scope's graph is priced alone. A refusal of every graph of the class
+    is named in the recommendation's place."""
+    world.sizes = [
+        store.Sized("memory", "acme", "support", "shared", 984_400, graphed=True),
+        store.Sized("memory", "acme", "support", "chunks", 400_000, graphed=False),
+    ]
     run(world)
     row = written(world)["support", "threshold/memory/shared"]
     assert row.value == "report" and row.detail["recommended"] == ["hnsw"]
     assert row.detail["graph_refused"] is None and row.detail["cost"]["build_seconds"] > 0
+    both = budget.graph_model_bytes([984_400 + 400_000], 1024)
+    assert row.detail["cost"]["memory_bytes"] == both and world.memory_chunks == [True]
+    world.slots, world.written, world.memory_chunks = [], [], []
+    world.values[True] = SlotValues({("support", "method/memory/private"): "hnsw"})
+    run(world)
+    row = written(world)["support", "threshold/memory/shared"]
+    own = budget.graph_model_bytes([984_400], 1024)
+    assert row.detail["cost"]["memory_bytes"] == own and world.memory_chunks == [False]
     world.slots, world.written, world.fleet = [], [], False
     run(world)
     assert written(world)["support", "threshold/memory/shared"].detail["graph_refused"] == (
         "fleet_upgrading"
     )
+
+
+def test_a_memory_scope_past_its_threshold_is_told_hnsw_and_ivf_on_its_namespaces_copy(
+    world: World,
+) -> None:
+    """One `ivf` build of a memory namespace clusters both memory scopes' rows into one
+    copy, and a read probes its own scope's rows of the clusters: a scope at 1.05 of its
+    threshold is told `hnsw` and `ivf`, and with the graph refused `ivf` alone, costed on
+    the clusters a build of both scopes' 1,623,500 rows trains. The private scope, below
+    its share, is told nothing."""
+    world.sizes = [
+        store.Sized("memory", "acme", "support", "private", 500_000, graphed=True),
+        store.Sized("memory", "acme", "support", "shared", 1_123_500, graphed=True),
+    ]
+    run(world)
+    row = written(world)["support", "threshold/memory/shared"]
+    assert (row.value, row.detail["recommended"]) == ("over", ["hnsw", "ivf"])
+    assert ("support", "threshold/memory/private") not in written(world)
+    world.slots, world.written = [], []
+    world.graph_bytes = HeldBytes(64 * 1024**3, 0, 0)
+    run(world)
+    row = written(world)["support", "threshold/memory/shared"]
+    assert (row.detail["recommended"], row.detail["graph_refused"]) == (["ivf"], "memory_budget")
+    # 162 clusters of 1,024 float32 dimensions.
+    assert row.detail["cost"]["memory_bytes"] == 162 * 1024 * 4
+
+
+def test_a_memory_scope_serving_ivf_reads_its_namespaces_generation(world: World) -> None:
+    """A memory scope's clusters are its namespace's, whose `generation` row its build
+    writes for both scopes: 80 probes of 100 clusters read 0.84 of the scope's threshold,
+    and the scope is not told the method it serves."""
+    build, generation = methods.slot("build", "memory"), methods.slot("generation", "memory")
+    gen = methods.generation_value(3, "a1b2c3d4")
+    rows = {
+        ("support", "method/memory/shared"): "ivf",
+        ("support", build): "ready",
+        ("support", generation): gen,
+    }
+    world.values[True] = SlotValues(rows, clustered=[("support", build)])
+    world.generations = [
+        {"org": "acme", "namespace": "support", "slot": generation, "value": gen}
+        | {"detail": {"clusters": 100, "probes": 80}, "table": MEMORY_INDEX.state_table}
+    ]
+    world.sizes = [store.Sized("memory", "acme", "support", "shared", 1_123_500, graphed=True)]
+    run(world)
+    row = written(world)["support", "threshold/memory/shared"]
+    assert (row.value, row.detail["serving"], row.detail["binding"]) == (
+        "report",
+        "ivf",
+        "vector_rows",
+    )
+    assert row.detail["share"] == 0.84 and "ivf" not in row.detail["recommended"]
+    assert world.generations_read == [[generation]]
 
 
 def test_a_memory_scope_names_the_graph_its_own_set_asked_for_until_it_serves(
@@ -549,33 +632,128 @@ def test_a_class_on_a_column_without_a_codec_is_not_told_codes_first(world: Worl
     assert row.value == "report" and row.detail["recommended"] == []
 
 
-def test_the_memory_chunks_scope_is_never_told_a_graph(world: World) -> None:
-    """No graph table holds memory chunks: past its threshold the scope is told no
-    `hnsw`, even with the namespace's memory method set to it."""
-    world.values[True] = SlotValues({("support", "method"): "hnsw"})
+def test_the_memory_chunks_scope_is_judged_on_what_it_serves_and_told_no_method(
+    world: World,
+) -> None:
+    """The `chunks` scope follows the private and shared scopes and no set writes it. Past
+    its threshold on the scan it is told no method, and its entry says to set those
+    scopes."""
     world.sizes = [store.Sized("memory", "acme", "support", "chunks", 984_400, graphed=False)]
     run(world)
     row = written(world)["support", "threshold/memory/chunks"]
     assert row.value == "report" and row.detail["serving"] == "codes_first"
     assert row.detail["recommended"] == [] and row.detail["cost"] is None
+    world.slots = world.slot_rows()
+    (entry,) = asyncio.run(report_app.rows("acme", None))
+    assert report_app.advice_text(entry).endswith(NO_RECOMMENDATION["chunks"])
 
 
-def test_the_size_read_marks_the_scopes_no_graph_table_holds() -> None:
+def test_the_memory_chunks_graph_is_judged_on_its_own_table_and_never_not_helping(
+    world: World,
+) -> None:
+    """While a memory scope asks for a graph the `chunks` scope reads the chunk graph once
+    its own build is ready: it is judged on that graph's rows and parts and the chunk
+    index's build states, and told no method. A chunk graph below half the graph minimum
+    is never not helping: only a set of the scopes it follows changes it."""
+    chunks_build = methods.slot("build", "memory", "chunks")
+    world.values[True] = SlotValues(
+        {("support", "method/memory/private"): "hnsw", ("support", chunks_build): "ready"}
+    )
+    world.sizes = [store.Sized("memory", "acme", "support", "chunks", 1_123_500, graphed=False)]
+    chunk_graph = MEMORY_CHUNK_INDEX.index_table
+    world.graphs = {(chunk_graph, "acme", "support", "chunks"): store.Graph(90_000, 2_450)}
+    run(world)
+    row = written(world)["support", "threshold/memory/chunks"]
+    assert (row.value, row.detail["serving"], row.detail["binding"]) == (
+        "report",
+        "hnsw",
+        "graph_parts",
+    )
+    assert row.detail["scope_vectors"] == 90_000 and row.detail["recommended"] == []
+    hurt = written(world, store.NOT_HELPING)["support", "not_helping/memory/chunks"]
+    assert hurt.value == "clear" and world.build_states_read == [MEMORY_CHUNK_INDEX]
+
+
+def test_the_memory_chunks_scope_serving_ivf_reads_its_own_generation(world: World) -> None:
+    """The `chunks` scope serves its chunk copy's clusters once their own build is ready,
+    at the generation of its own `generation` row."""
+    build = methods.slot("build", "memory", "chunks")
+    generation = methods.slot("generation", "memory", "chunks")
+    gen = methods.generation_value(2, "a1b2c3d4")
+    rows = {
+        ("support", "method/memory/private"): "ivf",
+        ("support", build): "ready",
+        ("support", generation): gen,
+    }
+    world.values[True] = SlotValues(rows, clustered=[("support", build)])
+    world.generations = [
+        {"org": "acme", "namespace": "support", "slot": generation, "value": gen}
+        | {"detail": {"clusters": 80}, "table": MEMORY_INDEX.state_table}
+    ]
+    world.sizes = [store.Sized("memory", "acme", "support", "chunks", 1_123_500, graphed=False)]
+    run(world)
+    row = written(world)["support", "threshold/memory/chunks"]
+    # 64 probes of 80 clusters of 1,123,500 rows: 0.84 of the threshold.
+    assert (row.value, row.detail["serving"], row.detail["share"]) == ("report", "ivf", 0.84)
+    assert row.detail["recommended"] == [] and world.generations_read == [[generation]]
+
+
+def test_a_graph_moving_between_tables_counts_once(world: World) -> None:
+    """A document namespace's index is in two graph tables while it moves: the scope is
+    judged on the one its graph slot names, never on both."""
+    tables = DOCUMENT_INDEX.tables
+    world.values[False] = SlotValues(
+        {
+            ("big", "method"): "hnsw",
+            ("big", "build"): "ready",
+            ("big", graph_slot("documents")): tables[1],
+        }
+    )
+    world.sizes = [store.Sized("documents", "acme", "big", "", 900_000, graphed=True)]
+    world.graphs = {
+        (tables[0], "acme", "big", ""): store.Graph(900_000, 1_500),
+        (tables[1], "acme", "big", ""): store.Graph(900_000, 2_100),
+    }
+    run(world)
+    row = written(world)["big", "threshold/documents/"]
+    # 2,100 parts of a 2,500-part budget; with the other table's, it would read over.
+    assert (row.value, row.detail["binding"], row.detail["share"]) == (
+        "report",
+        "graph_parts",
+        0.84,
+    )
+    assert row.detail["scope_vectors"] == 900_000
+
+
+def test_the_size_read_marks_the_scopes_no_set_gives_a_graph() -> None:
+    """Memory chunks follow the memory scopes, so no set gives them a graph; a class's
+    scope is graphed whichever of its tables holds the most rows, a conversation
+    namespace's session summaries among them."""
+
     class _Sizes:
         async def query_all(self, sql: str, *_: Any, **__: Any) -> list[dict[str, Any]]:
-            for table, scope in (("memory_chunks", "chunks"), ("memory_embeddings", "shared")):
+            for table, scope, rows in (
+                ("memory_chunks", "chunks", 7),
+                ("memory_embeddings", "shared", 7),
+                ("conversation_embeddings", "", 3),
+                ("session_summaries", "", 9),
+            ):
                 if f"FROM loom.{table} " in sql:
-                    return [{"org": "acme", "namespace": "support", "scope": scope, "rows": 7}]
+                    return [{"org": "acme", "namespace": "support", "scope": scope, "rows": rows}]
             return []
 
     sized = asyncio.run(store.scope_rows(model="m", ch=_Sizes()))  # type: ignore[arg-type]
-    assert {(s.scope, s.graphed) for s in sized} == {("chunks", False), ("shared", True)}
+    assert {(s.cls, s.scope, s.rows, s.graphed) for s in sized} == {
+        ("memory", "chunks", 7, False),
+        ("memory", "shared", 7, True),
+        ("conversations", "", 9, True),
+    }
 
 
 def test_a_graph_whose_reads_are_mostly_filtered_is_not_helping(world: World) -> None:
     world.values[False] = SlotValues({("big", "method"): "hnsw", ("big", "build"): "ready"})
     world.sizes = [store.Sized("documents", "acme", "big", "", 900_000, graphed=True)]
-    world.graphs = {("documents", "acme", "big", ""): store.Graph(900_000, 12)}
+    world.graphs = {(DOCUMENT_INDEX.index_table, "acme", "big", ""): store.Graph(900_000, 12)}
     # The filtered reads the graph sent to the scan, and those it served.
     world.legs = [
         ("acme", leg("big", "documents", "", "codes_first", "filtered", "filtered"), 80),
@@ -600,7 +778,7 @@ def test_a_graph_not_helping_on_a_column_without_a_codec_is_told_the_exact_scan(
     codes_state.set_coded(set())
     world.values[False] = SlotValues({("big", "method"): "hnsw", ("big", "build"): "ready"})
     world.sizes = [store.Sized("documents", "acme", "big", "", 900_000, graphed=True)]
-    world.graphs = {("documents", "acme", "big", ""): store.Graph(900_000, 12)}
+    world.graphs = {(DOCUMENT_INDEX.index_table, "acme", "big", ""): store.Graph(900_000, 12)}
     world.legs = [
         ("acme", leg("big", "documents", "", "exact", "filtered", "filtered"), 80),
         ("acme", leg("big", "documents", "", "hnsw"), 20),
@@ -626,20 +804,23 @@ def test_a_scope_serving_ivf_is_judged_by_its_generations_clusters_and_probes(
             for slot, value in (("method", "ivf"), ("build", "ready"), ("generation", gen))
         }
     )
+    slot = methods.GENERATION_SLOT
     world.generations = [
         {
             "org": "acme",
             "namespace": "big",
+            "slot": slot,
             "value": gen,
             "detail": {"clusters": 1_000, "probes": 80},
         },
-        {"org": "acme", "namespace": "wide", "value": gen, "detail": {"clusters": 32_768}},
+        {"org": "acme", "namespace": "wide", "slot": slot, "value": gen}
+        | {"detail": {"clusters": 32_768}},
     ]
     world.sizes = [
         store.Sized("documents", "acme", "big", "", 22_000_000, graphed=True),
         store.Sized("documents", "acme", "wide", "", 400_000_000, graphed=True),
     ]
-    assert run(world)["listed"] == 2 and world.generations_read == 1
+    assert run(world)["listed"] == 2 and world.generations_read == [[slot]]
     big = written(world)["big", "threshold/documents/"]
     # 80 probes of 1,000 clusters of 22,000,000 rows: 0.64 at the settings' 64.
     assert (big.value, big.detail["binding"], big.detail["share"]) == ("report", "vector_rows", 0.8)
@@ -670,7 +851,7 @@ def test_a_documents_namespace_past_its_scan_threshold_is_told_ivf_where_a_graph
     assert row.detail["graph_refused"] == "memory_budget"
     # 300 clusters of 1,024 float32 dimensions, nothing more on disk.
     assert row.detail["cost"]["memory_bytes"] == 300 * 1024 * 4
-    assert row.detail["cost"]["storage_bytes"] == 0 and world.generations_read == 0
+    assert row.detail["cost"]["storage_bytes"] == 0 and world.generations_read == []
     world.written, world.fleet = [], False
     run(world)
     row = written(world)["big", "threshold/documents/"]
@@ -700,7 +881,7 @@ def test_a_documents_namespace_on_the_default_clusters_is_judged_on_its_scan(
         )
         assert (row.detail["configured"], row.detail["serving"]) == ("ivf", "codes_first")
         assert row.detail["recommended"] == ["hnsw", "ivf"]
-    assert world.generations_read == 0
+    assert world.generations_read == []
     world.slots = world.slot_rows()
     entry = asyncio.run(report_app.rows("acme", None))[0]
     assert report_app.advice_text(entry).startswith("136% of the codes_first row threshold")
@@ -725,7 +906,7 @@ def test_a_namespace_moving_from_its_graph_names_the_move_until_its_check_passes
 
     world.values[False] = held("verifying")
     world.sizes = [store.Sized("documents", "acme", "big", "", 5_000_000, graphed=True)]
-    world.graphs = {("documents", "acme", "big", ""): store.Graph(5_000_000, 5)}
+    world.graphs = {(DOCUMENT_INDEX.index_table, "acme", "big", ""): store.Graph(5_000_000, 5)}
     run(world)
     row = written(world)["big", "threshold/documents/"]
     assert (row.value, row.detail["configured"], row.detail["serving"]) == (
@@ -754,7 +935,7 @@ def test_a_graph_past_its_memory_share_is_told_ivf(
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 8 * 1024**3)
     world.values[False] = SlotValues({("big", "method"): "hnsw", ("big", "build"): "ready"})
     world.sizes = [store.Sized("documents", "acme", "big", "", 5_000_000, graphed=True)]
-    world.graphs = {("documents", "acme", "big", ""): store.Graph(5_000_000, 5)}
+    world.graphs = {(DOCUMENT_INDEX.index_table, "acme", "big", ""): store.Graph(5_000_000, 5)}
     run(world)
     row = written(world)["big", "threshold/documents/"]
     assert (row.value, row.detail["binding"]) == ("report", "graph_memory")
@@ -797,7 +978,8 @@ def test_a_class_graph_is_judged_by_its_own_table_and_counts_its_agents_reads(
     chat = state_spec("conversations").state_table
     world.class_values[chat] = SlotValues({("chat", "method"): "hnsw", ("chat", "build"): "ready"})
     world.sizes = [store.Sized("conversations", "acme", "chat", "", 400_000, graphed=True)]
-    world.graphs = {("conversations", "acme", "chat", ""): store.Graph(300_000, 2_450)}
+    chat_graph = state_spec("conversations").index_table
+    world.graphs = {(chat_graph, "acme", "chat", ""): store.Graph(300_000, 2_450)}
     world.legs = [
         (
             "acme",
@@ -1054,7 +1236,7 @@ def test_reported_scopes_are_incidents_for_a_caller_that_reads_the_org_whole(
     found = {i.subject: i for i in incidents._vector_incidents(entries)}
     assert found["support/memory/shared"].severity == "error"
     assert found["support/memory/shared"].kind == "vector_method_threshold"
-    assert found["support/memory/shared"].detail.endswith("; recommended: hnsw")
+    assert found["support/memory/shared"].detail.endswith("; recommended: hnsw, ivf")
     mirror = found["handbook/documents/mirror"]
     assert mirror.severity == "warn" and "acl-" not in mirror.subject
     assert mirror.detail.endswith("mirrored sources keep compressed scan in this release.")

@@ -17,11 +17,13 @@ export const BINDING_TEXT: Record<VectorBinding, string> = {
   below_minimum: "fewer rows than the graph minimum",
 };
 
-/** What a report with no recommended method says in its place: a mirror's, else the phase
- *  of the method set for the scope that serves nothing yet, else why a graph that would help
- *  is refused now, else the last. */
+/** What a report with no recommended method says in its place: a scope's no set writes (a
+ *  mirror, memory chunks), else the phase of the method set for the scope that serves nothing
+ *  yet, else why a graph that would help is refused now, else the last. */
 export const NO_RECOMMENDATION = {
   mirror: "No method to change: mirrored sources keep compressed scan in this release.",
+  chunks:
+    "No method to change: memory chunks follow the private and shared memory scopes; set those scopes to change them.",
   queued: "No method to change: the graph set for this scope waits to be built, and searches scan until it is ready.",
   building: "No method to change: the graph set for this scope is building, and searches scan until it is ready.",
   held: "No method to change: the build of the graph set for this scope is held, and searches scan until it is ready.",
@@ -63,12 +65,12 @@ export function bindingText(binding: VectorBinding, share: number, method: strin
 
 /** The sentence a report of `scope` with no recommended method shows, whose method set
  *  and still to serve is in phase `pendingBuild`, and whose graph that would help is
- *  refused for `graphRefused`. */
+ *  refused for `graphRefused`. A scope no set writes, a mirror or memory chunks, says why. */
 export function noRecommendationText(
   scope: string,
   pendingBuild?: VectorPendingBuild | null,
   graphRefused?: VectorGraphRefusal | null,
 ): string {
-  if (scope === "mirror") return NO_RECOMMENDATION.mirror;
+  if (scope === "mirror" || scope === "chunks") return NO_RECOMMENDATION[scope];
   return NO_RECOMMENDATION[pendingBuild ?? graphRefused ?? "other"];
 }

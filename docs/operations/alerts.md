@@ -1461,10 +1461,12 @@ First step: `loom knowledge vector-search report --every-org` lists each scope p
 report share, ranked by its share of the scan CPU, with the methods that would bring it
 back under the share and the cost of the first. An admin of the namespace applies one
 with `loom knowledge vector-search set <method> --namespace <ns> --class <class> --apply`:
-`hnsw` for its documents (scope `whole namespace`), its memory, whose one graph serves
-both the `private` and the `shared` scope, or its rows of another class, `ivf` for its
-documents, and the class's scan (`codes_first`, or `exact` where the vector column
-carries no codec) with `brute_force`, which reads as the class's scan method. A set of
+`hnsw` for its documents (scope `whole namespace`), a memory scope (`--scope private` or
+`--scope shared`, each a graph of its own), or its rows of another class, `ivf` for its
+documents or a memory scope, and the class's scan (`codes_first`, or `exact` where the
+vector column carries no codec) with `brute_force`, which reads as the class's scan
+method. The `chunks` memory scope follows the `private` and `shared` scopes, so its
+entry recommends nothing and a set of those scopes changes it. A set of
 `ivf` or of the scan over a graph keeps the graph serving until the move's recall check
 passes. A scope whose method is set and still to serve (a graph to build, or a move
 waiting for its recall check) names that phase in place of a recommendation, and
@@ -1483,7 +1485,8 @@ reads in the last hour, and `vector_method_not_helping_share` of them, were filt
 key-range or version-resolved, which the graph does not serve, or its rows fell below
 half of `knowledge_vector_index_min_chunks`. Its reads scan either way, so the graph
 costs memory and builds for nothing. A scope whose graph was never built is never
-flagged.
+flagged, nor is the `chunks` memory scope, whose graph follows the `private` and `shared`
+scopes.
 
 First step: the scope in `loom knowledge vector-search report --every-org`, which
 recommends the class's scan: `codes_first`, or `exact` where the vector column carries no

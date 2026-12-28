@@ -14,6 +14,7 @@ the watch, under its lease, through core's state module (`write_report_slots`).
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Final, NamedTuple
@@ -38,12 +39,18 @@ _SCOPE_OF: Final[Mapping[str, str]] = {
     "loom.memory_embeddings": "toString(scope)",
     "loom.memory_chunks": "'chunks'",
 }
-# The scope of the rows of each class's graph table, the `ClassTables.graph` of its first
-# base table, which a scope serving `hnsw` reads: memory facts by their own scope, every
-# other class's rows namespace-wide, a conversation's agent scopes together, since one
-# build of the namespace fills them all.
-_GRAPH_SCOPE_OF: Final[Mapping[VectorClass, str]] = {
-    c: "toString(scope)" if c == "memory" else "''" for c in VECTOR_CLASSES
+# The base table of memory's `chunks` scope, whose method follows the private and shared
+# scopes': no set gives it a graph of its own.
+_CHUNKS_BASE: Final = CLASS_TABLES["memory"][1].base
+# The scope of each graph table's rows, which a scope serving `hnsw` reads: its base
+# table's (`_SCOPE_OF`), so memory facts by their own scope, memory chunks as `chunks` in
+# the chunk graph, and every other class's rows namespace-wide, a conversation's agent
+# scopes together, since one build of the namespace fills them all.
+_GRAPH_SCOPE_OF: Final[Mapping[str, str]] = {
+    graph: _SCOPE_OF.get(spec.base, "''")
+    for tables in CLASS_TABLES.values()
+    for spec in tables
+    for graph in spec.graph
 }
 
 
@@ -134,9 +141,9 @@ class Sized(NamedTuple):
     namespace: str
     scope: str
     rows: int
-    # Whether a set can ask a graph for the scope: its class's first base table has a
-    # graph table (`ClassTables.graph`). Memory's `chunks` scope follows the method of
-    # the memory scopes, and no set writes it.
+    # Whether a set can ask a graph for the scope: its class has a graph table
+    # (`ClassTables.graph`), whichever of its base tables holds the most rows. Memory's
+    # `chunks` scope follows the method of the memory scopes, and no set writes it.
     graphed: bool
 
 
@@ -168,7 +175,7 @@ async def scope_rows(*, model: str, ch: _CHClient | None = None) -> list[Sized]:
         for spec in tables:
             sql = _size_sql(spec.base, _SCOPE_OF.get(spec.base, "''"))
             params = {"model": model} if spec.base in _SIZE_WHERE else None
-            graphed = bool(spec.graph) and spec is tables[0]
+            graphed = bool(tables[0].graph) and spec.base != _CHUNKS_BASE
             for r in await client.query_all(sql, params, settings=SIZE_SETTINGS):
                 key = (cls, str(r["org"]), str(r["namespace"]), str(r["scope"]))
                 rows = int(r["rows"])
@@ -177,20 +184,17 @@ async def scope_rows(*, model: str, ch: _CHClient | None = None) -> list[Sized]:
     return list(largest.values())
 
 
-async def graph_rows(
-    *, ch: _CHClient | None = None
-) -> dict[tuple[VectorClass, str, str, str], Graph]:
-    """The rows and active parts of every scope's graph, by (class, org, namespace, scope),
-    summed over the graph tables of its class's first base table: a document namespace's
-    index is in one of four, and in two while it moves."""
+async def graph_rows(*, ch: _CHClient | None = None) -> dict[tuple[str, str, str, str], Graph]:
+    """The rows and active parts of every scope's graph, by (graph table, org, namespace,
+    scope), each table apart: a document namespace's index is in one of four, and in two
+    while it moves, of which the scope's graph slot names the one it serves
+    (`methods.MethodState.table`)."""
     client = ch or _default_client()
-    out: dict[tuple[VectorClass, str, str, str], Graph] = {}
-    for cls, scope in _GRAPH_SCOPE_OF.items():
-        for table in CLASS_TABLES[cls][0].graph:
-            for r in await client.query_all(_graph_sql(table, scope), settings=SIZE_SETTINGS):
-                key = (cls, str(r["org"]), str(r["namespace"]), str(r["scope"]))
-                held = out.get(key, Graph(0, 0))
-                out[key] = Graph(held.rows + int(r["rows"]), held.parts + int(r["parts"]))
+    out: dict[tuple[str, str, str, str], Graph] = {}
+    for table, scope in _GRAPH_SCOPE_OF.items():
+        for r in await client.query_all(_graph_sql(table, scope), settings=SIZE_SETTINGS):
+            key = (table, str(r["org"]), str(r["namespace"]), str(r["scope"]))
+            out[key] = Graph(int(r["rows"]), int(r["parts"]))
     return out
 
 
@@ -226,20 +230,24 @@ def _slot_row(r: Mapping[str, Any]) -> SlotRow:
 
 async def report_slots(org: str | None = None, *, ch: _CHClient | None = None) -> list[SlotRow]:
     """Every threshold and not-helping row of `org`, or of every org with None, from every
-    state table that holds a class's slots."""
-    client = ch or _default_client()
+    state table that holds a class's slots, read together."""
+    found = await asyncio.gather(*(_org_rows(spec, org, ch) for spec in STATE_SPECS))
+    return [r for rows in found for r in rows]
+
+
+async def _org_rows(spec: IndexSpec, org: str | None, ch: _CHClient | None) -> list[SlotRow]:
+    """Every threshold and not-helping row of `org`, or of every org with None, in one
+    index's state table."""
+    if index_state.in_postgres(spec):
+        if org is None:
+            return [_slot_row(r) for r in await pg.fetch(_PG_SLOTS)]
+        if pg.unstorable(org):
+            return []
+        return [_slot_row(r) for r in await pg.fetch(_PG_SLOTS + " AND org = $1", org)]
     where = "" if org is None else " AND org = {org:String}"
     params = {} if org is None else {"org": org}
-    rows: list[SlotRow] = []
-    for spec in STATE_SPECS:
-        if not index_state.in_postgres(spec):
-            sql = _ch_slots(spec.state_table, where)
-            rows += [_slot_row(r) for r in await client.query_all(sql, params)]
-        elif org is None:
-            rows += [_slot_row(r) for r in await pg.fetch(_PG_SLOTS)]
-        elif not pg.unstorable(org):
-            rows += [_slot_row(r) for r in await pg.fetch(_PG_SLOTS + " AND org = $1", org)]
-    return rows
+    rows = await (ch or _default_client()).query_all(_ch_slots(spec.state_table, where), params)
+    return [_slot_row(r) for r in rows]
 
 
 async def namespace_slots(
@@ -250,13 +258,15 @@ async def namespace_slots(
     ch: _CHClient | None = None,
 ) -> dict[VectorClass, list[SlotRow]]:
     """The threshold and not-helping rows of every scope of each of `classes` in one
-    namespace, by class: one read of each state table that holds their slots."""
+    namespace, by class: one read of each state table that holds their slots, the reads
+    together."""
     by_class: dict[str, list[SlotRow]] = {cls: [] for cls in classes}
-    for spec in dict.fromkeys(state_spec(cls) for cls in classes):
-        for r in await _namespace_rows(spec, org, namespace, ch):
-            # `<kind>/<class>/<scope>`: a class holds no `/`.
-            if (held := by_class.get(r.slot.split("/", 2)[1])) is not None:
-                held.append(r)
+    specs = dict.fromkeys(state_spec(cls) for cls in classes)
+    found = await asyncio.gather(*(_namespace_rows(s, org, namespace, ch) for s in specs))
+    for r in (r for rows in found for r in rows):
+        # `<kind>/<class>/<scope>`: a class holds no `/`.
+        if (held := by_class.get(r.slot.split("/", 2)[1])) is not None:
+            held.append(r)
     return {cls: by_class[cls] for cls in classes}
 
 

@@ -142,6 +142,10 @@ def test_not_helping_opens_and_clears_on_a_built_graph() -> None:
     assert r.not_helping_next(False, replace(graph, rows=90_000), T)
     # A scope that no longer holds a graph clears it.
     assert not r.not_helping_next(True, replace(filtered, graph_built=False), T)
+    # Memory's `chunks` follows the memory scopes: only a set of those changes its graph.
+    chunks = replace(graph, scope="chunks", graphed=False, rows=90_000)
+    assert not r.not_helping_next(False, chunks, T)
+    assert not r.not_helping_next(True, replace(chunks, reads=200, filtered=180), T)
 
 
 def test_a_new_namespace_below_the_graph_minimum_is_never_flagged() -> None:
@@ -198,6 +202,10 @@ def test_recommend_lists_served_methods_cheapest_first() -> None:
     assert j.state == "over"
     # codes_first is the method set; the graph fits within the report share of its bounds.
     assert j.recommended == ("hnsw",)
+    # A memory scope at 1.05 of its threshold whose namespace's copy a build clusters:
+    # 64 probes of 112 clusters read 0.6 of it.
+    memory = facts(rows=1_123_500, ivf_settable=True, ivf_build_clusters=112)
+    assert r.judge(memory, T, r.Prev()).recommended == ("hnsw", "ivf")
     exact = facts(configured="exact", serving="exact", rows=150_000)
     assert r.judge(exact, T, r.Prev()).recommended == ("codes_first", "hnsw")
     # A class this release serves no graph for gets none.
@@ -315,10 +323,17 @@ def test_a_graph_the_deployment_refuses_is_withheld_and_named(why: r.GraphRefusa
     assert r.judge(replace(default, graph_refused=None), T, r.Prev()).graph_refused is None
 
 
-def test_recommend_names_no_graph_for_a_scope_no_graph_table_holds() -> None:
+def test_recommend_names_nothing_for_the_memory_chunks_scope() -> None:
+    """No set writes memory's `chunks`: it follows the private and shared scopes, so it is
+    told no method, whatever it serves."""
     chunks = facts(scope="chunks", graphed=False, rows=984_400)
     j = r.judge(chunks, T, r.Prev())
     assert j.state == "report" and j.recommended == ()
+    # Its chunk graph serving past the part budget, or its scan past its exact threshold.
+    graph = replace(chunks, configured="hnsw", serving="hnsw", graph_built=True, parts=2_100)
+    assert r.judge(graph, T, r.Prev()).recommended == ()
+    exact = replace(chunks, configured="exact", serving="exact", rows=150_000)
+    assert r.judge(exact, T, r.Prev()).recommended == ()
 
 
 def test_recommend_names_ivf_where_its_clusters_would_bring_the_scope_under() -> None:
@@ -403,7 +418,8 @@ def test_a_scope_whose_searches_are_mostly_filtered_is_rarely_served() -> None:
     )
     assert not r.judge(replace(scan, reads=99, filtered=99), T, r.Prev()).rarely_served
     assert not r.judge(replace(scan, filtered=49), T, r.Prev()).kept
-    # A graph serving it is judged by not helping instead, and no graph serves `chunks`.
+    # A graph serving it is judged by not helping instead, and one no set gives a graph
+    # (memory's `chunks`) is never rarely served.
     built = replace(scan, configured="hnsw", serving="hnsw", graph_built=True, filtered=80)
     assert not r.judge(built, T, r.Prev()).rarely_served
     assert not r.judge(replace(scan, graphed=False, filtered=80), T, r.Prev()).rarely_served
@@ -467,6 +483,8 @@ def test_the_incident_detail_names_the_recommendation_or_why_there_is_none() -> 
     )
     mirror = detail(0.92, [], "mirror")
     assert mirror == f"92% of the codes_first row threshold. {NO_RECOMMENDATION['mirror']}"
+    chunks = detail(0.92, [], "chunks")
+    assert chunks == f"92% of the codes_first row threshold. {NO_RECOMMENDATION['chunks']}"
     other = detail(1.3, [], "shared")
     assert other.endswith(NO_RECOMMENDATION["other"])
     assert "hnsw" not in mirror + other

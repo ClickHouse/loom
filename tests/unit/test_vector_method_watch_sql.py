@@ -121,24 +121,39 @@ async def test_the_size_reads_count_every_class_table_by_scope(tmp_path: Path) -
         "loom.categories",
         [{"org": "acme", "namespace": "docs", "category_id": "c", "name": "n", "embedding": V}],
     )
-    await ch.insert(
-        "loom.chunk_vectors",
-        [
-            {
-                "org": "acme",
-                "namespace": "docs",
-                "embedding_model": "m",
-                "source_uri": "doc://a",
-                "chunk_idx": 0,
-                "doc_version": 1,
-                "embedding": V,
-            }
-        ],
-    )
+    doc_graph = {
+        "org": "acme",
+        "namespace": "docs",
+        "embedding_model": "m",
+        "source_uri": "doc://a",
+        "chunk_idx": 0,
+        "doc_version": 1,
+        "embedding": V,
+    }
+    await ch.insert("loom.chunk_vectors", [doc_graph])
     await ch.insert(
         "loom.memory_vectors",
         [_graph("shared", "m1"), _graph("shared", "m2"), _graph("private", "m1")],
     )
+    # The chunk graph's rows, the `chunks` scope's, in a table of their own.
+    await ch.insert(
+        "loom.memory_chunk_vectors",
+        [
+            {
+                "org": "acme",
+                "namespace": "support",
+                "agent": "a",
+                "session_id": "s",
+                "embedding_model": "m",
+                "chunk_index": 0,
+                "content_sha256": "0" * 64,
+                "created_at": "2026-01-01 00:00:00",
+                "embedding": V,
+            }
+        ],
+    )
+    # A document namespace's index moving from the first graph table to the second.
+    await ch.insert("loom.chunk_vectors_2", [{**doc_graph, "chunk_idx": 1}])
     # One build of a namespace fills each agent's partition of a conversation's graph.
     turn = {"org": "acme", "namespace": "chat", "embedding_model": "m", "version": 1}
     await ch.insert(
@@ -162,10 +177,12 @@ async def test_the_size_reads_count_every_class_table_by_scope(tmp_path: Path) -
         ]
     )
     assert await store.graph_rows(ch=ch) == {  # type: ignore[arg-type]
-        ("documents", "acme", "docs", ""): store.Graph(1, 1),
-        ("memory", "acme", "support", "shared"): store.Graph(2, 2),
-        ("memory", "acme", "support", "private"): store.Graph(1, 1),
-        ("conversations", "acme", "chat", ""): store.Graph(2, 2),
+        ("loom.chunk_vectors", "acme", "docs", ""): store.Graph(1, 1),
+        ("loom.chunk_vectors_2", "acme", "docs", ""): store.Graph(1, 1),
+        ("loom.memory_vectors", "acme", "support", "shared"): store.Graph(2, 2),
+        ("loom.memory_vectors", "acme", "support", "private"): store.Graph(1, 1),
+        ("loom.memory_chunk_vectors", "acme", "support", "chunks"): store.Graph(1, 1),
+        ("loom.conversations_hnsw", "acme", "chat", ""): store.Graph(2, 2),
     }
 
 

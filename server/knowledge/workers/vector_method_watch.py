@@ -8,9 +8,11 @@ A scope is reported under the address its control sets it by. A mirror's rows go
 the namespace that owns it, with scope `mirror`, its slots kept under the mirror's own
 name; a derived shadow's go under its target, with scope `derived`, slots and all. A code
 store's rows have no control of their own and are left out. Memory's `chunks` scope
-follows the method of the memory scopes and no set writes it, so no recommendation names
-`hnsw` for it. A scope serving `ivf` is judged by the clusters and probes its serving
-generation's `generation` row records.
+follows the method of the memory scopes and no set writes it: it is judged on what it
+serves, its chunk graph or its chunk copy's clusters read from the chunk index's own
+state, and told no method. A scope serving `ivf` is judged by the clusters and probes its
+serving generation's `generation` row records, a memory scope's the namespace's, whose
+one build clusters both memory scopes' rows.
 
 A recommendation names the class's scan as it reads (`codes_first` where the base column
 carries a codec, else `exact`), and never `hnsw` where `knowledge.vector_search_set`
@@ -19,15 +21,18 @@ it waits for, a ClickHouse release below the floor or unread, or a graph past th
 budget or the org's share of it beside the graphs already held. The slot names the
 refusal in `graph_refused` instead. `ivf` is never named with every index off or below
 the set's migration; a graph in place does not hold it back, since a move to it keeps the
-graph serving until its recall check passes. A set weighs a namespace's document graph by
-its live chunks of the serving model, a memory scope's graph, which a build unit of its
-own fills, by the rows its build copies, and a graph of another class by the live rows of
-its base tables a build copies; the pass weighs them so, and reads them only for a scope
-it would tell `hnsw`. Each class's method rows, graph
-figures and widths are read from its own index (`state_spec`). A scope whose own set chose
-a method that serves nothing yet names its phase in `pending_build` and is told nothing
-else: a graph still to build, or a move whose recall check has not passed; a set changes
-nothing then, but for a failed build or move, which a set starts again.
+graph serving until its recall check passes. A memory scope's `ivf` clusters the
+namespace's one coded copy of both memory scopes' rows, so it is weighed and priced on
+those. A set weighs a namespace's document graph by its live chunks of the serving model,
+a memory scope's graph, which a build unit of its own fills, by the rows its build copies
+and, where the set builds the namespace's chunk graph again beside it (neither memory
+scope asks for a graph yet), the chunk graph's too, and a graph of another class by the
+live rows of its base tables a build copies; the pass weighs them so, and reads them only
+for a scope it would tell `hnsw`. Each scope's method rows and graph figures are read
+from its own index (`_index_of`), and its width from its class's. A scope whose own set
+chose a method that serves nothing yet names its phase in `pending_build` and is told
+nothing else: a graph still to build, or a move whose recall check has not passed; a set
+changes nothing then, but for a failed build or move, which a set starts again.
 
 A scope's slots are written while they say something a reader acts on
 (`Judgement.kept`): it is listed, or a dry run of `hnsw` warns that it is rarely served.
@@ -52,9 +57,15 @@ from server.core.ch import get_client, set_query_tag
 from server.core.datetimes import utc_now
 from server.core.error_summary import error_summary
 from server.core.schema import preflight, vector_index_ddl
-from server.core.vectors.index import budget, methods, thresholds
+from server.core.vectors.index import budget, classes, methods, thresholds
 from server.core.vectors.index import state as index_state
-from server.core.vectors.index.classes import VECTOR_CLASSES, Method, VectorClass
+from server.core.vectors.index.classes import (
+    CHUNKS_SCOPE,
+    MEMORY_SCOPES,
+    VECTOR_CLASSES,
+    Method,
+    VectorClass,
+)
 from server.core.vectors.index.domain import IndexSpec, ReportSlot
 from server.embedding import get_embedder
 from server.identity.app import retention_stamp
@@ -66,7 +77,12 @@ from server.knowledge.store import vector_index as chunk_index
 from server.knowledge.store import vector_method_watch as store
 from server.memory.app import class_index_build
 from server.memory.app import vector_index_build as memory_vector_index_build
-from server.memory.domain.vector_index import INDEX_SPECS, state_spec
+from server.memory.domain.vector_index import (
+    INDEX_SPECS,
+    MEMORY_CHUNK_INDEX,
+    MEMORY_INDEX,
+    state_spec,
+)
 from server.settings import settings
 from server.workers import pass_context
 from server.workers.status import record_pass
@@ -88,10 +104,21 @@ _STATE_READS: Final = 8
 _IVF_REFUSALS: Final[frozenset[report.GraphRefusal]] = frozenset({"indexes_off", "fleet_upgrading"})
 
 ScopeKey = tuple[VectorClass, str, str, str]  # (class, org, namespace, scope)
-# (class, org, namespace, scope): one graph build unit, a memory scope's own or, for
-# every other class, the namespace's (scope '').
-GraphKey = tuple[VectorClass, str, str, str]
+# (class, org, namespace, `generation` slot): the clusters an `ivf` scope reads.
+Route = tuple[VectorClass, str, str, str]
 _CLASS_OF: Final[Mapping[str, VectorClass]] = {c: c for c in VECTOR_CLASSES}
+
+
+class GraphUnit(NamedTuple):
+    """The graph a set of `hnsw` builds for a scope: its build unit, a memory scope's own
+    or, for every other class, the namespace's (scope ''), and whether the set builds the
+    namespace's chunk graph again beside it (`methods.Switch.followers`)."""
+
+    cls: VectorClass
+    org: str
+    namespace: str
+    scope: str
+    chunks: bool
 
 
 class Address(NamedTuple):
@@ -179,49 +206,67 @@ async def _refused_graphs() -> dict[VectorClass, report.GraphRefusal]:
     return out
 
 
-async def _graph_rows(keys: Sequence[GraphKey]) -> list[int]:
+async def _graph_rows(units: Sequence[GraphUnit]) -> list[int]:
     """The rows of each build unit's graph as the set prices it: the namespace's live
     document chunks of the serving model, those not past their expiry where its chunks
     expire, read under the size reads' bounds; a memory scope's graph's rows its build
-    copies (`vector_index_build.graph_rows`); another class's graph's live rows of its
-    base tables a build copies (`class_index_build.graph_rows`)."""
-    docs = {(org, ns) for cls, org, ns, _ in keys if cls == "documents"}
+    copies, and the chunk graph's where the set builds that again too
+    (`vector_index_build.graph_rows`); another class's graph's live rows of its base
+    tables a build copies (`class_index_build.graph_rows`)."""
+    docs = {(u.org, u.namespace) for u in units if u.cls == "documents"}
     days = await retention_stamp.index_ttl_days(DOCUMENT_INDEX.index_table, docs) if docs else {}
     model = get_embedder().model_name
     return await bounded_gather(
         _STATE_READS,
         [
             chunk_index.live_chunks(
-                org, ns, model=model, days=days[org, ns], settings=store.SIZE_SETTINGS
+                u.org,
+                u.namespace,
+                model=model,
+                days=days[u.org, u.namespace],
+                settings=store.SIZE_SETTINGS,
             )
-            if cls == "documents"
-            else memory_vector_index_build.graph_rows(org, ns, scope, chunks=False)
-            if cls == "memory"
-            else class_index_build.graph_rows(cls, org, ns)
-            for cls, org, ns, scope in keys
+            if u.cls == "documents"
+            else memory_vector_index_build.graph_rows(u.org, u.namespace, u.scope, chunks=u.chunks)
+            if u.cls == "memory"
+            else class_index_build.graph_rows(u.cls, u.org, u.namespace)
+            for u in units
         ],
     )
 
 
 async def _namespace_refusals(
-    keys: Collection[GraphKey], widths: Mapping[IndexSpec, int]
-) -> dict[GraphKey, report.GraphRefusal]:
-    """The refusal of each build unit's graph on its own size, as
-    `knowledge.vector_search_set` weighs it: its rows (`_graph_rows`) at its index's
-    width (`widths`) past the memory budget or the org's share of it beside the graphs
-    already held (`budget.refusal`). A graph that fits is left out."""
-    if not keys:
+    units: Collection[GraphUnit], widths: Mapping[IndexSpec, int]
+) -> dict[GraphUnit, report.GraphRefusal]:
+    """The refusal of each build unit's graph on its own size: its rows (`_graph_rows`) at
+    its class's width (`widths`) past the memory budget or the org's share of it
+    (`_budget_refusal`). A graph that fits is left out."""
+    if not units:
         return {}
-    ordered = sorted(keys)
+    ordered = sorted(units)
     rows = await _graph_rows(ordered)
-    sized = [
-        budget.BuildRequest(org, ns, cls, rows=n, dim=widths[state_spec(cls)])
-        for (cls, org, ns, _), n in zip(ordered, rows, strict=True)
-    ]
     passed = await bounded_gather(
-        _STATE_READS, [budget.refusal(b, specs=INDEX_SPECS) for b in sized]
+        _STATE_READS,
+        [
+            _budget_refusal(u, n, widths[state_spec(u.cls)])
+            for u, n in zip(ordered, rows, strict=True)
+        ],
     )
-    return {key: "memory_budget" for key, setting in zip(ordered, passed, strict=True) if setting}
+    return {u: "memory_budget" for u, setting in zip(ordered, passed, strict=True) if setting}
+
+
+async def _budget_refusal(unit: GraphUnit, rows: int, width: int) -> str | None:
+    """The setting a graph of `rows` vectors of `width` dimensions for `unit` would pass, as
+    `knowledge.vector_search_set` weighs it (`budget.weigh`): beside the graphs of every
+    index of the deployment, those it replaces counting as its own, the build unit's and,
+    where the set builds it again too, the namespace's chunk graph. None when it fits.
+    Raises when the budget cannot be read."""
+    rebuilt = (MEMORY_CHUNK_INDEX.index_table,) if unit.chunks else ()
+    own = classes.graph_tables(unit.cls)[0]
+    weight = await budget.weigh(
+        unit.org, unit.namespace, own, specs=INDEX_SPECS, scope=unit.scope, rebuilt=rebuilt
+    )
+    return weight.passed(budget.graph_model_bytes([rows], width))
 
 
 def _pending_build(state: methods.MethodState, *, graphed: bool) -> report.PendingBuild | None:
@@ -280,16 +325,21 @@ def _reads(
     return out
 
 
+def _index_of(s: Scope) -> IndexSpec:
+    """The index whose state holds the scope's method and build rows: the chunk index's
+    for memory's `chunks`, its class's (`state_spec`) for any other."""
+    return MEMORY_CHUNK_INDEX if report.follows(s.cls, s.scope) else state_spec(s.cls)
+
+
 async def _values(
-    orgs: Collection[str],
+    keys: Collection[tuple[str, IndexSpec]],
 ) -> dict[tuple[str, IndexSpec], index_state.SlotValues | None]:
-    """Each org's slot values of each index whose state table holds a class's method rows
-    (`state_spec`), read `_STATE_READS` at a time."""
-    keys = [(org, spec) for org in orgs for spec in store.STATE_SPECS]
+    """The slot values of each (org, index), read `_STATE_READS` at a time."""
+    ordered = sorted(keys, key=lambda k: (k[0], k[1].index_table))
     found = await bounded_gather(
-        _STATE_READS, [index_state.slot_values(spec, org) for org, spec in keys]
+        _STATE_READS, [index_state.slot_values(spec, org) for org, spec in ordered]
     )
-    return dict(zip(keys, found, strict=True))
+    return dict(zip(ordered, found, strict=True))
 
 
 async def _loaded(org: str, spec: IndexSpec) -> dict[tuple[str, str], int]:
@@ -303,23 +353,33 @@ async def _loaded_by(
     keys: Collection[tuple[str, IndexSpec]],
 ) -> dict[tuple[str, IndexSpec], dict[tuple[str, str], int]]:
     """`_loaded` of each (org, index), read `_STATE_READS` at a time."""
-    ordered = sorted(keys, key=lambda k: (k[0], k[1].state_table))
+    ordered = sorted(keys, key=lambda k: (k[0], k[1].index_table))
     found = await bounded_gather(_STATE_READS, [_loaded(org, spec) for org, spec in ordered])
     return dict(zip(ordered, found, strict=True))
 
 
-async def _routes() -> dict[tuple[VectorClass, str, str], tuple[int, int]]:
-    """The clusters of each namespace's serving `ivf` generation of each class that
-    serves `ivf`, by (class, org, namespace), and the probes its reads take, the larger of
-    the settings' and its build's recall check's, from its namespace-wide `generation`
-    row, which one build of a memory namespace's clusters writes for both its scopes
-    (`methods.build_scope`)."""
+def _generation_slot(s: Scope) -> str:
+    """The `generation` row of the clusters a scope serving `ivf` reads
+    (`methods.build_scope`): the namespace-wide one, which one build of a memory
+    namespace's clusters writes for both its scopes, or memory's `chunks`' own, its chunk
+    copy's."""
+    return methods.slot("generation", s.cls, methods.build_scope(s.cls, s.scope, "ivf"))
+
+
+async def _routes(served: Iterable[_Served]) -> dict[Route, tuple[int, int]]:
+    """The clusters of the generation each scope serving `ivf` reads, and the probes its
+    reads take, the larger of the settings' and its build's recall check's, by its
+    `Route`: one read of the state table of each class with such a scope."""
+    wanted: dict[VectorClass, set[str]] = defaultdict(set)
+    for v in served:
+        if v.serving == "ivf":
+            wanted[v.scope.cls].add(_generation_slot(v.scope))
     probes = settings.vector_ivf_probes
-    out: dict[tuple[VectorClass, str, str], tuple[int, int]] = {}
-    for cls in (c for c in VECTOR_CLASSES if "ivf" in methods.SERVED[c]):
-        for r in await index_state.read_slots(state_spec(cls), [methods.slot("generation", cls)]):
+    out: dict[Route, tuple[int, int]] = {}
+    for cls, slots in wanted.items():
+        for r in await index_state.read_slots(state_spec(cls), sorted(slots)):
             if methods.generation_of(str(r["value"] or "")):
-                out[cls, str(r["org"]), str(r["namespace"])] = (
+                out[cls, str(r["org"]), str(r["namespace"]), str(r["slot"])] = (
                     int(r["detail"].get("clusters") or 0),
                     max(probes, int(r["detail"].get("probes") or 0)),
                 )
@@ -376,15 +436,15 @@ def _estimate(dry: reference.DryRun) -> report.BuildEstimate:
 
 
 def _cost(j: _Judged) -> dict[str, int] | None:
-    """What a change to the first recommended method takes: the graph's or the clusters'
-    estimate of the scope's rows; None for a scan, which builds nothing, and with no
-    recommendation."""
+    """What a change to the first recommended method takes: the graph's estimate, or the
+    clusters' of the rows its copy holds (`_Judged.copy_rows`); None for a scan, which
+    builds nothing, and with no recommendation."""
     verdict = j.judgement
     first = verdict.recommended[0] if verdict.listed and verdict.recommended else None
     if first == "hnsw":
         return j.estimate.model_dump()
     if first == "ivf":
-        return _estimate(_dry_run("ivf", j.facts.cls, j.facts.rows, j.width)).model_dump()
+        return _estimate(_dry_run("ivf", j.facts.cls, j.copy_rows, j.width)).model_dump()
     return None
 
 
@@ -449,10 +509,15 @@ class _Judged(NamedTuple):
     facts: report.ScopeFacts
     prev: report.Prev
     judgement: report.Judgement
-    # A graph of the scope's rows, as a dry run of `hnsw` figures it.
+    # The graph a set of `hnsw` builds for the scope, as a dry run of `hnsw` figures it.
     estimate: report.BuildEstimate
     # The vector width of the scope's plane.
     width: int
+    # The graph build unit a set of `hnsw` builds for the scope (`_told_graph`).
+    unit: GraphUnit
+    # The rows a set of `ivf` clusters: a memory namespace's private and shared scopes'
+    # together, which one build clusters into one copy; the scope's own otherwise.
+    copy_rows: int
 
 
 async def run_once() -> dict[str, int]:
@@ -478,33 +543,41 @@ async def _pass() -> dict[str, int]:
     slots: dict[tuple[str, str], dict[str, store.SlotRow]] = defaultdict(dict)
     for r in await store.report_slots():
         slots[r.org, r.namespace][r.slot] = r
-    values = await _values({s.org for s in scopes})
+    values = await _values({(s.org, _index_of(s)) for s in scopes})
     no_graph = await _refused_graphs()
     widths = await _widths()
     served = _served(scopes, values, graphs)
-    graphed = {(v.scope.org, state_spec(v.scope.cls)) for v in served if v.graph is not None}
+    graphed = {(v.scope.org, _index_of(v.scope)) for v in served if v.graph is not None}
     loaded = await _loaded_by(graphed)
-    routes = await _routes() if any(v.serving == "ivf" for v in served) else {}
+    routes = await _routes(served)
+    copies, chunk_rows = _memory_rows(scopes)
+    rebuilt = await _chunk_graph_rebuilt(served, values)
     judged: list[_Judged] = []
     now = utc_now()
     for v in served:
         s, at, graph = v.scope, v.scope.at, v.graph
-        spec = state_spec(s.cls)
         rows = graph.rows if graph is not None else s.rows
         n, filtered = reads.get((s.cls, s.org, at.slot_namespace, at.slot_scope), (0, 0))
-        width = widths[spec]
-        est = _estimate(_dry_run("hnsw", s.cls, rows, width))
+        width = widths[state_spec(s.cls)]
+        unit = GraphUnit(
+            s.cls, s.org, s.namespace, _unit_scope(s), (s.org, s.namespace, s.scope) in rebuilt
+        )
+        # A graph a set builds beside the chunk graph is priced with it, as the set prices it.
+        priced = rows + chunk_rows.get((s.org, s.namespace), 0) if unit.chunks else rows
+        est = _estimate(_dry_run("hnsw", s.cls, priced, width))
         loaded_bytes = 0
         if graph is not None:
-            held = loaded[s.org, spec].get((s.namespace, _unit_scope(s)))
+            held = loaded[s.org, _index_of(s)].get((s.namespace, _unit_scope(s)))
             loaded_bytes = est.memory_bytes if held is None else held
-        route = (s.cls, s.org, s.namespace)
+        route = (s.cls, s.org, s.namespace, _generation_slot(s))
         clusters, probes = routes.get(route, (0, 0)) if v.generation else (0, 0)
         ivf_settable = (
             "ivf" in methods.SERVED[s.cls]
-            and at.kind == "namespace"
+            and at.kind in ("namespace", "memory")
+            and not report.follows(s.cls, s.scope)
             and no_graph.get(s.cls) not in _IVF_REFUSALS
         )
+        copy_rows = copies.get((s.org, s.namespace), s.rows) if s.scope in MEMORY_SCOPES else s.rows
         f = report.ScopeFacts(
             org=s.org,
             namespace=at.namespace,
@@ -529,11 +602,14 @@ async def _pass() -> dict[str, int]:
             model_bytes=est.memory_bytes,
             clusters=clusters,
             probes=probes,
-            ivf_build_clusters=_ivf_build_clusters(s.cls, rows, width, t) if ivf_settable else 0,
+            ivf_build_clusters=(
+                _ivf_build_clusters(s.cls, copy_rows, width, t) if ivf_settable else 0
+            ),
             rate_source="ledger" if n >= report.MIN_READS else "default",
         )
         prev = _prev(slots.get((s.org, at.slot_namespace), {}), s.cls, at.slot_scope, now)
-        judged.append(_Judged(s, f, prev, report.judge(f, t, prev), est, width))
+        verdict = report.judge(f, t, prev)
+        judged.append(_Judged(s, f, prev, verdict, est, width, unit, copy_rows))
     judged = await _withhold_refused(judged, t, widths)
     shares = report.scan_cpu_shares(
         {
@@ -569,16 +645,19 @@ class _Served(NamedTuple):
 def _served(
     scopes: Iterable[Scope],
     values: Mapping[tuple[str, IndexSpec], index_state.SlotValues | None],
-    graphs: Mapping[ScopeKey, store.Graph],
+    graphs: Mapping[tuple[str, str, str, str], store.Graph],
 ) -> list[_Served]:
     """Each scope whose org's state was read, with its configured and serving method
-    (`methods.method_from`): an unread state says nothing of the scope's method. A
-    mirror's method is fixed: the class's scan. A search reads clusters only for a
-    `method` row that names `ivf`, so a scope that follows an `ivf` class default serves
-    the scan, whatever generation an earlier row left."""
+    (`methods.method_from` over its own index's state, `_index_of`), as a search reads
+    it: an unread state says nothing of the scope's method. A mirror's method is fixed:
+    the class's scan. A namespace that follows an `ivf` class default serves the scan,
+    whatever generation an earlier row left, and a memory scope that follows one the
+    namespace's clusters while the other scope's row asks for them. A graph that serves
+    is sized in the one table it serves from (`MethodState.table`), so an index moving
+    between tables counts once."""
     out: list[_Served] = []
     for s in scopes:
-        found = values[s.org, state_spec(s.cls)]
+        found = values[s.org, _index_of(s)]
         if found is None:
             continue
         if s.at.kind == "mirror":
@@ -586,12 +665,60 @@ def _served(
             out.append(_Served(s, scan, scan, None, 0, None))
             continue
         state = methods.method_from(found, s.namespace, s.cls, s.scope)
-        serving, generation = state.serving, state.generation
-        if serving == "ivf" and state.source == "default":
-            serving, generation = methods.class_scan(s.cls), 0
-        graph = graphs.get((s.cls, s.org, s.namespace, s.scope)) if serving == "hnsw" else None
+        graph = None
+        if state.serving == "hnsw" and state.table:
+            graph = graphs.get((state.table, s.org, s.namespace, s.scope))
         pending = _pending_build(state, graphed=s.graphed)
-        out.append(_Served(s, state.configured, serving, pending, generation, graph))
+        out.append(_Served(s, state.configured, state.serving, pending, state.generation, graph))
+    return out
+
+
+def _memory_rows(
+    scopes: Iterable[Scope],
+) -> tuple[dict[tuple[str, str], int], dict[tuple[str, str], int]]:
+    """Each memory namespace's rows of its private and shared scopes together, which its
+    one coded copy clusters (`methods.build_scope`), and of its chunks, by (org,
+    namespace)."""
+    copies: dict[tuple[str, str], int] = defaultdict(int)
+    chunks: dict[tuple[str, str], int] = {}
+    for s in scopes:
+        if s.at.kind != "memory":
+            continue
+        if s.scope in MEMORY_SCOPES:
+            copies[s.org, s.namespace] += s.rows
+        else:
+            chunks[s.org, s.namespace] = s.rows
+    return copies, chunks
+
+
+async def _chunk_graph_rebuilt(
+    served: Iterable[_Served],
+    values: Mapping[tuple[str, IndexSpec], index_state.SlotValues | None],
+) -> set[tuple[str, str, str]]:
+    """The memory scopes, by (org, namespace, scope), a set of `hnsw` on which builds the
+    namespace's chunk graph again beside its own, as the set plans it (`methods.plan`,
+    `methods.Switch.followers`): neither memory scope asks for a graph before it, or the
+    chunk graph's build failed. Only a scope no graph serves is planned: a set of `hnsw`
+    there plans no move, so reads nothing more."""
+    out: set[tuple[str, str, str]] = set()
+    for v in served:
+        s = v.scope
+        if s.at.kind != "memory" or s.scope not in MEMORY_SCOPES or v.serving == "hnsw":
+            continue
+        if (found := values.get((s.org, MEMORY_INDEX))) is None:
+            continue
+        change = await methods.plan(
+            s.org,
+            s.namespace,
+            "memory",
+            s.scope,
+            "hnsw",
+            clear=False,
+            spec=MEMORY_INDEX,
+            values=found,
+        )
+        if CHUNKS_SCOPE in change.followers:
+            out.add((s.org, s.namespace, s.scope))
     return out
 
 
@@ -611,16 +738,15 @@ def _ivf_build_clusters(cls: VectorClass, rows: int, dims: int, t: report.Thresh
 
 def _unit_scope(s: Scope) -> str:
     """The scope of the build unit whose graph serves a scope: a memory scope's own, the
-    namespace's ('') for every other class."""
-    return s.scope if s.cls == "memory" else ""
+    namespace's ('') for every other class and for memory's chunks, whose index builds the
+    namespace whole."""
+    return s.scope if s.cls == "memory" and s.scope in MEMORY_SCOPES else ""
 
 
-def _told_graph(j: _Judged) -> GraphKey | None:
-    """The graph build unit of a scope the pass tells `hnsw`; None for a scope told no
+def _told_graph(j: _Judged) -> GraphUnit | None:
+    """The graph a scope the pass tells `hnsw` would build; None for a scope told no
     graph."""
-    s = j.scope
-    told = "hnsw" in j.judgement.recommended
-    return (s.cls, s.org, s.namespace, _unit_scope(s)) if told else None
+    return j.unit if "hnsw" in j.judgement.recommended else None
 
 
 async def _withhold_refused(

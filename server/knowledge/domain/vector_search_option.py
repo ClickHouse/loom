@@ -341,11 +341,15 @@ BINDING_TEXT: Final[dict[str, str]] = {
     ),
     "below_minimum": "fewer rows than the graph minimum",
 }
-# What a report with no recommended method says in its place: a mirror's, else the phase
-# of the method set for the scope that serves nothing yet, else why a graph that would
-# help is refused now, else the last.
+# What a report with no recommended method says in its place: a scope's no set writes
+# (`READ_ONLY`), else the phase of the method set for the scope that serves nothing yet,
+# else why a graph that would help is refused now, else the last.
 NO_RECOMMENDATION: Final[dict[str, str]] = {
     "mirror": "No method to change: mirrored sources keep compressed scan in this release.",
+    "chunks": (
+        "No method to change: memory chunks follow the private and shared memory scopes; "
+        "set those scopes to change them."
+    ),
     "queued": (
         "No method to change: the graph set for this scope waits to be built, and searches "
         "scan until it is ready."
@@ -399,9 +403,10 @@ def binding_text(binding: str, share: float, method: str, filtered: float | None
 def no_recommendation(scope: str, pending_build: str | None, graph_refused: str | None) -> str:
     """The sentence a report of `scope` with no recommended method ends with, whose method
     set and still to serve is in phase `pending_build`, and whose graph that would help is
-    refused for `graph_refused` (None for none)."""
-    if scope == "mirror":
-        return NO_RECOMMENDATION["mirror"]
+    refused for `graph_refused` (None for none). A scope no set writes, a mirror or
+    memory's `chunks`, names why it has none."""
+    if scope in (MIRROR_SCOPE, CHUNKS_SCOPE):
+        return NO_RECOMMENDATION[scope]
     key = pending_build or graph_refused or "other"
     return NO_RECOMMENDATION.get(key, NO_RECOMMENDATION["other"])
 

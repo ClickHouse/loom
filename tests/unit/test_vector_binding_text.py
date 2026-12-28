@@ -35,7 +35,7 @@ def test_every_binding_has_a_template() -> None:
 def test_every_phase_of_a_method_still_to_serve_and_every_refusal_has_a_sentence() -> None:
     reasons = [*get_args(PendingBuild), *get_args(GraphRefusal)]
     assert len(set(reasons)) == len(reasons), "a reason names one sentence"
-    assert set(NO_RECOMMENDATION) == {"mirror", "other", *reasons}
+    assert set(NO_RECOMMENDATION) == {"mirror", "chunks", "other", *reasons}
 
 
 def test_a_conflict_check_reads_its_template() -> None:

@@ -30,6 +30,8 @@ fall below half the graph minimum. It stays so while its rows are below the mini
 from 100 reads, half that share of them are filtered; it clears otherwise, and once the
 scope no longer holds a built graph. A scope that never built one is never flagged: a
 document namespace configured `hnsw` below the minimum serves the scan, as it should.
+Nor is memory's `chunks` scope (`follows`): its graph is built while either memory scope
+asks for one, and only a set of those scopes changes it.
 
 The methods recommended are the class's scan (`codes_first` where its base column carries
 a codec, else `exact`), `hnsw` and `ivf`, cheapest first, each where the class serves it.
@@ -37,11 +39,12 @@ A graph that would help but that the deployment refuses now is withheld, and the
 judgement names the refusal (`GraphRefusal`). Whether a new graph would help weighs its
 own modelled bytes against the org's share of the memory budget; the budget's refusal,
 which also counts the graphs already held, is the watch's to name. Whether `ivf` would
-help weighs the clusters a build of the scope's rows trains, read at the settings'
+help weighs the clusters a build of the scope's copy trains, read at the settings'
 probes; below the scan threshold a build trains none, so `ivf` is not named there. A graph
 in place does not hold `ivf` back: a move to it keeps the graph serving until its recall
 check passes. A scope whose own set waits to serve (`PendingBuild`) is recommended
 nothing: a set of anything else would replace what the admin chose before it served.
+Nor is a scope no set writes: a mirror, whose method is fixed, and memory's `chunks`.
 
 A scope whose searches are mostly filtered, key-range or version-resolved and that no
 graph serves is `rarely_served`: a graph would serve few of its searches, which a dry
@@ -61,7 +64,7 @@ from pydantic import BaseModel
 
 from server.core.capacity_class import CONFLICT_P95_MS, TARGETS
 from server.core.vectors.index import ivf
-from server.core.vectors.index.classes import Method, VectorClass
+from server.core.vectors.index.classes import CHUNKS_SCOPE, Method, VectorClass
 
 ReportState = Literal["clear", "report", "over"]
 Binding = Literal[
@@ -135,8 +138,9 @@ class ScopeFacts:
     # The class's scan, which a set of `brute_force` serves: `codes_first` where its base
     # column carries a Quantized codec, else `exact`.
     scan: Method
-    # A graph can serve the scope: its class serves `hnsw` and a graph table holds its
-    # rows (memory's `chunks` scope has none).
+    # A set can give the scope a graph: its class serves `hnsw`. Memory's `chunks` scope
+    # has a graph of its own, which follows the private and shared scopes (`follows`), and
+    # no set of its own.
     graphed: bool
     # Why a graph is refused for the scope now; None when it is not.
     graph_refused: GraphRefusal | None
@@ -149,7 +153,8 @@ class ScopeFacts:
     # None otherwise, and on a failed build or move, which a set starts again.
     pending_build: PendingBuild | None = None
     # A set of `ivf` would serve the scope: its class serves `ivf`, the scope is a
-    # namespace's whole one, and the deployment takes the set.
+    # namespace's whole one or a memory scope a set writes, and the deployment takes the
+    # set.
     ivf_settable: bool = False
     # Vector legs over the scope in the window, and those that were filtered, key-range
     # or version-resolved.
@@ -166,8 +171,10 @@ class ScopeFacts:
     # take; 0 clusters for a copy not yet clustered, which reads whole.
     clusters: int = 0
     probes: int = 0
-    # The clusters an `ivf` build of the scope's rows trains (`ivf.clusters_for`); 0
-    # below the scan threshold, where the copy reads as one cluster.
+    # The clusters an `ivf` build of the scope's copy trains (`ivf.clusters_for`): of a
+    # memory scope's, both memory scopes' rows, which one build of the namespace clusters
+    # together (`methods.build_scope`); 0 below the scan threshold, where the copy reads
+    # as one cluster. A read probes the scope's own rows of those clusters.
     ivf_build_clusters: int = 0
     rate_source: RateSource = "default"
 
@@ -305,9 +312,17 @@ def next_state(prev: ReportState, share: float, t: Thresholds) -> ReportState:
     return "clear" if share < t.clear else "report"
 
 
+def follows(cls: VectorClass, scope: str) -> bool:
+    """Whether the scope's method follows other scopes' and no set writes it: memory's
+    `chunks`, which takes the method the private and shared scopes name
+    (`classes.chunks_method`)."""
+    return cls == "memory" and scope == CHUNKS_SCOPE
+
+
 def not_helping_next(prev_open: bool, f: ScopeFacts, t: Thresholds) -> bool:
-    """Whether the scope's graph is not helping after this pass."""
-    if not f.graph_built:
+    """Whether the scope's graph is not helping after this pass; never for a scope that
+    `follows` others, whose graph only a set of those changes."""
+    if not f.graph_built or follows(f.cls, f.scope):
         return False
     if not prev_open:
         return _graph_would_open(f, t)
@@ -365,9 +380,10 @@ def recommend(f: ScopeFacts, t: Thresholds, state: ReportState, not_helping: boo
     its clusters would (`_ivf_helps`). A not-helping scope whose threshold is clear lists
     the scan whatever its share, since most of its reads scan already, and a clear scope
     lists nothing otherwise. The serving method changes nothing. A mirror's method is
-    fixed, and a scope whose own set waits to serve (`ScopeFacts.pending_build`) has its
-    admin's choice under way: both list none."""
-    if f.kind == "mirror" or f.pending_build is not None:
+    fixed, memory's `chunks` follows the memory scopes (`follows`), and a scope whose own
+    set waits to serve (`ScopeFacts.pending_build`) has its admin's choice under way: each
+    lists none."""
+    if f.kind == "mirror" or follows(f.cls, f.scope) or f.pending_build is not None:
         return []
     scan = [f.scan] if f.scan != f.serving else []
     if state == "clear":
@@ -399,9 +415,10 @@ def _graph_helps(f: ScopeFacts, t: Thresholds, not_helping: bool) -> bool:
 def _ivf_helps(f: ScopeFacts, t: Thresholds) -> bool:
     """Whether clustering the scope's copy would change the scope and help it: a set of
     `ivf` would serve it (`ScopeFacts.ivf_settable`), it serves another method, a build of
-    its rows trains clusters (it is past the scan threshold), and a read of them at the
-    settings' probes is below the report share. A configured `ivf` that serves the scan by
-    the class default stays a candidate: no clusters are built until `ivf` is set."""
+    its copy trains clusters (the copy is past the scan threshold), and a read of the
+    scope's rows of them at the settings' probes is below the report share. A configured
+    `ivf` that serves the scan by the class default stays a candidate: no clusters are
+    built until `ivf` is set."""
     share, _ = ivf_share(f.rows, f.ivf_build_clusters, t.ivf_probes, t.scan_rows[f.cls])
     return f.ivf_settable and f.ivf_build_clusters > 0 and f.serving != "ivf" and share < t.report
 
