@@ -127,6 +127,27 @@ async def test_the_search_check_gives_a_pending_write_the_orphan_scans_time(
     ]
 
 
+async def test_a_search_no_server_answers_is_told_from_a_row_not_found(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """It is one line of the report, so what the oracle found before stays in it."""
+    clock = ManualClock()
+    monkeypatch.setattr(workload, "time", SimpleNamespace(monotonic=clock.monotonic))
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    load.ledger.writes.append(
+        Write(1, "memory.set", "fg-a", "ns-1", "k", "fg:fg-a:1", version=1, verdict="clear")
+    )
+
+    async def refuse(*_: Any, **__: Any) -> Answer:
+        return Answer(503, None, "OVERLOADED")
+
+    monkeypatch.setattr(load.client, "call", refuse)
+    with idle_time(asyncio.get_running_loop(), clock):
+        missed = await load.visibility([], set())
+    await load.client.close()
+    assert missed == ["request 1 (fg-a/ns-1/k) no search answered in 180 s: 503 OVERLOADED"]
+
+
 @pytest.mark.parametrize("name", [name for name, _ in WRITE_OPS])
 async def test_a_quiet_erasure_stops_a_write_when_it_holds_what_the_write_stores(
     name: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -210,16 +231,25 @@ async def test_an_erasure_refused_before_it_registered_is_sent_again(
     assert e.accepted == datetime(2026, 1, 1, 0, 0, 9, tzinfo=UTC).timestamp()
 
 
-async def test_a_last_request_whose_answer_was_lost_may_still_have_its_saga(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize(
+    "last", [Answer(0, None, "CONNECTION", unknown=True), Answer(503, None, "BACKEND_UNAVAILABLE")]
+)
+async def test_the_last_request_may_have_its_saga_whatever_it_was_told(
+    last: Answer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Refused would say its scope was never erased, while the saga goes on."""
+    """Refused would say its scope was never erased, while the saga goes on. A list that
+    does not answer yet says nothing, so it is asked again."""
     load = Workload(7, {"A": "http://a"}, tmp_path)
     done = {"erasure_id": "e-1", "status": "completed"}
+    lists = 0
 
     async def call(_url: str, op: str, _body: Any, **_: Any) -> Answer:
+        nonlocal lists
         if op == "erasure.request":
-            return Answer(0, None, "CONNECTION", unknown=True)
+            return last
+        lists += op == "erasure.list"
+        if lists < 10:
+            return Answer(503, None, "OVERLOADED")
         return Answer(200, {"results": [{**done, "reference": "fg-1"}], **done})
 
     monkeypatch.setattr(load.client, "call", call)
