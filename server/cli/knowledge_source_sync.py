@@ -46,13 +46,15 @@ from server.knowledge.domain.source_contract import DIGEST_RE, WORDS
 # not a setting: one inspect read per 10 s while a person waits and one at the end of the
 # wait, 360 at most in the longest wait.
 QUALIFY_POLL_S: Final = 10
+# not a setting: the wait of a run without `--wait`; the flag sets it for each run
 QUALIFY_WAIT_DEFAULT_S: Final = 600
+# not a setting: the longest `--wait` the command takes, which bounds its inspect reads
 QUALIFY_WAIT_MAX_S: Final = 3600
 # not a setting: a read of the wait is given the time left to its end, at least 5 s so
 # the read at the end can answer and at most `post_op`'s own 90 s, after which a read
 # that hangs is tried again at the next check.
 QUALIFY_READ_MIN_S: Final = 5.0
-QUALIFY_READ_MAX_S: Final = 90.0
+QUALIFY_READ_MAX_S: Final = 90.0  # not a setting: `post_op`'s own timeout, as above
 # The failure classes a given-up item is counted under, in the order lines name them.
 RETRY_CLASSES: Final = get_args(FailureClass)
 INSPECT: Final = "knowledge.source.inspect"

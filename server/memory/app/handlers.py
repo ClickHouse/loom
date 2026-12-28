@@ -1245,8 +1245,11 @@ async def handle_memory_pin_op(input: MemorySetInput) -> MemorySetOutput:
 
 async def handle_memory_pin(input: MemorySetInput, *, labelled: bool = False) -> MemorySetOutput:
     """Explicit-save variant. Forces `pinned=True`; otherwise shares the
-    `memory.set` write path, `labelled` as it takes it."""
+    `memory.set` write path, `labelled` as it takes it. A pin of the live value keeps the
+    row's source trace, class and resource id where the request names none
+    (`write._stored_source`): it states nothing about where the text came from."""
     input.pinned = True
+    input._pin_op = True
     return await handle_memory_set(input, op=MEMORY_PIN, retry_what="the pin", labelled=labelled)
 
 

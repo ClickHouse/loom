@@ -4,18 +4,22 @@ With nothing to leave out a read's namespace condition is the plain namespace fi
 which every other case renders. A request that does not hold a lapsed removal ("unheld")
 renders a removal test on `reach_removed`, and one whose removal summary could not be read
 ("unread") a test that the row carries none; each goes where the statement resolves
-versions. These cases drive the cases that read memory rows again under each form, with
-the loader answering `label_scope.scope` and a leg driven alone reading the same scope
-(`_common.NARROWING`), so the analyzer resolves the label columns in every place a
-statement puts them. A read under a scope an open publication request widens renders the
-requested version's term (`label.requested`), and the counts of what an audience withheld
-for their label read those rows alone (`label.withheld_count`).
+versions. A search under `own` rows whose scope reads a shadow set that carries items
+("own") reads the caller's own rows of it: by the writer on `loom.memory`, and on its
+search documents by the memory row each is of (`label_scope.OWN_ACTOR_KEYS`), as the read
+of a chunk's parent classes by `memory.get` and `memory.ask` and the reads of a search's
+duplicate and successor steps do too. These cases drive the cases that read memory rows
+again under each form, with the loader answering `label_scope.scope` and a leg driven
+alone reading the same scope (`_common.NARROWING`), so the analyzer resolves the label
+columns in every place a statement puts them. A read under a scope an open publication
+request widens renders the requested version's term (`label.requested`), and the counts of
+what an audience withheld for their label read those rows alone (`label.withheld_count`).
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime
 from typing import Any
 
@@ -28,6 +32,7 @@ from tests.analyzer.cases._common import (
     NARROWING,
     NS,
     ORG,
+    OWN_ACTOR,
     SMALL_VEC,
     label_for,
     rows_by_substring,
@@ -35,6 +40,25 @@ from tests.analyzer.cases._common import (
 from tests.analyzer.corpus import Case, Drive, RecordingCH
 
 FORMS = ("unheld", "unread")
+
+# The ranked legs of memory.search and the reads beside them, each driven again under
+# "own".
+_OWN_BASES = (
+    "vector_search.bm25_hybrid_codes_first",
+    "vector_search.fact_leg",
+    "vector_search.fact_leg_codes_first",
+    "vector_search.planes",
+    "search_trace",
+    "pool.set_chunk_rows",
+    "chunk_leg",
+    "lexical_fallback",
+    "key_match",
+    "named_key",
+    "replaced_facts",
+    "anchor_pool.tag_filters",
+    "digest_descent",
+    "memory_repo.past_time",
+)
 
 # The cases whose statements read memory rows through a converted read, each at most half
 # the combination cap, so its product with `FORMS` stays under it. A case whose reads take
@@ -92,14 +116,62 @@ async def _load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
 
 @contextmanager
 def _narrowed(form: str) -> Iterator[None]:
-    """The loader and the scope of a leg driven alone, both under `form`."""
+    """The loader and the scope of a leg driven alone, both under `form`; "own" under the
+    rows an earlier release's client's search serves."""
     token, previous = NARROWING.set(form), label_scope._loader
     label_scope.install(_load)
+    rows = PerItemScope(Items.ADMITTED, Rows.OWN, own_actor=OWN_ACTOR)
     try:
-        yield
+        with per_item_scope.bound(rows) if form == "own" else nullcontext():
+            yield
     finally:
         label_scope._loader = previous
         NARROWING.reset(token)
+
+
+async def _search_side_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads of the found rows beside the legs: their tags, the entities the mention
+    boost weighs, and their usage counters."""
+    from types import SimpleNamespace
+
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.search import payload, ranking
+    from server.memory.app.search_tag_filter import read_row_tags
+
+    await read_row_tags(ORG, [NS], ["k"])
+    input = MemorySearchInput(org=ORG, namespace=NS, query="deploy window", mention_boost=0.5)
+    hit = SimpleNamespace(memory_key="k", entities=None)
+    ctx = SimpleNamespace(input=input, all_hits=[hit], namespaces=[NS], actual_work={})
+    await ranking._apply_mention_boost(ctx)  # type: ignore[arg-type]
+    await payload._usage_rows(ch, ORG, [NS], ["k"], {})  # type: ignore[arg-type]
+
+
+async def _parent_classes(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The read of a chunk's parent classes that memory.get and memory.ask run after their
+    chunk reads, and under memory.ask's hold the read of the turns a chunk with no live
+    parent copies."""
+    from server.memory.domain import probation
+    from server.memory.store import lookups
+
+    chunk = {"memory_key": "chunk:s1:0", "parent_memory_key": "k1"}
+    await lookups.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch)
+    with probation.holding_out(True):
+        await lookups.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch)
+
+
+async def _duplicate_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads a search's duplicate and successor steps judge its pooled rows by: their
+    status, the canonicals and successors they name, and the ids a read may show."""
+    import server.memory.store as M
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.domain.search_types import RowKey
+
+    rows = [RowKey(NS, "a", "-", "-", "k1"), RowKey(NS, "a", "-", "-", "k2")]
+    ids = ["00000000-0000-0000-0000-000000000001"]
+    await M.status_by_rows(ORG, rows, scope=WHOLE_NAMESPACE, ch=ch)
+    await M.canonical_rows_by_ids(ORG, [NS], ids, scope=WHOLE_NAMESPACE, ch=ch)
+    await M.superseded_successors(ORG, rows[:1], scope=WHOLE_NAMESPACE, ch=ch)
+    await M.live_ids_in_scope(ORG, [NS], ids, scope=WHOLE_NAMESPACE, ch=ch)
 
 
 def _under_forms(drive: Drive) -> Drive:
@@ -314,4 +386,39 @@ def cases() -> list[Case]:
     )
     out.append(Case("label.requested", "server.memory.store.reads", _requested, {}, _REQUEST_ROWS))
     out.append(Case("label.withheld_count", "server.knowledge.app.search", _withheld_count, {}))
+    for name in _OWN_BASES:
+        base = by_name[name]
+        out.append(
+            Case(
+                f"label.own.{name}",
+                base.module,
+                _under_forms(base.drive),
+                {**base.axes, "label": ("own",)},
+                base.rows,
+            )
+        )
+    out.append(
+        Case(
+            "label.own.search_side_reads",
+            "server.memory.app.search.payload",
+            _under_forms(_search_side_reads),
+            {"label": ("", "own")},
+        )
+    )
+    out.append(
+        Case(
+            "label.own.parent_classes",
+            "server.memory.store.lookups",
+            _under_forms(_parent_classes),
+            {"label": ("own",)},
+        )
+    )
+    out.append(
+        Case(
+            "label.own.duplicate_reads",
+            "server.memory.store.dedup",
+            _under_forms(_duplicate_reads),
+            {"label": ("own",)},
+        )
+    )
     return out
