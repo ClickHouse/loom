@@ -390,9 +390,11 @@ def in_postgres[T](work: Callable[[Any], Awaitable[T]]) -> T:
     async def run() -> T:
         import asyncpg
 
+        from server.core import pg
         from server.settings import settings
 
-        conn = await asyncpg.connect(settings.pg_dsn)
+        # Marked as the server marks its own sessions, or a cell refuses a seed's new org.
+        conn = await asyncpg.connect(settings.pg_dsn, server_settings=pg.marker_settings())
         try:
             return await work(conn)
         finally:
