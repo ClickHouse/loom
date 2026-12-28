@@ -212,8 +212,8 @@ class Substrate:
     user_step: str | None
     # The namespace-scope predicate for a table the plain `namespace` column does not
     # scope alone: "1" counts org-wide (no namespace column), ANSWER_NS_EQ a code answer
-    # asked in the namespace or quoting its memory, a bound in time the rows up to it;
-    # None → the namespace predicate.
+    # asked in the namespace or quoting its memory, a `*_UP_TO` predicate only the rows up
+    # to the second the erasure was recorded in; None → the namespace predicate.
     ns_pred: str | None = None
     # Counted with sequential consistency: a replica behind an acknowledged write would
     # count zero and pass the census with the row live.
@@ -2640,9 +2640,9 @@ _BESIDE_OTHER_ROWS = frozenset(
 # `run_reads_retention_days`. A read of a name that holds nothing leaves one, so counting
 # it would take the name from the writer who searched it first.
 _NOT_INHERITED = frozenset({"loom.run_reads"})
-# Census tables a namespace lookup reads although their namespace predicate is their own:
-# it only adds a bound in time to the `namespace` column.
-_BOUNDED_BY_TIME = frozenset({"loom.events"})
+# Census tables whose own namespace predicate only adds a bound in time to the `namespace`
+# column, so it is no reason to leave them out of a namespace lookup.
+_BOUNDED_BY_TIME = frozenset({"loom.events", "loom.run_reads"})
 
 
 def namespace_tables() -> list[str]:
