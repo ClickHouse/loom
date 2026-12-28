@@ -11,7 +11,7 @@ Every statement here reads or writes the shard's database through its
 `ch.ContentShardClient`, which runs it with the condition cache off and under sequential
 consistency: what it reads decides what a read may serve. The `placement` inserts and a
 move's or a restore's target check go to the warehouse's writer service
-(`content_directory.writer_client`), a read's check to a search service
+(`content_directory.writer_client`), and a read's check to its search service
 (`content_directory.search_client`).
 """
 

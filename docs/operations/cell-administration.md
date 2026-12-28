@@ -422,10 +422,12 @@ run slower until it returns. Inserts take little of the writer's CPU; the erasur
 and the masking passes take most of it. At the load a hosted cell is sized for, a warehouse
 of four shards of about a billion chunks each takes about 6 vCPU a replica, 12 for the pair.
 
-A search service merges nothing. A merge writes its output through the merging service's
-cache, and on a search service it would evict the parts that service's searches keep warm. A
+The search service merges nothing. A merge writes its output through the merging service's
+cache, and on the search service it would evict the parts its searches keep warm. A
 read-only service loads a new part when a query first reads it, so the first searches after
-a write read the new part from object storage.
+a write read the new part from object storage. Searches scale by the search service's
+replicas; while the whole service is down, the warehouse's searches fail, and none goes to
+the writer.
 
 A small deployment, or a self-managed shard on one server, may run one service in both
 roles: the content directory names its one endpoint as the writer and the search service,

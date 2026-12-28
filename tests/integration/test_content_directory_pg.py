@@ -240,7 +240,7 @@ def _host_port(endpoint: str) -> tuple[str, int]:
     return host, int(port)
 
 
-async def test_a_shards_writes_reach_its_writer_service_and_its_searches_a_search_service(
+async def test_a_shards_writes_reach_its_writer_service_and_its_searches_its_search_service(
     shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     a, b = shards.pooled
@@ -248,12 +248,13 @@ async def test_a_shards_writes_reach_its_writer_service_and_its_searches_a_searc
         found = await content_directory.get_shard(shard)
         warehouse = await content_directory.get_warehouse(found.warehouse)
         writes = content_directory.writer_route(found, warehouse)
-        assert writes == (*_host_port(shards.member), database)
+        assert writes == (*_host_port(shards.writer), database)
         searches = content_directory.search_route(found, warehouse)
         assert searches == (*_host_port(shards.search), database)
         writer = await content_directory.writer_client(shard)
         searcher = await content_directory.search_client(shard)
-        assert writer is not searcher
+        # Two endpoints, two clients; one endpoint where the host has no second name.
+        assert (writer is searcher) == (shards.writer == shards.search)
         for client in (writer, searcher):
             assert (await client.query_one("SELECT currentDatabase() AS db"))["db"] == database
     # The placement row the writer service took, read by the search service: one storage.
@@ -263,24 +264,23 @@ async def test_a_shards_writes_reach_its_writer_service_and_its_searches_a_searc
     # The dedicated shard's warehouse has one service, which takes both roles.
     one = shards.dedicated
     assert await content_directory.writer_client(one) is await content_directory.search_client(one)
-    # The pooled warehouse's services swapped, one statement: heard within the fence.
+    # The pooled warehouse's writer service replaced, one statement: heard within the fence.
+    # Routing connects to nothing, so the new endpoint need not answer.
     monkeypatch.setattr(settings, "acl_watermark_poll_seconds", 0.0)
+    replaced = f"writer-2.invalid:{_host_port(shards.writer)[1]}"
     warehouse_name = (await content_directory.get_shard(a)).warehouse
     async with content_directory.writing() as w:
         await w.conn.execute(
             "UPDATE loom.content_warehouses SET services = $2 WHERE warehouse = $1",
             warehouse_name,
-            [
-                {"name": shards.search, "writer": True, "search": False},
-                {"name": shards.member, "writer": False, "search": True},
-            ],
+            [replaced, shards.search],
         )
         await w.bump("", content_directory.REGISTRY_KIND)
     for shard in (a, b):
         found = await content_directory.get_shard(shard)
         warehouse = await content_directory.get_warehouse(found.warehouse)
-        assert content_directory.writer_route(found, warehouse)[:2] == _host_port(shards.search)
-        assert content_directory.search_route(found, warehouse)[:2] == _host_port(shards.member)
+        assert content_directory.writer_route(found, warehouse)[:2] == _host_port(replaced)
+        assert content_directory.search_route(found, warehouse)[:2] == _host_port(shards.search)
 
 
 async def test_a_reader_behind_the_shard_reads_again_once_then_refuses(shards: Shards) -> None:

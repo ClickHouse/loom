@@ -12,7 +12,7 @@ from __future__ import annotations
 import ast
 import re
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -23,13 +23,13 @@ from server.core.content_directory import (
     KIND,
     Entry,
     NamespaceNotPlaced,
-    Service,
     Shard,
     ShardRange,
     ShardRefused,
     Warehouse,
 )
 from server.core.content_placement import Placed
+from server.core.errors import BackendUnavailableError
 from server.core.schema import content_migrate
 from server.erasure.store import org_scope
 from server.erasure.store.steps_pg import PG_NO_MEMORY_CONTENT
@@ -495,38 +495,27 @@ async def test_register_shard_writes_a_dedicated_row_with_its_org_and_a_pooled_w
 
 
 WRITER = "writer.internal:8443"
-SEARCH = ("search-1.internal:8443", "search-2.internal:8443")
+SEARCH = "search.internal:8443"
 
 
-async def test_register_warehouse_writes_the_writer_service_first_then_the_search_ones() -> None:
-    conn = _Conn()
-    w = content_directory.Writing(conn)
-    row = await content_directory.register_warehouse(w, "w1", WRITER, SEARCH)
-    assert row == Warehouse(
-        "w1",
-        (
-            Service(WRITER, writer=True, search=False),
-            Service(SEARCH[0], writer=False, search=True),
-            Service(SEARCH[1], writer=False, search=True),
-        ),
-    )
-    assert conn.inserted[0] == (
-        "w1",
-        [
-            {"name": WRITER, "writer": True, "search": False},
-            {"name": SEARCH[0], "writer": False, "search": True},
-            {"name": SEARCH[1], "writer": False, "search": True},
-        ],
-    )
-
-
-async def test_a_single_service_warehouse_registers_its_one_service_in_both_roles() -> None:
+async def test_register_warehouse_writes_the_writer_service_then_the_search_service() -> None:
     conn = _Conn()
     row = await content_directory.register_warehouse(
-        content_directory.Writing(conn), "w1", WRITER, [WRITER]
+        content_directory.Writing(conn), "w1", WRITER, SEARCH
     )
-    assert row.services == (Service(WRITER, writer=True, search=True),)
-    assert conn.inserted[0] == ("w1", [{"name": WRITER, "writer": True, "search": True}])
+    assert row == Warehouse("w1", WRITER, SEARCH)
+    assert conn.inserted[0] == ("w1", [WRITER, SEARCH])
+    # The registry reads the row back as written.
+    assert content_directory._warehouse({"warehouse": "w1", "services": [WRITER, SEARCH]}) == row
+
+
+async def test_a_single_service_warehouse_registers_its_one_endpoint_in_both_roles() -> None:
+    conn = _Conn()
+    row = await content_directory.register_warehouse(
+        content_directory.Writing(conn), "w1", WRITER, WRITER
+    )
+    assert row == Warehouse("w1", WRITER, WRITER)
+    assert conn.inserted[0] == ("w1", [WRITER, WRITER])
 
 
 @pytest.mark.parametrize(
@@ -534,15 +523,11 @@ async def test_a_single_service_warehouse_registers_its_one_service_in_both_role
     [
         ("", WRITER, SEARCH, "a name"),
         ("w1", "no-port", SEARCH, "host:port"),
-        ("w1", WRITER, ("no-port",), "host:port"),
-        ("w1", WRITER, (), "at least one search"),
-        ("w1", WRITER, (SEARCH[0], SEARCH[0]), "once"),
-        # Search goes to the read-only services, or to the warehouse's one service.
-        ("w1", WRITER, (WRITER, SEARCH[0]), "read-only services or to its one service"),
+        ("w1", WRITER, "no-port", "host:port"),
     ],
 )
 async def test_register_warehouse_refuses(
-    name: str, writer: str, search: tuple[str, ...], refusal: str
+    name: str, writer: str, search: str, refusal: str
 ) -> None:
     conn = _Conn()
     with pytest.raises(ShardRefused, match=refusal):
@@ -552,51 +537,40 @@ async def test_register_warehouse_refuses(
     assert conn.inserted == []
 
 
+@pytest.mark.parametrize("services", [[], [WRITER], [WRITER, SEARCH, "other.internal:8443"]])
+def test_a_registry_row_registration_never_writes_raises(services: list[str]) -> None:
+    with pytest.raises(ValueError):
+        content_directory._warehouse({"warehouse": "w1", "services": services})
+
+
 # -- routing ----------------------------------------------------------------------------
 
-SPLIT = Warehouse(
-    "w1",
-    (
-        Service(WRITER, writer=True, search=False),
-        Service(SEARCH[0], writer=False, search=True),
-        Service(SEARCH[1], writer=False, search=True),
-    ),
-)
+SPLIT = Warehouse("w1", WRITER, SEARCH)
 
 
-def test_a_shards_writes_go_to_the_writer_service_and_searches_to_a_search_service() -> None:
+def test_a_shards_writes_go_to_the_writer_service_and_searches_to_the_search_service() -> None:
     a, b = _shard(1), _shard(2)
     assert content_directory.writer_route(a, SPLIT) == ("writer.internal", 8443, "db1")
     assert content_directory.writer_route(b, SPLIT) == ("writer.internal", 8443, "db2")
-    # Each shard's searches go to one search service, the same each time, so a service's
-    # cache holds its own shards.
-    assert content_directory.search_route(a, SPLIT) == ("search-2.internal", 8443, "db1")
-    assert content_directory.search_route(b, SPLIT) == ("search-1.internal", 8443, "db2")
-    assert content_directory.search_route(a, SPLIT) == content_directory.search_route(a, SPLIT)
+    assert content_directory.search_route(a, SPLIT) == ("search.internal", 8443, "db1")
+    assert content_directory.search_route(b, SPLIT) == ("search.internal", 8443, "db2")
 
 
 def test_a_single_service_warehouse_serves_both_roles_from_its_one_endpoint() -> None:
-    one = Warehouse("w1", (Service(WRITER, writer=True, search=True),))
+    one = Warehouse("w1", WRITER, WRITER)
     for shard in (_shard(1), _shard(2)):
         route = ("writer.internal", 8443, shard.database)
         assert content_directory.writer_route(shard, one) == route
         assert content_directory.search_route(shard, one) == route
 
 
-@pytest.mark.parametrize(
-    ("services", "role", "refusal"),
-    [
-        ((Service(SEARCH[0], writer=False, search=True),), "writer", "no writer service"),
-        ((Service(WRITER, writer=True, search=False),), "search", "no search service"),
-    ],
-)
-def test_a_warehouse_missing_a_role_refuses_that_roles_statements(
-    services: tuple[Service, ...], role: str, refusal: str
+@pytest.mark.parametrize("route", [content_directory.writer_route, content_directory.search_route])
+def test_a_service_with_no_host_port_endpoint_refuses_its_statements(
+    route: Callable[[Shard, Warehouse], tuple[str, int, str]],
 ) -> None:
-    resolve = getattr(content_directory, f"{role}_route")
-    with pytest.raises(Exception, match=refusal) as e:
-        resolve(_shard(1), Warehouse("w1", services))
-    assert getattr(e.value, "status_code", 0) == 503
+    with pytest.raises(BackendUnavailableError, match="host:port") as e:
+        route(_shard(1), Warehouse("w1", "no-port", "no-port"))
+    assert e.value.status_code == 503
 
 
 class _Endpoint:
@@ -617,7 +591,7 @@ class _Endpoint:
 
 @pytest.fixture
 def endpoints(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int, str, str]]:
-    """The registry of `SHARDS` with warehouse w1 split into its writer and search services,
+    """The registry of `SHARDS` with warehouse w1 split into a writer and a search service,
     and every shard client the callers make, recorded."""
     sent: list[tuple[str, int, str, str]] = []
 
@@ -645,7 +619,7 @@ async def test_the_placement_insert_and_a_targets_check_reach_the_writer_service
     ]
 
 
-async def test_a_reads_placement_check_reaches_a_search_service(
+async def test_a_reads_placement_check_reaches_the_search_service(
     endpoints: list[tuple[str, int, str, str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def resolve(org: str, names: Sequence[str]) -> content_directory.Resolution:
@@ -653,7 +627,7 @@ async def test_a_reads_placement_check_reaches_a_search_service(
 
     monkeypatch.setattr(content_directory, "resolve", resolve)
     assert (await content_placement.served("acme", ["team"])).empty == ("team",)
-    assert endpoints == [("search-2.internal", 8443, "db1", "read")]
+    assert endpoints == [("search.internal", 8443, "db1", "read")]
 
 
 async def test_the_held_id_check_of_a_placement_reaches_the_writer_service(
@@ -662,7 +636,7 @@ async def test_the_held_id_check_of_a_placement_reaches_the_writer_service(
     class _Warehouses(_Conn):
         async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any] | None:
             assert "FROM loom.content_warehouses" in sql
-            return {"warehouse": "w1", "services": [s.as_json() for s in SPLIT.services]}
+            return {"warehouse": "w1", "services": [WRITER, SEARCH]}
 
     await content_directory._refuse_held(_Warehouses(), SHARDS[1], 0, [5])
     assert endpoints == [("writer.internal", 8443, "db2", "read")]
@@ -673,11 +647,11 @@ async def test_the_shard_schema_is_applied_on_the_writer_service(
 ) -> None:
     applied: list[tuple[str, int, str]] = []
 
-    async def apply(host: str, port: int, database: str) -> list[str]:
+    async def apply_at(host: str, port: int, database: str) -> list[str]:
         applied.append((host, port, database))
         return []
 
-    monkeypatch.setattr(content_migrate, "apply", apply)
+    monkeypatch.setattr(content_migrate, "apply_at", apply_at)
     await content_migrate.apply_shard(2)
     assert applied == [("writer.internal", 8443, "db2")]
 
@@ -828,7 +802,7 @@ def test_only_the_directory_module_writes_the_directory_tables() -> None:
 
 # Every server function that resolves a content shard's endpoint, and the role it resolves.
 # The writer service takes every insert, deletion, masking pass, compaction, mutation and
-# schema change, and the reads a write or a placement decides by; a search service takes
+# schema change, and the reads a write or a placement decides by; the search service takes
 # every search statement. A new caller fails `test_each_caller_resolves_its_pinned_role`
 # until it is pinned here with the role its statements need.
 CALLER_ROLES = {
@@ -847,15 +821,17 @@ _RESOLVERS = {
     "search_client": "search",
     "search_route": "search",
 }
-# A client made from an endpoint, not a role: only where the role was resolved just before,
-# or by its caller (`apply_shard` gives `content_migrate.apply` the writer's endpoint).
-_RAW = {"content_shard_client", "ContentShardClient"}
+# A client made from an endpoint, not a role, and `content_migrate.apply_at`, which makes
+# one from the endpoint it is given: only where the role was resolved just before, or by the
+# caller (`apply_shard` gives `apply_at` the writer's endpoint).
+_RAW = {"content_shard_client", "ContentShardClient", "apply_at"}
 RAW_CLIENTS = {
     ("server/core/ch.py", "content_shard_client"),
     ("server/core/content_directory.py", "_refuse_held"),
     ("server/core/content_directory.py", "writer_client"),
     ("server/core/content_directory.py", "search_client"),
-    ("server/core/schema/content_migrate.py", "apply"),
+    ("server/core/schema/content_migrate.py", "apply_at"),
+    ("server/core/schema/content_migrate.py", "apply_shard"),
 }
 
 
@@ -888,8 +864,12 @@ class _Calls(ast.NodeVisitor):
 def _server_calls(wanted: set[str]) -> dict[tuple[str, str], set[str]]:
     found: dict[tuple[str, str], set[str]] = {}
     for path in sorted((ROOT / "server").rglob("*.py")):
+        text = path.read_text()
+        # Parsing every server file takes seconds; few name any of `wanted`.
+        if not any(name in text for name in wanted):
+            continue
         calls = _Calls(str(path.relative_to(ROOT)), wanted)
-        calls.visit(ast.parse(path.read_text()))
+        calls.visit(ast.parse(text))
         found |= calls.found
     return found
 

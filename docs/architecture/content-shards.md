@@ -185,7 +185,7 @@ Every table sets `primary_key_lazy_load = 0`, so a part's primary index is in me
 the part is loaded, and leaves `prewarm_mark_cache` at its default, off: marks load as reads
 need them, so the mark cache holds those of the namespaces in use, not every part's. No
 table sets `cache_populated_by_fetch`: the writer service writes its new and merged parts
-through its cache, and the search services cache parts as searches read them ([warehouse
+through its cache, and the search service caches parts as searches read them ([warehouse
 services](content-directory.md#warehouse-services)). Merges stop at 4 GiB
 (`max_bytes_to_merge_at_max_space_in_pool`), so a merge's new and source parts fit the
 cache's headroom. `heads` stops at 8 GiB: a cold head check reads a granule in every part

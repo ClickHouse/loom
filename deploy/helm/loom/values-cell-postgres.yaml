@@ -14,7 +14,7 @@
 # The content warehouses run outside the chart, as ClickHouse Cloud warehouses the cell's
 # content directory registers, each in two roles: a read-write writer service of two
 # replicas, which takes every insert, merge, masking pass, compaction and mutation of its
-# shards, and read-only search services, which take every search statement and merge
+# shards, and a read-only search service, which takes every search statement and merges
 # nothing (docs/operations/cell-administration.md#size-a-content-warehouses-services).
 
 # One web Deployment serves every op and /mcp, two processes a pod. The HPA's 30% of the

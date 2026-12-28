@@ -8,9 +8,10 @@ org has one row in `loom.content_orgs`, made with its first namespace, holding t
 `org_id` every shard key leads with. The shard registry names each content shard's kind,
 warehouse and database (`register_shard`) and each warehouse's services
 (`register_warehouse`): a shard's writes go to its database on the warehouse's writer
-service (`writer_route`, `writer_client`) and its search statements to a read-only search
-service (`search_route`, `search_client`). This module is the only writer of those tables
-(tests/unit/test_content_directory.py checks it, and pins each caller's role).
+service (`writer_route`, `writer_client`) and its search statements to the warehouse's
+read-only search service (`search_route`, `search_client`). This module is the only writer
+of those tables (tests/unit/test_content_directory.py checks it, and pins each caller's
+role).
 
 Ids are unique in the fleet: the cell's number (`LOOM_CELL_NUMBER`) in the high bits and the
 cell's sequence in the low 48, never reused. A row changes only with its namespace's
@@ -128,43 +129,17 @@ class Entry:
 
 
 @dataclass(frozen=True)
-class Service:
-    """A warehouse's service: its endpoint (`host:port`), whether it is the writer service
-    and whether search statements go to it. A single-service warehouse's one service is
-    both."""
-
-    name: str
-    writer: bool
-    search: bool
-
-    def as_json(self) -> dict[str, Any]:
-        return {"name": self.name, "writer": self.writer, "search": self.search}
-
-
-@dataclass(frozen=True)
 class Warehouse:
-    """A content warehouse: its writer service, a read-write service that takes every
-    insert, merge, masking pass, compaction and mutation of its shards, and the read-only
-    services every search statement goes to, which merge nothing
-    (docs/architecture/content-directory.md#warehouse-services)."""
+    """A content warehouse and the endpoints (`host:port`) of its two services
+    (docs/architecture/content-directory.md#warehouse-services): `writer`, a read-write
+    service that takes every insert, merge, masking pass, compaction and mutation of its
+    shards, and `search`, a read-only service that takes every search statement and merges
+    nothing. A single-service warehouse names one endpoint in both: that service merges and
+    takes every search."""
 
     name: str
-    services: tuple[Service, ...]
-
-    def writer(self) -> str:
-        """The writer service's endpoint."""
-        for service in self.services:
-            if service.writer:
-                return service.name
-        raise BackendUnavailableError("a content warehouse has no writer service; retry")
-
-    def search(self, shard: int) -> str:
-        """The endpoint shard `shard`'s search statements go to: one search service, chosen
-        by the shard's id, so each service's cache holds the parts of its own shards."""
-        names = [s.name for s in self.services if s.search]
-        if not names:
-            raise BackendUnavailableError("a content warehouse has no search service; retry")
-        return names[shard % len(names)]
+    writer: str
+    search: str
 
 
 @dataclass(frozen=True)
@@ -262,13 +237,13 @@ def writer_route(shard: Shard, warehouse: Warehouse) -> tuple[str, int, str]:
     """Where a shard's writes go: its database on its warehouse's writer service, as (host,
     port, database). Every insert, deletion, masking pass, compaction, mutation and schema
     change, and every read a write or a placement decides by."""
-    return _route(shard, warehouse.writer())
+    return _route(shard, warehouse.writer)
 
 
 def search_route(shard: Shard, warehouse: Warehouse) -> tuple[str, int, str]:
-    """Where a shard's search statements go: its database on one of its warehouse's search
-    services, as (host, port, database)."""
-    return _route(shard, warehouse.search(shard.shard))
+    """Where a shard's search statements go: its database on its warehouse's search
+    service, as (host, port, database)."""
+    return _route(shard, warehouse.search)
 
 
 async def writer_client(shard_id: int) -> ch.ContentShardClient:
@@ -279,7 +254,7 @@ async def writer_client(shard_id: int) -> ch.ContentShardClient:
 
 
 async def search_client(shard_id: int) -> ch.ContentShardClient:
-    """The connected client of shard `shard_id` on a search service of its warehouse."""
+    """The connected client of shard `shard_id` on its warehouse's search service."""
     shard = await get_shard(shard_id)
     warehouse = await get_warehouse(shard.warehouse)
     return await ch.content_shard_client(*search_route(shard, warehouse))
@@ -324,36 +299,21 @@ async def writing() -> AsyncIterator[Writing]:
     await pg_generations.notify(w.notices)
 
 
-async def register_warehouse(
-    w: Writing, name: str, writer: str, search: Sequence[str]
-) -> Warehouse:
+async def register_warehouse(w: Writing, name: str, writer: str, search: str) -> Warehouse:
     """Register warehouse `name` with the endpoints (`host:port`) of its writer service,
-    `writer`, its first service, and of its read-only services, `search`. A single-service
-    warehouse names its one endpoint in both: `search` is `[writer]`."""
+    `writer`, and its read-only search service, `search`. A single-service warehouse names
+    its one endpoint in both."""
     if not name:
         raise ShardRefused("a warehouse needs a name")
-    if not all(_endpoint(e) for e in (writer, *search)):
+    if not (_endpoint(writer) and _endpoint(search)):
         raise ShardRefused("a warehouse service's endpoint is host:port")
-    if not search:
-        raise ShardRefused("a warehouse needs at least one search endpoint")
-    if len(set(search)) != len(search):
-        raise ShardRefused("a warehouse names each search endpoint once")
-    if writer in search and len(search) > 1:
-        raise ShardRefused(
-            "a warehouse's searches go to its read-only services or to its one service"
-        )
-    single = list(search) == [writer]
-    services = (Service(writer, writer=True, search=single),) + tuple(
-        Service(e, writer=False, search=True) for e in search if not single
-    )
-    row = Warehouse(name, services)
     await w.conn.execute(
         "INSERT INTO loom.content_warehouses (warehouse, services) VALUES ($1, $2)",
         name,
-        [s.as_json() for s in row.services],
+        [writer, search],
     )
     await w.bump("", REGISTRY_KIND)
-    return row
+    return Warehouse(name, writer, search)
 
 
 async def register_shard(
@@ -823,10 +783,10 @@ _READ_REGISTRY = (
 
 
 def _warehouse(row: Mapping[str, Any]) -> Warehouse:
-    services = tuple(
-        Service(str(s["name"]), bool(s["writer"]), bool(s["search"])) for s in row["services"]
-    )
-    return Warehouse(str(row["warehouse"]), services)
+    # `services` is the writer's endpoint, then the search service's; a row of another
+    # length raises, as only `register_warehouse` writes one.
+    writer, search = row["services"]
+    return Warehouse(str(row["warehouse"]), str(writer), str(search))
 
 
 async def registry() -> _Registry:

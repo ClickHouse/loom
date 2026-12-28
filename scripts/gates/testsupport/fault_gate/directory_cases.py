@@ -57,7 +57,7 @@ async def register_shards(ports: Mapping[str, int]) -> dict[str, int]:
             dedicated = name == "dedicated"
             async with content_directory.writing() as w:
                 endpoint = f"127.0.0.1:{port}"
-                await content_directory.register_warehouse(w, warehouse, endpoint, [endpoint])
+                await content_directory.register_warehouse(w, warehouse, endpoint, endpoint)
                 shard = await content_directory.register_shard(
                     w,
                     "dedicated" if dedicated else "pooled",

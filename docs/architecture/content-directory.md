@@ -18,11 +18,11 @@ content shards registers the hook below.
 | `loom.content_namespaces` | `(org, namespace)` | the namespace's numeric `ns_id`, its shard entries, its state, its generation, its writer-bucket count and a version raised by every write |
 | `loom.content_orgs`       | `(org)`            | the org's numeric `org_id`, which every shard key leads with                                                                               |
 | `loom.content_shards`     | `(org, shard)`     | a shard's kind, warehouse, database, state and target size; a dedicated shard's one org, `''` for a pooled one                             |
-| `loom.content_warehouses` | `(warehouse)`      | the warehouse's services: each one's endpoint, whether it is the writer service, and whether search statements go to it                    |
+| `loom.content_warehouses` | `(warehouse)`      | the endpoints of the warehouse's writer service and its search service, one endpoint twice for a single-service warehouse                  |
 
 A content shard is a database in a warehouse. A warehouse holds pooled shards or one org's
 dedicated shards, never both, and each of its shards has a database of its own.
-`register_warehouse` registers a warehouse with its writer service and its search services
+`register_warehouse` registers a warehouse with its writer service and its search service
 ([warehouse services](#warehouse-services)); `register_shard` registers a shard and refuses
 a dedicated shard without its org, a pooled shard with one, an unregistered warehouse, a
 warehouse whose shards are of the other kind or of another org, and a database the warehouse
@@ -172,35 +172,32 @@ name with no row, per poll of a process with no listener, and per org in use eve
 
 ## Warehouse services
 
-A warehouse serves its shards from services over one storage, in two roles:
+A warehouse serves its shards from two services over one storage, each of its own role:
 
-- Its writer service, the warehouse's first service, is read-write. It takes every insert,
-  deletion, masking pass, compaction, mutation and schema change of its shards, runs their
-  background merges, and answers the reads a write or a placement decides by: the held-id
-  check of `place` and `renumber`, and a move's or a restore's target check.
-- Its search services are read-only: every search statement goes to one of them, a read's
-  `placement` check included. A shard's searches go to the same one each time, chosen by
-  the shard's id, so each service's filesystem cache holds the parts its own shards'
-  searches read. A read-only service merges nothing and loads a new part when a query
-  first reads it.
+- Its writer service is read-write. It takes every insert, deletion, masking pass,
+  compaction, mutation and schema change of its shards, runs their background merges, and
+  answers the reads a write or a placement decides by: the held-id check of `place` and
+  `renumber`, and a move's or a restore's target check.
+- Its search service is read-only and takes every search statement, a read's `placement`
+  check included. It merges nothing and loads a new part when a query first reads it.
 
 A merge writes its output through the merging service's cache, and ClickHouse Cloud has no
-control that keeps it out, so a merge on a search service would evict the parts its searches
-keep warm. No search service takes a write. While the writer service is down, searches keep
-answering from the search services, and a statement for the writer service fails until it
-returns: none goes to a search service instead.
+control that keeps it out, so a merge on the search service would evict the parts its
+searches keep warm. Each service scales by its replicas behind its one endpoint, so the loss
+of one replica stops neither role. No statement of one role goes to the other service: while
+the writer service is down, searches keep answering and writes fail until it returns; while
+the search service is down, searches fail and writes keep going, since the writer service is
+sized for the writes, not for the searches.
 
-`register_warehouse` takes the writer service's endpoint and the search services' endpoints,
-and refuses a warehouse with no search endpoint. A single-service warehouse, such as a
-self-managed shard's one server, names its one endpoint in both roles, and that service
-takes every statement. A warehouse whose writer service is also among several search
-services is refused: its searches go to its read-only services or to its one service. The
-registry row lists the writer service first.
+`register_warehouse` takes the writer service's endpoint and the search service's. A
+single-service warehouse, such as a self-managed shard's one server, names its one endpoint
+in both roles, and that service takes every statement and runs the merges beside the
+searches. The registry row holds the writer service's endpoint, then the search service's.
 
 `writer_route` and `writer_client` resolve the writer service, `search_route` and
-`search_client` a search service. `tests/unit/test_content_directory.py` pins the role each
-server function that reaches a shard resolves, and fails on a new caller until it is pinned.
-Sizing the two roles is in [cell
+`search_client` the search service. `tests/unit/test_content_directory.py` pins the role
+each server function that reaches a shard resolves, and fails on a new caller until it is
+pinned. Sizing the two roles is in [cell
 administration](../operations/cell-administration.md#size-a-content-warehouses-services).
 
 ## Org deletion and the census
