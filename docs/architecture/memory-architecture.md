@@ -706,11 +706,12 @@ through the exception write. On ClickHouse the resolver renews
 the existing write lease. On Postgres the key lock still covers one commit.
 A separate review lease keeps other resolvers out between commits. An exception
 write that fails leaves the active rows available for another comparison.
-For two sessions of the same key, **Allow both** keeps the links and returns
-both rows to active status. If a third memory puts both back in conflict,
-the resolver checks their version histories. Active links in both directions
-within the current assertions preserve the decision about that pair. A
-change to either claim starts a new comparison.
+When two sessions of the same key disagree, **Allow both** removes the
+links between them. The resolver checks the version history before
+comparing those sessions again. Earlier flags in both directions, since
+each session last asserted its value, show that the missing links are a
+decision. This also protects a pair that has active links in both
+directions. A change to either claim starts a new comparison.
 
 The resolver selects peers using the current memory type. If a change to the
 scope invalidates the selection, it tries again even when the search found no
@@ -1370,7 +1371,7 @@ records a namespace's link format once, before its first key link or row link
 (`graph_support.claim`): the current format when the namespace holds no key link or row
 link yet, legacy when it does. Every link this build writes carries its row's key, and
 no build that writes one without it serves beside this one
-([rolling upgrades](rolling-upgrades.md), rule 1043), so a namespace recorded at the
+([rolling upgrades](rolling-upgrades.md), rule 1044), so a namespace recorded at the
 current format needs no sweep. Of two first writes the first claim wins. A claim that fails fails the projection before it writes a link,
 and the projection's replay claims again, so a namespace with no format recorded holds no link of this build. The format is one more key in `loom.graph_projections`
 under the ClickHouse authority and `link_format` on the namespace's `loom.graph_writes`

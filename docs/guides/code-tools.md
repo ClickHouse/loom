@@ -517,6 +517,25 @@ with the queue label when the root is present and use the fallback
 when it is `None`. The check skips helpers with more than 128 statements,
 direct aliases or repeated tests on the same expression.
 
+In a Python-only catalog with `include_links=True`, describe the trailing
+delimiter and whether the query or fragment is missing or empty.
+For example, “A trailing hash
+sign remains in the URL with no values. How does the parser distinguish
+an empty fragment from a missing one, and where does that difference
+affect the bytes returned for the URL?” The client checks how the
+parser preserves a missing value and how a method adds the delimiter
+before encoding. The catalog must contain just one eligible call from
+a constructor to a function whose name includes `parse`. The function must
+be in a different file. The constructor must store its result in an
+instance attribute. For a constructor that parses only strings, the
+suggestion applies to the string branch. Other branches may copy an
+existing value. The parser must return a `NamedTuple` defined in its
+module. When the parser reads keyword options, the constructor must
+forward them. The client checks direct writes and simple comparisons
+against literal keys. A nested check that rejects a key or a bulk
+update can prevent a suggestion. Inspect the source for computed keys,
+changes in helpers and the values passed at runtime.
+
 For a Python helper that returns an argument to a second call, name
 the input and both operations. For example, “The thumbnail image looks
 small. Where does the thumbnail calculate the scale and where does it

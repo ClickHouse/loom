@@ -122,11 +122,13 @@ A holder closes a batch of its own whose log was written and whose heads did not
 or head insert that failed, a placement refusal, a cut connection), or whose recount mark
 failed, before its next batch or its release, once the batch's sends can no longer run. It
 checks the batch as a take does, marks the recount, and then, for one that did not land,
-writes the `withdrawn` heads as a batch of their own, logged like any other. A close whose
-own outcome is unknown answers the batch it runs before `writer_starting`, since none of
-that batch's entries was sent. A `withdrawn` head never names an acknowledged state: step 1
-and the hold check skip it, so a document's head stays its acknowledged one, and only an
-erasure step acts on a withdrawn version.
+writes the `withdrawn` heads as a batch of their own, logged like any other. Before the
+`withdrawn` heads, a close by a holder or by a take codes again the versions the batch left
+coded under a group their heads do not name ([code rows](content-shards.md#code-rows)). A
+close whose own outcome is unknown answers the batch it runs before `writer_starting`, since
+none of that batch's entries was sent. A `withdrawn` head never names an acknowledged state:
+step 1 and the hold check skip it, so a document's head stays its acknowledged one, and only
+an erasure step acts on a withdrawn version.
 
 A take-back writes a state of its own, `taken_back`, a change its writer made, unlike
 `withdrawn`: its document then has no head, and the version the taken-back one superseded
@@ -166,16 +168,20 @@ erasure evidence.
    ClickHouse takes no write, writes stop and reads go on.
 4. **Rows.** In parallel, every one answered before the heads: the new versions' segments,
    their postings, `chunk_terms` rows and `term_df` deltas (each version's delta under its
-   own deduplication token), the `vectors` rows reused from the document's live version
-   by input digest and the `embed_queue` rows of the other chunks, under each model the
-   namespace's directory row queues a chunk under (`model_switch.queued_models`), the row
-   as this process caches it at the batch; the live versions' vectors are read at once;
-   the `access_groups` and `access_members` rows of every group the batch names, and the
-   per-document rows an entry carries (`dataset_rows`, `held_keys`, `hold_waits`,
-   `document_blobs`). A new version's `content_version` is the writer's clock in
-   nanoseconds, past the version its entry read. A change that keeps the content (a
-   metadata change, a narrowing, `hidden_visible`) writes one head row and none of these;
-   a restore that carries its version's segments indexes them again.
+   own deduplication token), the `vectors` rows reused from the document's live version by
+   input digest and the `embed_queue` rows of the other chunks, under each model the
+   namespace's directory row queues a chunk under (`model_switch.queued_models`), the row as
+   this process caches it at the batch; the live versions' vectors are read at once; the
+   `access_groups`, `access_members` and `access_principal_groups` rows of every group the
+   batch names ([bitmaps](content-shards.md#bitmaps)); a `vector_codes` row for each
+   `vectors` row and for each stored vector of a version the batch narrows, widens or
+   restores ([code rows](content-shards.md#code-rows)); and the per-document rows an entry
+   carries (`dataset_rows`, `held_keys`, `hold_waits`, `document_blobs`). A new version's
+   `content_version` is the writer's clock in nanoseconds, past the version its entry read.
+   A change that keeps the content (a metadata change, a narrowing, `hidden_visible`) writes
+   one head row and, of these, only the rows of the groups it names and the code rows of a
+   version it narrows, widens or restores; a restore that carries its version's segments
+   indexes them again.
 5. **Heads.** The commit point. The insert carries a guard beside the start guard
    (`ch.insert_guard`, `content_placement.head_guard`): it lands only while the
    namespace's `placement` row is `active` at the writer's generation, or, for an erasure
@@ -207,13 +213,14 @@ flag and passage. A vector whose values are not int8 or not as many as its model
 is made (`content_batch.Embedded`), so it never fails the batch it would join. The bucket's
 next batch, `content_writer_batch_seconds` after the first change queued, reads the heads of
 the vectors' documents in step 1's heads statement and inserts each vector as a `vectors`
-row with the rows of step 4, logged with them, only while its version's newest head is
-`live`, no entry of the same batch ends it and its model is one of the namespace's. A vector
-whose version stopped being `live` after it was queued, or whose model a switch retired (as
-the batch's cached directory row names the models), is dropped, and its caller is told
-which. A batch of vectors alone writes no head: its rows are of versions already committed,
-and it answers `outcome_unknown` when its lease re-check fails. The writer is the only
-process that inserts vectors, so its lease fences embedding as it fences every other write.
+row, with its code row, among the rows of step 4, logged with them but for its code row,
+only while its version's newest head is `live`, no entry of the same batch ends it and its
+model is one of the namespace's. A vector whose version stopped being `live` after it was
+queued, or whose model a switch retired (as the batch's cached directory row names the
+models), is dropped, and its caller is told which. A batch of vectors alone writes no head:
+its rows are of versions already committed, and it answers `outcome_unknown` when its lease
+re-check fails. The writer is the only process that inserts vectors, so its lease fences
+embedding as it fences every other write.
 
 ## A change of bucket count
 
@@ -304,9 +311,10 @@ row below its epoch is such a row writes `withdrawn` heads only for versions tha
 head, which no read serves, so nothing changes.
 
 Rows leave with their day's part 8 days on (the 7-day backup window and a day), with no
-mutation. A document's or a user's rows leave with the TTL. The erasure step that deletes a
-content namespace's rows by `(org_id, ns_id)`, and every row of a deleted org's `org_id`
-(`content.drop`), is not built yet: until it is, those rows leave with the TTL too.
+mutation. A document's or a user's rows leave with the TTL. An org's deletion deletes every
+row of its `org_id` (`org_scope.BATCH_LOGS`). The erasure step that deletes one content
+namespace's rows by `(org_id, ns_id)` (`content.drop`) is not built yet: until it is, those
+rows leave with the TTL too.
 
 ## Forwarding
 

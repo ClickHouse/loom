@@ -95,6 +95,7 @@ from server.erasure.store.predicates import (
     RUN_ROW_CALLER_UP_TO,
     RUN_STATE_CALLER_UP_TO,
     SESSION_TURN_COPIES,
+    SHADOW_CLUSTERS_EQ,
     STEWARD_OR_ACTOR,
     STRATA_NS_EQ,
     STRATA_PERSON_UP_TO,
@@ -214,6 +215,11 @@ class Substrate:
     # scope alone: "1" counts org-wide (no namespace column), ANSWER_NS_EQ a code answer
     # asked in the namespace or quoting its memory; None → the namespace predicate.
     ns_pred: str | None = None
+    # The rows of the namespace scope its `namespace` column does not name, counted beside
+    # those it does: a derived shadow's clusters, which its target holds
+    # (`SHADOW_CLUSTERS_EQ`). The table still holds a namespace's rows under that column
+    # (`namespace_tables`).
+    ns_also: str | None = None
     # Counted with sequential consistency: a replica behind an acknowledged write would
     # count zero and pass the census with the row live.
     sequential: bool = False
@@ -269,7 +275,10 @@ class Substrate:
             if self.ns_pred == "1":
                 return "1"
             return table_session_pred(self.table)
-        return (self.ns_pred or NS_EQ) if scope_type == "namespace" else self.user_pred
+        if scope_type != "namespace":
+            return self.user_pred
+        pred = self.ns_pred or NS_EQ
+        return f"({pred} OR {self.ns_also})" if self.ns_also else pred
 
     def counted(self, scope_type: str) -> tuple[str, ...]:
         """The predicates a census of the scope counts the table's rows by, one statement
@@ -1182,8 +1191,16 @@ _CENSUS: tuple[Substrate, ...] = (
     # delete every older generation, and delete and forget the clusters the copy
     # back-fill trained that no read serves yet.
     # A held namespace's are computed from the documents its holds keep, so its rows are
-    # not counted (`steps_held.RETRAINED_TABLES`).
-    Substrate("loom.vector_centroids", None, "vector_centroids.delete", None),
+    # not counted (`steps_held.RETRAINED_TABLES`). A derived shadow's clusters are its
+    # target's centroids of the scope `derived`, which an erasure that names the shadow
+    # alone counts too (`CENTROIDS_NS_EQ`, as `vector_centroids.delete` deletes them).
+    Substrate(
+        "loom.vector_centroids",
+        None,
+        "vector_centroids.delete",
+        None,
+        ns_also=SHADOW_CLUSTERS_EQ,
+    ),
     # The access sets of an access mirror: each distinct access list among its documents,
     # the hashes of its access keys and its copy rows. A set row names no one, so the
     # user scope counts none.
@@ -1633,10 +1650,11 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # both on the cell's service and keyed by the directory's ids. The content drop step
     # must delete a namespace's rows of both by (org_id, ns_id) once its `placement` row
     # left `active` (no refresh writes a slice that is not, and one that wrote it meanwhile
-    # takes its rows back); no saga step runs it yet (see `CONTENT_DROP`). The batch logs
-    # have no `org` column and no org step yet, so their rows leave with the 8-day TTL
-    # (docs/architecture/content-writers.md#the-batch-log); an org's deletion takes the term
-    # statistics by `org` (docs/architecture/content-shards.md#term-statistics).
+    # takes its rows back); no saga step runs it yet (see `CONTENT_DROP`), so a dropped
+    # namespace's batch logs leave with their 8-day TTL
+    # (docs/architecture/content-writers.md#the-batch-log). An org's deletion takes the batch
+    # logs by `org_id` (`org_scope.BATCH_LOGS`) and the term statistics by `org`
+    # (docs/architecture/content-shards.md#term-statistics).
     CONTENT_DROP: ("loom.content_batch_logs", CONTENT_TERM_STATS_TABLE),
     # A `loom authority migrate` pre-copy's Postgres rows: counted, while the copy
     # exists, by `authority_copy.residue` with the Postgres substrates, not by this
