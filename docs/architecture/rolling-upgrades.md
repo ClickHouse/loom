@@ -25185,27 +25185,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `source_withheld`, those cut to `source_notes_more` among them; and under
       `withheld` what it withheld, by reason, but for `changed_since_page`, which is
       each page's own. A part is held when its count is above zero, and the key when a
-      part is. Every page N serves of a list that holds the key adds the parked withheld
-      counts to its own, answers in `sources_more` and `source_notes_more` the two
-      parked counts, each less the sources the page's own search lists as not current or
-      in those two lists, and answers `complete: false`; it names no source of the
-      answer it continues, since a page does not read again who is shown a source. N-1
-      ignores the key: it serves a page of a list N parked with none of those counts
-      and, with every leg it lists `searched` and nothing withheld on the page,
-      `complete`, as it serves a page of its own list, and N serves a page of a list N-1
-      parked, which holds no such key, the same way. So during a rollout the pages of
-      one list can read `complete` or not by the replica that serves each, with the same
-      hits, and a page ordered by date that follows one N-1 served restates none of the
-      counts; the first answer, which both builds answer alike, names what kept it from
-      `complete`. On a page of a list that holds the key N answers `sources_more` and
-      `source_notes_more` in the full view too, where N-1 answers them in the summary
-      view alone. N reads of the key those three parts alone and ignores any other,
-      reads a count that is no whole number above zero as none and counts no withheld
-      reason it does not know, and answers the page `complete: false` all the same, so
-      nothing a later build parks under the key fails a page. Nothing else is stored, so
-      a rollback needs no step. `tests/unit/test_parked_refs.py` and
-      `tests/unit/test_parked_recent.py` check N's side; the mixed-version gate does not
-      check this rule.
+      part is. Every page N serves of a list that holds the key answers under
+      `withheld`, for each reason, the larger of the parked count and its own, never a
+      sum, since the page's own search can count what the parked count holds, answers in
+      `sources_more` and `source_notes_more` the two parked counts, each less the
+      sources the page's own search lists as not current or in those two lists, and
+      answers `complete: false`; it names no source of the answer it continues, since a
+      page does not read again who is shown a source. N-1 ignores the key: it serves a
+      page of a list N parked with none of those counts and, with every leg it lists
+      `searched` and nothing withheld on the page, `complete`, as it serves a page of
+      its own list, and N serves a page of a list N-1 parked, which holds no such key,
+      the same way. So during a rollout the pages of one list can read `complete` or not
+      by the replica that serves each, with the same hits, and a page ordered by date
+      that follows one N-1 served restates none of the counts; the first answer, which
+      both builds answer alike, names what kept it from `complete`. On a page of a list
+      that holds the key N answers `sources_more` and `source_notes_more` in the full
+      view too, where N-1 answers them in the summary view alone. N reads of the key
+      those three parts alone and ignores any other, reads a count that is no whole
+      number above zero as none and counts no withheld reason it does not know, and
+      answers the page `complete: false` all the same, so nothing a later build parks
+      under the key fails a page. Nothing else is stored, so a rollback needs no step.
+      `tests/unit/test_parked_refs.py` and `tests/unit/test_parked_recent.py` check N's
+      side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

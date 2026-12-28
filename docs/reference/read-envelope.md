@@ -787,16 +787,18 @@ none.
 
 Nor is a page more complete for what else kept that answer from `complete`: a source that
 was not current, a source listed in `connect_to_read` or `source_withheld`, or a count it
-withheld. The list holds them as counts and holds no name, and every page of the list adds
-the withheld counts to its own under `withheld` and answers the sources that were not
-current in `sources_more` and the listed ones in `source_notes_more`, so such a page is
-not `complete`. A page names no source of the answer it continues: who is shown a source
-is not read again on a page. A page of a search ordered by date lists the sources of its
-own search past its hits, and its two counts are the first answer's less those it lists as
-not current or in the two lists, so the counts do not grow from page to page. The hits a
-page counts in `changed_since_page` are its own and are not held for the page after it.
-The summary states the withheld counts as a search's does; the two source counts are in
-the block alone.
+withheld. The list holds them as counts and holds no name, and every page of the list
+answers them, so such a page is not `complete`: under `withheld`, for each reason, the
+larger of the list's count and the page's own, never a sum, since the page's own search
+can count what the first answer counted; the sources that were not current in
+`sources_more`; and the listed ones in `source_notes_more`. A page names no source of the
+answer it continues: who is shown a source is not read again on a page. A page of a search
+ordered by date lists the sources of its own search past its hits, and its two counts are
+the first answer's less those it lists as not current or in the two lists. So a count is
+never a sum over the pages of a list: one rises only when a page's own search counts more
+than its list holds. The hits a page counts in `changed_since_page` are its own and are
+not held for the page after it. The summary states the withheld counts as a search's does;
+the two source counts are in the block alone.
 
 Under a reply budget a page reads its list in two windows at most. The first holds as many
 hits as the first answer kept, scaled by the page's budget against the first answer's, and

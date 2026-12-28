@@ -841,16 +841,18 @@ def _count(value: Any) -> int:
 
 def _finished_page(cov: Coverage, held: Unfinished | None, *, empty: bool, view: Any) -> Coverage:
     """`cov`, the block of a page, finished (`finish_coverage`) with what else kept the
-    answer its list continues from complete (`held`): what that answer withheld, beside
-    the page's own counts, and its sources that were not current and those it noted, as
-    counts (`sources_more`, `source_notes_more`), each less the ones the page's own
-    search lists, so the counts do not grow from one page's list to the next. A page
-    names no source of that answer: who is shown a source is not read again on a page.
-    A page of a list that holds such counts is not complete."""
+    answer its list continues from complete (`held`): for each reason that answer
+    withheld for, the larger of its count and the page's own, never a sum, since the
+    page's own search can count what that answer counted, and its sources that were not
+    current and those it noted, as counts (`sources_more`, `source_notes_more`), each
+    less the ones the page's own search lists. So a count is never a sum over a list's
+    pages: one rises only when a page's own search counts more than its list holds. A
+    page names no source of that answer: who is shown a source is not read again on a
+    page. A page of a list that holds such counts is not complete."""
     if held is None:
         return finish_coverage(cov, empty=empty, view=view, narrowed=reach.narrowed())
     for reason, n in held.withheld.items():
-        coverage_withhold(cov, reason, n)
+        cov.withheld[reason] = max(cov.withheld.get(reason, 0), n)
     behind = sum(source.state != "current" for source in cov.sources)
     cov.sources_more = max(held.sources - behind, 0) or None
     noted = len(cov.connect_to_read) + len(cov.source_withheld)

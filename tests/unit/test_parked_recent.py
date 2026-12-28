@@ -36,6 +36,7 @@ from server.core.read_envelope import (
     ReplyBudget,
     SourceCoverage,
     SourceNote,
+    WithheldReason,
     bind_budget,
     fanout_leg,
     present_coverage,
@@ -386,7 +387,7 @@ def _blob(refs: list[dict[str, Any]], cursor: str | None = CURSOR) -> dict[str, 
 class _Listing:
     """The fresh knowledge search a page runs from its cursor, and what it was asked; with
     `counted`, the facet counts it answers and the leg of what they left out. Its
-    coverage names the sources in `sources`."""
+    coverage names the sources in `sources` and withholds what `withheld` counts."""
 
     def __init__(
         self,
@@ -400,6 +401,7 @@ class _Listing:
         self.named: list[plan.Named | None] = []
         self.searched = 0
         self.sources: list[SourceCoverage] = []
+        self.withheld: dict[WithheldReason, int] = {}
         self.request = RepoSearchRequest(_scoped(), None, "", 0.0)
         # The knowledge section's source access, which counts read alone take.
         self.read = ReadPlan(ORG)
@@ -422,6 +424,7 @@ class _Listing:
             cov = Coverage(complete=True, summary="")
             cov.legs.append(LegCoverage(leg="knowledge", state="searched", hits=1))
             cov.sources.extend(self.sources)
+            cov.withheld.update(self.withheld)
             cov.trimmed["no_created_at"] = 2
             section = {"results": [_document("r9", "doc://z")], "next_cursor": "cursor-two"}
             if counted is not None and counted.counts is not None:
@@ -1130,6 +1133,76 @@ async def test_a_listings_page_restates_what_else_kept_its_first_answer_from_com
     assert (cov.sources, cov.sources_more, cov.source_notes_more) == ([], 2, 1)
     assert cov.withheld == {"stale_copy": 1} and cov.complete is False
     assert blobs[-1]["blob"].get("incomplete") == held
+
+
+def _held_by(row: dict[str, Any]) -> Any:
+    """What the list `row` stores holds of what else kept its answer from complete."""
+    return row["blob"].get("incomplete")
+
+
+async def test_a_listings_page_answers_the_larger_withheld_count_and_never_a_sum(
+    monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
+) -> None:
+    """Every search of a request counts the namespaces it withheld for their label, a
+    listing's first answer and the search each of its pages runs past the cursor alike,
+    so the list's count and the page's can be of the same namespace. Fails when a page
+    answers the two counts of a reason added, so the count grows from page to page;
+    when the list a page stores for its next page holds another count than the page
+    answers; or when a page answers fewer for a reason than its own search withheld or
+    than its list holds."""
+    first = present_coverage(
+        [LegCoverage(leg="knowledge", state="searched", hits=1)],
+        withheld={"labelled_namespace": 1, "stale_copy": 2},
+        empty=False,
+        view="full",
+    )
+    knowledge: dict[str, Any] = {"results": [_document("r1", "doc://a")]}
+    await parked.continue_listing(_call(), knowledge, _note(), first)
+    assert _held_by(blobs[-1]) == {"withheld": {"labelled_namespace": 1, "stale_copy": 2}}
+
+    listing = _Listing(monkeypatch)
+    # What each page's own search withholds, and what the page answers and stores.
+    pages: list[tuple[dict[WithheldReason, int], dict[str, int]]] = [
+        ({"labelled_namespace": 1}, {"labelled_namespace": 1, "stale_copy": 2}),
+        ({"labelled_namespace": 1, "stale_copy": 3}, {"labelled_namespace": 1, "stale_copy": 3}),
+        ({"labelled_namespace": 1, "stale_copy": 1}, {"labelled_namespace": 1, "stale_copy": 3}),
+    ]
+    for own, answered in pages:
+        listing.withheld = own
+        page = await parked.search_query_recent_page(_call(), _page_of(blobs[-1]))
+        assert page is not None and page.coverage is not None
+        assert page.coverage.withheld == answered and page.coverage.complete is False
+        assert _held_by(blobs[-1]) == {"withheld": answered}
+    assert len(blobs) == 4
+
+
+async def test_a_listings_page_that_lists_more_sources_than_its_list_holds_stores_its_own_count(
+    monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
+) -> None:
+    """A page's own search past the cursor can list more sources that are not current
+    than the list it reads counts. Fails when such a page answers a count beside the
+    sources it lists, or when the list it stores for its next page holds fewer than the
+    page lists, so the page after it counts fewer than this one names."""
+    listing = _Listing(monkeypatch)
+    listing.sources = [
+        SourceCoverage(name="wiki-export", kind="wiki", state="behind"),
+        SourceCoverage(name="drive-export", kind="drive", state="paused"),
+        SourceCoverage(name="handbook", kind="wiki", state="current"),
+    ]
+    held = {**_blob([]), "incomplete": {"sources": 1}}
+    page = await parked.search_query_recent_page(_call(coverage="full"), ("page/x", 0, held))
+    assert page is not None and page.coverage is not None
+    cov = page.coverage
+    assert [source.state for source in cov.sources] == ["behind", "paused", "current"]
+    assert cov.sources_more is None and cov.complete is False
+    [row] = blobs
+    assert _held_by(row) == {"sources": 2}
+
+    # The page after it, whose own search lists none, counts the two.
+    listing.sources = []
+    following = await parked.search_query_recent_page(_call(coverage="full"), _page_of(row))
+    assert following is not None and following.coverage is not None
+    assert following.coverage.sources_more == 2 and following.coverage.complete is False
 
 
 async def test_a_listings_page_restates_the_legs_of_what_it_does_not_read_again(
