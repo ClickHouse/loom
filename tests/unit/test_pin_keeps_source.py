@@ -112,12 +112,12 @@ async def _stored(store: MemoryStore, trace: str, **fields: Any) -> dict[str, An
 
 
 async def _published(
-    store: MemoryStore, trace: str = PLAN, declared: str = "derived"
+    store: MemoryStore, trace: str = PLAN, declared: str = "derived", **fields: Any
 ) -> dict[str, Any]:
     """The live row an accepted correction plan publishes: its trace, the class `derived`,
     the first cited document, and the grade `cited` with the references. Under another
     `trace` and class, a row of that source with the same document and grade."""
-    write = _input(source_class=declared, source_resource_id="doc-1")
+    write = _input(source_class=declared, source_resource_id="doc-1", **fields)
     write._trace, write._grounding, write._evidence = trace, CITED, CITATIONS
     await write_mod.handle_memory_set(write)
     return _head(store)
@@ -158,20 +158,26 @@ async def test_a_pin_of_the_live_value_keeps_the_rows_source(
     assert recorded.audit[-1]["subject"]["source_class"] == stored
 
 
-async def test_a_pin_of_the_value_as_a_read_serves_it_keeps_the_rows_source(
+async def test_a_pin_of_the_value_as_a_read_serves_it_keeps_the_rows_source_and_grade(
     store: MemoryStore,
 ) -> None:
     """A ClickHouse read serves an object without its null members, so the value a
-    caller reads and pins has another hash than the text the row stores."""
+    caller reads and pins has another hash than the text the row stores. The pin keeps
+    the source fields and the grade; for the rest of the write the value is a changed
+    one, so the reinforcement count a restatement raised restarts."""
     written, served = {"day": "Friday", "until": None}, {"day": "Friday"}
-    before = await _stored(store, RULE, value=written, **COPY)
+    before = await _published(store, value=written)
+    await handle_memory_pin(_input(value=written))
+    assert (before["reinforcement_count"], _head(store)["reinforcement_count"]) == (1, 2)
     # The store double serves a row's stored text: set it to what the read serves.
     store.versions[-1]["value"] = json.dumps(served)
     assert before["content_sha256"] != served_content_sha256(served)
-    await handle_memory_pin(_input(value=served))
+    await handle_memory_pin(_input(value=served, source_resource_id="doc-1"))
     after = _head(store)
     assert json.loads(after["value"]) == served
-    assert _source(after) == (RULE, "imported", "doc-1")
+    assert _source(after) == (PLAN, "derived", "doc-1")
+    assert (after["grounding"], after["evidence"]) == (CITED, CITATIONS)
+    assert after["reinforcement_count"] == 1
 
 
 async def test_a_pin_that_names_a_class_stores_it_and_keeps_the_rest(store: MemoryStore) -> None:
@@ -324,11 +330,13 @@ async def test_a_pin_of_a_proven_record_keeps_the_live_planes_trace(store: Memor
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_a_pinned_proven_record_sent_back_with_its_type_and_tags_is_offered(
-    store: MemoryStore, tmp_path: Path
+@pytest.mark.parametrize("sends_tags", [True, False], ids=["tags-sent-back", "no-tags"])
+async def test_a_pinned_proven_record_is_offered_when_its_pin_sent_back_its_tags(
+    store: MemoryStore, tmp_path: Path, sends_tags: bool
 ) -> None:
     """The offer's candidates read runs on the version the pin stored: it selects a record
-    by its type, the live plane's trace, its registration and its `live-table:` tags."""
+    by its type, the live plane's trace, its registration and its `live-table:` tags. A
+    pin stores the plain tags of its request, so one that sends none reads no offer."""
     value = ProvenValue(
         statement="SELECT count() FROM shop.orders WHERE day = {p1:String}",
         params=[{"name": "p1", "type": "String"}],
@@ -351,14 +359,14 @@ async def test_a_pinned_proven_record_sent_back_with_its_type_and_tags_is_offere
         "tags": record_tags("orders", value.tables),
     }
     await _stored(store, PROVEN, source_class="derived", **record)
-    await handle_memory_pin(_input(**record))
+    await handle_memory_pin(_input(**record | ({} if sends_tags else {"tags": []})))
     pinned = _head(store, record["memory_key"])
     assert pinned["pinned"] == 1 and _source(pinned) == (PROVEN, "derived", "")
     ch = KeptCH(tmp_path, ddl("memory"))
     await ch.insert("loom.memory", [pinned])
     tags = table_tags(value.tables)
     offered = await proven_store.example_keys("o", "n", "orders", "src-1", tags, ch=ch)  # type: ignore[arg-type]
-    assert offered == [record["memory_key"]]
+    assert offered == ([record["memory_key"]] if sends_tags else [])
 
 
 async def test_the_pin_an_accepted_correction_makes_of_a_row_keeps_its_source(
