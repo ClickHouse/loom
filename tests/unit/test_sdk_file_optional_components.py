@@ -472,6 +472,8 @@ def test_rejection_after_conversion_can_prevent_the_parser_from_returning(reject
         "if key in ['path', 'query']: raise TypeError(key)",
         "assert key in {'fragment', 'path'}",
         "assert key in ('fragment')",
+        "if 'query' in key: raise TypeError(key)",
+        "assert 'fragment' in key",
         "if key == 'query': raise TypeError(key)",
         "if key != 'fragment': raise TypeError(key)",
         "if 'query' == key: raise TypeError(key)",
@@ -622,7 +624,43 @@ def test_nested_exits_can_block_the_encoded_result(guard: str) -> None:
     _check({**_FILES, _WRITER: writer}, _QUERY, (), links=_LINKS)
 
 
-@pytest.mark.parametrize("value", ["''", "'default'", "False", "0"])
+@pytest.mark.parametrize("value", ["''", "'default'", "False", "0", "[]", "{}"])
 def test_missing_means_absent_in_the_literal_fallback(value: str) -> None:
     read = _FROM_OPTIONS.replace("{'fragment': None}", "{'fragment': " + value + "}")
     _check({_WRITER: _FORWARD, _LOADER: read}, _QUERY, (), links=_LINKS)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "defaults['fragment'] = ''",
+        "del defaults['fragment']",
+        "defaults.update(fragment='')",
+        "defaults.clear()",
+        "data = defaults; data['fragment'] = ''",
+    ],
+)
+def test_a_mutated_default_can_lose_the_distinction(change: str) -> None:
+    read = _FROM_OPTIONS.replace("fragment = opts.", f"{change}\n    fragment = opts.")
+    _check({_WRITER: _FORWARD, _LOADER: read}, _QUERY, (), links=_LINKS)
+
+
+def test_a_literal_dict_call_must_preserve_a_missing_field() -> None:
+    read = _FROM_OPTIONS.replace("{'fragment': None}", "dict(fragment=None)")
+    _check({_WRITER: _FORWARD, _LOADER: read}, _QUERY, _EXPECT, links=_LINKS)
+    changed = read.replace("dict(fragment=None)", "dict(fragment='')")
+    _check({_WRITER: _FORWARD, _LOADER: changed}, _QUERY, (), links=_LINKS)
+
+
+def test_a_bare_annotation_does_not_supply_the_default() -> None:
+    read = _FROM_OPTIONS.replace("defaults =", "defaults: dict\n    defaults =")
+    _check({_WRITER: _FORWARD, _LOADER: read}, _QUERY, _EXPECT, links=_LINKS)
+    changed = read.replace("{'fragment': None}", "{'fragment': ''}")
+    _check({_WRITER: _FORWARD, _LOADER: changed}, _QUERY, (), links=_LINKS)
+
+
+def test_a_direct_failed_assertion_blocks_the_parser_or_its_return() -> None:
+    writer = _RENDER.replace("self.parts =", "assert False\n        self.parts =")
+    read = _VALUES.replace("return Fields", "assert False\n    return Fields")
+    _check({**_FILES, _WRITER: writer}, _QUERY, (), links=_LINKS)
+    _check({**_FILES, _LOADER: read}, _QUERY, (), links=_LINKS)

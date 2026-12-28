@@ -105,6 +105,12 @@ def paths(
 def _rejects(steps: list[ast.stmt], *names: str) -> bool:
     """A guard can reject one of the values before it reaches the consumer."""
     for step in steps:
+        if (
+            isinstance(step, ast.Assert)
+            and isinstance(step.test, ast.Constant)
+            and not step.test.value
+        ):
+            return True
         for node in ast.walk(step):
             if not isinstance(node, (ast.If, ast.Assert)):
                 continue
@@ -293,6 +299,10 @@ def _key_rejected(loop: ast.For, mapping: str, keys: Mapping[str, int]) -> bool:
                 else:
                     continue
             case ast.Compare(
+                ast.Constant(str() as part), [ast.In() | ast.NotIn() as op], [ast.Name(name)]
+            ) if name == key:
+                literals = {option for option in supplied if part in option}
+            case ast.Compare(
                 ast.Name(name), [ast.Eq() | ast.NotEq() as op], [ast.Constant(str() as value)]
             ) | ast.Compare(
                 ast.Constant(str() as value), [ast.Eq() | ast.NotEq() as op], [ast.Name(name)]
@@ -430,22 +440,33 @@ def _changes(steps: list[ast.stmt], mapping: str, field: str, writes: Mapping[st
 
 def _fallback(steps: list[ast.stmt], source: str, field: str) -> bool:
     """A literal default cannot turn a missing component into a present value."""
+    if _changes(steps, source, field, _option_keys(steps, source, {field})):
+        return False
     for step in steps:
         name, value = _assigned(step)
-        if name != source:
+        if name != source or value is None:
             continue
         if isinstance(value, ast.Dict):
+            if not all(isinstance(k, ast.Constant) for k in value.keys):
+                return False
             matches = [
                 v
                 for k, v in zip(value.keys, value.values, strict=True)
                 if isinstance(k, ast.Constant) and k.value == field
             ]
-            if len(matches) != 1 or not all(isinstance(k, ast.Constant) for k in value.keys):
+        elif isinstance(value, ast.Call) and _name(value.func) == "dict":
+            if value.args or any(k.arg is None for k in value.keywords):
                 return False
-            default = matches[0]
-            return not isinstance(default, ast.Constant) or default.value is None
-        return not isinstance(value, (ast.Constant, ast.List, ast.Tuple, ast.Set))
-    return True
+            matches = [k.value for k in value.keywords if k.arg == field]
+        else:
+            return isinstance(value, (ast.Call, ast.Attribute, ast.Subscript, ast.Name))
+        if len(matches) != 1:
+            return False
+        default = matches[0]
+        if isinstance(default, ast.Constant):
+            return default.value is None
+        return not isinstance(default, (ast.List, ast.Tuple, ast.Set, ast.Dict, ast.JoinedStr))
+    return False
 
 
 def _input(
