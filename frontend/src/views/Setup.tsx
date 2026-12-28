@@ -17,6 +17,7 @@ import { callReason } from "../lib/callReason";
 import { docsText } from "../lib/docsText";
 import { isMemoryNamespace, kindOf } from "../lib/namespace";
 import { administersOrg, hasOrgAdminClaim, hasPlatformAdminClaim } from "../lib/role";
+import { ConnectAgentButton } from "../components/ConnectAgentButton";
 import { TokensSection } from "./Tokens";
 import { ModelsSettings } from "./ModelsSettings";
 import { WebhooksSection } from "./WebhooksSection";
@@ -105,9 +106,12 @@ export function Setup() {
         description="Connect agents and manage tokens, memory, and models."
         tab={TAB_LABELS[tab]}
         actions={
-          <Button type="secondary" htmlType="button" onClick={() => setView("connected-accounts")}>
-            Connected accounts
-          </Button>
+          <>
+            {tab === "tokens" && <ConnectAgentButton type="primary" onMinted={loadTokens} />}
+            <Button type="secondary" htmlType="button" onClick={() => setView("connected-accounts")}>
+              Connected accounts
+            </Button>
+          </>
         }
       >
         {tab === "models" ? (

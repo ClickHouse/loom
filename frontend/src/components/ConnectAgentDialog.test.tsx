@@ -43,7 +43,7 @@ describe("ConnectAgentButton", () => {
   it("opens the dialog with its title and focuses the instructions", async () => {
     render(<ConnectAgentButton />);
     const { dialog } = await open();
-    await waitFor(() => expect(within(dialog).getByText(/Make a token for it below/)).toHaveFocus());
+    await waitFor(() => expect(within(dialog).getByText(/Choose what your agent can read/)).toHaveFocus());
     expect(await within(dialog).findByText("Token form (no focus)")).toBeInTheDocument();
     expect(await axeViolations(dialog)).toEqual([]);
   });
@@ -70,6 +70,8 @@ describe("ConnectAgentButton", () => {
     const { dialog } = await open();
     const lead = within(dialog).getByText(/no token is needed/);
     await waitFor(() => expect(lead).toHaveFocus());
+    expect(within(dialog).getByRole("radio", { name: "Read only" })).toBeChecked();
+    await userEvent.click(within(dialog).getByText("Advanced setup for coding and recording"));
     expect(within(dialog).getByText(/claude plugin install clickhouse-loom@loom/)).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Copy commands" })).toBeInTheDocument();
     expect(within(dialog).queryByText(/Token form/)).toBeNull();

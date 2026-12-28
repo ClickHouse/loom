@@ -2241,3 +2241,67 @@ def test_a_fix_names_the_entry_it_replaces_as_one_word(tmp_path: Path) -> None:
         "codex",
         "--name=-staging",
     ]
+
+
+@pytest.mark.parametrize("client", ["claude-code", "codex"])
+def test_doctor_checks_the_tools_with_the_registered_reader_only(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    client: str,
+) -> None:
+    reader = _jwt(sub="reader", org="acme", namespaces=["support"], ns_roles={"support": "viewer"})
+    url = "https://loom.test/mcp?toolset=recall&schema_profile=compact"
+    served = ["loom_memory_get", "loom_search"]
+
+    def probe(address, body, token, timeout):
+        assert address == url and token == reader and body["method"] == "tools/list"
+        return 200, {"result": {"tools": [{"name": name} for name in served]}}
+
+    monkeypatch.setattr(dc, "mcp_post", probe)
+
+    def post(base, op, body, token, timeout):
+        assert op == "namespace.list_mine" and token == reader
+        return 200, {"rows": [{"namespace": "support", "token_role": "viewer"}]}
+
+    def run():
+        if client == "codex":
+            return dc.codex_checks(
+                tmp_path, "https://loom.test", env={"READER": reader}, post_json=post
+            )
+        return dc.claude_code_checks(tmp_path, "https://loom.test", env={}, post_json=post)
+
+    if client == "codex":
+        (tmp_path / ".codex").mkdir()
+        (tmp_path / ".codex" / "config.toml").write_text(
+            f'[mcp_servers.loom]\nurl = "{url}"\nbearer_token_env_var = "READER"\n'
+        )
+    else:
+        (tmp_path / ".claude").mkdir()
+        entry = {"url": url, "headers": {"Authorization": "Bearer " + reader}}
+        (tmp_path / ".claude.json").write_text(json.dumps({"mcpServers": {"loom": entry}}))
+    checks = run()
+    name = f"client:{client}:tools"
+    assert _grades(checks)[name] == "PASS" and "read only" in _detail(checks, name)
+    assert _grades(checks)[f"client:{client}:plugin"] == "PASS"
+    assert "client:codex:mcp-limits" not in _grades(checks)
+    served.append("loom_op")
+    assert _grades(run())[name] == "FAIL"
+
+
+@pytest.mark.parametrize(
+    "claims",
+    [
+        {"namespaces": ["*"], "roles": ["viewer"]},
+        {"namespaces": ["team"], "ns_roles": {"team": "writer"}},
+        {"namespaces": ["team", "secret"], "roles": ["viewer"]},
+    ],
+)
+def test_guided_reader_rejects_a_broader_credential(monkeypatch, claims):
+    from server.operations.agent_connection import LOOKUP
+
+    def probe(*args):
+        return 200, {"result": {"tools": [{"name": t} for t in LOOKUP]}}
+
+    monkeypatch.setattr(dc, "mcp_post", probe)
+    check = dc._check_listing("n", "https://loom.test", "toolset=recall", _jwt(**claims), LOOKUP)
+    assert check[1] == "FAIL"

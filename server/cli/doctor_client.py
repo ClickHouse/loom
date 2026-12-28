@@ -38,6 +38,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from server.cli._client import (
     AGENT_SOURCE,
@@ -57,6 +58,7 @@ from server.cli._client import (
     server_stored,
     token_refusal,
 )
+from server.cli._client import post_json as mcp_post
 from server.cli.install import printed_server, printed_token
 from server.cli.install_hooks import (
     HOOK_PLATFORM_NOTE,
@@ -76,6 +78,7 @@ from server.code.domain.index.remote import checkout_reference, identity_parts
 from server.code.domain.units import LARGE_REPLY_TOOLS
 from server.core.listed_names import NAME_NOT_SHOWN, quoted_name, quoted_names
 from server.identity.app.token_clients import CODEX_OUTPUT_TOKEN_LIMIT
+from server.operations.agent_connection import CODE, SAVE, connection_tools
 
 PASS, WARN, FAIL = "PASS", "WARN", "FAIL"
 Check = tuple[str, str, str]
@@ -747,6 +750,17 @@ def claude_code_checks(
                 "or Settings → Claude Code in the dashboard",
             )
         )
+        out.extend(
+            _setup_checks(
+                "claude-code",
+                base_url,
+                entry,
+                _bearer_from_headers(entry.get("headers")),
+                out[-1][1] == PASS and post_json is not None,
+                plugin,
+                len(hit),
+            )
+        )
         if plugin:
             out.append(duplicate_registration_check(hit[0], servers[hit[0]]))
     elif plugin:
@@ -787,6 +801,8 @@ def claude_code_checks(
             )
         )
     name = "client:claude-code:plugin"
+    if hit and connection_tools(str(servers[hit[0]].get("url"))) is not None:
+        return out
     enabled = _claude_enabled(home, project, env)
     if "loom@loom" in recorded and enabled.get("loom@loom") is not False:
         move = _claude_move(home, project, env, "loom@loom", endpoint)
@@ -1072,7 +1088,20 @@ def codex_checks(
                         "(`loom mint-token --save` prints one)",
                     )
                 )
+        out.extend(
+            _setup_checks(
+                "codex",
+                base_url,
+                entry,
+                env.get(var, "").strip() if isinstance(var, str) else "",
+                out[-1][1] == PASS and post_json is not None,
+                plugin,
+                len(started),
+            )
+        )
         out.extend(codex_limits_check(started, carried))
+        if connection_tools(str(entry.get("url"))) is not None:
+            return out
     elif plugin_url and _same_server(plugin_url, base_url):
         out.append(
             (
@@ -1137,7 +1166,12 @@ def codex_limits_check(
     there is the user's). The fix names the entry, as install's `--name` writes it."""
     out: list[Check] = []
     for name, server in entries:
-        missing = [t for t in LARGE_REPLY_TOOLS if t not in _object(server, "tools")]
+        subset = connection_tools(str(server.get("url") or ""))
+        missing = [
+            t
+            for t in LARGE_REPLY_TOOLS
+            if (subset is None or t in subset) and t not in _object(server, "tools")
+        ]
         if missing:
             cmd = carried.install("codex", name)
             out.append(
@@ -1195,6 +1229,87 @@ def codex_plugin_mcp_url(home: Path, config: dict[str, Any]) -> str:
         except (OSError, ValueError, KeyError, TypeError):
             continue
     return ""
+
+
+def _setup_checks(
+    client: str,
+    base: str,
+    entry: dict[str, Any],
+    token: str,
+    probe: bool,
+    plugin: bool,
+    entries: int,
+) -> list[Check]:
+    """Check the registration the client uses. Never take the destination from a file."""
+    url = str(entry.get("url") or "")
+    expected = connection_tools(url)
+    if expected is None:
+        return []
+    prefix = f"client:{client}"
+    checks: list[Check] = [
+        (
+            prefix + ":plugin",
+            WARN if plugin else PASS,
+            "A Loom plugin can still run hooks and record conversations. Check its settings."
+            if plugin
+            else "No active Loom plugin detected for this tools-only setup.",
+        )
+    ]
+    if entries > 1:
+        checks.append(
+            (prefix + ":registrations", WARN, "Multiple MCP entries point here. Keep one.")
+        )
+    name = prefix + ":tools"
+    parts = urlsplit(url)
+    if not expected or parts.path != "/mcp" or parts.fragment:
+        checks.append((name, FAIL, "Unexpected connection URL. Check the generated entry."))
+    elif not probe or not token:
+        checks.append((name, WARN, "Could not verify tools with the registered token."))
+    else:
+        checks.append(_check_listing(name, base, parts.query, token, expected))
+    return checks
+
+
+def _check_listing(name: str, base: str, query: str, token: str, expected: frozenset[str]) -> Check:
+    status, body = mcp_post(
+        base.rstrip("/") + "/mcp?" + query,
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+        token,
+        10.0,
+    )
+    result = _object(body, "result")
+    tools = result.get("tools")
+    names = [t.get("name") for t in tools if isinstance(t, dict)] if isinstance(tools, list) else []
+    if (
+        status != 200
+        or result.get("nextCursor")
+        or not isinstance(tools, list)
+        or len(tools) != len(expected)
+        or not expected.issubset(n for n in names if isinstance(n, str))
+    ):
+        return (name, FAIL, "Tools differ from setup. Check the server version and MCP entry.")
+    claims = jwt_claims(token)
+    spaces = claims.get("namespaces")
+    save = bool(expected & SAVE)
+    project = bool(expected & CODE)
+    if (
+        not isinstance(spaces, list)
+        or len(spaces) != (2 if project else 1)
+        or not all(isinstance(ns, str) and ns and ns != "*" for ns in spaces)
+    ):
+        return (name, FAIL, "Expected a token limited to the selected namespaces.")
+    flat = claims.get("roles")
+    default = flat[0] if isinstance(flat, list) and len(flat) == 1 else None
+    actual = [_object(claims, "ns_roles").get(ns, default) for ns in spaces]
+    if actual != (["writer" if save else "viewer"] + (["viewer"] if project else [])):
+        return (name, FAIL, "Token roles differ from setup. Check the token in Settings.")
+    access = "read and save" if save else "read only"
+    code = f", code read only in {_claim_name(spaces[1])}" if project else ""
+    return (
+        name,
+        PASS,
+        f"{len(expected)} tools, memory {access} in {_claim_name(spaces[0])}{code}.",
+    )
 
 
 def registration_token_check(

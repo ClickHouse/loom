@@ -111,12 +111,12 @@ export interface GettingStartedProps {
 const STEP_META: Record<OnboardingStep, { title: string; why: string; icon: IconName }> = {
   connect: {
     title: "Connect an agent",
-    why: "Your coding agent or AI tool saves what it learns here, and reads it back in its next session.",
+    why: "Choose what your agent can read and whether it can save findings.",
     icon: "plug",
   },
   write: {
     title: "First memory",
-    why: "A memory is one fact Loom keeps: a preference, a decision, a deadline your tools should not forget. Your agent saves them as it works; you can add one too.",
+    why: "A memory is one fact Loom keeps: a preference, a decision, a deadline your tools should not forget. You or an agent with write access can save one.",
     icon: "pencil",
   },
 };
@@ -339,7 +339,7 @@ export function GettingStarted({
                     htmlType="button"
                     onClick={() => setMinting(true)}
                   >
-                    {connect === "none" ? "Create a token" : "Create another token"}
+                    {connect === "none" ? "Choose agent access" : "Connect another agent"}
                   </Button>
                   <ExternalLink href={docsUrl("features/integrations/mcp-clients.md")} size="sm">
                     Learn more: connecting an agent

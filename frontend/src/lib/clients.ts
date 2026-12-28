@@ -118,9 +118,9 @@ export function claudeMcpAddCommand(args: { mcpUrl: string; token: string; name?
 
 /** The one command that registers Loom in Codex: stored as `[mcp_servers.<name>]` in
  *  ~/.codex/config.toml by Codex itself. */
-export function codexMcpAddCommand(args: { mcpUrl: string; name?: string }): string {
+export function codexMcpAddCommand(args: { mcpUrl: string; name?: string; tokenEnv?: string }): string {
   const name = args.name ?? "loom";
-  return `codex mcp add ${name} --url "${args.mcpUrl}" --bearer-token-env-var ${CODEX_TOKEN_ENV}`;
+  return `codex mcp add ${name} --url "${args.mcpUrl}" --bearer-token-env-var ${args.tokenEnv ?? CODEX_TOKEN_ENV}`;
 }
 
 /** The output limit of each tool that sends long replies, as config.toml tables, each
@@ -133,9 +133,9 @@ export function codexToolTables(name = "loom"): string {
 
 /** The same Codex entry as TOML, for a hand edit of ~/.codex/config.toml, with the
  *  output limit of each tool that sends long replies. */
-function codexConfigToml(args: { mcpUrl: string; name?: string }): string {
+function codexConfigToml(args: { mcpUrl: string; name?: string; tokenEnv?: string }): string {
   const name = args.name ?? "loom";
-  return `[mcp_servers.${name}]\nurl = "${args.mcpUrl}"\nbearer_token_env_var = "${CODEX_TOKEN_ENV}"\n${codexToolTables(name)}`;
+  return `[mcp_servers.${name}]\nurl = "${args.mcpUrl}"\nbearer_token_env_var = "${args.tokenEnv ?? CODEX_TOKEN_ENV}"\n${codexToolTables(name)}`;
 }
 
 function codexToolLimits(): Record<string, { output_token_limit: number }> {
@@ -164,7 +164,12 @@ interface FormattedMcpConfig {
  *  Claude Code actually reads. For Codex the block is `[mcp_servers.loom]`,
  *  `fileText` is its TOML, `command` is `codex mcp add`, and `envLines` is the
  *  export the bearer env var needs. */
-export function formatMcpConfig(args: { client: ClientId; token: string; mcpUrl: string }): FormattedMcpConfig {
+export function formatMcpConfig(args: {
+  client: ClientId;
+  token: string;
+  mcpUrl: string;
+  tokenEnv?: string;
+}): FormattedMcpConfig {
   const configKey =
     args.client === "vscode"
       ? "servers"
@@ -184,14 +189,15 @@ export function formatMcpConfig(args: { client: ClientId; token: string; mcpUrl:
     : args.mcpUrl;
 
   if (args.client === "codex") {
+    const tokenEnv = args.tokenEnv ?? CODEX_TOKEN_ENV;
     return {
       configKey,
       block: {
-        mcp_servers: { loom: { url: mcpUrl, bearer_token_env_var: CODEX_TOKEN_ENV, tools: codexToolLimits() } },
+        mcp_servers: { loom: { url: mcpUrl, bearer_token_env_var: tokenEnv, tools: codexToolLimits() } },
       },
-      command: codexMcpAddCommand({ mcpUrl }),
-      fileText: codexConfigToml({ mcpUrl }),
-      envLines: `export ${CODEX_TOKEN_ENV}="${args.token}"`,
+      command: codexMcpAddCommand({ mcpUrl, tokenEnv }),
+      fileText: codexConfigToml({ mcpUrl, tokenEnv }),
+      envLines: `export ${tokenEnv}="${args.token}"`,
     };
   }
 
