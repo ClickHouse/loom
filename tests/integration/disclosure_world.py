@@ -18,6 +18,7 @@ import httpx
 import pytest_asyncio
 
 from server.auth.jwt import mint_token
+from server.core import grant_cache
 from server.core.datetimes import naive_utc_now
 from tests.integration._resources import grant_rows
 from tests.integration.per_item_writes import (  # noqa: F401 — fixture reuse
@@ -51,11 +52,14 @@ class Disclosing:
         return self.writes.w
 
     async def grant(self, subject: str, namespace: str, role: str, version: int = 1) -> None:
-        """A grant of `role` on `namespace` to `subject`, over its grants of lower versions."""
+        """A grant of `role` on `namespace` to `subject`, over its grants of lower versions.
+        The row is stored directly, so this process's cached grants are dropped here, as a
+        grant the server writes drops them (`grant_cache.changed`)."""
         now = naive_utc_now()
         row = {"org": self.w.org, "namespace": namespace, "subject": subject, "role": role}
         granted = {"status": "active", "granted_at": now, "granted_by": "ops", "revoked_at": None}
         await grant_rows(self.w.store, [{**row, "version": version, **granted}])
+        grant_cache.clear()
 
     def dashboard(self, who: str, *namespaces: str, session: str = "") -> str:
         """The name of `who`'s token the dashboard's sign-in minted, on `namespaces`, whose
