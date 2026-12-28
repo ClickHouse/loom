@@ -701,12 +701,12 @@ class MemorySearchHit:
     status_dated: bool | None = field(default=None, kw_only=True)
     withheld: str = field(default="", kw_only=True)
     kind_state: KindState | None = field(default=None, kw_only=True)
-    # On a decision: where it came from (`meeting`, `chat`, `document`, `recorded`),
-    # whether a person stands behind it at its current content (`confirmation`, with its
-    # `state`: `confirmed`, `corrected`, `unconfirmed`, ...) and the words to check against
-    # its recording. A meeting or chat decision whose state is `unconfirmed` is a lead to
-    # check, not a decision to follow. None on any other row, or from a server that
-    # predates them.
+    # On a decision: where it came from (`meeting`, `chat`, `email`, `issue`, `document`,
+    # `recorded`), whether a person stands behind it at its current content
+    # (`confirmation`, with its `state`: `confirmed`, `corrected`, `unconfirmed`, ...) and
+    # the words to check against its recording. A decision from a meeting or a chat, email
+    # or issue thread whose state is `unconfirmed` is a lead to check, not a decision to
+    # follow. None on any other row, or from a server that predates them.
     origin: str | None = field(default=None, kw_only=True)
     confirmation: dict[str, Any] | None = field(default=None, kw_only=True)
     check_flags: list[dict[str, Any]] | None = field(default=None, kw_only=True)
