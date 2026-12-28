@@ -1784,14 +1784,14 @@ The gate passes on zero violations of these checks:
   differently is read again, up to three reads, and only a difference that stays fails.
 - **No cold scanned read** (`content` only). No search statement on a content shard reads a
   byte of a scanned table (`vector_codes`, `vector_centres`) from the object store, loads a
-  mark or a primary index, or misses the mark cache, outside the windows in which a member
-  may read a scanned part cold: the member that takes the inserts after an unplanned switch,
-  and a search-only member's new part before the writer's warm read reaches it or its merged
-  or mutated part before its warmer fetches it. A keyed table's data file may be read from
-  the object store. The gate reads each statement's source reads from the shard's filesystem
-  cache log, joined to `system.remote_data_paths` for their table and file
-  (`scripts/gates/testsupport/fault_gate/cold_reads.py`). A case that opens a window records
-  it, and a cold read inside it is reported, not gated.
+  mark or a primary index, or misses the mark cache, outside the windows in which its
+  warehouse's search service may read a scanned part cold: a part the writer service
+  inserted, merged or mutated, which the search service loads when a query first reads it
+  ([warehouse services](content-directory.md#warehouse-services)). A keyed table's data file
+  may be read from the object store. The gate reads each statement's source reads from the
+  shard's filesystem cache log, joined to `system.remote_data_paths` for their table and
+  file (`scripts/gates/testsupport/fault_gate/cold_reads.py`). A case that opens a window
+  records it, and a cold read inside it is reported, not gated.
 - A statement released under a workers-lease term that ended changes no row, and no guarded
   insert (a publication insert, or under ClickHouse-only a leased one) that started after its
   deadline writes one.

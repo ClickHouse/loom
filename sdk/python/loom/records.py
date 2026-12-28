@@ -79,6 +79,9 @@ class MemoryRecordClient:
         valid_to: datetime | str | None = None,
         namespace: str | None = None,
         if_record_version: str | None = None,
+        derived_from_run: str = "",
+        labels: list[str] | None = None,
+        derived_from_complete: bool = False,
     ) -> dict[str, Any]:
         """Write one record of `schema_name`. `memory_key` is the logical key
         a later write supersedes; omitted, the schema's identity fields derive
@@ -86,9 +89,13 @@ class MemoryRecordClient:
         cites the free-form memory the record was read from.
         `if_record_version`, the `version` a query served for the key's active
         record or `"absent"` for none, refuses the write with 409
-        `PRECONDITION_FAILED` when the active record is another one. Returns
-        `record_id`, `field_count`, `memory_key`, `key_source`, `fold`,
-        `superseded_record_id` and `conflicts`."""
+        `PRECONDITION_FAILED` when the active record is another one.
+        `derived_from_run`, `labels` (`[]` for content from outside Loom) and
+        `derived_from_complete` declare what the record came from, as on
+        `memory.set`; a record is stored in its namespace, so the server
+        refuses one whose label names a namespace not every reader there
+        reads. Returns `record_id`, `field_count`, `memory_key`, `key_source`,
+        `fold`, `superseded_record_id`, `conflicts` and `label_checked`."""
         body: dict[str, Any] = self._scope(namespace)
         body.update(
             {
@@ -108,6 +115,12 @@ class MemoryRecordClient:
             body["valid_to"] = _iso(valid_to)
         if if_record_version is not None:
             body["if_record_version"] = if_record_version
+        if derived_from_run:
+            body["derived_from_run"] = derived_from_run
+        if labels is not None:
+            body["labels"] = list(labels)
+        if derived_from_complete:
+            body["derived_from_complete"] = True
         return await self._agent.transport.post("/v1/memory.record.write", body)
 
     async def query(

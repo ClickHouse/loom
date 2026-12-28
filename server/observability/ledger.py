@@ -689,8 +689,9 @@ def _add_request_work(args: dict[str, str], *, withheld: bool) -> None:
     carries no partition of its own; and the MCP revision the request spoke, from the HTTP
     request's owner bag. A row emitted inside a step the request left after its answer
     (`request_work.begin_step`) takes the step's provider wait. A row whose arguments are
-    `withheld` keeps only the closed columns (`private_work_columns`): a section, a cut or
-    an answer fact can name the labelled row its request touched."""
+    `withheld` keeps only the closed columns and its stage timings
+    (`private_work_columns`): a section, a cut or an answer fact can name the labelled row
+    its request touched."""
     try:
         from server.core import request_work as _request_work
         from server.observability.event_args import (
@@ -703,7 +704,8 @@ def _add_request_work(args: dict[str, str], *, withheld: bool) -> None:
         args.update(mcp_request_columns(_request_work.owner_work()))
         _bag = _request_work.current()
         if _bag is not None and withheld:
-            args.update(private_work_columns(request_work_columns(_bag)))
+            columns = request_work_columns(_bag) | request_work_stage_columns(_bag)
+            args.update(private_work_columns(columns))
         elif _bag is not None:
             args.update(request_work_columns(_bag))
             if "out_stage_ms" not in args:

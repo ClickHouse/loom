@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 from fastapi import HTTPException
 from pydantic import ValidationError as PydanticValidationError
 
-from server.core import label_scope, pg, pg_lease, request_work
+from server.core import audit_label, label_scope, pg, pg_lease, request_work
 from server.core.ch import caller_shaped, get_client
 from server.core.datetimes import naive_utc_now, utc_now
 from server.core.errors import PreconditionFailedError, ValidationError
@@ -53,7 +53,7 @@ from server.memory.app.past_time_records import query_at
 from server.memory.app.read_coverage import present_read_coverage
 from server.memory.domain import decision_schema, record_constraints
 from server.memory.domain.decision_people import served_conflicts, served_record
-from server.memory.domain.labels import Pair, column, labelled, row_label
+from server.memory.domain.labels import LabelSet, Pair, column, labelled, row_label
 from server.memory.domain.provenance import fenced_class, source_class_for, strictest_of
 from server.memory.domain.record_kinds import (
     ASSESSED_FIELDS,
@@ -77,6 +77,7 @@ from server.memory.store import (
 )
 from server.memory.store import records as record_store
 from server.memory.store.record_query import _build_record_query, active_record_tally
+from server.observability import audit
 from server.observability.otel import traced
 
 if TYPE_CHECKING:
@@ -85,6 +86,32 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 _FIELD_TYPES = {"string", "number", "integer", "boolean"}
+
+MEMORY_RECORD_WRITE: Final = "memory.record.write"
+# A record is stored in its namespace, never in a derived shadow, and every reader there is
+# served it (`_write_label`).
+RECORD_LABEL_TEXT: Final = (
+    "A record is stored in its namespace and served to every reader there, and this "
+    "write's label names namespaces or a person that not every reader of it reads: "
+    "{names}. Nothing was written. Save the content with memory.set, which serves it only "
+    "to the readers its label admits, or write the record from a run that read none of them."
+)
+# Under the Postgres authority a record is read as its writer's memory row at the key
+# (`_refuse_unheld_removals`).
+RECORD_REMOVALS_TEXT: Final = (
+    "A record is read with its writer's memory row at its key, and this write's label "
+    "carries the removal of namespaces that row does not carry: {names}. Nothing was "
+    "written. Save the content with memory.set, or write the record from a run that read "
+    "none of them."
+)
+# Record text drawn from per-item reads (`labels.refuse_drawn_from_items`).
+RECORD_FROM_ITEMS_TEXT: Final = (
+    "This record draws on restricted documents this writer read, each served through its "
+    "own access list, and a record is served to every reader of its namespace; nothing was "
+    "written. Save it with memory.set, which serves it only to readers those documents "
+    "admit, or send it from a run that read none once this writer's reads of them have left "
+    "labels_token_run_window_s."
+)
 
 
 def _validate_schema_fields(fields: list[SchemaFieldInput]) -> None:
@@ -431,6 +458,9 @@ class _RecordFold:
     fold_class: str
     # The superseded record's fields; None when there was none.
     prior_json: dict[str, Any] | None = None
+    # Whether the record written keeps values of the superseded one: a field it left
+    # empty, or a list it unions.
+    kept_prior: bool = False
 
 
 def _record_key(
@@ -579,7 +609,7 @@ def _fold_onto_active_record(
         for c in result.changed
         if quoted
     ]
-    kept = result.filled_from_prior or result.unioned
+    kept = bool(result.filled_from_prior or result.unioned)
     return _RecordFold(
         result.merged,
         result.as_dict(),
@@ -589,6 +619,7 @@ def _fold_onto_active_record(
         source_class=both if kept else own,
         fold_class=both,
         prior_json=prior_json,
+        kept_prior=kept,
     )
 
 
@@ -712,13 +743,38 @@ def _with_carried(
     return rows
 
 
+async def handle_memory_record_write_op(
+    input: MemoryRecordWriteInput,
+) -> MemoryRecordWriteOutput:
+    """`memory.record.write` over the wire: the write's label is computed first, before any
+    lock (`_write_label`), then the record is written (`write_record`) with the label's
+    removal entries, and the answer says the label was computed. A stored write is counted
+    by what its label rests on (`labels.count_stored`), and the record's removals are noted
+    for the request's audit rows that name its key (`audit_label.note`)."""
+    _refuse_server_fields(input)
+    input._label = label = await _write_label(input)
+    out = await write_record(input, label_removals=label.reach_removed)
+    labels.count_stored(MEMORY_RECORD_WRITE, label)
+    input._stored_removals = out._reach_removed
+    audit_label.note(_stored_label(input, out))
+    return out.model_copy(update=labels.reply_fields(label, stored=True))
+
+
 async def handle_memory_record_write(
     input: MemoryRecordWriteInput,
 ) -> MemoryRecordWriteOutput:
-    """`memory.record.write`: `write_record`, except that a hypothesis record naming its
-    stated status is refused. That status is `hypothesis.record`'s alone, stamped with the
-    server's time and the caller's actor from its token, and it outranks every earlier
-    experiment; the record keeps the one its writer stated."""
+    """`memory.record.write` for a write the server makes with no label of its own (the
+    record a memory.set_from_messages extraction projects): `write_record`, after the
+    refusals of a field the server sets (`_refuse_server_fields`)."""
+    _refuse_server_fields(input)
+    return await write_record(input)
+
+
+def _refuse_server_fields(input: MemoryRecordWriteInput) -> None:
+    """Refuse a field a record op sets: a hypothesis record's stated status, which is
+    `hypothesis.record`'s alone, stamped with the server's time and the caller's actor from
+    its token, and which outranks every earlier experiment (the record keeps the one its
+    writer stated); and an experiment record's assessment id."""
     if input.schema_name == KINDS["hypothesis"].schema and (
         named := [f for f in STATED_FIELDS if f in input.fields]
     ):
@@ -731,7 +787,53 @@ async def handle_memory_record_write(
         raise ValidationError(
             f"{ASSESSMENT} is set by the server", reason="field_not_allowed", field=ASSESSMENT
         )
-    return await write_record(input)
+
+
+async def _write_label(input: MemoryRecordWriteInput) -> LabelSet:
+    """The label of a memory.record.write, computed as memory.set computes a write's
+    (`labels.label_for_write`): from the request's run, its token's run, the run it cites
+    and the namespaces it declares. A record is stored in its namespace, never in a derived
+    shadow, and every reader there is served it, so text per-item reads attribute is
+    refused 422 `derived_from_mirror` (`labels.refuse_drawn_from_items`), and a label that
+    names a namespace or a person 422 `label_too_wide`, cause `record` and limit 0: such a
+    label is carried only by a row of the derived shadow. What is left is the removal
+    entries of the namespaces every reader of the target reaches, which the record carries;
+    they are stored in the target's summary first (`labels.record_write`), so no record is
+    stored without them."""
+    from server.memory.app.provenance import writer_actor
+
+    ctx = labels.WriteContext.current(input.org, input.namespace, MEMORY_RECORD_WRITE)
+    await labels.refuse_drawn_from_items(ctx, RECORD_FROM_ITEMS_TEXT)
+    label = await labels.label_for_write(ctx, labels.Declared.of(input, ()))
+    if label.stored_apart:
+        raise labels.not_carried(RECORD_LABEL_TEXT, label.names, cause="record")
+    await labels.record_write(input.org, input.namespace, label, actor=writer_actor() or "")
+    return label
+
+
+def _stored_label(input: MemoryRecordWriteInput, out: MemoryRecordWriteOutput) -> dict[str, Any]:
+    """The record a write stored as an audit row names it: its key and the removal entries
+    it carries, in its namespace."""
+    return {
+        "org": input.org,
+        "namespace": input.namespace,
+        "memory_key": out.memory_key,
+        "reach_removed": list(out._reach_removed),
+    }
+
+
+def record_write_audit_subject(input: MemoryRecordWriteInput, response: Any) -> dict[str, Any]:
+    """The subject of memory.record.write's audit row: its input as `audit.input_subject`
+    shapes it, the label fields of the write (`labels.audit_fields`), among them the
+    namespaces only a bot's token run read (`token_run_excluded`), and the label of the
+    record it stored, which keeps the row from a reader that label leaves out
+    (`audit_label.subject_field`)."""
+    stored = {"namespace": input.namespace, "reach_removed": input._stored_removals}
+    return {
+        **audit.input_subject(input),
+        **labels.audit_fields(input._label),
+        **audit_label.subject_field(stored),
+    }
 
 
 async def write_record(
@@ -740,6 +842,7 @@ async def write_record(
     retire_unless_live: bool = False,
     raise_pending: bool = True,
     removals: Sequence[str] | None = None,
+    label_removals: Sequence[str] = (),
 ) -> MemoryRecordWriteOutput:
     """Write a record of an active schema over the key's active record (its writer's own,
     for a requirement, hypothesis or experiment), any field the schema holds. A hypothesis
@@ -748,7 +851,13 @@ async def write_record(
     field rows, so a read that leaves the row out leaves the record out too; such a record
     writes no conflict row, which every reader of the namespace reads. With None, which
     memory.record.write passes since it writes no row, a keyed write on ClickHouse reads
-    them from that row (`_writer_removals`).
+    them from that row (`_writer_removals`). `label_removals`: those of the label
+    memory.record.write computed for the write itself (`_write_label`). On ClickHouse the
+    record carries them beside the row's, and a record that keeps values of the record it
+    folds onto carries that record's removals too, as a revision keeps the label of the
+    version it replaces. Under Postgres a record is read as its writer's row, so a write
+    whose label carries a removal that row does not is refused in its transaction
+    (`_refuse_unheld_removals`).
 
     Under Postgres the write is one transaction on the key's head (`_write_in_postgres`),
     and both flags apply there alone. A Postgres head's reads judge a record by its
@@ -789,6 +898,7 @@ async def write_record(
             retire_unless_live=retire_unless_live,
             raise_pending=raise_pending,
             removals=removals or (),
+            label_removals=label_removals,
         )
         return await _linked(out, finding)
     write = functools.partial(
@@ -799,6 +909,7 @@ async def write_record(
         memory_key=memory_key,
         key_source=key_source,
         removals=removals,
+        label_removals=label_removals,
     )
     if input.if_record_version is None or not memory_key:
         return await _linked(await write(), finding)
@@ -818,15 +929,18 @@ async def _write_in_clickhouse(
     memory_key: str,
     key_source: Literal["caller", "identity", "anonymous"],
     removals: Sequence[str] | None,
+    label_removals: Sequence[str] = (),
 ) -> MemoryRecordWriteOutput:
     """`write_record` on ClickHouse: the record folded onto the key's active record it is
     served, and every active record of the key under its target and the target's derived
     shadow superseded; the record and its field rows carry `removals`, those of the
-    writer's row at the key when None."""
+    writer's row at the key when None, with `label_removals` and, when the fold keeps
+    values of the record it folds onto, that record's removals."""
     ch = get_client()
     pair: Pair[ActiveRecord] | None = None
     if removals is None:
         removals = await _writer_removals(input, memory_key, ch)
+    removals = _joined(removals, label_removals)
     if memory_key:
         with traced("records.prior"):
             pair = await labels.record_pair(
@@ -859,6 +973,8 @@ async def _write_in_clickhouse(
         now=now,
         label={"reach_removed": list(removals)},
     )
+    if prior is not None and fold.kept_prior:
+        removals = _joined(removals, prior.reach_removed)
     record_json = fold.record_json
     # Supersede prior active state for this logical key before inserting: every
     # write mints a fresh record_id, so without this two writes for the same
@@ -928,7 +1044,13 @@ async def _write_in_clickhouse(
         field_count=len(rows),
         memory_key=memory_key,
         key_source=key_source,
+        reach_removed=removals,
     )
+
+
+def _joined(held: Sequence[str], more: Sequence[str]) -> tuple[str, ...]:
+    """The removal entries `held`, with each of `more` they lack added after them."""
+    return (*held, *(e for e in dict.fromkeys(more) if e not in held))
 
 
 async def _writer_removals(
@@ -986,8 +1108,10 @@ def _write_output(
     field_count: int,
     memory_key: str,
     key_source: Literal["caller", "identity", "anonymous"],
+    reach_removed: Sequence[str],
 ) -> MemoryRecordWriteOutput:
-    """What a record write answers, in either mode."""
+    """What a record write answers, in either mode; `reach_removed`, the removal entries
+    the record carries, rides it off the wire."""
     out = MemoryRecordWriteOutput(
         record_id=record_id,
         field_count=field_count,
@@ -999,6 +1123,7 @@ def _write_output(
         source_class=copied_class(fenced_class(fold.fold_class)),
     )
     out._fields, out._prior_fields = fold.record_json, fold.prior_json
+    out._reach_removed = tuple(reach_removed)
     return out
 
 
@@ -1033,6 +1158,7 @@ async def _write_in_postgres(
     retire_unless_live: bool,
     raise_pending: bool,
     removals: Sequence[str],
+    label_removals: Sequence[str] = (),
 ) -> MemoryRecordWriteOutput:
     """The record write under Postgres. A keyed record is one transaction under the key's
     record lock (`pg_records.write`): the head it replaces read (its writer's own, for a
@@ -1043,7 +1169,8 @@ async def _write_in_postgres(
     alone. The rows the commit owes ClickHouse carry their labels: the head's closed
     version the one the head was published with, the record and its field rows the label
     of the writer's own row at the key, read in that transaction, with `removals` added,
-    which the new head stores.
+    which the new head stores. A write whose own label carries a removal that label lacks
+    (`label_removals`) is refused there (`_refuse_unheld_removals`).
     Then the writer sends what the commit owes ClickHouse (`record_publish.send_held`). Once
     that send is in, the next memory.record.query sees the record; a write with
     `raise_pending` False also answers when the send failed, and the query finds the record
@@ -1074,6 +1201,7 @@ async def _write_in_postgres(
         # The record is read as its writer's row at the key is (`own`), whatever op wrote
         # it, with the removals the caller adds.
         label = _with_removals(own, removals)
+        _refuse_unheld_removals(label, label_removals)
         fold = _fold_onto_active_record(
             given,
             memory_key,
@@ -1134,9 +1262,23 @@ async def _write_in_postgres(
         field_count=len(written.fields),
         memory_key=memory_key,
         key_source=key_source,
+        reach_removed=(written.label or {}).get("reach_removed") or (),
     )
     out._retired = retired
     return out
+
+
+def _refuse_unheld_removals(label: Mapping[str, Any], wanted: Sequence[str]) -> None:
+    """Refuse a Postgres record write whose own label carries a removal entry of `wanted`
+    that `label`, the one its record is stored with, lacks: 422 `label_too_wide`, cause
+    `record` and limit 0, naming their namespaces. Every read of a Postgres head judges it
+    by its writer's memory row at the key, and the record relabel and `loom reconcile`
+    send a head again with that row's label, so a removal the row does not carry would not
+    stay with the record."""
+    held = set(label.get("reach_removed") or ())
+    missing = sorted({label_scope.removal_parts(e)[0] for e in wanted if e not in held})
+    if missing:
+        raise labels.not_carried(RECORD_REMOVALS_TEXT, missing, cause="record")
 
 
 def _with_removals(label: Mapping[str, Any], removals: Sequence[str]) -> dict[str, Any]:

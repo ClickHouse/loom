@@ -138,7 +138,7 @@ def test_ins_time_is_on_every_row_but_postings_and_term_df() -> None:
 def test_every_table_keeps_its_index_and_merges_under_a_ceiling() -> None:
     for name in TABLES:
         assert _setting(name, "primary_key_lazy_load") == "0", name
-        # Marks load as reads need them, and members cache parts as reads fetch them.
+        # Marks load as reads need them, and services cache parts as reads fetch them.
         assert _setting(name, "prewarm_mark_cache") is None, name
         assert _setting(name, "cache_populated_by_fetch") is None, name
         assert _setting(name, "non_replicated_deduplication_window") == "1000", name
@@ -199,7 +199,7 @@ def test_heads() -> None:
     assert _setting("heads", "index_granularity") == "256"
     assert _setting("heads", "min_compress_block_size") == "4096"
     assert _setting("heads", "max_compress_block_size") == "4096"
-    # Its merges write their parts through the inserting member's cache, six at the ceiling.
+    # Its merges write their parts through the writer service's cache, six at the ceiling.
     assert _setting("heads", "merge_max_bytes_to_prewarm_cache") == str(8 * GiB)
     assert _setting("heads", "merge_total_max_bytes_to_prewarm_cache") == str(
         content_migrate.MERGES_AT_CEILING * 8 * GiB
@@ -551,13 +551,13 @@ def test_the_label_registry_names_every_content_table() -> None:
 # -- the runner -------------------------------------------------------------------------
 
 
-def _member(engine: str, hosts: int, pool: int, cloud: int = 0) -> dict[str, object]:
+def _service(engine: str, hosts: int, pool: int, cloud: int = 0) -> dict[str, object]:
     return {"cloud": cloud, "engine": engine, "hosts": hosts, "pool": pool}
 
 
-def test_the_pool_figure_is_the_members_entries_less_the_merges_at_the_ceiling() -> None:
-    assert content_migrate.free_entries(_member("Atomic", 0, 32)) == 26
-    assert content_migrate.free_entries(_member("Atomic", 0, 3)) == 0
+def test_the_pool_figure_is_the_writer_services_entries_less_the_merges_at_the_ceiling() -> None:
+    assert content_migrate.free_entries(_service("Atomic", 0, 32)) == 26
+    assert content_migrate.free_entries(_service("Atomic", 0, 3)) == 0
     statements = content_migrate.statements(
         "CREATE TABLE t (a UInt8) ENGINE = MergeTree ORDER BY a SETTINGS "
         "number_of_free_entries_in_pool_to_lower_max_size_of_merge = "
@@ -585,7 +585,7 @@ class _Shard:
 
 
 async def test_every_run_sets_the_figure_again_where_it_differs() -> None:
-    # Made on a pool of 32, then on a member of 4: the figure follows the member.
+    # Made on a pool of 32, then on a service of 4: the figure follows the service.
     shard: Any = _Shard({"heads": "26", "vectors": "26", "segments": "0", "_migrations": ""})
     assert await content_migrate.set_figure(shard, 0) == ["heads", "vectors"]
     figure = "number_of_free_entries_in_pool_to_lower_max_size_of_merge"
@@ -601,12 +601,12 @@ async def test_every_run_sets_the_figure_again_where_it_differs() -> None:
 def test_a_self_managed_replicated_database_is_refused() -> None:
     # Two shards of one replica each are two hosts.
     with pytest.raises(content_migrate.ContentShardReplicated, match="on 2 hosts"):
-        content_migrate.refuse_replicated(_member("Replicated", 2, 16), "s")
+        content_migrate.refuse_replicated(_service("Replicated", 2, 16), "s")
     # One host, a database of another engine, and Cloud's services pass.
-    for member in (
-        _member("Replicated", 1, 16),
-        _member("Atomic", 0, 16),
-        _member("Shared", 3, 16),
-        _member("Replicated", 3, 16, cloud=1),
+    for service in (
+        _service("Replicated", 1, 16),
+        _service("Atomic", 0, 16),
+        _service("Shared", 3, 16),
+        _service("Replicated", 3, 16, cloud=1),
     ):
-        content_migrate.refuse_replicated(member, "s")
+        content_migrate.refuse_replicated(service, "s")

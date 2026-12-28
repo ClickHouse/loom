@@ -344,6 +344,47 @@ def test_an_accepted_copy_keeps_its_origin(control_plane_url: str, ch_client: An
     assert pair.copies()["share/a"] == after
 
 
+def test_a_pinned_copy_keeps_its_origin_and_stays_the_rules(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """A pin sends back the row a client read, without its trace, which the op refuses
+    from a caller, and names no class: the copy keeps both, and the rule's evaluation
+    still reads it as its copy."""
+    pair = _proposed(control_plane_url, ch_client, "share/a")
+    pair.decided("accept", "share/a")
+    before = pair.copies()["share/a"]
+    at = {**pair.scope, "agent": "-", "memory_key": "share/a"}
+    read = ok(control_plane_url, pair.bob, "memory.get", at)
+    assert (read["source_trace"], read["source_class"]) == ("copy_rule:shared@1", "imported")
+    sent = {name: read[name] for name in ("value", "memory_type", "tags", "entities")}
+    pin = {**at, **sent, "if_match_sha256": read["content_sha256"]}
+    out = ok(control_plane_url, pair.bob, "memory.pin", pin)
+    assert (out["pinned"], out["memory_id"]) == (True, before["memory_id"])
+
+    after = pair.copies()["share/a"]
+    kept = ("memory_id", "source_class", "source_trace", "from_id", "from_namespace")
+    assert {name: after[name] for name in kept} == {name: before[name] for name in kept}
+    assert (after["source_class"], after["source_trace"]) == ("imported", "copy_rule:shared@1")
+    assert (after["actor"], after["version"] > before["version"]) == ("human:bob", True)
+    served = ok(control_plane_url, pair.bob, "memory.get", at)
+    assert (served["pinned"], served["source_class"], served["source_trace"]) == (
+        True,
+        "imported",
+        "copy_rule:shared@1",
+    )
+    # The rule counts the pinned copy: once its source is gone, it is reported as a copy
+    # of the rule's whose source stopped matching.
+    source = {"org": pair.org, "namespace": pair.source, "agent": "w", "memory_key": "share/a"}
+    assert ok(control_plane_url, pair.alice, "memory.delete", source)["tombstoned"]
+    for answer in (pair.run().json(), pair.real()):
+        assert answer["reasons"] == {"stopped_matching": 1}
+        assert [
+            (r["memory_key"], r["status"], r["reason"], r["target_memory_id"])
+            for r in answer["rows"]
+        ] == [("share/a", "noop", "stopped_matching", before["memory_id"])]
+    assert pair.copies()["share/a"] == after
+
+
 def test_a_repeat_run_proposes_nothing(control_plane_url: str, ch_client: Any) -> None:
     pair = _proposed(control_plane_url, ch_client, "share/a", "share/b")
     held = pair.copies()

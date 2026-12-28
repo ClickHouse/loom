@@ -343,6 +343,7 @@ _UNPROBED_READS: dict[str, str] = {
 _REFUSES_A_SCOPED_TOKEN: dict[str, str] = {
     "connection.list": "a person's own connected accounts: it checks no namespace",
     "namespace.list": "asks for org_admin, which no entry of a role map holds",
+    "knowledge.vector_search_report": "asks for org_admin, which no entry of a role map holds",
     "grants.accept_invite": "an invitation is accepted on a person's own token",
     "code.repo.add": "adding a repository is closed to a token scoped to namespaces",
     "code.repo.remote_branches": "the read that prepares code.repo.add",
@@ -27293,6 +27294,7 @@ def test_knowledge_links_confirm_out_of_reach_answers_as_missing(
         ns_a,
         schema_name="finding",
         fields=values,
+        labels=[],  # a bot's record from outside Loom, from a token that read nothing
     )
     assert written.status_code == 200, written.text[:300]
     finding = written.json()["finding"]
@@ -27963,7 +27965,7 @@ async def test_content_namespaces_of_two_orgs_never_resolve_across(
         mine = {(e.org_id, e.ns_id) for e in served.placed.values()}
         assert mine == {(placed[org, n].org_id, placed[org, n].ns_id) for n in ("team", "notes")}
         theirs = [placed[other, n] for n in ("team", "notes")]
-        client = await content_directory.client(shard)
+        client = await content_directory.search_client(shard)
         assert not await content_placement.rows(
             client, placed[org, "team"].org_id, [e.ns_id for e in theirs]
         )
@@ -27973,7 +27975,7 @@ async def test_content_namespaces_of_two_orgs_never_resolve_across(
         dict((await content_directory.resolve(unique_org("leak-content-c"), ["team"])).placed) == {}
     )
     # Org A deleted: its rows on the shard are `dropped`, ids only.
-    client = await content_directory.client(shard)
+    client = await content_directory.writer_client(shard)
     gone = [
         content_placement.Placed(e.org_id, e.ns_id, e.generation + 1, "dropped", 0, "", "")
         for (org, _), e in placed.items()
@@ -28032,7 +28034,7 @@ async def test_content_ids_from_two_cells_or_a_rewound_sequence_never_meet(
             mine.org_id,
             mine.ns_id,
         )
-        client = await content_directory.client(shard)
+        client = await content_directory.search_client(shard)
         assert not await content_placement.rows(client, mine.org_id, [theirs.ns_id])
     # This cell's sequences rewound below what the shard holds.
     after = await sequences()
@@ -28061,7 +28063,7 @@ async def test_a_content_move_target_holding_another_orgs_ids_is_refused(
 
     entry = await _content_place(unique_org("leak-move"), "team", content_shards.pooled[0])
     target = content_shards.pooled[1]
-    client = await content_directory.client(target)
+    client = await content_directory.writer_client(target)
     for org, cell in (("someone-else", 0), (entry.org, 9)):
         foreign = content_placement.Placed(
             entry.org_id, entry.ns_id, 5, "active", cell, org, entry.namespace
@@ -28528,7 +28530,7 @@ async def test_a_content_row_of_one_org_opens_under_no_other_orgs_keys(
     for org, names in ((a, ("team", "private")), (b, ("team",))):
         async with pg.transaction() as conn:
             made[org] = await source_keys.writer_keys(conn, org, [(n, cs.DIRECT) for n in names])
-    client = await content_directory.client(shard)
+    client = await content_directory.writer_client(shard)
     sealed = {}
     for org in (a, b):
         key_no, key = made[org][("team", cs.DIRECT)]
@@ -28574,7 +28576,7 @@ async def test_a_content_term_only_unseen_documents_hold_changes_no_score(
     from tests.integration import _content_documents as documents
 
     shard = content_shards.pooled[0]
-    c = await content_directory.client(shard)
+    c = await content_directory.writer_client(shard)
     spaces = []
     for label in ("leak-terms-a", "leak-terms-b"):
         org = unique_org(label)
@@ -28696,7 +28698,7 @@ async def test_a_content_namespace_reads_only_its_own_orgs_segments(
         async with pg.transaction() as conn:
             made = await source_keys.writer_keys(conn, org, [("team", cs.DIRECT)])
         keys[org] = made[("team", cs.DIRECT)]
-    client = await content_directory.client(shard)
+    client = await content_directory.writer_client(shard)
     text = "The board approved the merger. It closes once the regulator signs off."
     for org in (a, b):
         await _content_text(client, entries[org], _SEAL_VERSION, keys[org], text)

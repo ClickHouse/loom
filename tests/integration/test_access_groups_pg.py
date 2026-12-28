@@ -62,7 +62,7 @@ async def _placed(org: str, namespace: str, shard: int) -> tuple[content_directo
     async with pg.transaction() as conn:
         made = await content_directory.place(conn, org, [namespace], shard=shard)
     await content_placement.insert_placement(made)
-    return made[0], await content_directory.client(shard)
+    return made[0], await content_directory.writer_client(shard)
 
 
 async def _intern(
