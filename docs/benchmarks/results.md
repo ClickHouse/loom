@@ -3011,10 +3011,15 @@ whose op or setting the build lacks is withheld as "not built":
 - `thresholds`: scopes of 50,000 to 4,000,000 rows, up to the class's largest, each
   searched 300 times at 4 a second beside the [load mix](#load-mix), once by the
   codes-first statement and once by the exact one, up to the first scope past both bars
-  once three are measured, the fewest a line is fitted to. For each statement, straight
-  lines of CPU and p95 against rows give the rows where either reaches its bar; the
-  lower, rounded down to 10,000, sets `vector_method_threshold_<class>` for the
-  codes-first statement and `vector_method_threshold_exact_<class>` for the exact one.
+  once three are measured, the fewest a line is fitted to. Each statement is the one the
+  server sends, at its settings: for documents the store's copy read
+  (`vector_copy.candidates_sql`), which leaves out superseded and hidden rows, and for
+  every class the concurrent-read threshold its scans carry. The run sends it itself,
+  tagged, so that the load mix's own searches are not counted with it. For each
+  statement, straight lines of CPU and p95 against rows give the rows where either
+  reaches its bar; the lower, rounded down to 10,000, sets
+  `vector_method_threshold_<class>` for the codes-first statement and
+  `vector_method_threshold_exact_<class>` for the exact one.
   A fit with R² under 0.9 is unresolved and sets nothing. The load mix withholds the leg
   only when it fell short of its schedule or reached its spend cap, never for the
   entries it leaves out as not built. `vector_method_not_helping_share` is not measured
@@ -3033,9 +3038,12 @@ whose op or setting the build lacks is withheld as "not built":
   time and its merge-rebuild CPU, on scratch tables of one and eight parts. Each class's
   `vector_hnsw_quantization_<class>` is the widest quantization the setting takes whose
   graph read meets the recall rules and whose graph of the class's largest scope fits the
-  memory budget, else the cheapest that meets them; the row names each of the class's
-  graph tables that declares another until it is rebuilt. `bf16` is measured and
-  reported, never stored: the budget has no block model of it.
+  memory budget, else the cheapest that meets them. The class's tables take it at the
+  next embedding rebuild, and the memory budget prices each at the quantization it
+  declares until then; the row names each of the class's graph tables that declares
+  another. With no graph cell chosen, no quantization's recall was read, and each row is
+  withheld. `bf16` is measured and reported, never stored: the budget has no block model
+  of it.
 - `ivf`: the largest documents scope set to `ivf` and clustered, searched over
   `vector_ivf_probes` (16 to 128) and `vector_ivf_codes_multiplier` (10 to 50); the cell
   of least CPU that meets the recall rules sets both, and each cell records the probes
@@ -3055,10 +3063,13 @@ whose op or setting the build lacks is withheld as "not built":
   both p95 and CPU sets `knowledge_vector_index_min_chunks`; a scope where the graph did
   not rank every graph search withholds the leg.
 - `metadata-filter`: searches of the largest documents scope, one set to `hnsw` and one
-  to `ivf`, whose filters keep 10%, 1% and 0.1% of its rows, beside the load mix, over
-  `vector_filter_postfilter_min_share` and `vector_filter_fetch_multiplier`. The cell of
-  least CPU whose every filter meets a mean recall of 0.95 and a p95 of 1,500 ms, with no
-  statement asking for more than `vector_index_candidate_ceiling` rows, sets both. A
+  to `ivf`, beside the load mix, over `vector_filter_postfilter_min_share` and
+  `vector_filter_fetch_multiplier`. The filters are a date filter that keeps 10%, 1% and
+  0.1% of the scope's documents and a source filter that keeps 10%: the loader spreads
+  the documents' dates and sources alone, so no kind or facet filter is measured. The
+  cell of least CPU whose every filter meets a mean recall of 0.95 and a p95 of 1,500 ms,
+  with no graph statement asking for more than `vector_index_candidate_ceiling` rows (its
+  `LIMIT` as `system.query_log` holds it, else the rows it returned), sets both. A
   cell beside a withheld load mix, or with a search the graph or the clusters did not
   rank, withholds the leg and ends the sweep there. A search whose filter kept too few of
   the graph's rows (`filtered`) reads the scan as the settings ask and withholds nothing.
@@ -3076,8 +3087,9 @@ whose op or setting the build lacks is withheld as "not built":
   write's statements.
 - `ivf-vs-scan`: at `100m` only, withheld at `10m`. The clusters of the largest
   documents scope at the chosen probes against its codes scan at the chosen multiplier,
-  each by the server's statement over the copy as served and over a scratch copy ordered
-  without the tenant prefix: probes, rows and bytes read, CPU, p95, recall, and the
+  each by the store's copy read at the server's settings (`vector_copy.candidates_sql`)
+  over the copy as served and over a scratch copy ordered without the tenant prefix:
+  probes, rows and bytes read, CPU, p95, recall, and the
   saturated rate, the highest of 1 to 32 a second, each sent for 60 s, whose p95 stays
   within twice the first's with no send skipped or failed. The clusters over the served
   copy meet the 250 ms and 1 s bars and the recall rules; the other arms are reported.
@@ -3089,10 +3101,11 @@ whose op or setting the build lacks is withheld as "not built":
 written through `/v1/admin/settings.set` with the value in force at the start as
 `expected`, so a value an administrator changed during the run is kept and its row says
 so, and every write shows in `settings.history`. Each restart setting
-(`vector_hnsw_quantization_<class>`) is written to the settings file (`--settings-file`,
-else `<report>-settings.yaml`), keeping what the file holds; the server takes it from
-`LOOM_SETTINGS_FILE` when it starts, and a graph table declares it once the table is
-created or the embeddings are rebuilt. A setting the server does not list is
+(`vector_hnsw_quantization_<class>`) is written to a settings file of the run's own
+(`--settings-file`, else `<report>-settings.yaml`), which a later run replaces; a file
+the run did not write is left as it is and the row withheld. Merged into the file
+`LOOM_SETTINGS_FILE` names, the server takes it at its next start, and the class's graph
+tables declare it at the next embedding rebuild. A setting the server does not list is
 withheld unsent. A leg that moves a setting to measure it restores the value in force
 when it ends, whatever stops it, a set whose answer never came included. A setting it
 cannot set back is named in the report's `restore_failed` and fails the run, and its row

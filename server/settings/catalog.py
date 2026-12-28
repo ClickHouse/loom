@@ -3761,11 +3761,8 @@ class KnowledgeSettings(BaseModel):
     # Candidates an HNSW graph keeps while a search walks it, 16 to 10,000; a read that
     # asks for more candidates keeps that many.
     vector_hnsw_ef_search: Annotated[int, LIVE] = Field(default=256, ge=16, le=10_000)
-    # The quantization of the documents' HNSW graphs: `b1` (one bit per dimension, on a
-    # width that is a multiple of 8) or `i8` (one byte); '' takes the width's (`b1` from
-    # 3,072 dimensions, else `i8`). A graph table's index is declared at it when the
-    # table is created and at the embedding rebuild, so set it before the first migration
-    # or rebuild the embeddings; the memory budget prices the class's graphs at it.
+    # The documents' HNSW graph quantization: `b1` (a width that is a multiple of 8) or `i8`;
+    # '' takes the width's. Declared at the class's first table and at the embedding rebuild.
     vector_hnsw_quantization_documents: Literal["", "b1", "i8"] = ""
     # The quantization of the HNSW graphs of memories and memory chunks, read as the
     # documents' is.

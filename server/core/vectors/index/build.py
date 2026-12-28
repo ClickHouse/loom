@@ -518,9 +518,11 @@ class Pass:
     """What one pass read once, for every namespace's turn."""
 
     plane: Plane
-    # The serving model and the width the table's index is declared for.
+    # The serving model, and the width and the quantization the table's index is declared
+    # for.
     model: str
     width: int
+    quantization: str
     # The processes below each gate of the pass (`read_fleet`).
     fleet: instances.Below
     # How long a row of the index table may stay past its expiry for the TTL merge that
@@ -707,10 +709,12 @@ async def read_pass(
     )
     ttl_grace_s = await read_ttl_grace_s(spec.index_table) if any(expiry_days.values()) else 0
     clusters = await clusters_rows(spec, states)
+    width, quantization = await index_state.declared_index(spec)
     return Pass(
         plane=plane,
         model=plane.hooks.model(),
-        width=await index_state.declared_width(spec),
+        width=width,
+        quantization=quantization,
         fleet=fleet,
         ttl_grace_s=ttl_grace_s,
         expiry_days=expiry_days,
@@ -809,9 +813,7 @@ def _record_parts(d: dict[str, Any], parts: dict[str, Any], env: Pass) -> None:
     d.pop(vi.OBSERVED_PARTS, None)
     d.update(
         {
-            vi.GRAPH_BYTES: budget.graph_model_bytes(
-                part_rows, env.width, graph_class(env.plane.spec.index_table)
-            ),
+            vi.GRAPH_BYTES: budget.graph_model_bytes(part_rows, env.width, env.quantization),
             vi.LOADED_BY: budget.BLOCK_CAPACITY,
         }
     )

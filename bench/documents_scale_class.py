@@ -95,8 +95,9 @@ its leg.
 Settings. Each leg's measured values form a plan (`plan`). A live setting is written
 through `POST /v1/admin/settings.set` with the value in force as `expected`, so a change
 made during the run is never overwritten and every write shows in the settings history.
-A restart setting (`vector_hnsw_quantization_<class>`) is written to the settings file
-(`--settings-file`, else beside the report), which the server reads when it starts.
+A restart setting (`vector_hnsw_quantization_<class>`) is written to a settings file of
+the run's own (`--settings-file`, else beside the report), to merge into the one the
+server reads when it starts; a graph table takes it at the next embedding rebuild.
 Without `--apply-settings` the plan is printed and nothing changes.
 A sweep restores each setting it moved in a `finally`; a setting it cannot set back is
 named in the report (`restore_failed`) and fails the run.
@@ -185,6 +186,9 @@ from server.core.vectors.index.domain import (
     graph_read_settings,
 )
 from server.core.vectors.search_settings import shortlist_multiplier_at
+from server.knowledge.domain.vector_index import CANDIDATE_SPARE_KEYS, DOCUMENT_INDEX
+from server.knowledge.store import vector_copy
+from server.memory.domain.vector_index import MEMORY_INDEX
 from server.memory.store import vector_index as memory_graph
 
 ClassName = Literal["10m", "100m"]
@@ -326,7 +330,7 @@ CONFLICT_KEY: Final = "conflict-probe-"  # outside the memory loader's keys
 POLL_S: Final = 30.0
 # The worker that builds and verifies a documents graph, and the one that writes the
 # threshold report.
-GRAPH_BUILDER: Final = "knowledge_vector_index"
+GRAPH_BUILDER: Final = DOCUMENT_INDEX.worker
 THRESHOLD_WATCH: Final = "knowledge_vector_method_watch"
 # Seconds the graph builder may take to report its first pass: the bound
 # `workers.status` calls a worker that has reported one stalled at.
@@ -686,16 +690,21 @@ def choose_part_budget(timings: Sequence[PartTiming]) -> int | None:
     return max(fit, default=None)
 
 
-_LIMIT = re.compile(r"\bLIMIT\s+(\d+)", re.IGNORECASE)
+# A `LIMIT` as `system.query_log` holds it: a literal, or a bound value as ClickHouse
+# writes it there (`LIMIT _CAST(4000, 'UInt32')`).
+_LIMIT = re.compile(r"\bLIMIT\s+(?:_CAST\(\s*)?(\d+)\b", re.IGNORECASE)
 
 
-def limits_over(statements: Iterable[str], ceiling: int) -> list[int]:
-    """The outermost `LIMIT` of each statement that asks for more than `ceiling` rows."""
+def limits_over(statements: Iterable[tuple[str, int]], ceiling: int) -> list[int]:
+    """The rows each logged statement (its text and the rows it returned) asked for, of
+    those that asked for more than `ceiling`: its outermost `LIMIT`, or, where the text
+    holds the bound parameter alone, the rows it returned, which a `LIMIT` caps."""
     out = []
-    for sql in statements:
+    for sql, returned in statements:
         found = _LIMIT.findall(sql)
-        if found and int(found[-1]) > ceiling:
-            out.append(int(found[-1]))
+        asked = int(found[-1]) if found else returned
+        if asked > ceiling:
+            out.append(asked)
     return out
 
 
@@ -750,11 +759,19 @@ def plan_table(planned: Sequence[Measured]) -> str:
     return "\n".join(lines)
 
 
+# The first line of a settings file the run writes: a file that starts otherwise is not the
+# run's, and is never written over.
+SETTINGS_FILE_HEAD: Final = (
+    "# Restart settings a documents class run measured (bench/documents_scale_class.py).\n"
+)
+
+
 def write_settings_file(planned: Sequence[Measured], path: Path) -> list[Row]:
-    """Write the plan's restart settings into the settings file at `path`
-    (`LOOM_SETTINGS_FILE`: `version: 1` and a `settings:` mapping), keeping every other
-    setting it holds: a row for each, which the server takes at its next start. A
-    setting the server does not list is withheld unwritten."""
+    """Write the plan's restart settings to `path`, a settings file of the run's own
+    (`version: 1` and a `settings:` mapping) that an operator merges into the one the
+    server reads (`LOOM_SETTINGS_FILE`): a row for each. The run replaces a file it wrote
+    before and writes over no other, whose comments and order a rewrite would lose: its
+    rows are withheld. A setting the server does not list is withheld unwritten."""
     import yaml
 
     restart = [m for m in planned if m.kind == "restart"]
@@ -766,15 +783,19 @@ def write_settings_file(planned: Sequence[Measured], path: Path) -> list[Row]:
         for m in restart
         if m.current is None
     ]
-    if written:
-        held = yaml.safe_load(path.read_text()) if path.exists() else None
-        settings = dict((held or {}).get("settings") or {})
-        settings.update({m.name: m.value for m in written})
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(yaml.safe_dump({"version": 1, "settings": settings}, sort_keys=True))
-    said = f"written to {path}: the server takes it at its next start"
-    out += [row("pass", said, name=m.name, value=m.value, leg=m.leg) for m in written]
-    return out
+    if not written:
+        return out
+    if path.exists() and not path.read_text().startswith(SETTINGS_FILE_HEAD):
+        said = f"{path} is not a file this run wrote: name a new one and merge it into yours"
+        return out + [row("withheld", said, name=m.name, value=m.value, leg=m.leg) for m in written]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    settings = {m.name: m.value for m in written}
+    path.write_text(SETTINGS_FILE_HEAD + yaml.safe_dump({"version": 1, "settings": settings}))
+    said = (
+        f"written to {path}: the server takes it at its next start, and a graph table at the "
+        "next embedding rebuild"
+    )
+    return out + [row("pass", said, name=m.name, value=m.value, leg=m.leg) for m in written]
 
 
 def _server_says(r: httpx.Response) -> str:
@@ -991,11 +1012,24 @@ class ClassRun:
     def async_http(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(base_url=self.base_url, timeout=600, headers=self.admin)
 
+    def chosen_or_set(self, name: str) -> Any:
+        """The value an earlier leg of the run chose for `name`, else the server's."""
+        return self.chosen[name] if name in self.chosen else self.setting(name)
+
     def multiplier(self, cls: VectorClass) -> float:
         """The shortlist multiplier the codes grid chose for the class, else the
         server's."""
-        name = f"vector_codes_first_multiplier_{cls}"
-        return float(self.chosen[name] if name in self.chosen else self.setting(name))
+        return float(self.chosen_or_set(f"vector_codes_first_multiplier_{cls}"))
+
+    def shortlist(self, cls: VectorClass) -> float:
+        """The `vector_search_index_fetch_multiplier` the class's codes-first scan sends
+        at its multiplier (`shortlist_multiplier_at`)."""
+        return shortlist_multiplier_at(scan_count(cls), self.multiplier(cls), self.floor())
+
+    def concurrent_rows(self) -> int:
+        """The concurrent-read threshold the scans send: the concurrency leg's choice,
+        else the server's."""
+        return int(self.chosen_or_set(CONCURRENT_SETTING))
 
     def floor(self) -> int:
         """The server's shortlist floor."""
@@ -1005,61 +1039,93 @@ class ClassRun:
 # --- statements ---------------------------------------------------------------------------
 
 
-def vector_sql(
-    *,
-    table: str,
-    column: str,
-    key: str,
-    codes: bool,
-    multiplier: float | None,
-    comment: str,
-) -> str:
-    """A scope's vector statement as a search sends it: the bare distance ordered
-    ascending, the codes-first settings when `codes`, and `comment` to find it in the
-    query log by."""
-    settings = [f"vector_search_use_quantized_codes = {int(codes)}"]
+# The scope condition of a documents copy read, as a search of one namespace with nothing
+# to leave out sends it (`label_scope.namespaces_sql`).
+ONE_NAMESPACE: Final = "namespace = {ns:String}"
+
+
+def scan_count(cls: VectorClass) -> int:
+    """The rows a scan of the class asks for: a documents search's copy read asks for
+    spare keys beside the page (`vector_index_read`), a scoped class's scan for the
+    page."""
+    return TOP_K + CANDIDATE_SPARE_KEYS if cls == "documents" else TOP_K
+
+
+def scan_settings(concurrent: int, *, codes: bool, multiplier: float | None, comment: str) -> str:
+    """A scan statement's `SETTINGS` clause as the server's scans send it
+    (`vector_search_settings`): the concurrent-read threshold `concurrent` while above 0,
+    the codes-first read at the shortlist multiplier `multiplier` where `codes`, else the
+    exact read, and `comment` to find it in the query log by."""
+    settings = [f"{CONCURRENT_STATEMENT} = {concurrent}"] if concurrent > 0 else []
+    settings.append(f"vector_search_use_quantized_codes = {int(codes)}")
     if codes and multiplier is not None:
         settings.append(f"vector_search_index_fetch_multiplier = {multiplier:g}")
     settings.append(f"log_comment = '{comment}'")
+    return f"SETTINGS {', '.join(settings)}"
+
+
+def vector_sql(*, table: str, column: str, key: str, settings: str) -> str:
+    """A scoped class's vector statement as its search sends it: the bare distance
+    ordered ascending, under the `SETTINGS` clause `settings` (`scan_settings`)."""
     return (
         f"SELECT {key} AS k, cosineDistance({column}, {{q:Array(Float32)}}) AS distance "
         f"FROM {table} WHERE org = {{org:String}} AND namespace = {{ns:String}} "
-        f"AND embedding_model = {{em:String}} ORDER BY distance ASC LIMIT {TOP_K} "
-        f"SETTINGS {', '.join(settings)}"
+        f"AND embedding_model = {{model:String}} ORDER BY distance ASC LIMIT {TOP_K} {settings}"
     )
 
 
-def base_sql(cls: VectorClass, *, codes: bool, multiplier: float | None, comment: str) -> str:
+def base_sql(
+    run: ClassRun,
+    cls: VectorClass,
+    *,
+    codes: bool,
+    comment: str,
+    concurrent: int | None = None,
+    table: str = "",
+) -> str:
+    """The class's scan of a scope as the server sends it, codes first at the class's
+    shortlist (`ClassRun.shortlist`) or exact, at the run's concurrent-read threshold
+    unless `concurrent` names another: the documents' copy read
+    (`vector_copy.candidates_sql`), every other class's bare scan of its base table. A
+    `table` reads a copy of the class's table in its place."""
     loader = cf.SCOPE_LOADERS[cls]
-    return vector_sql(
-        table=f"loom.{loader.table}",
-        column=loader.column,
-        key=loader.key,
+    settings = scan_settings(
+        run.concurrent_rows() if concurrent is None else concurrent,
         codes=codes,
-        multiplier=multiplier,
+        multiplier=run.shortlist(cls) if codes else None,
         comment=comment,
     )
+    source = table or f"loom.{loader.table}"
+    if cls == "documents":
+        return vector_copy.candidates_sql(ONE_NAMESPACE, settings, table=source)
+    return vector_sql(table=source, column=loader.column, key=loader.key, settings=settings)
+
+
+def row_key(r: Sequence[Any]) -> str:
+    """A ranked row's key: a scan's first column (`vector_sql`), or a documents copy
+    row's address and chunk (namespace, address, chunk, version, distance:
+    `vector_copy.candidates_sql`), as a search's hit is keyed (`hits_of`)."""
+    return str(r[0]) if len(r) == 2 else f"{r[1]}#{r[2]}"
 
 
 def ranked_rows(
     ch: Any, sql: str, params: Mapping[str, Any], settings: Mapping[str, Any] | None = None
 ) -> dict[str, float]:
-    """Each row's key and distance, in the statement's order."""
+    """The first `TOP_K` rows' keys (`row_key`) and distances, in the statement's
+    order."""
     rows = ch.query(sql, parameters=dict(params), settings=dict(settings or {})).result_rows
-    return {str(k): float(d) for k, d in rows}
+    return {row_key(r): float(r[-1]) for r in rows[:TOP_K]}
 
 
-def scan_params(run: ClassRun, namespace: str) -> Callable[[cf.Query], dict[str, Any]]:
-    """The parameters of a scope's vector statement (`vector_sql`) for a probe."""
-    return lambda q: {"q": q.vector, "org": ds.ORG, "ns": namespace, "em": run.corpus.model}
-
-
-def ranked(
-    ch: Any, sql: str, run: ClassRun, namespace: str, vector: list[float]
-) -> dict[str, float]:
-    return ranked_rows(
-        ch, sql, {"q": vector, "org": ds.ORG, "ns": namespace, "em": run.corpus.model}
-    )
+def scan_params(
+    run: ClassRun, cls: VectorClass, namespace: str
+) -> Callable[[cf.Query], dict[str, Any]]:
+    """The parameters of the class's scan of a scope (`base_sql`) for a probe; a
+    documents copy read also names the scope for its liveness read, and its rows."""
+    fixed: dict[str, Any] = {"org": ds.ORG, "ns": namespace, "model": run.corpus.model}
+    if cls == "documents":
+        fixed |= {"nss": [namespace], "c": scan_count(cls)}
+    return lambda q: {**fixed, "q": q.vector}
 
 
 def statement_stats(ch: Any, comments: Sequence[str], since: float) -> dict[str, dict[str, Any]]:
@@ -1437,7 +1503,7 @@ METHOD_WORDS: Final = {HNSW: "graph", IVF: "clusters"}
 BUILDERS: Final[Mapping[VectorClass, str]] = MappingProxyType(
     {
         "documents": GRAPH_BUILDER,
-        "memory": "memory_vector_index",
+        "memory": MEMORY_INDEX.worker,
         **{cls: spec.worker for cls, spec in CLASS_INDEXES.items()},
     }
 )
@@ -1629,21 +1695,24 @@ def grid_class(run: ClassRun, cls: VectorClass) -> Row:
         raise NotBuilt(f"ClickHouse refuses the live codec {live} at {run.dim} dimensions")
     namespace = run.scope(cls, largest_scope(run.size, cls))
     multipliers = grid_multipliers(run.floor())
+    params = scan_params(run, cls, namespace)
     # The exact scan of the scope's live rows, which each codec's copy holds: once a class.
-    exact_sql = base_sql(cls, codes=False, multiplier=None, comment=f"bench.class.grid.{cls}.exact")
-    found = [ranked(run.ch, exact_sql, run, namespace, q.vector) for q in run.probes()]
+    exact_sql = base_sql(run, cls, codes=False, comment=f"bench.class.grid.{cls}.exact")
+    found = [ranked_rows(run.ch, exact_sql, params(q)) for q in run.probes()]
     exact = ground_truth(found, namespace)
     run.charge()
     cells: list[GridCell] = []
     for codec in served:
         table = codes_copy(run, cls, codec, namespace)
         try:
-            sql = {"table": table, "column": "embedding", "key": "k"}
             for eff, ms in multipliers.items():
                 comment = f"bench.class.grid.{cls}.{codec}.{ms[0]:g}"
-                cell_sql = vector_sql(**sql, codes=True, multiplier=eff, comment=comment)
+                settings = scan_settings(
+                    run.concurrent_rows(), codes=True, multiplier=eff, comment=comment
+                )
+                cell_sql = vector_sql(table=table, column="embedding", key="k", settings=settings)
                 since = time.time()
-                found = [ranked(run.ch, cell_sql, run, namespace, q.vector) for q in run.probes()]
+                found = [ranked_rows(run.ch, cell_sql, params(q)) for q in run.probes()]
                 stats = statement_stats(run.ch, [comment], since).get(comment, {})
                 recall = recall_of(found, exact)
                 p95, cpu = stats.get("p95_ms", 0.0), stats.get("cpu_ms_median", 0.0)
@@ -1663,19 +1732,19 @@ def codes_grid(run: ClassRun, put: Put) -> None:
     each_class(run, put, VECTOR_CLASSES, grid_class)
 
 
-def ladder_rungs(run: ClassRun, cls: VectorClass, eff: float | None) -> list[Rung] | Row:
-    """The class's ladder searched beside the load mix by its codes-first statement at
-    the multiplier `eff`, or by its exact statement when `eff` is None: a rung per scope
-    up to the first past both the CPU target and the p95 bar (a larger scope only costs
-    more) once the `FIT_RUNGS` a line needs are held, or the withheld row of the first
-    rung that gives no figure."""
-    scan = "exact" if eff is None else "codes"
+def ladder_rungs(run: ClassRun, cls: VectorClass, codes: bool) -> list[Rung] | Row:
+    """The class's ladder searched beside the load mix by its codes-first statement where
+    `codes`, else by its exact statement (`base_sql`), each tagged so that the mix's own
+    searches are not counted with it: a rung per scope up to the first past both the CPU
+    target and the p95 bar (a larger scope only costs more) once the `FIT_RUNGS` a line
+    needs are held, or the withheld row of the first rung that gives no figure."""
+    scan = "codes" if codes else "exact"
     target = cpu_target_ms(cls)
     rungs: list[Rung] = []
     for n in ladder(run.size, cls):
         namespace = run.scope(cls, n)
         comment = f"bench.class.thresholds.{cls}.{scan}.{n}"
-        sql = base_sql(cls, codes=eff is not None, multiplier=eff, comment=comment)
+        sql = base_sql(run, cls, codes=codes, comment=comment)
         since = time.time()
         mix, stream = under_mix(
             run,
@@ -1684,7 +1753,7 @@ def ladder_rungs(run: ClassRun, cls: VectorClass, eff: float | None) -> list[Run
                 statement_stream,
                 run,
                 sql,
-                scan_params(run, namespace),
+                scan_params(run, cls, namespace),
                 LADDER_SEARCHES,
                 LADDER_RATE,
             ),
@@ -1708,12 +1777,10 @@ def ladder_rungs(run: ClassRun, cls: VectorClass, eff: float | None) -> list[Run
 def threshold_class(run: ClassRun, cls: VectorClass) -> Row:
     """Both scan thresholds of the class: the codes-first scan's at the multiplier the
     codes grid chose, and the exact scan's, each fitted to its own ladder."""
-    m = run.multiplier(cls)
-    eff = shortlist_multiplier_at(TOP_K, m, run.floor())
     scans: dict[str, Row] = {}
-    for scan, multiplier in (("codes", eff), ("exact", None)):
+    for scan in ("codes", "exact"):
         name = THRESHOLD_SETTINGS[scan].format(cls)
-        rungs = ladder_rungs(run, cls, multiplier)
+        rungs = ladder_rungs(run, cls, scan == "codes")
         if isinstance(rungs, dict):
             scans[scan] = rungs
             continue
@@ -1724,7 +1791,13 @@ def threshold_class(run: ClassRun, cls: VectorClass) -> Row:
             run.measured.append(Measured(name, threshold, "thresholds"))
     verdict = worst(r["verdict"] for r in scans.values())
     reason = "; ".join(f"{scan}: {r['reason']}" for scan, r in scans.items())
-    return row(verdict, reason, multiplier=m, effective_multiplier=eff, **scans)
+    return row(
+        verdict,
+        reason,
+        multiplier=run.multiplier(cls),
+        effective_multiplier=run.shortlist(cls),
+        **scans,
+    )
 
 
 def thresholds(run: ClassRun, put: Put) -> None:
@@ -2012,7 +2085,7 @@ def documents_graph_cells(run: ClassRun, namespace: str) -> list[Row] | Row:
     return cells
 
 
-def graph_class(run: ClassRun, cls: VectorClass) -> Row:
+def measure_graph(run: ClassRun, cls: VectorClass) -> Row:
     """The class's graph at its largest scope, set to `hnsw` through the method op and
     built by its worker: the sweep's cells, passing while one meets the recall rules. A
     class other than documents, whose default is a scan, is set back to its default after,
@@ -2110,10 +2183,18 @@ def declared_quantizations(run: ClassRun) -> dict[str, str]:
     return {str(t): vector_index_ddl.declared_quantization(str(full)) for t, full in rows}
 
 
-def quantization_rows(run: ClassRun, put: Put, measured: Mapping[str, Row]) -> None:
+def quantization_rows(
+    run: ClassRun, put: Put, measured: Mapping[str, Row], unread: str = ""
+) -> None:
     """Each class's quantization (`choose_quantization`), planned as its restart setting,
-    with every graph table of the class that declares another: a table takes a new
-    quantization only when it is created or rebuilt."""
+    with every graph table of the class that declares another: the tables take it only
+    at the next embedding rebuild, and the budget prices each at what it declares until
+    then. While no graph cell was chosen (`unread`, why), no read measured a quantization's
+    recall: each row is withheld with that reason, and nothing is planned."""
+    if unread:
+        for cls in VECTOR_CLASSES:
+            put(f"quantization.{cls}", row("withheld", f"no graph cell was chosen: {unread}"))
+        return
     budget_bytes = effective_budget(run)
     declared = declared_quantizations(run)
     for cls in VECTOR_CLASSES:
@@ -2125,9 +2206,9 @@ def quantization_rows(run: ClassRun, put: Put, measured: Mapping[str, Row]) -> N
         tables = vector_index_ddl.class_tables(cls)
         differ = sorted(t for t in tables if declared.get(t, q) != q)
         run.measured.append(Measured(f"vector_hnsw_quantization_{cls}", q, "graph", kind="restart"))
-        said = f"{q}: {why}"
+        said = f"{q}: {why}; taken at the next embedding rebuild"
         if differ:
-            said += f"; declared otherwise until rebuilt: {', '.join(differ)}"
+            said += f", and until then declared otherwise: {', '.join(differ)}"
         put(
             f"quantization.{cls}",
             row("pass", said, quantization=q, budget_bytes=budget_bytes, differ=differ),
@@ -2138,7 +2219,7 @@ def graph(run: ClassRun, put: Put) -> None:
     rows: dict[str, Row] = {}
     for cls in VECTOR_CLASSES:
         try:
-            rows[cls] = graph_class(run, cls)
+            rows[cls] = measure_graph(run, cls)
         except WITHHOLDS as e:
             rows[cls] = row("withheld", str(e))
         put(cls, rows[cls])
@@ -2166,7 +2247,7 @@ def graph(run: ClassRun, put: Put) -> None:
                     measured[q] = got
                 put(f"loaded_bytes.{q}.{rows_n}.{parts}", got)
                 run.charge()
-    quantization_rows(run, put, measured)
+    quantization_rows(run, put, measured, "" if chosen else chosen_row["reason"])
 
 
 def ivf_tag(target: int) -> str:
@@ -2179,7 +2260,7 @@ def ivf_tag(target: int) -> str:
 def cluster_rows(run: ClassRun) -> int:
     """The rows a cluster the run's `ivf` scopes are clustered at: the ivf leg's choice,
     else the server's."""
-    return int(run.chosen.get(CLUSTER_ROWS) or run.setting(CLUSTER_ROWS))
+    return int(run.chosen_or_set(CLUSTER_ROWS))
 
 
 def ivf_scope(
@@ -2494,16 +2575,17 @@ FILTERS: Final[dict[str, dict[str, Any]]] = {
 }
 
 
-def graph_limits(run: ClassRun, since: float, until: float) -> list[str]:
-    """The search statements of the window that name a documents graph table."""
+def graph_limits(run: ClassRun, since: float, until: float) -> list[tuple[str, int]]:
+    """The search statements of the window that name a documents graph table: each one's
+    text and the rows it returned."""
     rows = run.ch.query(
-        "SELECT query FROM system.query_log WHERE type = 'QueryFinish' "
+        "SELECT query, result_rows FROM system.query_log WHERE type = 'QueryFinish' "
         "AND startsWith(log_comment, {op:String}) AND position(query, 'chunk_vectors') > 0 "
         "AND event_time_microseconds BETWEEN fromUnixTimestamp64Micro({a:Int64}) "
         "AND fromUnixTimestamp64Micro({b:Int64})",
         parameters={"op": ds.SEARCH, "a": int(since * 1e6), "b": int(until * 1e6)},
     ).result_rows
-    return [str(r[0]) for r in rows]
+    return [(str(sql), int(returned)) for sql, returned in rows]
 
 
 def choose_filter_cell(cells: Sequence[Row]) -> Row | None:
@@ -2688,15 +2770,13 @@ def scoped_arm(run: ClassRun, cls: VectorClass, namespace: str, value: int, clie
     `vector_search_settings`): the p95 the query log holds, the values it recorded, and
     the failed statements."""
     comment = f"bench.class.concurrency.{namespace}.{value}.{clients}"
-    eff = shortlist_multiplier_at(TOP_K, run.multiplier(cls), run.floor())
-    sql = base_sql(cls, codes=True, multiplier=eff, comment=comment)
-    params = scan_params(run, namespace)
-    settings = {CONCURRENT_STATEMENT: value} if value else {}
+    sql = base_sql(run, cls, codes=True, comment=comment, concurrent=value)
+    params = scan_params(run, cls, namespace)
     pool = run.pool()
 
     def one(q: cf.Query) -> int:
         try:
-            pool.query(sql, parameters=params(q), settings=settings)
+            pool.query(sql, parameters=params(q))
         except Exception:  # noqa: BLE001 — a failed statement is counted, never stops the arm
             return 1
         return 0
@@ -2794,6 +2874,7 @@ def concurrency(run: ClassRun, put: Put) -> None:
         return
     if all(r["zero_faster"] for r in rows.values()):
         run.measured.append(Measured(CONCURRENT_SETTING, 0, "concurrency"))
+        run.chosen[CONCURRENT_SETTING] = 0
         put("setting", row("pass", "0 is faster at every scope: stored", value=0))
         return
     put(
@@ -2863,11 +2944,6 @@ def conflict_row(run: ClassRun, writes: dict[str, Any]) -> Row:
     )
 
 
-def chosen_or_set(run: ClassRun, name: str) -> Any:
-    """The value an earlier leg of the run chose for `name`, else the server's."""
-    return run.chosen[name] if name in run.chosen else run.setting(name)
-
-
 def scoped_read(
     run: ClassRun, cls: VectorClass, namespace: str, serving: str, comment: str
 ) -> tuple[str, Callable[[cf.Query], dict[str, Any]], dict[str, Any]]:
@@ -2877,14 +2953,12 @@ def scoped_read(
     the graph settings. Withheld for clusters, whose read routes by centroids the run
     does not hold for a scoped class."""
     if serving in ("codes_first", "exact"):
-        codes = serving == "codes_first"
-        eff = shortlist_multiplier_at(TOP_K, run.multiplier(cls), run.floor()) if codes else None
-        sql = base_sql(cls, codes=codes, multiplier=eff, comment=comment)
-        return sql, scan_params(run, namespace), {}
+        sql = base_sql(run, cls, codes=serving == "codes_first", comment=comment)
+        return sql, scan_params(run, cls, namespace), {}
     if serving == HNSW:
         read = graph_read(run, cls, namespace)
-        count = graph_count(run, float(chosen_or_set(run, GRAPH_SETTINGS[1])))
-        ef = int(chosen_or_set(run, GRAPH_SETTINGS[0]))
+        count = graph_count(run, float(run.chosen_or_set(GRAPH_SETTINGS[1])))
+        ef = int(run.chosen_or_set(GRAPH_SETTINGS[0]))
         settings = {
             **graph_read_settings(count, max(ef, count), GRAPH_READ_S),
             "log_comment": comment,
@@ -3021,7 +3095,7 @@ def comparison_arm(
     probe's `params`: its recall of the probes' exact neighbours, p95, median CPU, rows
     and bytes read, and its saturated throughput (`saturated_qps`)."""
     since = time.time()
-    found = [dict(list(ranked_rows(run.ch, sql, p).items())[:TOP_K]) for p in params]
+    found = [ranked_rows(run.ch, sql, p) for p in params]
     stats = statement_stats(run.ch, [comment], since).get(comment, {})
     recall = recall_of(found, exact)
     pool = run.pool()
@@ -3048,105 +3122,73 @@ def ivf_vs_scan(run: ClassRun, put: Put) -> None:
     """At class `100m`: the largest documents scope read through its clusters at the
     chosen probes and codes multiplier, against the codes-first scan of the same rows at
     the chosen multiplier, each on the coded copy as served (the tenant prefix before
-    the cluster id) and on a scratch copy sorted by cluster id alone, by the statements a
-    search sends. The clusters on the served copy are held to the warm vector statement's
-    p95 and CPU bars and the recall rules; the other arms are reported."""
+    the cluster id) and on a scratch copy sorted by cluster id alone. Each arm sends the
+    statement a search sends (`vector_copy.candidates_sql`, at the server's settings),
+    over the copy it reads. The clusters on the served copy are held to the warm vector
+    statement's p95 and CPU bars and the recall rules; the other arms are reported."""
     if run.cls != "100m":
         put("comparison", row("withheld", "runs at class 100m only"))
         return
     with Sweep(run, [CLUSTER_ROWS]) as hold:
         namespace, status = ivf_scope(run, hold, run.size.largest)
     served = status.get("ivf") or {}
-    probes_n = max(int(chosen_or_set(run, IVF_SETTINGS[0])), int(served.get("probes") or 0))
-    codes = max(int(chosen_or_set(run, IVF_SETTINGS[1])), int(served.get("codes_multiplier") or 0))
+    probes_n = max(int(run.chosen_or_set(IVF_SETTINGS[0])), int(served.get("probes") or 0))
+    codes = max(int(run.chosen_or_set(IVF_SETTINGS[1])), int(served.get("codes_multiplier") or 0))
     centroids = read_centroids(run, namespace, status)
     scan_rows = int(run.setting(THRESHOLD_SETTINGS["codes"].format("documents")))
-    count = graph_count(run, float(chosen_or_set(run, GRAPH_SETTINGS[1])))
+    count = graph_count(run, float(run.chosen_or_set(GRAPH_SETTINGS[1])))
     probes = run.probes()
-    exact = ground_truth(
-        [
-            ranked(
-                run.ch,
-                base_sql(
-                    "documents",
-                    codes=False,
-                    multiplier=None,
-                    comment="bench.class.ivf_vs_scan.exact",
-                ),
-                run,
-                namespace,
-                q.vector,
-            )
-            for q in probes
-        ],
-        namespace,
-    )
+    params = scan_params(run, "documents", namespace)
+    exact_sql = base_sql(run, "documents", codes=False, comment="bench.class.ivf_vs_scan.exact")
+    exact = ground_truth([ranked_rows(run.ch, exact_sql, params(q)) for q in probes], namespace)
     routed = [ivf_index.probe_ids(q.vector, centroids, probes_n, scan_rows)[0] for q in probes]
-    loader = cf.SCOPE_LOADERS["documents"]
-    eff = shortlist_multiplier_at(TOP_K, run.multiplier("documents"), run.floor())
     shortlist = shortlist_multiplier_at(count, codes, run.floor())
     table = cid_first_copy(run, namespace)
     try:
-        for variant, source in (("prefix", f"loom.{loader.table}"), ("cid_first", table)):
+        for variant, source in (("prefix", vector_copy.COPY_TABLE), ("cid_first", table)):
             comment = f"bench.class.ivf_vs_scan.ivf.{variant}"
-            sql = (
-                f"SELECT {loader.key} AS k, cosineDistance({loader.column}, {{q:Array(Float32)}}) "
-                f"AS distance FROM {source} WHERE org = {{org:String}} "
-                "AND namespace = {ns:String} AND embedding_model = {em:String} "
-                "AND set_id = 0 AND hidden = 0 "
-                f"AND cid IN {{cids:Array(UInt32)}} ORDER BY distance ASC LIMIT {count} "
-                f"SETTINGS vector_search_use_quantized_codes = 1, "
-                f"vector_search_index_fetch_multiplier = {shortlist:g}, log_comment = '{comment}'"
+            settings = scan_settings(
+                run.concurrent_rows(), codes=True, multiplier=shortlist, comment=comment
             )
-            params = [
-                {**scan_params(run, namespace)(q), "cids": cids}
+            sql = vector_copy.candidates_sql(ONE_NAMESPACE, settings, table=source, clustered=True)
+            clustered = [
+                {**params(q), "c": count, "cids": cids}
                 for q, cids in zip(probes, routed, strict=True)
             ]
             got = {
                 "probes": probes_n,
                 "codes_multiplier": codes,
                 "clusters_read": statistics.fmean(len(c) for c in routed),
-                **comparison_arm(run, sql, params, exact, comment),
+                **comparison_arm(run, sql, clustered, exact, comment),
             }
-            if variant == "prefix":
-                misses = got["misses"] + [
-                    f"{what} {got[k]:,.1f} is over {bar:,.0f}"
-                    for what, k, bar in (
-                        ("p95 ms", "p95_ms", VECTOR_P95_MS),
-                        ("CPU ms", "cpu_ms", DOCUMENTS_CPU_S * 1000),
-                    )
-                    if got[k] > bar
-                ]
-                verdict: Verdict = "fail" if misses else "pass"
-                put(
-                    f"ivf.{variant}",
-                    row(
-                        verdict,
-                        "; ".join(misses)
-                        or "within the vector statement's bars and the recall rules",
-                        **got,
-                    ),
-                )
-            else:
-                put(f"ivf.{variant}", row("pass", "reported: no bar", **got))
+            put(f"ivf.{variant}", ivf_arm_row(variant, got))
             comment = f"bench.class.ivf_vs_scan.scan.{variant}"
-            sql = vector_sql(
-                table=source,
-                column=loader.column,
-                key=loader.key,
-                codes=True,
-                multiplier=eff,
-                comment=comment,
-            )
+            sql = base_sql(run, "documents", codes=True, comment=comment, table=source)
             got = {
                 "multiplier": run.multiplier("documents"),
-                **comparison_arm(
-                    run, sql, [scan_params(run, namespace)(q) for q in probes], exact, comment
-                ),
+                **comparison_arm(run, sql, [params(q) for q in probes], exact, comment),
             }
             put(f"scan.{variant}", row("pass", "reported: no bar", **got))
     finally:
         run.scratch.drop(table)
+
+
+def ivf_arm_row(variant: str, got: Row) -> Row:
+    """A clusters arm's row: on the served copy (`prefix`) held to the warm vector
+    statement's p95 and CPU bars and the recall rules, on the other copy reported."""
+    if variant != "prefix":
+        return row("pass", "reported: no bar", **got)
+    misses = got["misses"] + [
+        f"{what} {got[k]:,.1f} is over {bar:,.0f}"
+        for what, k, bar in (
+            ("p95 ms", "p95_ms", VECTOR_P95_MS),
+            ("CPU ms", "cpu_ms", DOCUMENTS_CPU_S * 1000),
+        )
+        if got[k] > bar
+    ]
+    if misses:
+        return row("fail", "; ".join(misses), **got)
+    return row("pass", "within the vector statement's bars and the recall rules", **got)
 
 
 def stored_bytes(run: ClassRun, put: Put) -> None:
@@ -3394,8 +3436,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--settings-file",
         type=Path,
-        help="the settings file the measured restart settings are written into, kept with "
-        "any others it holds; default: <out>-settings.yaml",
+        help="a settings file of the run's own the measured restart settings are written to, "
+        "to merge into the server's; a file the run did not write is left as it is; "
+        "default: <out>-settings.yaml",
     )
     p.add_argument(
         "--compute-usd-per-hour", type=float, default=0.0, help="the deployment's compute cost"

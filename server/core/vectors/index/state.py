@@ -767,14 +767,27 @@ async def read_state(
     return await (ch or _default_client()).query_all(sql(spec).state, params={"org": org})
 
 
-async def declared_width(spec: IndexSpec, *, ch: _CHClient | None = None) -> int:
-    """The vector width the index of the spec's index table is declared for; 0 when the
-    table holds no such index."""
+async def declared_index(spec: IndexSpec, *, ch: _CHClient | None = None) -> tuple[int, str]:
+    """The vector width and the quantization the index of the spec's index table is
+    declared for; (0, '') when the table holds no such index."""
     row = await (ch or _default_client()).query_one(
         vector_index_ddl.DECLARED,
         {"table": spec.index_name, "name": vector_index_ddl.INDEX_NAME},
     )
-    return vector_index_ddl.declared_width(str(row["type_full"])) if row else 0
+    if row is None:
+        return 0, ""
+    type_full = str(row["type_full"])
+    return (
+        vector_index_ddl.declared_width(type_full),
+        vector_index_ddl.declared_quantization(type_full),
+    )
+
+
+async def declared_width(spec: IndexSpec, *, ch: _CHClient | None = None) -> int:
+    """The vector width the index of the spec's index table is declared for; 0 when the
+    table holds no such index."""
+    width, _ = await declared_index(spec, ch=ch)
+    return width
 
 
 async def write_reset(

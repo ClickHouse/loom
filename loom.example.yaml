@@ -4193,11 +4193,9 @@ settings:
   # asks for more candidates keeps that many. [live]
   # vector_hnsw_ef_search: 256
 
-  # The quantization of the documents' HNSW graphs: `b1` (one bit per dimension, on a
-  # width that is a multiple of 8) or `i8` (one byte); '' takes the width's (`b1` from
-  # 3,072 dimensions, else `i8`). A graph table's index is declared at it when the table
-  # is created and at the embedding rebuild, so set it before the first migration or
-  # rebuild the embeddings; the memory budget prices the class's graphs at it. [restart]
+  # The documents' HNSW graph quantization: `b1` (a width that is a multiple of 8) or
+  # `i8`; '' takes the width's. Declared at the class's first table and at the embedding
+  # rebuild. [restart]
   # vector_hnsw_quantization_documents: ""
 
   # The quantization of the HNSW graphs of memories and memory chunks, read as the

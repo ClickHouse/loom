@@ -1033,32 +1033,54 @@ async def candidates(
         "c": count,
     }
     scope = label_scope.without_shadows(await label_scope.scope(org, namespaces))
-    where = [
-        "org = {org:String}",
-        label_scope.namespaces_sql(scope, params),
-        "embedding_model = {model:String}",
-        "set_id = 0",
-        "hidden = 0",
-        live_copy_sql(namespaces="nss", model="model"),
-    ]
     if cids is not None:
-        where.append("cid IN {cids:Array(UInt32)}")
         params["cids"] = [int(c) for c in cids]
-    if shared_only:
-        where.append("user_id = '-'")
     settings = vector_search_settings(
         limit=count,
         fetch_multiplier=multiplier,
         quantized=False if exact else None,
         table=COPY_TABLE,
     )
-    sql = (
-        "SELECT namespace, source_uri, chunk_idx, doc_version, "
-        f"cosineDistance(embedding, {{q:Array(Float32)}}) AS distance FROM {COPY_TABLE} "
-        f"WHERE {' AND '.join(where)} ORDER BY distance ASC LIMIT {{c:UInt32}} {settings}"
+    sql = candidates_sql(
+        label_scope.namespaces_sql(scope, params),
+        settings,
+        clustered=cids is not None,
+        shared_only=shared_only,
     )
     with statement_timeout(seconds):
         return await (ch or _default_client()).query_all(sql, params=params)
+
+
+def candidates_sql(
+    namespaces: str,
+    settings: str,
+    *,
+    table: str = COPY_TABLE,
+    clustered: bool = False,
+    shared_only: bool = False,
+) -> str:
+    """The statement `candidates` sends to `table`, the copy or a copy of its rows: the
+    `{c}` live, shown rows nearest `{q}` of the namespaces the condition `namespaces`
+    keeps (`{nss}` names them for the liveness read) and of `{model}`, of the clusters
+    `{cids}` where `clustered`, written for no one user where `shared_only`, under the
+    `SETTINGS` clause `settings` (`vector_search_settings`). Pure."""
+    where = [
+        "org = {org:String}",
+        namespaces,
+        "embedding_model = {model:String}",
+        "set_id = 0",
+        "hidden = 0",
+        live_copy_sql(namespaces="nss", model="model"),
+    ]
+    if clustered:
+        where.append("cid IN {cids:Array(UInt32)}")
+    if shared_only:
+        where.append("user_id = '-'")
+    return (
+        "SELECT namespace, source_uri, chunk_idx, doc_version, "
+        f"cosineDistance(embedding, {{q:Array(Float32)}}) AS distance FROM {table} "
+        f"WHERE {' AND '.join(where)} ORDER BY distance ASC LIMIT {{c:UInt32}} {settings}"
+    )
 
 
 # A mirror search's read of the reader's access sets (`access_sets.reader_sets`): the

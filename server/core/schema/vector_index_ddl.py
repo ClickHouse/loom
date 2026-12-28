@@ -10,8 +10,11 @@ new width (`redeclare_statements`). The migration file stays byte-identical:
 its checksum is recorded.
 
 The quantization is the one the width takes unless the table's class names its own
-(`vector_hnsw_quantization_<class>`). The setting takes effect where an index is
-declared: at the migration that creates the table, and at the embedding rebuild.
+(`vector_hnsw_quantization_<class>`). The setting takes effect only where every index of
+the class is declared: at the migration that creates the class's first table, and at the
+embedding rebuild. A table created while the class has another takes the quantization
+that one declares, so a graph table and the staging table it fills from never differ.
+What the budget prices is what a table declares (`declared_quantization`).
 
 The index tables (`INDEX_TABLES`), each graph table and its staging table, are the only
 tables a migration declares a vector index on; `tests/unit/test_schema_baseline.py` holds
@@ -79,20 +82,21 @@ def width_quantization(dim: int) -> str:
     (`QUANTIZATION_BY_WIDTH`)."""
     if type(dim) is not int or not 1 <= dim <= 65535:
         raise ValueError("Invalid vector index dimensions")
-    return next(
-        q
-        for width, q in QUANTIZATION_BY_WIDTH
-        if dim >= width and (q not in _WHOLE_BYTES or dim % 8 == 0)
-    )
+    return next(q for width, q in QUANTIZATION_BY_WIDTH if dim >= width and _takes(q, dim))
+
+
+def _takes(q: str, dim: int) -> bool:
+    """Whether quantization `q` takes `dim`-wide vectors."""
+    return q not in _WHOLE_BYTES or dim % 8 == 0
 
 
 def quantization(dim: int, cls: VectorClass) -> str:
-    """The quantization the index of class `cls` takes for `dim`-wide vectors: the
-    class's `vector_hnsw_quantization_<class>`, or the width's (`width_quantization`)
+    """The quantization a new index of class `cls` is declared at for `dim`-wide vectors:
+    the class's `vector_hnsw_quantization_<class>`, or the width's (`width_quantization`)
     when that is unset or does not take the width."""
     chosen = _class_quantization(cls)
     default = width_quantization(dim)
-    return chosen if chosen and (chosen not in _WHOLE_BYTES or dim % 8 == 0) else default
+    return chosen if chosen and _takes(chosen, dim) else default
 
 
 def _class_quantization(cls: VectorClass) -> str:
@@ -142,6 +146,12 @@ DECLARED = (
     "SELECT type_full FROM system.data_skipping_indices "
     "WHERE database = currentDatabase() AND table = {table:String} AND name = {name:String}"
 )
+# The same, of each index table that holds the index.
+DECLARED_TABLES = (
+    "SELECT table, type_full FROM system.data_skipping_indices "
+    "WHERE database = currentDatabase() AND table IN {tables:Array(String)} "
+    "AND name = {name:String}"
+)
 _WIDTH_RE = re.compile(
     r"^vector_similarity\(\s*'hnsw'\s*,\s*'cosineDistance'\s*,\s*(\d+)\s*,", re.IGNORECASE
 )
@@ -178,13 +188,19 @@ def declares_index(stmt: str) -> bool:
     return bool(_CREATE_RE.match(stmt) and _DECLARED_RE.search(stmt))
 
 
-def rewrite_statement(stmt: str, dim: int) -> str:
-    """`stmt` with the declared index at `dim` and the quantization the table's class
-    takes for it; any other statement unchanged."""
+def rewrite_statement(stmt: str, dim: int, declared: Mapping[str, str]) -> str:
+    """`stmt` with the declared index at `dim` and its class's quantization; any other
+    statement unchanged. `declared` is the `TYPE` expression of each index table that
+    holds the index, by table: a table of a class that already has one takes the
+    quantization that one declares, the class's first takes `quantization`."""
     created = _CREATE_RE.match(stmt)
     if not created or not _DECLARED_RE.search(stmt):
         return stmt
-    q = quantization(dim, TABLE_CLASS[created.group(1)])
+    cls = TABLE_CLASS[created.group(1)]
+    held = (
+        declared_quantization(t) for name, t in declared.items() if TABLE_CLASS.get(name) == cls
+    )
+    q = next((q for q in held if q and _takes(q, dim)), "") or quantization(dim, cls)
     return _DECLARED_RE.sub(rf"\g<1>{dim}, '{q}'", stmt, count=1)
 
 

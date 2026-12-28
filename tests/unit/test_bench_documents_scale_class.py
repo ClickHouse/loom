@@ -70,6 +70,7 @@ class _Ch:
 
 
 FLOOR = settings.vector_search_quantized_min_shortlist
+CONCURRENT = settings.vector_scan_concurrent_read_min_rows
 
 
 def _run(ch: Any = None, cls: dsc.ClassName = "10m", cap: float = 10.0) -> dsc.ClassRun:
@@ -87,7 +88,10 @@ def _run(ch: Any = None, cls: dsc.ClassName = "10m", cap: float = 10.0) -> dsc.C
         {"Authorization": "Bearer admin"},
         dsc.Scratch(ch),
     )
-    run.settings = {dsc.SHORTLIST_FLOOR: {"name": dsc.SHORTLIST_FLOOR, "value": FLOOR}}
+    run.settings = {
+        name: {"name": name, "value": value}
+        for name, value in ((dsc.SHORTLIST_FLOOR, FLOOR), (dsc.CONCURRENT_SETTING, CONCURRENT))
+    }
     return run
 
 
@@ -342,19 +346,24 @@ def test_the_grid_reads_the_exact_scan_once_a_class(monkeypatch: pytest.MonkeyPa
     run._queries = PROBES
     exact: list[str] = []
 
-    def ranked(_ch: Any, sql: str, *_a: Any) -> dict[str, float]:
+    sent: list[str] = []
+
+    def ranked_rows(_ch: Any, sql: str, *_a: Any) -> dict[str, float]:
+        sent.append(sql)
         if "vector_search_use_quantized_codes = 0" in sql:
             exact.append(sql)
         return {"a": 0.1}
 
     monkeypatch.setattr(dsc, "codec_of", lambda *_a: "rabitq")
     monkeypatch.setattr(dsc.ClassRun, "scope", lambda self, cls, n: f"class-{cls}-{n}")
-    monkeypatch.setattr(dsc, "ranked", ranked)
+    monkeypatch.setattr(dsc, "ranked_rows", ranked_rows)
     monkeypatch.setattr(dsc, "statement_stats", lambda *_a: {})
     out = dsc.grid_class(run, "memory")
     assert out["verdict"] == "pass"
     assert len(exact) == len(PROBES)
     assert all("FROM loom.memory_embeddings" in sql for sql in exact)
+    # Every cell's statement reads as the server's scans do, from many threads.
+    assert all(f"{dsc.CONCURRENT_STATEMENT} = {CONCURRENT}" in sql for sql in sent)
 
 
 # --- the thresholds -----------------------------------------------------------------------
@@ -486,10 +495,12 @@ def test_a_threshold_rung_is_measured_beside_a_mix_that_left_entries_out(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     run, sent = _ladder(monkeypatch, lambda n: (10 + 0.0001 * n, 0.1 + 0.0004 * n))
-    rungs = dsc.ladder_rungs(run, "memory", 10.0)
+    run.chosen["vector_codes_first_multiplier_memory"] = 10.0
+    rungs = dsc.ladder_rungs(run, "memory", True)
     assert isinstance(rungs, list)
     assert [r.rows for r in rungs] == dsc.ladder(run.size, "memory")
     assert all("vector_search_use_quantized_codes = 1" in sql for sql in sent)
+    assert all(f"{dsc.CONCURRENT_STATEMENT} = {CONCURRENT}" in sql for sql in sent)
 
 
 def test_the_ladder_ends_at_the_first_rung_past_both_targets(
@@ -497,7 +508,7 @@ def test_the_ladder_ends_at_the_first_rung_past_both_targets(
 ) -> None:
     # Past 250 ms and 500 ms of CPU from 500,000 rows on.
     run, sent = _ladder(monkeypatch, lambda n: (n / 1000, n / 500))
-    rungs = dsc.ladder_rungs(run, "memory", None)
+    rungs = dsc.ladder_rungs(run, "memory", False)
     assert isinstance(rungs, list)
     assert [r.rows for r in rungs] == [50_000, 200_000, 500_000]
     assert all("vector_search_use_quantized_codes = 0" in sql for sql in sent)
@@ -521,7 +532,7 @@ def test_the_ladder_holds_the_rungs_a_line_needs_past_both_targets(
 ) -> None:
     # Past both targets from the first rung on: a line still needs three.
     run, _sent = _ladder(monkeypatch, lambda n: (1000.0, 1000.0))
-    rungs = dsc.ladder_rungs(run, "memory", None)
+    rungs = dsc.ladder_rungs(run, "memory", False)
     assert isinstance(rungs, list)
     assert [r.rows for r in rungs] == [50_000, 200_000, 500_000]
 
@@ -585,11 +596,25 @@ def test_the_part_budget_copies_the_graph_table_holding_the_bench_rows() -> None
 
 
 def test_a_graph_statement_over_the_candidate_ceiling_is_found() -> None:
+    """The graph read binds its LIMIT (`vector_index.CANDIDATES`): the query log holds the
+    bound value as ClickHouse writes it, or, on a server that keeps the parameter, the
+    statement's returned rows say what it asked for at least."""
+    from server.knowledge.store.vector_index import CANDIDATES
+
+    bound = CANDIDATES["loom.chunk_vectors"]
+    assert bound.endswith("LIMIT {c:UInt32}")
+
+    def logged(n: int) -> str:
+        return bound.replace("{c:UInt32}", f"_CAST({n}, 'UInt32')")
+
     statements = [
-        "SELECT k FROM loom.chunk_vectors ORDER BY d LIMIT 1000",
-        "SELECT k FROM (SELECT k FROM loom.chunk_vectors LIMIT 5) ORDER BY d LIMIT 4000",
+        (logged(1000), 1000),
+        (logged(4000), 120),
+        ("SELECT k FROM (SELECT k FROM t LIMIT 5) ORDER BY d LIMIT 3000", 5),
+        (bound, 1000),
+        (bound, 2500),
     ]
-    assert dsc.limits_over(statements, 1000) == [4000]
+    assert dsc.limits_over(statements, 1000) == [4000, 3000, 2500]
 
 
 def _filter_cell(cpu: float, recall: float, p95: float, over: list[int]) -> dict[str, Any]:
@@ -656,16 +681,48 @@ def test_a_store_with_no_copy_row_withholds_the_stored_bytes_leg(
 # --- statements ---------------------------------------------------------------------------
 
 
-def test_a_vector_statement_orders_by_the_bare_distance_with_the_codes_settings() -> None:
-    sql = dsc.base_sql("memory", codes=True, multiplier=9.05, comment="bench.class.t")
+def test_a_vector_statement_orders_by_the_bare_distance_with_the_servers_settings() -> None:
+    run = _run()
+    run.chosen["vector_codes_first_multiplier_memory"] = 9.05
+    sql = dsc.base_sql(run, "memory", codes=True, comment="bench.class.t")
     assert "FROM loom.memory_embeddings" in sql
     assert "ORDER BY distance ASC LIMIT 10" in sql
     assert sql.endswith(
-        "SETTINGS vector_search_use_quantized_codes = 1, "
+        f"SETTINGS {dsc.CONCURRENT_STATEMENT} = {CONCURRENT}, "
+        "vector_search_use_quantized_codes = 1, "
         "vector_search_index_fetch_multiplier = 9.05, log_comment = 'bench.class.t'"
     )
-    exact = dsc.base_sql("memory", codes=False, multiplier=9.05, comment="x")
-    assert "vector_search_use_quantized_codes = 0, log_comment" in exact
+    exact = dsc.base_sql(run, "memory", codes=False, comment="x")
+    assert exact.endswith("vector_search_use_quantized_codes = 0, log_comment = 'x'")
+    # At 0 a scan sends no threshold, as the server's do.
+    unset = dsc.base_sql(run, "memory", codes=False, comment="x", concurrent=0)
+    assert dsc.CONCURRENT_STATEMENT not in unset
+
+
+def test_a_documents_scan_is_the_copy_read_a_search_sends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The documents scan is the store's own copy read: live and shown rows alone, as
+    many as a search asks for, at the shortlist that count sends."""
+    from server.knowledge.store import vector_copy
+
+    run = _run()
+    run.chosen["vector_codes_first_multiplier_documents"] = 5.0
+    sql = dsc.base_sql(run, "documents", codes=True, comment="bench.class.t")
+    count = dsc.scan_count("documents")
+    eff = shortlist_multiplier_at(count, 5.0, FLOOR)
+    settings = (
+        f"SETTINGS {dsc.CONCURRENT_STATEMENT} = {CONCURRENT}, "
+        f"vector_search_use_quantized_codes = 1, vector_search_index_fetch_multiplier = {eff:g}, "
+        "log_comment = 'bench.class.t'"
+    )
+    assert sql == vector_copy.candidates_sql(dsc.ONE_NAMESPACE, settings)
+    assert "set_id = 0 AND hidden = 0" in sql and "chunk_supersessions" in sql
+    params = dsc.scan_params(run, "documents", "class-documents-50000")(PROBES[0])
+    assert params["nss"] == ["class-documents-50000"] and params["c"] == count
+    copy_row = ("class-documents-50000", "src00/doc-1", 3, 7, 0.25)
+    assert dsc.row_key(copy_row) == "src00/doc-1#3"
+    assert dsc.row_key(("src00/doc-1#3", 0.25)) == "src00/doc-1#3"
 
 
 # --- the settings plan --------------------------------------------------------------------
@@ -725,25 +782,38 @@ def test_each_class_quantization_is_a_restart_setting_of_the_values_the_run_stor
     assert set(dsc.STORED_QUANTIZATIONS) < set(dsc.QUANTIZATIONS)
 
 
-def test_restart_rows_go_to_the_settings_file_beside_what_it_holds(tmp_path: Path) -> None:
+def test_restart_rows_go_to_a_settings_file_of_the_runs_own(tmp_path: Path) -> None:
     import yaml
 
     path = tmp_path / "settings.yaml"
-    path.write_text(yaml.safe_dump({"version": 1, "settings": {"log_level": "info"}}))
     planned = [
         dsc.Measured("vector_hnsw_quantization_documents", "i8", "graph", "", "restart"),
         dsc.Measured("vector_hnsw_quantization_memory", "b1", "graph", None, "restart"),
         dsc.Measured("vector_hnsw_ef_search", 64, "graph", 256),
     ]
-    rows = dsc.write_settings_file(planned, path)
-    assert yaml.safe_load(path.read_text()) == {
-        "version": 1,
-        "settings": {"log_level": "info", "vector_hnsw_quantization_documents": "i8"},
-    }
-    assert [(r["verdict"], r["name"]) for r in rows] == [
-        ("withheld", "vector_hnsw_quantization_memory"),
-        ("pass", "vector_hnsw_quantization_documents"),
-    ]
+    for _ in range(2):  # a later run replaces the file the run wrote
+        rows = dsc.write_settings_file(planned, path)
+        assert path.read_text().startswith(dsc.SETTINGS_FILE_HEAD)
+        assert yaml.safe_load(path.read_text()) == {
+            "version": 1,
+            "settings": {"vector_hnsw_quantization_documents": "i8"},
+        }
+        assert [(r["verdict"], r["name"]) for r in rows] == [
+            ("withheld", "vector_hnsw_quantization_memory"),
+            ("pass", "vector_hnsw_quantization_documents"),
+        ]
+
+
+def test_a_settings_file_the_run_did_not_write_is_left_as_it_is(tmp_path: Path) -> None:
+    """A rewrite would lose an operator's comments and order: the restart rows are
+    withheld and the file is not touched."""
+    path = tmp_path / "settings.yaml"
+    held = "# kept by hand\nversion: 1\nsettings:\n  log_level: info\n"
+    path.write_text(held)
+    planned = [dsc.Measured("vector_hnsw_quantization_code", "i8", "graph", "", "restart")]
+    (out,) = dsc.write_settings_file(planned, path)
+    assert out["verdict"] == "withheld" and "is not a file this run wrote" in out["reason"]
+    assert path.read_text() == held
 
 
 def test_apply_sends_no_restart_row_to_the_settings_op() -> None:
@@ -1240,7 +1310,7 @@ def test_a_graph_cell_the_scan_answered_withholds_the_sweep(
     _graph_server(monkeypatch, _answer(["brute_force"]))
     run = _sweep_run(dsc.GRAPH_SETTINGS)
     run._queries = PROBES
-    out = dsc.graph_class(run, "documents")
+    out = dsc.measure_graph(run, "documents")
     # Full recall at the first cell, but measured on the scan: nothing is stored.
     assert out["verdict"] == "withheld"
     assert out["reason"] == (
@@ -1253,7 +1323,7 @@ def test_a_graph_cell_the_graph_answered_passes(monkeypatch: pytest.MonkeyPatch)
     _graph_server(monkeypatch, _answer(["hnsw"]))
     run = _sweep_run(dsc.GRAPH_SETTINGS)
     run._queries = PROBES
-    out = dsc.graph_class(run, "documents")
+    out = dsc.measure_graph(run, "documents")
     assert out["verdict"] == "pass"
     assert out["reason"] == "12 of 12 cells meet the recall rules, the least ef 64 at multiplier 4"
     assert run.measured == []  # the settings are chosen across the classes
@@ -1276,7 +1346,7 @@ def test_a_class_graph_is_set_back_to_its_default_after_its_sweep(
 
     monkeypatch.setattr(dsc, "direct_graph_cells", cells)
     with pytest.raises(dsc.Withheld):
-        dsc.graph_class(_run(), "code")
+        dsc.measure_graph(_run(), "code")
     assert set_to == [("hnsw", "code"), (dsc.DEFAULT, "code")]
 
 
@@ -1622,6 +1692,170 @@ def test_a_concurrency_arm_an_index_ranked_is_withheld() -> None:
     assert out["verdict"] == "withheld" and "at 0 and 4 callers" in out["reason"]
 
 
+def test_the_concurrent_read_setting_is_stored_only_where_zero_is_faster_at_every_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _serve(monkeypatch, lambda _p, _b: httpx.Response(200, json={}))
+    monkeypatch.setattr(dsc, "under_mix", lambda *_a: (dsc.row("pass", "held", in_flight=4), None))
+    monkeypatch.setattr(dsc.ClassRun, "scope", lambda self, cls, n, tag="": f"class-{cls}-{n}")
+    monkeypatch.setattr(dsc, "set_method", lambda *_a: {})
+    monkeypatch.setattr(dsc, "documents_arm", lambda _r, namespace, _c: {"ns": namespace})
+    monkeypatch.setattr(dsc, "scoped_arm", lambda _r, _cls, namespace, _v, _c: {"ns": namespace})
+    for slower in ("class-memory-1000000", ""):
+
+        def row_of(arms: Any, _in_flight: int, _default: int, slower: str = slower) -> Any:
+            return {**dsc.row("pass", "measured"), "zero_faster": arms[0][1]["ns"] != slower}
+
+        monkeypatch.setattr(dsc, "concurrency_row", row_of)
+        run = _sweep_run((dsc.CONCURRENT_SETTING,))
+        rows: dict[str, Any] = {}
+        dsc.concurrency(run, rows.__setitem__)
+        stored = [m for m in run.measured if m.name == dsc.CONCURRENT_SETTING]
+        if slower:
+            assert stored == [] and "faster at a scope: kept" in rows["setting"]["reason"]
+            assert dsc.CONCURRENT_SETTING not in run.chosen
+        else:
+            assert stored == [dsc.Measured(dsc.CONCURRENT_SETTING, 0, "concurrency")]
+            assert run.chosen[dsc.CONCURRENT_SETTING] == 0
+
+
+class _HeldSweep:
+    """A sweep over the probe-list settings that holds each value it is set to."""
+
+    def __init__(self) -> None:
+        self.now: dict[str, Any] = dict.fromkeys(dsc.IVF_SETTINGS, 1)
+
+    def set(self, name: str, value: Any) -> None:
+        self.now[name] = value
+
+
+def _ivf_ladder(monkeypatch: pytest.MonkeyPatch, clusters_cpu: dict[int, float]) -> dsc.ClassRun:
+    """A run whose scan takes 10 ms of CPU a search at every rung and whose clusters
+    take `clusters_cpu[rows]`."""
+    monkeypatch.setattr(dsc.ClassRun, "scope", lambda self, cls, n, tag="": f"class-{cls}-{n}")
+    monkeypatch.setattr(dsc, "set_method", lambda *_a: {})
+    monkeypatch.setattr(dsc, "ivf_scope", lambda _r, _s, n: (f"ivf-{n}", {}))
+
+    def searches(_run: Any, bodies: list[dict[str, Any]], **_kw: Any) -> dsc.Searched:
+        namespace = bodies[0]["namespace"]
+        if namespace.startswith("ivf-"):
+            return _searched([dsc.IVF], cpu=clusters_cpu[int(namespace.removeprefix("ivf-"))])
+        return _searched(["brute_force"], cpu=10.0)
+
+    monkeypatch.setattr(dsc, "searches", searches)
+    run = _run()
+    run._queries = PROBES
+    for name in dsc.IVF_SETTINGS:
+        run.chosen[name] = 8
+    return run
+
+
+IVF_THRESHOLD = dsc.THRESHOLD_SETTINGS["codes"].format("documents")
+
+
+def test_the_ivf_threshold_stores_the_smaller_rounded_up_and_says_rungs_apart(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The clusters take less CPU from 2,000,000 rows; the thresholds leg measured 450,000.
+    run = _ivf_ladder(monkeypatch, {1_000_000: 12.0, 2_000_000: 8.0})
+    run.measured.append(dsc.Measured(IVF_THRESHOLD, 450_000, "thresholds"))
+    sweep = _HeldSweep()
+    out = dsc.ivf_threshold(run, sweep)
+    assert (out["verdict"], out["crossing"], out["threshold"]) == ("pass", 2_000_000, 500_000)
+    assert out["reason"] == (
+        "500,000 rows: the clusters take less CPU from 2,000,000, the scan threshold is "
+        "450,000, 2 rungs apart"
+    )
+    assert [r["rows"] for r in out["rungs"]] == [1_000_000, 2_000_000]
+    assert run.measured[-1] == dsc.Measured(IVF_THRESHOLD, 500_000, "ivf")
+    # Every rung's scope is clustered: the sweep holds the threshold at the ladder's start,
+    # and the probe-list settings at the values their legs chose.
+    assert sweep.now[IVF_THRESHOLD] == dsc.IVF_LADDER_FROM
+    assert [sweep.now[name] for name in dsc.IVF_SETTINGS] == [8] * len(dsc.IVF_SETTINGS)
+
+
+def test_the_ivf_threshold_within_a_rung_of_the_scans_says_nothing_more(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = _ivf_ladder(monkeypatch, {1_000_000: 5.0})
+    run.settings[IVF_THRESHOLD] = {"name": IVF_THRESHOLD, "value": 1_234_567}
+    out = dsc.ivf_threshold(run, _HeldSweep())
+    assert (out["crossing"], out["threshold"]) == (1_000_000, 1_000_000)
+    assert out["reason"].endswith("the scan threshold is 1,234,567")
+    assert run.measured == [dsc.Measured(IVF_THRESHOLD, 1_000_000, "ivf")]
+
+
+def test_clusters_that_never_beat_the_scan_leave_the_ivf_threshold_unresolved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = _ivf_ladder(monkeypatch, {1_000_000: 12.0, 2_000_000: 11.0})
+    run.settings[IVF_THRESHOLD] = {"name": IVF_THRESHOLD, "value": 1_234_567}
+    out = dsc.ivf_threshold(run, _HeldSweep())
+    assert out["verdict"] == "unresolved" and len(out["rungs"]) == 2
+    assert run.measured == []
+
+
+def test_the_clusters_on_the_served_copy_are_held_to_the_bars() -> None:
+    within = {"misses": [], "p95_ms": 200.0, "cpu_ms": 900.0}
+    assert dsc.ivf_arm_row("prefix", within)["verdict"] == "pass"
+    over = {"misses": ["under the probe rule"], "p95_ms": 300.0, "cpu_ms": 900.0}
+    out = dsc.ivf_arm_row("prefix", over)
+    assert out["verdict"] == "fail"
+    assert out["reason"] == "under the probe rule; p95 ms 300.0 is over 250"
+    assert dsc.ivf_arm_row("cid_first", over) == dsc.row("pass", "reported: no bar", **over)
+
+
+def test_the_comparison_at_100m_sends_the_copy_read_of_a_search_to_each_copy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = _run(cls="100m")
+    run._queries = PROBES
+    run.settings |= {
+        name: {"name": name, "value": value, "source": "default"}
+        for name, value in (
+            (dsc.CLUSTER_ROWS, 10_000),
+            (IVF_THRESHOLD, 2_200_000),
+            (dsc.GRAPH_SETTINGS[1], 8),
+            (dsc.CANDIDATE_CEILING, 1_000),
+            (dsc.IVF_SETTINGS[0], 32),
+            (dsc.IVF_SETTINGS[1], 20),
+            ("vector_codes_first_multiplier_documents", 5),
+        )
+    }
+    namespace = "class-documents-30000000-ivf-10000"
+    served = {"generation": 3, "ivf": {"probes": 64, "codes_multiplier": 10}}
+    monkeypatch.setattr(dsc, "ivf_scope", lambda *_a: (namespace, served))
+    monkeypatch.setattr(dsc, "read_centroids", lambda *_a: object())
+    monkeypatch.setattr(dsc.ivf_index, "probe_ids", lambda *_a: ([4, 7], None))
+    monkeypatch.setattr(dsc, "ranked_rows", lambda *_a: {"a": 0.1})
+    monkeypatch.setattr(dsc, "cid_first_copy", lambda *_a: "loom_bench.ivf_cid_first")
+    dropped: list[str] = []
+    monkeypatch.setattr(dsc.Scratch, "drop", lambda _s, table: dropped.append(table))
+    arms: dict[str, tuple[str, dict[str, Any]]] = {}
+
+    def comparison_arm(_r: Any, sql: str, params: list[Any], _e: Any, comment: str) -> Any:
+        arms[comment.removeprefix("bench.class.ivf_vs_scan.")] = (sql, params[0])
+        return {"misses": [], "p95_ms": 100.0, "cpu_ms": 100.0}
+
+    monkeypatch.setattr(dsc, "comparison_arm", comparison_arm)
+    rows: dict[str, Any] = {}
+    dsc.ivf_vs_scan(run, rows.__setitem__)
+    assert {k: r["verdict"] for k, r in rows.items()} == dict.fromkeys(
+        ("ivf.prefix", "scan.prefix", "ivf.cid_first", "scan.cid_first"), "pass"
+    )
+    assert rows["ivf.prefix"]["probes"] == 64 and rows["ivf.prefix"]["codes_multiplier"] == 20
+    for variant, table in (("prefix", "loom.chunk_ivf"), ("cid_first", "loom_bench.ivf_cid_first")):
+        sql, params = arms[f"ivf.{variant}"]
+        assert f"FROM {table} " in sql and "cid IN {cids:Array(UInt32)}" in sql
+        assert "chunk_supersessions" in sql and f"{dsc.CONCURRENT_STATEMENT} = " in sql
+        assert params["cids"] == [4, 7] and params["c"] == dsc.graph_count(run, 8)
+        sql, params = arms[f"scan.{variant}"]
+        comment = f"bench.class.ivf_vs_scan.scan.{variant}"
+        assert sql == dsc.base_sql(run, "documents", codes=True, comment=comment, table=table)
+        assert params["c"] == dsc.scan_count("documents")
+    assert dropped == ["loom_bench.ivf_cid_first"]
+
+
 def test_a_class_quantization_names_the_tables_declared_otherwise(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1635,8 +1869,28 @@ def test_a_class_quantization_names_the_tables_declared_otherwise(
         f"vector_hnsw_quantization_{c}": ("i8", "restart") for c in VECTOR_CLASSES
     }
     assert rows["quantization.code"]["differ"] == ["code_hnsw"]
-    assert "declared otherwise until rebuilt: code_hnsw" in rows["quantization.code"]["reason"]
+    reason = rows["quantization.code"]["reason"]
+    assert "taken at the next embedding rebuild" in reason
+    assert reason.endswith("until then declared otherwise: code_hnsw")
     assert rows["quantization.memory"]["differ"] == []
+
+
+def test_no_chosen_graph_cell_withholds_every_quantization(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without a chosen graph cell no read measured a quantization's recall: no row says
+    a quantization fails the recall rules, and nothing is planned."""
+    run = _run()
+    monkeypatch.setattr(dsc, "effective_budget", lambda _r: pytest.fail("read"))
+    rows: dict[str, Any] = {}
+    dsc.quantization_rows(run, rows.__setitem__, {}, "not measured on every class's graph: code")
+    assert run.measured == []
+    assert rows == {
+        f"quantization.{c}": dsc.row(
+            "withheld", "no graph cell was chosen: not measured on every class's graph: code"
+        )
+        for c in VECTOR_CLASSES
+    }
 
 
 def test_the_scoped_leg_sets_the_recommended_method_on_the_class_scope(

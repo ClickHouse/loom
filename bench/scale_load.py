@@ -1097,11 +1097,13 @@ async def saturated_qps(
     rates: Sequence[float] = (1, 2, 4, 8, 16, 32),
     seconds: float = 60.0,
     max_in_flight: int = 128,
+    clock: Callable[[], float] = time.perf_counter,
 ) -> dict[str, Any]:
     """The highest of `rates` (ascending, sends a second), each sent open loop for
     `seconds`, whose p95 stays within twice the first rate's with no send skipped or
     failed: the rate (0 when the first misses), the first rate's p95, and each rate's p95,
-    skipped and failed sends up to the first that misses."""
+    skipped and failed sends up to the first that misses. `clock` times each send, in
+    seconds."""
     steps: list[dict[str, Any]] = []
     best = 0.0
     base: float | None = None
@@ -1111,13 +1113,13 @@ async def saturated_qps(
 
         async def one(_i: int, took: list[float] = took) -> None:
             nonlocal failed
-            t = time.perf_counter()
+            t = clock()
             try:
                 await send()
             except Exception:  # noqa: BLE001 — a failed send is counted and ends the climb
                 failed += 1
                 return
-            took.append((time.perf_counter() - t) * 1000)
+            took.append((clock() - t) * 1000)
 
         loop = await open_loop_at(schedule([(seconds, rate)]), max_in_flight, one, span_s=seconds)
         p95 = _pct(took, 0.95)

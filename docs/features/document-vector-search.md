@@ -484,10 +484,12 @@ changes with its size.
 A graph's quantization is `b1` from 3,072 dimensions and `i8` below, unless its class
 names another: `LOOM_VECTOR_HNSW_QUANTIZATION_<CLASS>` (`DOCUMENTS`, `MEMORY`, `CODE`,
 `CONVERSATIONS`, `ENTITIES`, `TRACKER` or `OTHER`) takes `b1`, on a width that is a
-multiple of 8, or `i8`. A graph table is declared at it when the table is created and when
-the embeddings are rebuilt, so set it before the first migration or rebuild the
-embeddings after a change; the budget prices the class's graphs at it from the restart
-that reads it.
+multiple of 8, or `i8`. A class's graph tables are declared at it when the class's
+first table is created and when the embeddings are rebuilt; a table created while the
+class has another takes the quantization that one declares, so a graph table and the
+staging table it fills from never differ. Set it before the first migration, or rebuild
+the embeddings after a change. The budget prices each graph at the quantization its table
+declares, so a change takes effect at the rebuild.
 
 A set that queues a graph is refused (422) while the graph would pass the budget, or
 `LOOM_VECTOR_INDEX_MEMORY_ORG_SHARE_MAX` of it for the org, and the sentence names the

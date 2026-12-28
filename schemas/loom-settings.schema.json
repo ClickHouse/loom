@@ -10849,7 +10849,7 @@
             "i8"
           ],
           "type": "string",
-          "description": "The quantization of the documents' HNSW graphs: `b1` (one bit per dimension, on a width that is a multiple of 8) or `i8` (one byte); '' takes the width's (`b1` from 3,072 dimensions, else `i8`). A graph table's index is declared at it when the table is created and at the embedding rebuild, so set it before the first migration or rebuild the embeddings; the memory budget prices the class's graphs at it."
+          "description": "The documents' HNSW graph quantization: `b1` (a width that is a multiple of 8) or `i8`; '' takes the width's. Declared at the class's first table and at the embedding rebuild."
         },
         "vector_hnsw_quantization_entities": {
           "default": "",

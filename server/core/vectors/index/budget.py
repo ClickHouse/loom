@@ -191,13 +191,10 @@ LOAD_SECONDS_ESTIMATE: Final = 10
 GraphKey = tuple[str, str, str, str]
 
 
-def graph_model_bytes(part_rows: Iterable[int], dim: int, cls: VectorClass) -> int:
-    """The loaded bytes of a partition's graphs, one per part, at the quantization and
-    the connectivity the index tables of class `cls` declare for `dim`-wide vectors."""
-    return _model_bytes(part_rows, dim, vector_index_ddl.quantization(dim, cls))
-
-
-def _model_bytes(part_rows: Iterable[int], dim: int, quantization: str) -> int:
+def graph_model_bytes(part_rows: Iterable[int], dim: int, quantization: str) -> int:
+    """The loaded bytes of a partition's graphs, one per part, of `dim`-wide vectors at
+    `quantization`, the one their table declares, and the connectivity every index table
+    declares."""
     return sum(
         arena.model_bytes(rows, dim, quantization, vector_index_ddl.MAX_CONNECTIONS)
         for rows in part_rows
@@ -220,7 +217,7 @@ async def loaded_bytes(table: str, part: str, *, ch: _CHClient | None = None) ->
     type_full = str(declared["type_full"])
     width = vector_index_ddl.declared_width(type_full)
     quantization = vector_index_ddl.declared_quantization(type_full)
-    return _model_bytes([int(row["rows"])], width, quantization) if width else 0
+    return graph_model_bytes([int(row["rows"])], width, quantization) if width else 0
 
 
 def switched_off() -> bool:
@@ -361,14 +358,15 @@ def flights(states: Iterable[IndexState]) -> Flights:
 
 @dataclass(frozen=True)
 class BuildRequest:
-    """A graph build of `rows` vectors of `dim` dimensions, for the index of class `cls`
-    of a namespace."""
+    """A graph build of `rows` vectors of `dim` dimensions at `quantization`, the one the
+    class's graph table declares, for the index of class `cls` of a namespace."""
 
     org: str
     namespace: str
     cls: VectorClass
     rows: int
     dim: int
+    quantization: str
 
     @property
     def graph(self) -> GraphKey:
@@ -439,7 +437,7 @@ async def refusal(
     when it fits. At budget 0 every graph is refused, one of no rows too; any other
     budget fits a graph of no rows, which reads no other graph. Raises when the budget
     cannot be read."""
-    need = graph_model_bytes([build.rows], build.dim, build.cls)
+    need = graph_model_bytes([build.rows], build.dim, build.quantization)
     if not need:
         return _passed(await limit_bytes(ch=ch), 0, 0) or ""
     own_table, org, namespace, _ = build.graph

@@ -737,9 +737,10 @@ Latency, throughput and storage at scale.
   loaded bytes and quantization, the probe-list settings, the part budget, the graph's
   minimum scope, the filter settings and the scans' concurrent-read threshold. Prints the
   plan; `--apply-settings` stores it through the settings ops, with the value in force
-  as `expected`, and writes the restart settings to `--settings-file`. A random or unlisted corpus is no evidence, and with
-  `--admission` it stops the run. Spends: probe queries are embedded with the corpus's
-  model, so `--spend-cap-usd` is required
+  as `expected`, and writes the restart settings to a file of its own
+  (`--settings-file`) to merge into the server's. A random or unlisted corpus is no
+  evidence, and with `--admission` it stops the run. Spends: probe queries are embedded
+  with the corpus's model, so `--spend-cap-usd` is required
   ([results](../docs/benchmarks/results.md#class-run)).
 - **`graph_read_cost.py`** — what the graph reads cost: writes five namespaces
   straight into ClickHouse with the row builders the write path uses (a hub entity in
