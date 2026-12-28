@@ -672,9 +672,9 @@ def _update_senders() -> set[str]:
 
     The scan does not read: a text a helper builds (`_acts_scrub` in
     server/erasure/store/steps_memory.py); a constant imported from another module; in a
-    class method, a constant's name, or a mutation's text that no `mutation=` precedes;
-    and a mutation's text whose first column is interpolated, unless `mutation=` precedes
-    it."""
+    class method, a constant's name, or a mutation's text that no `mutation=` precedes; a
+    mutation's text whose first column is interpolated, unless `mutation=` precedes it;
+    and a statement written as one text whose table is a variable not named `table`."""
     found = set()
     for path in sorted((ROOT / "server").rglob("*.py")):
         source = path.read_text()
