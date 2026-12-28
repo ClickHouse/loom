@@ -26,12 +26,24 @@ def excerpt_value(excerpt: str, key: str) -> str:
     """The value without the search key, with real line breaks for a JSON string."""
     # A pack may already have moved the key to the citation before fitting the line.
     text = excerpt.removesuffix(f" (#{key})") if key else excerpt
-    if text.startswith('"') and text.endswith('"'):
+    if not text.startswith('"'):
+        return text
+    # A clip can end inside an escape. Decode only complete escapes, keeping
+    # the trailing fragment and any lone surrogate as written.
+    if text.endswith('"'):
         try:
-            return str(json.loads(text))
+            return str(json.loads(text)).encode("utf-8", "backslashreplace").decode()
         except ValueError:
-            pass  # A clipped value need not be complete JSON.
-    return text
+            pass  # A clipped string may end at an escaped quote.
+    return JSON_ESCAPE.sub(_string_escape, text[1:])
+
+
+def _string_escape(match: re.Match[str]) -> str:
+    try:
+        value = str(json.loads(f'"{match[0]}"'))
+    except ValueError:
+        return match[0]
+    return match[0] if len(value) == 1 and 0xD800 <= ord(value) <= 0xDFFF else value
 
 
 def query_snippet(

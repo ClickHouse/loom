@@ -4,10 +4,12 @@ ends on whitespace and never inside a `\\r\\n` pair."""
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from server.knowledge.domain.snippet import Window, window
-from server.memory.domain.excerpt import query_snippet
+from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt, excerpt_value, query_snippet
 from server.memory.domain.recall import query_tokens
 from tests.fixtures.read_surface import WHOLE_ID_NEEDLE
 
@@ -147,3 +149,12 @@ def test_a_crlf_pair_is_never_split(chars: int, at: int):
         assert w.end - w.start <= chars
         assert text[w.start - 1 : w.start + 1] != "\r\n" or w.start == 0
         assert text[w.end - 1 : w.end + 1] != "\r\n"
+
+
+def test_a_word_after_an_escaped_newline_in_a_clipped_string() -> None:
+    value = "Preamble. " * 60 + "\nbackoff = 3. " + "Other. " * 100
+    clip = build_excerpt(json.dumps(value), memory_key="k")
+    assert len(clip) == EXCERPT_LIMIT
+    assert "backoff = 3." in query_snippet(clip, query_tokens("backoff"), 80, key="k")
+    assert excerpt_value(r'"a\nword\u0', "") == "a\nword\\u0"
+    assert excerpt_value(r'"a\\nword\"', "") == 'a\\nword"'
