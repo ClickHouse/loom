@@ -2152,21 +2152,22 @@ measured value, and the verdict of each leg that runs at the class
 out of its legs, its verdict and its block. The warm vector targets read the documents
 graph's cell at the `ef` and rescore multiplier the `graph` leg chose for every class,
 and the metadata-filtered p95 the slowest filter on either method of the chosen filter
-cell. A target no leg measured reads `measured: null` and is not met, and sixteen
-targets are read from no leg yet (`SOURCES` in `bench/documents_scale_class.py`
-reads them as unmeasured): `knowledge_p95_ms`,
+cell. The lexical and literal targets read those legs' p95 and CPU, the cold vector
+target the slowest method's p95 over the cold leg's restarts, and the sync rate the
+documents an hour the `backfill` leg wrote. A target no leg measured reads
+`measured: null` and is not met, and eleven targets are read from no leg yet (`SOURCES`
+in `bench/documents_scale_class.py` reads them as unmeasured): `knowledge_p95_ms`,
 `knowledge_p99_ms`, `unfiltered_p95_ms`, `permission_filtered_p95_ms`, `link_depth1_ms`,
-`link_3hop_ms`, `sync_docs_per_hour`, `backfill_days`, `vector_cold_p95_ms`,
-`lexical_p95_ms`, `lexical_cpu_s`, `literal_p95_ms`, `memory_search_p95_ms`,
-`code_search_p95_ms`, `conversations_p95_ms` and `other_p95_ms`. So no class run reads
-admissible until legs measure them. Only when a report reads
-`admissible: true` does the run print
+`link_3hop_ms`, `backfill_days`, `memory_search_p95_ms`, `code_search_p95_ms`,
+`conversations_p95_ms` and `other_p95_ms`. So no class run reads admissible until legs
+measure them. A run whose verdict is not `pass`, as when a sweep left a setting moved,
+is not admissible either. Only when a report reads `admissible: true` does the run print
 `admit: set capacity_class to <class> through settings.set`; a platform admin of a
 deployment of that release then sets `capacity_class`
 ([capacity class](../operations/monitoring.md#capacity-class)). A report that is not
-admissible names the targets not met or not measured, the legs that did not pass and the
-drill's verdict, leaves the setting as it is, and exits with status 3 even when every row
-passed.
+admissible names the targets not met or not measured, the legs that did not pass, the
+run's verdict and the drill's verdict, leaves the setting as it is, and exits with
+status 3 even when every row passed.
 
 #### A class run's restore drill
 

@@ -57,12 +57,13 @@ export function CapacityClassPanel() {
   useAbortableEffect(
     (signal, live) => {
       if (!identity?.org) return;
-      // Each scope reads from a clean state: a refusal or a class read in another
-      // namespace says nothing about this one.
+      // The block is the deployment's, the same in every namespace, so it is read once per
+      // org with no namespace counted; only a refusal depends on the org, so each org reads
+      // from a clean state.
       setError(null);
       setRefused(false);
       setData(null);
-      getOpsHealth(identity, { namespace: identity.namespace, signal })
+      getOpsHealth(identity, { signal })
         .then((r) => {
           if (!live()) return;
           const check = r.checks.find((c) => c.name === "capacity_class");
@@ -77,7 +78,7 @@ export function CapacityClassPanel() {
           else setError(e);
         });
     },
-    [identity?.org, identity?.namespace, reads],
+    [identity?.org, reads],
   );
 
   if (refused || !identity?.org) return null;

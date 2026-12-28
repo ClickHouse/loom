@@ -206,6 +206,11 @@ class Judgement:
     # The bounds past `NEAR_SHARE` that the next class does not raise, so the deployment
     # stays as near them under it. Empty with no next class.
     keeps: tuple[BoundKind, ...]
+    # With no next class, the bounds that rule out every candidate: past `NEAR_SHARE`, each
+    # later class leaves the deployment above it or, for the bound used, does not raise
+    # it; with no class admitted, every class leaves the deployment above it. Empty with
+    # a next class.
+    blocks: tuple[BoundKind, ...]
 
 
 def _shares(c: ClassName, seen: Observed) -> list[tuple[float, BoundKind, int]]:
@@ -213,9 +218,14 @@ def _shares(c: ClassName, seen: Observed) -> list[tuple[float, BoundKind, int]]:
     return [(getattr(seen, kind) / bound, kind, bound) for kind, bound in IN_FORCE[c].items()]
 
 
+def _exceeds(c: ClassName, k: BoundKind, seen: Observed) -> bool:
+    """Whether the deployment is above class `c`'s bound in force of kind `k`."""
+    return int(getattr(seen, k)) > IN_FORCE[c][k]
+
+
 def _fits(c: ClassName, seen: Observed) -> bool:
     """Whether the deployment exceeds none of the bounds in force at class `c`."""
-    return all(s <= 1.0 for s, _, _ in _shares(c, seen))
+    return not any(_exceeds(c, k, seen) for k in BOUND_KINDS)
 
 
 def judge(admitted: str, seen: Observed) -> Judgement:
@@ -225,6 +235,8 @@ def judge(admitted: str, seen: Observed) -> Judgement:
         # The first class whose bounds the deployment does not exceed: a class run of a
         # smaller one would admit a class the deployment is already above.
         first = next((c for c in ORDER if _fits(c, seen)), None)
+        # With none, the bounds the largest class leaves it above, as every class does.
+        above = () if first else tuple(k for k in BOUND_KINDS if _exceeds(ORDER[-1], k, seen))
         return Judgement(
             admitted=None,
             state="none_admitted",
@@ -235,6 +247,7 @@ def judge(admitted: str, seen: Observed) -> Judgement:
             next_class=first,
             next_built=first is not None and BOUNDS[first].built,
             keeps=(),
+            blocks=above,
         )
     shares = _shares(bounds.name, seen)
     share, kind, bound = max(shares, key=lambda s: s[0])  # the first of a tie
@@ -245,22 +258,17 @@ def judge(admitted: str, seen: Observed) -> Judgement:
     def raises(c: ClassName, k: BoundKind) -> bool:
         return IN_FORCE[c][k] > IN_FORCE[bounds.name][k]
 
-    # The next class is the first later one whose bounds the deployment does not exceed;
-    # past `NEAR_SHARE` it must also raise the bound used: no class raises 10m's
-    # namespaces bound, so none is a remedy for a deployment near that bound.
-    nxt = next(
-        (
-            c
-            for c in ORDER[ORDER.index(bounds.name) + 1 :]
-            if _fits(c, seen) and (state == "within" or raises(c, kind))
-        ),
-        None,
-    )
-    keeps = (
-        ()
-        if nxt is None
-        else tuple(k for s, k, _ in shares if s > NEAR_SHARE and not raises(nxt, k))
-    )
+    def admits(c: ClassName, k: BoundKind) -> bool:
+        # Past `NEAR_SHARE` a class must also raise the bound used: no class raises 10m's
+        # namespaces bound, so none is a remedy for a deployment near that bound.
+        return not _exceeds(c, k, seen) and (state == "within" or k != kind or raises(c, k))
+
+    # The next class is the first later one that admits the deployment on every bound.
+    later = ORDER[ORDER.index(bounds.name) + 1 :]
+    nxt = next((c for c in later if all(admits(c, k) for k in BOUND_KINDS)), None)
+    near = [k for s, k, _ in shares if s > NEAR_SHARE]
+    keeps = () if nxt is None else tuple(k for k in near if not raises(nxt, k))
+    blocks = () if nxt else tuple(k for k in near if not any(admits(c, k) for c in later))
     return Judgement(
         admitted=bounds.name,
         state=state,
@@ -271,6 +279,7 @@ def judge(admitted: str, seen: Observed) -> Judgement:
         next_class=nxt,
         next_built=nxt is not None and BOUNDS[nxt].built,
         keeps=keeps,
+        blocks=blocks,
     )
 
 
@@ -304,12 +313,7 @@ def next_run(j: Judgement) -> str:
     in the installed package, so the sentence cites the page that names its command."""
     nxt = j.next_class
     if nxt is None:
-        if j.admitted is None:
-            wanted = "a class whose bounds the deployment does not exceed"
-        elif warns(j):
-            wanted = f"a class that admits more {j.bound_used}"
-        else:
-            wanted = "a larger class"
+        wanted = f"a class that admits more {_and(j.blocks)}" if j.blocks else "a larger class"
         return f"{wanted}, and none is defined"
     run = (
         f"the {nxt} class run on the reference shape (docs/benchmarks/running.md), then set "
@@ -319,9 +323,14 @@ def next_run(j: Judgement) -> str:
     )
     if not j.keeps:
         return run
-    *rest, last = j.keeps
-    kinds = f"{', '.join(rest)} and {last} bounds" if rest else f"{last} bound"
-    return f"{run}; {nxt} does not raise the {kinds}"
+    bounds = "bounds" if len(j.keeps) > 1 else "bound"
+    return f"{run}; {nxt} does not raise the {_and(j.keeps)} {bounds}"
+
+
+def _and(kinds: tuple[BoundKind, ...]) -> str:
+    """Bound kinds as a list in words: `vectors`, `vectors and namespaces`."""
+    *rest, last = kinds
+    return f"{', '.join(rest)} and {last}" if rest else last
 
 
 def detail(j: Judgement) -> str:

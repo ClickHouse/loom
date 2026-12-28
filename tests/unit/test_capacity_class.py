@@ -127,16 +127,43 @@ def test_none_admitted_names_the_first_class_the_deployment_fits() -> None:
     assert (j.next_class, j.next_built) == ("1b", False)
     assert cc.next_run(j) == "the 1b class run, which is not built yet"
     # Above every class's vectors bound, and above the namespaces bound of 10m, which no
-    # larger class raises, as when a class is declared.
-    for seen in (cc.Observed(200_000_000_000, 0, 0), cc.Observed(0, 0, 15_000)):
+    # larger class raises, as when a class is declared: the bound that rules out every
+    # class is named.
+    for seen, kind in (
+        (cc.Observed(200_000_000_000, 0, 0), "vectors"),
+        (cc.Observed(0, 0, 15_000), "namespaces"),
+    ):
         beyond = cc.judge("", seen)
-        assert (beyond.next_class, beyond.next_built) == (None, False)
-        assert cc.next_run(beyond) == (
-            "a class whose bounds the deployment does not exceed, and none is defined"
-        )
+        assert (beyond.next_class, beyond.next_built, beyond.blocks) == (None, False, (kind,))
+        assert cc.next_run(beyond) == f"a class that admits more {kind}, and none is defined"
     declared = cc.judge("10m", cc.Observed(0, 0, 12_000))
     assert (declared.state, declared.next_class) == ("above_class", None)
     assert cc.next_run(declared) == "a class that admits more namespaces, and none is defined"
+
+
+def test_with_no_next_class_the_bound_that_rules_out_every_later_class_is_named() -> None:
+    # Vectors are the bound used, and 100m admits more of them; the namespaces bound,
+    # which every class holds at 10,000, is what rules out each later class.
+    j = cc.judge("10m", cc.Observed(15_000_000, 0, 12_000))
+    assert (j.state, j.bound_used, j.next_class, j.blocks) == (
+        "above_class",
+        "vectors",
+        None,
+        ("namespaces",),
+    )
+    assert cc.next_run(j) == "a class that admits more namespaces, and none is defined"
+    assert cc.incident_text(j) == (
+        "capacity class 10m: past its vectors bound; published SLOs read not_admitted; the "
+        "next class needs a class that admits more namespaces, and none is defined"
+    )
+    # Past both bounds at every class: each is named.
+    both = cc.judge("10m", cc.Observed(200_000_000_000, 0, 12_000))
+    assert both.blocks == ("vectors", "namespaces")
+    assert cc.next_run(both) == (
+        "a class that admits more vectors and namespaces, and none is defined"
+    )
+    # A next class leaves nothing to rule out.
+    assert cc.judge("10m", cc.Observed(15_000_000, 0, 8_500)).blocks == ()
 
 
 def test_a_bound_a_class_leaves_undefined_is_the_last_an_earlier_class_defines() -> None:

@@ -27,10 +27,12 @@ capacity class publishes (`server/core/capacity_class.py`) with the figure of th
 row that measured it (`SOURCES`) and whether it meets it, the verdict of each leg that
 runs at the class (`class_legs`), the worst of its rows that count, and the restore
 drill's recovery time against its bound, reset count and rebuild per vector class
-(`drill_block`). It is admissible only when every one of those legs passed, every target
-was measured and met and the drill passed; the run then prints the `capacity_class`
-value a platform admin sets, and otherwise the targets, legs and drill that keep it from
-admitting its class. The bench never sets it.
+(`drill_block`), with the run's verdict. It is admissible only when every one of those
+legs passed, every target was measured and met, the run passed (no setting a sweep left
+moved, none that `--apply-settings` could not store) and the drill passed; the run then
+prints the `capacity_class` value a platform admin sets, and otherwise the targets,
+legs, run verdict and drill that keep it from admitting its class. The bench never sets
+it.
 
 The legs (`LEGS`), each a row per class or per measurement with a verdict:
 
@@ -224,7 +226,6 @@ from bench.documents_scale_remedy import probe_recalls
 from bench.scale_load import (
     BASE_TS,
     EMBED_MODEL,
-    QUERY_LOG_WINDOW,
     LoopResult,
     _pct,
     _save,
@@ -471,6 +472,8 @@ COLD_BASELINE_S: Final = 300.0
 COLD_SAMPLE_S: Final = 5.0
 COLD_P95_MS: Final = 1000.0
 COLD: Final = "cold"
+# The cold leg's restart rows (`cold_phases`).
+COLD_RESTARTS: Final = ("one-replica", "every-replica")
 # The server time from which a vector statement names its search's tier cold: stored
 # above the warm baseline's highest p99 of a search's slowest vector statement, times the
 # margin and rounded up to the step.
@@ -1553,7 +1556,8 @@ class Ranked(NamedTuple):
 @dataclass
 class Searched:
     """What a stream of searches answered: each body's hits, latency and what ranked it
-    (None when it failed), the failures, and the op's statements per call."""
+    (None when it failed), the failures, the op's statements per call, and the calls as
+    sent, whose request ids name each search's statements (`call_cpu_p95`)."""
 
     hits: list[dict[str, float] | None]
     latency_ms: list[float | None]
@@ -1562,6 +1566,7 @@ class Searched:
     reads: dict[str, Any]
     started: float
     ended: float
+    calls: Sent[Any]
 
     def p95(self, lo: int = 0, hi: int | None = None) -> float:
         """The p95 of the answered calls among bodies `lo` to `hi`."""
@@ -1710,7 +1715,7 @@ async def _searches(
     got = await _send(run, bodies, rate, clients, lambda a: (hits_of(a), Ranked.of(a)))
     hits = [kept[0] if kept else None for kept in got.kept]
     ranked = [kept[1] if kept else None for kept in got.kept]
-    return Searched(hits, got.latency_ms, ranked, got.failed, {}, got.started, got.ended)
+    return Searched(hits, got.latency_ms, ranked, got.failed, {}, got.started, got.ended, got)
 
 
 def searches(
@@ -2303,20 +2308,13 @@ def merge_cpu(run: ClassRun, table: str, rows: int) -> float:
     return round(float(cpu_us or 0) / 1e6 / max(1, int(merged or 0)) * 1e6, 3)
 
 
-def call_cpu_p95(ch: Any, op: str, since: float, until: float) -> float | None:
-    """The p95 over the op's calls in the window of the ClickHouse CPU each call's
-    statements used, in milliseconds: a call's statements share the request id that
-    follows the op in their `log_comment`. None when the query log holds no statement of
-    the op in the window, as on a replica that did not run the calls: no measurement."""
-    ((calls, p95),) = ch.query(
-        "SELECT count(), quantileExact(0.95)(cpu_ms) FROM ("
-        "SELECT splitByChar(' ', log_comment)[2] AS call, "
-        "sum(ProfileEvents['OSCPUVirtualTimeMicroseconds']) / 1000 AS cpu_ms "
-        "FROM system.query_log WHERE type != 'QueryStart' AND startsWith(log_comment, {op:String}) "
-        f"AND {QUERY_LOG_WINDOW} GROUP BY call)",
-        parameters={"op": op + " ", "a": int(since * 1e6), "b": int(until * 1e6)},
-    ).result_rows
-    return round(float(p95), 2) if calls else None
+def call_cpu_p95(run: ClassRun, op: str, got: Sent[Any]) -> float | None:
+    """The p95 over the stream's answered calls of `op` of the ClickHouse CPU each one's
+    statements used on every replica, in milliseconds (`request_cpu_ms`): a call the
+    bench did not send is left out. None when the query log holds no statement of them:
+    no measurement."""
+    cpu = request_cpu_ms(run, op, got)
+    return round(_pct(list(cpu.values()), 0.95), 2) if cpu else None
 
 
 def method_cell(
@@ -2332,7 +2330,7 @@ def method_cell(
         **recall.figures(),
         "p95_ms": got.p95_ms,
         "cpu_ms": got.reads["clickhouse_cpu_ms_per_call"],
-        "cpu_ms_p95": call_cpu_p95(run.ch, ds.SEARCH, got.started, got.ended),
+        "cpu_ms_p95": call_cpu_p95(run, ds.SEARCH, got.calls),
         "read_rows": got.reads.get("read_rows_per_call"),
         "failed": got.failed,
         "misses": recall.misses() + ([f"searches failed: {got.failed}"] if got.failed else []),
@@ -3287,56 +3285,40 @@ def report_entry(run: ClassRun, cls: VectorClass, namespace: str) -> dict[str, A
     return next((e for e in r.json().get("entries", []) if e.get("namespace") == namespace), None)
 
 
-async def conflict_writes(run: ClassRun, namespace: str, n: int) -> dict[str, Any]:
+async def conflict_writes(run: ClassRun, namespace: str, n: int) -> Sent[None]:
     """`n` memory writes into the scope at `CONFLICT_RATE`, each checked for conflicts
     against its candidates. Their keys are outside the loader's, so the scope still
     counts as loaded on the next run (`ScopeLoader.own`)."""
     probes = run.probes()
-    failed: Counter[str] = Counter()
-    async with run.async_http() as http:
-
-        async def one(i: int) -> None:
-            body = {
-                "org": ds.ORG,
-                "namespace": namespace,
-                "agent": AGENT,
-                "memory_key": f"{CONFLICT_KEY}{time.time_ns()}-{i}",
-                "memory_type": "semantic",
-                "value": probes[i % len(probes)].text,
-            }
-            try:
-                r = await http.post("/v1/memory.set", json=body)
-            except httpx.HTTPError as e:
-                failed[type(e).__name__] += 1
-                return
-            if r.status_code != 200:
-                failed[str(r.status_code)] += 1
-
-        t0 = time.time()
-        await open_loop_at(
-            schedule([(n / CONFLICT_RATE, CONFLICT_RATE)]),
-            MAX_IN_FLIGHT,
-            one,
-            span_s=n / CONFLICT_RATE,
-        )
-    return {"writes": n, "failed": dict(failed), "started": t0, "ended": time.time()}
+    stamp = time.time_ns()
+    bodies = [
+        {
+            "org": ds.ORG,
+            "namespace": namespace,
+            "agent": AGENT,
+            "memory_key": f"{CONFLICT_KEY}{stamp}-{i}",
+            "memory_type": "semantic",
+            "value": probes[i % len(probes)].text,
+        }
+        for i in range(n)
+    ]
+    return await _send(run, bodies, CONFLICT_RATE, 1, lambda _a: None, op="memory.set")
 
 
-def conflict_row(run: ClassRun, writes: dict[str, Any]) -> Row:
+def conflict_row(run: ClassRun, writes: Sent[None]) -> Row:
     """The writes against the conflict bar at the p95 over them of the CPU a write's
     statements used, the figure `memory_conflict_cpu_s` reads; the mean is reported.
     Withheld, with no p95, when the query log holds none of the writes' statements."""
-    since, until = writes["started"], writes["ended"]
-    reads = op_reads(run.ch, "memory.set", since, until, writes["writes"])
-    cpu_ms = call_cpu_p95(run.ch, "memory.set", since, until)
+    reads = op_reads(run.ch, "memory.set", writes.started, writes.ended, len(writes.kept))
+    cpu_ms = call_cpu_p95(run, "memory.set", writes)
     figures = {
         "cpu_s_per_write": round(reads["clickhouse_cpu_ms_per_call"] / 1000, 3),
         "cpu_s_p95_per_write": None if cpu_ms is None else round(cpu_ms / 1000, 3),
-        "failed": writes["failed"],
+        "failed": writes.failed,
         "reads": reads,
     }
-    if writes["failed"]:
-        return row("fail", f"writes failed: {writes['failed']}", **figures)
+    if writes.failed:
+        return row("fail", f"writes failed: {writes.failed}", **figures)
     if cpu_ms is None:
         return row("withheld", "the query log holds no statement of the writes", **figures)
     cpu_s = cpu_ms / 1000
@@ -3395,7 +3377,7 @@ def scoped_class(run: ClassRun, cls: VectorClass) -> Row:
     n = int(run.scoped_s * SCOPED_RATE)
     writes = int(run.scoped_s * CONFLICT_RATE) if cls == "memory" else 0
 
-    async def stream() -> tuple[dict[str, Any], dict[str, Any] | None]:
+    async def stream() -> tuple[dict[str, Any], Sent[None] | None]:
         reads = statement_stream(run, sql, params, n, SCOPED_RATE, settings)
         if not writes:
             return await reads, None
@@ -3774,8 +3756,8 @@ def lexical_latency_row(mix: Row, got: Sent[Page], cpu_ms: Sequence[float]) -> R
     figures: dict[str, Any] = {
         "searches": len(got.kept),
         "answered": len(got.answered_ms),
-        "p95_ms": round(_pct(got.answered_ms, 0.95), 1),
-        "cpu_ms_p95": round(_pct(list(cpu_ms), 0.95), 1),
+        "p95_ms": round(_pct(got.answered_ms, 0.95), 1) if got.answered_ms else None,
+        "cpu_ms_p95": round(_pct(list(cpu_ms), 0.95), 1) if cpu_ms else None,
         "paths": dict(paths),
         "failed": got.failed,
     }
@@ -3952,7 +3934,7 @@ def literal_requests_row(mix: Row, got: Sent[str]) -> Row:
     paths = Counter(p or "unnamed" for p in answered)
     figures: dict[str, Any] = {
         "searches": len(got.kept),
-        "p95_ms": round(_pct(got.answered_ms, 0.95), 1),
+        "p95_ms": round(_pct(got.answered_ms, 0.95), 1) if got.answered_ms else None,
         "paths": dict(paths),
         "failed": got.failed,
     }
@@ -4104,8 +4086,10 @@ def restart(command: str, replicas: Sequence[str], timeout_s: float) -> list[str
 
 
 def cold_phases(replicas: Sequence[str]) -> list[tuple[str, tuple[str, ...]]]:
-    """The cold leg's restarts in order: the first replica, then every replica at once."""
-    return [("one-replica", tuple(replicas[:1])), ("every-replica", tuple(replicas))]
+    """The cold leg's restarts in order (`COLD_RESTARTS`): the first replica, then every
+    replica at once."""
+    one, every = COLD_RESTARTS
+    return [(one, tuple(replicas[:1])), (every, tuple(replicas))]
 
 
 def _epoch(at: Any) -> float:
@@ -5143,6 +5127,14 @@ def _chosen_graph(key: str, scale: float = 1.0) -> Callable[[Legs], float | None
     return read
 
 
+def _cold_p95(legs: Legs) -> float | None:
+    """The slowest method's p95 over the searches of each restart of the cold leg
+    (`COLD_RESTARTS`); None unless every restart measured one."""
+    cold = legs.get("cold") or {}
+    p95s = [list(((cold.get(name) or {}).get("p95_ms") or {}).values()) for name in COLD_RESTARTS]
+    return float(max(max(p) for p in p95s)) if all(p95s) else None
+
+
 def _unmeasured(_legs: Legs) -> float | None:
     return None
 
@@ -5166,14 +5158,14 @@ SOURCES: Final[Mapping[str, Callable[[Legs], float | None]]] = MappingProxyType(
         "recall_at_10": _chosen_graph("recall_mean"),
         "link_depth1_ms": _unmeasured,
         "link_3hop_ms": _unmeasured,
-        "sync_docs_per_hour": _unmeasured,
+        "sync_docs_per_hour": _figure("backfill", "writes", "docs_per_hour"),
         "backfill_days": _unmeasured,
         "vector_warm_p95_ms": _chosen_graph("p95_ms"),
         "vector_warm_cpu_s": _chosen_graph("cpu_ms_p95", scale=0.001),
-        "vector_cold_p95_ms": _unmeasured,
-        "lexical_p95_ms": _unmeasured,
-        "lexical_cpu_s": _unmeasured,
-        "literal_p95_ms": _unmeasured,
+        "vector_cold_p95_ms": _cold_p95,
+        "lexical_p95_ms": _figure("lexical", "latency", "p95_ms"),
+        "lexical_cpu_s": _figure("lexical", "latency", "cpu_ms_p95", scale=0.001),
+        "literal_p95_ms": _figure("literal", "requests", "p95_ms"),
         "memory_vector_p95_ms": _figure("scoped", "memory", "p95_ms"),
         "memory_search_p95_ms": _unmeasured,
         "memory_cpu_s": _figure("scoped", "memory", "cpu_ms_p95", scale=0.001),
@@ -5249,11 +5241,13 @@ def drill_block(drill: DrillReport) -> dict[str, Any]:
     }
 
 
-def admission(result: Mapping[str, Any], drill: DrillReport) -> dict[str, Any]:
+def admission(result: Mapping[str, Any], drill: DrillReport, verdict: Verdict) -> dict[str, Any]:
     """The report's admission block: per published target its measured value and whether
-    it meets it, the verdict of each leg that runs at the class, and the restore drill.
-    Admissible only when every one of those legs passed, every target was measured and
-    met, and the drill passed: the recovery time is a class objective too."""
+    it meets it, the verdict of each leg that runs at the class, the run's `verdict` and
+    the restore drill. Admissible only when every one of those legs passed, every target
+    was measured and met, the run passed, which a setting a sweep left moved or one the
+    plan could not store fails (`run_verdict`), and the drill passed: the recovery time
+    is a class objective too."""
     legs = result.get("legs") or {}
     targets = []
     for slo in capacity_class.SLOS:
@@ -5276,16 +5270,18 @@ def admission(result: Mapping[str, Any], drill: DrillReport) -> dict[str, Any]:
         "shape": result["shape"],
         "admissible": all(v == "pass" for v in verdicts.values())
         and all(t["met"] for t in targets)
+        and verdict == "pass"
         and drill.verdict == "passed",
         "targets": targets,
         "legs": verdicts,
+        "run_verdict": verdict,
         "restore_drill": drill_block(drill),
     }
 
 
 def admission_line(block: Mapping[str, Any]) -> str:
     """What the run prints of its admission block: the value a platform admin sets, or the
-    targets, legs and drill that keep the class from being admitted."""
+    targets, legs, run verdict and drill that keep the class from being admitted."""
     if block["admissible"]:
         return f"admit: set capacity_class to {block['class']} through settings.set"
     missed = [t["key"] for t in block["targets"] if not t["met"]]
@@ -5293,6 +5289,7 @@ def admission_line(block: Mapping[str, Any]) -> str:
     return (
         f"not admissible: targets not met or not measured: {', '.join(missed) or 'none'}; "
         f"legs not passed: {', '.join(failed) or 'none'}; "
+        f"run verdict: {block['run_verdict']}; "
         f"restore drill: {block['restore_drill']['verdict']}"
     )
 
@@ -5493,7 +5490,7 @@ def run_class(args: argparse.Namespace) -> int:
     run.keep("verdict", verdict)
     refused = False
     if drill is not None:
-        block = admission(run.result, drill)
+        block = admission(run.result, drill, verdict)
         run.keep("admission", {**summary, **block})
         print(admission_line(block), flush=True)
         refused = not block["admissible"]

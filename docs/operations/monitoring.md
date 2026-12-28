@@ -390,9 +390,12 @@ does not exceed: `100m` for a deployment of 80,000,000 vectors. A `warn` check's
 class whose bounds the deployment does not exceed, and past 80% of the bound used it
 must also raise that bound. A bound a class leaves undefined is the last an earlier
 class defines, since no class run admits a deployment past it. So the 10,000-namespace
-bound of `10m` holds at every class, and a deployment bound by its namespaces, with or
-without a class declared, is told that none is defined, not sent to a class run that
-would not help. A bound past 80% that the next class keeps is named with it: a `10m`
+bound of `10m` holds at every class, and a deployment past it, or near it with a class
+declared, is not sent to a class run that would not help. With no next class, the line
+names each bound that rules out every larger class: a `10m` deployment past both its
+vectors and its namespaces bounds is told it needs a class that admits more namespaces,
+and that none is defined, though vectors are its bound used, since `100m` admits more
+vectors. A bound past 80% that the next class keeps is named with it: a `10m`
 deployment past its vectors bound at 85% of its namespaces is sent to the `100m` class
 run, which does not raise the namespaces bound. Deployment settings in the dashboard
 shows the class, its state and the marks; Health shows a warning row while the

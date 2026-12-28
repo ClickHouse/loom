@@ -101,7 +101,8 @@ describe("CapacityClassPanel", () => {
     expect(marks("Recall at 10")).toEqual(["admitted", "not admitted"]);
     expect(screen.getByText(`The next class needs ${NEXT_RUN}.`)).toBeInTheDocument();
     expect(api.getOpsHealth).toHaveBeenCalledTimes(1);
-    expect(api.getOpsHealth.mock.calls[0][1]).toMatchObject({ namespace: "team-a" });
+    // The block is deployment-wide: no namespace is counted for it.
+    expect(api.getOpsHealth.mock.calls[0][1]).not.toHaveProperty("namespace");
     expect(await axeViolations(container)).toEqual([]);
   });
 
@@ -139,19 +140,23 @@ describe("CapacityClassPanel", () => {
     await vi.waitFor(() => expect(container).toBeEmptyDOMElement());
   });
 
-  it("reads each namespace from a clean state: a refusal there or a class read before does not carry over", async () => {
+  it("reads once per org from a clean state: a namespace switch reads nothing, and a refusal does not carry over", async () => {
     api.getOpsHealth.mockRejectedValueOnce(new ApiError({ status: 403, message: "forbidden" }));
     const { container } = render(<CapacityClassPanel />);
     await vi.waitFor(() => expect(container).toBeEmptyDOMElement());
 
     api.getOpsHealth.mockResolvedValueOnce(answer(data({})));
-    act(() => useStore.setState({ identity: { org: "acme", namespace: "team-b", agent: "loom-ui" } } as never));
+    act(() => useStore.setState({ identity: { org: "globex", namespace: "team-a", agent: "loom-ui" } } as never));
     expect(await screen.findByText("near bound")).toBeInTheDocument();
 
+    // The same deployment-wide block in another namespace of the org: kept, not read again.
+    act(() => useStore.setState({ identity: { org: "globex", namespace: "team-b", agent: "loom-ui" } } as never));
+    expect(screen.getByText("near bound")).toBeInTheDocument();
+
     api.getOpsHealth.mockReturnValueOnce(new Promise(() => {}));
-    act(() => useStore.setState({ identity: { org: "acme", namespace: "team-c", agent: "loom-ui" } } as never));
+    act(() => useStore.setState({ identity: { org: "initech", namespace: "team-a", agent: "loom-ui" } } as never));
     expect(await screen.findByText("Reading the capacity class…")).toBeInTheDocument();
     expect(screen.queryByText("near bound")).toBeNull();
-    expect(api.getOpsHealth.mock.calls.map((c) => c[1].namespace)).toEqual(["team-a", "team-b", "team-c"]);
+    expect(api.getOpsHealth.mock.calls.map((c) => c[0].org)).toEqual(["acme", "globex", "initech"]);
   });
 });
