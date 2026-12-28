@@ -281,6 +281,8 @@ async def fresh_item(
                         "kind": "notion",
                         "items": [{"type": "page", "id": page_id}],
                         "credential": CREDENTIAL,
+                        # Its path: a service token's acknowledgement stores it due.
+                        "collection_wide_ack": "0" * 64,
                     },
                 ),
             ):

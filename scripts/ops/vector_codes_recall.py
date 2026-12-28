@@ -608,6 +608,18 @@ BOUNDED_READS: tuple[Unprobed, ...] = (
         "knowledge_copy measures the same column, codec and multiplier on unstamped rows "
         "(set 0)",
     ),
+    Unprobed(
+        name="shadow_recall_check",
+        file="server/knowledge/store/vector_copy.py",
+        function="shadow_nearest",
+        table="loom.chunk_ivf",
+        resolved="module constant",
+        reason="the recall check of a derived shadow's clusters: it ranks only set 0 and the "
+        "routed clusters of one sampled vector's label set (`shadow_ranges_sql`), codes first, "
+        "against its own exact scan of set 0 and that set, and the build serves the clusters "
+        "only above `vi.RECALL_FLOOR_METHOD`. No search sends it: a search ranks a shadow's "
+        "copy rows with knowledge_scan_copy's statement",
+    ),
 )
 
 # Reads that send a CODED_READS entry's statement at its LIMIT over other namespaces or label

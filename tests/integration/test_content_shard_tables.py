@@ -173,9 +173,9 @@ async def test_every_statement_on_a_shard_runs_as_a_decision(ch_client: Any, sha
 
 
 def _type(definition: str) -> str:
-    """A column's type from its definition in `content_schema`: the text before its default
-    or codec."""
-    return re.split(r" DEFAULT | CODEC\(", definition)[0]
+    """A column's type from its definition in `content_schema`: the text before its default,
+    `EPHEMERAL` or codec."""
+    return re.split(r" DEFAULT | EPHEMERAL| CODEC\(", definition)[0]
 
 
 async def test_the_tables_are_the_generated_schemas(ch_client: Any, shard: str) -> None:

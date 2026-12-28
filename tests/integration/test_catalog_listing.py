@@ -96,6 +96,8 @@ async def test_adding_a_source_leaves_every_listing_byte_identical(
             "kind": "notion",
             "items": [{"type": "page", "id": str(uuid.uuid4())}],
             "credential": "read-only-source-credential",
+            # Its path: a service token's acknowledgement stores it due.
+            "collection_wide_ack": "0" * 64,
             "description": DESCRIPTION,
         },
     )

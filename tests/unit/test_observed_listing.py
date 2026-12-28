@@ -25,7 +25,8 @@ of time that reads the same people's standings again; listings that start past t
 of the phase, leaving storing no time to fetch or retire; an item counted stored before its
 copy is; a copy written without what its fetch left out, or a turn that does not count
 it; the wait of an item no current listing holds kept; a pass that lists while not every
-process can erase what it writes.
+process can erase what it writes; a source's record that leaves the gauges while its own
+pass runs, or takes its uncounted requests with it.
 """
 
 from __future__ import annotations
@@ -59,6 +60,7 @@ from server.knowledge.domain import sources as domain
 from server.knowledge.domain.kinds import ListedItem, NativeDocument
 from server.knowledge.domain.kinds.base import SINGLE_PRESENTER_OFFER
 from server.knowledge.store import presenters as store
+from server.observability import metrics, metrics_gauges
 from server.settings import settings
 from server.workers import pass_context
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
@@ -1499,34 +1501,71 @@ def test_the_page_store_listing_keeps_the_pages_the_source_reads() -> None:
 # -- the gauges -----------------------------------------------------------------------
 
 
+@dataclasses.dataclass
+class Published:
+    """What `listing.publish` sent: each publication of the presenter gauges, and each
+    count of listing requests by kind."""
+
+    gauges: list[tuple[dict[Any, int], dict[str, float]]] = dataclasses.field(default_factory=list)
+    counted: list[tuple[str, int]] = dataclasses.field(default_factory=list)
+
+
+@pytest.fixture
+def published(monkeypatch: pytest.MonkeyPatch) -> Published:
+    """`Published`, kept from a process with no listing record yet."""
+    sent = Published()
+    monkeypatch.setattr(listing, "_recorded", {})
+    monkeypatch.setattr(
+        metrics_gauges,
+        "set_observed_presenters",
+        lambda states, stale: sent.gauges.append((dict(states), dict(stale))),
+    )
+    monkeypatch.setattr(
+        metrics, "record_observed_listing_requests", lambda kind, n: sent.counted.append((kind, n))
+    )
+    return sent
+
+
 def test_the_pass_publishes_presenters_by_state_and_the_requests_once(
-    world: World, monkeypatch: pytest.MonkeyPatch
+    world: World, published: Published, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a pass's requests are counted twice, a removed source stays in the
     gauges, or a gauge names a source or a person."""
-    published: list[tuple[dict[Any, int], dict[str, float]]] = []
-    counted: list[tuple[str, int]] = []
-    monkeypatch.setattr(listing, "_recorded", {})
-    monkeypatch.setattr(
-        listing.metrics_gauges,
-        "set_observed_presenters",
-        lambda states, stale: published.append((dict(states), dict(stale))),
-    )
-    monkeypatch.setattr(
-        listing.metrics,
-        "record_observed_listing_requests",
-        lambda kind, n: counted.append((kind, n)),
-    )
     world.rows = {A: _row(A), B: _row(B, state="waiting")}
     monkeypatch.setattr(observed, "admitted", lambda **_: 0)
     world.kind.opens = {A: [ListedItem(_page(1), EDITED)]}
     _pass(world)
     listing.publish([WIKI])
     listing.publish([WIKI])
-    assert counted == [("notion", 1)]
-    assert published[0] == (
+    assert published.counted == [("notion", 1)]
+    assert published.gauges[0] == (
         {("notion", "presenting"): 1, ("notion", "waiting"): 1},
         {"notion": 0.0},
     )
     listing.publish([])
-    assert published[-1] == ({}, {})
+    assert published.gauges[-1] == ({}, {})
+
+
+def test_a_record_ages_out_after_a_few_whole_passes_and_its_requests_count_first(
+    published: Published, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a record's window counts sync intervals alone, so a pass longer than two
+    intervals drops its own source from the gauges, or when a record that drops out takes
+    its uncounted requests with it."""
+    monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 120)
+    monkeypatch.setattr(settings, "knowledge_source_sync_max_pass_seconds", 600)
+    aged = dataclasses.replace(WIKI, name="old-wiki", source_id=f"{SID[:-1]}f")
+    removed = dataclasses.replace(WIKI, name="gone-wiki", source_id=f"{SID[:-1]}0")
+    # Three gaps of a whole pass and the interval after it.
+    window = 3 * (600 + 120)
+    now = time.time()
+    recorded = {
+        WIKI.source_id: listing._Recorded("notion", {"presenting": 2}, 0.5, 3, now - window + 60),
+        aged.source_id: listing._Recorded("notion", {"presenting": 1}, 1.0, 4, now - window - 60),
+        removed.source_id: listing._Recorded("notion", {"waiting": 1}, 0.0, 5, now),
+    }
+    monkeypatch.setattr(listing, "_recorded", recorded)
+    listing.publish([WIKI, aged])
+    assert published.counted == [("notion", 3), ("notion", 4), ("notion", 5)]
+    assert published.gauges == [({("notion", "presenting"): 2}, {"notion": 0.5})]
+    assert list(recorded) == [WIKI.source_id]

@@ -404,8 +404,8 @@ describe("connected account to document source", () => {
 
   it("says at the account choice that Check states who reads", async () => {
     const depends = "Who can read the copies depends on the provider and on this account. Check states it.";
-    const shared =
-      "Everyone who can see this collection can read the copies. The provider's permissions are not checked.";
+    // A shared credential's readers follow the Who reads path Check offers.
+    const shared = "Press Check to see who can read this source.";
     render(<AddSourceDialog open onOpenChange={() => {}} {...PLACE} allowShared onAdded={vi.fn()} />);
     await screen.findByText("Using reader@example.com.");
     expect(screen.getByText(depends)).toBeVisible();

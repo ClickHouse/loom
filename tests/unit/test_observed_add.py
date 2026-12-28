@@ -13,7 +13,8 @@ access, a repository tag refused in a mirrored source's words, a check, rotate, 
 change of what the source reads that tells the caller to wait for an upgrade, a removal
 that fails once link rows may exist, or presenter rows left behind by a removal or a
 namespace's deletion; a listing cadence above half the listing bound, below a pass's
-interval, or below what the source's presenters and rate need, stored.
+interval, or below what the source's presenters and rate need, stored; an inspect that
+fails, or says nothing in `degraded`, when its presenters cannot be read.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from server.auth import machines
 from server.core.errors import LoomServerError
 from server.knowledge.api.models_sources import (
     KnowledgeSourceCheckInput,
+    KnowledgeSourceInspectInput,
     KnowledgeSourceRemoveInput,
     KnowledgeSourceRotateInput,
     KnowledgeSourceSyncNowInput,
@@ -45,6 +47,7 @@ from server.knowledge.domain import observed
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.source_contract import PERSON_LISTING, person_listing_from
 from server.knowledge.store import presenters as presenter_store
+from server.observability import degradations
 from server.settings import settings
 from tests.unit.test_knowledge_sources import NS, ORG, SECRET, _add, _Store
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
@@ -121,6 +124,45 @@ def test_an_observed_add_is_stored_observed_and_read_by_its_presenters(
     ]
     # The answer kept for the call admits: readiness is not evaluated again.
     assert ("evaluated",) not in world["asked"]
+
+
+def test_an_inspect_names_presenters_it_could_not_read(
+    fake: _Store, world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asyncio.run(app.handle_knowledge_source_add(_add(access="observed")))
+    counts = observed_cadence.Summary(
+        presenters=2,
+        stale=1,
+        waiting=0,
+        in_progress=1,
+        cadence_s=1800,
+        smallest_cadence_s=900,
+        listing_requests_per_day=96,
+    )
+    answers: list[Any] = [counts, RuntimeError("store down")]
+
+    async def _admin(*_: Any) -> bool:
+        return True
+
+    async def _summary(_src: Any) -> observed_cadence.Summary:
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    async def _inspect() -> tuple[Any, list[str]]:
+        degradations.begin()
+        body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+        return await app.handle_knowledge_source_inspect(body), degradations.current()
+
+    monkeypatch.setattr(app._WorkerViewer, "admin", _admin)
+    monkeypatch.setattr(observed_cadence, "summary", _summary)
+    seen, noted = asyncio.run(_inspect())
+    assert seen.observed is not None and seen.observed.presenters == 2
+    assert not any("observed_unread" in n for n in noted)
+    seen, noted = asyncio.run(_inspect())
+    assert seen.observed is None
+    assert any(n.startswith("knowledge.source.inspect: observed_unread") for n in noted)
 
 
 def test_a_kind_whose_listing_is_not_proven_is_refused_first(

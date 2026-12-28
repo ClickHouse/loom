@@ -39,14 +39,19 @@ Approve (or reject) a pending grant request.
 | `subject` | `str` | required | Whose pending request to decide: an email or a service-account `sub` claim. |
 | `decision` | `Literal['approve', 'reject']` | `'approve'` | `approve` makes the requested (or overriding) role active; `reject` drops the request, keeping any base role, or removes the row when the subject had no base access. |
 | `role` | `Literal['viewer', 'writer', 'admin'] \| None` | `None` | Approve with a different role than was asked for (a maintainer request answered as reader). |
+| `dry_run` | `bool` | `False` | Decide nothing. |
+| `preview_sha256` | `str` | `''` | With `approve`: the preview_sha256 of the caller's own dry run. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `renewal` | `GrantRenewalPreview \| None` | A dry run: what the call would renew; None on a write. |
+| `renewed` | `list[AckRenewal]` | A confirm: the sources it renewed, at most 200. |
+| `renewed_truncated` | `bool` |  |
 | `subject` | `str` | The subject as the request spelled it. |
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `decision` | `Literal['approve', 'reject']` | The decision applied (echoes the request). |
 | `role` | `Literal['viewer', 'writer', 'admin'] \| None` | The role approved (for `reject`, the role the request would have had); None when no grant row existed for the subject. |
-| `decided_at` | `datetime` | When the decision was written (UTC). |
+| `decided_at` | `datetime` | When the decision was written (UTC); on a dry run, now. |
 
 ## `grants.cancel_invite`
 
@@ -81,11 +86,14 @@ Grant another subject (user or service-account) viewer / writer / admin role on 
 | `field_classes` | `list[str] \| None` | `None` | The field classes this grant lets its subject read unmasked: contact, customer_id, security_posture or a class the deployment defines. |
 | `expires_at` | `datetime \| None` | `None` | When the grant ends (UTC, kept to the second), in the future and before 2100; unset, it never ends, or over a live grant keeps that grant's (not with `replace`). |
 | `reason` | `str` | `''` | Why the grant is given, shown in grants.list: at most 500 characters, no NUL; empty over a live grant, it keeps that grant's (not with `replace`). |
-| `dry_run` | `bool` | `False` | For the subject `public`: answer what the grant would open (`preview`) and grant nothing. |
-| `preview_sha256` | `str` | `''` | For the subject `public`: the `preview.preview_sha256` of the caller's own dry run within the last 24 hours, which grants once the collection's grants, label settings and lapsing removals are still what that dry run saw. |
+| `dry_run` | `bool` | `False` | Grant nothing and answer what the call would do. |
+| `preview_sha256` | `str` | `''` | The preview_sha256 of the caller's own dry run. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `renewal` | `GrantRenewalPreview \| None` | A dry run: what the call would renew; None on a write. |
+| `renewed` | `list[AckRenewal]` | A confirm: the sources it renewed, at most 200. |
+| `renewed_truncated` | `bool` |  |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `subject` | `str` | The subject as the request spelled it (the row is stored under the login handle of the account whose verified email it is, else as spelled); `public` for a grant to the public, however spelled. |
@@ -112,9 +120,14 @@ Give a person a role on a namespace by login handle or email.
 | `role` | `Literal['viewer', 'writer', 'admin']` | required | `viewer`, `writer` or `admin`; a code namespace takes only `viewer` and `admin`. |
 | `expires_at` | `datetime \| None` | `None` | When a grant made at once ends (UTC, kept to the second), as grants.create takes it; an invitation link carries none, so an email that would get one is refused (422). |
 | `reason` | `str` | `''` | Why a grant made at once is given, as grants.create takes it; refused with a link. |
+| `dry_run` | `bool` | `False` | Invite and email nothing. |
+| `preview_sha256` | `str` | `''` | For a grant made at once: the preview_sha256 of the caller's own dry run. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `renewal` | `GrantRenewalPreview \| None` | A dry run: what the call would renew; None on a write. |
+| `renewed` | `list[AckRenewal]` | A confirm: the sources it renewed, at most 200. |
+| `renewed_truncated` | `bool` |  |
 | `outcome` | `Literal['granted', 'invited']` | "granted": the grant is written under `subject`; "invited": no account holds the email, and `link_path` opens the invitation. |
 | `role` | `Literal['viewer', 'writer', 'admin']` | The role given, as asked. |
 | `subject` | `str` | On "granted", the subject the grant is written under: the person's handle as stored (a namespace's owner, or a grant's), or, when none holds it and sign-in is single sign-on only or the request has no token, `to` as typed. |
