@@ -301,13 +301,13 @@ def _clickhouse(victim: int) -> tuple[Phase, ...]:
         ),
         # Every server reaches replica 1, as a self-hosted replicated cluster must
         # (docs/architecture/clickhouse.md, "What sequential consistency covers"), so F8a
-        # loses the other one, and its burst leaves parts replica 2 has yet to copy.
-        # Each heal waits until both replicas caught up; R compares them once the writers stop.
+        # loses the other one. Each heal waits until both replicas caught up; R compares
+        # them once the writers stop.
         Phase(
             "F8",
             6,
             (
-                _burst(0),
+                _burst(0),  # leaves parts replica 2 has yet to copy
                 Step("kill_replica", 0, opens="F8a", args={"replica": 2}),
                 _erase(5, "F8a"),
                 Step("start_replica", 60, args={"replica": 2}),
