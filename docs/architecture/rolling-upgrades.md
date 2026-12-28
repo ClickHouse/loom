@@ -25393,8 +25393,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       check N's side, and the mixed-version gate does not check this rule
       ([a source's containers](document-sources.md#a-sources-containers)).
 
-1020. **A derived shadow's chunks are copied by label set and read as key ranges of the
-      copy once every live process runs migration 504** (migration 504, a gate with no
+1022. **A derived shadow's chunks are copied by label set and read as key ranges of the
+      copy once every live process runs migration 505** (migration 505, a gate with no
       statement; no setting, no wire field added or removed). N-1 writes a shadow's
       chunks with no copy row, and its search would rank a shadow's copy rows beside its
       chunks: it scans the chunks of a readable shadow, and its copy reads of the target

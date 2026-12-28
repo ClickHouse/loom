@@ -647,7 +647,7 @@ identity, labels and hidden flag. Once every server process of every deployment 
 release with migration 441, that row is where the vector is stored: a write keeps in
 `loom.chunks` the vector of an access mirror's and a derived shadow's chunks alone. A
 shadow's chunks take copy rows too, in their label sets, once every live process runs
-migration 504 ([the shadow's
+migration 505 ([the shadow's
 copy](../architecture/vector-index-methods.md#the-shadows-copy)). A write stores the
 copy row first, and a write whose copy row cannot be stored stores nothing and answers a
 retryable 503 (`BACKEND_UNAVAILABLE`), as does a write to a shadow while the servers'
