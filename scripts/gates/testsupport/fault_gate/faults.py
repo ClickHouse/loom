@@ -33,6 +33,8 @@ from scripts.gates.testsupport.fault_gate.deployment import (
     wait_for,
 )
 from scripts.gates.testsupport.fault_gate.workload import TIMEOUT_S, Workload
+from server.cli.journal_replay import PG_JOURNAL_RESTORED
+from server.cli.restore_report import text_path
 from server.erasure.store import org_deletions
 
 T = TypeVar("T")
@@ -259,9 +261,6 @@ class Runner:
         Postgres that failed over, so a reconcile that passed says it cannot show which
         removals the failover lost, and exits 3. The oracle judges the removals itself, but
         for a deleted key a later write set again. Any other reason fails the run."""
-        from server.cli.journal_replay import PG_JOURNAL_RESTORED
-        from server.cli.restore_report import text_path
-
         start = time.monotonic()
         for mode, flags in (("dry-run", ()), ("apply", ("--apply",))):
             report = self.d.out / f"reconcile-{mode}.json"
