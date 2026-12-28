@@ -18,6 +18,8 @@ import { docsText } from "../lib/docsText";
 import { isMemoryNamespace, kindOf } from "../lib/namespace";
 import { administersOrg, hasOrgAdminClaim, hasPlatformAdminClaim } from "../lib/role";
 import { ConnectAgentButton } from "../components/ConnectAgentButton";
+import { FIRST_CALL_POLL_MS, FIRST_CALL_WAIT_MS } from "../lib/clients";
+import { useVisiblePoll } from "../lib/hooks";
 import { TokensSection } from "./Tokens";
 import { ModelsSettings } from "./ModelsSettings";
 import { WebhooksSection } from "./WebhooksSection";
@@ -80,6 +82,22 @@ export function Setup() {
     namespace,
   );
   const [tab, setTab] = useState<SettingsTab>(readTabParam);
+  // Poll while a token made IN THIS VISIT is waiting for its first call, for at most ten
+  // minutes after it was made (so a stale never-used token does not keep every later
+  // visit polling forever). Sleeps while the tab is hidden.
+  const [mintedAtMs, setMintedAtMs] = useState<number | null>(null);
+  const waitingForFirstCall =
+    mintedAtMs !== null &&
+    Date.now() - mintedAtMs < FIRST_CALL_WAIT_MS &&
+    (tokens || []).some((s) => !s.last_used_at && !s.revoked_at);
+  // Each poll's reload re-renders, which re-checks the ten-minute window.
+  useVisiblePoll(loadTokens, FIRST_CALL_POLL_MS, tab === "tokens" && waitingForFirstCall);
+
+  const onMinted = () => {
+    setMintedAtMs(Date.now());
+    loadTokens();
+  };
+
   // A link or browser history can change the tab without remounting Settings.
   const navSeq = useStore((s) => s.navSeq);
   useEffect(() => {
@@ -107,7 +125,7 @@ export function Setup() {
         tab={TAB_LABELS[tab]}
         actions={
           <>
-            {tab === "tokens" && <ConnectAgentButton type="primary" onMinted={loadTokens} />}
+            {tab === "tokens" && <ConnectAgentButton type="primary" onMinted={onMinted} />}
             <Button type="secondary" htmlType="button" onClick={() => setView("connected-accounts")}>
               Connected accounts
             </Button>
@@ -185,7 +203,13 @@ export function Setup() {
           )}
         </Tabs.TriggersList>
         <Tabs.Content value="tokens">
-          <TokensSection tokens={tokens} reloadTokens={loadTokens} formOpen={formOpen} onFormOpenChange={setFormOpen} />
+          <TokensSection
+            onMinted={onMinted}
+            tokens={tokens}
+            reloadTokens={loadTokens}
+            formOpen={formOpen}
+            onFormOpenChange={setFormOpen}
+          />
         </Tabs.Content>
         <Tabs.Content value="memory">{namespace ? <MemoryTab /> : <p>{NO_NAMESPACE_PICKED}</p>}</Tabs.Content>
         <Tabs.Content value="structure">

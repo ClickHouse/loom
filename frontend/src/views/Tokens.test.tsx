@@ -1757,6 +1757,37 @@ describe("the token form", () => {
     expect(dialog.textContent).not.toContain("public.example");
   });
 
+  it("updates the Settings badge after a guided token's first call", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const token: TokenEntry = {
+      ...setupToken(),
+      saves_to: "ns-a",
+      yours: true,
+      ttl_days: 90,
+      created_by: "me",
+      revoked_at: null,
+      revoked_by: "",
+    };
+    try {
+      vi.mocked(listTokens).mockResolvedValueOnce([]).mockResolvedValue([token]);
+      vi.mocked(createToken).mockResolvedValueOnce(setupToken());
+      vi.mocked(post).mockResolvedValueOnce(listing(readTools));
+      render(<Setup />);
+      await userEvent.click(await screen.findByRole("button", { name: "Connect an agent" }, WAIT));
+      await userEvent.click(await screen.findByRole("button", { name: "Check tools and create token" }, WAIT));
+      await userEvent.click(await screen.findByRole("button", { name: "Done" }, WAIT));
+      expect(await screen.findByText("Waiting…", undefined, WAIT)).toBeInTheDocument();
+      vi.mocked(listTokens).mockResolvedValue([{ ...token, last_used_at: new Date().toISOString() }]);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15000);
+      });
+      expect(await screen.findByText("Connected", undefined, WAIT)).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+      vi.mocked(listTokens).mockResolvedValue([]);
+    }
+  });
+
   it("a change of team resets saving and a viewer cannot request it", async () => {
     await openGuide();
     await userEvent.click(screen.getByRole("radio", { name: "Read and save" }));

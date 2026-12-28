@@ -25,7 +25,7 @@ import { toast, toastError } from "../components/Toast";
 import { confirmAction } from "../components/ConfirmDialog";
 import { relativeTime } from "../lib/format";
 import { parseChTime } from "../lib/chTime";
-import { useAbortableEffect, useVisiblePoll } from "../lib/hooks";
+import { useAbortableEffect } from "../lib/hooks";
 import { canCallCodeRepos } from "../lib/canCall";
 import { Alert, fieldError, ListTime, LoadingSkeleton, PathSteps, Tip, TipTarget } from "../components/ui";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
@@ -39,8 +39,6 @@ import {
   claudePluginEndpoint,
   codexToolTables,
   configPreviewText,
-  FIRST_CALL_POLL_MS,
-  FIRST_CALL_WAIT_MS,
   formatMcpConfig,
   isClientId,
   pluginInstallLines,
@@ -248,12 +246,14 @@ function parseTtl(raw: string): number | null | "invalid" {
 export function TokensSection({
   tokens,
   reloadTokens,
+  onMinted,
   formOpen,
   onFormOpenChange,
 }: {
   /** The tokens list, fetched once by Setup. */
   tokens: TokenEntry[] | null;
   reloadTokens: () => void;
+  onMinted: () => void;
   /** The form is folded once a live token exists; `null` follows the list. */
   formOpen: boolean | null;
   onFormOpenChange: (open: boolean) => void;
@@ -280,17 +280,6 @@ export function TokensSection({
   const [created, setCreated] = useState<TokenCreated | null>(null);
   const setView = useStore((s) => s.setView);
   const whoami = useStore((s) => s.whoami);
-  // Poll while a token made IN THIS VISIT is waiting for its first call, for at most ten
-  // minutes after it was made (so a stale never-used token does not keep every later
-  // visit polling forever). Sleeps while the tab is hidden.
-  const [mintedAtMs, setMintedAtMs] = useState<number | null>(null);
-  const waitingForFirstCall =
-    mintedAtMs !== null &&
-    Date.now() - mintedAtMs < FIRST_CALL_WAIT_MS &&
-    (tokens || []).some((s) => !s.last_used_at && !s.revoked_at);
-  // Each poll's reload re-renders, which re-checks the ten-minute window.
-  useVisiblePoll(reloadTokens, FIRST_CALL_POLL_MS, waitingForFirstCall);
-
   const onRevoke = async (tokenName: string) => {
     if (
       !(await confirmAction({
@@ -357,8 +346,7 @@ export function TokensSection({
             onCancel={liveTokens.length > 0 ? () => toggleForm(false) : undefined}
             onCreated={(r) => {
               setCreated(r);
-              setMintedAtMs(Date.now());
-              reloadTokens();
+              onMinted();
             }}
           />
         )}
