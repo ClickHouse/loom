@@ -5156,14 +5156,18 @@ async def test_a_pass_counts_the_claims_that_do_not_decode_and_sends_the_rest(
     last = settings.pg_delivery_max_attempts - 1
     claims = [
         SimpleNamespace(**{**vars(_pass_claim(seq, attempts=attempts)), "undecoded": error})
-        for seq, attempts, error in ((1, 0, lost), (2, 0, bad), (3, 1, lost), (4, last, lost))
+        for seq, attempts, error in (
+            (1, 0, lost),
+            (2, 0, bad),
+            (3, 1, lost),
+            (4, last, lost),
+            (6, last, lost),
+        )
     ]
-    assert await pg_delivery.publish_claims([*claims, _pass_claim(5)], refused=[], worker=True) == (
-        1,
-        4,
-    )
+    done = await pg_delivery.publish_claims([*claims, _pass_claim(5)], refused=[], worker=True)
+    assert done == (1, 5)
     assert seen["published"] == [[5]] and seen["stubbed"] == []
-    assert counted == [([4], lost, True), ([1, 3], lost, False), ([2], bad, False)]
+    assert counted == [([1, 3], lost, False), ([2], bad, False), ([4, 6], lost, True)]
 
 
 @pytest.mark.asyncio

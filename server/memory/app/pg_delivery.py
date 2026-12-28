@@ -1057,16 +1057,26 @@ async def _count_undecoded(claims: list[Claimed], run: _Pass) -> None:
     the last, whatever it owes: no send can be built from it, a stub included. One
     statement counts the claims of one error, since a lost key fails many at once and the
     rest of the pass waits for this."""
-    alike: dict[str, list[Claimed]] = {}
+    alike: dict[tuple[str, bool], list[Claimed]] = {}
     for c in run.takes(claims):
         assert c.undecoded is not None
-        if c.attempts + 1 < settings.pg_delivery_max_attempts:
-            alike.setdefault(error_summary(c.undecoded), []).append(c)
-        else:
-            await _park(c, c.undecoded, run)
-    for group in alike.values():
-        assert group[0].undecoded is not None
-        run.failed += await pg_memory.record_failure(group, group[0].undecoded)
+        last = c.attempts + 1 >= settings.pg_delivery_max_attempts
+        alike.setdefault((error_summary(c.undecoded), last), []).append(c)
+    for (summary, last), group in alike.items():
+        error = group[0].undecoded
+        assert error is not None
+        counted = await pg_memory.record_failure(group, error, park=last)
+        run.failed += counted
+        log.log(
+            logging.ERROR if last else logging.WARNING,
+            "pg_delivery: %d of %d claims that do not decode %s, from %s seq %s: %s",
+            counted,
+            len(group),
+            "parked" if last else "counted",
+            _ns(group[0]),
+            group[0].seq,
+            summary,
+        )
 
 
 async def _park(c: Claimed, error: Exception, run: _Pass) -> None:

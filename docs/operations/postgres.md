@@ -543,15 +543,15 @@ holds 1) and has a payload to send starts every `graph_relink` sweep no later th
 commit, so each sweep reads every row written since then
 ([delivery](../architecture/storage-authority.md#delivery)). While one owes its memory row
 or search document (`targets` holds 1 or 2), a `memory.search` of its namespace scores it
-from Postgres. One whose stored row does not decode fails that search instead, until
-the row is repaired or erased. While its revision is its key's live head, the search answers with
+from Postgres. While its revision is its key's live head, the search answers with
 `memory.search: writes_parked` in `degraded` when it cannot score it: past the gap's cap
 (`LOOM_PG_SEARCH_OVERLAY_ROWS`), or when the revision has no staged vectors or has them
 under another model. A search with a time field does so for any revision that owes its
 memory row (`targets` holds 1) and whose payload is not cleared
-([search](../architecture/storage-authority.md#search)). Once what refused them is fixed,
-`loom deliveries release --apply` makes the parked deliveries due again with their attempts
-at 0 (`--org`, and `--namespace` with it, narrow it; without `--apply` it counts them). It
+([search](../architecture/storage-authority.md#search)). A search within the cap that
+reads a revision whose stored row does not decode fails, until the row is repaired or
+erased. Once what refused them is fixed, `loom deliveries release --apply` makes the
+parked deliveries due again with their attempts at 0 (`--org`, and `--namespace` with it, narrow it; without `--apply` it counts them). It
 leaves out those whose payload was cleared (below).
 
 A publish that ends its process (out of memory on a huge value) counts as an attempt when a
