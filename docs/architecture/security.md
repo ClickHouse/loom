@@ -2079,8 +2079,10 @@ A person's own sign-in reaches each restricted namespace of its org they hold a 
 grant on, without naming it (`AuthorizationClaims.own_sign_in`): the dashboard's token (its
 `cl` claim) or a token of a sign-in session (`sid`: `loom login`, the dashboard, or a client
 the person signed in to through OAuth, such as an MCP client), with no `ns_roles`,
-`ns_write`, impersonation, creator or parents. The gate counts it as naming the namespace,
-and as writable there; its own role and the live direct grant then decide as for any token.
+`ns_write`, impersonation, creator or parents. The page where a person authorizes a bot
+reads as the same sign-in, though it mints no token ([delegation](delegation.md)). The gate
+counts a sign-in as naming the namespace, and as writable there; its own role and the live
+direct grant then decide as for any token.
 So a grant made after the sign-in reaches from it once the grant cache hears the grant (at
 once on the process that wrote it, on the others within `acl_watermark_poll_seconds`: see
 [tokens](#tokens)), and a revoked one ends it. The sign-in itself names only the person's
