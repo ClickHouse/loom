@@ -199,7 +199,7 @@ def test_heads() -> None:
     assert _setting("heads", "index_granularity") == "256"
     assert _setting("heads", "min_compress_block_size") == "4096"
     assert _setting("heads", "max_compress_block_size") == "4096"
-    # Its merges write their parts through the inserting member's cache, six at the ceiling.
+    # Its merges write their parts through the writer service's cache, six at the ceiling.
     assert _setting("heads", "merge_max_bytes_to_prewarm_cache") == str(8 * GiB)
     assert _setting("heads", "merge_total_max_bytes_to_prewarm_cache") == str(
         content_migrate.MERGES_AT_CEILING * 8 * GiB

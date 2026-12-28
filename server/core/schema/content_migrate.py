@@ -1,5 +1,5 @@
 """The content shards' schema: the numbered files of `schemas/content_migrations/`, applied
-to each shard's database on its warehouse's inserting member, against that database's own
+to each shard's database on its warehouse's writer service, against that database's own
 `_migrations` ledger (docs/architecture/content-directory.md).
 
 The rules are the journal's (docs/development/migrations.md): additive only, and an applied
@@ -10,10 +10,10 @@ first on a shard where it holds a row (docs/architecture/content-shards.md#the-s
 The runner refuses a self-managed database on more than one host before it makes any
 table, since there sequential consistency covers only quorum inserts
 (docs/architecture/content-shards.md). It fills in `{free_entries_to_lower_merges}` with the
-member's merge pool entries less `MERGES_AT_CEILING`, so that ClickHouse lowers the largest
-merge once fewer entries are free, and on every run sets that figure again on each table
-whose figure differs: ClickHouse checks it against the pool only at CREATE and ALTER, so a
-table keeps the figure of the pool it was made on.
+writer service's merge pool entries less `MERGES_AT_CEILING`, so that ClickHouse lowers the
+largest merge once fewer entries are free, and on every run sets that figure again on each
+table whose figure differs: ClickHouse checks it against the pool only at CREATE and ALTER,
+so a table keeps the figure of the pool it was made on.
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ _LEDGER = (
     "SETTINGS non_replicated_deduplication_window = 1000"
 )
 
-# The member's merge pool: `BackgroundMergesAndMutationsPoolSize` is the task count
+# The writer service's merge pool: `BackgroundMergesAndMutationsPoolSize` is the task count
 # ClickHouse checks a table's `number_of_free_entries_in_pool_to_lower_max_size_of_merge`
 # against, which `system.server_settings` overstates where the server lowered its pool.
 # `cloud_mode` and a `Shared` database engine name ClickHouse Cloud.
@@ -54,7 +54,7 @@ _FIGURES = (
     f"SELECT name, extract(create_table_query, '{_FIGURE} = ([0-9]+)') AS figure "
     "FROM system.tables WHERE database = currentDatabase()"
 )
-# The merges the members' cache headroom holds at the merge ceiling
+# The merges the writer service's cache headroom holds at the merge ceiling
 # (docs/architecture/content-shards.md#settings); the
 # `merge_total_max_bytes_to_prewarm_cache` of `heads` and `vectors` is as many merges at
 # their ceilings, and a new value comes with a migration that alters them all.
@@ -117,9 +117,9 @@ async def set_figure(c: ch.ContentShardClient, free: int) -> list[str]:
 
 
 async def apply(host: str, port: int, database: str, files: list[Path] | None = None) -> list[str]:
-    """Create `database` on the member at `host:port`, set every table's merge figure to the
-    member's pool and apply the files it lacks. A self-managed database on more than one
-    host raises ContentShardReplicated before any table is made. The names applied."""
+    """Create `database` on the writer service at `host:port`, set every table's merge
+    figure to its pool and apply the files it lacks. A self-managed database on more than
+    one host raises ContentShardReplicated before any table is made. The names applied."""
     # The `default` database only for these statements: its client is closed after them.
     admin = ch.ContentShardClient(host, port, "default")
     await admin.connect_once()
@@ -145,7 +145,8 @@ async def apply(host: str, port: int, database: str, files: list[Path] | None = 
 
 
 async def apply_shard(shard_id: int) -> list[str]:
-    """Apply the content migrations to registered shard `shard_id`."""
+    """Apply the content migrations to registered shard `shard_id`, on its warehouse's
+    writer service, which runs the merges the figure bounds."""
     shard = await content_directory.get_shard(shard_id)
     warehouse = await content_directory.get_warehouse(shard.warehouse)
-    return await apply(*content_directory.route(shard, warehouse))
+    return await apply(*content_directory.writer_route(shard, warehouse))

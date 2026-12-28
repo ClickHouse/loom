@@ -1,8 +1,10 @@
 """Content shards of a test's own: databases of the test ClickHouse (LOOM_CH_*) registered
 as shards in the content directory, with the content migrations applied, then closed and
-dropped afterwards. `shards` registers them in the Postgres the process is configured with;
-`own_shards` first gives the test a Postgres database of its own (LOOM_PG_DSN) as the
-cell's."""
+dropped afterwards. The pooled shards' warehouse has a writer and a search service, the
+test ClickHouse under two names (`127.0.0.1` and `localhost`), as a warehouse's services
+share its storage; the dedicated shard's has one service in both roles. `shards` registers
+them in the Postgres the process is configured with; `own_shards` first gives the test a
+Postgres database of its own (LOOM_PG_DSN) as the cell's."""
 
 from __future__ import annotations
 
@@ -31,11 +33,13 @@ from tests.integration._pg_database import own_database
 
 @dataclass(frozen=True)
 class Shards:
-    """The cell's Postgres, two pooled shards (one warehouse) and a dedicated shard of
-    `dedicated_org` (a warehouse of its own)."""
+    """The cell's Postgres, two pooled shards (one warehouse: writer service at `member`,
+    search service at `search`) and a dedicated shard of `dedicated_org` (a warehouse of its
+    own, one service at `member`)."""
 
     dsn: str
     member: str
+    search: str
     pooled: tuple[int, int]
     dedicated: int
     dedicated_org: str
@@ -49,11 +53,17 @@ class Shards:
             await conn.close()
 
 
+def other_name(host: str) -> str:
+    """The test ClickHouse's other local name: `localhost` for `127.0.0.1`, else the IP."""
+    return "localhost" if host == "127.0.0.1" else "127.0.0.1"
+
+
 @contextlib.asynccontextmanager
 async def shards(dsn: str) -> AsyncIterator[Shards]:
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
     content_directory.clear()
     member = f"{settings.ch_host}:{settings.ch_port}"
+    search = f"{other_name(settings.ch_host)}:{settings.ch_port}"
     prefix = f"cd_{uuid.uuid4().hex[:8]}"
     databases = (f"{prefix}_a", f"{prefix}_b", f"{prefix}_c")
     dedicated_org = f"it-cd-dedicated-{uuid.uuid4().hex[:8]}"
@@ -61,8 +71,8 @@ async def shards(dsn: str) -> AsyncIterator[Shards]:
     found = None
     try:
         async with content_directory.writing() as w:
-            await content_directory.register_warehouse(w, f"{prefix}-pooled", member)
-            await content_directory.register_warehouse(w, f"{prefix}-dedicated", member)
+            await content_directory.register_warehouse(w, f"{prefix}-pooled", member, [search])
+            await content_directory.register_warehouse(w, f"{prefix}-dedicated", member, [member])
             for kind, org, warehouse, database in (
                 ("pooled", "", "pooled", databases[0]),
                 ("pooled", "", "pooled", databases[1]),
@@ -76,7 +86,7 @@ async def shards(dsn: str) -> AsyncIterator[Shards]:
         for shard in registered:
             await content_migrate.apply_shard(shard)
         a, b, c = registered
-        found = Shards(dsn, member, (a, b), c, dedicated_org, databases)
+        found = Shards(dsn, member, search, (a, b), c, dedicated_org, databases)
         yield found
     finally:
         if found is not None:
