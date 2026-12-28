@@ -27,6 +27,7 @@ import pytest_asyncio
 
 from server.auth.bearer import verify_bearer_header
 from server.auth.context import set_current_auth
+from server.core import request_work
 from server.core.label_scope import KEPT_PRIVATE_TEXT
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.domain.access_list import AccessList
@@ -245,7 +246,10 @@ async def test_a_labelled_task_reaches_no_notice_and_a_cursor_reads_past_its_eve
     try:
         for who in ("l", "r"):
             set_current_auth(await verify_bearer_header(f"Bearer {w.tokens[who]}"))
-            pages[who] = await read(functools.partial(lines.events_served, w.org))
+            # A request's own work: the check of a labelled line's items marks it, and
+            # admits none where there is none to mark.
+            with request_work.bind(request_work.RequestWork()):
+                pages[who] = await read(functools.partial(lines.events_served, w.org))
     finally:
         set_current_auth(None)
     # The filter of the cursor reads of task.updates and task.watch: l, whom the outcome's
