@@ -5,12 +5,12 @@
 
 - the step's own;
 - org deletion's;
-- a user erasure's delete of the rows the copy left, where the table has one
+- a user erasure's delete of the rows a copy left, for a table it erases
   (`steps_principals.ALIASES_TAG`);
 - the erasure reclaim pass's `APPLY DELETED MASK`, which drops rows a delete already masked
   and changes no row a read sees (`server/erasure/workers/reclaim.py`);
-- the usage rollup's held-bytes count (`usage.held_ch_bytes`), which meters every byte still
-  on disk.
+- the usage rollup's held-bytes count (`usage.held_ch_bytes`), which meters the bytes of
+  each table with an `org` column, frozen rows too.
 
 It reads system.query_log at the end of each run of the suite
 (`conftest._moved_tables_left_alone`), so it covers every path the run drove;
@@ -72,8 +72,8 @@ def statements_after_copy(client: Any, database: str, done: dict[str, datetime])
 
     # The tag of a user erasure's step that deletes the rows a copy left, by copying step.
     erased = {"table_copied:person_aliases": steps_principals.ALIASES_TAG}
-    # Org deletion and the held-bytes count reach every copied table.
-    every_step = [f"worker.{org_delete.WORKER}", f"worker.{usage_cost_rollup.WORKER}"]
+    # Org deletion and the held-bytes count may name any copied table, whatever the step.
+    any_step_tags = [f"worker.{org_delete.WORKER}", f"worker.{usage_cost_rollup.WORKER}"]
     client.command("SYSTEM FLUSH LOGS query_log")
     found = []
     for step in boot.MODE_STEPS:
@@ -84,7 +84,7 @@ def statements_after_copy(client: Any, database: str, done: dict[str, datetime])
             found.append(f"{table}: step {step!r} copies a table ClickHouse does not hold")
             continue
         done_us = int(done[step].timestamp() * 1_000_000)
-        exempt = [f"boot.{step}", *every_step]
+        exempt = [f"boot.{step}", *any_step_tags]
         if step in erased:
             exempt.append(erased[step])
         mask_tag = f"worker.{reclaim.WORKER}"
