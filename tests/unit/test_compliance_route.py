@@ -157,6 +157,7 @@ async def test_another_orgs_admin_is_refused_before_the_lease_is_read(monkeypatc
     assert "running" not in str(refused.value.detail)
     assert world.takes == 0 and world.abandoned == []
     assert world.got.rows == [] and world.got.audit == []
+    assert tenant_pool.current_key() == tenant_pool.OUTSIDE  # a refused caller takes no key
 
 
 async def test_a_fleet_short_of_the_table_refuses_before_the_lease(monkeypatch) -> None:
@@ -334,9 +335,10 @@ async def test_a_pack_sent_whole_is_counted_ok_once_with_the_bytes_sent(monkeypa
 async def test_the_pack_reads_under_the_tenant_key_of_its_org(
     monkeypatch, spec_version: str
 ) -> None:
-    """The route holds no tenant slot and makes the pack's org its tenant key: a page a
-    section is asked for while the body is sent is read under that key, in the request's
-    task and, on an ASGI server before spec 2.4, in the task the response starts for it."""
+    """The route holds no tenant slot and makes the pack's org its tenant key: a section's
+    first page, read before the stream, and a page asked for while the body is sent are
+    read under that key, in the request's task and, on an ASGI server before spec 2.4, in
+    the task the response starts for it."""
     world = World(monkeypatch, ["audit"])
     keys: list[str] = []
 
@@ -365,7 +367,7 @@ async def test_the_pack_reads_under_the_tenant_key_of_its_org(
     finally:
         tenant_pool.set_key(before)  # the handler ran in this case's own task
     assert before == tenant_pool.OUTSIDE and probed == 1
-    assert keys[probed:] == ["acme"]
+    assert keys == ["acme", "acme"]
 
 
 async def test_a_client_that_leaves_mid_stream_leaves_the_export_failed(monkeypatch) -> None:

@@ -409,8 +409,8 @@ async def compliance_pack(
     started = time.monotonic()
     request_id = request_id_from(request.headers.get("X-Request-Id"))
     await admit_org(info, input.org, "export the evidence pack of")
-    # The pack works for one org and holds no tenant slot: its ClickHouse and Postgres units,
-    # the month streams of its body among them, count against that org.
+    # The pack works for one org and holds no tenant slot: its ClickHouse and Postgres
+    # units, the month streams of its body among them, count against that org.
     tenant_pool.set_key(input.org)
     set_current_auth(info)
     bind_request("compliance.pack", request_id)
