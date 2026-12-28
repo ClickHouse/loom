@@ -44,7 +44,7 @@ import {
   type LearningEntry,
   type LearningStatus,
   proposeRevision,
-  type RevisionSuggestion,
+  type RevisionAdvice,
   getMemoryById,
   listAuditLog,
   parseAuditSubject,
@@ -103,6 +103,7 @@ import { focusViewHeading, keyedTarget } from "../../lib/place";
 import { ApiError } from "../../lib/errors";
 import { errorLine } from "../../lib/errorWords";
 import { fmtInt, formatValue, truncate, SENSITIVE_READ_BY_KEY } from "../../lib/format";
+import { canonicalJson } from "../../lib/sourceProfile";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
 import { useNamespaceRoleRead, type HeldRole } from "../../lib/namespaceRole";
 import { PAGE_OP_MIN_ROLE, callReason, canCallPage, needsLine, type GatedNamespaceOp } from "../../lib/callReason";
@@ -489,7 +490,8 @@ const NARROW_TASKS: Partial<Record<QueueTab, string>> = {
   other: NEEDS_NAMESPACE,
   suggestions: LINK_SCOPE,
   proposals: "Decisions need a token that can read the whole namespace.",
-  conflicts: "You can check conflicts in scope. Resolving them needs a token that can read the whole namespace.",
+  conflicts:
+    "You can compare the memories you can see. Suggestions and decisions need a token that can read the whole namespace.",
   duplicates: "Checking duplicate memories needs a token that can read the whole namespace.",
   auto: "The audit history and undo need a token that can read the whole namespace.",
 };
@@ -3148,8 +3150,9 @@ function ConflictsPanel({ wholeNamespace }: { wholeNamespace: boolean }) {
         {wholeNamespace && current.sensitivity !== "high" && !restate && (
           <RevisionHint
             key={JSON.stringify([draftScope, suggestionsAsked, suggestions.has(selectedPair)])}
-            memoryId={current.memory_id}
-            peerId={pair?.memory_id}
+            target={current}
+            peer={pair}
+            refresh={!staleResults && !refreshBesideWarning && (next !== null || !missing) && refreshConflicts}
             multiple={allConflicts}
             automatic={suggestionsAsked && !suggestions.has(selectedPair)}
           />
@@ -3329,30 +3332,74 @@ export function decidedLine(decision: ResolveDecision, a: string, b: string | un
   return others > 1 ? `${a} and ${rest} stand` : `${a} and ${rest} both stand`;
 }
 
+function adviceNotice(
+  hint: RevisionAdvice,
+  target: ConflictRow,
+  peer?: ConflictRow,
+): { message: string; canRefresh: boolean } | null {
+  if (!hint.found)
+    return {
+      message: "This memory is no longer available for comparison. Refresh conflicts to see what remains.",
+      canRefresh: true,
+    };
+  if (!hint.suggestions.length) {
+    if (hint.note && hint.note !== "No changes were applied.") return { message: hint.note, canRefresh: true };
+    return {
+      message:
+        "Loom needs another readable memory to suggest a decision. Leave this conflict open until you can compare the claims.",
+      canRefresh: false,
+    };
+  }
+  // The committed versions can lead the queue. Check what the reviewer can see.
+  if (hint.memories) {
+    for (const row of peer ? [target, peer] : [target]) {
+      const read = hint.memories.find((m) => m.memory_id === row.memory_id);
+      if (
+        !read ||
+        read.pinned !== row.pinned ||
+        read.memory_key !== row.memory_key ||
+        canonicalJson(read.value) !== canonicalJson(row.value)
+      ) {
+        return {
+          message: "This comparison changed since it was loaded. Refresh conflicts before deciding.",
+          canRefresh: true,
+        };
+      }
+    }
+  }
+  return null;
+}
+
 /** A rule-based suggestion for the same decision the buttons offer. */
 function RevisionHint({
-  memoryId,
-  peerId,
+  target,
+  peer,
   automatic,
   multiple,
+  refresh,
 }: {
-  memoryId: string;
-  peerId?: string;
+  target: ConflictRow;
+  peer?: ConflictRow;
   automatic: boolean;
   multiple: boolean;
+  refresh: ReactNode;
 }) {
   const identity = useIdentity();
-  // null until asked; `gone` when the conflict is no longer open.
-  const [hint, setHint] = useState<RevisionSuggestion[] | "gone" | null>(null);
+  const [hint, setHint] = useState<RevisionAdvice | null>(null);
+  const notice = hint && adviceNotice(hint, target, peer);
   const mounted = useMounted();
   const [busy, setBusy] = useState(false);
   const region = useRef<HTMLDivElement>(null);
   const ask = async (manual = true) => {
     setBusy(true);
     try {
-      const r = await proposeRevision({ org: identity.org, namespace: identity.namespace }, memoryId, peerId);
+      const r = await proposeRevision(
+        { org: identity.org, namespace: identity.namespace },
+        target.memory_id,
+        peer?.memory_id,
+      );
       if (!mounted.current) return;
-      setHint(r.found ? r.suggestions : "gone");
+      setHint(r);
       // The link that had focus is gone; the answer takes it.
       if (manual) region.current?.focus();
     } catch (e) {
@@ -3373,12 +3420,9 @@ function RevisionHint({
       )}
       {/* Mounted empty, so the answer is announced when it fills in. */}
       <div ref={region} role="status" aria-label="Suggested decision" tabIndex={-1} className="outline-none">
-        {hint === "gone" && "This conflict is no longer open."}
-        {Array.isArray(hint) &&
-          hint.length === 0 &&
-          "Loom needs another readable memory to suggest a decision. Leave this conflict open until you can compare the claims."}
-        {Array.isArray(hint) &&
-          hint.map((s) =>
+        {notice && <p>{notice.message}</p>}
+        {!notice &&
+          hint?.suggestions.map((s) =>
             s.decision === "allow" ? (
               <p key={s.decision}>
                 <strong>Can these claims coexist?</strong> Different keys can still describe the same fact. Check which
@@ -3399,6 +3443,7 @@ function RevisionHint({
             ),
           )}
       </div>
+      {notice?.canRefresh && refresh}
     </div>
   );
 }

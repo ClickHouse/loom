@@ -444,6 +444,7 @@
 0d1c64844895	SELECT namespace, slot, value, detail, JSONExtractString(detail, ?) AS model, JSONExtractUInt(detail, ?) AS total, written_at FROM loom.other_vector_state FINAL WHERE org = {org:String}
 0d1fe0fe5111	SELECT memory_key, memory_type, if({full_values:UInt8}, value, substring(value, ?, if((memory_type = ? OR hasAny(tags, [?, ?])), {whole_bytes:UInt32}, ?))) AS value, tags, confidence, pinned, CAST(sta
 0d246c11c6a8	SELECT * EXCEPT (distance) FROM ( SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, cosineDistance(e.embedding, {qv:Array(Float32)}) AS distance, ?
+0d2866bd0880	SELECT toString(memory_id) AS mid, memory_key, value, pinned, created_at, status, requires_review, conflict_with FROM loom.memory FINAL WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND me
 0d31d1493bc2	SELECT memory_key, memory_type, content_excerpt, ? - cosineDistance(embedding, {qv:Array(Float32)}) AS similarity, toString(coalesce(temporal_anchor, toDateTime(?))) AS temporal_anchor, temporal_confi
 0d44e58e3902	SELECT count() AS n FROM loom.document_parses WHERE org = {org:String} AND namespace = {ns:String} AND NOT ((namespace, source_uri) IN ( SELECT namespace, source_uri FROM loom.documents FINAL ARRAY JO
 0d518acd585e	WITH (SELECT (toFloat64(count()), sumMap(arrayFilter(s -> has({stems:Array(String)}, s), arrayDistinct(arrayMap( t -> stem(t, ?), splitByChar(?, translate(lower(memory_key), ?, ?))))) AS ks, arrayResi
@@ -3026,6 +3027,7 @@
 5c517fc69f55	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 5c54b42a12ac	SELECT count() AS n FROM loom.categories FINAL WHERE org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String} AND tombstoned_at IS NULL AND embedding_dim = {dim:UInt16} AND
 5c55c6805a64	SELECT * FROM loom.document_marks FINAL WHERE org = {org:String} AND (namespace, source_uri) IN {docs:Array(Tuple(String, String))} AND cause = ? AND arrayExists(n -> position(parts, n) > ?, {needles:
+5c72eb1d2a9b	SELECT toString(memory_id) AS mid, memory_key, value, pinned, created_at, status, requires_review, conflict_with FROM loom.memory FINAL WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND me
 5c7c299668a0	SELECT thread_id, msg_id, any(role) AS role, argMax(substringUTF8(content, ?, {listed:UInt32}), ts) AS content, max(c.saved_at) AS saved_at FROM loom.conversations AS c WHERE org = {org:String} AND (n
 5c910ee0eb70	SELECT count() AS n FROM loom.label_removals WHERE org = {org:String} AND namespace = {ns:String}
 5ca914042d71	SELECT * EXCEPT (distance) FROM ( SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, cosineDistance(e.embedding, {qv:Array(Float32)}) AS distance, ?

@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from server.core import label_scope, pg, pg_registry
+from server.core import ch_params, label_scope, pg, pg_registry
 from server.core.ch import decision_reads, sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.label_scope import LabelScope
@@ -396,6 +396,50 @@ async def lookup_target(
         params=params,
     )
     return None if r is None else ConflictTarget.from_row(r)
+
+
+async def revision_rows(
+    org: str,
+    namespace: str,
+    memory_id: str,
+    *,
+    peer_id: str | None,
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The target first, then its visible peers, newest first."""
+    if pg.enabled():
+        heads = await pg_memory.revision_heads(
+            org, namespace, memory_id, peer_id=peer_id, scope=scope
+        )
+        return [dict(h, mid=str(h["memory_id"])) for h in heads]
+
+    ch = ch or _default_client()
+    target = await lookup_target(org, namespace, memory_id, ch=ch)
+    if target is None:
+        return []
+    peers = [p for p in target.conflict_with if not peer_id or p == peer_id]
+    wanted, ids = ch_params.one_of("memory_id", [memory_id, *peers], "ids", of="UUID")
+    params: dict[str, Any] = {"org": org, "target": memory_id, **ids}
+    names = await label_scope.where(params, org=org, targets=[namespace])
+    in_scope = scope_and(scope, params)
+    return await ch.query_all(
+        f"""
+        -- Naming the alias memory_id would shadow the UUID column in the filter.
+        SELECT toString(memory_id) AS mid, memory_key, value,
+               pinned, created_at, status, requires_review, conflict_with
+        FROM loom.memory FINAL
+        WHERE org = {{org:String}}
+          AND {names}
+          AND {wanted}
+          AND tombstoned_at IS NULL
+          -- A high value is readable by key only, not as a revision suggestion.
+          AND sensitivity != 'high'
+          {in_scope}
+        ORDER BY memory_id = {{target:UUID}} DESC, created_at DESC
+        """,
+        params=params,
+    )
 
 
 async def settle(
