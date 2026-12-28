@@ -95,6 +95,11 @@ class Answer:
     # The server says the same request can succeed later, whatever the status.
     retryable: bool = False
 
+    @property
+    def refused_for_now(self) -> bool:
+        """Whether to send the call again. A 500 is a failure, not a refusal."""
+        return self.status in (0, 429, 502, 503, 504) or self.retryable
+
     def __str__(self) -> str:
         said = f"{self.status} {self.code}"
         return f"{said} ({self.error})" if self.error else said
@@ -713,19 +718,22 @@ class Workload:
         return e
 
     async def _request(self, e: Erasure, body: Mapping[str, Any], server: str | None) -> None:
-        """Send the request until erasure.list names its saga; the cut is the last send's. One
-        no server took (a busy server answers 503 before the saga's row exists, one that could
-        not read the caller's reach a retryable 403, a dead one makes no connection) is sent
-        again once the list answers without the row, and one whose answer was lost once the list
-        has gone on without it for LOST_S. A request refused for good, or that no server took
-        within TAKEN_S, leaves `e` refused."""
+        """Send the request until erasure.list names its saga; the cut is the send that saga
+        answers. One no server took (a busy server answers 503 before the saga's row exists,
+        one that could not read the caller's reach a retryable 403, a dead one makes no
+        connection) is sent again once the list answers without the row, and one whose answer
+        was lost once the list has gone on without it for LOST_S. A request refused for good,
+        or that no server took within TAKEN_S, leaves `e` refused."""
         end = time.monotonic() + TAKEN_S
         lost = False
+        sent: list[float] = []
         while True:
             e.t_send = time.time()
+            sent.append(e.t_send)
             a = await self.client.call(self.url(server), "erasure.request", body, org=e.org)
             if 200 <= a.status < 300:
                 self._seen(e, a.body)
+                self._cut(e, sent)
                 return
             self.ledger.other.append(
                 {"op": "erasure.request", "org": e.org, "id": e.id, "answer": str(a)}
@@ -748,10 +756,19 @@ class Workload:
                 row = await self.listed(e, server)
                 if row:
                     self._registered(e, row)
+                    self._cut(e, sent)
                     return
             if final or time.monotonic() > end:
                 break
         e.state, e.failure_reason = "refused", str(a)
+
+    @staticmethod
+    def _cut(e: Erasure, sent: list[float]) -> None:
+        """The saga can be an earlier send's, whose answer was lost: a write answered after its
+        delete and before the last send is not the saga's to remove."""
+        if e.accepted is not None:
+            # `accepted` is a whole second, rounded down.
+            e.t_send = max((t for t in sent if t < e.accepted + 1.0), default=sent[0])
 
     async def _speaker_body(self, org: str, e: Erasure) -> dict[str, Any]:
         namespace = schedule.NAMESPACES[0]
@@ -761,7 +778,7 @@ class Workload:
             a = await self.client.call(self.url(), "erasure.speaker_preview", request, org=org)
             if 200 <= a.status < 300:
                 break
-            if (a.status not in (0, 429, 503) and not a.retryable) or time.monotonic() > end:
+            if not a.refused_for_now or time.monotonic() > end:
                 raise RuntimeError(f"erasure.speaker_preview answered {a}")
             await asyncio.sleep(2.0)
         body = speaker_request_from_preview(
@@ -1047,8 +1064,7 @@ class Workload:
         while True:
             a = await send()
             assert a is not None, "the preload runs before any erasure"
-            refused = a.status in (0, 429) or a.status >= 500 or a.retryable
-            if a.committed or not refused:
+            if a.committed or not a.refused_for_now:
                 return a
             if time.monotonic() > end:
                 raise RuntimeError(f"the preload was refused for {RESEND_S:.0f} s: {a}")
@@ -1246,10 +1262,10 @@ class Workload:
         of the row, so it fails the run."""
         end = time.monotonic() + RESEND_S
         a = await call()
-        while (a.status in (0, 429, 502, 503, 504) or a.retryable) and time.monotonic() <= end:
+        while a.refused_for_now and time.monotonic() <= end:
             await asyncio.sleep(2.0)
             a = await call()
-        if a.status in (0, 401, 403, 429) or a.status >= 500 or a.retryable:
+        if a.refused_for_now or a.status in (401, 403) or a.status >= 500:
             raise RuntimeError(f"a read after the quiesce was not answered: {a}")
         return a
 

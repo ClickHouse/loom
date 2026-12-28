@@ -13,7 +13,7 @@ import sys
 import time
 from collections.abc import Collection
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -290,6 +290,8 @@ async def test_a_request_refused_for_good_after_a_lost_answer_may_have_a_saga(
     """The first send's row can come after the second send, which the server then refuses
     for what the first saga did. With no row the refusal stands, and nothing is sent again."""
     load = Workload(7, {"A": "http://a"}, tmp_path)
+    clock = ManualClock()
+    monkeypatch.setattr(time, "monotonic", clock.monotonic)
     sends = [lost, Answer(409, None, "PREVIEW_STALE")]
     done = {"erasure_id": "e-1", "status": "completed"}
 
@@ -300,11 +302,52 @@ async def test_a_request_refused_for_good_after_a_lost_answer_may_have_a_saga(
         return Answer(200, {"results": rows, **done})
 
     monkeypatch.setattr(load.client, "call", call)
-    with idle_time(asyncio.get_running_loop(), ManualClock()):
+    with idle_time(asyncio.get_running_loop(), clock):
         e = await load.erase("user_id", "fg-a", "u-1")
     await load.client.close()
     assert not sends
     assert (e.state, e.ref) == (("completed", "e-1") if registered else ("refused", ""))
+
+
+@pytest.mark.parametrize(("took", "cut"), [(3.4, 0.0), (20.6, 20.5), (0.0, 0.0)])
+@pytest.mark.parametrize("answered", [True, False])
+async def test_the_cut_is_the_send_the_saga_answers(
+    took: float, cut: float, answered: bool, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A write between the first send's saga and a second send may survive it, so a later cut
+    would report it. The server's time of the saga is rounded down to a second."""
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    clock = ManualClock()
+    monkeypatch.setattr(time, "monotonic", clock.monotonic)
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    now = 0.0
+    sends = 0
+    saga = {
+        "erasure_id": "e-1",
+        "status": "completed",
+        "requested_at": (start + timedelta(seconds=int(took))).isoformat(),
+    }
+    monkeypatch.setattr(time, "time", lambda: start.timestamp() + now)
+
+    async def call(_url: str, op: str, _body: Any, **_: Any) -> Answer:
+        nonlocal now, sends
+        if op == "erasure.list":
+            rows = [{**saga, "reference": "fg-1"}] if sends == 2 else []
+            return Answer(200, {"results": rows})
+        if op != "erasure.request":
+            return Answer(200, saga)
+        sends += 1
+        now = 20.5
+        if sends == 2 and answered:
+            return Answer(200, saga)
+        return Answer(0, None, "CONNECTION", unknown=True)
+
+    monkeypatch.setattr(load.client, "call", call)
+    with idle_time(asyncio.get_running_loop(), clock):
+        e = await load.erase("user_id", "fg-a", "u-1")
+    await load.client.close()
+    assert sends == 2
+    assert e.t_send == start.timestamp() + cut
 
 
 @_REFUSALS
