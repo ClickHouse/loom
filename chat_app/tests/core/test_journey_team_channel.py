@@ -4,10 +4,12 @@ The chat app answers in a team's private conversation under the team's group whi
 member is in it, and in a public conversation, or once a member outside the group joins,
 under the open principal; what the audience left out is told to the asker alone. A bot
 built from the migration guide's example (`sdk/python/examples/migrate_agent_framework.py`)
-does the same. The chat route answers with the stream fixtures, once with the text of an
-answer read without the audience, which names the document only the asker reads; every
-other Loom answer is a journey fixture `{op, answer}`, which
-`tests/unit/test_assistant_journey_fixtures.py` holds to its op's output model.
+does the same. The chat route answers with the stream fixtures: once citing a drive file
+that Loom admits under the team's group, since every member and the accountable person of
+the app's binding read it, and once with the text of an answer read without the audience,
+which names the document only the asker reads. Every other Loom answer is a journey fixture
+`{op, answer}`, which `tests/unit/test_assistant_journey_fixtures.py` holds to its op's
+output model.
 """
 
 from __future__ import annotations
@@ -55,6 +57,44 @@ RESTRICTED = ("Board renewal draft", "docs/board-renewal.md")
 UNSCOPED = f"The renewal plan is due Friday, as the {RESTRICTED[0]} ({RESTRICTED[1]}) says."
 # Neither a citation number nor a part of a source's date in the answer posted.
 WITHHELD = 4
+# A drive source's file Loom admits under the team's group: every member of the team and
+# the binding's accountable person read it. The file one member cannot read is
+# `WITHHELD_FILE`, which Loom leaves out of the team's answer.
+ADMITTED: dict[str, Any] = {
+    "anchor": "",
+    "authority": "",
+    "complete": False,
+    "created_at": "",
+    "date": "2026-03-02T10:00:00+00:00",
+    "date_kind": "modified",
+    "decision": None,
+    "discussion": "",
+    "doc_sets": [],
+    "fetched_at": None,
+    "kind": "doc",
+    "link": "https://drive.example.com/file/release-plan",
+    "modified_at": "2026-03-02T10:00:00+00:00",
+    "namespace": "team-docs",
+    "operation": "",
+    "operation_title": "",
+    "origin": None,
+    "parameter_digest": "",
+    "reason": "",
+    "ref": "drive/release-plan",
+    "row_count": None,
+    "snippet": "The release plan is due Friday.",
+    "source": "drive",
+    "source_kind": "gdrive",
+    "sql_digest": "",
+    "status": "",
+    "synced_at": "2026-03-02T10:05:00+00:00",
+    "tags": [],
+    "text": "[doc:drive/release-plan \u00a7 Plan]",
+    "title": "Team release plan",
+    "topic": "",
+    "verified": True,
+}
+WITHHELD_FILE = ("Compensation review", "drive/compensation-review")
 
 
 def journey(name: str) -> dict[str, Any]:
@@ -196,6 +236,25 @@ async def test_a_team_channel_answer_never_shows_what_only_the_member_reads(
         ]
         assert "Deploy handbook" in platform.posts[start].text
 
+        # 4b. A drive source of the namespace enrols the app under the team's group: Loom
+        # serves under the group the file every member and the binding's accountable person
+        # read, and withholds the one a member cannot read. The thread gets the first; the
+        # second is in no post, and only the asker hears that something was left out.
+        fake_loom.echo = {"citations": [ADMITTED]}
+        fake_loom.answers[QUESTION] = f"The release plan is due Friday {ADMITTED['text']}."
+        start = len(platform.posts)
+        done = await mention(PRIVATE, "m2b")
+        assert (done.state, done.delivery) == ("posted", "thread")
+        assert fake_loom.options[-1]["audience"] == TEAM
+        thread = Target(PRIVATE, "m2b")
+        assert placed(platform)[start:] == [
+            ("answer", thread, ""),
+            ("withheld_for_audience", thread, "member-1"),
+        ]
+        assert ADMITTED["title"] in platform.posts[start].text
+        fake_loom.echo = {}
+        del fake_loom.answers[QUESTION]
+
         # 5. An answer that does not echo the team's audience, read as a server that
         # ignored it reads, for the asker alone, names what only the asker reads: it is
         # never posted.
@@ -286,7 +345,7 @@ async def test_a_team_channel_answer_never_shows_what_only_the_member_reads(
     summaries = {stream_coverage(fake_loom, {})["summary"], search["summary"]}
     for texts, count in surfaces:
         for text in texts:
-            assert not any(held in text for held in (*RESTRICTED, *summaries)), text
+            assert not any(held in text for held in (*RESTRICTED, *WITHHELD_FILE, *summaries)), text
             for request_id in request_ids:
                 text = text.replace(request_id, "")
             assert count not in digit_runs(text), text

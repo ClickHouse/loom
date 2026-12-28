@@ -22,6 +22,7 @@ An observed source's copy is judged by the person's own presenter row
 (`access_explain.presenter_code`) and the presenter set its list names; where the source
 stores no copy because the person's current listing alone holds the item and they did not
 opt in (`observed.held_back`), the answer says so. With `audience`, the principal is a bot
+whose read the audience cuts to the namespaces the group reads (`reach.audience_reads`),
 and each copy is judged as its read under that group audience admits it
 (`audience_admission.bind`, `people_admitted`): the codes say which binding condition
 fails, or that the list leaves out a member or an accountable person, never whom."""
@@ -227,6 +228,9 @@ async def _explain(
         return KnowledgeAccessExplainOutput(reads=False, codes=["identity_ambiguous"])
     admitted = await _admitted(org, namespace, person, every_source=every_source)
     codes: set[AccessCode] = {admitted or "no_namespace_grant"}
+    reaches = read is None or await _audience_reaches(org, namespace, read)
+    if not reaches:
+        codes.add("audience_no_namespace_grant")
     if withheld:
         codes.add("copy_withheld")
     if person.named and _held_back_for(person.reader, unstored):
@@ -248,9 +252,19 @@ async def _explain(
         listed |= reads
         codes.update(why)
     return KnowledgeAccessExplainOutput(
-        reads=admitted is not None and (own or listed),
+        reads=admitted is not None and reaches and (own or listed),
         codes=sorted(codes, key=ACCESS_CODES.index),
     )
+
+
+async def _audience_reaches(
+    org: str, namespace: str, read: audience_admission.AudienceRead
+) -> bool:
+    """Whether the group audience of `read` reads `namespace`, as a read under it is cut
+    to the namespaces it reads (`reach.audience_reads`). A directory that cannot be read
+    raises."""
+    audience = reach.parse_audience(read.group, field="audience")
+    return namespace in await reach.audience_reads(org, [namespace], audience)
 
 
 def _stopped(row: dict[str, Any]) -> bool:
@@ -557,12 +571,13 @@ async def _admission_judged(
     }
     bounds: dict[Pair, audience_admission.Bound] = {}
     evidence: dict[Pair, _Evidence] = {}
+    reads = audience_admission.BindReads()
     for key, copy in {c.key: c for c in held}.items():
         source = await _bound_source(org, copy.source)
         bounds[key] = (
             audience_admission.Bound(code="audience_unbound")
             if source is None
-            else await audience_admission.bind(source, copy.mirror, read)
+            else await audience_admission.bind(source, copy.mirror, read, reads)
         )
         if not copy.observed:
             evidence[key] = await _evidence(org, copy)

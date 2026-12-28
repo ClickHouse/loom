@@ -31,7 +31,7 @@ from server.knowledge.domain.access_list import AccessList, named_only, to_json
 from server.knowledge.domain.audience_admission import Binding, Enrolment
 from server.knowledge.domain.slack import channel_entry
 from server.knowledge.domain.sources import KnowledgeSource
-from server.memory.app import read_receipts, run_reads
+from server.memory.app import labels, read_receipts, run_reads
 from server.memory.domain.read_receipts import DOCUMENT, Item, Noted
 
 ORG, NS = "acme", "team"
@@ -132,6 +132,8 @@ class _Evidence:
     read_at: datetime = AT - timedelta(minutes=5)
     conversation: tuple[frozenset[str], datetime] | None = (frozenset({BO, CY}), AT)
     inactive: frozenset[str] = frozenset()
+    # Each conversation and each set of people read, in order.
+    asked: list[Any] = dataclasses.field(default_factory=list)
 
 
 @pytest.fixture
@@ -144,14 +146,19 @@ def evidence(monkeypatch: pytest.MonkeyPatch) -> _Evidence:
 
     async def conversation_members(src: Any, conversation: str) -> Any:
         assert conversation == "C0ENG"
+        held.asked.append(conversation)
         return held.conversation
 
-    async def inactive_people(org: str, handles: Any) -> frozenset[str]:
-        return frozenset(set(handles) & held.inactive)
+    async def active_people(org: str, handles: Any) -> dict[str, Any]:
+        held.asked.append(sorted(handles))
+        return {
+            h: None if h in held.inactive else ReaderIdentity(h, frozenset({h}), frozenset())
+            for h in handles
+        }
 
     monkeypatch.setattr(app, "_groups", groups)
     monkeypatch.setattr(app, "conversation_members", conversation_members)
-    monkeypatch.setattr(app, "inactive_people", inactive_people)
+    monkeypatch.setattr(app, "active_people", active_people)
     monkeypatch.setattr(source_access, "now", lambda: AT)
     return held
 
@@ -210,6 +217,60 @@ async def test_every_binding_of_the_bot_and_group_must_hold(evidence: _Evidence)
     assert bound.code == "accountable_person_inactive"
 
 
+async def test_a_requests_sources_read_a_shared_conversation_and_person_once(
+    evidence: _Evidence,
+) -> None:
+    """Fails when each source a request binds reads again the conversation and the
+    accountable person an earlier source of the same collection read."""
+    reads = app.BindReads()
+    for _ in range(2):
+        assert (await app.bind(_source(), MIRROR, READ, reads)).code is None
+    assert evidence.asked == ["C0ENG", [ANN]]
+    evidence.inactive = frozenset({ANN})
+    # A request of its own reads them again.
+    assert (await app.bind(_source(), MIRROR, READ)).code == "accountable_person_inactive"
+
+
+async def test_an_observed_bound_reads_only_its_peoples_presenter_rows(
+    evidence: _Evidence, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an observed source's bound reads every presenter row of the source, or
+    counts a person whose listing is not fresh as presenting."""
+    asked: list[list[str]] = []
+    fresh, old = AT - timedelta(minutes=1), AT - timedelta(days=30)
+
+    async def resolve_readers(org: str, subjects: Any, **_: Any) -> dict[str, Any]:
+        return {s: ReaderIdentity(s, frozenset({s}), frozenset()) for s in subjects}
+
+    async def people_rows(org: str, source_id: str, persons: Any) -> list[Any]:
+        asked.append(sorted(persons))
+        ended = {ANN: fresh, BO: fresh, CY: old}
+        return [
+            dataclasses.replace(
+                app.presenter_store.presenter_row(
+                    ORG,
+                    NS,
+                    source_id,
+                    p,
+                    connection_id="c",
+                    consented_at=AT,
+                    notice_version=1,
+                    version=1,
+                ),
+                complete_pass="pass-1",
+                last_complete_listing_at=at,
+            )
+            for p, at in ended.items()
+            if p in persons
+        ]
+
+    monkeypatch.setattr(reader_identity, "resolve_readers", resolve_readers)
+    monkeypatch.setattr(app.presenter_store, "people_rows", people_rows)
+    bound = await app.bind(_source(access=domain.OBSERVED_ACCESS), MIRROR, READ)
+    assert asked == [[ANN, BO, CY]]
+    assert bound.code is None and bound.presenting == frozenset({ANN, BO})
+
+
 # ------------------------------------------------------------------ the conversation
 
 
@@ -217,9 +278,10 @@ async def test_every_binding_of_the_bot_and_group_must_hold(evidence: _Evidence)
 def chat(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """A chat source of the collection that mirrors private channels, holding C0ENG with
     its members read a minute ago, and the lists its copies of C0ENG hold."""
+    read_at = (AT - timedelta(minutes=1)).isoformat()
     held: dict[str, Any] = {
         "entry": channel_entry(acl_state="ok")
-        | {"members_read_at": (AT - timedelta(minutes=1)).isoformat()},
+        | {"members_read_at": read_at, "members_identified_at": read_at},
         "lists": [to_json(AccessList(emails=(BO, CY)))],
         "mode": "shared",
     }
@@ -269,7 +331,13 @@ async def test_a_conversations_members_are_its_copies_listed_addresses(
         {"entry": {"acl_state": "unread"}},
         {"entry": {"members_read_at": (AT - timedelta(days=30)).isoformat()}},
         {"entry": {"status": "channel_public"}},
+        # The last read left a member unidentified, whom no list names, or an older
+        # build's read said nothing of it.
+        {"entry": {"members_identified_at": ""}},
+        {"entry": {"members_read_at": AT.isoformat()}},
         {"lists": []},
+        # More lists, or more rows, than one read takes.
+        {"lists": None},
         {"lists": [to_json(AccessList(emails=(BO,), domains=("example.com",)))]},
         {"lists": [to_json(AccessList(anyone=True))]},
     ],
@@ -419,7 +487,11 @@ def test_an_admitted_copys_receipt_records_the_member_digest() -> None:
     assert read_receipts._with_admission([(copy, noted)], {}) == [(copy, noted)]
 
 
-def test_a_read_under_a_narrowing_audience_names_no_reading_person() -> None:
+def test_a_bots_read_under_a_group_audience_names_no_reading_person() -> None:
+    """Fails when an item entry of a bot's read under a group audience names the person
+    the bot acts for, whose own read it is not; or when that changes whom the request
+    reads as anywhere else: the person still holds their kept lines and their writes'
+    own scope under any audience."""
     auth = AuthInfo(
         subject="sa:desk-bot",
         org=ORG,
@@ -428,8 +500,16 @@ def test_a_read_under_a_narrowing_audience_names_no_reading_person() -> None:
         session_id="",
         is_service_account=True,
     )
+    with _bound_reach(mode="delegated", person="cy"):
+        assert run_reads.item_reader(auth) == ""
+        assert run_reads.person_read_as(auth) == "cy"
+        assert labels._held_by(auth, "cy")
     with _bound_reach(mode="attribution", person="cy"):
-        assert run_reads.person_read_as(auth) == ""
+        assert run_reads.item_reader(auth) == run_reads.person_read_as(auth) == ""
+    person = Audience("user", name="dee", sent="user:dee")
+    with _bound_reach(mode="delegated", person="cy", audience=person):
+        assert run_reads.item_reader(auth) == "cy"
+        assert labels._held_by(auth, "cy")
 
 
 # ------------------------------------------------------------------ the worklist
@@ -513,8 +593,10 @@ def prepared(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def latest_source(org: str, namespace: str, name: str) -> KnowledgeSource:
         return _source()
 
-    async def bind(src: Any, mirror: str, read: Any) -> app.Bound:
-        assert read == READ
+    async def bind(src: Any, mirror: str, read: Any, reads: Any) -> app.Bound:
+        assert read == READ and isinstance(reads, app.BindReads)
+        # The bindings read their accountable people's identities, active or not.
+        reads.people[ANN] = ReaderIdentity(ANN, frozenset({ANN}), frozenset({"example.com"}))
         return BOUND if held["code"] is None else app.Bound(code=held["code"])
 
     bot = AuthInfo(
@@ -548,6 +630,12 @@ async def test_a_bots_plan_under_a_group_audience_reads_only_the_sources_that_bi
     assert plan.sources == {(MIRROR, SOURCE): NS} and plan.bot is None
     # A withheld copy is never counted for the audience.
     assert not plan.keeps_stale and not plan.counts_left_out
+    # Search and listing find the copies by the accountable person's keys: every copy the
+    # plan admits admits them, and one that names people by email alone is not dropped as
+    # open to no one.
+    assert plan.audience_identities.keys() == {ANN}
+    keys = plan.discovery_keys()
+    assert {"anyone", "owner", "group", "e:" + ANN, "d:example.com"} <= set(keys)
 
 
 async def test_a_source_whose_bindings_fail_joins_no_plan(prepared: dict[str, Any]) -> None:
@@ -556,6 +644,7 @@ async def test_a_source_whose_bindings_fail_joins_no_plan(prepared: dict[str, An
         plan = await source_access.prepare(ORG, [NS])
     assert plan.sources == {}
     assert plan.admission == {(MIRROR, SOURCE): app.Bound(code="conversation_unverified")}
+    assert plan.audience_identities == {} and plan.discovery_keys() == ["anyone"]
 
 
 async def test_a_person_or_an_unbound_bot_under_a_group_audience_reads_no_copy(

@@ -24,9 +24,11 @@ from server.knowledge.store.pg_documents import decode_row
 from server.knowledge.store.source_documents import COPY_SOURCE_SQL, MIRROR_COPY_SQL
 from server.settings import settings
 
-# not a setting: the distinct lists one conversation's copies may hold mid-turn, past which
-# the conversation's members read as unknown
+# not a setting: the distinct lists one conversation's copies may hold mid-turn, and the
+# rows of loom.documents one read of them takes, past which the conversation's members
+# read as unknown
 CONVERSATION_LISTS_MAX = 2
+CONVERSATION_ROWS_MAX = 200_000
 
 # Content and arbitrary metadata are read only after admission, at the checked version.
 _METADATA = (
@@ -395,29 +397,42 @@ async def distinct_lists(
 
 async def conversation_lists(
     org: str, mirror: str, source_id: str, prefix: str, *, ch: _CHClient | None = None
-) -> list[str]:
+) -> list[str] | None:
     """The distinct stored access lists (`access_json`) of a chat source's live copies of
     one conversation in `mirror`: those whose address starts with `prefix`, the
     conversation's (`slack.channel_prefix`). A sync writes every copy of a conversation
     under its one member list, so a turn that rewrote them answers one; [] when the
-    mirror holds none. One decision statement on the key's prefix, for the read-time
-    check of a binding's conversation: the list never leaves the private work it is read
-    in."""
-    with decision_reads():
-        rows = await (ch or _default_client()).query_all(
-            "SELECT DISTINCT access_json FROM loom.documents FINAL WHERE org = {org:String} "
-            "AND namespace = {mirror:String} AND startsWith(source_uri, {prefix:String}) "
-            f"AND superseded_at IS NULL AND {MIRROR_COPY_SQL} "
-            f"AND {COPY_SOURCE_SQL} = {{source:String}} LIMIT {{limit:UInt32}}",
-            params={
-                "org": org,
-                "mirror": mirror,
-                "prefix": prefix,
-                "source": source_id,
-                "limit": CONVERSATION_LISTS_MAX + 1,
-            },
-        )
-    return [str(r["access_json"]) for r in rows]
+    mirror holds none. None when they hold more than CONVERSATION_LISTS_MAX, or the
+    conversation's key range more than CONVERSATION_ROWS_MAX rows, which ClickHouse
+    refuses from the parts' index before it reads. One decision statement on the key's
+    prefix, for the read-time check of a binding's conversation: the list never leaves
+    the private work it is read in."""
+    try:
+        with decision_reads():
+            rows = await (ch or _default_client()).query_all(
+                "SELECT DISTINCT access_json FROM loom.documents FINAL "
+                "WHERE org = {org:String} AND namespace = {mirror:String} "
+                "AND startsWith(source_uri, {prefix:String}) "
+                f"AND superseded_at IS NULL AND {MIRROR_COPY_SQL} "
+                f"AND {COPY_SOURCE_SQL} = {{source:String}} LIMIT {{limit:UInt32}}",
+                params={
+                    "org": org,
+                    "mirror": mirror,
+                    "prefix": prefix,
+                    "source": source_id,
+                    "limit": CONVERSATION_LISTS_MAX + 1,
+                },
+                settings={
+                    "max_rows_to_read": CONVERSATION_ROWS_MAX,
+                    "read_overflow_mode": "throw",
+                },
+            )
+    except DatabaseError as e:
+        if error_code(e) != TOO_MANY_ROWS_CODE:
+            raise
+        return None
+    lists = [str(r["access_json"]) for r in rows]
+    return None if len(lists) > CONVERSATION_LISTS_MAX else lists
 
 
 async def count_named(

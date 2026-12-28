@@ -86,8 +86,11 @@ AccessCode = Literal[
     # org-wide or link-shared copy, of a source that does not set `discover_org_wide`, whose
     # owner, email and group entries do not name them. A fetch by its address serves it.
     "not_discoverable",
-    # The codes below explain a bot's read under a group audience. No binding of the
-    # copy's source names the bot and that group.
+    # The codes below explain a bot's read under a group audience. No grant gives the
+    # group viewer on the namespace, there or above, so a read under it is cut from the
+    # namespace whatever the bot's own grant.
+    "audience_no_namespace_grant",
+    # No binding of the copy's source names the bot and that group.
     "audience_unbound",
     # The group resolves to more members than a binding admits
     # (`knowledge_audience_admission_max_members`).
@@ -97,8 +100,8 @@ AccessCode = Literal[
     "audience_too_small",
     # The group's membership was not read within the source's bound.
     "audience_stale",
-    # A binding's conversation has no member list synced within the bound, and the binding
-    # is not host-enforced.
+    # A binding's conversation has no member list synced within the bound that identifies
+    # every member, and the binding is not host-enforced.
     "conversation_unverified",
     # A binding's conversation's synced member list holds someone outside the group.
     "conversation_member_outside_group",

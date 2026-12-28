@@ -252,7 +252,11 @@ async def test_a_new_context_records_the_item_again(
 ) -> None:
     await _record(_bot(), _served(DOC))
     bound = SimpleNamespace(
-        mode="own", person="", audience=SimpleNamespace(wire=lambda: "g1"), narrowed=True
+        mode="own",
+        person="",
+        bot="",
+        audience=SimpleNamespace(wire=lambda: "g1", kind="group"),
+        narrowed=True,
     )
     monkeypatch.setattr(run_reads.reach, "current", lambda: bound)
     await _record(_bot(), _served(DOC))

@@ -399,6 +399,8 @@ async def _presenters(ch: RecordingCH, _c: dict[str, Any]) -> None:
     await sources.active_with_access(ORG, "observed", ch=ch)
     await presenters.own_rows(ORG, [_SOURCE], ["reader@example.com"], ch=ch)
     await presenters.joined_count(ORG, _SOURCE, besides="reader@example.com", ch=ch)
+    # A bot's read under a group audience: the presenter rows of the group's members.
+    await presenters.people_rows(ORG, _SOURCE, ["reader@example.com"], ch=ch)
     row = presenters.presenter_row(
         ORG,
         NS,

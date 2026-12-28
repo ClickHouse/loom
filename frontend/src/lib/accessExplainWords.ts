@@ -33,6 +33,7 @@ export const ACCESS_CODE_WORDS: Record<string, string> = {
   group_cap_unknown: "A listed group holds the person, but how many of the source's groups they are in is not known.",
   not_listed: "No entry of a copy's access list names the person, or the copy is kept for its owner alone.",
   not_discoverable: "A copy's access list admits the person, but search and listing leave it out for them.",
+  audience_no_namespace_grant: "The group audience has no grant on this namespace, so a read under it leaves it out.",
   audience_unbound: "No binding of the source names this bot and this group audience.",
   audience_too_large: "The group has more members than a binding admits.",
   audience_too_small: "The group has fewer members than a binding admits.",

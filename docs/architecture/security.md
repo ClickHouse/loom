@@ -4487,18 +4487,30 @@ its answers to the group, and the person accountable for it.
   `knowledge_audience_admission_min_members` and `_max_members` members
   (`audience_too_small`, `audience_too_large`, `audience_stale`); each binding's
   conversation's member list, as the collection's chat source last synced it into the
-  mirror within the bound, lies within the group, unless the binding is host-enforced
-  (`conversation_unverified`, `conversation_member_outside_group`); and each binding's
-  accountable person is an active person of the org (`accountable_person_inactive`). A
-  source whose bindings fail reads no copy. A copy is then served only when its own list,
-  current as for any read, admits every member, every accountable person and the person
-  the bot acts for (`audience_admission.admit`), one batched check per hit set: every
-  person resolved at once and the groups read once, an observed source's presenter sets
-  in one statement, where each of them must present with a fresh listing. Any read of
-  that evidence that fails serves no copy. A conversation's member list is the union of
-  the addresses its private-channel copies' lists hold: a member whose identity the chat
-  sync could not read is not on it, so host enforcement, not the list, is what keeps an
-  answer to a conversation with such members.
+  mirror within the bound, identifies every member and lies within the group, unless the
+  binding is host-enforced (`conversation_unverified`,
+  `conversation_member_outside_group`); and each binding's accountable person is an
+  active person of the org (`accountable_person_inactive`). A request reads each
+  conversation and each accountable person once, whatever the number of sources it
+  binds. A source whose bindings fail reads no copy. A copy is then served only when its
+  own list, current as for any read, admits every member, every accountable person and
+  the person the bot acts for (`audience_admission.admit`), one batched check per hit
+  set: every person resolved at once and the groups read once, an observed source's
+  presenter rows of those people alone and its presenter sets in one statement each,
+  where each of them must present with a fresh listing. Any read of that evidence that
+  fails serves no copy. Search, listing and grep narrow the copies they judge by the
+  discovery keys of the bindings' accountable people, which every admitted copy's list
+  holds, and then judge each hit as the fetch does.
+- **A conversation's member list identifies every member.** It is the union of the
+  addresses the lists of the conversation's private-channel copies hold, read in one
+  statement that ClickHouse refuses past a bounded number of rows, which reads as no
+  list. A member whose identity the chat sync could not read is not on it, so the sync
+  stamps beside the time it read the members (`members_read_at`) whether that read
+  identified every human member (`members_identified_at`, that same time when it did).
+  A conversation whose last read left one unidentified, or whose entry an older build
+  wrote and so says neither, is `conversation_unverified`. A bot, an app's user or a
+  deactivated account reads nothing as a person and is not counted: the answering app's
+  own user cannot be told apart from another app's.
 - **Nothing is counted for the audience.** A copy the check withholds is never counted in
   coverage, so a count says nothing of an item a member may not read, and a stale copy
   is withheld uncounted as well. A copy past its source's recheck age is withheld: no live
@@ -4509,8 +4521,9 @@ its answers to the group, and the person accountable for it.
   as every mirrored copy's does. The per-item read entry names no reading person, so no
   one person's history holds the audience's read.
 - **Explain access names why.** `knowledge.access.explain` with `audience` and the bot
-  as principal answers which binding condition fails, or that a copy's list leaves out a
-  member or an accountable person, never whom
+  as principal answers which binding condition fails, that the group has no grant on the
+  namespace, or that a copy's list leaves out a member or an accountable person, never
+  whom
   ([explaining access](access-lists.md#explaining-access)).
 - **A lost accountable person stops the binding.** Once SCIM deactivates the accountable
   person, the binding admits nothing at the next read, and the namespace's worklist lists

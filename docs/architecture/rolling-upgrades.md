@@ -26386,7 +26386,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       does not serves none under any audience, which is narrower, so a mixed fleet admits
       nothing wider than the newer build. A rollback leaves the key in place until an
       older build rewrites the row; N reads it again on the next upgrade, and a value that
-      does not read enrols no bot. `tests/unit/test_schema_baseline.py` checks that the
+      does not read enrols no bot. A binding's conversation is trusted only while the chat
+      source's entry stamps its last members read as identifying every member
+      (`members_identified_at` equal to `members_read_at`). N-1 writes no stamp and keeps a
+      channel key it does not know, so its members read moves `members_read_at` past the
+      stamp N wrote, and the conversation reads as unverified until N reads its members
+      again: narrower, never wider. `tests/unit/test_schema_baseline.py` checks that the
       constant names the migration and `tests/unit/test_audience_admission_update.py`
       that an added binding waits for the mark and a removal does not; the mixed-version
       gate does not check this rule.

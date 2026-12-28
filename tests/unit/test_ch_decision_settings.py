@@ -3061,6 +3061,14 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
             ch=c,  # type: ignore[arg-type]
         )
     ),
+    # The presenter rows of a group's members on an observed source: a bot's read under the
+    # group admits a copy only while each of them presents with a fresh listing.
+    "presenter rows of people": lambda c: presenter_store.people_rows(
+        "acme",
+        "src-1",
+        ["ada", "bo"],
+        ch=c,  # type: ignore[arg-type]
+    ),
     # Which presenters' current listing holds one address: an explanation says whether an
     # item is held back for the person alone on it.
     "presenter listing holders": lambda c: presenter_store.listing_holders(

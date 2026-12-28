@@ -322,6 +322,32 @@ def test_a_channel_list_holds_its_human_members_confirmed_emails(
     assert "users.list" not in methods
 
 
+def test_a_members_read_says_whether_it_identified_every_member(
+    world: _World, docs: _Docs, mirror: _Mirror, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a members read whose list leaves out someone in the channel, a person
+    whose email Slack does not confirm or whose identity was not read, says it identified
+    every member: a binding of the channel would take that list for its members. A bot,
+    an app's user and a deactivated account read nothing as people and leave nothing
+    out."""
+    _added(world, MEMBERS)
+    src = _stored(world)
+    _thread(world, SECRET, DAY, [DAY + timedelta(minutes=5)])
+    _turn(world, src, monkeypatch)
+    entry = _own(world, src)["slack_channels"][SECRET]
+    # The member whose email is not confirmed is in the channel and on no list.
+    assert entry["members_read_at"] and "members_identified_at" not in entry
+    world.slack.members[SECRET] = [ANN, CAT, BOT, GONE, APP]
+    _turn(world, src, monkeypatch)
+    entry = _own(world, src)["slack_channels"][SECRET]
+    assert entry["members_identified_at"] == entry["members_read_at"]
+    # A member whose identity read fails is left out again.
+    world.slack.members[SECRET] = [ANN, "U0000NEW1"]
+    _turn(world, src, monkeypatch)
+    entry = _own(world, src)["slack_channels"][SECRET]
+    assert entry["acl_state"] == "ok" and "members_identified_at" not in entry
+
+
 def test_a_failed_members_read_leaves_every_list_unread_and_writes_no_listing(
     world: _World, docs: _Docs, mirror: _Mirror, monkeypatch: pytest.MonkeyPatch
 ) -> None:

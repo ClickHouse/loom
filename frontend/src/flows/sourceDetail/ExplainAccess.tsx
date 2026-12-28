@@ -28,6 +28,7 @@ import { callReason } from "../../lib/callReason";
 import { asSentence, firstFieldError, humanizeError } from "../../lib/errorWords";
 import type { SourceCaller } from "../../lib/knowledgeSources";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
+import { notApplied, notAppliedLine } from "../../lib/notApplied";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { useStore } from "../../lib/state";
 
@@ -92,10 +93,12 @@ function ExplainField({
  * Explain access, in a source's Access section: a namespace admin, or a platform admin, names
  * one item and a person and reads whether that person can read the item now, with the reason
  * codes the server answers, in its order. With a group audience the person is a bot, and the
- * codes say whether its read under that audience reads the item. Only `reads` and `codes` of
- * the answer are read, so no title or text of the item is ever shown; the result line echoes
- * what was typed. An edit clears the result, a second Explain drops the first one's answer,
- * and nothing is kept once the section closes.
+ * codes say whether its read under that audience reads the item; a server a release behind
+ * that ignored the audience answered for the bot as a person, so its answer is shown as the
+ * audience not applied. Only `reads`, `codes` and `ignored_args` of the answer are read, so no
+ * title or text of the item is ever shown; the result line echoes what was typed. An edit
+ * clears the result, a second Explain drops the first one's answer, and nothing is kept once
+ * the section closes.
  */
 export function ExplainAccess({ place, caller }: { place: Pick<Identity, "org" | "namespace">; caller: SourceCaller }) {
   const id = useId();
@@ -128,6 +131,10 @@ export function ExplainAccess({ place, caller }: { place: Pick<Identity, "org" |
         audience: asked.audience,
       });
       if (ctl.signal.aborted) return;
+      if (asked.audience && notApplied(answer, ["audience"]).length > 0) {
+        setShown({ kind: "refused", field: "audience", line: notAppliedLine(["audience"]) });
+        return;
+      }
       const codes = Array.isArray(answer.codes) ? answer.codes.filter((c) => typeof c === "string") : [];
       setShown({ kind: "answered", asked, reads: answer.reads === true, codes });
     } catch (e) {

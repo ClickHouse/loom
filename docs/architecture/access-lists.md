@@ -1092,11 +1092,12 @@ access decision:
 | `group_cap_unknown`                 | A listed group holds the person, but the source's over-cap count is not known for them                                                                                      |
 | `not_listed`                        | No entry of the list names the person, or the copy is a worker's for its owner alone                                                                                        |
 | `not_discoverable`                  | The list admits the person, but search and listing leave the copy out for them                                                                                              |
+| `audience_no_namespace_grant`       | With `audience`: no grant gives the group viewer on the namespace, so a read under it is cut from the namespace                                                             |
 | `audience_unbound`                  | With `audience`: no binding of the copy's source names the bot and that group                                                                                               |
 | `audience_too_large`                | The group resolves to more members than `LOOM_KNOWLEDGE_AUDIENCE_ADMISSION_MAX_MEMBERS`                                                                                     |
 | `audience_too_small`                | The group resolves to fewer members than `LOOM_KNOWLEDGE_AUDIENCE_ADMISSION_MIN_MEMBERS`                                                                                    |
 | `audience_stale`                    | The group's membership was not read within the source's bound                                                                                                               |
-| `conversation_unverified`           | A binding's conversation has no member list synced within the bound, and the binding is not host-enforced                                                                   |
+| `conversation_unverified`           | A binding's conversation has no member list synced within the bound that identifies every member, and the binding is not host-enforced                                      |
 | `conversation_member_outside_group` | A binding's conversation's synced member list holds someone outside the group                                                                                               |
 | `accountable_person_inactive`       | A binding's accountable person is not an active person of the org                                                                                                           |
 | `audience_member_not_listed`        | The copy's list leaves out a member of the group, or a member does not present it                                                                                           |
@@ -1123,7 +1124,10 @@ judged as the bot's read under that group audience admits it
 ([per-item content under an audience bound to a bot](security.md#per-item-content-under-an-audience-bound-to-a-bot)):
 the copy's source's bindings of that bot and group, each holding, then the copy's own list
 as for any read, then whether it admits every member of the group and every accountable
-person. A binding condition that fails gives its code (`audience_unbound` to
+person. A read under the group is cut to the namespaces the group reads, so a group with
+no grant on the namespace reads nothing there whatever the bot's own grant
+(`audience_no_namespace_grant`, beside the bot's own grant code). A binding condition that
+fails gives its code (`audience_unbound` to
 `accountable_person_inactive`), a list that leaves out a member
 `audience_member_not_listed`, and one that leaves out an accountable person
 `accountable_person_not_listed`. No code names the member or person, and the answer holds

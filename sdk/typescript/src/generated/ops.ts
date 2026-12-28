@@ -9966,7 +9966,7 @@ export interface KnowledgeAccessExplainOutput {
   /** Whether the person can read the item now. */
   reads: boolean;
   /** Why, each code once, in the order the reference lists them. */
-  codes: Array<"item_not_found" | "namespace_grant" | "org_admin" | "platform_admin" | "no_namespace_grant" | "not_a_person" | "identity_ambiguous" | "no_verified_email" | "copy_withheld" | "list_unread" | "list_stale" | "not_presenting" | "listing_in_progress" | "listing_stale" | "single_presenter_not_opted_in" | "anyone" | "listed_owner" | "listed_email" | "listed_domain" | "listed_group" | "membership_stale" | "group_cap_exceeded" | "group_cap_unknown" | "not_listed" | "not_discoverable" | "audience_unbound" | "audience_too_large" | "audience_too_small" | "audience_stale" | "conversation_unverified" | "conversation_member_outside_group" | "accountable_person_inactive" | "audience_member_not_listed" | "accountable_person_not_listed">;
+  codes: Array<"item_not_found" | "namespace_grant" | "org_admin" | "platform_admin" | "no_namespace_grant" | "not_a_person" | "identity_ambiguous" | "no_verified_email" | "copy_withheld" | "list_unread" | "list_stale" | "not_presenting" | "listing_in_progress" | "listing_stale" | "single_presenter_not_opted_in" | "anyone" | "listed_owner" | "listed_email" | "listed_domain" | "listed_group" | "membership_stale" | "group_cap_exceeded" | "group_cap_unknown" | "not_listed" | "not_discoverable" | "audience_no_namespace_grant" | "audience_unbound" | "audience_too_large" | "audience_too_small" | "audience_stale" | "conversation_unverified" | "conversation_member_outside_group" | "accountable_person_inactive" | "audience_member_not_listed" | "accountable_person_not_listed">;
 }
 
 export interface DerivedFromIn {

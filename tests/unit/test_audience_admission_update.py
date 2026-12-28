@@ -280,14 +280,17 @@ def test_an_observed_source_counts_the_fresh_presenters_its_sets_name(
             person=person, state=state, complete_pass="p1", last_complete_listing_at=at
         )
 
-    async def source_rows(org: str, source_id: str) -> list[Any]:
+    async def people_rows(org: str, source_id: str, persons: Any) -> list[Any]:
+        # Only the rows of the people asked about are read.
         stale = AT - timedelta(seconds=settings.knowledge_source_acl_stale_seconds + 1)
-        return [presenter(ANN, listed), presenter(BO, listed), presenter(CY, stale)]
+        rows = [presenter(ANN, listed), presenter(BO, listed), presenter(CY, stale)]
+        rows.append(presenter("outsider@example.com", listed))
+        return [r for r in rows if r.person in persons]
 
     async def sets_holding(org: str, mirror: str, ids: Any, spellings: Any) -> Any:
         return {i: sets[i] & set(spellings) for i in ids}
 
-    monkeypatch.setattr(admission_app.presenter_store, "source_rows", source_rows)
+    monkeypatch.setattr(admission_app.presenter_store, "people_rows", people_rows)
     monkeypatch.setattr(admission_app.presenter_store, "sets_holding", sets_holding)
     (binding,) = _run(_admit(dry_run=True)).audience_admission.bindings
     assert (binding.items, binding.items_members, binding.items_accountable) == (7, 0, 4)

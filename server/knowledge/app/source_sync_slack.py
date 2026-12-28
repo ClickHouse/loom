@@ -1296,8 +1296,10 @@ async def _member_list(t: _Turn, cid: str, phase: PassBudget) -> str:
     """One channel's access list (`_member_lists`), into `t.acls` and its entry; its
     list state (`slack_domain.ACL_STATES`). A channel whose members are unread or past
     knowledge_source_acl_max_entries is recorded failing with that state (`_unreadable`),
-    as a channel whose read failed is."""
+    as a channel whose read failed is. The entry says whether the read identified every
+    member (`members_identified_at`), which a binding of the channel needs."""
     members = await _channel_members(t, cid)
+    identified = False
     if members is None:
         acl, state = access_list.UNREAD, "unread"
     elif len(members) > settings.knowledge_source_acl_max_entries:
@@ -1305,6 +1307,7 @@ async def _member_list(t: _Turn, cid: str, phase: PassBudget) -> str:
     else:
         ids = await _identities(t, members, phase)
         acl, state = slack_domain.member_access(members, ids), "ok"
+        identified = slack_domain.identified(members, ids)
         if len(ids) < len(members):
             source_sync_mirror.note(t.result, IDENTITIES_PENDING)
     t.acls[cid] = acl
@@ -1313,6 +1316,7 @@ async def _member_list(t: _Turn, cid: str, phase: PassBudget) -> str:
     if members is not None:
         entry["members_read_at"] = slack_domain.iso_second(t.now)
         entry["members_count"] = str(len(members))
+        entry["members_identified_at"] = entry["members_read_at"] if identified else ""
     log.info(
         "knowledge_source_sync: %s channel %s members=%d acl=%s",
         t.src.source_id,

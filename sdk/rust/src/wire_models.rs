@@ -62111,6 +62111,8 @@ pub enum KnowledgeAccessExplainOutputCodesItem {
     NotListed,
     #[serde(rename = "not_discoverable")]
     NotDiscoverable,
+    #[serde(rename = "audience_no_namespace_grant")]
+    AudienceNoNamespaceGrant,
     #[serde(rename = "audience_unbound")]
     AudienceUnbound,
     #[serde(rename = "audience_too_large")]

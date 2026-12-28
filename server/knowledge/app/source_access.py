@@ -86,7 +86,7 @@ from server.operations.base import Role
 from server.settings import settings
 
 if TYPE_CHECKING:
-    from server.knowledge.app.audience_admission import AudienceRead, Bound
+    from server.knowledge.app.audience_admission import AudienceRead, Bound, ListKey
 
 
 def now() -> datetime:
@@ -292,11 +292,10 @@ class ReadPlan:
     # reader, and a copy is admitted only while its source's bindings hold and its list
     # admits every person they name (`audience_admission.admit`). None for any other read.
     admission: dict[tuple[str, str], Bound] | None = None
-    # What `audience_admission.admit` answered of each list the plan judged, by (mirror,
-    # source id, list), and the people it resolved for them.
-    audience_lists: dict[tuple[str, str, AccessList], bool] = field(
-        default_factory=dict, repr=False
-    )
+    # What `audience_admission.admit` answered of each list the plan judged, and the
+    # people resolved for them: the accountable people when the plan is bound, whose
+    # coarse keys find every copy it may admit (`discovery_keys`), then those it judged.
+    audience_lists: dict[ListKey, bool] = field(default_factory=dict, repr=False)
     audience_identities: dict[str, ReaderIdentity | None] = field(default_factory=dict, repr=False)
     marked: bool = False
     unread: bool = False
@@ -355,8 +354,12 @@ class ReadPlan:
         """The coarse `access_keys` a discovery statement keeps: those the reader's
         identity matches (`candidate_keys`); for a bot reading through mappings,
         `anyone`, any list with a group when a source maps a group, and each mapped email
-        with the Unicode bucket; else `anyone` alone. The strict check per source still
-        decides, so an email one source maps never admits a copy of another."""
+        with the Unicode bucket; under a bound group audience, those of each accountable
+        person of a source whose bindings hold, whom every copy it admits admits; else
+        `anyone` alone. The strict check per source still decides, so an email one source
+        maps never admits a copy of another."""
+        if self.admission is not None:
+            return self._audience_keys()
         reader = self.discovery_reader
         if reader is not None or not self.mappings:
             return candidate_keys(
@@ -369,6 +372,21 @@ class ReadPlan:
             keys.append("group")
         emails = sorted({e for m in self.mappings.values() for e in m.emails})
         return keys + (["email_unicode", *("e:" + e for e in emails)] if emails else [])
+
+    def _audience_keys(self) -> list[str]:
+        """`discovery_keys` under a bound group audience: `audience_admission.admit`
+        serves a copy only when its list admits each accountable person of its source, so
+        the keys their identities match (`candidate_keys`, resolved when the plan was
+        bound) find every copy it may serve."""
+        keys = dict.fromkeys(["anyone"])
+        people = {
+            p for b in (self.admission or {}).values() if b.code is None for p in b.accountable
+        }
+        for person in sorted(people):
+            if (r := self.audience_identities.get(person)) is not None:
+                found = candidate_keys(subject=r.subject, emails=r.emails, domains=r.domains)
+                keys.update(dict.fromkeys(found))
+        return list(keys)
 
     def discovery_tags(self) -> list[str]:
         """The copy tags a discovery statement keeps beside `discovery_keys`: those of the
@@ -1576,14 +1594,17 @@ async def refused_collections(org: str, collections: Sequence[str]) -> dict[str,
 async def _bind_audience(plan: ReadPlan, rows: list[dict[str, Any]], read: AudienceRead) -> None:
     """Bind the bindings of each source `_prepare` mapped for a bot's read under a group
     audience (`audience_admission.bind`), each read from the source's latest registration,
-    and keep in the plan only the sources whose bindings hold: no copy of another is read.
-    A read that fails raises, and `prepare` serves no copy."""
+    the conversations and accountable people its sources share read once, and keep in the
+    plan only the sources whose bindings hold: no copy of another is read. The identities
+    the bindings read of their accountable people go to the plan's discovery keys. A read
+    that fails raises, and `prepare` serves no copy."""
     from server.knowledge.app import audience_admission
     from server.knowledge.store import sources as source_store
 
     names = {(r["namespace"], r["source_id"]): str(r["name"]) for r in rows}
     held = plan.sources | {key: o.namespace for key, o in plan.observed.items()}
     bound: dict[tuple[str, str], Bound] = {}
+    reads = audience_admission.BindReads()
     # Decision statements: each binding's evidence decides what the audience reads.
     with decision_reads():
         for key, original in sorted(held.items()):
@@ -1596,7 +1617,9 @@ async def _bind_audience(plan: ReadPlan, rows: list[dict[str, Any]], read: Audie
             ):
                 bound[key] = audience_admission.Bound(code="audience_unbound")
                 continue
-            bound[key] = await audience_admission.bind(src, key[0], read)
+            bound[key] = await audience_admission.bind(src, key[0], read, reads)
+    accountable = {p for b in bound.values() if b.code is None for p in b.accountable}
+    plan.audience_identities.update({p: reads.people.get(p) for p in accountable})
     plan.admission = bound
     plan.sources = {key: ns for key, ns in plan.sources.items() if bound[key].code is None}
 

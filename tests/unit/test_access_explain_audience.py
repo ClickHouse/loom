@@ -238,9 +238,15 @@ BOUND = audience_admission.Bound(
 @pytest.fixture
 def bound(world: World, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The shared source enrolling the bot for group:eng, its bindings as `bind` answers
-    them, and the people each list admits."""
+    them, the people each list admits, and whether a grant gives the group the
+    namespace."""
     world.grants["sa:desk-bot"] = Role.VIEWER
-    held: dict[str, Any] = {"bound": BOUND, "admitted": set(BOUND.people), "asked": []}
+    held: dict[str, Any] = {
+        "bound": BOUND,
+        "admitted": set(BOUND.people),
+        "asked": [],
+        "reaches": True,
+    }
 
     async def latest_source(org: str, namespace: str, name: str) -> KnowledgeSource:
         return KnowledgeSource(
@@ -253,13 +259,18 @@ def bound(world: World, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             audience_admission=(Enrolment(BOT, (ENG,)),),
         )
 
-    async def bind(src: Any, mirror: str, read: Any) -> audience_admission.Bound:
+    async def bind(src: Any, mirror: str, read: Any, reads: Any) -> audience_admission.Bound:
         held["asked"].append(read)
         return held["bound"]
 
     async def people_admitted(org: str, key: Any, lists: Any, b: Any, **_: Any) -> Any:
         return [frozenset(held["admitted"]) for _ in lists]
 
+    async def audience_reads(org: str, namespaces: Any, audience: Any) -> frozenset[str]:
+        assert audience.wire() == "group:eng"
+        return frozenset(namespaces) if held["reaches"] else frozenset()
+
+    monkeypatch.setattr(ae.reach, "audience_reads", audience_reads)
     monkeypatch.setattr(ae.source_store, "latest_source", latest_source)
     monkeypatch.setattr(audience_admission, "bind", bind)
     monkeypatch.setattr(audience_admission, "people_admitted", people_admitted)
@@ -282,6 +293,18 @@ async def test_a_bots_read_under_the_audience_is_explained_without_naming_anyone
     bound["admitted"] = {"bo@example.com", "cy@example.com"}
     out = await _explain("sa:desk-bot", "group:eng")
     assert out.codes == ["namespace_grant", "accountable_person_not_listed"]
+
+
+async def test_a_group_with_no_grant_on_the_namespace_reads_nothing(
+    world: World, bound: dict[str, Any]
+) -> None:
+    """Fails when explain says the bot reads an item under a group no grant gives the
+    namespace, which a read under that group is cut from whatever the bot's own grant."""
+    world.copy(SHARED, AccessList(emails=("ann@example.com", "bo@example.com")))
+    bound["reaches"] = False
+    assert await _explain("sa:desk-bot", "group:eng") == KnowledgeAccessExplainOutput(
+        reads=False, codes=["namespace_grant", "audience_no_namespace_grant"]
+    )
 
 
 @pytest.mark.parametrize(

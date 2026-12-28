@@ -24145,6 +24145,7 @@ class KnowledgeAccessExplainOutput(TypedDict, total=False):
                 "group_cap_unknown",
                 "not_listed",
                 "not_discoverable",
+                "audience_no_namespace_grant",
                 "audience_unbound",
                 "audience_too_large",
                 "audience_too_small",

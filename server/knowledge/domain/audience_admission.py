@@ -14,8 +14,7 @@ nothing.
 
 At read, a bot's request under a group audience reads a source's per-item copies only
 through the bindings that name the bot and that group (`bound_for`), every one of them
-holding; the reasons a binding admits nothing are `BindingCode`, and those a copy is left
-out for while its bindings hold are `ItemCode`. Pure: no I/O.
+holding; the reasons a binding admits nothing are `BindingCode`. Pure: no I/O.
 """
 
 from __future__ import annotations
@@ -59,10 +58,6 @@ BindingCode = Literal[
     "conversation_member_outside_group",
     "accountable_person_inactive",
 ]
-# Why a copy is left out while every binding holds: its list leaves out a member of the
-# group (on an observed source, one who does not present it), or a binding's accountable
-# person.
-ItemCode = Literal["audience_member_not_listed", "accountable_person_not_listed"]
 
 
 @dataclass(frozen=True, slots=True, order=True)
@@ -225,7 +220,6 @@ __all__ = [
     "Binding",
     "BindingCode",
     "Enrolment",
-    "ItemCode",
     "accountable_erased",
     "bound_for",
     "group_size_code",
