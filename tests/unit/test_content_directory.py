@@ -538,7 +538,7 @@ async def test_register_warehouse_refuses(
 
 
 @pytest.mark.parametrize("services", [[], [WRITER], [WRITER, SEARCH, "other.internal:8443"]])
-def test_a_registry_row_registration_never_writes_raises(services: list[str]) -> None:
+def test_a_registry_row_without_exactly_two_services_raises(services: list[str]) -> None:
     with pytest.raises(ValueError):
         content_directory._warehouse({"warehouse": "w1", "services": services})
 
