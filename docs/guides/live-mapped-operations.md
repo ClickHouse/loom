@@ -18,8 +18,9 @@ read by a source named `status` in the namespace `ops`.
 
 1. **The live profile**, a JSON file under `/etc/loom-source-worker/live/` on the worker:
    the organizations it serves, the one origin every operation goes to, the transport
-   (`http`, or `mcp` with `mcp_path`), the service records or a
-   [credential block](#a-credential-block), and the operations (`live_ops`). It holds no
+   (`http`, or `mcp` with `mcp_path`), the service records,
+   [service headers](#service-headers) or a [credential block](#a-credential-block), and
+   the operations (`live_ops`). It holds no
    secret. A profile with a `connected` or `obo` operation also names `account_profile`,
    the digest of an approved profile of the worker's configuration at the same origin,
    whose person accounts those operations read with; the worker refuses to load it
@@ -147,11 +148,62 @@ profile's `bearer_audience`. A `none` operation reads no record and sends no cre
 }
 ```
 
+### Service headers
+
+An upstream that takes its keys in named headers in place of a bearer token, sometimes
+two of them such as an API key and an application key, takes `service_headers` in place
+of `service_records`, with the `bearer_audience` of their records. Each of its one to
+four headers names, for each organization, the record whose token the worker sends in
+that header:
+
+```json
+{
+  "organizations": ["acme"],
+  "origin": "https://metrics.example.com",
+  "transport": "http",
+  "bearer_audience": "https://metrics.example.com/api",
+  "service_headers": {
+    "X-Api-Key": { "acme": "0b6f2a4e-1c3d-4e5f-8a9b-0c1d2e3f4a5b" },
+    "X-Application-Key": { "acme": "7d8e9f0a-2b3c-4d5e-9f6a-1b2c3d4e5f6a" }
+  },
+  "live_ops": [
+    {
+      "name": "monitor_state",
+      "description": "The state of one monitor.",
+      "kind": "get",
+      "call": { "path": ["v1", "monitors", { "$param": "id" }] },
+      "parameters": {
+        "type": "object",
+        "properties": { "id": { "type": "string", "maxLength": 64 } },
+        "required": ["id"],
+        "additionalProperties": false
+      },
+      "golden": { "id": "api-latency" }
+    }
+  ]
+}
+```
+
+- Each record is a `bearer` service record for the profile's `bearer_audience`, as
+  above. The worker reads every record before it sends anything: a missing or refused
+  record answers `denied`, an expired one `reconnect`, and nothing goes upstream.
+- A `service` operation sends the headers and no `Authorization` header, to the
+  profile's origin alone; a `401` answers `reconnect` and is not sent again.
+- A profile does not load when a service header is named `Authorization`,
+  `Proxy-Authorization` or `Cookie`, names a header a request sets itself (`Host`,
+  `User-Agent`, `Accept`, `Accept-Encoding`, `Content-Type`, `Content-Length`,
+  `Transfer-Encoding`, `Mcp-Protocol-Version`, `Mcp-Session-Id`) or one an operation's
+  call names, in any spelling, or when it names service headers beside service records
+  or a credential block.
+- The digest holds the header names and leaves their records out, so a record for one
+  more organization changes no digest Loom approved, and a renamed header does.
+
 ### A credential block
 
 An upstream whose service credential is a short-lived token minted from a long-lived
 secret, such as an OAuth client's or a GitHub App's installation token, which lasts an
-hour, takes a `credential` block in place of `service_records` and `bearer_audience`.
+hour, takes a `credential` block in place of `service_records`, `service_headers` and
+`bearer_audience`.
 The worker mints the token itself and sends it with every `service` operation of the
 profile, so no record expires under it:
 
@@ -188,7 +240,7 @@ The block is the one a service profile takes, of kind `client_secret`,
 `private_key_jwt` or `github_app`
 ([client credentials](document-worker-as-a-service.md#client-credentials)). It names
 files and identifiers only, and the profile's digest covers it. A profile that names
-the block and `service_records` or `bearer_audience` does not load.
+the block and `service_records`, `service_headers` or `bearer_audience` does not load.
 
 - The worker holds one token per profile, in its memory alone, shared by every call. It
   mints the token before the first request and again five minutes before it expires,

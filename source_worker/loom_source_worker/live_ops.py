@@ -446,17 +446,23 @@ class LiveOpService:
             except TimeoutError:
                 raise ReadFailure("timeout") from None
 
-    async def _credential(self, grant: LiveOpGrant, profile: LiveProfile) -> Token | None:
-        """The token the operation is sent with; None for an operation that sends none.
-        A record or an account is read for this call alone. A `service` operation of a
-        profile with a credential block reads no record: it is sent with the profile's
-        token source, which mints a token at the first request, again at the token's
-        refresh time, and once more when the origin answers 401 to it."""
+    async def _credential(
+        self, grant: LiveOpGrant, profile: LiveProfile
+    ) -> Token | Mapping[str, str] | None:
+        """The token the operation is sent with, or the headers it sends in place of
+        one; None for an operation that sends none. A record or an account is read for
+        this call alone. A `service` operation of a profile with a credential block
+        reads no record: it is sent with the profile's token source, which mints a token
+        at the first request, again at the token's refresh time, and once more when the
+        origin answers 401 to it. One of a profile with service headers is sent with
+        those headers alone (`_service_headers`)."""
         mode, org = grant.credential_mode, grant.binding.org
         if mode == "none":
             return None
         if mode == "service" and profile.credential is not None:
             return self._token_source(profile.digest, profile.credential)
+        if mode == "service" and profile.service_headers:
+            return await self._service_headers(profile, org)
         if mode == "service":
             connection = profile.service_records.get(org)
             if connection is None:
@@ -470,6 +476,25 @@ class LiveOpService:
             bearer = await self._backend.bearer_for(account)
             sent = None if bearer is None else bearer.token
         return None if sent is None else _fixed_token(sent)
+
+    async def _service_headers(self, profile: LiveProfile, org: str) -> dict[str, str]:
+        """Each service header of the profile with the token of the record it names for
+        `org`, read through the service record rules (`_service_token`). Every record is
+        read before anything is sent, so a missing, refused or expired one sends
+        nothing."""
+        headers: dict[str, str] = {}
+        for name, records in profile.service_headers.items():
+            connection = records.get(org)
+            if connection is None:
+                raise ReadFailure("denied")
+            record = await self._store.get(connection)
+            token = _service_token(record, profile, self._worker_id, org)
+            # A profile with service headers names a bearer audience, which an
+            # `anonymous` record is refused for.
+            if token is None:
+                raise ReadFailure("denied")
+            headers[name] = token
+        return headers
 
     def _token_source(self, digest: str, credential: ClientCredentials) -> TokenSource:
         """The process's one token source of the profile `digest` names, whose digest
@@ -486,14 +511,17 @@ class LiveOpService:
         profile: LiveProfile,
         op: LiveOp,
         request: _Request,
-        token: Token | None,
+        credential: Token | Mapping[str, str] | None,
         deadline: float,
     ) -> LiveOpAnswer:
         origin = PinnedOrigin(profile.origin, self._transport.get(), self._resolve, asyncio.sleep)
+        # Service headers go in place of a bearer token, never beside one.
+        headers = credential if isinstance(credential, Mapping) else None
+        token = None if isinstance(credential, Mapping) else credential
         call = (
-            self._tool(origin, profile, op, request, token, deadline)
+            self._tool(origin, profile, op, request, token, headers, deadline)
             if isinstance(op.call, ToolCall)
-            else self._http(origin, op, request, token, deadline)
+            else self._http(origin, op, request, token, headers, deadline)
         )
         try:
             value, rate = await call
@@ -516,6 +544,7 @@ class LiveOpService:
         op: LiveOp,
         request: _Request,
         token: Token | None,
+        headers: Mapping[str, str] | None,
         deadline: float,
     ) -> tuple[Any, Mapping[str, str]]:
         """The operation's tool call, made only once the server advertises the tool
@@ -528,6 +557,7 @@ class LiveOpService:
             origin,
             profile.mcp_path,
             token=token,
+            credential_headers=headers,
             limit=op.max_result_bytes,
             # One call, which the read slot bounds: no pace, and each request ends by
             # the call's deadline, at most `deadline_s` away.
@@ -558,6 +588,7 @@ class LiveOpService:
         op: LiveOp,
         request: _Request,
         token: Token | None,
+        headers: Mapping[str, str] | None,
         deadline: float,
     ) -> tuple[Any, Mapping[str, str]]:
         """The operation's one request to the profile's origin, which follows no
@@ -572,6 +603,7 @@ class LiveOpService:
             headers=request_headers(call),
             json_body=request.body,
             token=token,
+            credential_headers=headers,
         )
         if (refusal := classify(answer)) is not None:
             raise refusal
