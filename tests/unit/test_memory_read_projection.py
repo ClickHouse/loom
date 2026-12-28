@@ -107,6 +107,7 @@ _NOT_ON_A_PLAIN_READ = {
     "protected",  # only on a memory the namespace's protection covers
     "searched",  # only on `found: false`, where the read looked
     "namespace",  # only on a private note that answers for a key the namespace lacks
+    "applied",  # only on a request whose per-item scope counts what it leaves out
     *PrivateNoteOptional.model_fields,  # only on a person's private note
 }
 # What an entry of a list with no time field never carries: the item fields and the

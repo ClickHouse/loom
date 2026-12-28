@@ -3461,8 +3461,14 @@ type KnowledgeSourceMailboxAttestation = wire.KnowledgeSourceMailboxAttestation
 // KnowledgeSourceMailboxEvidence is a model used by Loom operations.
 type KnowledgeSourceMailboxEvidence = wire.KnowledgeSourceMailboxEvidence
 
+// KnowledgeSourceMiningExcluded is a model used by Loom operations.
+type KnowledgeSourceMiningExcluded = wire.KnowledgeSourceMiningExcluded
+
 // KnowledgeSourceMiningExclusion is a model used by Loom operations.
 type KnowledgeSourceMiningExclusion = wire.KnowledgeSourceMiningExclusion
+
+// KnowledgeSourceMiningNotice is a model used by Loom operations.
+type KnowledgeSourceMiningNotice = wire.KnowledgeSourceMiningNotice
 
 // KnowledgeSourceMiningOptions is a model used by Loom operations.
 type KnowledgeSourceMiningOptions = wire.KnowledgeSourceMiningOptions
@@ -3470,8 +3476,20 @@ type KnowledgeSourceMiningOptions = wire.KnowledgeSourceMiningOptions
 // KnowledgeSourceMiningSelect is a model used by Loom operations.
 type KnowledgeSourceMiningSelect = wire.KnowledgeSourceMiningSelect
 
+// KnowledgeSourceMiningSelected is a model used by Loom operations.
+type KnowledgeSourceMiningSelected = wire.KnowledgeSourceMiningSelected
+
+// KnowledgeSourceMiningValue is a model used by Loom operations.
+type KnowledgeSourceMiningValue = wire.KnowledgeSourceMiningValue
+
+// KnowledgeSourceMiningView is a model used by Loom operations.
+type KnowledgeSourceMiningView = wire.KnowledgeSourceMiningView
+
 // KnowledgeSourceMissingScope is a model used by Loom operations.
 type KnowledgeSourceMissingScope = wire.KnowledgeSourceMissingScope
+
+// KnowledgeSourceOverlap is a model used by Loom operations.
+type KnowledgeSourceOverlap = wire.KnowledgeSourceOverlap
 
 // KnowledgeSourceParseLinksInput is the request to knowledge.source.parse_links.
 type KnowledgeSourceParseLinksInput = wire.KnowledgeSourceParseLinksInput
@@ -3520,6 +3538,9 @@ type KnowledgeSourceRate = wire.KnowledgeSourceRate
 
 // KnowledgeSourceRateBudget is a model used by Loom operations.
 type KnowledgeSourceRateBudget = wire.KnowledgeSourceRateBudget
+
+// KnowledgeSourceRegistration is a model used by Loom operations.
+type KnowledgeSourceRegistration = wire.KnowledgeSourceRegistration
 
 // KnowledgeSourceRemoveInput is the request to knowledge.source.remove.
 type KnowledgeSourceRemoveInput = wire.KnowledgeSourceRemoveInput
@@ -3595,6 +3616,9 @@ type KnowledgeSourceUpdateInput = wire.KnowledgeSourceUpdateInput
 
 // KnowledgeSourceUpdateOutput is the response from knowledge.source.update.
 type KnowledgeSourceUpdateOutput = wire.KnowledgeSourceUpdateOutput
+
+// KnowledgeSourceWarning is a model used by Loom operations.
+type KnowledgeSourceWarning = wire.KnowledgeSourceWarning
 
 // KnowledgeSourceWorker is a model used by Loom operations.
 type KnowledgeSourceWorker = wire.KnowledgeSourceWorker
@@ -4382,6 +4406,12 @@ type MemoryDeleteInput = wire.MemoryDeleteInput
 // MemoryDeleteOutput is the response from memory.delete.
 type MemoryDeleteOutput = wire.MemoryDeleteOutput
 
+// MemoryDeleteUnreadableInput is the request to memory.delete_unreadable.
+type MemoryDeleteUnreadableInput = wire.MemoryDeleteUnreadableInput
+
+// MemoryDeleteUnreadableOutput is the response from memory.delete_unreadable.
+type MemoryDeleteUnreadableOutput = wire.MemoryDeleteUnreadableOutput
+
 // MemoryDeleteVersionInput is the request to memory.delete_version.
 type MemoryDeleteVersionInput = wire.MemoryDeleteVersionInput
 
@@ -4663,6 +4693,18 @@ type MemoryProvenanceLink = wire.MemoryProvenanceLink
 
 // MemoryProvenanceOutput is the response from memory.provenance.
 type MemoryProvenanceOutput = wire.MemoryProvenanceOutput
+
+// MemoryPublishDeclineInput is the request to memory.publish_decline.
+type MemoryPublishDeclineInput = wire.MemoryPublishDeclineInput
+
+// MemoryPublishDeclineOutput is the response from memory.publish_decline.
+type MemoryPublishDeclineOutput = wire.MemoryPublishDeclineOutput
+
+// MemoryPublishRequestInput is the request to memory.publish_request.
+type MemoryPublishRequestInput = wire.MemoryPublishRequestInput
+
+// MemoryPublishRequestOutput is the response from memory.publish_request.
+type MemoryPublishRequestOutput = wire.MemoryPublishRequestOutput
 
 // MemoryRead is a model used by Loom operations.
 type MemoryRead = wire.MemoryRead
@@ -6070,6 +6112,12 @@ type PublicGrantOpened = wire.PublicGrantOpened
 
 // PublicGrantPreview is a model used by Loom operations.
 type PublicGrantPreview = wire.PublicGrantPreview
+
+// PublicationRequestRow is a model used by Loom operations.
+type PublicationRequestRow = wire.PublicationRequestRow
+
+// PublicationRequestView is a model used by Loom operations.
+type PublicationRequestView = wire.PublicationRequestView
 
 // PushConfigureInput is a model used by Loom operations.
 type PushConfigureInput = wire.PushConfigureInput
@@ -13004,6 +13052,20 @@ func (s MemoryService) Delete(ctx context.Context, memoryKey string, opts ...Opt
 	return callOperation[MemoryDeleteOutput](s.client, ctx, "memory.delete", in)
 }
 
+// DeleteUnreadable calls memory.delete_unreadable.
+// Use WithInput to supply additional request fields.
+func (s MemoryService) DeleteUnreadable(ctx context.Context, memoryID string, opts ...Option[MemoryDeleteUnreadableInput]) (*MemoryDeleteUnreadableOutput, error) {
+	in := applyOptions(opts)
+	in.MemoryID = memoryID
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemoryDeleteUnreadableOutput](s.client, ctx, "memory.delete_unreadable", in)
+}
+
 // DeleteVersion calls memory.delete_version.
 func (s MemoryService) DeleteVersion(ctx context.Context, in MemoryDeleteVersionInput) (*MemoryDeleteVersionOutput, error) {
 	if in.Agent == "" {
@@ -13527,6 +13589,28 @@ func (s MemoryService) Provenance(ctx context.Context, memoryKey string, opts ..
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[MemoryProvenanceOutput](s.client, ctx, "memory.provenance", in)
+}
+
+// PublishDecline calls memory.publish_decline.
+// Use WithInput to supply additional request fields.
+func (s MemoryService) PublishDecline(ctx context.Context, requestID string, opts ...Option[MemoryPublishDeclineInput]) (*MemoryPublishDeclineOutput, error) {
+	in := applyOptions(opts)
+	in.RequestID = requestID
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemoryPublishDeclineOutput](s.client, ctx, "memory.publish_decline", in)
+}
+
+// PublishRequest calls memory.publish_request.
+// Use WithInput to supply additional request fields.
+func (s MemoryService) PublishRequest(ctx context.Context, memoryID string, opts ...Option[MemoryPublishRequestInput]) (*MemoryPublishRequestOutput, error) {
+	in := applyOptions(opts)
+	in.MemoryID = memoryID
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[MemoryPublishRequestOutput](s.client, ctx, "memory.publish_request", in)
 }
 
 // Recall calls memory.recall.
@@ -16997,6 +17081,7 @@ var operationPolicies = map[string]operationPolicy{
 	"memory.definitions.disputes":            {idempotent: true, readOnly: true, replays: true},
 	"memory.definitions.list":                {idempotent: true, readOnly: false, replays: true},
 	"memory.delete":                          {idempotent: true, readOnly: false, replays: true},
+	"memory.delete_unreadable":               {idempotent: true, readOnly: false, replays: true},
 	"memory.delete_version":                  {idempotent: true, readOnly: false, replays: true},
 	"memory.demonstrate":                     {idempotent: true, readOnly: true, replays: true},
 	"memory.demote":                          {idempotent: true, readOnly: false, replays: true},
@@ -17034,6 +17119,8 @@ var operationPolicies = map[string]operationPolicy{
 	"memory.proposal_decide":                 {idempotent: true, readOnly: false, replays: true},
 	"memory.proposals":                       {idempotent: true, readOnly: true, replays: true},
 	"memory.provenance":                      {idempotent: true, readOnly: true, replays: true},
+	"memory.publish_decline":                 {idempotent: true, readOnly: false, replays: true},
+	"memory.publish_request":                 {idempotent: true, readOnly: false, replays: true},
 	"memory.recall":                          {idempotent: true, readOnly: true, replays: true},
 	"memory.record.conflicts":                {idempotent: true, readOnly: true, replays: true},
 	"memory.record.history":                  {idempotent: true, readOnly: true, replays: true},
@@ -17371,6 +17458,9 @@ var appliedFieldOperations = map[string][]appliedField{
 	"code.repo.set_documents":                {{"auto_anchor_exclude", ""}, {"auto_anchors", ""}, {"body_marks", ""}, {"description", "card"}, {"item_descriptions", "card"}, {"tags", "card"}, {"audience", "audience"}},
 	"code.repo.set_pr_decisions":             {{"read_back", "read_back"}},
 	"collection.settings_set":                {{"assistant_default_namespaces", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"bulk_per_item", "bulk_per_item"}, {"decision_categories", ""}, {"declassify_review", ""}, {"declassify_role", ""}, {"default_label", ""}, {"dry_run", ""}, {"facet_person_grouping", ""}, {"label_person_writes", "label_person_writes"}, {"mine_uploads", ""}, {"recall_per_item", "recall_per_item"}, {"working_for", ""}},
+	"conversation.append":                    {{"per_item_outcome", ""}},
+	"conversation.import":                    {{"per_item_outcome", ""}},
+	"conversation.save_message":              {{"per_item_outcome", ""}},
 	"conversation.search":                    {{"page", ""}, {"audience", "audience"}},
 	"cost.summary":                           {{"measures", ""}, {"reply_offset", ""}},
 	"decision.precedents":                    {{"decision_maker", ""}, {"origin", ""}, {"owner", ""}, {"since", ""}, {"until", ""}, {"namespaces", ""}, {"page", ""}, {"audience", "audience"}},
@@ -17431,7 +17521,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.update":                          {{"entity_types", ""}},
 	"memory.update_by_id":                    {{"entity_types", ""}, {"per_item_outcome", ""}, {"disclosure", ""}, {"preview_sha256", ""}, {"dry_run", "dry_run"}},
 	"memory.bulk_set":                        {{"entries[].derived_from", "labels_applied"}, {"entries[].derived_from_complete", "labels_applied"}, {"entries[].derived_from_run", "labels_applied"}, {"entries[].labels", "labels_applied"}, {"per_item_outcome", ""}, {"entries[].entity_types", "types_resolved"}, {"audience", "audience"}, {"contextualize", ""}, {"detect_updates", ""}, {"entries", ""}, {"include_per_item", ""}},
-	"memory.set_from_messages":               {{"source_class", ""}, {"audience", "audience"}},
+	"memory.set_from_messages":               {{"source_class", ""}, {"per_item_outcome", ""}, {"audience", "audience"}},
 	"namespace.worklist":                     {{"upstream_key", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"ops.capabilities":                       {{"cursor", ""}},
 	"procedure.match":                        {{"page", ""}, {"audience", "audience"}},
@@ -17756,10 +17846,12 @@ var appliedFieldOperations = map[string][]appliedField{
 // Each refusal reason with an error class of its own, by the class's name: an
 // answer whose code is the class's code and whose reason is listed sets Error.Class.
 var reasonClasses = map[string]string{
+	"audience_person_entry":     "LabelRefused",
 	"delegation_required":       "DelegationRequired",
 	"derivation_required":       "LabelRefused",
 	"derivation_unknown":        "LabelRefused",
 	"derived_from_mirror":       "LabelRefused",
+	"disclosure_incomplete":     "LabelRefused",
 	"label_too_wide":            "LabelRefused",
 	"per_item_label_over_limit": "LabelRefused",
 }

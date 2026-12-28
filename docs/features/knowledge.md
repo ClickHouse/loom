@@ -1021,13 +1021,13 @@ The store's API hosts are fixed in the server, so a registered source cannot poi
 server at another host. The credential is sealed at rest under its own purpose
 (`loom secrets reseal` covers it), held in memory only for a probe, never returned by
 any op and never written to an audit row. `add` records the namespace, name, kind,
-items, `include`, config, `mine_decisions` and `dry_run`; `update` the namespace, name,
-the items added and removed, the new `include` and `mine_decisions`; `rotate` the
-namespace and name; `sync_now` its input (namespace, name and `full`); `remove` the
-namespace, name and `delete_documents`, and with it the reason, the requester (a principal
-lower-cased, an email address only as its person hash, salted by the org as an erasure's
-row holds a person), the documents left and on hold, and the change that records the
-removal.
+items, `include`, config, `mine_decisions` (as sent, else the switch its default stored)
+and `dry_run`; `update` the namespace, name, the items added and removed, the new
+`include` and `mine_decisions`; `rotate` the namespace and name; `sync_now` its input
+(namespace, name and `full`); `remove` the namespace, name and `delete_documents`, and
+with it the reason, the requester (a principal lower-cased, an email address only as its
+person hash, salted by the org as an erasure's row holds a person), the documents left
+and on hold, and the change that records the removal.
 `check` is admin-only because its probe spends the source's rate limit.
 
 A probe checks a sample of the items: every item while there are at most 20, otherwise
@@ -3766,7 +3766,7 @@ states it in `access_rule`, as codes:
 
 | `reader_policy`             | Who reads the copies                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `collection_wide`           | Every reader of the namespace or collection reads every copy, whatever the provider permits: a source added with a shared credential, or one assigned to a worker subject.                                                                                                                                                                                                                                                                                                                                                                                            |
+| `collection_wide`           | Every reader of the namespace or collection reads every copy, whatever the provider permits: a source added with a shared credential and not mirrored, or one assigned to a worker subject.                                                                                                                                                                                                                                                                                                                                                                           |
 | `source_permission_checked` | At most the readers who meet all three: they read the namespace or collection; the provider's permissions, as the last complete listing read them, admit the person the token reads as (the source's owner, or one of that person's verified emails); and that listing is current. For a source assigned to a worker subject with `access: mirrored`, the permissions are the access list the worker sent with each copy, current while it is younger than the source's `permission_lag_bound_s` ([access lists on worker uploads](../architecture/access-lists.md)). |
 | `owner_only`                | At most the source's owner: a connected `notion` source, or a source worker's registration only its owner reads.                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `current_team_access`       | The source's owner, and each member of the collection who links their own account, through that account: a source worker's `live` registration shared with the team.                                                                                                                                                                                                                                                                                                                                                                                                  |
@@ -3775,8 +3775,10 @@ states it in `access_rule`, as codes:
 
 - `reason`, on an `unavailable` source: `auth_off` (the deployment requires no sign-in,
   so no reader can be checked) or `mirrored_sources_off`
-  (`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is off, which stops every connected and
-  crawl source and every live read of a source worker's registration). A source
+  (`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is off, or on while [mirror
+  readiness](../architecture/document-sources.md#mirror-readiness) is not green on the
+  answering replica, as during a rolling upgrade; either stops every connected and crawl
+  source and every live read of a source worker's registration). A source
   worker's registration has two more: `worker_copies_off` (a `snapshot` or
   `selected_refresh` registration while `LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED`
   is off, so no copy is written or served; one written earlier stays stored until the
@@ -3860,6 +3862,98 @@ journalled as a widening one after, and a refused record leaves it on and is nam
 `degraded`. It is refused 503 `OVERLOADED` while a live process runs a build that does
 not read it.
 `knowledge.source.inspect` and `knowledge.source.list` answer it as `disclosure`.
+
+### A shared source read per item
+
+A source added with a shared credential is read by every reader of the namespace unless
+its add asks otherwise. `access: "mirrored"` on `knowledge.source.add` (`loom knowledge
+source add --access mirrored`) keeps each copy in the namespace's mirror, read through the
+permission list the provider gives that item, and the source answers
+`source_permission_checked`. Only a kind whose release proves it keeps each item's
+permission list takes it, which is `gdrive`; another kind answers 422 `BAD_CONFIG`,
+`reason: capability_missing`, and a tracker source reads its private teams per member
+through its `private_teams` option instead. It needs sign-in and mirrored sources on
+(`mirrored_sources_off` otherwise), and until every Loom process runs the build that takes
+it the add answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s` 30);
+a dry run is answered. A connected or crawl source is always mirrored, and so is a
+source whose options read a private container's members or whose recording audience is
+`participants`: `access: "namespace"` on any of them is refused (422 `BAD_CONFIG`,
+`reason: access`).
+
+Drive tells only an account that may share a file who it is shared with, so the service
+account of a source read per item needs a role that may share the files it reads, such as
+Editor, where a source read by the namespace needs only Viewer; Loom's token still asks
+only to read. The add's probe asks for the permission list of the newest file it
+lists, and an account the store refuses it is refused (422 `BAD_CONFIG`,
+`reason: permissions_unread`), since each copy would be read by nobody.
+
+The choice holds for the source's life: `knowledge.source.update` takes no `access` and
+names one sent in `ignored_args`. To change it, remove the source with its documents and
+add it again; a removed mirrored source keeps its name, so a source read per item comes
+back under another. A Drive source read per item answers `check`, `rotate`, `sync_now`,
+and an `update` of its items, file kinds, kind options or config, with 422
+`SOURCE_NOT_SERVED`, whose message names that removal; its sync passes keep it current.
+An `update` of its card, secret policy, rate budget or `paused` serves it, and so does
+its removal, so a new credential or a change of what it reads takes a removal with its
+documents and a new add.
+`loom knowledge source add --access mirrored` against a server that ignores the field
+says the source was not added that way, and prints the command that removes it with its
+documents.
+
+### Items a shared source already gives you
+
+A connected page store or tracker source does not store an item that an active shared
+source of the same workspace holds and lets its owner read. The owner's own grants must
+give them at least viewer on the shared source's namespace, as for any reader of its
+copies. Then a source added with a shared credential whose copies every reader of its
+namespace reads covers the item while reads serve its copies, which a source set to
+withhold stops while its deletion clock is past its bound or unknown; one whose copies
+are read per item covers it when the copy's access list names the owner by one of their
+verified emails and its last listing is current. A share to a group, a domain or anyone
+with the link does not count, so such an item stays in the owner's source. The owner
+reads a covered item through the shared source; its copy in the connected source is
+retired, and stored again at the next pass once the shared source stops holding it or
+stops admitting the owner. The retirement's removal record names cause `store_retired`
+with mechanism `scope_change`, as a chat channel dropped from a source does, so
+`knowledge.restore` brings the copy back and the next pass retires it again while the
+shared source still covers the item. `knowledge.source.inspect` answers the count to the owner as
+`covered` once a pass that handled every item counted it, which the source's Coverage
+section and Settings → Connected accounts show as Covered when it is above 0.
+
+Adding a shared page store or tracker source of a workspace another active shared source
+already reads stores the source and answers a warning, a dry run's too:
+
+```json
+{
+  "warnings": [
+    {
+      "code": "already_registered",
+      "message": "this upstream is already registered as eng/handbook; adding it stores it all the same, and duplicate_reason records why both are kept",
+      "registrations": [{ "namespace": "eng", "name": "handbook" }],
+      "hidden": 0
+    }
+  ]
+}
+```
+
+A registration in a namespace the caller does not read is counted in `hidden` and named
+"another registration (an org admin can see where)". `duplicate_reason` records why both
+are kept, at most 200 characters, and inspect shows it; a namespace admin sets it alone in
+an update, and `''` clears it. An upstream that does not name the credential's workspace
+checks no other registration: the add stores the source and `degraded` names
+`tenant_unread`. Inspect's `overlaps` counts the items the source and each other
+registration of its workspace both hold, as its last pass counted them. A count of copies
+read per item, such as those of a chat source that reads private channels for their
+members, goes only to a platform admin, as a mirrored source's other counts do. A chat
+source's add does not warn, since sources of one chat workspace each read the channels
+they name, but its overlaps are counted all the same.
+
+```bash
+loom knowledge source add --namespace team --name wiki --kind notion \
+  --credential-file token.txt --item workspace --duplicate-reason "read by support only"
+loom knowledge source update --namespace team --name wiki --duplicate-reason ""
+loom knowledge source inspect --namespace team --name wiki
+```
 
 ### Org-wide and link-shared copies in search
 
@@ -4531,7 +4625,9 @@ was decided: `listing` for an item a complete listing lacked and a lookup found 
 with the listing's item count and digest (the sha256 over its distinct item ids, sorted,
 each followed by a newline); `lookup` for an item its own lookup found gone or at another
 address; `feed` for a copy a source worker reported gone; `scope_change` for an item that
-left what the source reads (a channel dropped, a selection replaced); `privacy_exclusion`
+left what the source reads (a channel dropped, a selection replaced) or, in a connected
+source, an item left to a shared source that gives its owner the same item;
+`privacy_exclusion`
 for a document put on the exclusion list; `source_removed` for a source removed with its
 documents; and `revocation` for a copy whose access was revoked or lapsed. A source a
 worker reads under a reader profile also records the profile's digest, a paused or
@@ -4937,27 +5033,33 @@ source's other chosen documents wait for the next pass; otherwise the pass goes 
 them. A document written again while the run read it waits the same way, alone: a later
 pass mines the new revision under its own label.
 
-A source added with a shared credential is mined unless its `mine_decisions` is off.
+A source's switch is `mine_decisions`. A new source takes the default for the kind of
+documents it holds unless its add sends one
+([a new source's mining default](#a-new-sources-mining-default)).
 `mine_decisions: false` on `knowledge.source.add` (`--no-mining` on
-`loom knowledge source add`, or the **Mine decisions from these documents** switch of
+`loom knowledge source add`, or **Off** for **Mine decisions from these documents** in
 Add a source) registers a source whose documents are written and searched and never
-mined: one of reference pages or exported records that state no decision.
+mined: one of reference pages or exported records that state no decision; `true`
+(`--mining`, **On**) mines it whatever the default.
 `knowledge.source.update` takes `mine_decisions` alone or with an item change
-(`--mining` or `--no-mining` on `loom knowledge source update`, or the same switch in
-Edit items, which the dashboard offers for every kind but `recording`); the switch alone
-runs no probe and asks for no listing.
+(`--mining` or `--no-mining` on `loom knowledge source update`, or the **Mine decisions
+from these documents** switch of the source card
+([a source's mining state](#a-sources-mining-state))); the switch alone runs no probe and
+asks for no listing.
 Turning it off stops the worker before the source's next document and deletes nothing:
 the decisions already mined stay, and a later write of their document no longer revises
 them. The source's `sync` then shows no `pending_extract` and no reason for a wait.
 Turned on again, the source is backfilled again and each document whose revision is not
-the one last mined is mined. A source assigned to a worker subject reads off until a
-namespace administrator sends `mine_decisions` alone for it: its switch is stored with
-the source's controls, since every assignment rewrites its registration, and is written
-once every live process runs the build that mines such a source (`OVERLOADED`,
-`rollout_incomplete` before). A Slack source is the exception: each channel it reads
-records whether the notice its members were told named mining, and once mining is on, a
-channel told a notice without it is read and not mined (status `mining_pending_notice`)
-until an admin confirms the new notice in it
+the one last mined is mined. A source assigned to a worker subject takes its switch from
+the `knowledge.source.worker_assign` call that makes it, as sent or else its default, and
+later from `mine_decisions` sent alone on `knowledge.source.update` or sent again on
+`knowledge.source.worker_assign`: its switch is stored with the source's controls, since
+every assignment rewrites its registration, and is written once every live process runs
+the build that mines such a source (`OVERLOADED`, `rollout_incomplete` before; a default
+stores nothing before then, so the source reads off). A Slack source is the exception:
+each channel it reads records whether the notice its members were told named mining, and
+once mining is on, a channel told a notice without it is read and not mined (status
+`mining_pending_notice`) until an admin confirms the new notice in it
 ([turning mining on](../guides/slack-channels.md#turning-mining-on)). Turning mining on
 for one waits for every process to run a build that holds such channels back
 (`OVERLOADED`, `rollout_incomplete`). `list` and `inspect` answer `mine_decisions` for
@@ -5001,6 +5103,49 @@ person to check against the recording. The pass reads the namespace's glossary a
 types once per document for them, and calls no model
 ([check flags](tasks-and-decisions.md#check-flags)).
 
+#### A new source's mining default
+
+A new source mines by default only when the kind of documents it holds is one the
+deployment lists in `knowledge_mine_decisions_default_origins`: the origins whose
+decision mining passed its quality check
+([decision strata results](../benchmarks/decision-strata.md)). The list is empty by
+default, so a new source is registered with mining off until an operator lists its
+origin. A source's origin is `meeting` for `recording`, `chat` for `slack`, `issue` for
+`linear` and `github`, and `document` for any other native kind; a source assigned to a
+worker subject takes it from the shape its first assignment declares (`email` for
+`email_thread`, else `document`). A switch sent with the add or with the assignment that
+makes the source is stored as sent: one other than its origin's default as set by an
+admin, and one equal to it as the default, which is what the add that confirms a Slack
+notice sends. A source whose documents are never mined (a mirrored one, a rolling Drive
+source) takes no default, stores off and refuses `true` (`BAD_CONFIG`). The setting is
+live (`loom settings set knowledge_mine_decisions_default_origins meeting,chat`), and
+changing it changes no stored source.
+
+A switch sent to `knowledge.source.worker_assign` is stored once every live process runs
+the decision mining worker (`OVERLOADED`, `rollout_incomplete` before). Before then the
+call that makes a source stores no default, so the source reads off, and the answer names
+`mining_default_unset` in `degraded`; send `mine_decisions` on a later call once the
+rollout ends.
+
+An add or a first assignment that took the default names it in `applied`
+(`{"field": "mine_decisions", "requested": null, "served": false, "setting":
+"knowledge_mine_decisions_default_origins", "reason": "default"}`, with `requested` the
+switch sent when it equals the default) and answers the source's `mining_origin`.
+`loom knowledge source add` prints the switch it stored and the update that turns it the
+other way:
+
+```text
+Decision mining: off (default for chat sources; loom knowledge source update --namespace team --name support --mining turns it on)
+```
+
+Add a source offers **Default for this kind of source**, **On** and **Off**, and says
+in its confirmation which the default gave. The reason the switch holds is stored with
+the source's mining options, for the source card and `inspect`
+([a source's mining state](#a-sources-mining-state)), once every live process runs the
+build that keeps it. An add that sends `mining` options stores them too, once every
+live process mines within them (`OVERLOADED`, `rollout_incomplete` before), and is
+refused for a source whose documents are never mined (`BAD_CONFIG`).
+
 #### A source's mining budget and selection
 
 Each source mines within a daily budget in USD: `knowledge_source_mining_daily_budget_usd`
@@ -5025,6 +5170,13 @@ which raises
 [LoomDecisionMiningBudgetSpent](../operations/alerts.md#loomdecisionminingbudgetspent).
 Health's **Decision mining spend** section (Is it working, for an org administrator)
 shows what each source spent today and over the last 7 days, in UTC, from the ledger.
+When a privacy removal takes the document a decision's words came from while another
+source still supports it, the calls that state the decision again from the remaining
+sources are booked to the source they read, kind `rederive` with the removal's id, and no
+budget counts them: they are a step of the removal, not mining
+([re-derivation](../architecture/decision-lineage.md#re-derivation)). Health's
+**Re-derivation after removals** section shows them by source and removal over the last
+7 days.
 
 A source's mining options also choose what it mines. `select` names the containers to
 mine, by field, each value matched exactly as the source's documents record it:
@@ -5059,11 +5211,15 @@ exclusions. On an update `mining` is sent with no other change, but `mine_decisi
 source assigned to a worker subject (`mining_alone`), by a namespace administrator. Either
 op takes it for a source that may mine (`BAD_CONFIG`, reason `mining`), and once every live
 process runs the build that mines within the options (`OVERLOADED`, `rollout_incomplete`
-before):
+before). `loom knowledge source update` sends them from `--mining-budget`,
+`--quiet-period`, `--mining-select` and `--mining-exclude`, given alone or beside
+`--mining` or `--no-mining`; `default` resets a budget or a quiet period,
+`--mining-select all` resets the selection and `--mining-exclude none` the exclusions.
+`loom knowledge source add` takes the same flags, which the add stores with the source:
 
 ```bash
-loom call knowledge.source.update namespace=team name=support 'mining:={"daily_budget_usd": 50}'
-loom call knowledge.source.update namespace=team name=support 'mining:={"reset": ["select"], "exclude": [{"facet": "status", "values": ["draft"]}]}'
+loom knowledge source update --namespace team --name support --mining-budget 50
+loom knowledge source update --namespace team --name support --mining-select all --mining-exclude status=draft
 ```
 
 #### Mining uploads
@@ -5102,6 +5258,61 @@ the build that keeps it:
 ```bash
 loom call collection.settings_set org=acme namespace=col-meetings mine_uploads=true
 ```
+
+#### A source's mining state
+
+`knowledge.source.list` and `knowledge.source.inspect` answer `mining` for each source
+whose sync block the caller is shown, and null to every other caller: its switch, its
+`origin`, why the switch holds (`default_reason`: `origin_listed`, `origin_not_listed`,
+`set_by_admin`, or empty for a source added before the reason was kept), the containers
+it mines (`select`, each value with the name the source's items show for it), its
+exclusions, its daily budget and whether that is the deployment's, its quiet period and,
+while its switch is on, what it spent in the current UTC day, the documents queued for
+the next day's budget and pending, and whether its stored documents are still being
+found (`discovering`); a source whose switch is off answers 0 and false for them, and
+costs no read. A Slack source that mines also answers `pending_notice` while some of its
+read channels wait for a notice that says a language model reads them: how many
+(`count`), their ids (`channels`, each listed in the source's `channels` with status
+`mining_pending_notice`) and the SHA-256 of the source's `notice`, the one to post in
+each, which a confirmation sends as `expected_notice_sha256`; it is left out when none
+waits. Of those sources, one whose documents are never mined answers `not_mined`, the
+sentence that says why: a client reads it first, since the view's other fields are left
+at their zero values. A failed read of the spend or of the discovery state leaves its
+figures at 0 and names `mining_unread` in `degraded`. A failed read of the mail sources'
+cards leaves the `origin` and `default_reason` of a source assigned to a worker subject
+empty, since its card's shape decides its origin, and names `mining_unread`, or
+`mailboxes_unread` to a namespace administrator. A switch sent to a source assigned to a
+worker subject, by `knowledge.source.update` or a later `knowledge.source.worker_assign`,
+stores `set_by_admin` with it, and one the source holds already writes nothing and keeps
+its reason. A native source's switch lives apart from its mining options, so an update of
+it stores no reason: a default whose value the switch no longer has reads `set_by_admin`.
+
+`loom knowledge source inspect` prints the view in the lines the source card shows,
+from one set of cases both read (`sdk/testdata/mining_view_lines.json`):
+
+```text
+Decision mining: on. On by default: chat sources pass the decision quality check.
+Mines everything
+Daily budget: $25 (deployment default)
+Spent today (UTC): $3.10
+Quiet period: 6 h (deployment default)
+```
+
+The source card (Library → Sources → a source's details → **Content** → **Decision
+mining**, which the place's administrator sees) shows the same lines. A namespace
+administrator also turns the switch there, sets the budget and the quiet period or puts
+either back to the deployment's default with **Use the deployment default**, and reaches
+the budget's field from a queued line's **Raise the budget**. A switch that rewrites a
+Slack source's notice shows the new notice and, when mining was turned on, a link to the
+channels that wait for it. Otherwise the line "Waiting for the mining notice: N channels"
+counts them, for the place's administrator as a link to the source's **Channels waiting
+for their notice**, where they are confirmed.
+
+The mining worker and `loom decisions extract` read one answer, from the source's stored
+channels, to whether a model may read a Slack document's words: not for a document of a
+channel whose members were told a notice without mining, of a channel the source records
+no entry for, or whose address names no channel. A document of any other kind needs no
+notice.
 
 #### A conversation's decisions
 
@@ -5242,7 +5453,12 @@ revision, and a wait for every live build to keep the label is mined again only 
 does. Each decision is labelled from its document and the decisions its placement showed
 the model, so one compared with a decision read under a removal carries that removal too.
 A label wait that every document of the namespace shares (the document carries no label of
-its own) leaves the source's later documents for a later pass as well.
+its own) leaves the source's later documents for a later pass as well. A document shows
+`rederiving` while a decision that the placement search of one of its candidates finds is
+being stated again after a privacy removal
+([re-derivation](../architecture/decision-lineage.md#re-derivation)): it waits with no try
+counted, however long that takes, and a later mining of the same revision places the
+candidate once the re-derivation ended.
 
 Each decision's writes run whole with their audit row: a pass cancelled mid-write
 finishes the write it is in, and shutdown waits for it. Before each write the run checks
@@ -5288,6 +5504,7 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 | `too_large`                        | Files given up on for their size: past `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES`, a spreadsheet whose export passes 10 MiB, or a document or spreadsheet whose export the store refuses for size. Each is tried again as any file given up is.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `comments_cut`                     | `gdrive` with `include_comments`: files the turn wrote with only their first 500 comments.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `comments_unread`                  | `gdrive` with `include_comments`: files the turn wrote without their comments, which the store refused or failed to list; each gets them at its next change.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `parts_left_out`                   | `gdrive` with `include_comments`, a mirrored source: files the turn wrote with their comments left out, since not every reader of the file may read them upstream ([embedded parts](../architecture/document-sources.md#embedded-parts)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `skipped_blocks`                   | `notion`: blocks the pages the turn wrote left out, summed by block type (`child_database`, `file`, `pdf`, ...); a page's own count is its copy's `skipped_blocks` metadata.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `links_written`                    | Link rows the turn's writes stored: new links, and links whose relation, attributes, validity or authority changed. An unchanged item writes none.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `links_retracted`                  | Links it tombstoned: no longer stated by their item, or their item was deleted or retired.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
@@ -5309,7 +5526,7 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 | `extracted`                        | Documents mined at their revision, each with or without a decision.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `flagged_pinned`                   | 0: the decision mining worker counts the decision rows it tags `source-changed` rather than rewriting them (frozen, or with a recorded outcome) in its pass's outcome (`loom.worker_status`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `unextracted`                      | Documents given up on until they are written again: three failed tries, or too large for a pass.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `extract_error`                    | The newest reason a document of the source failed (`not_run`, `refused`, `out_of_time`, `too_large_for_pass`, `failed:<error>`), waits (`over_cap`, `switched_off`, `switch_unread`, `no_model`, `held`, `not_searchable`, `facets_pending`, `pending_notice`, `no_entry`, `label:<reason>`) or is queued (`budget`, `paused`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `extract_error`                    | The newest reason a document of the source failed (`not_run`, `refused`, `out_of_time`, `too_large_for_pass`, `failed:<error>`), waits (`over_cap`, `switched_off`, `switch_unread`, `no_model`, `held`, `not_searchable`, `facets_pending`, `pending_notice`, `no_entry`, `label:<reason>`, `rederiving`) or is queued (`budget`, `paused`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 
 From the command line, `loom knowledge source list --namespace <namespace>` prints the
 op's answer as JSON on stdout and, for each source that holds files, these lines on
@@ -5395,6 +5612,16 @@ any other. A meeting transcript export carries no comments. From the command lin
 **Comments** checkbox for a shared Drive source. During a rolling upgrade a call that
 sends it answers 503 `OVERLOADED` until every Loom process runs the build that reads
 comments (rule 526).
+
+Drive shows a file's comments to its commenters and editors, never to a viewer. On a
+source added with `access: "mirrored"`, a copy keeps its `# Comments` section only when
+every reader of the file may comment: otherwise the section is replaced by the line
+`[An embedded part with its own access is not shown here.]` and the file counts in
+`sync.parts_left_out`, which the source card's Coverage section shows the namespace's
+administrators. When a listing finds a reader of a file whose copy keeps its comments who
+may not read them, a viewer added or a commenter made a viewer, the copy is read only by
+its commenters and editors until it is fetched again, in the same turn unless the turn's
+pass bound is spent ([embedded parts](../architecture/document-sources.md#embedded-parts)).
 
 #### Rolling Drive sources
 
@@ -5730,22 +5957,22 @@ reads its copies in `config.audience`, or the add answers `BAD_CONFIG` reason
   participant the store gives an email for. Any scope takes an audience, `namespace` by
   default; only an account scope must name one. A participants audience needs the
   `meeting:read:list_past_participants:admin` scope (`participants_scope_required`
-  otherwise, at add, at an update of its config and at a rotation of its credential)
-  and mirrored sources on with sign-in required (`mirrored_sources_off` otherwise). Its
-  copies live in the namespace's [mirror](../architecture/document-sources.md#the-mirror),
-  each stored at its address followed by `#<source id>`, so two such sources keep their
-  own copy of a meeting, each read by its own audience. A meeting whose participants the
-  store does not answer, such as one past the store's report window, gets a list of its
-  host and the source's groups alone: the host is the user a scope found the meeting
-  for, while an `ids` scope looks up no host, so its copy is read by nobody. The turn
-  counts such copies in `participants_unknown`, kept with its other counts under the
-  mirror, since a namespace reader is shown no count of copies they may not read. An
-  `ids` scope lists the instances started since its last complete listing, as a
-  namespace-audience one does. A person the attribution opt-out covers leaves the
-  transcript's turn map, while their email stays on the copy's access list: the list
-  says who may read the copy, not who is named in it. A meeting's summary
-  (`summaries: true`) takes its transcript's list, at its summary address followed by
-  the same suffix.
+  otherwise, at add, at an update of its config and at a rotation of its credential) and
+  mirrored sources on and ready with sign-in required (`mirrored_sources_off`
+  otherwise). Its copies live in the namespace's
+  [mirror](../architecture/document-sources.md#the-mirror), each stored at its address
+  followed by `#<source id>`, so two such sources keep their own copy of a meeting, each
+  read by its own audience. A meeting whose participants the store does not answer, such
+  as one past the store's report window, gets a list of its host and the source's groups
+  alone: the host is the user a scope found the meeting for, while an `ids` scope looks
+  up no host, so its copy is read by nobody. The turn counts such copies in
+  `participants_unknown`, kept with its other counts under the mirror, since a namespace
+  reader is shown no count of copies they may not read. An `ids` scope lists the
+  instances started since its last complete listing, as a namespace-audience one does. A
+  person the attribution opt-out covers leaves the transcript's turn map, while their
+  email stays on the copy's access list: the list says who may read the copy, not who is
+  named in it. A meeting's summary (`summaries: true`) takes its transcript's list, at
+  its summary address followed by the same suffix.
 - **Groups.** A participants audience takes up to 20 `audience_groups`, given as group
   emails, which go on each copy's list; a change to them reaches every stored copy at
   the next turn that opens the meeting store. Loom cannot tell a group's email from a

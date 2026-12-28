@@ -384,7 +384,10 @@ def test_mining_options_wait_for_every_process(
     assigned = _assigned()
     fake.rows[(assigned.org, assigned.namespace, assigned.name)] = assigned
     _set(assigned, mine_decisions=True)
-    assert json.loads(governed.controls[assigned.name]["mining_json"]) == {"mine_decisions": True}
+    assert json.loads(governed.controls[assigned.name]["mining_json"]) == {
+        "default_reason": "set_by_admin",
+        "mine_decisions": True,
+    }
 
 
 def test_a_source_that_never_mines_takes_no_mining_options(
@@ -404,6 +407,7 @@ def test_an_assigned_source_sets_its_switch_and_options_together(
     fake.rows[(src.org, src.namespace, src.name)] = src
     _set(src, mine_decisions=True, mining={"daily_budget_usd": 2})
     assert json.loads(governed.controls[src.name]["mining_json"]) == {
+        "default_reason": "set_by_admin",
         "mine_decisions": True,
         "daily_budget_usd": 2.0,
     }
@@ -433,7 +437,11 @@ def test_an_add_stores_its_mining_options_before_the_source_row(
     sent = {"daily_budget_usd": 2, "exclude": rules, "reset": ["quiet_period_s"]}
     _add(**PAGES, mining=sent)
     row = governed.controls["design-decks"]
-    assert json.loads(row["mining_json"]) == {"daily_budget_usd": 2.0, "exclude": rules}
+    assert json.loads(row["mining_json"]) == {
+        "daily_budget_usd": 2.0,
+        "default_reason": "origin_not_listed",
+        "exclude": rules,
+    }
     assert row["source_id"] == fake.rows[(ORG, NS, "design-decks")].source_id
     assert governed.order == ["controls", "source"]
 

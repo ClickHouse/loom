@@ -23,8 +23,6 @@ from server.core.event_source import ALL_EVENTS
 from server.core.leg_work import SEARCH_LEGS
 from server.core.naming import mirror_name_sql, not_reserved_sql
 from server.core.schema.preflight import CLUSTER_DOESNT_EXIST
-from server.core.schema.replicated_mergetree import LEDGER_ENGINE_SQL
-from server.core.vectors.index import budget as index_budget
 from server.core.vectors.index import warm
 from server.core.vectors.index.classes import VECTOR_CLASSES, graph_tables
 from server.observability import integrity_census
@@ -1085,34 +1083,27 @@ def _qualified(table: str) -> str:
     return f"{database()}.{table}"
 
 
-# The active parts of each graph table, as the build pass counts each against
-# vector_index_part_budget when it places a new graph (`index_budget.table_parts`), in one
-# statement for every table. The probe's client is bound to another database than
-# Loom's, so Loom's is a parameter here and in the migrations ledger's engine, whose
-# `currentDatabase()` would name the wrong ledger.
+# The active parts of each graph table, as the build pass counts each against its part
+# budget when it places a new graph (`budget.table_parts` in
+# `server/core/vectors/index/budget.py`), in one statement for every table. The probe's
+# client is bound to another database than Loom's, so Loom's is a parameter here.
 _VECTOR_PARTS_SQL = """
 SELECT table, count() AS parts
 FROM system.parts
 WHERE database = {loom_db:String} AND active AND table IN {tables:Array(String)}
 GROUP BY table
 """
-_LEDGER_ENGINE_SQL = LEDGER_ENGINE_SQL.replace("currentDatabase()", "{loom_db:String}")
 
 
 def _probe_vector_parts() -> dict[str, list[tuple[float, dict[str, str]]]]:
     """The active parts of every graph table of every vector class, a table with none at
-    0, the part budget, and on a managed service (`index_budget.managed_engine`) the
-    parts of every table it holds (`index_budget.SERVICE_PARTS`)."""
+    0, and the part budget."""
     client = _probe_client()
     rows = client.query(_VECTOR_PARTS_SQL, parameters={"tables": list(_GRAPH_TABLES)})
     found = {str(t): float(n) for t, n in rows.result_rows}
-    ledger = client.query(_LEDGER_ENGINE_SQL).result_rows
-    managed = bool(ledger) and index_budget.managed_engine(str(ledger[0][0]))
-    service = client.query(index_budget.SERVICE_PARTS).result_rows if managed else []
     return {
         "vector_parts": [(found.get(t, 0.0), {"table": t}) for t in _GRAPH_TABLES],
         "vector_part_budget": [(float(settings.vector_index_part_budget), {})],
-        "vector_service_parts": [(float(service[0][0] or 0), {})] if service else [],
     }
 
 

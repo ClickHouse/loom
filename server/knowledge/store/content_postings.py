@@ -20,6 +20,7 @@ from server.knowledge.domain.content_postings import (
     Posting,
     TermCount,
     TermRange,
+    full_keys,
 )
 
 # The `pass_marks` pass of the daily recount's mark.
@@ -112,6 +113,10 @@ async def clear_mark(c: ch.ContentShardClient, mark: Mark) -> None:
     await c.insert("pass_marks", [row])
 
 
+# A 16-byte `doc_key`'s posting key (`content_postings.doc_key8`): its first 8 bytes,
+# big-endian, which `reinterpretAsUInt64` reads little-endian.
+DOC_KEY8 = "reinterpretAsUInt64(reverse(substring({}, 1, 8)))"
+
 # The namespace-wide groups: the bitmap of the namespace's principal of all zero bytes.
 _WIDE = """
 WITH (
@@ -119,24 +124,25 @@ WITH (
     WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}
       AND principal = toFixedString('', 16)
 ) AS wide"""
-# Postings `p` joined to the live versions `l` (`_live`) count as `term_df` counts them: a
-# posting counts when its version's newest head is live and it carries that head's group
-# index, which leaves out a version's postings under its old group until the masking pass
-# deletes them; it counts as a chunk too when the head carries no label restriction, its
-# group is namespace-wide and the chunk has `hidden = 0`. A corpus posting adds its chunk's
-# length in place of 1 (`content_postings.term_counts`).
+# Postings `p` joined to the live versions `l` (`_live`, by posting key) count as `term_df`
+# counts them: a posting counts when its version's newest head is live and it carries that
+# head's group index, which leaves out a version's postings under its old group until the
+# masking pass deletes them; it counts as a chunk too when the head carries no label
+# restriction, its group is namespace-wide and the chunk has `hidden = 0`. A corpus posting
+# adds its chunk's length in place of 1 (`content_postings.term_counts`).
 _COUNTS = """
     toInt64(l.counted AND p.hidden = 0) AS chunks,
     toInt64(if(p.term = 0, if(l.counted AND p.hidden = 0, p.chunk_length, 0), 1)) AS postings"""
-_JOIN = """p.doc_key = l.doc_key AND p.content_version = l.content_version
+_JOIN = """p.doc_key8 = l.doc_key8 AND p.content_version = l.content_version
         AND p.group_index = l.group_index"""
 
 
 def _live(docs: str = "") -> str:
-    """The namespace's live versions with their group index and whether their chunks count;
-    `docs` narrows the heads read (SQL that starts with AND)."""
+    """The namespace's live versions by posting key, with their group index and whether their
+    chunks count; `docs` narrows the heads read (SQL that starts with AND)."""
     return f"""
-        SELECT h.doc_key AS doc_key, h.content_version AS content_version,
+        SELECT {DOC_KEY8.format("h.doc_key")} AS doc_key8,
+            h.content_version AS content_version,
             g.group_index AS group_index,
             h.label_set_id = 0 AND bitmapContains(wide, g.group_index) AS counted
         FROM (
@@ -152,12 +158,12 @@ def _live(docs: str = "") -> str:
 
 
 # What `term_df` should hold for the terms `lo` to `hi` of the namespace but the heavy terms,
-# less what it holds: one row a (term, bucket) that differs. The join reads every live head
+# less what it holds: one row a (term, level) that differs. The join reads every live head
 # of the namespace, since a range's terms are spread over its documents.
 RECOUNT_SQL = f"""{_WIDE}
-SELECT term, bucket, sum(chunks) AS d_chunks, sum(postings) AS d_postings
+SELECT term, level, sum(chunks) AS d_chunks, sum(postings) AS d_postings
 FROM (
-    SELECT p.term AS term, p.bucket AS bucket,{_COUNTS}
+    SELECT p.term AS term, p.level AS level,{_COUNTS}
     FROM postings AS p
     INNER JOIN ({_live()}
     ) AS l ON {_JOIN}
@@ -165,33 +171,34 @@ FROM (
       AND p.term BETWEEN {{lo:UInt64}} AND {{hi:UInt64}}
       AND p.term NOT IN {{heavy:Array(UInt64)}}
     UNION ALL
-    SELECT term, bucket, -chunks, -postings
+    SELECT term, level, -chunks, -postings
     FROM term_df
     WHERE org_id = {{org_id:UInt64}} AND ns_id = {{ns_id:UInt64}}
       AND term BETWEEN {{lo:UInt64}} AND {{hi:UInt64}}
       AND term NOT IN {{heavy:Array(UInt64)}}
 )
-GROUP BY term, bucket
+GROUP BY term, level
 HAVING d_chunks != 0 OR d_postings != 0
-ORDER BY term, bucket
+ORDER BY term, level
 """
-# A heavy term's counts by bucket from the postings and the live heads of one document-key
-# slice: both reads are key ranges, so a slice reads its share of either.
-_SLICE = (
+# A heavy term's counts by level from the postings and the live heads of one posting-key
+# slice: the postings' slice is a range of their key, and the heads' the range of full keys
+# that start with it, so a slice reads its share of either.
+_HEADS_SLICE = (
     " AND doc_key BETWEEN toFixedString(unhex({first:String}), 16)"
     " AND toFixedString(unhex({last:String}), 16)"
 )
 TERM_SQL = f"""{_WIDE}
-SELECT bucket, sum(chunks) AS chunks, sum(postings) AS postings
+SELECT level, sum(chunks) AS chunks, sum(postings) AS postings
 FROM (
-    SELECT p.bucket AS bucket,{_COUNTS}
+    SELECT p.level AS level,{_COUNTS}
     FROM postings AS p
-    INNER JOIN ({_live(_SLICE)}
+    INNER JOIN ({_live(_HEADS_SLICE)}
     ) AS l ON {_JOIN}
     WHERE p.org_id = {{org_id:UInt64}} AND p.ns_id = {{ns_id:UInt64}}
-      AND p.term = {{term:UInt64}}{_SLICE.replace(" doc_key", " p.doc_key")}
+      AND p.term = {{term:UInt64}} AND p.doc_key8 BETWEEN {{first8:UInt64}} AND {{last8:UInt64}}
 )
-GROUP BY bucket
+GROUP BY level
 """
 # The recount's joins and its grouping spill to disk past these many bytes. not a setting:
 # as `turn_liveness.GONE_JOIN_SETTINGS`, a bound on one statement
@@ -223,7 +230,7 @@ async def recount(
             org_id,
             ns_id,
             int(r["term"]),
-            int(r["bucket"]),
+            int(r["level"]),
             int(r["d_chunks"]),
             int(r["d_postings"]),
         )
@@ -235,33 +242,35 @@ Counts = dict[int, tuple[int, int]]
 
 
 async def term_slice(
-    c: ch.ContentShardClient, org_id: int, ns_id: int, term: int, first: bytes, last: bytes
+    c: ch.ContentShardClient, org_id: int, ns_id: int, term: int, first: int, last: int
 ) -> Counts:
-    """A heavy term's counts by bucket from the live postings of the documents whose keys
-    run from `first` to `last`: bucket -> (chunks, postings)."""
+    """A heavy term's counts by level from the live postings of the documents whose posting
+    keys run from `first` to `last`: level -> (chunks, postings)."""
     rows = await c.query_all(
         TERM_SQL,
         {
             "org_id": org_id,
             "ns_id": ns_id,
             "term": term,
-            "first": first.hex(),
-            "last": last.hex(),
+            "first8": first,
+            "last8": last,
+            "first": full_keys(first)[0].hex(),
+            "last": full_keys(last)[1].hex(),
         },
         settings=RECOUNT_SETTINGS,
     )
-    return {int(r["bucket"]): (int(r["chunks"]), int(r["postings"])) for r in rows}
+    return {int(r["level"]): (int(r["chunks"]), int(r["postings"])) for r in rows}
 
 
 async def heavy_term_df(c: ch.ContentShardClient, org_id: int, ns_id: int, term: int) -> Counts:
-    """What `term_df` holds of one heavy term, by bucket: bucket -> (chunks, postings)."""
+    """What `term_df` holds of one heavy term, by level: level -> (chunks, postings)."""
     rows = await c.query_all(
-        "SELECT bucket, sum(chunks) AS chunks, sum(postings) AS postings FROM term_df "
+        "SELECT level, sum(chunks) AS chunks, sum(postings) AS postings FROM term_df "
         "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND term = {term:UInt64} "
-        "GROUP BY bucket",
+        "GROUP BY level",
         {"org_id": org_id, "ns_id": ns_id, "term": term},
     )
-    return {int(r["bucket"]): (int(r["chunks"]), int(r["postings"])) for r in rows}
+    return {int(r["level"]): (int(r["chunks"]), int(r["postings"])) for r in rows}
 
 
 @dataclass(frozen=True)
@@ -334,14 +343,14 @@ async def written_since(c: ch.ContentShardClient, org_id: int, ns_id: int, since
 
 # The keys of `keys` held by a document whose head changed after `since`: its batch may have
 # been in flight, its counts in and its head not, when the recount read them.
-TOUCHED_SQL = """
-SELECT DISTINCT term, bucket FROM postings
-WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}
-  AND (term, bucket) IN {keys:Array(Tuple(UInt64, UInt8))}
-  AND doc_key IN (
-      SELECT doc_key FROM heads
-      WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}
-        AND ins_time > fromUnixTimestamp64Milli({since:Int64})
+TOUCHED_SQL = f"""
+SELECT DISTINCT term, level FROM postings
+WHERE org_id = {{org_id:UInt64}} AND ns_id = {{ns_id:UInt64}}
+  AND (term, level) IN {{keys:Array(Tuple(UInt64, UInt16))}}
+  AND doc_key8 IN (
+      SELECT {DOC_KEY8.format("doc_key")} FROM heads
+      WHERE org_id = {{org_id:UInt64}} AND ns_id = {{ns_id:UInt64}}
+        AND ins_time > fromUnixTimestamp64Milli({{since:Int64}})
   )
 """
 
@@ -353,33 +362,55 @@ async def touched(
     keys: Sequence[tuple[int, int]],
     since_ms: int,
 ) -> set[tuple[int, int]]:
-    """The (term, bucket) keys of `keys` held by a document whose head changed after
+    """The (term, level) keys of `keys` held by a document whose head changed after
     `since_ms` (epoch milliseconds, the shard's clock)."""
     out: set[tuple[int, int]] = set()
     for part in ch_params.chunks(list(keys)):
         rows = await c.query_all(
             TOUCHED_SQL, {"org_id": org_id, "ns_id": ns_id, "keys": part, "since": since_ms}
         )
-        out.update((int(r["term"]), int(r["bucket"])) for r in rows)
+        out.update((int(r["term"]), int(r["level"])) for r in rows)
     return out
 
 
 # -- statistics ---------------------------------------------------------------------------
 
+# Each (namespace, term)'s chunks, postings and crossings (`content_postings.TermStats`),
+# from its counts by level. A level's postings `n` take the running count past a power of
+# two when they set a bit higher than any the count before them, `before`, holds: when
+# `before < bitXor(before, before + n)`.
 STATS_SQL = """
-SELECT ns_id, term, bucket, sum(chunks) AS chunks, sum(postings) AS postings
-FROM term_df
-WHERE org_id = {org_id:UInt64} AND ns_id IN {ns_ids:Array(UInt64)}
-  AND term IN {terms:Array(UInt64)}
-GROUP BY ns_id, term, bucket
+SELECT ns_id, term, chunks, postings,
+    arrayFilter(
+        (p, i) -> p.2 < bitXor(p.2, p.2 + p.3) OR i = length(points),
+        points,
+        arrayEnumerate(points)
+    ) AS crossings
+FROM (
+    SELECT ns_id, term, sum(level_chunks) AS chunks, sum(level_postings) AS postings,
+        arraySort(groupArrayIf((level, level_postings), level_postings > 0)) AS levels,
+        arrayMap(
+            (l, upto) -> (l.1, upto - l.2, l.2), levels, arrayCumSum(arrayMap(l -> l.2, levels))
+        ) AS points
+    FROM (
+        SELECT ns_id, term, level,
+            sum(chunks) AS level_chunks, sum(postings) AS level_postings
+        FROM term_df
+        WHERE org_id = {org_id:UInt64} AND ns_id IN {ns_ids:Array(UInt64)}
+          AND term IN {terms:Array(UInt64)}
+        GROUP BY ns_id, term, level
+    )
+    GROUP BY ns_id, term
+)
 """
 
 
 async def term_rows(
     c: ch.ContentShardClient, org_id: int, ns_ids: Sequence[int], terms: Sequence[int]
 ) -> list[dict[str, Any]]:
-    """`term_df`'s summed rows of `terms` (the corpus term among them) in `ns_ids`: one
-    statement on the shard for every namespace it holds."""
+    """`term_df`'s rows of `terms` (the corpus term among them) in `ns_ids`, summed a
+    (namespace, term) (`STATS_SQL`): one statement on the shard for every namespace it
+    holds."""
     return await c.query_all(
         STATS_SQL, {"org_id": org_id, "ns_ids": list(ns_ids), "terms": list(terms)}
     )
@@ -429,25 +460,25 @@ def leg_sql(
     }
     clauses: list[str] = []
     for i, r in enumerate(ranges):
-        params[f"n{i}"], params[f"t{i}"], params[f"b{i}"] = r.ns_id, r.term, r.last_bucket
+        params[f"n{i}"], params[f"t{i}"], params[f"l{i}"] = r.ns_id, r.term, r.last_level
         head = f"ns_id = {{n{i}:UInt64}} AND term = {{t{i}:UInt64}}"
         if r.cutoff is None:
-            clauses.append(f"({head} AND bucket <= {{b{i}:UInt8}})")
+            clauses.append(f"({head} AND level <= {{l{i}:UInt16}})")
         else:
-            params[f"k{i}"] = r.cutoff.hex()
+            params[f"k{i}"] = r.cutoff
             clauses.append(
-                f"({head} AND (bucket < {{b{i}:UInt8}} OR (bucket = {{b{i}:UInt8}} "
-                f"AND doc_key <= toFixedString(unhex({{k{i}:String}}), 16))))"
+                f"({head} AND (level < {{l{i}:UInt16}} OR (level = {{l{i}:UInt16}} "
+                f"AND doc_key8 <= {{k{i}:UInt64}})))"
             )
     idf = "transform(term, {terms:Array(UInt64)}, {idfs:Array(Float64)}, toFloat64(0))"
     score = bm25.bm25_term_sql("term_count", idf, dl="chunk_length", avgdl="{avgdl:Float64}")
     sql = f"""
-SELECT ns_id, doc_key, content_version, chunk, group_index,
+SELECT ns_id, doc_key8, content_version, chunk, group_index,
     any(hidden) AS hidden, any(hidden_passage) AS hidden_passage, sum({score}) AS score
 FROM postings
 WHERE org_id = {{org_id:UInt64}} AND ({" OR ".join(clauses) or "0"}) AND {test}
-GROUP BY ns_id, doc_key, content_version, chunk, group_index
-ORDER BY score DESC, ns_id, doc_key, content_version, chunk, group_index
+GROUP BY ns_id, doc_key8, content_version, chunk, group_index
+ORDER BY score DESC, ns_id, doc_key8, content_version, chunk, group_index
 LIMIT {{keep:UInt32}}
 """
     return sql, params
@@ -459,7 +490,7 @@ async def leg(c: ch.ContentShardClient, sql: str, params: Mapping[str, Any]) -> 
     return [
         Hit(
             int(r["ns_id"]),
-            bytes(r["doc_key"]),
+            int(r["doc_key8"]),
             int(r["content_version"]),
             int(r["chunk"]),
             int(r["group_index"]),

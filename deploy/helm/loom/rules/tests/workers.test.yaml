@@ -670,7 +670,7 @@ tests:
               job: loom/loom.loom
             exp_annotations:
               summary: A source's decisions have waited for its mining budget longer than the alert days
-              description: "2 sources have had a document queued for their spent daily mining budget for longer than knowledge_mining_queue_alert_days. The decision_mining worker's log names each org and source. Raise the source's daily budget or narrow what it mines with loom call knowledge.source.update and mining: only the fields sent change. For a namespace's uploads, which knowledge.source.list does not hold, raise knowledge_source_mining_daily_budget_usd or turn the namespace's mine_uploads off. Nothing is dropped meanwhile."
+              description: "2 sources have had a document queued for their spent daily mining budget for longer than knowledge_mining_queue_alert_days. The decision_mining worker's log names each org and source. Raise the source's daily budget with loom knowledge source update --namespace <namespace> --name <source> --mining-budget <usd>, or narrow what it mines with --mining-select or --mining-exclude: only the flags given change. For a namespace's uploads, which knowledge.source.list does not hold, raise knowledge_source_mining_daily_budget_usd or turn the namespace's mine_uploads off. Nothing is dropped meanwhile."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomdecisionminingbudgetspent
   - name: no source's documents wait for its mining budget past the alert days
     interval: 1m

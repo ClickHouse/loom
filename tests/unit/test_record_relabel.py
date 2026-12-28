@@ -7,9 +7,10 @@ the orgs whose heads it skipped and walks each alone once it takes work and hold
 deleted or holds no head, marks the record passed when no org is left, and then reads
 nothing; a page sends again only the heads of its own that the projection shows at their
 version with other label columns than their writer's row or than the label the head
-stores, skips an org that takes no work or holds such a job, and holds at its cursor
-while the cell gate is shut. A ClickHouse restore to a point before the walk passed
-deletes its record. The statements run against both stores in
+stores, gives a head of its own that stores no label the one the projection shows at its
+version when that is its writer's row's, skips an org that takes no work or holds such a
+job, and holds at its cursor while the cell gate is shut. A ClickHouse restore to a point
+before the walk passed deletes its record. The statements run against both stores in
 tests/integration/test_records_writers_pg.py."""
 
 from __future__ import annotations
@@ -147,9 +148,14 @@ def walk(monkeypatch: pytest.MonkeyPatch) -> Any:
 
 
 def _page(
-    sent: int, last: list[str] | None, *, held: bool = False, left_out: tuple[str, ...] = ()
+    sent: int,
+    last: list[str] | None,
+    *,
+    held: bool = False,
+    left_out: tuple[str, ...] = (),
+    stored: int = 0,
 ) -> records_boot.RelabelPage:
-    return records_boot.RelabelPage(3, sent, 3 * len(left_out), last, held, left_out)
+    return records_boot.RelabelPage(3, sent, 3 * len(left_out), last, held, left_out, stored)
 
 
 K1 = ["acme", "team", str(UUID(int=1))]
@@ -173,6 +179,28 @@ async def test_the_walk_starts_once_no_process_below_the_labels_can_still_publis
     assert record_relabel._passed is False
     state.below_ms = margin_ms + 1
     assert (await record_relabel.run_pass())["passed"] == 1
+    assert state.records == [_cursor(START), _cursor(None), "passed"]
+    assert state.reads == [(START, None)]
+
+
+async def test_a_passed_walk_that_stores_no_label_on_a_head_it_does_not_send_is_not_this_one(
+    walk: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A build whose walk stores a published label only on the heads it sends keeps that
+    walk's record as `records_relabelled`. Its record marked passed leaves this walk to
+    start from the first head, which stores the label of each head that stores none. Fails
+    when the walk takes that record for its own, so a head such a walk read and did not
+    send keeps no label."""
+    state = walk([_page(0, None, stored=1)])
+    state.cursor = None
+    own = state.recorded
+
+    async def recorded(step: str) -> tuple[Any, datetime | None]:
+        return (None, SINCE) if step == "records_relabelled" else await own(step)
+
+    monkeypatch.setattr(mode_steps, "recorded", recorded)
+    out = await record_relabel.run_pass()
+    assert out == {"heads": 3, "sent": 0, "stored": 1, "skipped": 0, "passed": 1}
     assert state.records == [_cursor(START), _cursor(None), "passed"]
     assert state.reads == [(START, None)]
 
@@ -224,7 +252,7 @@ async def test_a_beat_below_the_labels_before_the_walk_is_marked_passed_restarts
 
     monkeypatch.setattr(records_boot, "relabel_page", page)
     out = await record_relabel.run_pass()
-    assert out == {"heads": 3, "sent": 0, "skipped": 0, "restarted": 1}
+    assert out == {"heads": 3, "sent": 0, "stored": 0, "skipped": 0, "restarted": 1}
     assert state.records == [_cursor(None), "forgotten"]
     assert state.calls.count("below") == 2 and record_relabel._passed is False
     assert "waiting" in await record_relabel.run_pass()
@@ -258,11 +286,11 @@ async def test_an_org_holding_a_job_older_than_the_walk_holds_back_itself_alone(
 
 
 async def test_a_first_pass_walks_from_the_start_and_marks_the_walk_passed(walk: Any) -> None:
-    state = walk([_page(1, K1), _page(2, K2), _page(0, None)])
+    state = walk([_page(1, K1, stored=2), _page(2, K2), _page(0, None)])
     out = await record_relabel.run_pass()
     assert state.reads == [(START, None), (K1, None), (K2, None)]
     assert state.records == [_cursor(K1), _cursor(K2), _cursor(None), "passed"]
-    assert out == {"heads": 9, "sent": 3, "skipped": 0, "passed": 1}
+    assert out == {"heads": 9, "sent": 3, "stored": 2, "skipped": 0, "passed": 1}
 
 
 async def test_a_pass_goes_on_from_the_recorded_cursor(walk: Any) -> None:
@@ -319,7 +347,7 @@ async def test_a_skipped_org_is_walked_alone_once_it_takes_work(walk: Any) -> No
     are walked alone from its first, after which the walk passes."""
     state = walk([_page(0, K1, left_out=("beta",)), _page(0, None)])
     out = await record_relabel.run_pass()
-    assert out == {"heads": 6, "sent": 0, "skipped": 3, "pending_orgs": 1}
+    assert out == {"heads": 6, "sent": 0, "stored": 0, "skipped": 3, "pending_orgs": 1}
     assert state.records == [_cursor(K1, ("beta",)), _cursor(None, ("beta",))]
     assert record_relabel._passed is False and state.passed_at is None
     # A later pass, the org still suspended: nothing is read, nothing moves.
@@ -384,19 +412,22 @@ def _head(rid: int, key: str, **over: Any) -> dict[str, Any]:
         "version": 4,
         "created_at": AT,
         "tombstoned_at": None,
+        "published_unstored": False,
     }
     return row | over
 
 
 class _Stores:
     """The heads `heads_page` answers, each key's heads with their writers' labels, the
-    projection's active rows, and the heads sent again."""
+    projection's active rows, the heads sent again and the heads given a published label,
+    each with the projection's row whose label it takes."""
 
     def __init__(self, page: list[dict[str, Any]]) -> None:
         self.page = page
         self.heads: dict[tuple[str, ...], pg_records.Prior] = {}
         self.active: list[dict[str, Any]] = []
         self.sent: list[tuple[str, str, list[str]]] = []
+        self.stored: list[tuple[str, str, list[tuple[str, dict[str, Any]]]]] = []
         self.keys: list[Any] = []
         self.open_jobs: set[str] = set()
         self.asked: list[tuple[datetime, list[str]]] = []
@@ -420,6 +451,11 @@ class _Stores:
         self.sent.append((org, namespace, [p.record["record_id"] for p in due]))
         return len(due), 0
 
+    async def store_published(self, org: str, namespace: str, heads: Any) -> int:
+        if heads:
+            self.stored.append((org, namespace, [(p.record["record_id"], r) for p, r in heads]))
+        return len(heads)
+
     async def open_before(self, kind: str, at: datetime, orgs: Any) -> set[str]:
         assert kind == pg_records.KIND
         self.asked.append((at, sorted(orgs)))
@@ -430,7 +466,8 @@ class _Stores:
 def stores(monkeypatch: pytest.MonkeyPatch) -> Any:
     def make(page: list[dict[str, Any]]) -> _Stores:
         state = _Stores(page)
-        for name in ("heads_page", "heads_of_keys", "active_of_keys", "republish"):
+        names = ("heads_page", "heads_of_keys", "active_of_keys", "republish", "store_published")
+        for name in names:
             monkeypatch.setattr(records_copy, name, getattr(state, name))
         monkeypatch.setattr(jobs, "open_before", state.open_before)
         return state
@@ -461,14 +498,8 @@ async def test_a_page_sends_again_its_own_heads_the_projection_shows_with_anothe
     ]
     assert page == records_boot.RelabelPage(3, 1, 0, ["acme", "team", pending["record_id"]])
     # The next page finds no head past it: the walk has read every head.
-    assert await records_boot.relabel_page(page.last or [], [], since=SINCE, ch=None) == (
-        0,
-        0,
-        0,
-        None,
-        False,
-        (),
-    )
+    rest = await records_boot.relabel_page(page.last or [], [], since=SINCE, ch=None)
+    assert rest == records_boot.RelabelPage(0, 0, 0, None)
 
 
 async def test_a_page_sends_again_a_head_its_projection_shows_with_another_stored_label(
@@ -482,6 +513,40 @@ async def test_a_page_sends_again_a_head_its_projection_shows_with_another_store
     state.active = [head | _LABEL]
     await records_boot.relabel_page(START, [], since=SINCE, ch=None)
     assert state.sent == [("acme", "team", [head["record_id"]])]
+
+
+async def test_a_page_stores_the_label_of_its_heads_that_store_none_from_their_version(
+    stores: Any,
+) -> None:
+    """A head the page reads as storing no published label (`published_unstored`), as a
+    build before that column left it, whose projection shows its version with its writer's
+    row's label: the page stores that row's label columns on it, which its version was
+    published with, does not send it, and counts it. One shown with another label is sent
+    instead, which stores the label sent; one shown at an older version (a publish still
+    pending), one that stores a label, and another writer's head of a key of the page that
+    the page does not hold are left. Fails when the walk leaves such a head without a
+    label, whose close would take its writer's row's label as it is at the close."""
+    filled, drifted, pending = (
+        _head(n, f"vendor:{k}", published_unstored=True) for n, k in enumerate("abc", 1)
+    )
+    kept = _head(4, "vendor:d")
+    other = _head(9, "vendor:a", identity_agent="agent-2", published_unstored=True)
+    state = stores([filled, drifted, pending, kept])
+    state.heads = {
+        (str(n),): pg_records.Prior(row, [], _LABEL, _LABEL)
+        for n, row in enumerate((filled, drifted, pending, kept, other))
+    }
+    state.active = [
+        filled | _LABEL,
+        drifted,
+        pending | _LABEL | {"version": 3},
+        kept | _LABEL,
+        other | _LABEL,
+    ]
+    page = await records_boot.relabel_page(START, [], since=SINCE, ch=None)
+    assert state.stored == [("acme", "team", [(filled["record_id"], filled | _LABEL)])]
+    assert state.sent == [("acme", "team", [drifted["record_id"]])]
+    assert (page.read, page.sent, page.skipped, page.stored) == (4, 1, 0, 1)
 
 
 async def test_a_page_skips_an_org_that_takes_no_work_and_holds_at_a_shut_cell_gate(
@@ -550,6 +615,7 @@ async def test_the_heads_page_reads_past_the_cursor_in_the_order_of_the_id_key(
     ((sql, args),) = sent
     assert "(org, namespace, record_id) > ($1, $2, $3::uuid)" in sql
     assert "ORDER BY org, namespace, record_id LIMIT $4" in sql
+    assert "published_label IS NULL AS published_unstored" in sql
     assert "$5" not in sql
     assert args == (*K1, 5) and rows[0]["record_id"] == str(UUID(int=1))
     # One org's round: a range of the key that ends at its last head.

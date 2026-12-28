@@ -183,6 +183,7 @@ TABLE_CLASSES: Mapping[str, str] = {
     "label_sets": "empty by design",
     "label_removals": "empty by design",
     "label_item_sets": "empty by design",
+    "publication_requests": "empty by design",
     "run_reads": "empty by design",
     "run_read_items": "empty by design",
     "authority_mover_scopes": "mover state",

@@ -13,28 +13,30 @@ listing more code refs than a register takes, or a file with more terms naming n
 than a namespace holds, is refused before any ref is read, a ref many terms list is
 resolved once and refuses each of them, a ref read that fails stops the other workers,
 an apply counts the term rows it stored, and only a plan reads the stored facts its rows'
-spellings count; a live binding an apply sets is checked as a register checks it, under the
-live sources claim once every live replica keeps one, a stored one it keeps is not checked
-again, and a plan checks a binding for a namespace admin alone, under no audience; a term
-a merge takes past the code refs a register takes names refs the caller cannot read only
-when it holds some; an apply that leaves a term out records no file version, so the next
-three-way plan still plans the term; a base's ref takes its id form from its repository
-alone, so one written as a path, or whose code is gone, is removed when the file drops or
-replaces it, one in no repository the caller reads stays text, and a base's terms do not
-count against the refs bound; a file's ref that names a stored ref in another form is not
-read in the index; the facet fields a derived rule projects are read once per plan,
-before the claim when the file states the rule; a file of retired subtypes, under a
-type it adds or one retired too, applies to an empty namespace; a retire under a type the
-file adds is written before every add, so the add may take its names, and `skip` keeps it
-when the add is refused; a hide of a seed relation the namespace stores no row of is
-written before a term that takes its words; tune drafts' rejects sent as one file with
-`create_only` store, column for column, the rows their registers store; an export at the
-document bound applies back, while one past it is refused with how to apply it in parts,
-each of which applies back; a part's base cut from the earlier whole version applies a
-term that moved between parts, and retires once what no part holds; and parts whose
-writes need each other's apply in passes with `on_refusal: skip` until a pass refuses no
-term. A prune with no base sent again with the same `expect` is refused
-`changed_since_preview`, and planned again it steps its seed relations again."""
+spellings count, an org plan none; a live binding an apply sets is checked as a register
+checks it, under the live sources claim once every live replica keeps one, a stored one it
+keeps is not checked again, and a plan checks a binding for a namespace admin alone, under
+no audience; a term a merge takes past the code refs a register takes names refs the
+caller cannot read only when it holds some; an apply that leaves a term out records no
+file version, so the next three-way plan still plans the term; a base's ref takes its id
+form from its repository alone, so one written as a path, or whose code is gone, is
+removed when the file drops or replaces it, one in no repository the caller reads stays
+text, and a base's terms do not count against the refs bound; a file's ref that names a
+stored ref in another form is not read in the index; the facet fields a derived rule
+projects are read once per plan, before the claim when the file states the rule; a file of
+retired subtypes, under a type it adds or one retired too, applies to an empty namespace;
+a retire under a type the file adds is written before every add, so the add may take its
+names, and `skip` keeps it when the add is refused; a hide of a seed relation the
+namespace stores no row of is written before a term that takes its words; tune drafts'
+rejects sent as one file with `create_only` store, column for column, the rows their
+registers store; an export at the document bound applies back, while one past it is
+refused with how to apply it in parts, each of which applies back; a part's base cut from
+the earlier whole version applies a term that moved between parts, and retires once what
+no part holds; and parts whose writes need each other's apply in passes with
+`on_refusal: skip` until a pass refuses no term. A prune with no base sent again with the
+same `expect` is refused `changed_since_preview`, and planned again it steps its seed
+relations again. A row that drops the namespace's copy of a seed relation the org hides
+and leaves the relation shown is refused `not_inherited`."""
 
 from __future__ import annotations
 
@@ -430,6 +432,26 @@ async def test_an_apply_reads_no_fact_counts_and_its_plan_reads_them_once(
     assert len(asked) == 1 and "3 stored facts" in planned.consequence
     [applied] = (await _apply(document)).rows
     assert len(asked) == 1 and "stored facts" not in applied.consequence
+
+
+async def test_an_org_plan_reads_no_fact_counts(
+    table: Ontology, fleet: list[int], clock: list[datetime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an org plan counts stored facts: the org layer holds none, so its rows
+    would say 0 for facts each namespace that follows the org reads differently."""
+    asked: list[list[str]] = []
+
+    async def counts(*_: Any, forms: list[str], **__: Any) -> dict[str, int]:
+        asked.append(forms)
+        return {}
+
+    monkeypatch.setattr(opa.namespace_tune, "relation_form_counts", counts)
+    document = _doc({"kind": "relation_verb", "name": "opens", "aliases": ["launches"]})
+    body = {"org": "acme", "namespace": ontology_layers.ORG_LAYER, "document": document}
+    planned, _ = await opa.plan_with_candidates(NamespacePlanOntologyInput(**body, format="json"))
+    [row] = planned.rows
+    assert row.consequence == "New facts written as launches are stored as opens."
+    assert asked == []
 
 
 async def test_a_tracker_namespace_refuses_every_term_but_relations(
@@ -1577,6 +1599,82 @@ async def test_an_apply_follows_hides_and_adds_org_terms_and_refuses_one_it_does
     assert {n: again[n] for n in ("invoice", "customer", "refund")} == dict.fromkeys(
         ("invoice", "customer", "refund"), "same"
     )
+
+
+_BLOCKS = {"kind": "relation_verb", "name": "blocks"}
+
+
+async def _org_hides_blocks(table: Ontology, monkeypatch: pytest.MonkeyPatch, own: str) -> None:
+    """acme's org layer hides the seed relation blocks, and eng keeps a copy of it at
+    status `own`."""
+    await _org_layer(table, monkeypatch)
+    await table.ch.insert(
+        "loom.namespace_ontology",
+        [
+            _held("_org", "relation_verb", "blocks", "tombstoned_unused"),
+            _held("eng", "relation_verb", "blocks", own, inverse="held_up_by"),
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    ("own", "entry", "prune"),
+    [
+        ("accepted", {**_BLOCKS, "follow": "seed"}, False),
+        ("accepted", {"name": "customer"}, True),
+        ("tombstoned", {**_BLOCKS, "follow": "seed"}, False),
+    ],
+)
+async def test_a_row_that_drops_the_copy_of_a_seed_relation_the_org_hides_is_refused(
+    table: Ontology,
+    fleet: list[int],
+    clock: list[datetime],
+    monkeypatch: pytest.MonkeyPatch,
+    own: str,
+    entry: dict[str, Any],
+    prune: bool,
+) -> None:
+    """Fails when an apply drops eng's copy of a seed relation the org hides and leaves the
+    relation shown, through a `follow: seed` row over the copy, shown or hidden, or a prune
+    of a file that leaves a shown copy out: the org's hide would then leave the relation
+    applying nowhere in eng, which `namespace.set_inherited_ontology` refuses of the follow
+    (`not_inherited`); or when the refusal does not name what the file can do."""
+    await _org_hides_blocks(table, monkeypatch, own)
+    document = _doc(entry)
+    row = {r.name: r for r in (await _plan(document, prune=prune)).rows}["blocks"]
+    assert row.action == "refused" and row.refusal is not None
+    assert (row.refusal.reason, row.refusal.field, row.refusal.text) == (
+        "not_inherited",
+        "name",
+        "Not applied: blocks is hidden at org acme, and eng's copy is the only way it applies "
+        "here; keep blocks in the file with the copy's relation fields, or as hide: seed to "
+        "leave it off. An org admin shows it with org.set_inherited_ontology.",
+    )
+    before = table.final()
+    with pytest.raises(ValidationError) as refused:
+        await _apply(document, prune=prune)
+    assert refused.value.extra["reason"] == "plan_refused"
+    assert table.final() == before
+
+
+@pytest.mark.parametrize("own", ["accepted", "tombstoned"])
+async def test_a_hide_row_drops_the_copy_of_a_seed_relation_the_org_hides(
+    table: Ontology,
+    fleet: list[int],
+    clock: list[datetime],
+    monkeypatch: pytest.MonkeyPatch,
+    own: str,
+) -> None:
+    """Fails when a `hide: seed` row that sets no relation field over eng's copy of a seed
+    relation the org hides, shown or hidden, is refused: the row asks for the relation off
+    in eng, which it then is, the copy dropped as the row says."""
+    await _org_hides_blocks(table, monkeypatch, own)
+    document = _doc({**_BLOCKS, "hide": "seed"})
+    row = {r.name: r for r in (await _plan(document)).rows}["blocks"]
+    assert row.refusal is None
+    await _apply(document)
+    [stored] = [r for r in table.final() if (r["namespace"], r["name"]) == ("eng", "blocks")]
+    assert (stored["status"], stored["inverse"]) == ("tombstoned_follows", "")
 
 
 async def test_create_only_keeps_an_org_term_the_namespace_inherits_whatever_its_entry_says(

@@ -17,6 +17,7 @@ from threading import Lock
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from loom import file_scoped_pairs, file_subjects, file_writer_flags
 from loom.file_absence import absence_request
 from loom.file_annotations import bound_request, field_bounds
 from loom.file_behaviors import (
@@ -41,6 +42,7 @@ from loom.file_diagnostics import can_diagnose, diagnostic_paths, diagnostic_sit
 from loom.file_endpoints import Route, can_trace, java_routes, trace_request
 from loom.file_escapes import EscapeSite, escape_request, escape_sites
 from loom.file_fallbacks import Fallback, can_retry, fallback_paths, java_fallbacks
+from loom.file_filters import filter_request
 from loom.file_handoffs import Handoff, can_pair, handoffs, pair_paths
 from loom.file_headers import HeaderSite, can_emit, header_paths, header_sites, response_header
 from loom.file_hooks import hook_request, hook_sites
@@ -57,6 +59,7 @@ from loom.file_ordering import OrderSite, observed_tie, order_operands, order_re
 from loom.file_overloads import overload_request
 from loom.file_ownership import CopySite, can_copy, copy_paths, copy_site, needs_copy
 from loom.file_predicates import can_check_predicate, predicate_paths, predicate_sites
+from loom.file_preview_owners import Members, method_roles, requested_members
 from loom.file_query_values import query_request, query_sites
 from loom.file_rust import can_check_integer, overflow_paths, overflow_sites
 from loom.file_scopes import LocalFunction, error_message, leading_error
@@ -191,6 +194,12 @@ def _terms(text: str, *, keep_common: bool = False) -> Iterator[bytes]:
         else:
             root = _root(word)
         yield _digest(root)
+
+
+def _subject_terms(text: str) -> Iterator[bytes]:
+    # A leading predicate such as "is" must still precede "delete".
+    # Object nouns such as "file" also matter for an exact action.
+    return _terms(text, keep_common=True)
 
 
 def _stages(query: str) -> tuple[str, str] | None:
@@ -766,7 +775,13 @@ def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) ->
     return bool(_locations(query, paths[:1])) and (
         _source_query(query, catalog) is not None
         or absence_request(catalog, query) is not None
-        or (overload_request(catalog, query) is not None and _available(catalog) is not None)
+        or (
+            (
+                overload_request(catalog, query) is not None
+                or filter_request(catalog, query) is not None
+            )
+            and _available(catalog) is not None
+        )
         or _limit_request(catalog, query) is not None
         or _ordering(query, catalog) is not None
         or (all(p.endswith(".py") for p in paths) and interval_request(catalog, query) is not None)
@@ -782,6 +797,8 @@ def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) ->
 
 
 def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
+    if writer := file_writer_flags.request(catalog, query):
+        return file_writer_flags.can_read(catalog, query, writer[0])
     if len(paths) >= 2 and default_request(query, catalog) and _locations(query, paths[:2]):
         return True
     return (
@@ -792,6 +809,15 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
             len(paths) >= 2
             and bool(hook_request(catalog, query))
             and all(p.endswith(".py") for p in paths)
+        )
+        or (
+            all(p.endswith(".py") for p in paths)
+            and file_subjects.can_locate(catalog, query, _subject_terms)
+        )
+        or (
+            file_scoped_pairs.request(catalog, query, _terms) is not None
+            and all(p.endswith(".py") for p in paths)
+            and _available(catalog) is not None
         )
         or can_pair_operations(catalog, query)
         or can_follow(catalog, query)
@@ -1111,11 +1137,13 @@ def source_catalog(
         _bindings=MappingProxyType(binding_sites(catalog, python_files, trees)),
         _validators=MappingProxyType(validators),
         _script_errors=script_errors(catalog, verified, _terms),
+        _subjects=file_subjects.sites(catalog, python_files, trees, _subject_terms),
         _handoffs=handoffs(catalog, python_files, trees, lambda s: _cached_terms(s, memo)),
         _slices=_slice_terms(catalog, verified, unique),
         _traces=MappingProxyType(java_routes(catalog, java, _digest)),
         _fallbacks=java_fallbacks(catalog, java, _digest),
         _constructions=MappingProxyType(construction_sites(catalog, java, _digest)),
+        _writer_flags=MappingProxyType(file_writer_flags.sites(catalog, java, _digest)),
         _walks=MappingProxyType(walks(catalog, scripts)),
         _operations=operation_sites(catalog, go, _terms),
         _options=MappingProxyType(option_routes(catalog, go, _digest)),
@@ -1239,13 +1267,10 @@ def _filename_context(
 
 
 def _pair_request(
-    catalog: FileCatalog, query: str, org: str, namespace: str, preview: Mapping[str, Any]
+    catalog: FileCatalog, query: str, files: Mapping[str, str], preview: Mapping[str, Any]
 ) -> _Pair | None:
     """Reject a pair using only the declarations and the existing live reply."""
-    if org != catalog.org or namespace != catalog.namespace or not (stages := _stage_terms(query)):
-        return None
-    files = _checked_files(namespace, preview)
-    if len(files) < 2 or preview["as_of"]["commit"] != catalog.commit:
+    if not (stages := _stage_terms(query)):
         return None
     paths = _locations(query, tuple(files)[:2])
     if not paths:
@@ -1277,9 +1302,40 @@ def _pair_request(
 
 def _preview_request(
     catalog: FileCatalog, query: str, org: str, namespace: str, preview: Mapping[str, Any]
-) -> _Pair | Behavior | None:
-    return _pair_request(catalog, query, org, namespace, preview) or behavior_request(
-        catalog, query, org, namespace, preview, _terms
+) -> _Pair | Behavior | Members | None:
+    if org != catalog.org or namespace != catalog.namespace:
+        return None
+    files = _checked_files(namespace, preview)
+    if len(files) < 2 or preview["as_of"]["commit"] != catalog.commit:
+        return None
+    if roles := method_roles(query, preview):
+        members = requested_members(catalog, query, roles, files, preview, _subject_terms)
+        if members and (members.paths() or _available(catalog) is not None):
+            return members
+        return None
+    return _pair_request(catalog, query, files, preview) or behavior_request(
+        catalog, query, files, preview, _terms
+    )
+
+
+def check_classes(
+    sources: SourceCatalog | DeferredSources,
+    query: str,
+    org: str,
+    namespace: str,
+    preview: Mapping[str, Any],
+    paths: tuple[str, ...],
+) -> bool:
+    """Check whether a successful live suggestion needs class evidence."""
+    catalog = sources._catalog if isinstance(sources, DeferredSources) else sources.catalog
+    if (
+        org != catalog.org
+        or namespace != catalog.namespace
+        or preview["as_of"]["commit"] != catalog.commit
+    ):
+        return False
+    return catalog._missing_class(query, paths) or (
+        method_roles(source_command(query, catalog._owners), preview) is not None
     )
 
 
@@ -1370,6 +1426,8 @@ class DeferredSources:
         request = _preview_request(self._catalog, query, org, namespace, preview)
         if not request:
             return ()
+        if isinstance(request, Members) and (paths := request.paths()):
+            return paths
         local = self._local
         if local is None:
             pending = asyncio.wrap_future(self._load(asyncio.get_running_loop()))
@@ -1415,11 +1473,13 @@ class SourceCatalog:
     _traces: Mapping[tuple[str, str, str], Route] = field(repr=False)
     _fallbacks: tuple[Fallback, ...] = field(repr=False)
     _constructions: Mapping[bytes, Construction | None] = field(repr=False)
+    _writer_flags: Mapping[bytes, tuple[str, ...]] = field(repr=False)
     _intervals: Mapping[bytes, str] = field(repr=False)
     _strings: Mapping[bytes, str] = field(repr=False)
     _limits: _LimitIndex = field(repr=False)
     _omitted: Mapping[bytes, str] = field(repr=False)
     _script_errors: tuple[ScriptError, ...] = field(repr=False)
+    _subjects: tuple[file_subjects.Site, ...] = field(repr=False)
     _handoffs: tuple[Handoff, ...] = field(repr=False)
     _predicates: Mapping[bytes, str] = field(repr=False)
     _overflows: Mapping[bytes, str] = field(repr=False)
@@ -1691,7 +1751,18 @@ class SourceCatalog:
             key=lambda m: -m.score,
         )
 
-    def _confirm_request(self, query: str, request: _Pair | Behavior) -> tuple[str, ...]:
+    def _leads(self, path: str, action: str) -> bool:
+        # Rank the operation on its own, without the named class.
+        ranked = self._ranked(action)
+        return (
+            len(ranked) >= 2
+            and ranked[0].doc.path == path
+            and round(ranked[0].score, 8) > round(ranked[1].score, 8)
+        )
+
+    def _confirm_request(self, query: str, request: _Pair | Behavior | Members) -> tuple[str, ...]:
+        if isinstance(request, Members):
+            return request.paths(self._branches.scoped, self._leads)
         if isinstance(request, Behavior):
             return behavior_paths(query, request, self._branches.preview)
         paths, stages, anchors = request
@@ -1718,6 +1789,8 @@ class SourceCatalog:
         if paths:
             return paths
         query = source_command(query, self.catalog._owners)
+        if writer := file_writer_flags.request(self.catalog, query):
+            return _locations(query, self._writer_flags.get(_digest(":".join(writer)), ()))
         if (part := string_request(self.catalog, query)) is not None:
             chosen = self._strings.get(_digest(part))
             return _locations(query, (chosen,)) if chosen else ()
@@ -1745,6 +1818,12 @@ class SourceCatalog:
             return self._checked_limit(query, limit)
         if self._delegated and (handoff := delegated_error(self.catalog, query)):
             return handoff.paths(self._delegated, _digest)
+        if self._subjects and (pair := file_subjects.paths(query, self._subjects, _subject_terms)):
+            return pair
+        if self._branches.scoped and (
+            pair := file_scoped_pairs.paths(self.catalog, query, self._branches.scoped, _terms)
+        ):
+            return pair
         if self._operations and (pair := operation_paths(query, self._operations, _terms)):
             return pair
         if self._queries and (lookup := query_request(query, self.catalog)):
@@ -1762,6 +1841,8 @@ class SourceCatalog:
             and request in self._branches.overloads
         ):
             return _locations(query, (request[0],))
+        if matched := filter_request(self.catalog, query):
+            return _locations(query, (matched[0],)) if matched in self._branches.filters else ()
         if self._branches.defaults and (absent := absence_request(self.catalog, query)):
             chosen = self._branches.defaults.get(absent)
             return _locations(query, (chosen,)) if chosen else ()

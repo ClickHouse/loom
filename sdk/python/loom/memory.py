@@ -3032,6 +3032,10 @@ class MemoryClient:
         `extraction_status()` shows the batch. Use on an agent's hot path.
         `defer=False` extracts inline whatever `extraction_defer_agents` says,
         and returns the written keys; unset leaves the choice to that setting.
+        A call drawn from restricted items (its run or token read items through
+        their per-item check) is extracted in the request whatever `defer`
+        says, taking the model's whole extraction time, and answers
+        `deferred: False`.
 
         Returns a dict with `written: list[{memory_key, version}]`,
         `refused: list[{memory_key, verdict}]` (the extracted facts the write

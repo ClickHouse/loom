@@ -38,6 +38,10 @@ NOT_DECISION_ROWS: dict[str, str] = {
     "server.erasure.api.models_speaker.SpeakerQuotingDecision": (
         "a decision quoting the person in an admin's speaker erasure preview, a write op's plan"
     ),
+    "server.identity.api.models._SnapshotLabelledRow": (
+        "a snapshot row with its item entries, exported for namespace.restore; trust fields "
+        "are computed at read and are never stored or restored"
+    ),
     "server.identity.api.models._SnapshotMemoryRow": (
         "stored columns exported for namespace.restore; trust fields are computed at read "
         "and are never stored or restored"

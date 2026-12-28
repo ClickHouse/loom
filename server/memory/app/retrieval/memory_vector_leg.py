@@ -56,14 +56,18 @@ passed, and a dead version until the audit. Such a page is no fault of the graph
 the next search reads the graph again; only a failed read is skipped for a while.
 
 A scope whose `hnsw` is the class default, with no `method` row, is ranked by its scan
-with no reason: a build begins only for a namespace whose `method` row says `hnsw`.
+with no reason: a build begins only for a scope whose own `method` row, or with none the
+namespace-wide one, says `hnsw`.
 A scan is named as the statement reads it: `codes_first` while the fact statement
 reads the codes first (`patch_parts.fact_codes_first`), else `exact`. A search at a past
-record time runs its own statement (`past_time_search.vector_leg`) and plans none.
+record time runs its own statement (`past_time_search.vector_leg`), which reads no
+graph or copy: `past_leg` names it as that scan, with `version_resolved` for a scope
+whose graph or clusters would serve a search with no time field.
 
 The chunk leg's stage 1 (`chunks._stage_one`) is planned apart (`chunk_candidates`): a
-namespace whose memory method is `hnsw` and whose chunk graph
-(`loom.memory_chunk_vectors`) is ready and vouched for, or `ivf` with its chunk clusters
+namespace whose `chunks` scope is `hnsw` (either memory scope's method is,
+`methods.method_from`) and whose chunk graph (`loom.memory_chunk_vectors`) is ready and
+vouched for, or `ivf` (neither is `hnsw` and one is `ivf`) with its chunk clusters
 serving (`loom.memory_chunk_ivf`), proposes the chunk row keys nearest to the query, and
 stage 1 ranks the rows of `loom.memory_chunks` with those keys under every term of its
 scan, each by the distance the graph measured on its own text.
@@ -110,7 +114,7 @@ from server.core.ttl_cache import MISS, TtlCache
 from server.core.vectors.index import budget, copy_routers, ivf, methods, thresholds
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
-from server.core.vectors.index.classes import Method
+from server.core.vectors.index.classes import CHUNKS_SCOPE, Method
 from server.core.vectors.patch_parts import fact_codes_first
 from server.identity.domain.read_scope import ReadFilters, row_in_read_scope, scope_where
 from server.knowledge.app import vector_index_read
@@ -180,9 +184,6 @@ _CountKey = tuple[str, str, str, str, str]
 # A write's conflict read of an index: its rows, one per index row, and the rows it
 # asked for.
 _PeerRows = tuple[list[dict[str, Any]], int]
-# The memory scope the chunk index's slots and this process's caches name it by
-# (`IndexSpec.own_slots`): its counts and skips are apart from the memory scopes'.
-CHUNK_SCOPE: Final = methods.MEMORY_CHUNK_SCOPE
 # What this process's caches name a scope's coded copy by, apart from its graph's.
 IVF_SCOPE: Final = "ivf:"
 # The memory scope a write's conflict read ranks (`peer_keys`): the namespace's own rows,
@@ -318,6 +319,18 @@ def _scanned(q: SearchQuery, scan: Method, reason: str | None = None) -> MemoryL
     return MemoryLegPlan(LegPlan(q.namespace, scan, reason), scan)
 
 
+def _index_serves(state: methods.MethodState) -> tuple[bool, str | None]:
+    """Whether the scope's state serves its graph or its clusters, and why not when it
+    plans one: none is planned with every index switched off (`budget.switched_off`), or
+    with neither the configured nor the serving method `hnsw` or `ivf` (no reason); one
+    whose graph or clusters do not serve yet names why (`MethodState.graph_skip`)."""
+    if budget.switched_off() or INDEXED_METHODS.isdisjoint((state.configured, state.serving)):
+        return False, None
+    if state.serving not in INDEXED_METHODS:
+        return False, state.graph_skip()
+    return True, None
+
+
 def _widened(q: SearchQuery) -> bool:
     """Whether the request reads rows the index holds none of: a status or a type an
     unfiltered search does not serve."""
@@ -374,16 +387,15 @@ async def plan_leg(
     request's scope. An unreadable state serves the scan."""
     state = await methods.method_for(q.org, q.namespace, "memory", q.scope, spec=MEMORY_INDEX)
     scan = await _scan(ch)
-    if budget.switched_off() or INDEXED_METHODS.isdisjoint((state.configured, state.serving)):
-        return _scanned(q, scan)
-    if state.serving not in INDEXED_METHODS:
-        return _scanned(q, scan, state.graph_skip())
+    serves, reason = _index_serves(state)
+    if not serves:
+        return _scanned(q, scan, reason)
     if reason := _request_reason(q):
         return _scanned(q, scan, reason)
     if state.serving == "ivf":
         return await _clustered(q, where, params, scan, ch)
     verified = await index_state.verified_states(MEMORY_INDEX, q.org)
-    graph = _graph_state(verified, q.namespace, q.embedding_model, len(q.query_vec))
+    graph = _graph_state(verified, (q.namespace, q.scope), q.embedding_model, len(q.query_vec))
     if isinstance(graph, str):
         return _scanned(q, scan, graph)
     if (q.org, q.namespace, q.scope) in _skips:
@@ -402,17 +414,31 @@ async def plan_leg(
     return await _graph(q, count, fallback, scan)
 
 
+async def past_leg(org: str, namespace: str, scope: str, *, ch: _CHClient) -> MemoryLegPlan:
+    """How a search at a past record time ranks the scope: by its own statement over the
+    versions held then, which reads the codes first as the fact statement does. The
+    scope's state is weighed as `plan_leg` weighs it before the request (`_index_serves`):
+    a scope whose graph or clusters serve is named `version_resolved`, one whose graph
+    or clusters do not serve yet with why, and any other with no reason."""
+    state = await methods.method_for(org, namespace, "memory", scope, spec=MEMORY_INDEX)
+    scan = await _scan(ch)
+    serves, reason = _index_serves(state)
+    reason = vi.SKIP_VERSION_RESOLVED if serves else reason
+    return MemoryLegPlan(LegPlan(namespace, scan, reason), scan)
+
+
 def _graph_state(
-    verified: index_state.Verified | None, namespace: str, model: str, width: int
+    verified: index_state.Verified | None, unit: tuple[str, str], model: str, width: int
 ) -> vi.IndexState | str:
-    """The namespace's graph, when it may serve a read of `model` at `width` whatever
-    the read's terms; else why it serves none: the state unread (`unverified`), no graph
-    (`building`), or the refusal of its build (`Verified.refusal`)."""
+    """The graph of the build `unit` (namespace, scope), when it may serve a read of
+    `model` at `width` whatever the read's terms; else why it serves none: the state
+    unread (`unverified`), no graph (`building`), or the refusal of its build
+    (`Verified.refusal`)."""
     if verified is None:
         return vi.SKIP_UNVERIFIED
-    if namespace not in verified.states:
+    if unit not in verified.states:
         return vi.SKIP_BUILDING
-    return verified.refusal(namespace, model=model, width=width) or verified.states[namespace]
+    return verified.refusal(*unit, model=model, width=width) or verified.states[unit]
 
 
 def _merging(graph: vi.IndexState, count: int) -> bool:
@@ -673,7 +699,7 @@ async def _peer_graph_rows(
     holds too little of the scope, or the read would rescore more rows than the bound
     (`_merging`)."""
     verified = await index_state.verified_states(MEMORY_INDEX, org)
-    graph = _graph_state(verified, namespace, model, len(vector))
+    graph = _graph_state(verified, (namespace, PEER_SCOPE), model, len(vector))
     if isinstance(graph, str):
         return None
     asked = await _writer_candidates(org, namespace, model, read_scope, count, clustered=False)
@@ -1033,10 +1059,11 @@ def _chunk_count(limit: int) -> int | None:
 
 async def chunk_candidates(q: SearchQuery, limit: int, *, ch: _CHClient) -> ChunkPlan:
     """How the chunk leg's stage 1 of `limit` rows reads the request's namespace: the
-    chunk rows its graph proposes, or the scan. The chunk index follows the namespace's
-    memory method (`IndexSpec.own_slots`). An unreadable state serves the scan."""
+    chunk rows its graph or its clusters propose, or the scan. The chunk index follows
+    the namespace's memory scopes (`IndexSpec.follows`). An unreadable state serves the
+    scan."""
     state = await methods.method_for(
-        q.org, q.namespace, "memory", CHUNK_SCOPE, spec=MEMORY_CHUNK_INDEX
+        q.org, q.namespace, "memory", CHUNKS_SCOPE, spec=MEMORY_CHUNK_INDEX
     )
     if budget.switched_off() or state.serving not in INDEXED_METHODS or _scans_chunks(q):
         return _CHUNK_SCAN
@@ -1045,11 +1072,12 @@ async def chunk_candidates(q: SearchQuery, limit: int, *, ch: _CHClient) -> Chun
     verified = await index_state.verified_states(MEMORY_CHUNK_INDEX, q.org)
     if verified is None:
         return _noted_scan(q, vi.SKIP_UNVERIFIED)
-    if q.namespace not in verified.states:
+    unit = (q.namespace, "")  # the chunk index's one build unit of the namespace
+    if unit not in verified.states:
         return _CHUNK_SCAN
-    if verified.refusal(q.namespace, model=q.embedding_model, width=len(q.query_vec)):
+    if verified.refusal(*unit, model=q.embedding_model, width=len(q.query_vec)):
         return _CHUNK_SCAN
-    if (q.org, q.namespace, CHUNK_SCOPE) in _skips:
+    if (q.org, q.namespace, CHUNKS_SCOPE) in _skips:
         return _noted_scan(q, vi.SKIP_FAILED)
     count = await _chunk_narrowed_count(
         q,
@@ -1057,12 +1085,12 @@ async def chunk_candidates(q: SearchQuery, limit: int, *, ch: _CHClient) -> Chun
         ch,
         rows=chunk_repo.index_rows_count,
         kept=chunk_repo.kept_count,
-        scope=CHUNK_SCOPE,
+        scope=CHUNKS_SCOPE,
         span="ch.query.memory_chunk_vector_counts",
     )
     if count is None:
         return _CHUNK_SCAN
-    if _merging(verified.states[q.namespace], count):
+    if _merging(verified.states[unit], count):
         return _CHUNK_SCAN
     return await _chunk_graph(q, count)
 
@@ -1154,7 +1182,7 @@ async def _chunk_graph(q: SearchQuery, count: int) -> ChunkPlan:
             log_value(q.org),
             error_summary(e),
         )
-        _skips.put((q.org, q.namespace, CHUNK_SCOPE), True)
+        _skips.put((q.org, q.namespace, CHUNKS_SCOPE), True)
         return _noted_scan(q, vi.SKIP_FAILED)
     chunks = tuple(
         (str(r["session_id"]), int(r["chunk_index"]), str(r["sha"]), float(r["distance"]))
@@ -1171,7 +1199,7 @@ async def _chunk_clustered(q: SearchQuery, limit: int, ch: _CHClient) -> ChunkPl
     below the copies' migration is live the scan serves, noted `unverified`."""
     if not await instances.fleet_at_cached(MEMORY_COPY_MIGRATION):
         return _noted_scan(q, vi.SKIP_UNVERIFIED)
-    skip_key = (q.org, q.namespace, f"{IVF_SCOPE}{CHUNK_SCOPE}")
+    skip_key = (q.org, q.namespace, f"{IVF_SCOPE}{CHUNKS_SCOPE}")
     if skip_key in _skips:
         return _noted_scan(q, vi.SKIP_FAILED)
     count = await _chunk_narrowed_count(
@@ -1180,14 +1208,14 @@ async def _chunk_clustered(q: SearchQuery, limit: int, ch: _CHClient) -> ChunkPl
         ch,
         rows=copy_repo.chunk_rows,
         kept=copy_repo.chunk_kept,
-        scope=f"{IVF_SCOPE}{CHUNK_SCOPE}",
+        scope=f"{IVF_SCOPE}{CHUNKS_SCOPE}",
         span="ch.query.memory_chunk_ivf_counts",
     )
     if count is None:
         return _CHUNK_SCAN
     try:
         cids, multiplier, _clamped = await _probes(
-            MEMORY_CHUNK_INDEX, q.org, q.namespace, CHUNK_SCOPE, q.embedding_model, q.query_vec
+            MEMORY_CHUNK_INDEX, q.org, q.namespace, CHUNKS_SCOPE, q.embedding_model, q.query_vec
         )
         rows = await _spanned(
             "ch.query.memory_chunk_ivf",

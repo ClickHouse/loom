@@ -7,8 +7,8 @@ whose graphs it queues (`vector_index_discovery`), then core's build
 audit log, the worker's pass context and the namespace's retention as its hooks, then
 the check of each namespace's move to a scan or to clusters (`vector_method_move`), then
 the `ivf` build of each namespace whose method is `ivf` (`vector_ivf_build`), then the
-count of every namespace's coded copy (`vector_copy_state`), then the upkeep of every
-clustered copy (`vector_ivf_maintenance`)."""
+upkeep of every clustered copy (`vector_ivf_maintenance`), then the count of every
+namespace's coded copy (`vector_copy_state`)."""
 
 from __future__ import annotations
 
@@ -40,17 +40,19 @@ def _model() -> str:
 
 async def _after_pass(after: build.AfterPass) -> dict[str, int]:
     """The checks of the moves to a scan or to clusters, then the `ivf` builds, then the
-    copy count, then the upkeep of the clustered copies, over the `hnsw` pass's state
+    upkeep of the clustered copies, then the copy count, over the `hnsw` pass's state
     read, inside its budget, of which the first two leave the upkeep its end; the `ivf`
-    builds take their slots from the builds in flight it left. The deletes the build
-    names a journal path for are its own (`vector_index.ivf_build`); the others, copy
-    rows moved into another cluster and centroid generations no read routes by, are the
-    upkeep's housekeeping (`knowledge.vector_upkeep`)."""
+    builds take their slots from the builds in flight it left. The count comes last: it
+    begins only while the budget is unspent, as each turn does, and its read may then
+    take a fill statement's time, which no later turn waits behind. The deletes the
+    build names a journal path for are its own (`vector_index.ivf_build`); the others,
+    copy rows moved into another cluster and centroid generations no read routes by, are
+    the upkeep's housekeeping (`knowledge.vector_upkeep`)."""
     with governance_journal.not_journalled("knowledge.vector_upkeep"):
         outcome = await vector_method_move.run_once(after)
         outcome |= await vector_ivf_build.run_once(after)
-        outcome |= await vector_copy_state.run_once(after)
-        return outcome | await vector_ivf_maintenance.run_once(after)
+        outcome |= await vector_ivf_maintenance.run_once(after)
+        return outcome | await vector_copy_state.run_once(after)
 
 
 HOOKS = build.BuildHooks(
@@ -67,13 +69,14 @@ HOOKS = build.BuildHooks(
 )
 DOCUMENTS = build.Plane(
     docs.DOCUMENT_INDEX,
-    repo,
-    HOOKS,
+    store_of=lambda _scope: repo,
+    hooks=HOOKS,
     batch_rows=docs.FILL_BATCH_ROWS,
     spare_keys=docs.CANDIDATE_SPARE_KEYS,
     parse_key=docs.parse_key,
     worn=docs.worn,
     indexes=INDEX_SPECS,
+    indexed=repo.indexed,
     after_pass=_after_pass,
     searched=True,
 )

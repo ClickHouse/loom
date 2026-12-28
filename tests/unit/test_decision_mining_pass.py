@@ -802,6 +802,28 @@ def test_a_later_pass_carrying_a_native_source_s_backfill_on_mines_no_imported_d
     assert {world.table.of(u).state for u in ("u1", "u2")} == {"mined"}
 
 
+def test_a_source_in_backfill_or_new_to_the_last_scan_waits_while_another_scans(
+    world: _World,
+) -> None:
+    """Fails when `backfilling`, which the source card's `discovering` reads, names a
+    source the last scan found whole or leaves out one in backfill or one that starts, or
+    when a pass that finds the org's scan busy mines another source than the rest."""
+    slides = "00000000-0000-4000-8000-0000000000d3"
+    world.sources = [_drive(), _drive("notes", NOTES), _drive("slides", slides)]
+    # Decks still pages its backfill, notes was found whole, slides starts.
+    world.cursor[f"discovery/{ORG}"] = {
+        "version": 1,
+        "mining": [DECKS, NOTES],
+        "backfill": [DECKS],
+    }
+    assert asyncio.run(dm.backfilling(ORG, [DECKS, NOTES, slides])) == {DECKS, slides}
+    world.busy.add(dm._discovery_lease(ORG))
+    sources = asyncio.run(dm.mining_sources(ORG, world.sources))
+    clock = dm.PassClock.starting(600.0)
+    ready = asyncio.run(dm.discover(ORG, sources, clock, dm.MiningPassResult()))
+    assert [m.sid for m in ready] == [NOTES] and world.scans == []
+
+
 # --- Mining ---
 
 
@@ -1071,6 +1093,30 @@ def test_a_candidates_label_wait_counts_a_try_only_past_its_passes(world: _World
     row = world.table.of("u1")
     assert (row.state, row.reason, row.tries) == ("pending", "label:derivation_pending", 1)
     assert world.uris_mined().count("u1") == failures.GIVE_UP_PASSES + 1
+
+
+def test_a_candidate_onto_a_decision_being_stated_again_waits_with_no_try_until_placed(
+    world: _World,
+) -> None:
+    """Fails when a run that left a candidate because the decision it would be placed onto
+    is being stated again after a privacy removal counts a try: the re-derivation may last
+    until its removal's deadline, past `failures.GIVE_UP_PASSES` minings, and the document
+    would be given up with every decision it holds at its revision."""
+    _known(world)
+    world.write("u1")
+    world.answer = lambda uri: ExtractReport(uri, False, windows=1, rederive_wait=True)
+    for _ in range(failures.GIVE_UP_PASSES + 2):
+        result = world.run()
+        row = world.table.of("u1")
+        assert (result.failed, result.given_up) == (0, 0)
+        assert (row.state, row.reason, row.tries) == ("waiting", "rederiving", 0)
+        # Chosen again once the wait is over.
+        world.table.rows[(ORG, DECKS, NS, "u1")] = dataclasses.replace(row, ripe_at=NOW)
+    # The re-derivation ended: a run places the candidate, and the document is mined.
+    world.answer = None
+    world.run()
+    assert world.table.of("u1").state == "mined"
+    assert world.uris_mined().count("u1") == failures.GIVE_UP_PASSES + 3
 
 
 @pytest.mark.parametrize("before", ["not_searchable", "pending_notice", "label:rollout_incomplete"])

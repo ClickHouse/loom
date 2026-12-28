@@ -76,15 +76,17 @@ def _plane(cls: VectorClass) -> build.Plane:
         resume_cursor=pass_context.resume_cursor,
         set_cursor=pass_context.set_cursor,
     )
+    store = ClassIndexStore(cls)
     return build.Plane(
         CLASS_INDEXES[cls],
-        ClassIndexStore(cls),
-        hooks,
+        store_of=lambda _scope: store,
+        hooks=hooks,
         batch_rows=FILL_BATCH_ROWS,
         spare_keys=CANDIDATE_SPARE_KEYS,
         parse_key=parse_key,
         worn=worn,
         indexes=INDEX_SPECS,
+        indexed=store.indexed,
         searched=True,
     )
 

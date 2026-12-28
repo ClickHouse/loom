@@ -3,7 +3,9 @@
 mark: at `"own"`, the default, and at `False` a knowledge search serves no mirrored copy
 and counts the one the reader's list admits, which a knowledge reader warns of once; at
 `True` it serves the copy to that reader alone. A previous release's SDK, which sends
-neither, is still served the copy. LangChain's knowledge retriever, which needs the
+neither, is still served the copy, and a search hit's `next` it replays as given, as an
+MCP client replays one, reads the copy whole; the reader the copy's list leaves out is
+answered as for a missing document. LangChain's knowledge retriever, which needs the
 `langchain` extra, reads the same way when an application or a model's tool calls it.
 
 A search that served the copy is a read of it: the reader's personal agent token then
@@ -48,7 +50,9 @@ import httpx
 import pytest
 
 from tests.integration._in_process import on_port
+from tests.integration._per_item_entry import per_item_entry
 from tests.integration._resources import unique_org
+from tests.integration.fixtures.access import expected_per_item, previous_build
 from tests.integration.per_item_world import ROWS as STORED
 from tests.integration.per_item_world import PerItemWorld
 from tests.integration.per_item_writes import AGENT as WRITER_AGENT
@@ -74,24 +78,6 @@ class _Copy:
     secret: str
     owner: str
     outsider: str
-
-
-def _per_item(answer: dict[str, Any]) -> dict[str, Any] | None:
-    """The answer's `include_per_item` entry of `applied`; None when it has none."""
-    found = [e for e in answer.get("applied") or [] if e["field"] == "include_per_item"]
-    assert len(found) <= 1, found
-    return found[0] if found else None
-
-
-def _entry(requested: Any, items: str, rows: str, left_out: int) -> dict[str, Any]:
-    return {
-        "field": "include_per_item",
-        "requested": requested,
-        "served": {"items": items, "rows": rows},
-        "setting": None,
-        "reason": "left_out",
-        "left_out": left_out,
-    }
 
 
 @asynccontextmanager
@@ -162,16 +148,16 @@ async def test_an_automatic_knowledge_search_serves_a_mirrored_copy_only_when_th
                     "knowledge.search", {"query": copy.secret, "namespace_scope": "this"}
                 )
             answers.append(answer)
-            return [hit["content"] for hit in answer["results"]], _per_item(answer)
+            return [hit["content"] for hit in answer["results"]], per_item_entry(answer)
 
         # The default sends "own": no copy, and the one the owner may read counted.
         found, entry = await search(copy.owner)
         assert copy.secret not in found
-        assert entry == _entry("own", "none", "own", 1)
+        assert entry == expected_per_item("own", "none", "own", 1)
         # The outsider's answer reads the same, with nothing the outsider may read left out.
         found, entry = await search(copy.outsider)
         assert copy.secret not in found
-        assert entry == _entry("own", "none", "own", 0)
+        assert entry == expected_per_item("own", "none", "own", 0)
         # A reader warns of the owner's answer, once a process, and never of the outsider's.
         owners, outsiders = answers
         with warnings.catch_warnings(record=True) as caught:
@@ -184,22 +170,15 @@ async def test_an_automatic_knowledge_search_serves_a_mirrored_copy_only_when_th
 
         found, entry = await search(copy.owner, automatic_per_item=False)
         assert copy.secret not in found
-        assert entry == _entry(False, "none", "none", 1)
+        assert entry == expected_per_item(False, "none", "none", 1)
 
         # Asked, the read serves the copy under its list, within the recall limit, which
         # admits it here: nothing is left out, and the outsider is still served none.
         found, entry = await search(copy.owner, automatic_per_item=True)
         assert copy.secret in found
-        assert entry == _entry(True, "admitted", "admitted", 0)
+        assert entry == expected_per_item(True, "admitted", "admitted", 0)
         found, _ = await search(copy.outsider, automatic_per_item=True)
         assert copy.secret not in found
-
-
-def _previous_build(client: str) -> str:
-    """The `X-Loom-SDK` value of `client`'s build in the release already out
-    (`tests/fixtures/previous_release.json`)."""
-    fixture = Path(__file__).resolve().parents[1] / "fixtures" / "previous_release.json"
-    return f"{client}/{json.loads(fixture.read_text())['clients'][client]}"
 
 
 async def _earlier_search(
@@ -216,11 +195,11 @@ async def _earlier_search(
             "query": copy.secret,
             "namespace_scope": "this",
         },
-        headers={"Authorization": "Bearer " + token, "X-Loom-SDK": _previous_build("loom-py")},
+        headers={"Authorization": "Bearer " + token, "X-Loom-SDK": previous_build("loom-py")},
     )
     assert response.status_code == 200, response.text[:400]
     answer = response.json()
-    return [hit["content"] for hit in answer["results"]], _per_item(answer)
+    return [hit["content"] for hit in answer["results"]], per_item_entry(answer)
 
 
 async def test_a_previous_release_s_search_is_still_served_the_copy() -> None:
@@ -230,7 +209,7 @@ async def test_a_previous_release_s_search_is_still_served_the_copy() -> None:
         async with httpx.AsyncClient(base_url=copy.base, timeout=30) as client:
             found, entry = await _earlier_search(client, copy, copy.owner)
         assert copy.secret in found
-        assert entry == _entry(None, "admitted", "own", 0)
+        assert entry == expected_per_item(None, "admitted", "own", 0)
 
 
 async def _grant_readers(copy: _Copy) -> None:
@@ -391,6 +370,70 @@ async def test_a_knowledge_retriever_serves_the_copy_only_when_the_client_asks(
 
         docs, said = await retrieved(automatic_per_item=True)
         assert copy.secret in docs and copy.secret in said
+
+
+async def test_a_hits_next_replayed_as_given_reads_the_copy_whole() -> None:
+    """Fails when the previous release's SDK over HTTP, or an MCP client, replaying a
+    search hit's `next` as given, which names no `include_per_item`, does not read the copy
+    whole, or when the reader the copy's list leaves out is answered otherwise than for a
+    missing document."""
+    sent = {"X-Loom-SDK": previous_build("loom-py")}
+    async with _mirrored_copy("sdk-per-item-next") as copy:
+        async with httpx.AsyncClient(base_url=copy.base, timeout=30) as client:
+
+            async def call(token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+                headers = {"Authorization": f"Bearer {token}", **sent}
+                r = await client.post(f"/v1/{op}", json={"org": copy.org, **body}, headers=headers)
+                assert r.status_code == 200, r.text[:400]
+                return dict(r.json())
+
+            async def tool(token: str, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+                """A context tool's structured answer, as an MCP client of any release
+                sends the call."""
+                rpc = {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {"name": name, "arguments": arguments},
+                }
+                headers = {
+                    "Authorization": f"Bearer {token}",
+                    "Mcp-Session-Id": uuid4().hex,
+                    "Accept": "application/json, text/event-stream",
+                }
+                r = await client.post("/mcp?toolset=context", json=rpc, headers=headers)
+                assert r.status_code == 200, r.text[:400]
+                result = r.json()["result"]
+                assert result.get("isError") is not True, result
+                return dict(result["structuredContent"])
+
+            search = {"namespace": copy.namespace, "query": copy.secret, "namespace_scope": "this"}
+            found = await call(copy.owner, "knowledge.search", search)
+            (hit,) = [h for h in found["results"] if copy.secret in h["content"]]
+            replay = hit["next"]
+            assert replay["op"] == "knowledge.get", replay
+            assert "include_per_item" not in replay["arguments"]
+            whole = await call(copy.owner, replay["op"], replay["arguments"])
+            assert whole["found"] and whole["complete"] is True, whole
+            assert copy.secret in whole["content"]
+
+            refused = await call(copy.outsider, replay["op"], replay["arguments"])
+            missing = {**replay["arguments"], "source_uri": f"{hit['source_uri']}-gone"}
+            absent = await call(copy.outsider, replay["op"], missing)
+            assert not refused["found"] and not absent["found"]
+            assert set(refused) == set(absent)
+            assert per_item_entry(refused) == per_item_entry(absent)
+
+            asked = {"namespace": copy.namespace, "query": copy.secret, "sections": ["knowledge"]}
+            searched = await tool(copy.owner, "loom_search", asked)
+            hits = searched["knowledge"]["results"]
+            (hit,) = [h for h in hits if copy.secret in h.get("content", "")]
+            replay = hit["next"]
+            assert replay["tool"] == "loom_fetch", replay
+            assert "include_per_item" not in replay["arguments"]
+            whole = await tool(copy.owner, replay["tool"], replay["arguments"])
+            assert whole["found"] and whole["complete"] is True, whole
+            assert copy.secret in whole["content"]
 
 
 # --- Memory recalls and the history list, in this process over HTTP (`per_item_writes`).
@@ -579,7 +622,7 @@ async def test_a_memory_recall_serves_per_item_rows_as_the_client_asks(
         found, _ = await _recall(agent)
         assert found == {ROW_B}
         listed = await agent.automatic_read("memory.list", {"user_id": "*", "agent": "*"})
-        entry = _per_item(listed)
+        entry = per_item_entry(listed)
         assert entry is not None and entry["reason"] == "clamped", listed
     assert await _searched_unmarked(w, token) == RECALLED
 
@@ -593,7 +636,7 @@ async def test_a_previous_release_s_memory_search_serves_its_own_row(
     A or the decision, leaves out B, or the next write is not kept for x as B is."""
     w = await _memory_rows(writes)
     token = _agent_token(w)
-    build = {"X-Loom-SDK": _previous_build("loom-py")}
+    build = {"X-Loom-SDK": previous_build("loom-py")}
     found: set[str] = set()
     for text in TEXTS.values():
         r = await w.http.post(

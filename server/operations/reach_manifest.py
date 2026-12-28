@@ -1394,6 +1394,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "plugin_hook",
         "dashboard",
     ),
+    "memory.delete_unreadable": ("sdk_method",),
     "memory.delete_version": (
         "sdk_method",
         "sdk_example",
@@ -1524,6 +1525,14 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "memory.provenance": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "memory.publish_decline": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "memory.publish_request": (
         "sdk_method",
         "dashboard",
     ),

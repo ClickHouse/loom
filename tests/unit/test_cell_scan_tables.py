@@ -111,6 +111,7 @@ _DATA_TABLES = frozenset(
         "loom.decision_mining",
         "loom.decision_mining_spend",
         "loom.decision_proposals",
+        "loom.decision_rederivations",
         "loom.decision_reviews",
         "loom.decision_sources",
         "loom.decision_strata",
@@ -286,6 +287,7 @@ _DATA_TABLES = frozenset(
         "loom.principal_groups",
         "loom.procedure_runs",
         "loom.profile_schemas",
+        "loom.publication_requests",
         "loom.qa_fail_hours",
         "loom.qa_item_embeddings",
         "loom.qa_link_candidates",
@@ -339,6 +341,7 @@ _DATA_TABLES = frozenset(
         "loom.tasks",
         "loom.upstream_budgets_km",
         "loom.user_state",
+        "loom.vector_access_sets",
         "loom.vector_centroids",
         "loom.working_memory",
         # A row is written only for a request admitted for its org that reached its write.

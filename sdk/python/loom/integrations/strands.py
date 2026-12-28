@@ -83,8 +83,9 @@ class LoomMemoryStore:
     ``search`` is a read the client makes on its own (``Agent.automatic_read``), which
     sends the client's ``automatic_per_item`` (``loom.per_item``): a memory that carries
     per-item content, one Loom kept or labelled, comes back at ``True``, and at ``"own"``
-    when the client's token wrote it. An ``add`` kept outside the namespace, where
-    ``search`` does not read it back, warns with ``loom.LoomKeptWriteWarning``.
+    when the client's token wrote it. An ``add`` Loom kept where ``search`` does not read
+    it back, outside the namespace or anywhere at ``False``, warns with
+    ``loom.LoomKeptWriteWarning``.
     """
 
     def __init__(
@@ -137,7 +138,7 @@ class LoomMemoryStore:
                 tags=tags or None,
                 wait_for_verdict=True,  # a search right after the add finds the memory
             )
-            warn_kept(self, answer, self._agent.namespace)
+            warn_kept(self, answer, self._agent.namespace, self._agent.transport.automatic_per_item)
 
     async def search(
         self, query: str, options: Mapping[str, Any] | None = None

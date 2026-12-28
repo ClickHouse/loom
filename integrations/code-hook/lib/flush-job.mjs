@@ -6,10 +6,13 @@
 // Job shapes (the flusher's contract):
 //   { appends: [<conversation.append body>], cursorPath, advanceTo }
 //       sent one at a time, in transcript order (appendInOrder); the flusher
-//       moves the cursor to advanceTo only when every append landed, or the
-//       server refused them for want of a run (below)
+//       moves the cursor to advanceTo only when every append landed or was
+//       refused for good (turnRefused, passed over with the later turns still
+//       sent), or the server refused them for want of a run (below)
 //   { posts: [{ op, body, headers? }] }
-//       any wire op, no cursor; `headers` are added to that request alone
+//       any wire op, no cursor; `headers` are added to that request alone. With
+//       no cursor to put back (a session's last window), a post the server
+//       refused for now (retryAfterMs) goes again after the wait it names
 //   { posts, cursorPath, advanceTo, rollbackTo, lease?, notice?, report? }
 //       the sender already moved the cursor. A post the server refused or
 //       never got restores rollbackTo; one whose outcome is unknown keeps the
@@ -156,10 +159,23 @@ function citingOf(derivation) {
   return { sid, noRun: { cause, why } };
 }
 
+// The 422 reasons that refuse one turn's append for good: a resend is refused again.
+const TURN_REFUSALS = new Set(["per_item_label_over_limit", "label_too_wide", "person_entry_user"]);
+
+/** Whether `res` refuses one turn for good: the server cannot store the label the
+ *  turn's item reads call for (422 TURN_REFUSALS), or the run those reads were
+ *  recorded under lost some (503 `derivation_pending` that is not retryable). */
+export function turnRefused(res) {
+  const detail = res?.body?.detail;
+  if (res?.status === 422) return detail?.code === "VALIDATION_FAILED" && TURN_REFUSALS.has(detail.reason);
+  return res?.status === 503 && detail?.reason === "derivation_pending" && detail.retryable === false;
+}
+
 /** appendInOrder with each append sent through sendCited (lib/run-citation.mjs) for the
  *  session `derivation` names (derivationOf), `post(op, body)` answering a WireResult.
  *  Resolves to {replies, refused}, `refused` when the server refused an append for want
- *  of a run. */
+ *  of a run. A turn refused for good (turnRefused) is passed over, its reply
+ *  `{stored: false, reason}`, and the later turns are still sent. */
 export async function appendCited(appends, post, derivation, startBy = Infinity) {
   const { sid, noRun } = citingOf(derivation);
   let refused = false;
@@ -168,6 +184,7 @@ export async function appendCited(appends, post, derivation, startBy = Infinity)
     async (op, body) => {
       const answer = await sendCited(post, op, body, sid, noRun);
       refused ||= answer.refused;
+      if (turnRefused(answer.res)) return { stored: false, reason: answer.res.body.detail.reason };
       return bodyOf(answer.res);
     },
     startBy,
@@ -236,6 +253,28 @@ export function outcomeOf(res) {
   return UNREACHED_CODES.has(code) || TLS_FAILURE_RE.test(code) ? "unreached" : "unknown";
 }
 
+/** The wait (ms) before a request the server refused for now can pass: a 503 whose Loom
+ *  error body names `retry_after_s` and does not mark it final (`retryable: false`), such
+ *  as an earlier window still queued for the session (`windows_queued`), reads not yet
+ *  recorded (`derivation_pending`) or a rollout under way (`rollout_incomplete`); null for
+ *  any other answer. */
+export function retryAfterMs(res) {
+  const detail = res?.body?.detail;
+  const seconds = Number(detail?.retry_after_s);
+  return res?.status === 503 && detail?.retryable !== false && seconds > 0 ? seconds * 1000 : null;
+}
+
+/** `send(p)` again after each wait its answer names (retryAfterMs) that ends by
+ *  `resendBy` (epoch ms); resolves to the last answer. */
+async function resendRefused(send, p, { resendBy, now, sleep }) {
+  for (;;) {
+    const answer = await send(p);
+    const wait = retryAfterMs(answer.res);
+    if (wait === null || now() + wait > resendBy) return answer;
+    await sleep(wait);
+  }
+}
+
 /** The body of an `ok` answer, else null. */
 export function bodyOf(res) {
   return outcomeOf(res) === "ok" ? res.body : null;
@@ -271,11 +310,21 @@ const isPathId = (v) => typeof v?.path === "string" && typeof v.id === "string";
  *   release(path, id)       — removes the job's cursor lease
  *   noteRecording(appends, replies) — what the replies said about recording
  *   appendsStartBy          — epoch ms after which no append starts
+ *   resendBy                — epoch ms by which a resend's wait must end (resendRefused)
  * Returns { postsOk, appendsOk, outcomes, results }: each post's Outcome and answer.
  */
 export async function runFlushJob(
   input,
-  { post, cursor, release = releaseLease, noteRecording = () => {}, appendsStartBy = Infinity },
+  {
+    post,
+    cursor,
+    release = releaseLease,
+    noteRecording = () => {},
+    appendsStartBy = Infinity,
+    resendBy = 0,
+    now = Date.now,
+    sleep = delay,
+  },
 ) {
   const job = input && typeof input === "object" ? input : {};
   const appends = Array.isArray(job.appends) ? job.appends : [];
@@ -284,9 +333,11 @@ export async function runFlushJob(
   // still in the queue, whose facts it may restate or update.
   if (posts.length && (await savePending(job, post))) posts[0].body.defer = true;
   const { sid, noRun } = citingOf(job.derivation);
-  const sent = await Promise.allSettled(
-    posts.map((p) => sendCited((op, body) => post(op, body, p.headers), p.op, p.body, sid, noRun)),
-  );
+  const send = (p) => sendCited((op, body) => post(op, body, p.headers), p.op, p.body, sid, noRun);
+  // A job with no cursor has nothing to put back, so a refused post would be lost: one
+  // refused for now goes again once the server's wait is over.
+  const deliver = job.cursorPath ? send : (p) => resendRefused(send, p, { resendBy, now, sleep });
+  const sent = await Promise.allSettled(posts.map(deliver));
   const results = sent.map((r) => (r.status === "fulfilled" ? r.value.res : CLIENT_ERROR));
   const outcomes = results.map(outcomeOf);
   const postsOk = outcomes.length > 0 && outcomes.every((o) => o === "ok");
@@ -313,9 +364,9 @@ export async function runFlushJob(
     const { replies, refused } = await appendCited(appends, post, job.derivation, appendsStartBy);
     appendsOk = replies.length === appends.length;
     noteRecording(appends, replies);
-    // The cursor moves only when every turn landed, or past turns refused for
-    // want of a run, which a resend repeats; otherwise the next Stop re-reads
-    // and retries (msg_id makes a resend idempotent).
+    // The cursor moves only when every turn landed or was refused for good, or
+    // past turns refused for want of a run, which a resend repeats; otherwise
+    // the next Stop re-reads and retries (msg_id makes a resend idempotent).
     if ((appendsOk || refused) && job.cursorPath && Number.isInteger(job.advanceTo)) {
       cursor.write(job.cursorPath, job.advanceTo);
     }
@@ -419,7 +470,8 @@ async function pollUntil(everyMs, deadline, { now, sleep }, poll) {
 /**
  * After the post of a save (`result`), learn what it kept and write its
  * outcome to the job's notices file:
- *   failed   the server refused the post or was never reached; `denied` for a 401 or 403
+ *   failed   the server refused the post or was never reached; `denied` for a 401 or a 403
+ *            other than `review_required`, which refuses the capture, not the token
  *   done     what the save's rows are: listed at once after an inline reply, or once a
  *            deferred batch is done (asked every STATUS_POLL_MS); after a post whose
  *            outcome is unknown, at the first list (every LIST_POLL_MS) that finds any,
@@ -443,7 +495,9 @@ export async function runReport(
   const clock = { now, sleep };
   const o = outcomeOf(result);
   if (o === "refused" || o === "unreached") {
-    const denied = o === "refused" && (result.status === 401 || result.status === 403);
+    const status = result.status;
+    const review = result.body?.detail?.reason === "review_required";
+    const denied = o === "refused" && (status === 401 || (status === 403 && !review));
     return write({ e: "failed", reason: reasonOf(result), ...(denied && { denied: true }) });
   }
   let listed = null;

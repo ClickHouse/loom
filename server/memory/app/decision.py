@@ -58,6 +58,7 @@ from server.memory.app import (
     decision_gates,
     decision_lineage_links,
     decision_people_resolve,
+    labels,
     upstream_settle,
 )
 from server.memory.app import decisions as svc
@@ -928,6 +929,16 @@ def _key_of(input: DecisionRecordInput) -> str:
     return svc.decision_key(input.category, input.scenario)
 
 
+async def handle_decision_record_op(input: DecisionRecordInput) -> DecisionRecordOutput:
+    """decision.record over the wire: refused 422 `derived_from_mirror` when per-item reads
+    attribute it (`labels.refuse_drawn_from_items`), since a decision is served to every
+    reader of its namespace and rendered into pull requests, and its record lives beside
+    its row in the namespace itself, where no item's list is checked; else recorded."""
+    ctx = labels.WriteContext.current(input.org, input.namespace, "decision.record")
+    await labels.refuse_drawn_from_items(ctx)
+    return await handle_decision_record(input)
+
+
 async def handle_decision_record(
     input: DecisionRecordInput,
     *,
@@ -1082,8 +1093,8 @@ _EVIDENCE_UNREAD = (
     "`evidence` again to have them checked."
 )
 _EVIDENCE_CALLS_OFF = (
-    "The evidence was not checked: model calls are switched off for this org, so no "
-    "people field was stored as stated."
+    "The evidence was not checked: model calls are switched off for this org or the whole "
+    "deployment, so no people field was stored as stated."
 )
 
 
@@ -1097,10 +1108,10 @@ async def _people(
     `decision_maker` the one stored, which is `self` when `maker_is_writer`. Before a model
     is sent the evidence, the record's fields with the owner pass the blacklist the row
     write applies, so a refused call pays for no model call; a person address is never
-    sent, since no turn says one. A decision maker or owner the call sent is stored with
-    the person keys of the person it names verifiably
-    (`decision_people_resolve.identify_sent`, beside the model call), else as a name; a
-    `decision_maker` of '' stores none."""
+    sent, since no turn says one. A decision maker or owner the call sent is stored as
+    sent, with the person keys of the person it names verifiably
+    (`decision_people_resolve.identify_sent`, beside the model call); a `decision_maker`
+    of '' stores none."""
     maker: str = payload["decision_maker"]
     owner = input.owner.strip()
     if not await decision_gates.people_ready():
@@ -1574,6 +1585,9 @@ async def handle_decision_outcome(input: DecisionOutcomeInput) -> DecisionOutcom
     row = await read_row()
     if row is None:
         raise _no_active_decision(input.org, input.namespace, input.memory_key)
+    # The outcome is served with its decision to every reader of the namespace.
+    ctx = labels.WriteContext.current(input.org, input.namespace, "decision.outcome")
+    await labels.refuse_drawn_from_items(ctx)
     # Conditional on the row read with the record, so a delete since then is not written back.
     try:
         written = await rewrite_decision(

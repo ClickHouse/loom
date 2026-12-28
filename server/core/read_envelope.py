@@ -222,6 +222,10 @@ _TRIMMED_WORDS: Final = {
     "no_created_at": "without a creation date",
     "archived": "archived",
 }
+# The counts of what a read withheld for its audience, which the summary of a read cut to
+# that audience never states (`summary_sentence`): the candidates of the namespaces it cut,
+# and the rows it withheld for their label.
+_AUDIENCE_COUNTS: Final[frozenset[WithheldReason]] = frozenset({"audience", "label"})
 _ONE_WORDS: Final = {
     "unverified_copy": "unverified copy",
     "stale_copy": "stale copy",
@@ -250,7 +254,7 @@ class NextCall(BaseModel):
 
 
 class Applied(BaseModel):
-    """A request option the read served differently from how it was asked."""
+    """A request option served otherwise than asked, or whose default a write took."""
 
     # The input field, or the read parameter derived from the request, that was limited.
     field: str
@@ -260,7 +264,8 @@ class Applied(BaseModel):
     served: Any
     # The setting that bounded it, when one did, by its settings field name.
     setting: str | None = None
-    # Why it was served differently, as a code (`no_query`).
+    # Why it was served differently, as a code (`no_query`); `default` for a default a
+    # write took, whose `requested` equals `served` when the request sent its value.
     reason: str | None = None
     # The `include_per_item` entry's count of what the read left out that the caller may
     # read: 0 when none, None when the count failed; None on every other entry.
@@ -732,7 +737,8 @@ def finish_coverage(
     a leg, a ref of a failed recheck or the summary, so more legs, legs not searched or
     long source names can keep a block above the bound. `narrowed`: the read was cut to
     an audience, and the summary names no leg read partly or skipped for it and gives no
-    count of what it withheld for it (`withheld["audience"]` keeps the count)."""
+    count of what it withheld for it (`withheld["audience"]` and `withheld["label"]` keep
+    the counts)."""
     out = cov.model_copy(deep=True)
     out.withheld = {r: n for r, n in out.withheld.items() if n > 0}
     out.trimmed = {r: n for r, n in out.trimmed.items() if n > 0}
@@ -1033,12 +1039,12 @@ def summary_sentence(cov: Coverage, *, empty: bool, narrowed: bool = False) -> s
     names only readable things; a live source searched is named only through the
     `live` leg (`_folded_live_sources`). `empty` says the answer holds no item.
     `narrowed`: the read was cut to an audience, and neither a leg read partly or skipped
-    for it nor the count it withheld for it is named, so the sentence says nothing of
-    what the audience may not read."""
+    for it nor the counts it withheld for it (`_AUDIENCE_COUNTS`) are named, so the
+    sentence says nothing of what the audience may not read."""
     withheld = {
         r: cov.withheld.get(r, 0)
         for r in get_args(WithheldReason)
-        if not (narrowed and r == "audience")
+        if not (narrowed and r in _AUDIENCE_COUNTS)
     }
     trimmed = {r: cov.trimmed.get(r, 0) for r in get_args(TrimmedReason)}
     legs = [leg for leg in cov.legs if not (narrowed and leg.reason == "audience")]

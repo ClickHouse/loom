@@ -161,6 +161,13 @@ Then it writes from each build and reads from the other, and checks:
   the source; N-1 names `reads_as` in `ignored_args` beside a discovery switch it sets,
   and its rewrite of the row drops the mapping, which narrows what a bot reads (skipped
   where N-1 maps labels on sources);
+- a Drive add with `access: mirrored` is refused by N, whose mirrored sources are off,
+  `mirrored_sources_off`, and head's fleet gate of it refuses 503 `OVERLOADED`
+  `rollout_incomplete` with a 30-second retry while N-1 beats and opens once it stops;
+  N-1 answers it as the add without `access`, and neither build stores it (skipped where
+  N-1 carries the list origin migration); an update that sends `access` beside a card
+  write is served by both builds, which name it in `ignored_args` and leave the source's
+  access as it was;
 - while N-1 serves, N records no run's reads and refuses none: a bot that can write reads
   under a run N opened and is served, and `loom.run_reads` holds no row of the gate's org;
   a `run.begin` sent to N-1 with `parent_run` opens the run and names the field in
@@ -843,9 +850,10 @@ def _skip(why: str, *, required: bool) -> int:
     return 0
 
 
-def clickhouse_run_args(name: str, port: int) -> list[str]:
-    """`docker run` for a throwaway ClickHouse named `name` on host port `port`, up to
-    the image: the caller appends its own options, then the image."""
+def clickhouse_options(name: str, port: int) -> list[str]:
+    """`docker create` or `docker run` options for a throwaway ClickHouse named `name` on
+    host port `port`: the caller puts its verb first, then these, its own options and the
+    image."""
     cfg = ROOT / "deploy" / "clickhouse-config"
     mounts = [
         (ROOT / "deploy" / "lemmagen3", "/var/lib/clickhouse/lemmagen3"),
@@ -853,18 +861,18 @@ def clickhouse_run_args(name: str, port: int) -> list[str]:
         (cfg / "nlp_user_settings.xml", "/etc/clickhouse-server/users.d/nlp_user_settings.xml"),
         (cfg / "keeper.xml", "/etc/clickhouse-server/config.d/keeper.xml"),
     ]
-    cmd = ["docker", "run", "-d", "--name", name, "-p", f"127.0.0.1:{port}:8123"]
-    cmd += ["-e", "CLICKHOUSE_DB=loom", "-e", "CLICKHOUSE_USER=loom"]
-    cmd += [
+    options = ["--name", name, "-p", f"127.0.0.1:{port}:8123"]
+    options += ["-e", "CLICKHOUSE_DB=loom", "-e", "CLICKHOUSE_USER=loom"]
+    options += [
         "-e",
         f"CLICKHOUSE_PASSWORD={CH_PASSWORD}",
         "-e",
         "CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1",
     ]
-    cmd += ["--ulimit", "nofile=262144:262144"]
+    options += ["--ulimit", "nofile=262144:262144"]
     for src, dst in mounts:
-        cmd += ["-v", f"{src}:{dst}:ro"]
-    return cmd
+        options += ["-v", f"{src}:{dst}:ro"]
+    return options
 
 
 def wait_clickhouse(port: int) -> None:
@@ -881,9 +889,13 @@ def wait_clickhouse(port: int) -> None:
 def clickhouse(keep: bool, *, run_options: tuple[str, ...] = (), name: str = "") -> Iterator[int]:
     port = _free_port()
     name = name or os.environ.get("LOOM_CH_CONTAINER") or f"loom-mixed-{os.getpid()}"
-    cmd = clickhouse_run_args(name, port)
-    subprocess.run([*cmd, *run_options, CH_IMAGE], check=True, capture_output=True)
+    cmd = ["docker", "create", *clickhouse_options(name, port), *run_options, CH_IMAGE]
+    # Created, then started: a name another container holds fails the create and leaves that
+    # container alone, and a failed start (a port taken since `_free_port`) leaves this one
+    # for the `finally` to remove.
+    subprocess.run(cmd, check=True, capture_output=True)
     try:
+        subprocess.run(["docker", "start", name], check=True, capture_output=True)
         wait_clickhouse(port)
         yield port
     finally:
@@ -1081,7 +1093,12 @@ class Server:
         return text[start : after.start() if after else len(text)][-LOGGED_MAX:]
 
     def call(
-        self, token: str, op: str, body: dict[str, Any], headers: dict[str, str] | None = None
+        self,
+        token: str,
+        op: str,
+        body: dict[str, Any],
+        headers: dict[str, str] | None = None,
+        timeout_s: float = CALL_TIMEOUT_S,
     ) -> dict[str, Any]:
         """The op's answer; `headers` are sent beside the token (`X-Loom-Run-Id`). A
         build that answers 5xx or not at all fails the call with what it logged for the
@@ -1089,10 +1106,10 @@ class Server:
         request_id = uuid.uuid4().hex
         sent = {**(headers or {}), "Authorization": f"Bearer {token}", "X-Request-Id": request_id}
         try:
-            r = httpx.post(f"{self.url}/v1/{op}", json=body, headers=sent, timeout=CALL_TIMEOUT_S)
+            r = httpx.post(f"{self.url}/v1/{op}", json=body, headers=sent, timeout=timeout_s)
         except httpx.TimeoutException as e:
             raise AssertionError(
-                f"{self.name} {op}: no answer in {CALL_TIMEOUT_S:.0f} s\n{self.logged(request_id)}"
+                f"{self.name} {op}: no answer in {timeout_s:.0f} s\n{self.logged(request_id)}"
             ) from e
         if r.status_code >= 500:
             raise AssertionError(
@@ -1222,6 +1239,17 @@ class StoreRows:
     async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
         lines = "\n".join(json.dumps(row, default=str) for row in rows)
         sql(self.port, f"INSERT INTO {table} FORMAT JSONEachRow\n{lines}")
+
+    async def query_all(
+        self, query: str, params: dict[str, Any] | None = None
+    ) -> list[dict[str, Any]]:
+        """The rows of `query` as a store's read gets them, as `instances.read_live` makes
+        it: each parameter bound as text, a bool as `true` or `false`."""
+        bound = {
+            k: str(v).lower() if isinstance(v, bool) else str(v) for k, v in (params or {}).items()
+        }
+        out = sql(self.port, f"{query}\nFORMAT JSONEachRow", bound)
+        return [json.loads(line) for line in out.splitlines() if line.strip()]
 
 
 def mint(
@@ -1376,6 +1404,8 @@ class Scenario:
         self.required_receipts_wait_for_the_fleet()
         self.sealed_values_across()
         self.access_lists_wait_for_the_fleet()
+        self.list_origin_waits_for_the_fleet()
+        self.access_updates_change_nothing()
         self.receipt_reads_wait_for_the_fleet()
         self.evidence_pack_waits_for_the_fleet()
         self.assigned_retention_waits_for_the_fleet()
@@ -4826,6 +4856,164 @@ class Scenario:
                 "knowledge.source.remove",
                 {**scope, "name": "gate-lists", "confirm": "gate-lists"},
             )
+
+    def list_origin_waits_for_the_fleet(self) -> None:
+        """A shared Drive add with `access: mirrored` while N-1 serves (rule 998): N-1 takes
+        no `access` on an add and would store such a source for every reader of the
+        namespace. The gate's builds run with mirrored sources off, so N refuses the add
+        422 `mirrored_sources_off` before any store request, as it refuses every per-item
+        path, and a deployment with them on meets the fleet gate next: head's gate of the
+        add (`source_gates.gate_of`), read against the gate's ClickHouse where N-1 beats
+        (`machines.require_fleet`), refuses 503 `OVERLOADED` `rollout_incomplete` with a
+        30-second retry while N-1 serves, and opens once it has stopped. N-1 answers the add
+        with `access` as it answers it without, both refused at its probe for the
+        placeholder credential: it reads no `access` (its `ignored_args` on a stored add
+        needs a Drive store the gate does not run). Neither build stores a source. A base
+        build that carries the gate migration is no such replica."""
+        from server.auth import machines
+        from server.core.errors import LoomServerError
+        from server.knowledge.app import source_gates
+        from server.knowledge.domain.access_list import LIST_ORIGIN_MIGRATION
+
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_list_origin_gate.sql")):
+            print("  skip  access=mirrored on a drive add: N-1 stores it per item")
+            return
+        op = "knowledge.source.add"
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        plain = {
+            **scope,
+            "name": "gate-drive",
+            "kind": "gdrive",
+            "items": [{"type": "folder", "id": "gate-folder"}],
+            "credential": "{}",
+        }
+        add = {**plain, "access": "mirrored"}
+        status, detail = self.answer("N", op, add)
+        refused = (status, detail.get("code"), detail.get("reason"))
+        self.check(
+            refused == (422, "BAD_CONFIG", "mirrored_sources_off"),
+            f"N refuses a drive add with access=mirrored while mirrored sources are off {refused}",
+        )
+        shapes = [
+            (status, detail.get("code"), detail.get("reason"))
+            for status, detail in (self.answer("N-1", op, body) for body in (add, plain))
+        ]
+        self.check(
+            shapes[0] == shapes[1] and shapes[0][0] not in (200, 503),
+            f"N-1 answers a drive add with access=mirrored as one without it {shapes}",
+        )
+        gate = source_gates.gate_of("gdrive", add["items"], {}, {}, access="mirrored")
+        rows = StoreRows(self.ch_port)
+
+        def fleet_refusal() -> tuple[Any, ...]:
+            """Head's fleet gate of the add: the refusal's code, reason and retry, or ()."""
+            try:
+                asyncio.run(machines.require_fleet(rows, gate))
+            except LoomServerError as e:
+                held = e.to_detail()
+                return (held.get("code"), held.get("reason"), held.get("retry_after_s"))
+            return ()
+
+        held = fleet_refusal()
+        self.check(
+            gate == LIST_ORIGIN_MIGRATION and held == ("OVERLOADED", "rollout_incomplete", 30),
+            f"the fleet gate refuses a drive add with access=mirrored while N-1 serves {held}",
+        )
+        base = self.builds["N-1"]
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            while (held := fleet_refusal()) and time.monotonic() < deadline:
+                time.sleep(2)
+            self.check(
+                held == (),
+                f"the fleet gate takes a drive add with access=mirrored once N-1 stops {held}",
+            )
+        finally:
+            base.start()
+        listed = self.call("N", "knowledge.source.list", scope)
+        self.check(
+            all(s.get("name") != "gate-drive" for s in listed.get("sources") or []),
+            "no build stores a drive source of a refused add with access=mirrored",
+        )
+
+    def access_updates_change_nothing(self) -> None:
+        """An update that sends `access` changes nothing on either build (rule 998): no
+        build takes the field on `knowledge.source.update`, so each serves the call beside
+        a card write, names `access` in `ignored_args` and leaves the source's access as it
+        was. N is sent it for a Drive source read by the namespace, with its held value
+        and with `mirrored`, for a connected source with `namespace`, and for a Slack
+        source with `mirrored`; N-1 for the Drive source with `mirrored`, whose row its
+        rewrite keeps read by the namespace. The sources are retired after the check."""
+        from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource, retired
+        from server.knowledge.store import sources as sources_store
+
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        now = datetime.now(UTC).replace(microsecond=0)
+
+        def held(name: str, kind: str, item: dict[str, str], **kw: Any) -> KnowledgeSource:
+            return KnowledgeSource(
+                **scope,
+                name=name,
+                kind=kind,
+                source_id=str(uuid.uuid4()),
+                items=[item],
+                credential_enc="not-a-sealed-value",
+                created_at=now,
+                active=True,
+                **kw,
+            )
+
+        folder = {"type": "folder", "id": "gate-folder"}
+        drive = held("gate-drive-held", "gdrive", folder)
+        own = held(
+            "gate-drive-own",
+            "gdrive",
+            folder,
+            credential_mode="connected",
+            owner_subject="user:ada",
+            access=MIRRORED_ACCESS,
+        )
+        chat = held("gate-chat", "slack", {"type": "channel", "id": "C0GATE001"})
+        sent = [
+            ("N", drive, NAMESPACE_ACCESS),
+            ("N", drive, MIRRORED_ACCESS),
+            ("N", own, NAMESPACE_ACCESS),
+            ("N", chat, MIRRORED_ACCESS),
+            ("N-1", drive, MIRRORED_ACCESS),
+        ]
+        rows = StoreRows(self.ch_port)
+        for src in (drive, own, chat):
+            asyncio.run(sources_store.insert_source(src, ch=rows))
+        try:
+            for build, src, access in sent:
+                what = f"an update of {src.name} that sends access={access}"
+                body = {**scope, "name": src.name, "description": "Ferry notes.", "access": access}
+                try:
+                    out = self.call(build, "knowledge.source.update", body)
+                except AssertionError as refusal:
+                    first = str(refusal).partition(chr(10))[0][:200]
+                    self.check(False, f"{build} serves {what} ({first})")
+                    continue
+                self.check(
+                    "access" in (out.get("ignored_args") or []),
+                    f"{build} names access in ignored_args of {what}",
+                )
+            for src in (drive, own, chat):
+                stored = sql(
+                    self.ch_port,
+                    "SELECT access FROM loom.knowledge_sources FINAL WHERE org = {org:String} "
+                    "AND namespace = {ns:String} AND name = {name:String}",
+                    {"org": self.org, "ns": scope["namespace"], "name": src.name},
+                )
+                self.check(
+                    stored == src.access,
+                    f"an update that sends access leaves {src.name} {src.access} ({stored})",
+                )
+        finally:
+            for src in (drive, own, chat):
+                asyncio.run(sources_store.insert_source(retired(src, False), ch=rows))
 
     def person_sources_wait_for_the_fleet(self) -> None:
         """N refuses a person erasure whose scope names an upstream id, 503 `OVERLOADED`
@@ -11023,12 +11211,14 @@ class Scenario:
         """While N-1 serves, a document N adds stores each chunk's vector in
         `loom.chunks` as well as in its copy row in `loom.chunk_ivf`: N-1 reads the
         chunks' vectors (rule 881). Once N-1 stops, a document N adds stores none there
-        beside each chunk's width, its copy row holding it, and N-1 starts again. N, having
-        seen every replica at the migration, then stores no such vector while N-1 serves:
-        the check runs after every other that writes a document through N, and
-        `one_leader` restarts every process after it. A base build that carries the
-        migration is no such replica. A vector is a non-zero one: a coded column holds a
-        zero placeholder of the vector's width where a write stores none."""
+        beside each chunk's width, its copy row holding it, and N-1 starts again. N reads
+        the fleet through its cache at every write (`chunk_writes.vectors_dropped`), so it
+        stores the vector again once N-1's heartbeat is live and the cached answer has aged
+        out (`instances.FLEET_CACHE_S`). A document N writes in that window holds no vector
+        in `loom.chunks`, so the check runs after every other that writes a document
+        through N. A base build that carries the migration is no such replica. A vector is
+        a non-zero one: a coded column holds a zero placeholder of the vector's width where
+        a write stores none."""
         migrations = self.builds["N-1"].tree / "schemas" / "migrations"
         if any(migrations.glob("*_chunk_vectors_in_copy.sql")):
             print("  skip  chunk vectors wait for the fleet: N-1 carries the migration")

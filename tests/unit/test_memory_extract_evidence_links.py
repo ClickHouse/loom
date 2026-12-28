@@ -1,3 +1,5 @@
+import pytest
+
 from server.memory.app.chunk_projection import (
     message_index_to_evidence_id,
     message_line_evidence_refs,
@@ -167,3 +169,43 @@ def test_scoped_refs_skip_facts_without_a_key() -> None:
     facts = [{"value": "Bowie weighs 32 pounds."}]
     refs, scope = _scoped_evidence_refs(_MSGS, facts, _EVIDENCE)
     assert refs == {} and scope == {}
+
+
+# ---- whole-window groups: facts citing the same messages share one link call, and
+# each group counts the links it wrote -------------------------------------------
+
+
+async def test_each_evidence_group_counts_its_own_links(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a group of facts is counted by another group's evidence ids: with no
+    scoped refs, the facts that cite the same messages are linked in one call, and the
+    count is each group's facts times its own evidence ids."""
+    from types import SimpleNamespace
+
+    from server.memory.app import evidence
+    from server.memory.app.extract import evidence as ev
+
+    class Written:
+        async def query_all(self, *_a: object, **_k: object) -> list[dict[str, str]]:
+            return [
+                {"memory_key": "one_turn", "memory_id": "m1"},
+                {"memory_key": "three_turns", "memory_id": "m3"},
+            ]
+
+    calls: list[tuple[int, int]] = []
+
+    async def link(*, memory_links: list[object], evidence_ids: list[str], **_: object) -> None:
+        calls.append((len(memory_links), len(evidence_ids)))
+
+    monkeypatch.setattr(ev, "get_client", Written)
+    monkeypatch.setattr(evidence, "link_belief_sources", link)
+    call = SimpleNamespace(org="o", namespace="n", agent="a", user_id="-", session_id="s1")
+    linked = await ev._link_written_memories_to_evidence(
+        call,
+        ["one_turn", "three_turns"],
+        ["e0", "e1", "e2"],
+        evidence_ids_by_memory_key={"one_turn": ["e0"], "three_turns": ["e0", "e1", "e2"]},
+    )
+    assert sorted(calls) == [(1, 1), (1, 3)]
+    assert linked == 4

@@ -314,7 +314,7 @@ the same routes), and the curated `agent.deployment` methods over them.
 | `POST /v1/admin/security_canary.results` | `platform_admin` | Read a security canary round: running, finished with each check, or unknown. |
 | `POST /v1/admin/security_canary.run` | `platform_admin` | Start a security canary round, or attach to the one running in the deployment. |
 | `POST /v1/admin/settings.history` | `platform_admin` | The recorded changes of one setting, or of every setting, newest first: who made each, the value before and after. |
-| `POST /v1/admin/settings.list` | `platform_admin` | Every setting with its value in force in this process, its default, where the value came from (override, dashboard, env, env_file, settings_file, inferred, default) and whether it is live; the oldest ClickHouse replica's version against Loom's floor; and the notices that hold while a value is in force. |
+| `POST /v1/admin/settings.list` | `platform_admin` | Every setting with its value in force in this process, its default, where the value came from (override, dashboard, env, env_file, settings_file, inferred, default) and whether it is live; the oldest ClickHouse replica's version against Loom's floor; the notices that hold while a value is in force; and mirror readiness, in the words `loom doctor` prints. |
 | `POST /v1/admin/settings.set` | `platform_admin` | Install a deployment-wide override of a live setting ({name, value}) or remove it ({name, clear: true}); with `expected`, only while that is the value in force. |
 | `POST /v1/admin/sso.adopt` | `platform_admin` | The password accounts at a domain and why any is skipped; with `apply`, links the rest (see `loom sso adopt`). |
 | `POST /v1/admin/sso.link` | `platform_admin` | Point one password account at the address its owner signs in with (see `loom sso link`). |
@@ -830,10 +830,12 @@ enum has no `Unknown` variant fails to read an answer that carries an upstream c
 kind `refuted`, `set_aside` or `reinstated`, and one whose incident-kind enum has no
 `Unknown` variant fails to read an `ops.incidents` answer that lists a `source_contract`
 incident ([rolling upgrades](../architecture/rolling-upgrades.md)), so upgrade Rust SDK
-clients together with the server. The SDKs name themselves in
-`User-Agent` and `X-Loom-SDK` (`loom-py/<version>`, `loom-ts/<version>`). The server reads
-`X-Loom-SDK` for one default alone, which per-item content a read serves an earlier client
-that does not send `include_per_item`
+clients together with the server. The SDKs name themselves in `User-Agent` and
+`X-Loom-SDK` (`loom-py/<version>`, `loom-ts/<version>`), and the plugins, the code hook
+package, the dashboard, the `loom` command, the Hermes provider and the n8n nodes in
+`X-Loom-SDK`. The server
+reads `X-Loom-SDK` for one default alone, which per-item content a read serves an earlier
+client that does not send `include_per_item`
 ([which reads serve per-item content](../architecture/access-lists.md#which-reads-serve-per-item-content));
 attribute calls with the [consumer tag](#the-consumer-tag).
 An op an SDK has no method for is still reachable by name (`call` in Python, `callRaw` in

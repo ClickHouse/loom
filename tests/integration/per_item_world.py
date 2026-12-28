@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import httpx
+import pytest
 import pytest_asyncio
 
 from server.auth import namespace_labels
@@ -30,6 +31,7 @@ from server.knowledge.domain.access_list import AccessList, to_json
 from server.memory.app import labels, run_reads
 from server.memory.domain.labels import Claims, principal_of
 from server.memory.store import label_sets
+from server.settings import settings
 from tests.integration import _mirrored_copy
 from tests.integration._resources import grant_rows, register_rows, unique_org
 from tests.integration.label_world import labelled_reads  # noqa: F401 — fixture reuse
@@ -51,6 +53,14 @@ ROWS = {
 
 def email(person: str) -> str:
     return f"{person}@example.com"
+
+
+def set_limits(monkeypatch: pytest.MonkeyPatch, *, recall: str, bulk: str) -> None:
+    """The deployment's recall and bulk limits. They bind `eng`, which `P`'s mirror
+    mirrors and which sets no limit of its own: the bulk one on a bulk read, the recall
+    one on a pack and on a read marked automatic."""
+    monkeypatch.setattr(settings, "knowledge_recall_per_item_default", recall)
+    monkeypatch.setattr(settings, "knowledge_bulk_per_item_default", bulk)
 
 
 @dataclass

@@ -104,6 +104,23 @@ def test_nothing_to_add_writes_nothing(written: list[tuple[Any, ...]]) -> None:
     assert written == [((ORG, NS, DECKS, "mining", 0.25, 1, DAY),)]  # no empty lineage row
 
 
+def test_a_rederivation_s_spend_is_one_row_of_its_kind_and_removal_on_the_utc_day(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows: list[tuple[Any, ...]] = []
+
+    async def add(*a: Any, **kw: Any) -> None:
+        rows.append((*a, kw))
+
+    monkeypatch.setattr(mining_spend, "add", add)
+    src: Any = SimpleNamespace(namespace=NS, source_id=DECKS)
+    before = datetime.now(UTC).date()
+    asyncio.run(mining_budget.record_rederive(ORG, src, 0.25, 1, "rm1"))
+    [(org, ns, sid, day, spends, kw)] = rows
+    assert (org, ns, sid, spends) == (ORG, NS, DECKS, {mining_spend.REDERIVE: (0.25, 1)})
+    assert kw == {"removal_id": "rm1"} and before <= day <= datetime.now(UTC).date()
+
+
 def test_the_day_s_spend_is_read_for_the_budgeted_kinds_alone() -> None:
     ch = RecordingCH(strict=False)
     asyncio.run(mining_spend.today(ORG, [(NS, DECKS)], DAY, ch=ch))

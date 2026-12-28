@@ -21,7 +21,6 @@ import { type AgentInputItem, type FunctionTool, type Session, tool } from "@ope
 import type { Agent, Scope } from "../agent.js";
 import { Capabilities } from "../capabilities.js";
 import { LoomError } from "../errors.js";
-import { readBackUser, warnKept } from "../per-item.js";
 import {
   boundProtection,
   requireAutomaticAllowed,
@@ -91,8 +90,9 @@ type ItemRow = { memory_key: string; value?: unknown; value_truncated?: boolean 
  * content, one Loom kept or labelled, comes back at `true`, and at `"own"` when the
  * client's token wrote it. So do the reads behind `popItem` and `clearSession`, which at
  * `"own"` pop or clear only the token's own such items and at `false` none. An addition
- * kept in another namespace or under another user, where the session does not read it
- * back, warns with a `LoomKeptWriteWarning`.
+ * after a read of per-item content in the run throws a `ValidationError` (422
+ * `per_item_append`) and stores nothing: `memory.append_batch` keeps no entry apart from
+ * the readers of the namespace.
  */
 export class LoomSession implements Session {
   private readonly prefix: string;
@@ -246,10 +246,8 @@ export class LoomSession implements Session {
       throw new LoomError("LoomSession needs a server serving memory.append_batch with the Postgres memory authority");
     }
     // Keep one payload and the transport's idempotency key across retries; never fall back to point writes.
-    const answer = await this.agent.call("memory.append_batch", { entries }, scope, this.control(true));
+    await this.agent.call("memory.append_batch", { entries }, scope, this.control(true));
     await this.requireAllowed();
-    const { automaticPerItem, log } = this.agent.client.transport;
-    warnKept(this, answer, this.agent.namespace, log, readBackUser(automaticPerItem, this.userId ?? "-"));
   }
 
   async popItem(): Promise<AgentInputItem | undefined> {

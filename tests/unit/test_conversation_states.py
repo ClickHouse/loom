@@ -341,7 +341,7 @@ def probes(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     monkeypatch.setattr(settings, "ch_read_your_writes_window_s", 20.0)
 
     async def marked_within(org: str, namespaces: Sequence[str], window_s: float) -> Any:
-        asked.append((org, list(namespaces), window_s))
+        asked.append((org, sorted(namespaces), window_s))
         answer = asked[0]
         if isinstance(answer, BaseException):
             raise answer
@@ -355,10 +355,12 @@ def probes(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
 async def test_a_read_after_a_landed_publication_reads_sequentially(
     probes: list[Any], marked: bool, sequential: bool
 ) -> None:
+    """The probe names the namespace's derived shadow too: a save, an unsave or an undo of a
+    turn drawn from per-item reads publishes its mark there."""
     probes.append(marked)
     async with state_publish.conversation_reads("o", ["n"]):
         assert ch.sequential_reads_active() is sequential
-    assert probes[1] == ("o", ["n"], 21.0)
+    assert probes[1] == ("o", ["n", "n~derived"], 21.0)
 
 
 async def test_a_failed_probe_reads_sequentially(probes: list[Any]) -> None:

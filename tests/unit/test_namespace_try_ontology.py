@@ -588,6 +588,42 @@ async def test_a_preview_of_a_seed_relation_the_org_hides_names_no_namespace_act
     assert (await _preview(**blocks)).preview is not None
 
 
+async def test_a_preview_keeps_a_shown_copy_of_a_seed_relation_the_org_hides(
+    org_term: Ontology,
+) -> None:
+    """Fails when a preview that sends the seed's relation fields back over eng's copy of a
+    seed relation the org hides says the save follows the seed, which the register refuses
+    since the relation would then apply nowhere here, or when one that keeps a field of the
+    copy's, or sends them over a copy hidden here, is refused."""
+    await org_term.ch.insert(
+        "loom.namespace_ontology",
+        [
+            _stored("blocks", inverse="unblocked_by", from_types=["item"], to_types=["item"]),
+            _stored("caused_by", status="tombstoned", inverse="led_to"),
+            *(
+                _stored(n, namespace="_org", status="tombstoned_unused")
+                for n in ("blocks", "caused_by")
+            ),
+        ],
+    )
+    stored = len(org_term.ch.inserted("namespace_ontology"))
+    blocks = {"kind": "relation_verb", "name": "blocks"}
+    with pytest.raises(ValidationError) as refused:
+        await _preview(**blocks, inverse="blocked_by")
+    assert (refused.value.extra["reason"], refused.value.extra["field"]) == (
+        "not_inherited",
+        "name",
+    )
+    assert refused.value.message.startswith(
+        "Not registered: blocks is hidden at org acme, and eng's copy is the only way it "
+        "applies here; "
+    )
+    assert (await _preview(**blocks, inverse="held_by")).layer_effect == "copies"
+    hidden = await _preview(kind="relation_verb", name="caused_by", inverse="causes")
+    assert hidden.layer_effect == "follows"
+    assert len(org_term.ch.inserted("namespace_ontology")) == stored  # nothing written
+
+
 async def test_the_org_line_reads_the_org_layer_alone_for_its_admin(
     org_term: Ontology, monkeypatch: pytest.MonkeyPatch
 ) -> None:

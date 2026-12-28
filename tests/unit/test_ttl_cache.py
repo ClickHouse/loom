@@ -554,10 +554,16 @@ UNTIMED_MEMOS: dict[str, str] = {
         "none: two tables the code declares and two flags"
     ),
     "server/core/vectors/index/pg_state.py::_write_slot_sql": "none: a slot `methods.slot` names",
+    "server/core/vectors/index/state.py::_scope_reset_sql": (
+        "none: an index spec the code declares, one of its scopes and that scope's followers"
+    ),
     "server/core/vectors/index/state.py::_write_slot_sql": (
         "none: a table and a slot the code names"
     ),
     "server/core/vectors/index/state.py::sql": "none: an index spec the code declares",
+    "server/core/vectors/index/state.py::unit_fill_wait_sql": (
+        "none: an index spec the code declares and one of its scopes"
+    ),
     "server/core/vectors/index/warm.py::_alone": "none: the cluster name a setting holds",
     "server/core/vectors/placeholders.py::_shared_placeholder": "none: a vector dimension",
     "server/help/app/docs.py::_split_shipped": "none: the path of a page this build ships",

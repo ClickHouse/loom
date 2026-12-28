@@ -35,8 +35,11 @@ stored nor read yet waits with no try counted, and holds the source's later rows
 label is the one its namespace gives every document. One that waits for every live build
 to keep the label is mined again only once each does, and a candidate's wait, which comes
 after the model calls, counts a try past `failures.GIVE_UP_PASSES` waits in a row for
-that label. Each decision is labelled from its document and the decisions its placement
-read (`decision_lineage_write.CandidateReads`), a derivation leg
+that label. A candidate left because the decision it would be placed onto is being
+stated again after a privacy removal (`ExtractReport.rederive_wait`) waits too, never
+counting a try, so its document is mined again until the re-derivation ended. Each
+decision is labelled from its document and the decisions its placement read
+(`decision_lineage_write.CandidateReads`), a derivation leg
 (`derivation_census.DERIVATION_LEGS`). The org's switch, a hold on the namespace's model
 calls and the namespace's share of its daily cost cap (`knowledge_source_sync_cap_share`)
 leave the rows waiting. A failed try is counted on the revision and given up after
@@ -95,7 +98,6 @@ from server.knowledge.app.anchor_pass import DIRTY_GRACE_S
 from server.knowledge.app.mining_budget import TurnBudget
 from server.knowledge.app.source_sync import SourceTally, as_source
 from server.knowledge.domain import failures, mining
-from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import source_controls as controls_domain
 from server.knowledge.domain.sources import (
     CHAT_KIND,
@@ -298,6 +300,15 @@ def _counts_key(source_id: str) -> str:
     return f"{CURSOR_NS}/counts/{source_id}"
 
 
+async def backfilling(org: str, source_ids: Iterable[str]) -> set[str]:
+    """Those of `source_ids` whose stored documents the scan has not all found: in
+    backfill, or not mining at its last pass, which backfills a source that starts. One
+    read of the org's discovery state (`_state`)."""
+    state = await _state(org)
+    known, backfill = set(state.get("mining") or []), set(state.get("backfill") or [])
+    return {sid for sid in source_ids if sid in backfill or sid not in known}
+
+
 def _version(row: MiningRow | None) -> int:
     return max(row.version + 1 if row is not None else 0, time.time_ns())
 
@@ -471,10 +482,9 @@ async def discover(
 
 async def last_ready(org: str, sources: list[Mining]) -> list[Mining]:
     """The sources of `sources` the org's last scan left ready: mining then, and with
-    their backfill ended."""
-    state = await _state(org)
-    known, backfill = set(state.get("mining") or []), set(state.get("backfill") or [])
-    return [m for m in sources if m.sid in known and m.sid not in backfill]
+    their backfill ended (none `backfilling`)."""
+    starting = await backfilling(org, [m.sid for m in sources])
+    return [m for m in sources if m.sid not in starting]
 
 
 async def _state(org: str) -> dict[str, Any]:
@@ -920,7 +930,7 @@ async def mine_batch(
         async with org_gate, gate:
             if not result.stop:
                 await _mine_source(
-                    m, notices.get(m.sid), facets, by_source[m.sid], heads, clock, result
+                    m, notices.get(m.sid, {}), facets, by_source[m.sid], heads, clock, result
                 )
 
     await gather_or_cancel(*(one(m) for m in sources))
@@ -928,12 +938,13 @@ async def mine_batch(
 
 @dataclass(slots=True)
 class _Turn:
-    """One source as a pass mines it under its lease: why a channel's documents are held
-    back, its budget for the turn, the facets of its chosen documents an exclusion rule
-    names, and how many rows its options left out."""
+    """One source as a pass mines it under its lease: its channel entries a chat
+    document's notice hold reads, its budget for the turn, the facets of its chosen
+    documents an exclusion rule names, and how many rows its options left out."""
 
     m: Mining
-    notice: Callable[[str], slack_domain.MiningHold] | None
+    # `mining.notice_entries`: {} for a source of another kind.
+    channels: Mapping[str, Any]
     budget: TurnBudget
     # (document namespace, address) -> facet -> values: only the excluded facets' values,
     # of the documents whose facets are derived at their revision.
@@ -1001,25 +1012,22 @@ async def _heads(org: str, rows: Sequence[MiningRow]) -> dict[tuple[str, str], M
     return found
 
 
-async def _notices(
-    org: str, sources: Sequence[Mining]
-) -> dict[str, Callable[[str], slack_domain.MiningHold]]:
-    """source id -> why each of its channels' documents is held back (`slack.mining_hold_of`),
-    for the chat sources of `sources`, from their sync states' follow members."""
+async def _notices(org: str, sources: Sequence[Mining]) -> dict[str, Mapping[str, Any]]:
+    """source id -> the channel entries `mining.notice_hold` reads, for the chat sources of
+    `sources`, from their sync states' follow members: one read per namespace, which takes
+    no lease."""
     from server.knowledge.app import slack_sources  # it imports the sync
 
     chats: dict[str, list[KnowledgeSource]] = defaultdict(list)
     for m in sources:
         if m.src.kind == CHAT_KIND:
             chats[m.src.namespace].append(m.src)
-    holds: dict[str, Callable[[str], slack_domain.MiningHold]] = {}
+    entries: dict[str, Mapping[str, Any]] = {}
     for ns, srcs in sorted(chats.items()):
         states = await slack_sources.follow_states(org, ns, srcs)
         for s in srcs:
-            holds[s.source_id] = slack_domain.mining_hold_of(
-                states.get(s.source_id) or {}, source_mines=True
-            )
-    return holds
+            entries[s.source_id] = mining.notice_entries(s, states.get(s.source_id) or {})
+    return entries
 
 
 def _off(org: str, off: frozenset[str]) -> str:
@@ -1028,7 +1036,7 @@ def _off(org: str, off: frozenset[str]) -> str:
 
 async def _mine_source(
     m: Mining,
-    notice: Callable[[str], slack_domain.MiningHold] | None,
+    channels: Mapping[str, Any],
     facets: Mapping[tuple[str, str], Mapping[str, Sequence[str]]],
     rows: list[MiningRow],
     heads: dict[tuple[str, str], MiningHead],
@@ -1067,7 +1075,7 @@ async def _mine_source(
                 budget = await TurnBudget.open(
                     src.org, src.namespace, src.source_id, m.budget_usd, utc_now()
                 )
-                turn = _Turn(m, notice, budget, facets)
+                turn = _Turn(m, channels, budget, facets)
                 try:
                     await _mine_rows(turn, rows, heads, clock, may_write, result)
                 finally:
@@ -1233,6 +1241,9 @@ async def _record(
         )
         reason = "out_of_time" if report.out_of_time else "not_run" if report.error else "refused"
         await _failed(src, row, revision, reason, spent, result)
+    elif report.rederive_wait:
+        # A wait, never a try: the re-derivation may last until its removal's deadline.
+        await _wait_spent(org, row, _waited(row, revision, _REDERIVE_WAIT), spent, result)
     else:
         result.tally.handled(src)
         result.mined += 1
@@ -1280,8 +1291,7 @@ async def _settled(
         result.waiting += 1
         await _settle(org, row, _waited(row, revision, "not_searchable"))
         return True
-    notice = turn.notice
-    if notice is not None and (hold := notice(slack_domain.channel_of(row.source_uri))):
+    if hold := mining.notice_hold(turn.m.src, row.source_uri, turn.channels):
         result.waiting += 1
         await _settle(org, row, _waited(row, revision, _HOLD_REASONS[hold]))
         return True
@@ -1311,10 +1321,13 @@ async def _not_now(turn: _Turn, result: MiningPassResult) -> _Stop | None:
     return _Stop(reason) if reason else None
 
 
-# Why a chat document waits for its channel's notice, by `slack.mining_hold`'s answer.
+# Why a chat document waits for its channel's notice, by `mining.notice_hold`'s answer.
 _HOLD_REASONS = {"notice": "pending_notice", "no_entry": "no_entry"}
 # Why a row waits for a label no live build may keep yet (`ExtractReport.label_wait`).
 _ROLLOUT_WAIT = "label:rollout_incomplete"
+# Why a row waits for a decision a candidate would be placed onto, which its remaining
+# sources are stating again after a privacy removal (`ExtractReport.rederive_wait`).
+_REDERIVE_WAIT = "rederiving"
 
 
 async def _label_waited(
@@ -1343,9 +1356,16 @@ async def _label_waited(
     if report.windows and waited.waits > failures.GIVE_UP_PASSES:
         await _failed(src, row, revision, why, spent, result)
     else:
-        result.waiting += 1
-        await _settle(src.org, row, dataclasses.replace(waited, spent_usd=spent))
+        await _wait_spent(src.org, row, waited, spent, result)
     return None
+
+
+async def _wait_spent(
+    org: str, row: MiningRow, waited: MiningRow, spent: float, result: MiningPassResult
+) -> None:
+    """Settle `row` as `waited`, a wait that counts no try, with what its run spent."""
+    result.waiting += 1
+    await _settle(org, row, dataclasses.replace(waited, spent_usd=spent))
 
 
 def counts_as_try(report: ExtractReport) -> bool:
@@ -1575,6 +1595,7 @@ __all__ = [
     "WORKER",
     "Mining",
     "MiningPassResult",
+    "backfilling",
     "counts_as_try",
     "discover",
     "keep_counts",

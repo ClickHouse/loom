@@ -992,17 +992,22 @@ First steps:
   source's entry.
 - Health's **Decision mining spend** section (Is it working) shows what each source spent
   today and over the last 7 days, in UTC.
+- `loom knowledge source inspect` and the **Decision mining** section of the source's
+  details on the dashboard show the source's budget, what it spent today and the documents
+  queued.
 
 Remedies: raise the source's daily budget, or narrow what it mines, with
-`loom call knowledge.source.update` and `mining`. Only the fields sent change:
+`loom knowledge source update` (or the budget in the **Decision mining** section, for a
+namespace administrator). Only the flags given change:
 
 ```bash
-loom call knowledge.source.update namespace=team name=support 'mining:={"daily_budget_usd": 50}'
-loom call knowledge.source.update namespace=team name=support 'mining:={"select": {"channels": ["C0DESIGN1"]}}'
+loom knowledge source update --namespace team --name support --mining-budget 50
+loom knowledge source update --namespace team --name support --mining-select channels=C0DESIGN1
 ```
 
-`reset` returns a field to the deployment's value, or a selection or exclusion list to
-none. Documents a narrower selection leaves out are skipped at their next choice, and the
+`--mining-budget default` returns the budget to the deployment's value, and
+`--mining-select all` and `--mining-exclude none` clear the selection and the exclusions.
+Documents a narrower selection leaves out are skipped at their next choice, and the
 queued ones the budget then allows are mined.
 
 A source id the log line names that `knowledge.source.list` does not hold is a namespace's
@@ -1256,10 +1261,10 @@ and only new builds are held.
 It also fires for 15 minutes of a vector graph table at 80% or more of
 `vector_index_part_budget` in active parts (`loom.vector_index.parts`, by `table`, against
 `loom.vector_index.part_budget`). A new documents graph is placed in the documents graph
-table with the most room under that budget and stays there; with every table offered
-(`vector_index_tables_per_class`) at the budget, or on a managed service with its tables
-together at four times it (`loom.vector_index.service_parts`), a new documents build is
-held before it starts, with `vector_index_part_budget` as its `limit`. An org whose partitions take
+table with the most room under its part budget and stays there: the setting, or half the
+table's `max_parts_in_total` where that is less. With every table offered
+(`vector_index_tables_per_class`) at its budget, a new documents build is held before it
+starts, with `vector_index_part_budget` as its `limit`. An org whose partitions take
 `vector_index_parts_per_org_max` of the budget in each table is held the same way, under
 that setting. No insert is refused at the budget, and a held namespace's searches read
 its fallback.
@@ -1280,10 +1285,12 @@ For 6 hours at least one vector index build has been `queued` for a build slot a
 evaluation: one build that waited all that time, or a queue that moves but never
 empties. At most `vector_index_builds_in_flight` builds of an index that has never been
 ready run at once, and at most `vector_index_builds_in_flight_per_org` of one org, and
-the oldest queued build takes the next free slot. The queued namespaces' searches rank
-by the exact scan meanwhile. A queue that does not move is builds in flight that do not
-finish; one that moves without emptying is bounds too low for the namespaces that ask
-for an index.
+the oldest queued build takes the next free slot. Meanwhile a queued document
+namespace's searches read its fallback
+([what a search reads while the graph cannot serve](../features/document-vector-search.md#what-a-search-reads-while-the-graph-cannot-serve)),
+and those of any other class scan. A queue that does not move is builds in flight that
+do not finish; one that moves without emptying is bounds too low for the namespaces that
+ask for an index.
 
 First step: the `building` rows of the state tables (an `ivf` build's are `clustering`
 and `verifying`), by org, and their `phase`: a build that stays in one phase, or whose
@@ -1307,10 +1314,12 @@ waited an hour for ClickHouse to apply the deletes of the rows its rewrite moved
 
 A failed `hnsw` build moves nothing into the index table and drops its staging rows. A
 rebuild of a worn index whose stamp was fresh keeps that index's graph serving until an
-hour after the build began; after that, and at once for any other build, the
-namespace's searches scan. A failed `ivf` build leaves the namespace's serving clusters
-as they were: its searches read the generation it served before, or the whole coded
-copy as one cluster when it served none.
+hour after the build began; after that, and at once for any other build, a document
+namespace's searches read its fallback
+([what a search reads while the graph cannot serve](../features/document-vector-search.md#what-a-search-reads-while-the-graph-cannot-serve)),
+and those of any other class scan. A failed `ivf` build leaves the namespace's serving
+clusters as they were: its searches read the generation it served before, or the whole
+coded copy as one cluster when it served none.
 
 The clusters build of a namespace whose graph is asked for, past
 `vector_method_threshold_documents`, fails as an `ivf` build does and is counted under

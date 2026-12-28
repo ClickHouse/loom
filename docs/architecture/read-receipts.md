@@ -2535,19 +2535,20 @@ answer.
 
 A credit never fails its call, and is written like a receipt: it joins the process's read
 batch, so a slow store loses credits, never a call. None is written for an answer made
-under private work or for a mirrored session, and none for an item under a reserved name:
-the table refuses a mirror's or a code store's name with every row of its insert
-(`CONSTRAINT ordinary_namespaces_only`), and the writer drops a derived shadow's name,
-which the gate admits no token to, too. Nothing is written until every live replica runs
-the table's migration (`476_citation_credits.sql`, `MIGRATION` in the store), since an
-older build's erasure has no step for it. The gate does not reach the credits already
-written: after a rollback below that migration, an erasure the older build completes
-leaves the erased namespace's, user's or person's credits, and its census does not count
-them. So before such a rollback, truncate the table, and again once every newer process
-has exited and the send bound has passed, as for the receipts
-([rollback](../operations/upgrades.md#rollback)). `loom.citation.credits` counts each
-item by basis, kind and outcome (`written`, `mirror`, `private`, `gated`, `error`), and
-the gate and a failed credit are each logged at most once a minute.
+under private work or for a mirrored session, and none for an item under a reserved name
+(a mirror's, a code store's, a derived shadow's or the org layer's `_org`): the table
+refuses such a row with every row of its insert (`CONSTRAINT ordinary_namespaces_only`,
+the reserved forms of `naming.not_reserved_sql`), so the writer drops the item before it
+queues the credit. Nothing is written until every live replica runs the table's migration
+(`476_citation_credits.sql`, `MIGRATION` in the store), since an older build's erasure has
+no step for it. The gate does not reach the credits already written: after a rollback
+below that migration, an erasure the older build completes leaves the erased namespace's,
+user's or person's credits, and its census does not count them. So before such a rollback,
+truncate the table, and again once every newer process has exited and the send bound has
+passed, as for the receipts ([rollback](../operations/upgrades.md#rollback)).
+`loom.citation.credits` counts each item by basis, kind and outcome (`written`, `mirror`,
+`private`, `gated`, `error`), and the gate and a failed credit are each logged at most
+once a minute.
 
 Credits are kept for `retention_read_receipts_days`, as the receipts they are read
 against are: the retention pass puts the same window on the table
