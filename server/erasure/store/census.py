@@ -205,9 +205,9 @@ CANONICAL_OWNER_TABLES: dict[str, str] = {
 
 
 # One census row per substrate: the user-scope predicate (None → namespace-only), and the
-# saga step that owns it in each scope. The census counts every row in scope, a tombstoned
-# one too, and zero is the only pass. The session scope counts only the rows with a
-# `session_step`.
+# saga step that owns it in each scope. The census counts every row a predicate selects, a
+# tombstoned one too, and zero is the only pass. The session scope counts only the rows with
+# a `session_step`.
 @dataclass(frozen=True)
 class Substrate:
     table: str
