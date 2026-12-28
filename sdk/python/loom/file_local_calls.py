@@ -6,7 +6,7 @@ import ast
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from functools import cache
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from loom.file_flow_roles import module_import, package_names
 from loom.file_links import Link
@@ -68,7 +68,7 @@ def probes(
     caller_name: Callable[[str], bool] | None = None,
     target_name: Callable[[str], bool] | None = None,
     unique: bool = True,
-    methods: bool = False,
+    scope: Literal["method", "function", "either"] = "either",
 ) -> Iterator[Link]:
     """Check for plausible endpoints before asking the caller to read the checkout."""
     rows = _rows(catalog)
@@ -81,7 +81,10 @@ def probes(
         ):
             targets.setdefault(_package(item.path), []).append(item)
     for caller in rows.values():
-        if not ((not methods and _top_level(caller)) or _method(caller, rows)):
+        if not (
+            (scope != "method" and _top_level(caller))
+            or (scope != "function" and _method(caller, rows))
+        ):
             continue
         if caller.kind in ("method", "function") and (not caller_name or caller_name(caller.name)):
             for target in targets.get(_package(caller.path), ()):
@@ -117,6 +120,8 @@ def _key(node: ast.expr) -> str:
 def _mutations(tree: ast.Module) -> Iterator[tuple[ast.expr | None, str]]:
     for node in ast.walk(tree):
         match node:
+            case ast.Attribute(receiver, "__dict__", ast.Store() | ast.Del()):
+                yield receiver, "*"
             case ast.Attribute(receiver, name, ast.Store() | ast.Del()):
                 yield receiver, name
             case ast.Call(
@@ -233,6 +238,33 @@ def _calls(fn: ast.FunctionDef) -> Iterator[tuple[str, str]]:
         pending.extend(ast.iter_child_nodes(node))
 
 
+def _bases(tree: ast.Module, parents: dict[str, set[str]]) -> None:
+    for cls in tree.body:
+        if isinstance(cls, ast.ClassDef):
+            for base in cls.bases:
+                while isinstance(base, ast.Subscript):
+                    base = base.value
+                if isinstance(base, (ast.Name, ast.Attribute)):
+                    name = base.id if isinstance(base, ast.Name) else base.attr
+                    parents.setdefault(cls.name, set()).add(name)
+
+
+def _hidden(caller: _Declaration, parents: Mapping[str, set[str]], writes: set[str]) -> bool:
+    """An inherited initializer can hide a method on the new instance."""
+    parts = caller.qualified.split("::")
+    pending = [parts[1]] if len(parts) == 3 else []
+    seen = set()
+    while pending:
+        name = pending.pop()
+        if name in seen:
+            continue
+        if name + "::*" in writes or name + "::" + caller.name in writes:
+            return True
+        seen.add(name)
+        pending.extend(parents.get(name, ()))
+    return False
+
+
 def candidates(
     catalog: FileCatalog, sources: Mapping[str, str], trees: dict[str, ast.Module]
 ) -> tuple[Link, ...]:
@@ -244,12 +276,14 @@ def candidates(
     paths = {r.path for r in rows.values()}
     roots = {_package(p) for p in paths}
     packages: dict[str, set[str]] = {root: set() for root in roots}
+    parents: dict[str, set[str]] = {}
     try:
         # An imported sibling can patch a helper without declaring any symbols.
         for path in sorted(p for p in sources if _package(p) in roots):
             if path not in trees:
                 trees[path] = ast.parse(sources[path])
             packages[_package(path)].update(_writes(trees[path]))
+            _bases(trees[path], parents)
         for root in roots:
             packages[root].update(_scope(trees[root]).redirected)
     except (SyntaxError, ValueError, OverflowError, RecursionError):
@@ -268,6 +302,8 @@ def candidates(
     result = []
     for caller, body in functions.items():
         root = _package(caller.path)
+        if _hidden(caller, parents, packages[root]):
+            continue
         for module, name in _calls(body):
             target = targets.get((root, module, name))
             if not target or target.path == caller.path:
@@ -283,11 +319,8 @@ def candidates(
                 "*",
                 target.name,
                 module,
-                caller.qualified.partition("::")[2],
                 *caller.qualified.split("::")[1:],
             }
-            if caller.qualified.count("::") == 2:
-                protected.add(caller.qualified.split("::")[1] + "::*")
             if not protected.isdisjoint(packages[root]):
                 continue
             if module:

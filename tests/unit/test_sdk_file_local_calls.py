@@ -310,6 +310,8 @@ def test_an_impossible_result_never_needs_a_read(files: dict[str, str], query: s
         "self.__dict__.update({key: other})",
         "vars(self).update(show=other)",
         "self.__dict__[key] = other",
+        "self.__dict__ = {key: other}",
+        "self.__dict__ |= {key: other}",
     ],
 )
 def test_constructor_writes_can_hide_the_invoked_operation(write: str) -> None:
@@ -345,3 +347,47 @@ def test_an_enclosing_function_cannot_stand_in_for_a_class() -> None:
     for query in (roles._REPLACE, roles._TOTAL):
         assert not lazy.shortlist(query, expected_commit=_REV)
     read.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "files,query",
+    [
+        (
+            {
+                "lib/a.py": "def read(): return 1\n",
+                "lib/b.py": "def detect_text_encoding(raw): return raw\n",
+            },
+            results._READ,
+        ),
+        (
+            {
+                **versions._FILES,
+                versions._INDEX: "class Index:\n    def local_bundles(self, variants): return variants\n",
+            },
+            versions._QUERY,
+        ),
+    ],
+)
+def test_an_operation_in_the_wrong_scope_cannot_trigger_a_checkout_read(
+    files: dict[str, str], query: str
+) -> None:
+    catalog = _catalog(_package(files))
+    read = Mock(side_effect=AssertionError)
+    lazy = catalog.defer_sources(read, expected_commit=_REV)
+    assert lazy and not lazy.shortlist(query, expected_commit=_REV)
+    read.assert_not_called()
+
+
+def test_inherited_constructor_can_hide_a_calling_method() -> None:
+    files = _package(results._FILES)
+    classes = """class Base:
+    def __init__(self):
+        key = 'show'
+        setattr(self, key, other)
+
+class Intermediate(Base):
+    pass
+
+class Thumbnail(Intermediate):"""
+    files[results._RENDER] = files[results._RENDER].replace("class Thumbnail:", classes)
+    _declines(files, results._QUERY)

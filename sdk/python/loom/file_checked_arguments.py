@@ -197,7 +197,7 @@ def _possible(catalog: FileCatalog, req: Request) -> Iterator[_Candidate]:
             req.owner == _digest(_actor(op)) for op in _parts(name)
         )
 
-    for link in probes(catalog, caller_name=caller, methods=True, unique=False):
+    for link in probes(catalog, caller_name=caller, scope="method", unique=False):
         if link.caller.qualified.count("::") == 2 and (
             "bind" in link.caller.name.lower()
             or any(w in link.target.name.lower() for w in ("sequence", "batch", "bulk", "callable"))
