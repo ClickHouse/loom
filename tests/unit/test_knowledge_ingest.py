@@ -1469,7 +1469,7 @@ def test_the_clickhouse_queue_leaves_out_a_job_past_the_table_s_ttl() -> None:
 
     ch = RecordingCH(strict=False)
     asyncio.run(ingestions.due(8, stale_after_s=1, refused=[], ch=ch))
-    asyncio.run(ingestions.open_for_source("o", "ns", "repo://a.sql", limit=1, ch=ch))
+    asyncio.run(ingestions.open_at("o", "ns", ["repo://a.sql"], limit=1, ch=ch))
     assert len(ch.calls) == 2
     for call in ch.calls:
         assert ingestions.UNEXPIRED in call.sql
@@ -3439,10 +3439,13 @@ def test_under_postgres_the_queue_status_cancel_and_take_read_no_clickhouse_job_
     async def nothing(*_: Any, **__: Any) -> None:
         return None
 
+    async def none_open(*_: Any, **__: Any) -> list[dict[str, str]]:
+        return []
+
     monkeypatch.setattr(pg_jobs, "get", get)
     monkeypatch.setattr(pg_jobs, "due", due)
     monkeypatch.setattr(pg_jobs, "earlier_open", no)
-    monkeypatch.setattr(pg_jobs, "open_for_source", no)
+    monkeypatch.setattr(pg_jobs, "open_at", none_open)
     monkeypatch.setattr(pg_jobs, "cancel_requested", no)
     monkeypatch.setattr(pg_jobs, "request_cancel", nothing)
     monkeypatch.setattr(pg_jobs, "take", nothing)  # another run holds it

@@ -99,6 +99,12 @@ def pending(ifc: Mapping[str, Any] | None, destination: Destination) -> list[str
     )
 
 
+def unechoed(echoed: Any, destination: Destination, *, content_op: bool) -> bool:
+    """Whether a result that echoed `echoed` was not read for `destination`: a content
+    result whose echo is not the destination's, which `check` withholds whole."""
+    return content_op and echoed != destination.echo
+
+
 def check(
     ifc: Mapping[str, Any] | None,
     echoed: Any,
@@ -106,25 +112,25 @@ def check(
     *,
     content_op: bool,
     allowed: AbstractSet[str] = frozenset(),
-    labelled: AbstractSet[str] = frozenset(),
+    refined: AbstractSet[str] = frozenset(),
 ) -> SinkCheck:
     """What a tool result labelled `ifc` (None for no `_meta.ifc`) that echoed `echoed`
-    holds that `destination` may not read. A content result whose echo is not the
-    destination's was not read for it: every item is withheld, at least one. Otherwise
-    each labelled item is decided by `label_admits`, and an item whose namespace decides
-    is admitted when `allowed`, the namespaces of `pending` the destination reads, holds
-    it. An item labelled the destination's target in one of `labelled`, the namespaces
-    the read refined from `labelled`, reads `labelled`; one that names no namespace
-    reads so whenever the read refined any."""
+    holds that `destination` may not read. A result not read for the destination
+    (`unechoed`) has every item withheld, at least one. Otherwise each labelled item is
+    decided by `label_admits`, and an item whose namespace decides is admitted when
+    `allowed`, the namespaces of `pending` the destination reads, holds it. An item
+    labelled the destination's target in one of `refined`, the namespaces whose `labelled`
+    label the read refined for the destination, reads `labelled`; one that names no
+    namespace reads so whenever the read refined any."""
     items = _items(ifc)
-    if content_op and echoed != destination.echo:
+    if unechoed(echoed, destination, content_op=content_op):
         unlabelled = _count(ifc.get("unlabelled")) if isinstance(ifc, Mapping) else 0
         return SinkCheck(max(1, len(items) + unlabelled), (NO_ECHO,))
     labels = []
     for item in items:
         label = str(item.get("audience_label") or "")
         namespace = str(item.get("namespace") or "")
-        if label == destination.target and labelled and (not namespace or namespace in labelled):
+        if label == destination.target and refined and (not namespace or namespace in refined):
             label = LABELLED
         admits = label_admits(label, destination)
         if admits is None:
@@ -164,4 +170,5 @@ __all__ = [
     "label_admits",
     "metric_label",
     "pending",
+    "unechoed",
 ]

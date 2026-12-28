@@ -36,6 +36,7 @@ from server.knowledge.app.revalidation import RevalidateResult
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.document_gate import HeldDocument
 from server.knowledge.domain.kinds import github
+from server.knowledge.domain.kinds.issues import default_event_fields
 from server.knowledge.domain.source_fields import DOCUMENT_ID_KEY
 from tests.unit.clock_fake import ManualClock
 from tests.unit.github_issues_fake import INSTALLATION, READ_ONLY, FakeGitHub, at
@@ -55,6 +56,7 @@ from tests.unit.test_knowledge_source_sync_github import key as key  # the fixtu
 from tests.unit.upstream_budget_fake import FakeBudgets
 
 PULL = "github://acme/api/pull/2"
+DEFAULT_FIELDS = default_event_fields("github")
 NAMED_PULL = "acme/pull"  # a repository named as a pull request's address segment
 READS_PULLS = {**READ_ONLY, "pull_requests": "read"}
 RATE_LIMITED = httpx.Response(200, json={"errors": [{"type": "RATE_LIMITED"}]})
@@ -203,6 +205,30 @@ def test_turning_pulls_off_retires_the_stored_ones_by_rule(world: _World, hub: F
     state = _state(world)
     assert (state["pulls_status"], state["pull_documents"], state["documents"]) == ("", 0, 1)
     assert "github://acme/api/issues/1" in world.docs
+
+
+def test_a_changed_history_field_list_writes_the_issues_again_and_no_pull_request(
+    world: _World, hub: FakeGitHub
+) -> None:
+    """Fails when a pull request's revision carries the history fields, which its document
+    does not hold: the full listing the change starts would read every one again."""
+    _items(world, pulls=True)
+    hub.permissions = dict(READS_PULLS)
+    hub.issue(API, 1, updated=10, node_id="I_1")
+    hub.issue(API, 2, updated=11, pull_request=True)
+    hub.issue(API, 3, updated=20, node_id="I_3")  # the stamp passes both earlier changes
+    _sync()
+    options = {**world.sources[0].kind_options, "issue_event_fields": ["status"]}
+    world.sources = [dataclasses.replace(world.sources[0], kind_options=options)]
+    hub.requests.clear()
+    _sync()
+    assert sorted(q["number"] for q in hub.event_queries()) == [1, 3]
+    assert hub.pull_numbers() == []
+    digest = github.revision_digest(world.sources[0].items[0], ("status",))
+    assert world.docs[github.address(API, 1)]["metadata"]["source_revision"] == (
+        github.revision(at(10), digest)
+    )
+    assert world.docs[PULL]["metadata"]["source_revision"] == at(11)
 
 
 def test_a_missing_permission_keeps_the_stored_pull_requests(
@@ -681,7 +707,7 @@ def test_ignore_lists_an_earlier_build_took_up_apply_to_the_stored_pull_requests
     # the repository whole, passing over the pull requests and writing issue 1 again at
     # its new revision without its node id.
     _items(world, pulls=True, ignore_comment_authors=["ben"], ignore_labels=["wontfix"])
-    digest = github.ignore_digest(world.sources[0].items[0])
+    digest = github.revision_digest(world.sources[0].items[0], DEFAULT_FIELDS)
     _written_by_an_earlier_build(world, 1, updated=10, digest=digest)
     ended = utc_now().isoformat()
     _moved_by_an_earlier_build(
@@ -703,7 +729,7 @@ def test_issues_an_earlier_build_wrote_again_under_new_ignore_lists_get_their_id
     hub.issue(API, 3, updated=20, node_id="I_3")  # the stamp passes issue 1's change
     _sync()
     _items(world, ignore_labels=["wontfix"])
-    digest = github.ignore_digest(world.sources[0].items[0])
+    digest = github.revision_digest(world.sources[0].items[0], DEFAULT_FIELDS)
     _written_by_an_earlier_build(world, 1, updated=10, digest=digest)
     ended = utc_now().isoformat()
     _moved_by_an_earlier_build(

@@ -173,3 +173,36 @@ async def test_a_digest_names_the_class_of_the_memories_it_repeats(
         ("s1", ""),
         ("s2", "imported"),
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_digest_of_a_memory_the_callers_label_scope_leaves_out_is_withheld(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A digest repeats its memory word for word: one of a memory carrying a removal the
+    caller does not hold is not served, as `memory.list` does not serve the memory."""
+    from server.core import label_scope
+    from server.memory.store import summary_sources
+
+    lapsed = "ops#1:public"
+    rows = [
+        {"session_id": s, "summary_text": f"digest {s}", "created_at": datetime(2026, 9, 12)}
+        for s in ("s0", "s1")
+    ]
+    _wire_sources(monkeypatch, rows)
+    wired = summary_sources.memory_rows_by_identity_keys
+
+    async def read(keys: Any, **kwargs: Any) -> dict[Any, Any]:
+        found = await wired(keys, **kwargs)
+        removed = {"reach_removed": [lapsed]}
+        return {k: r.model_copy(update=removed) if k[4] == "s1" else r for k, r in found.items()}
+
+    async def scope_of(org: str, targets: Any) -> label_scope.LabelScope:
+        assert (org, list(targets)) == ("o", ["n"])
+        return label_scope.LabelScope(targets=("n",), unheld={"n": (lapsed,)})
+
+    monkeypatch.setattr(summary_sources, "memory_rows_by_identity_keys", read)
+    monkeypatch.setattr(label_scope, "scope", scope_of)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _FakeCH(rows))
+    out = await cur.handle_memory_digests(MemoryDigestsInput(org="o", namespace="n", agent="a"))
+    assert [r.session_id for r in out.rows] == ["s0"]

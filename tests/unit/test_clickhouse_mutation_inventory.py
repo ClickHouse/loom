@@ -24,7 +24,7 @@ from tests.unit.sql_strings import Literal, literals
 # `loom` or a replacement field (a command's configured database, `{quoted(database)}`);
 # the table is a name, or the replacement field that names it, as written.
 _MUTATION_RE = re.compile(
-    r"ALTER\s+TABLE\s+(?:(?:loom|\{[^{}]+\})\.(?P<table>[A-Za-z_]+|\{[^{}]+\})"
+    r"ALTER\s+TABLE\s+(?:(?:loom|\{[^{}]+\})\.(?P<table>\w+|\{[^{}]+\})"
     r"|\{(?P<field>\w+(?:\.\w+)?)\})\s+"
     r"(?P<operation>UPDATE|DELETE|DROP\s+PARTITION)\b"
 )
@@ -140,6 +140,9 @@ _EXPECTED_MUTATIONS = Counter(
         # The leader's sweep, every ten minutes, of the heartbeat keys of processes gone an hour:
         # KeeperMap keys, not a MergeTree part.
         ("server/core/instances.py", "instances", "DELETE"): 1,
+        # The capture inbox's entries, once their rows land or are refused for good:
+        # KeeperMap keys, not a MergeTree part.
+        ("server/memory/store/capture_inbox.py", "capture_inbox", "DELETE"): 1,
         # Sign-in state, a KeeperMap key per pending login: a compare-and-swap on the key's
         # value under strict mode, its drop when the login ends, the sweep of expired keys,
         # and the drop of the keys the copy into Postgres moved.
@@ -225,8 +228,18 @@ _EXPECTED_MUTATIONS = Counter(
         # ClickHouse stops searching the graph of a part that holds a deleted row. The
         # drop is done when the statement returns; nothing waits on system.mutations.
         ("server/erasure/store/steps_index_vectors.py", "chunk_vectors", "DROP PARTITION"): 1,
-        # The same for the memory index table.
+        # The same for the other document graph tables, one of which holds a namespace's
+        # index once its build placed it there.
+        ("server/erasure/store/steps_index_vectors.py", "chunk_vectors_2", "DROP PARTITION"): 1,
+        ("server/erasure/store/steps_index_vectors.py", "chunk_vectors_3", "DROP PARTITION"): 1,
+        ("server/erasure/store/steps_index_vectors.py", "chunk_vectors_4", "DROP PARTITION"): 1,
+        # The same for the memory index table and the memory chunk index table.
         ("server/erasure/store/steps_index_vectors.py", "memory_vectors", "DROP PARTITION"): 1,
+        (
+            "server/erasure/store/steps_index_vectors.py",
+            "memory_chunk_vectors",
+            "DROP PARTITION",
+        ): 1,
         # And for the staging table of each, which a build fills before it moves the
         # parts in, dropped first.
         (
@@ -245,6 +258,11 @@ _EXPECTED_MUTATIONS = Counter(
             for cls in ("code", "conversations", "entities", "tracker", "other")
             for table in (f"{cls}_hnsw", f"{cls}_hnsw_staging")
         },
+        (
+            "server/erasure/store/steps_index_vectors.py",
+            "memory_chunk_vectors_staging",
+            "DROP PARTITION",
+        ): 1,
         # Not a mutation: under the Postgres authority the upgrade's copy drops the refresh
         # grants' partition once Postgres holds them, metadata only.
         ("server/auth/oauth_store.py", "oauth_state", "DROP PARTITION"): 1,
@@ -1119,6 +1137,10 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
         # The tracker feed's deletes, from tables of the record database a feed writes and
         # not of Loom's: `test_the_tracker_record_deletes_are_classified` checks them.
         ("server/tracker/store/github_feed.py", "delete_items"): 4,
+        # A content namespace's space under one model on a content shard, module constants
+        # `delete_space` sends: its vectors, queued chunks, centres and codes, tables of the
+        # shard's database, none of which carries a projection.
+        ("server/knowledge/store/content_vectors.py", ""): 4,
         # The deployment move and instance absorb commands' own records, in the database
         # the store is configured with: rows of `deployment_moves` and `move_partitions`,
         # neither of which carries a projection.
@@ -1165,6 +1187,11 @@ _UNREAD_HELPER_CALLS = Counter(
         (
             "server/erasure/app/saga_steps.py",
             "delete_class_vector_build_row",
+            "delete_index_build_row",
+        ): 1,
+        (
+            "server/erasure/app/saga_steps.py",
+            "delete_memory_chunk_vector_build_row",
             "delete_index_build_row",
         ): 1,
         # Each table of the tuple its caller passes: the alias, facet, derivation and
@@ -1635,7 +1662,7 @@ GOVERNANCE_PATHS = (
 
 def test_governance_adds_no_in_place_path() -> None:
     """Fails on a lightweight UPDATE or an ALTER mutation added on a governance path: the
-    retention restamp's stamp rewrite, the redaction's scrubs and the index and staging
+    retention restamp's stamp rewrite, the redaction's scrubs and the graph and staging
     partitions an erasure drops are the only ones."""
     paths = sorted(
         path
@@ -1672,7 +1699,11 @@ def test_governance_adds_no_in_place_path() -> None:
                     ("server/erasure/store/steps_index_vectors.py", table, "DROP PARTITION")
                     for table in (
                         "chunk_vectors",
+                        "chunk_vectors_2",
+                        "chunk_vectors_3",
+                        "chunk_vectors_4",
                         "memory_vectors",
+                        "memory_chunk_vectors",
                         "chunk_vectors_staging",
                         "memory_vectors_staging",
                         *(
@@ -1680,6 +1711,7 @@ def test_governance_adds_no_in_place_path() -> None:
                             for spec in CLASS_INDEXES.values()
                             for name in (spec.index_table, spec.staging_table)
                         ),
+                        "memory_chunk_vectors_staging",
                     )
                 ),
                 1,

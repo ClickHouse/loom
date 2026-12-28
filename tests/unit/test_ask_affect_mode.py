@@ -147,7 +147,7 @@ def test_affect_question_does_not_abstain_on_similarity_when_results_exist(monke
         query="What is the most likely user sentiment around '2024-10-02 07:40' Wednesday",
         top_k=3,
     )
-    res = asyncio.run(ma.ask(asked, llm=None, allow_synthesis=False))
+    res = asyncio.run(ma.ask(asked, llm=None, allow_synthesis=False, held_out=True))
     assert res.source == "retrieval_only" and res.abstain is False
     assert res.memory_keys == ["chunk:s0:1"]
 

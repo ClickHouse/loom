@@ -27,7 +27,9 @@ import {
   ANSWER_LABELS,
   amountOf,
   chartOf,
+  clarificationOf,
   coverageOf,
+  decisionHistoryOf,
   droppedOf,
   runOf,
   scopeOf,
@@ -36,7 +38,9 @@ import {
   type Chart,
   type ChartDropped,
   type Citation,
+  type Clarification,
   type Completion,
+  type DecisionHistory,
   type Step,
   type Support,
 } from "../../api/assistantChat";
@@ -55,6 +59,9 @@ export interface Turn {
   context?: AskContext;
   /** Asked with " Cite your sources." after the question ("Ask again with sources"). */
   withSources?: boolean;
+  /** A choice picked from the turn before's clarification: its answer, and its answer asked
+   *  again, may not ask which reading is meant. */
+  picked?: true;
   answer: string;
   state: TurnState;
   error?: string;
@@ -63,6 +70,9 @@ export interface Turn {
   /** The answer's citations as the server checked them; absent until the answer ends, or
    *  from a server that sends none. */
   citations?: Citation[];
+  /** The change history of each decision the answer cites two or more versions of; absent
+   *  when it cites none, and from a server that sends none. */
+  decisionHistory?: DecisionHistory[];
   /** How far the answer rests on Loom; absent until the answer ends. */
   support?: Support;
   /** Op and setting names the answer wrote that the server neither serves nor documents. */
@@ -92,6 +102,10 @@ export interface Turn {
   chartsDropped?: ChartDropped[];
   /** How many of the answer's charts the stored copy left out to fit its size. */
   chartsNotKept?: number;
+  /** What the answer asks in place of answering, a question with its choices; its `answer`
+   *  is then the question with the numbered choices, which the next question's history
+   *  sends. Absent for an answer. */
+  clarification?: Clarification;
   /** The card of a starter: Loom's own read, shown above the answer. */
   card?: TurnCard;
   /** Stored only on a turn still answering: its text was complete and its sources were
@@ -300,12 +314,17 @@ function keptCompletion(raw: unknown): Completion | undefined {
  *  missing or of the wrong type. */
 const storedChart = (c: unknown): Chart | null => (isRecord(c) ? chartOf({ ...c, lower_bound: c.lowerBound }) : null);
 
-/** A stored turn as it is, its completion only when it reads as one, of its steps only
- *  those with a label (an older build stored steps with none), and its charts, their drops
- *  and the count not kept only when they are lists and a count. */
+/** A stored turn as it is, its completion and its clarification only when each reads as
+ *  one, of its steps only those with a label (an older build stored steps with none), its
+ *  charts, their drops and the count not kept only when they are lists and a count, its
+ *  change histories only as they read from an answer, and its label only when this build
+ *  knows it, as no thumb could show another. */
 function keptTurn(t: Turn): Turn {
-  const { completion, steps, charts, chartsDropped, chartsNotKept, ...rest } = t;
+  const { completion, steps, charts, chartsDropped, chartsNotKept, clarification, decisionHistory, feedback, ...rest } =
+    t;
   const kept = keptCompletion(completion);
+  const asked = clarificationOf(clarification);
+  const histories = decisionHistoryOf(decisionHistory);
   return {
     ...rest,
     ...(Array.isArray(steps) ? { steps: steps.filter((s) => isRecord(s) && typeof s.label === "string") } : {}),
@@ -315,14 +334,10 @@ function keptTurn(t: Turn): Turn {
     ...(typeof chartsNotKept === "number" && Number.isInteger(chartsNotKept) && chartsNotKept > 0
       ? { chartsNotKept }
       : {}),
+    ...(asked ? { clarification: asked } : {}),
+    ...(histories.length > 0 ? { decisionHistory: histories } : {}),
+    ...(feedback !== undefined && ANSWER_LABELS.includes(feedback) ? { feedback } : {}),
   };
-}
-
-/** A stored turn without a label this build does not know, which no thumb could show. */
-function knownLabel(t: Turn): Turn {
-  if (t.feedback === undefined || ANSWER_LABELS.includes(t.feedback)) return t;
-  const { feedback: _unknown, ...rest } = t;
-  return rest;
 }
 
 /** The stored conversation `id`, when it is `owner`'s. */
@@ -345,7 +360,7 @@ export function readConversation(
           t.state === "answering" && (answering === "stopped" || Date.now() - t.at > ANSWER_MAX_MS) ? cutOffTurn(t) : t,
         )
         .filter((t) => answering !== "omit" || t.state !== "answering")
-        .map((t) => knownLabel(storedCoverage(storedScope(t)))),
+        .map((t) => storedCoverage(storedScope(t))),
     };
   } catch {
     return null;

@@ -159,6 +159,8 @@ def test_the_default_listing_is_counted_as_the_page_says(footprint: str) -> None
 
 # Every setting a listing reads, each at a value other than its default.
 OTHER_LISTING_SETTINGS = {
+    "storage": "chdb",
+    "ch_analysis_enabled": False,
     "mcp_toolset": "all",
     "mcp_schema_profile": "compact",
     "mcp_code_tools": True,
@@ -514,3 +516,44 @@ def test_a_pinned_op_line_names_its_contract_and_the_rows_are_listed() -> None:
         ["| `knowledge.get`", "`coverage`", "output", "changed", "2"],
         ["| `knowledge.get`", "`items`", "output", "changed", "2"],
     ]
+
+
+_LENT_FIELDS = """
+from typing import ClassVar
+
+from pydantic import BaseModel, create_model
+
+
+class Base(BaseModel):
+    # The base's meaning.
+    shared: int = 0
+
+
+class Twin(Base):
+    # The twin's meaning.
+    shared: int = 0
+
+
+Built = create_model(
+    "Built", __base__=Base, fields_from=(ClassVar[type[BaseModel]], Twin), shared=(int, 0)
+)
+"""
+
+
+def test_a_model_built_from_another_s_fields_takes_that_model_s_comment_over_a_shared_base_s(
+    tmp_path, monkeypatch
+) -> None:
+    """Fails when a base both models hold overrides the comment the model that lends its
+    fields (`fields_from`) writes on a field it redeclares."""
+    import importlib.util
+    import sys
+
+    path = tmp_path / "lent_fields.py"
+    path.write_text(_LENT_FIELDS, encoding="utf-8")
+    # under server., the only modules whose comments the reference reads
+    spec = importlib.util.spec_from_file_location("server._lent_fields_probe", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, module)
+    spec.loader.exec_module(module)
+    assert gen._class_comments(module.Built)["shared"] == "The twin's meaning."

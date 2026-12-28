@@ -327,6 +327,24 @@ async def addresses_held(org: str, addresses: Sequence[str]) -> set[str]:
     return {str(r["address"]) for r in rows}
 
 
+async def inactive(org: str, limit: int) -> list[tuple[str, datetime]]:
+    """The users SCIM has deactivated for `org`, deleted ones included, each email with
+    the time its row last changed (aware UTC), which a deactivation does, and a repeated
+    deactivation or a later change of the user does again: the most recently changed first,
+    at most `limit`. The cell's users count in every org, and under the Postgres authority
+    `org`'s own users count in it too (`revocation.scim_org`), so every org
+    `revocation.scim_org` maps to one value has the same answer. Raises when the users
+    cannot be read."""
+    if pg.enabled():
+        return await pg_scim.inactive(revocation.scim_org(org), limit)
+    rows = await get_client().query_all(
+        f"SELECT email, updated_at FROM {TABLE} FINAL WHERE active = 0 AND email != '' "
+        "ORDER BY updated_at DESC, id LIMIT {limit:UInt32}",
+        params={"limit": limit},
+    )
+    return [(str(r["email"]), as_aware_utc(r["updated_at"])) for r in rows]
+
+
 async def create(
     user_name: str, email: str, *, active: bool, emails: list[dict[str, Any]], org: str = ""
 ) -> dict[str, Any]:

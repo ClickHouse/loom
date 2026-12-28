@@ -26,7 +26,7 @@ import sys
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, NamedTuple
 
@@ -34,7 +34,7 @@ from server import __version__
 from server.cli._apply import add_apply_flags
 from server.cli._ch import run_connected, run_restore_step, writes
 from server.cli.restore import StepTime, timed
-from server.core import backup_points, patch_parts, replicas
+from server.core import backup_points, instances, patch_parts, replicas
 from server.core.backup_groups import (
     DESTINATION_RE,
     FULL_EVERY,
@@ -43,12 +43,15 @@ from server.core.backup_groups import (
     PATH_RE,
     RESTORE_PREFIX,
     RUNNING_STALE,
+    UNMARKED,
     BackupPath,
     Group,
     Restore,
     backup_path,
     backup_statement,
     destination,
+    group_of,
+    groups_holding,
     parse_path,
     restore_statement,
     structure_copies,
@@ -439,8 +442,22 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
 
 async def run_group(group: Group, *, full: bool, quiet: bool, ch: Any) -> Outcome:
-    """Back up `group` once, or twice when a patch part was written while it ran."""
+    """Back up `group` once, or twice when a patch part was written while it ran. Refused
+    on a schema behind this build's newest migration: the path would name this build's
+    backup layout at a head whose own builds may predate it, and after a restore whose
+    final migrate is refused, a build whose newest migration is that head serves and
+    reconciles. A build behind the schema, N-1 on N's schema or on a head N's migrations
+    reach part way, backs up (rolling-upgrade rules 907 and 966)."""
     started = time.monotonic()
+    head, newest = await backup_points.migration_head(ch), instances.schema_version()
+    if head < newest:
+        print(
+            f"loom backup: {group}: the database is at migration head {head}, behind this "
+            f"build's {newest}: back up with a Loom build whose newest migration is {head} "
+            "or older (the build serving it), or once loom migrate ran",
+            file=sys.stderr,
+        )
+        return Outcome(group, "refused", 2, seconds=round(time.monotonic() - started, 3))
     now = await _server_now(ch)
     for running in await backup_points.open_running(ch=ch):
         if running.table_group != group:
@@ -865,8 +882,9 @@ def restore_groups(
             f"loom migrate failed after the restore. The database is complete at migration "
             f"head {head}, with its views running. Run loom migrate again. If a migration's "
             f"precheck refused: with a Loom build whose newest migration is {head} and that "
-            "reads every restored path, run the step above, then serve; upgrade once the "
-            "precheck's condition holds",
+            "reads every restored path (for paths at a head that is no build's newest "
+            "migration, the build that served at that head, which wrote them), run the step "
+            "above, then serve; upgrade once the precheck's condition holds",
             file=sys.stderr,
         )
         return 1
@@ -898,6 +916,18 @@ def _print_plan(parsed: dict[Group, BackupPath], head: int) -> None:
         f"would send, for each refreshable view: {stop} loom.<view> ({coordinated_stop} "
         f"{on_shared}), then wait until none refreshes"
     )
+    unsure = restore.unsure(existing)
+    for group, table in unsure:
+        dest = destination(settings.backup_destination, parsed[group].path)
+        copies = structure_copies([table], "<id>")
+        restore_id = f"loom-restore-{group}-<id>-holds-<n>"
+        print(
+            f"would send: {structure_statement(copies, dest, restore_id=restore_id)}, {codecs}, "
+            f"to read whether the {group} path holds {table}, then DROP TABLE IF EXISTS "
+            f"{copies[table]} SYNC"
+        )
+    for table in dict.fromkeys(t for _, t in unsure):
+        print(_read_plan(restore, [g for g, t in unsure if t == table], table))
     for group, p in parsed.items():
         tables = restore.tables(group, existing)
         dest = destination(settings.backup_destination, p.path)
@@ -930,6 +960,21 @@ def _print_plan(parsed: dict[Group, BackupPath], head: int) -> None:
     for line in _next_steps(parsed):
         print(line)
     print("would run: loom migrate")
+
+
+def _read_plan(restore: Restore, read: list[Group], table: str) -> str:
+    """What the dry run says the restore does with `table`, read from the paths of `read`
+    in order (`Restore.unsure`): it takes the table from the first that holds it. Where none
+    does, a set with a path of every group that may hold it holds no copy and is refused
+    (`Restore.missing`); any other keeps what the migrate wrote, as a group with no path
+    does."""
+    first, *rest = read
+    where = f"from the {first} path where it holds it"
+    where += "".join(f", else from the {group} path, read only then" for group in rest)
+    none = "neither does" if rest else "it does not"
+    if all(group in restore.layouts for group in groups_holding(table)):
+        return f"would restore {table} {where}, and refuse before emptying a table where {none}"
+    return f"would restore {table} {where}, and keep what the migrate wrote where {none}"
 
 
 def _target_refusal() -> int:
@@ -970,9 +1015,9 @@ def _target_refusal() -> int:
         print(
             f"loom backup restore: {db} already holds {tables} tables: a restore goes into a "
             f"fresh database. Restore on another ClickHouse, or RENAME DATABASE {db} TO "
-            f"{db}_damaged, drop its KeeperMap tables, and keep it until the reconcile and "
-            f"the census pass. Only a database that a restore cut short wrote is dropped: "
-            f"DROP DATABASE {db} SYNC, then run it again",
+            f"{db}_damaged, drop its KeeperMap tables and materialized views, and keep it "
+            f"until the reconcile and the census pass. Only a database that a restore cut "
+            f"short wrote is dropped: DROP DATABASE {db} SYNC, then run it again",
             file=sys.stderr,
         )
         return 2
@@ -980,7 +1025,7 @@ def _target_refusal() -> int:
 
 
 async def _restore_tables(ch: Any, parsed: dict[Group, BackupPath]) -> int:
-    from server.core import governance_journal, instances, pg_mirrors
+    from server.core import governance_journal, pg_mirrors
     from server.core.schema import view_cutover
     from server.core.schema.vector_codec_ddl import (
         CHAIN_SETTING,
@@ -1040,7 +1085,16 @@ async def _restore_tables(ch: Any, parsed: dict[Group, BackupPath]) -> int:
     # under (`vector_codec_ddl`): each one this user may turn on.
     codec = CodecSettings.from_rows(await ch.query_all(CODEC_SETTINGS_SQL))
     coded = {name: 1 for name in (CODEC_SETTING, CHAIN_SETTING) if codec.settable(name)}
-    restore = _restore_of(parsed)
+    restore, error = await _read_unsure(ch, cluster, parsed, existing, coded)
+    if error:
+        print(f"loom backup restore: {error}", file=sys.stderr)
+        return 1
+    if missing := restore.missing(existing):
+        # Exit 1, as a RESTORE that fails: what the backups hold, which a drill reports.
+        print(f"loom backup restore: {_missing_refusal(missing)}", file=sys.stderr)
+        return 1
+    for line in _where_read(restore, parsed, existing):
+        print(line)
     with (
         pg_mirrors.publishing(),
         governance_journal.ungoverned("a restore writes back the rows a backup held"),
@@ -1061,6 +1115,78 @@ async def _restore_tables(ch: Any, parsed: dict[Group, BackupPath]) -> int:
     for view in views:
         await ch.execute(f"{start} loom.{view}")
     return 0
+
+
+async def _read_unsure(
+    ch: Any,
+    cluster: str,
+    parsed: dict[Group, BackupPath],
+    existing: Iterable[str],
+    coded: dict[str, int],
+) -> tuple[Restore, str]:
+    """The restore of `parsed` with whether each path holds each table its layout does not
+    say it holds (`Restore.unsure`), and the error of a read that failed, '' when none did.
+    Each is read by restoring the table's definition alone from the path into a copy,
+    dropped once read: ClickHouse refuses a table the backup lacks. A path the restore
+    prefers less is not read once one before it holds the table."""
+    restore = _restore_of(parsed)
+    read: dict[tuple[Group, str], bool] = {}
+    run = uuid.uuid4().hex[:12]
+    for n, (group, table) in enumerate(restore.unsure(existing)):
+        if any(held for (_, t), held in read.items() if t == table):
+            continue
+        dest = destination(settings.backup_destination, parsed[group].path)
+        copies = structure_copies([table], run)
+        restore_id = f"loom-restore-{group}-{run}-holds-{n}"
+        try:
+            statement = structure_statement(copies, dest, restore_id=restore_id)
+            error = await _restore_error(ch, cluster, statement, restore_id, coded)
+        finally:
+            for copy in copies.values():
+                await ch.execute(f"DROP TABLE IF EXISTS {copy} SYNC")
+        if error and _NOT_IN_BACKUP.search(error) is None:
+            return restore, f"{group}: {error}"
+        read[(group, table)] = not error
+    return replace(restore, read=read), ""
+
+
+def _where_read(
+    restore: Restore, parsed: dict[Group, BackupPath], existing: Iterable[str]
+) -> list[str]:
+    """A line for each read table that does not come back at its own group's point
+    (`backup layouts`): one taken from another group's path beside a path of its own comes
+    back at that path's point, and one no given path holds keeps what the migrate wrote."""
+    lines = []
+    for table in dict.fromkeys(t for _, t in restore.unsure(existing)):
+        own, source = group_of(table), restore.source(table)
+        if source not in parsed:
+            lines.append(f"{table} keeps what the migrate wrote: no path given holds it")
+        elif source != own and own in parsed:
+            lines.append(
+                f"{table} comes back from the {source} path, at its point "
+                f"{iso_utc_ms(parsed[source].point)}, not the {own} point"
+            )
+    return lines
+
+
+def _missing_refusal(missing: list[str]) -> str:
+    """Why a set whose paths hold no copy of the unmarked tables `missing` is refused. Read
+    into another database than the one the backups were taken from, every path lacks every
+    table, so the message names that cause too, as `_restore_failure` does."""
+    marks = {u.table: u for u in UNMARKED}
+    each = "; ".join(
+        f"{t}: the build that wrote the {marks[t].group} path backed it up with content, and "
+        f"the build that wrote the content path with {marks[t].group}. Take a "
+        f"{marks[t].group} path tagged -g{marks[t].layout} or later, or a content path that "
+        "holds it"
+        for t in missing
+    )
+    db = database()
+    return (
+        f"no path holds {each}, of the same head. If the backups were taken from a database "
+        f"other than {db}, every table reads as missing: set LOOM_CH_DATABASE to that "
+        f"database instead. Then DROP DATABASE {db} SYNC, and run the restore again"
+    )
 
 
 async def _truncate(ch: Any, table: str) -> None:

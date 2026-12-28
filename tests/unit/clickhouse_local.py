@@ -24,6 +24,7 @@ from clickhouse_connect.driver.binding import bind_query, format_bind_value
 from server.core.ch_params import FIELD_BYTES
 from server.core.label_scope import _PLACE as _LABEL_PLACE
 from server.core.naming import shadow_name_sql
+from tests.unit import schema_ddl
 
 if TYPE_CHECKING:
     from clickhouse_connect.driver.client import Client
@@ -57,6 +58,27 @@ def view(name: str) -> str:
     schema = (ROOT / "schemas" / "schema.sql").read_text()
     head = f"CREATE MATERIALIZED VIEW IF NOT EXISTS loom.{name} "
     return head + schema.split(head, 1)[1].split(";", 1)[0]
+
+
+def schema_view(name: str) -> str:
+    """The `CREATE VIEW` for `loom.<name>` as schema.sql has it, defined by the user running
+    the statement, as the migration runner defines it (`definer_rewrite`)."""
+    from server.core.schema.migrate import definer_rewrite
+
+    return definer_rewrite(schema_ddl.ddl(name).rstrip(";"))
+
+
+# The views every SQL surface view reads its scope from: the grant and the restricted
+# namespaces.
+SURFACE_SOURCES = ("sql_surface_scope", "sql_surface_restricted")
+
+# `loom.viewer`, the user that `currentUser()` names inside a definer view, for an access
+# row that grants the views' reader: '' on some clickhouse-local releases, the definer on
+# others.
+VIEWER = (
+    "CREATE VIEW loom.viewer DEFINER = CURRENT_USER SQL SECURITY DEFINER "
+    "AS SELECT currentUser() AS user_name"
+)
 
 
 def run(
@@ -222,9 +244,9 @@ STREAM_CHUNK_BYTES = 4093
 VECTOR = "[" + ",".join(["0.1"] * 3072) + "]"
 EMBEDDINGS = ("SET enable_quantized_codec = 1", ddl("memory_embeddings"))
 # The copy row of each chunk that holds a vector, but a derived shadow's, which has none:
-# where a search reads a namespace's vectors from. A fixture that stores its chunks with
-# their vectors runs `COPIED_CHUNKS` after them, or creates `COPYING_CHUNKS` before them,
-# which copies each later insert too; both on a `loom.chunk_ivf` it creates.
+# where a search's scans read a namespace's vectors from. A fixture that stores its
+# chunks with their vectors runs `COPIED_CHUNKS` after them, or creates `COPYING_CHUNKS`
+# before them, which copies each later insert too; both on a `loom.chunk_ivf` it creates.
 _CHUNK_COPIES = (
     "SELECT org, namespace, embedding_model, source_uri, chunk_idx, doc_version, hidden, "
     "agent, user_id, session_id, label_set_id, reach_removed, embed_input_sha256, embedding, "

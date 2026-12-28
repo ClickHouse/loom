@@ -28,8 +28,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final
 
-from server.auth import alias_rows, scim
-from server.core import governance_journal, instances
+from server.auth import alias_rows, machines, scim
+from server.core import ch, governance_journal, instances
 from server.core.datetimes import utc_now
 from server.core.errors import OverloadedError, ValidationError
 from server.core.governance_fields import Effect
@@ -42,7 +42,6 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceMailbox,
     KnowledgeSourceMailboxEvidence,
 )
-from server.knowledge.app import source_gates
 from server.knowledge.domain import mail_guard as rules
 from server.knowledge.domain.mail_guard import (
     UNREADABLE,
@@ -76,8 +75,11 @@ FIELDS: Final = ("shape", *MAIL_CARD_FIELDS)
 
 
 async def require_fleet() -> None:
-    """503 `rollout_incomplete` until every live process reads mail sources."""
-    await source_gates.require_fleet(rules.MAIL_SOURCES_MIGRATION)
+    """503 `rollout_incomplete` until every live process reads mail sources. Every caller
+    asks before it writes anything, so the refusal is resendable on an op that is not
+    idempotent too (`retryable`)."""
+    if not await machines.fleet_at(ch.get_client(), rules.MAIL_SOURCES_MIGRATION):
+        raise machines.rollout_refusal(stored_nothing=True)
 
 
 # -- facts ------------------------------------------------------------------------------------
@@ -162,19 +164,27 @@ def _unmapped(entry: Mapping[str, Any] | None) -> bool:
     return entry is not None and entry.get("mapped") is False
 
 
+def _verdict(
+    config: MailConfig, entry: Mapping[str, Any] | None, facts: Facts, address: str
+) -> Verdict:
+    """The verdict of the mailbox `address` that `config` names, on its stored evidence
+    (`entry`, the sync state's) and `facts`: one decision for a claim and a put."""
+    return rules.decide(
+        address,
+        _evidence(entry),
+        config.attestations.get(address),
+        facts,
+        wide_ack=config.credential_ack,
+        unmapped=_unmapped(entry),
+    )
+
+
 def decide_all(
     config: MailConfig, entries: Mapping[str, Mapping[str, Any]], facts: Facts
 ) -> dict[str, Verdict]:
     """The verdict of every mailbox `config` names, on its stored evidence and `facts`."""
     return {
-        address: rules.decide(
-            address,
-            _evidence(entries.get(address)),
-            config.attestations.get(address),
-            facts,
-            wide_ack=config.credential_ack,
-            unmapped=_unmapped(entries.get(address)),
-        )
+        address: _verdict(config, entries.get(address), facts, address)
         for address in config.mailboxes
     }
 
@@ -414,6 +424,39 @@ async def claim_mailboxes(
             record_mail_mailbox_refused(rule=verdict.rule)
         out.append(KnowledgeSourceWorkerMailbox(address=address, withheld=_withheld(verdict)))
     return out
+
+
+class ThreadGate:
+    """The guard of one call's email thread puts of `src`, deciding each thread's mailbox as
+    a claim does: on the card's mail fields, read once, the evidence `detail` (the turn's
+    sync state) holds and the person stores' facts about it, read fresh once a mailbox,
+    so a put racing a claim that withholds a mailbox is refused too."""
+
+    def __init__(self, src: KnowledgeSource, detail: Mapping[str, Any]) -> None:
+        self._src = src
+        self._entries = stored_entries(detail)
+        self._card_read = False
+        self._config: MailConfig | None = None  # None too for a source with no mail fields
+        self._rules: dict[str, str] = {}
+
+    async def rule(self, mailbox: str) -> str:
+        """'' when the guard admits `mailbox` (lower-cased), else the rule a put of a thread
+        from it is refused under (`PUT_RULES`): `mailbox_unnamed` for one the source does not
+        name, a source with no mail fields included, else the pending or refused rule. A
+        card a later build wrote answers 503 `rollout_incomplete` (`stored_config`)."""
+        if (known := self._rules.get(mailbox)) is not None:
+            return known
+        if not self._card_read:
+            self._config, self._card_read = stored_config(await _card_mail(self._src)), True
+        config = self._config
+        if config is None or mailbox not in config.mailboxes:
+            rule = rules.MAILBOX_UNNAMED
+        else:
+            facts = await facts_for(self._src.org, [mailbox])
+            verdict = _verdict(config, self._entries.get(mailbox), facts, mailbox)
+            rule = "" if verdict.state == "ok" else verdict.rule
+        self._rules[mailbox] = rule
+        return rule
 
 
 def _withheld(verdict: Verdict) -> str:

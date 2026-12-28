@@ -12,6 +12,7 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from server.assistant.api.models import AssistantChart, ChartDropped
 from server.assistant.app import charts
@@ -23,7 +24,8 @@ from server.assistant.app.charts import (
     check,
     declare,
 )
-from server.assistant.domain.receipts import QueryReceipt, find_receipt
+from server.assistant.domain.receipts import QueryReceipt, bare, find_receipt
+from server.core.input_bounds import UNKNOWN_KEYS_NAMED
 from server.settings import settings
 
 DIGEST = "ab" * 32
@@ -63,7 +65,9 @@ def _accepted(decl: ChartDeclaration, receipt: QueryReceipt | None = None) -> As
 
 
 def _reason(decl: ChartDeclaration, receipt: QueryReceipt, taken: int = 0) -> str:
-    dropped = check(decl, find_receipt([receipt], decl.receipt), taken, LIMITS)
+    dropped = check(
+        decl, find_receipt({bare(receipt.digest): receipt}, decl.receipt), taken, LIMITS
+    )
     assert isinstance(dropped, ChartDropped), dropped
     return dropped.reason
 
@@ -269,6 +273,15 @@ def test_an_extra_key_or_an_arc_color_is_refused_and_kept_as_no_drop() -> None:
     assert extra["error"]["reason"] == arc["error"]["reason"] == "invalid_declaration"
     assert extra["error"]["message"] == charts.REFUSALS[None]
     assert charting.dropped() == []
+
+
+def test_a_declaration_of_many_unknown_keys_is_refused_with_one_error() -> None:
+    unknown = UNKNOWN_KEYS_NAMED + len(ChartDeclaration.model_fields)
+    raw = _raw(**{f"key_{i}": i for i in range(unknown)})
+    with pytest.raises(ValidationError) as refused:
+        ChartDeclaration.model_validate(raw)
+    assert [e["type"] for e in refused.value.errors()] == ["too_many_keys"]
+    assert declare(raw, _charting())["error"]["reason"] == "invalid_declaration"
 
 
 def test_a_corrected_declaration_clears_its_drop_whatever_its_title_s_case() -> None:

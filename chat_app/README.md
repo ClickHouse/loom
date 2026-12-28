@@ -63,7 +63,7 @@ a `delegation.state_key_file` it cannot read (`unreadable`) or that holds under 
 | `ui.marks.limited`                 | `hourglass`                  | the platform mark, such as a reaction name, on a question past `limits.per_person`                                     |
 | `ui.stop_button`                   | `true`                       | a Stop button on the progress message, which only the asker may use                                                    |
 | `ui.late_reply_after_s`            | 60 (10–3600)                 | seconds after its question past which an answer starts with how many messages were posted since                        |
-| `ui.edit_window_s`                 | 240 (10–3600)                | seconds after a message in a direct conversation within which an edit adding the app's mention asks it                 |
+| `ui.edit_window_s`                 | 240 (10–3600)                | seconds after a direct message within which an edit adding the app's mention asks it, if it has no turn                |
 | `ui.docs_base_url`                 | `""`                         | Loom's documentation, an http(s) URL with no user, query or fragment: a docs source links to its page there            |
 | `ui.dashboard_url`                 | `""`                         | Loom's dashboard, by the same rule: a document with no link links to the library, a cut answer to its run              |
 | `ui.show_statements`               | `false`                      | show a statement the answer ran as written, with its document sets as comments, not as what it counted                 |

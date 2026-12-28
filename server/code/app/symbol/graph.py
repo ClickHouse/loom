@@ -373,6 +373,7 @@ async def graph_walk(
         seed_ids=seed_ids,
         via_for=via_for,
         overlay=overlay,
+        mixed=any(r.get("tier") == "scip" and r.get("tier_ids") for r in seeds),
         via_member=via_member,
     )
     # How low is the floor: declined call sites named like the seed, compiler coverage of

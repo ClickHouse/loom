@@ -76,7 +76,12 @@ class RepairState:
     pending_repairs = 0
 
     async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
-        assert set(keys) == {"dependents_owed", "dependents_pending", "dependents_scans"}
+        assert set(keys) == {
+            "dependents_owed",
+            "dependents_pending",
+            "dependents_scans",
+            "dependents_rederive",
+        }
         return {"dependents_pending": str(self.pending_repairs)} if self.pending_repairs else {}
 
 

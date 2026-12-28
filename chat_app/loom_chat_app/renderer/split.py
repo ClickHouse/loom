@@ -113,6 +113,12 @@ def size(block: ir.Block, indent: int = 0) -> int:
     return _chars(ir.plain_blocks((block,)), indent) + indent + _markup(block)
 
 
+def message_chars(blocks: Sequence[ir.Block]) -> int:
+    """The characters the blocks take of one message as packing counts them (`_Fill`):
+    each block's size and the blank line after it."""
+    return sum(_sized(block).cost for block in blocks)
+
+
 def cells(table: ir.Table) -> int:
     """The characters of a table's cells."""
     return sum(len(c) for row in (table.header, *table.rows) for c in row)
@@ -378,7 +384,8 @@ def parts(
     """The answer as messages: its body, then its tail. Past `MESSAGES_PER_ANSWER`
     messages the body's last blocks are left out, and `omission(chars)`, given the
     characters left out, takes their place before the tail, which always posts whole."""
-    kept = [_sized(x) for b in body for x in expand(b, limits)]
+    pieces = [(n, x) for n, b in enumerate(body) for x in expand(b, limits)]
+    kept = [_sized(x) for _, x in pieces]
     end = [_sized(x) for b in tail for x in expand(b, limits)]
     whole = _Fill(limits)
     for s in (*kept, *end):
@@ -386,18 +393,21 @@ def parts(
     if whole.messages <= MESSAGES_PER_ANSWER:
         return Parts(_pack([*kept, *end], limits), cut=False)
     # The longest start of the body the omission line and the tail still fit after, in
-    # one pass: the characters left out are those of the plain text of the rest.
+    # one pass: the characters left out are those of the plain text of the rest, with a
+    # blank line between two of its body blocks but none between pieces cut from one.
     shown = [len(ir.plain_blocks((s.block,))) for s in kept]
-    left, texts = sum(shown), sum(1 for n in shown if n)
+    last = {n: k for k, (n, _) in enumerate(pieces) if shown[k]}  # a block's last text
+    ends = [last.get(n) == k for k, (n, _) in enumerate(pieces)]
+    left, blocks = sum(shown), sum(ends)
     fill = _Fill(limits)
     best: tuple[int, list[_Sized]] = (0, [])
     for k in range(len(kept) + 1):
         if k:
             fill.add(kept[k - 1])
-            left, texts = left - shown[k - 1], texts - (shown[k - 1] > 0)
+            left, blocks = left - shown[k - 1], blocks - ends[k - 1]
             if fill.messages > MESSAGES_PER_ANSWER:
                 break
-        dropped = left + _GAP * (texts - 1) if texts else 0
+        dropped = left + _GAP * (blocks - 1) if blocks else 0
         line = [_sized(x) for x in expand(omission(dropped), limits)]
         trial = dataclasses.replace(fill)
         for s in (*line, *end):

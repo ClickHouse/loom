@@ -9,20 +9,22 @@ its rows hold that `str.lower()` lowers to one of them: for `josé@x.io`, a writ
 `human:JOSÉ@x.io` adds `josÉ@x.io`. Only a value longer in bytes than in characters can keep
 a capital the fold leaves. A step reads those values once (`wide_values`) and widens each of
 its statements by them. A fold read from a column a statement does not match still lowers to
-one of the spellings, so it matches no other person.
+one of the spellings, so it matches no other person. A read that needs only the values that
+may be one person's matches each value's fold against a LIKE pattern of each name
+(`like_pattern`) and lowers those it reads in Python.
 """
 
 from __future__ import annotations
 
-import re
 from collections.abc import Container, Iterable, Mapping, Sequence
 from typing import Any
 
 from server.core.ascii_case import ascii_lower
 from server.erasure.domain.scopes import MEMORY_ACTS, PERSON_COLUMNS, WRITER
-from server.erasure.store.predicates import PRINCIPAL_KINDS
+from server.memory.domain.trust import principal_subject
 
-_KINDS = re.compile(PRINCIPAL_KINDS)
+# What `İ` lowers to: the one character `str.lower()` turns into two.
+_DOTTED_I = "i\u0307"
 _HEADS, _OWED = "loom.knowledge_heads", "loom.knowledge_deliveries"
 _DOCUMENT = ("user_id", *(f"row->>'{k}'" for k in PERSON_COLUMNS))
 # A memory head's writer.
@@ -44,11 +46,6 @@ MEMORY_PEOPLE: Mapping[str, Sequence[str]] = {
 PEOPLE: Mapping[str, Sequence[str]] = {**DOCUMENT_PEOPLE, **MEMORY_PEOPLE}
 
 
-def subject(principal: str) -> str:
-    """The principal `principal` (`kind:subject`) without its kind."""
-    return _KINDS.sub("", principal, count=1)
-
-
 def lowers_to(value: str, wanted: Container[str]) -> bool:
     """Whether `value` lowers to one of `wanted` as lowerUTF8 lowers it."""
     return value.lower() in wanted
@@ -61,10 +58,34 @@ def widened(spellings: Iterable[str], values: Iterable[str]) -> list[str]:
     wanted = set(spellings)
     out = set(wanted)
     for value in values:
-        for name in (value, subject(value)):
+        for name in (value, principal_subject(value)):
             if lowers_to(name, wanted):
                 out.add(ascii_lower(name))
     return sorted(out)
+
+
+def like_pattern(name: str) -> str | None:
+    """A LIKE pattern matched by the fold under "C" (`pg_registry.folded`) of every text
+    that `str.lower()` lowers to `name`, or None when that fold is always `name` itself.
+    `k` (which the Kelvin sign lowers to) and each character beyond ASCII that has an upper
+    case stand for any one character (`_`), since a character beyond ASCII may lower to
+    them. The `i̇` that `İ` lowers to stands for any run (`%`), and every other character
+    stands for itself."""
+    if _DOTTED_I not in name and not any(map(_lowered_from_wide, name)):
+        return None
+    return "%".join("".join(map(_like_char, part)) for part in name.split(_DOTTED_I))
+
+
+def _lowered_from_wide(c: str) -> bool:
+    """Whether a character beyond ASCII, kept by the fold under "C", may lower to `c`."""
+    return c == "k" or (not c.isascii() and c.upper() != c)
+
+
+def _like_char(c: str) -> str:
+    """The character `c` of a name in its LIKE pattern (`like_pattern`)."""
+    if _lowered_from_wide(c):
+        return "_"
+    return f"\\{c}" if c in "\\%_" else c
 
 
 async def wide_values(

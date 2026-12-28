@@ -47,7 +47,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.app.sources import credential_of
-from server.knowledge.domain import access_list, convert, kinds, speaker_text
+from server.knowledge.domain import access_list, convert, email_thread, kinds, speaker_text
 from server.knowledge.domain.discussion import TurnMap, discussion_kind, turn_mapped_doc
 from server.knowledge.domain.hidden_text import HiddenMarks
 from server.knowledge.domain.legal_holds import HeldSet, source_name_of, source_names_of
@@ -203,11 +203,15 @@ async def unchecked_counts_org(
 
 async def top_labels(
     org: str, ns: str, *, source_names: Sequence[str], per_source: int
-) -> set[str]:
-    """S4t: the most common `name:` labels of each named source. A source name '' is the
-    uploads, which carry no `source:` tag: S4t reads their tag as ''."""
+) -> dict[str, set[str]]:
+    """S4t: the most common `name:` labels of each named source, each with the names of
+    the sources it is among them of. A source name '' is the uploads, which carry no
+    `source:` tag: S4t reads their tag as ''."""
     tags = [f"source:{n}" if n else "" for n in source_names]
-    return await store.top_labels(org, ns, source_tags=tags, per_source=per_source)
+    out: dict[str, set[str]] = {}
+    for tag, label in await store.top_labels(org, ns, source_tags=tags, per_source=per_source):
+        out.setdefault(label, set()).add(tag.removeprefix("source:"))
+    return out
 
 
 async def label_counts(org: str, ns: str, labels: Sequence[str]) -> list[LabelCount]:
@@ -908,7 +912,9 @@ async def rewrite_document(
 ) -> Rewritten:
     """A new revision of `d` without the person's turns and participants (and with a
     neutral title when `retitle_at`), stored by `store_rewrite`. A removed author takes
-    `source_author` and their `author:` tag with them (`kinds.author_kept`). Nothing is
+    `source_author` and their `author:` tag with them (`kinds.author_kept`), and a removed
+    participant a mail thread's mailbox when it is their address
+    (`email_thread.mailbox_kept`). Nothing is
     stored when the item's new text, title or topic still holds a removed turn's 8-word
     run; the pages the text still quotes are their hosts' words, not a turn's."""
     r = speaker_text.remove_turns(
@@ -929,6 +935,8 @@ async def rewrite_document(
         )
         return Rewritten(False, False, d.row.revision, 0, 0, False, leaked=True)
     metadata, tags = kinds.author_kept(json_object(d.row.metadata), d.row.tags, r.turn_map)
+    people = d.turn_map.participants
+    gone = {people[i].email for i in m.participants if 0 <= i < len(people)}
     return await store_rewrite(
         org,
         ns,
@@ -938,7 +946,7 @@ async def rewrite_document(
         run_id=erasure_id,
         actor=actor,
         review_route="internal:erasure",
-        metadata=metadata,
+        metadata=email_thread.mailbox_kept(metadata, gone),
         tags=tags,
     )
 
@@ -1381,24 +1389,30 @@ async def erase_derived(
     written back as new. A document a hold covers gets a `deferred` record and stays, in
     `left`; the caller records a wait for it rather than naming it here. Also answers the
     addresses whose head a write has moved past the judged revision, left untouched: the
-    erasure never judged that text. `SpeakerHeadsUnpublished` when the funnel refuses a
-    removal over a head ClickHouse does not hold at its version."""
+    erasure never judged that text. A judged address is removed only while its head is
+    still the document this call read (`expected`; a revision gets a fresh doc_id), so one
+    revised before the removal's own read is answered with them. `SpeakerHeadsUnpublished`
+    when the funnel refuses a removal over a head ClickHouse does not hold at its
+    version."""
     if not revisions:
         return PurgeResult(done=[], left=[], statements=0), []
     facts = await document_state.head_facts(org, ns, sorted(revisions))
     revised = sorted(
         u for u, f in facts.items() if revisions[u] is not None and f.revision != revisions[u]
     )
-    by_source: dict[str, list[str]] = {}
+    # By source, and apart for the judged addresses, whose removal names the head read.
+    by_source: dict[tuple[str, bool], list[str]] = {}
     for uri in sorted(set(revisions) - set(revised)):
         head = facts.get(uri)
         name = source_name_of(head.tags) if head is not None else None
-        by_source.setdefault(name or "", []).append(uri)
+        by_source.setdefault((name or "", revisions[uri] is not None), []).append(uri)
     done: list[str] = []
     left: list[str] = []
     statements = 0
-    for name, group in sorted(by_source.items()):
+    for (name, judged), group in sorted(by_source.items()):
         src = await sources_store.get_source(org, ns, name) if name else None
+        # '' for a gone head: a document written there since is another one.
+        read = {u: facts[u].doc_id if u in facts else "" for u in group} if judged else None
         removed = await _funnel(
             org,
             ns,
@@ -1413,14 +1427,17 @@ async def erase_derived(
                 actor=SPEAKER_ERASURE_ACTOR,
                 held=held,
                 decided=document_removals.decided_for(src, "erasure"),
+                expected=read,
             ),
         )
+        revised += removed.moved
         docs = {u: facts[u].doc_id for u in removed.removed if u in facts}
         res = await purge_deleted(org, ns, docs, erasure_id=erasure_id, actor=SPEAKER_ERASURE_ACTOR)
         done += res.done
         left += [*res.left, *removed.deferred]
         statements += res.statements
-    return PurgeResult(done=sorted(done), left=sorted(set(left)), statements=statements), revised
+    result = PurgeResult(done=sorted(done), left=sorted(set(left)), statements=statements)
+    return result, sorted(revised)
 
 
 async def derived_residue(
@@ -1428,10 +1445,9 @@ async def derived_residue(
 ) -> dict[str, int]:
     """What the erasure `erasure_id` left of each erased derived document of `uris`, as
     `deleted_residue` counts it, for the doc_id the newest privacy record that erasure
-    wrote names (the head its removal took, which a writer may have revised since the
-    erasure judged it), else the newest of any pass's (another removal took the document
-    first, so this one found nothing to record). An address with no privacy record
-    counts in `loom.documents` while a head is stored there."""
+    wrote names (the head its removal took), else the newest of any pass's (another
+    removal took the document first, so this one found nothing to record). An address
+    with no privacy record counts in `loom.documents` while a head is stored there."""
     wanted = sorted(set(uris))
     if not wanted:
         return {}

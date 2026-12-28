@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from server.core.field_classes import Declaration
+from server.core.field_classes import MASKED, Declaration
 from server.identity.domain import relations
 from server.identity.domain.relations import RelationDef
 from server.tracker.api.models import TrackerSimilarInput
@@ -1095,6 +1095,66 @@ async def test_no_read_of_the_binding_serves_a_request_a_class_is_hidden_from(
     with pytest.raises(TrackerUnavailable, match="'customer_id'"):
         await _READS[read](_source())
     assert gate.statements == [] and (world.pages, world.head_reads) == ([], [])
+    assert (fetched, checked.names, searched.sent) == ([], [], [])
+
+
+async def test_a_subjects_edges_mask_a_link_under_a_field_class_hidden_where_its_asserting_item_is_stored(
+    monkeypatch: pytest.MonkeyPatch, checked
+) -> None:
+    """The item's document is stored in `team`, a read namespace that classes nothing, and
+    a document in `pub`, which hides `customer` from the request, asserts a link to it
+    with a note that spells a value it holds: the edge the binding serves reads `masked`
+    in the place of the value, with one values read that names the asserting item. `pub`
+    is outside the binding's read namespaces: a class hidden in one of those refuses the
+    read at the binding's scope. Fails when the graph alone of several items is served
+    without its masking."""
+    from server.knowledge.api.models_knowledge import KnowledgeGetInput, KnowledgeGetOutput
+    from server.knowledge.app import fetch_items, read_receipts
+
+    async def read_one(request: KnowledgeGetInput) -> KnowledgeGetOutput:
+        raise AssertionError("a read of the graph alone read a document")
+
+    async def get(request: KnowledgeGetInput) -> KnowledgeGetOutput:
+        return await fetch_items.handle_items(request, read_one, None)
+
+    links = LinkWorld(reach={"pub", "team"})
+    links.doc(issue(5), ns="team")
+    links.doc("docs/p.md")
+    links.link("docs/p.md", "docs/p.md", issue(5), attributes={"note": "about ACME-8"})
+    links.install(monkeypatch)
+    classed = classed_world(
+        monkeypatch, [Declaration("pub", "customer", "customer_id", "facet:plans/customer")]
+    )
+    classed.value("docs/p.md", "ACME-8", ns="pub")
+    monkeypatch.setattr(read_receipts, "receipted_knowledge_get", get)
+
+    edges = await loom_reads.graph_edges(LoomSource(_scope("team")), ("team", issue(5)))
+
+    assert [e.attributes for e in edges or []] == [{"note": f"about {MASKED}"}]
+    assert [sorted(items) for items, _, _ in classed.reads] == [[("pub", "docs/p.md")]]
+    assert checked.names == ["team"]
+
+
+# --- a restricted tracker namespace that declares no audience ------------------------------
+
+
+@pytest.mark.parametrize("read", sorted(_READS))
+async def test_no_read_of_the_binding_serves_a_restricted_namespace_with_no_audience(
+    monkeypatch: pytest.MonkeyPatch, world, fetched, checked, searched, read: str
+) -> None:
+    """Each read is refused at its admission with `AudienceRequired` naming the audience:
+    no read scope is built, and no statement, link read, in-process document read or
+    search runs for the request."""
+    from server.tracker.domain.errors import AudienceRequired
+
+    tl.bind(monkeypatch, tl.loom_row(spec=SPEC, restricted=True))
+    gate = tl.install(monkeypatch, Gate(respond=items))
+    gate.restricted.add(tl.NAMESPACE)
+    with pytest.raises(AudienceRequired) as refused:
+        await _READS[read](_source())
+    assert refused.value.lacking == ["audience"]
+    assert (gate.scopes, gate.statements) == ([], [])
+    assert (world.pages, world.head_reads) == ([], [])
     assert (fetched, checked.names, searched.sent) == ([], [], [])
 
 

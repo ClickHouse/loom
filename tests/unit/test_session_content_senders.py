@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.codegen.op_reach_census import _sdk_index
+from scripts.codegen.op_reach_census import sdk_index
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit.session_content_senders import collect, javascript_sites, python_sites
 
@@ -284,8 +284,8 @@ def test_a_client_method_that_sends_a_route_by_its_name_posts_that_op(tmp_path):
         "    async def plan(self, body):\n"
         "        return await self.transport.post(PLAN, body)\n"
     )
-    assert _sdk_index(tmp_path)[0]["Files"] == {
+    assert sdk_index(tmp_path)[0]["Files"] == {
         "download": {"knowledge.download"},
         "plan": {"compliance.export"},
     }
-    assert _sdk_index(ROOT)[0]["KnowledgeClient"]["download"] == {"knowledge.download"}
+    assert sdk_index(ROOT)[0]["KnowledgeClient"]["download"] == {"knowledge.download"}

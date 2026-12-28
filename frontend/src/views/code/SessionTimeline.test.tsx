@@ -521,7 +521,7 @@ describe("a session's timeline", () => {
   });
 
   it("says a server that does not show timelines does not", async () => {
-    vi.mocked(codeSessionTimeline).mockRejectedValue(new ApiError({ status: 404, code: "NOT_FOUND" }));
+    vi.mocked(codeSessionTimeline).mockRejectedValue(new ApiError({ status: 404, code: "UNKNOWN_OP" }));
     show();
     expect(await screen.findByText("This server does not show session timelines yet.")).toBeInTheDocument();
   });

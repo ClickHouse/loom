@@ -96,6 +96,12 @@ def _nth(n: int) -> Callable[[httpx.Request], bool]:
     return pick
 
 
+def _no_history(world: _World) -> None:
+    """The source reads no history, so an issue with no comment costs no GraphQL query and
+    a listing of a thousand of them stays within the GraphQL budget."""
+    world.sources = [dataclasses.replace(world.sources[0], kind_options={"issue_event_fields": []})]
+
+
 def _listing_requests(hub: FakeGitHub) -> list[httpx.Request]:
     return [r for r in hub.requests if r.url.path.endswith("/issues")]
 
@@ -116,6 +122,7 @@ def _stamp_after(number: int) -> str:
 def test_a_page_that_fails_answers_smaller_and_the_listing_names_every_issue_once(
     world: _World, one: FakeGitHub, monkeypatch: pytest.MonkeyPatch, clock: ManualClock
 ) -> None:
+    _no_history(world)
     _issues(one, 1050)
     failed = _failing(one, monkeypatch, _nth(8))
     result = _sync()
@@ -180,6 +187,7 @@ def test_a_cursor_link_asked_smaller_sends_the_same_cursor(
 def test_a_page_that_keeps_failing_is_stuck_and_the_next_turn_resumes_from_the_stamp(
     world: _World, one: FakeGitHub, monkeypatch: pytest.MonkeyPatch, clock: ManualClock
 ) -> None:
+    _no_history(world)
     _issues(one, 1050)
     answered: list[httpx.Request] = []
     down = [True]

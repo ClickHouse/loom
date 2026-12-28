@@ -1,9 +1,9 @@
 """Corpus mode: an answer whose namespace's catalogue holds a document source or a
 repository's document set plans one search of memory and documents, is offered the same
 tools whatever it asks, reads a long document a page at a time, and holds the catalogue
-and the namespace's guide in a system block that stays the same across answers while the
-current time ends the question. A namespace without one, or a catalogue the answer could
-not read, keeps the plan and the tools `context` gives."""
+and the guides of its namespaces in a system block that stays the same across answers
+while the current time ends the question. A namespace without one, or a catalogue the
+answer could not read, keeps the plan and the tools `context` gives."""
 
 from __future__ import annotations
 
@@ -28,10 +28,10 @@ from server.assistant.app import (
 from server.assistant.app.charts import CHART_TOOL
 from server.assistant.domain import context, corpus, corpus_context, instructions
 from server.assistant.domain.answer_set import AnswerSet
+from server.auth import reach
 from server.core import ttl_cache
 from server.core.errors import AssistantUpstreamError
 from server.core.read_envelope import LegCoverage, present_coverage
-from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
 from server.identity.app import namespace_guide
 from server.llm import agent as model
 from server.llm.billing import Usage
@@ -44,13 +44,15 @@ from server.operations.toolsets import (
 )
 from server.settings import settings
 from server.transport.mcp_context import CONTEXT_FIXED_SETS
-from tests.unit._assistant_script import Turn, run_answer, tool_call, unlabelled
+from tests.unit._assistant_script import Turn, passing_check, run_answer, tool_call, unlabelled
 from tests.unit.clock_fake import ManualClock
 
 SOURCE = {"type": "source", "namespace": "handbook", "name": "wiki", "kind": "web"}
 REGISTRATION = {"type": "registration", "namespace": "handbook", "name": "tickets"}
 REPOSITORY_SET = {"type": "repository_set", "namespace": "handbook", "name": "acme/api"}
 QUESTION = "what is the refund policy?"
+# An audience that narrows what the asker reads, as a token bound to `group:g` carries it.
+AUDIENCE = reach.Audience("group", name="g", sent="group:g")
 # Who an answer reads as (`runtime.Ticket.reader_digest`).
 READER = "reader-a"
 # What a call is sent as its reply budget.
@@ -88,15 +90,17 @@ _WITHHELD: dict[str, dict[str, str]] = {
 
 
 class Seam:
-    """The answer's catalogue reply and its namespace's guide (or the error either read
-    raises), and what its tools and reads were sent; each tool call is answered by
-    `answer`."""
+    """The answer's catalogue reply and its namespaces' guides (or the error either read
+    raises): a namespace's in `guide_of`, else `guide`, a guide read raising the error of
+    any namespace it reads; and what its tools and reads were sent, each guide read as its
+    org and namespaces; each tool call is answered by `answer`."""
 
     def __init__(self) -> None:
         self.catalogue: dict[str, Any] | Exception = {"sources": [SOURCE], "truncated": False}
         self.guide: str | Exception = ""
+        self.guide_of: dict[str, str | Exception] = {}
         self.reads: list[tuple[str, dict[str, Any]]] = []
-        self.guides: list[tuple[str, str]] = []
+        self.guides: list[tuple[str, tuple[str, ...]]] = []
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.answer: Callable[[str, dict[str, Any]], dict[str, Any]] = lambda *_: {}
 
@@ -130,16 +134,17 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> Seam:
         seam.calls.append((name, args))
         return seam.answer(name, args)
 
-    async def guide(org: str, namespace: str) -> NamespaceGuideGetOutput:
-        seam.guides.append((org, namespace))
-        if isinstance(seam.guide, Exception):
-            raise seam.guide
-        return NamespaceGuideGetOutput(found=bool(seam.guide), content=seam.guide)
+    async def guides(org: str, namespaces: list[str]) -> dict[str, str]:
+        seam.guides.append((org, tuple(namespaces)))
+        texts = {ns: seam.guide_of.get(ns, seam.guide) for ns in namespaces}
+        if failed := [text for text in texts.values() if isinstance(text, Exception)]:
+            raise failed[0]
+        return {ns: text for ns, text in texts.items() if isinstance(text, str) and text}
 
     monkeypatch.setattr(runtime, "_afford", affordable)
     monkeypatch.setattr(tools.Tools, "read_op", read_op)
     monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
-    monkeypatch.setattr(namespace_guide, "current_guide", guide)
+    monkeypatch.setattr(namespace_guide, "current_guides", guides)
     return seam
 
 
@@ -185,7 +190,14 @@ def _run(
         history = [{"role": "user", "content": question}]
         keywords = {"reader_digest": READER, **run}
         async for _ in agent.run(
-            "acme", "handbook", "answer-token", "viewer", history, state, **keywords
+            "acme",
+            "handbook",
+            "answer-token",
+            "viewer",
+            history,
+            state,
+            check=passing_check,
+            **keywords,
         ):
             pass
         return state
@@ -199,6 +211,13 @@ def _names(descriptors: list[dict[str, Any]]) -> set[str]:
 
 def _tool_names(ops: frozenset[str]) -> set[str]:
     return {OPERATIONS_BY_NAME[op].mcp_tool_name for op in ops}
+
+
+def _instructed(replay: Replay) -> str:
+    """The instructions sent with the tools `replay`'s first turn was offered."""
+    ops = {op.mcp_tool_name: name for name, op in OPERATIONS_BY_NAME.items()}
+    offered = _names(replay.offered[0]) & ops.keys()
+    return instructions.for_tools({ops[tool]: tool for tool in offered})
 
 
 @pytest.mark.parametrize(
@@ -256,7 +275,7 @@ def test_the_corpus_roster_is_assistant_reads_with_the_read_surface_tools() -> N
 def test_a_corpus_answer_is_offered_the_same_tools_whatever_it_asks(
     offline: Seam, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     sent = []
     for question in ("where is `parse_ref` defined?", QUESTION):
         replay = Replay()
@@ -271,13 +290,13 @@ def test_a_corpus_answer_is_offered_the_same_tools_whatever_it_asks(
 def test_the_tools_offered_in_and_outside_corpus_mode(
     offline: Seam, monkeypatch: pytest.MonkeyPatch, sql: bool
 ) -> None:
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: sql)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", sql)
     withheld = set() if sql else {"loom_insights_query"}
     # The chart tool comes with a query op.
     charted = {CHART_TOOL} if sql else set()
     in_corpus = Replay()
     _run(monkeypatch, QUESTION, in_corpus)
-    assert _names(in_corpus.offered[0]) == (_tool_names(corpus.ROSTER) - withheld) | charted
+    assert _names(in_corpus.offered[0]) == (_tool_names(corpus.ROSTER) - withheld) | {CHART_TOOL}
     offline.catalogue = {"sources": [REGISTRATION], "truncated": False}
     outside = Replay()
     # Another reader, so the catalogue is read again and not served from the kept one.
@@ -294,19 +313,31 @@ def test_the_tools_offered_in_and_outside_corpus_mode(
     )
 
 
+@pytest.mark.parametrize("destination", [reach.SELF, AUDIENCE], ids=["asker", "audience"])
 @pytest.mark.parametrize("sql", [True, False])
 @pytest.mark.parametrize("cards", [[SOURCE], [REGISTRATION]], ids=["corpus", "default"])
 def test_the_system_block_names_only_tools_the_answer_is_offered(
-    offline: Seam, monkeypatch: pytest.MonkeyPatch, sql: bool, cards: list[dict[str, Any]]
+    offline: Seam,
+    monkeypatch: pytest.MonkeyPatch,
+    sql: bool,
+    cards: list[dict[str, Any]],
+    destination: reach.Audience,
 ) -> None:
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: sql)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", sql)
     offline.catalogue = {"sources": cards, "truncated": False}
     replay = Replay()
-    _run(monkeypatch, QUESTION, replay)
+    _run(monkeypatch, QUESTION, replay, destination=destination)
     named = set(re.findall(r"\bloom_[a-z_]+", replay.system[0]))
     offered = _names(replay.offered[0])
     assert "loom_namespace_inventory" in named
     assert named <= offered, named - offered
+    # The SQL sentence and the worklist paragraph come with their tool, which a narrowed
+    # audience's gate refuses (`tools.Tools`).
+    for tool, sent in (
+        ("loom_insights_query", sql and destination == reach.SELF),
+        ("loom_namespace_worklist", destination == reach.SELF),
+    ):
+        assert (tool in offered, tool in named) == (sent, sent), tool
 
 
 @pytest.mark.parametrize(
@@ -439,6 +470,86 @@ def test_an_answer_over_a_set_reads_the_catalogue_of_every_namespace_of_it(
     )
     assert state.corpus
     assert all(card["name"] in replay.system[0] for card in SET_SOURCES.values())
+
+
+# A guide on each namespace of an answer's set.
+SET_GUIDES = {ns: f"Pages of {ns} are keyed team/<name>." for ns in SET_SOURCES}
+
+
+def _set_system(offline: Seam, monkeypatch: pytest.MonkeyPatch, members: tuple[str, ...]) -> str:
+    """The system block of an answer over `members` whose catalogue lists a source of
+    each namespace of `SET_SOURCES`."""
+    offline.catalogue = {"sources": list(SET_SOURCES.values()), "truncated": False}
+    replay = Replay()
+    _run(monkeypatch, QUESTION, replay, members=members, reader_digest="reader-set")
+    return replay.system[0]
+
+
+def test_an_answer_over_a_set_holds_the_guide_of_every_namespace_of_it(
+    offline: Seam, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each guide under its namespace's name, the home namespace's first, then the others
+    by name, whatever order the request named them in; one statement reads them all."""
+    offline.guide_of = dict(SET_GUIDES)
+    system = _set_system(offline, monkeypatch, tuple(SET_SOURCES))
+    assert offline.guides == [("acme", tuple(SET_SOURCES))]
+    assert system.endswith(
+        corpus_context.render_guides(
+            list(SET_GUIDES.items()), settings.assistant_guide_chars, prompt_fence.new_nonce
+        )
+    )
+    at = [system.index(SET_GUIDES[ns]) for ns in ("handbook", "docs-guides", "docs-public")]
+    assert at == sorted(at)
+    assert all(f"\n### '{ns}'\n" in system for ns in SET_SOURCES)
+
+
+def test_a_namespace_outside_the_answers_set_adds_no_guide(
+    offline: Seam, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The set is what the answer's token reads: a namespace its reach left out is not
+    read, and its guide is not in the block."""
+    offline.guide_of = {**SET_GUIDES, "docs-private": "Private pages are keyed secret/<name>."}
+    system = _set_system(offline, monkeypatch, ("handbook", "docs-public"))
+    assert offline.guides == [("acme", ("handbook", "docs-public"))]
+    assert SET_GUIDES["docs-public"] in system and SET_GUIDES["docs-guides"] not in system
+    assert "docs-private" not in system and "secret/" not in system
+
+
+def test_a_failed_guide_read_leaves_the_line_of_each_guide_it_read_and_keeps_the_kept_ones(
+    offline: Seam, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The home namespace's guide, kept from an earlier answer, is not read again and
+    renders as it would; the statement that reads the others fails, and each of them
+    leaves its line."""
+    offline.guide_of = dict(SET_GUIDES)
+    _set_system(offline, monkeypatch, ("handbook",))
+    offline.guide, offline.guide_of = OSError("the store did not answer"), {}
+    system = _set_system(offline, monkeypatch, tuple(SET_SOURCES))
+    assert offline.guides == [("acme", ("handbook",)), ("acme", ("docs-public", "docs-guides"))]
+    assert f"\n### 'docs-public'\n{corpus_context.GUIDE_UNREAD}" in system
+    assert f"\n### 'docs-guides'\n{corpus_context.GUIDE_UNREAD}" in system
+    assert system.endswith(
+        corpus_context.render_guides(
+            [(ns, text if ns == "handbook" else None) for ns, text in SET_GUIDES.items()],
+            settings.assistant_guide_chars,
+            prompt_fence.new_nonce,
+        )
+    )
+
+
+def test_the_guides_of_a_set_share_the_guide_bound(
+    offline: Seam, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bound = 2_000
+    monkeypatch.setattr(settings, "assistant_guide_chars", bound)
+    offline.guide_of = {
+        ns: "\n".join(f"{ns} rule {n}: keys are team/<name>." for n in range(80))
+        for ns in SET_SOURCES
+    }
+    system = _set_system(offline, monkeypatch, tuple(SET_SOURCES))
+    block = system[system.index(corpus_context.GUIDE_HEADING) :]
+    assert len(block) <= bound and block.count(corpus_context.GUIDE_CUT) == 3
+    assert all(f"{ns} rule 0:" in block for ns in SET_SOURCES)
 
 
 def test_two_sets_of_one_reader_never_share_a_kept_catalogue(
@@ -615,7 +726,7 @@ def test_the_corpus_tools_fit_their_prompt_budget(
     """The corpus tools take no more of the prompt than the default ones, and the prefix
     they lead, with the system block after them, stays long enough for any provider's
     model to cache it."""
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     answer = tools.Tools("acme", "handbook", "answer-token", "run-1")
     replay = Replay()
     _run(monkeypatch, QUESTION, replay)
@@ -686,9 +797,10 @@ def _clocked(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
     return clock
 
 
-def _guide_block(text: str) -> str:
-    """The guide's block at the default bound, fenced with the nonce of its text."""
-    return corpus_context.render_guide(text, 8_000, prompt_fence.new_nonce)
+def _guide_block(text: str | None) -> str:
+    """The block of `handbook`'s guide at the default bound, fenced with the nonce of its
+    text; None for one that could not be read."""
+    return corpus_context.render_guides([("handbook", text)], 8_000, prompt_fence.new_nonce)
 
 
 def _opening(replay: Replay) -> tuple[str, str]:
@@ -701,7 +813,7 @@ def test_the_system_block_holds_the_catalogue_then_the_guide_and_the_time_ends_t
     offline: Seam, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _clocked(monkeypatch)
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     offline.catalogue = {"sources": [DESCRIBED, REGISTRATION], "truncated": False}
     offline.guide = GUIDE
     replay = Replay()
@@ -711,10 +823,11 @@ def test_the_system_block_holds_the_catalogue_then_the_guide_and_the_time_ends_t
         "search.query": "loom_search",
         "knowledge.get": "loom_fetch",
         "insights.query": "loom_insights_query",
+        "knowledge.query": "loom_knowledge_query",
     }
     assert system == "\n\n".join(
         [
-            service.current_definition().instructions,
+            _instructed(replay),
             instructions.corpus_block(named),
             corpus_context.render_catalogue(
                 [DESCRIBED],
@@ -722,8 +835,8 @@ def test_the_system_block_holds_the_catalogue_then_the_guide_and_the_time_ends_t
                 more=False,
                 nonce_of=prompt_fence.new_nonce,
             ),
-            corpus_context.render_guide(
-                GUIDE, settings.assistant_guide_chars, prompt_fence.new_nonce
+            corpus_context.render_guides(
+                [("handbook", GUIDE)], settings.assistant_guide_chars, prompt_fence.new_nonce
             ),
         ]
     )
@@ -731,7 +844,7 @@ def test_the_system_block_holds_the_catalogue_then_the_guide_and_the_time_ends_t
     assert "- wiki (web); tags: hr. The handbook." in system and "tickets" not in system
     assert question == f"Caller context: viewer\n\n{QUESTION}\n\nCurrent time: 2026-12-17T10:31:07Z"
     assert "Current time" not in system and "2026-12-17" not in system
-    assert offline.guides == [("acme", "handbook")]
+    assert offline.guides == [("acme", ("handbook",))]
 
 
 def test_the_prefix_is_the_same_a_minute_apart_while_the_time_line_moves(
@@ -787,7 +900,7 @@ def test_a_failed_read_is_not_kept(offline: Seam, monkeypatch: pytest.MonkeyPatc
     _run(monkeypatch, QUESTION, read)
     # The failed catalogue read was read again, then kept; the failed guide read too.
     assert (len(offline.reads), len(offline.guides)) == (2, 2)
-    assert _opening(unread)[0].endswith(corpus_context.GUIDE_UNREAD)
+    assert _opening(unread)[0].endswith(_guide_block(None))
     assert _opening(read)[0].endswith(_guide_block(GUIDE))
 
 
@@ -841,8 +954,7 @@ def test_failed_reads_leave_lines(offline: Seam, monkeypatch: pytest.MonkeyPatch
     )
     replay = Replay()
     assert not _run(monkeypatch, QUESTION, replay).corpus
-    instructed = service.current_definition().instructions
-    assert _opening(replay)[0] == f"{instructed}\n\n{corpus_context.CATALOGUE_UNREAD}"
+    assert _opening(replay)[0] == f"{_instructed(replay)}\n\n{corpus_context.CATALOGUE_UNREAD}"
     # An answer outside corpus mode reads no guide.
     assert offline.guides == []
 
@@ -853,8 +965,8 @@ def test_failed_reads_leave_lines(offline: Seam, monkeypatch: pytest.MonkeyPatch
     offline.guide = ""
     _run(monkeypatch, QUESTION, read)
     system = _opening(unread)[0]
-    assert system.endswith(f"\n\n{corpus_context.GUIDE_UNREAD}")
-    assert system.removesuffix(f"\n\n{corpus_context.GUIDE_UNREAD}") == _opening(read)[0]
+    assert system.endswith(f"\n\n{_guide_block(None)}")
+    assert system.removesuffix(f"\n\n{_guide_block(None)}") == _opening(read)[0]
     assert json.dumps(read.offered[0]) == json.dumps(unread.offered[0])
 
 
@@ -866,7 +978,7 @@ def test_a_guide_bound_too_small_for_a_guide_reads_and_names_none(
     offline.guide = OSError("the store did not answer")
     replay = Replay()
     _run(monkeypatch, QUESTION, replay)
-    assert offline.guides == [] and "## Namespace guide" not in _opening(replay)[0]
+    assert offline.guides == [] and "## Namespace guides" not in _opening(replay)[0]
 
 
 def test_the_catalogue_bound_is_read_when_the_answer_builds_its_context(
@@ -901,7 +1013,7 @@ def test_the_guide_cannot_change_tools_arguments_or_budgets(
     # The guide is data under its heading, at the end of the system block.
     system = _opening(guided)[0]
     assert system.endswith(_guide_block(offline.guide))
-    assert "Writers of this namespace wrote this guide" in system
+    assert "Writers of each namespace below wrote its guide" in system
     assert f"<<memory namespace_guide {prompt_fence.new_nonce(offline.guide)}>>" in system
 
 
@@ -914,7 +1026,7 @@ def test_a_non_corpus_answer_gets_only_the_time_line(
     replay = Replay()
     _run(monkeypatch, QUESTION, replay)
     system, question = _opening(replay)
-    assert system == service.current_definition().instructions
+    assert system == _instructed(replay)
     assert question == f"Caller context: viewer\n\n{QUESTION}\n\nCurrent time: 2026-12-17T10:31:07Z"
     assert offline.guides == []
 

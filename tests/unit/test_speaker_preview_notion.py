@@ -50,7 +50,7 @@ def _doc_row(uri: str, revision: int, metadata: dict[str, str]) -> str:
         "INSERT INTO loom.documents (org, namespace, source_uri, doc_id, title, content, "
         f"metadata, tags, version, superseded_at, ingested_at, revision) VALUES ('{ORG}', "
         f"'{NS}', '{uri}', '{_DOC_ID}', 'Runbook', 'text', '{json.dumps(metadata)}', [], "
-        f"{revision}, NULL, now64(3), {revision})"
+        f"{revision}, NULL, now(), {revision})"
     )
 
 

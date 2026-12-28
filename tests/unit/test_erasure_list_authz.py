@@ -381,6 +381,32 @@ async def test_a_namespace_list_status_that_could_not_be_decided_is_the_servers(
 
 
 @pytest.mark.asyncio
+async def test_a_member_s_status_check_that_could_not_be_verified_marks_once_every_name_is_read(
+    monkeypatch, classified
+):
+    """A flat token without the org-wide view whose gate check of one name could not be
+    verified is refused as the server's when that name is alone; beside a name its check
+    refuses for sure, either order, the saga is refused unmarked."""
+    import server.auth.context as ctx
+    from server.auth import authz, fail_closed
+
+    async def _check(self, auth, namespace, role, administers_access) -> None:
+        if namespace == "mine":
+            return
+        if namespace == "other":
+            fail_closed.note_unreadable()  # a read the check needed failed
+        raise PermissionError(namespace)
+
+    monkeypatch.setattr(authz.CachedGate, "_check", fail_closed.marks_unverified(_check))
+    monkeypatch.setattr(ctx, "current_auth", lambda: _auth("bob", ("mine",), (Role.VIEWER,)))
+    assert await _decided(_status_row("mine")) == (True, False)
+    assert await _decided(_status_row("other")) == (False, True)
+    assert await _decided(_status_row("mine", "other")) == (False, True)
+    assert await _decided(_status_row("other", "nope")) == (False, False)
+    assert await _decided(_status_row("nope", "other")) == (False, False)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("error", BACKEND_NOT_NOW)
 async def test_an_unread_grant_map_leaves_a_sure_status_refusal_unmarked(
     monkeypatch, classified, error

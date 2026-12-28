@@ -63,6 +63,10 @@ _conversation_embed_lag: list[tuple[float, float]] = []
 # it, which also bounds how long that worker keeps an unfinished sweep.
 _labelled_backlog: list[tuple[int, float, float]] = []
 LABELLED_BACKLOG_FRESH_S = 3600.0  # not a setting: past a pass interval and its deadline
+# The capture inbox's entries, the age of its oldest not held (None for none) and when the
+# capture sweep read them (Unix seconds), set at each pass of `capture_sweep`
+# (`server/memory/workers/capture_sweep.py`).
+_capture_inbox: list[tuple[int, float | None, float]] = []
 # By format (audio, video): the age of the oldest open job of the format waiting for its
 # transcript, whether a route declared the format, when they were read (Unix seconds) and
 # for how long after that the process reports them, set by the knowledge_transcribe pass
@@ -101,6 +105,14 @@ _quota_near: list[tuple[str, int, float]] = []
 _lineage_lags: dict[str, tuple[float, float]] = {}
 CASCADE_LAG = "loom.decision.cascade.lag_s"
 DECISION_PURGE_LAG = "loom.decision.purge.lag_s"
+# The open decisions whose owner left longer than memory_decision_owner_inactive_alert_days
+# ago, and when the decision cascade's pass counted them (Unix seconds), set and reported as
+# the pending tags.
+_decision_owners_inactive: list[tuple[int, float]] = []
+# The sources whose daily mining budget is spent, with a document queued for it longer than
+# knowledge_mining_queue_alert_days, and when the decision mining pass counted them (Unix
+# seconds), set and reported as the pending tags (`server/knowledge/app/decision_mining.py`).
+_decision_mining_queued_past: list[tuple[int, float]] = []
 # (compiler tier, scope) -> the summed last runs of the entries this process runs it on
 # (`compiler_tier.run_tier`): scope `all`, and `active` for the entries run in 7 days.
 _code_tier_sweeps: dict[tuple[str, str], float] = {}
@@ -519,7 +531,7 @@ def _register_index_cache_gauges(meter: Any, probe: Callable[[], CodeSeries] | N
         name="loom.vector_index.document_reads",
         callbacks=[_cached_series(cache, "document_index_reads")],
         description="Statements of the last 10 minutes that read the document vector index "
-        "(loom.chunk_vectors) for an op, not for its build, by ClickHouse replica",
+        "(any of its graph tables) for an op, not for its build, by ClickHouse replica",
         unit="{read}",
     )
     meter.create_observable_gauge(
@@ -603,6 +615,30 @@ def _register_search_leg_gauges(meter: Any, probe: Callable[[], CodeSeries] | No
         callbacks=[_cached_series(cache, "search_leg_searches")],
         description="Searches whose statements read in a leg over the last 10 minutes, by leg",
         unit="{search}",
+    )
+
+
+def _register_vector_part_gauges(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
+    """The active parts of each vector graph table against its own part budget. No probe,
+    no gauges. Cached one minute: system.parts metadata, moving on inserts and merges."""
+    if probe is None:
+        return
+    cache = _TTLCache(60.0, probe)
+    meter.create_observable_gauge(
+        name="loom.vector_index.parts",
+        callbacks=[_cached_series(cache, "vector_parts")],
+        description="Active parts of a vector graph table, by table: the build places a new "
+        "documents graph in the documents table with the fewest active parts under its "
+        "part budget, and holds it while every table is at its budget",
+        unit="{part}",
+    )
+    meter.create_observable_gauge(
+        name="loom.vector_index.part_budget",
+        callbacks=[_cached_series(cache, "vector_part_budget")],
+        description="The part budget of a vector graph table, by table: "
+        "vector_index_part_budget, or half the table's max_parts_in_total where that is "
+        "less; no new documents graph is placed in a table at it",
+        unit="{part}",
     )
 
 
@@ -1200,7 +1236,8 @@ def _register_store_gauges(meter: Any, _reading: Callable[[str], Callable[[Any],
         callbacks=[_cold_cb],
         description="Vector indexes a search may read whose graphs a ClickHouse replica has "
         "not loaded since it started or dropped from its cache, by index table and replica, "
-        "as this process's last build pass found them; their searches scan until it loads them. "
+        "as this process's last build pass found them; until it loads them, a document "
+        "namespace's searches read its fallback and those of any other class scan. "
         "Replica unread counts every one of a pass that could not read the replica list",
         unit="{index}",
     )
@@ -1213,6 +1250,59 @@ def _register_store_gauges(meter: Any, _reading: Callable[[str], Callable[[Any],
         unit="{read}",
     )
     _register_vector_budget_gauges(meter)
+    _register_vector_threshold_gauges(meter)
+
+
+def _register_vector_threshold_gauges(meter: Any) -> None:
+    """The vector method threshold watch's last pass in this process: the process that
+    holds its lease reports, every other none."""
+    from opentelemetry.metrics import Observation
+
+    from server.core.vectors.index.thresholds import levels
+
+    def _share_cb(_options: Any) -> Any:
+        found = levels()
+        if found is None:
+            return []
+        return [
+            Observation(v, attributes={"class": cls, "method": method})
+            for (cls, method), v in found.share.items()
+        ]
+
+    def _rows_cb(_options: Any) -> Any:
+        found = levels()
+        if found is None:
+            return []
+        return [
+            Observation(v, attributes={"class": cls, "method": method})
+            for (cls, method), v in found.rows.items()
+        ]
+
+    def _not_helping_cb(_options: Any) -> Any:
+        found = levels()
+        if found is None:
+            return []
+        return [Observation(n, attributes={"class": cls}) for cls, n in found.not_helping.items()]
+
+    meter.create_observable_gauge(
+        name="loom.vector.threshold_share",
+        callbacks=[_share_cb],
+        description="The largest share of its method's threshold a vector scope reached, by "
+        "class and serving method, as the threshold watch's last pass judged it",
+        unit="1",
+    )
+    meter.create_observable_gauge(
+        name="loom.vector.scope_rows",
+        callbacks=[_rows_cb],
+        description="The vectors every scope of a class holds, by class and serving method",
+        unit="{vector}",
+    )
+    meter.create_observable_gauge(
+        name="loom.vector.not_helping_scopes",
+        callbacks=[_not_helping_cb],
+        description="Vector scopes whose graph is not helping their searches, by class",
+        unit="{scope}",
+    )
 
 
 def _latest_level(name: str) -> Any:
@@ -1281,7 +1371,8 @@ def _register_vector_budget_gauges(meter: Any) -> None:
         name="loom.vector_index.builds_waiting",
         callbacks=[_waiting_cb],
         description="Vector index builds waiting after the last pass, by index table and "
-        "state: queued for a build slot, held for room in the memory budget",
+        "state: queued for a build slot, held for room in the memory budget or the part "
+        "budget",
         unit="{build}",
     )
     meter.create_observable_gauge(
@@ -1547,6 +1638,7 @@ def _register_worker_gauges(meter: Any) -> None:
     _register_quota_gauge(meter)
     _register_source_governance_gauges(meter)
     _register_decision_cascade_gauges(meter)
+    _register_decision_mining_gauge(meter)
     _register_erasure_gauges(meter)
     _register_live_and_credential_gauges(meter)
 
@@ -1653,6 +1745,30 @@ def _register_quota_gauge(meter: Any) -> None:
     )
 
 
+def _register_capture_inbox_gauges(meter: Any) -> None:
+    """What the `capture_sweep` pass last read of the capture inbox."""
+
+    meter.create_observable_gauge(
+        name="loom.capture.inbox_age",
+        callbacks=[_capture_inbox_age],
+        description="Seconds since the oldest capture still in loom.capture_inbox was "
+        "accepted, as the capture_sweep pass last read it, counted on to now, leaving out "
+        "those of orgs whose work is refused or whose landing waits only for an unfinished "
+        "erasure (the pass's held). 0 with none left. Reported for an hour after that pass, "
+        "by its process while it holds the workers' lease.",
+        unit="s",
+    )
+
+    meter.create_observable_gauge(
+        name="loom.capture.inbox_entries",
+        callbacks=[_capture_inbox_entries],
+        description="Captures in loom.capture_inbox not landed in loom.memory yet, as the "
+        "capture_sweep pass last counted them. Reported for an hour after that pass, by "
+        "its process while it holds the workers' lease.",
+        unit="{entry}",
+    )
+
+
 def _register_source_governance_gauges(meter: Any) -> None:
     """What the `knowledge_source_governance` pass last counted, each reported for an hour
     after that pass by its process."""
@@ -1707,8 +1823,24 @@ def _register_source_governance_gauges(meter: Any) -> None:
     )
 
 
+def _register_decision_mining_gauge(meter: Any) -> None:
+    """The `decision_mining` pass's count of sources queued past the alert days."""
+
+    meter.create_observable_gauge(
+        name="loom.decision.mining.sources_queued_past_alert",
+        callbacks=[_decision_mining_queued_past_sources],
+        description="Sources whose daily mining budget is spent with a document queued for "
+        "it longer than knowledge_mining_queue_alert_days, as the decision_mining pass of "
+        "the process that runs the sharded workers' deployment-wide part last counted them "
+        "over every org it mined; a source with budget left or paused at a budget of 0 is not "
+        "counted. Reported for an hour after that pass, by its process; 0 on every other.",
+        unit="{source}",
+    )
+
+
 def _register_decision_cascade_gauges(meter: Any) -> None:
-    """The `decision_cascade` pass's lags as it last read them, aged since."""
+    """The `decision_cascade` pass's lags as it last read them, aged since, and the open
+    decisions with an owner who left as it last counted them."""
 
     meter.create_observable_gauge(
         name=CASCADE_LAG,
@@ -1727,6 +1859,18 @@ def _register_decision_cascade_gauges(meter: Any) -> None:
         "purge since it left every read, as the decision_cascade pass last read it, aged "
         "since. 0 with none.",
         unit="s",
+    )
+
+    meter.create_observable_gauge(
+        name="loom.decision.owners_inactive",
+        callbacks=[_decision_owners_inactive_count],
+        description="Open decisions whose owner's account was deactivated or removed longer "
+        "than memory_decision_owner_inactive_alert_days ago, as the decision_cascade pass last "
+        "counted them over every org of the namespace directory; a floor for an org whose "
+        "directory holds more people who left than one read takes (owners_capped_orgs on the "
+        "pass) and for a pass out of time before every org is read (owners_unread_orgs). "
+        "Reported for an hour after that pass, by its process.",
+        unit="{decision}",
     )
 
 
@@ -2307,6 +2451,7 @@ def register_state_gauges(
     restore_drill_probe: Callable[[], CodeSeries] | None = None,
     replicas_probe: Callable[[], CodeSeries] | None = None,
     search_leg_probe: Callable[[], CodeSeries] | None = None,
+    vector_parts_probe: Callable[[], CodeSeries] | None = None,
     decision_strata_probe: Callable[[], CodeSeries] | None = None,
 ) -> None:
     """Register observable gauges for system state.
@@ -2339,6 +2484,9 @@ def register_state_gauges(
     `search_leg_probe` feeds the searches and the CPU per search of each search leg, from
     one `system.query_log` read over every replica on the lease holder.
 
+    `vector_parts_probe` feeds the active parts of each vector graph table and the part
+    budget, from `system.parts` on the lease holder.
+
     `decision_strata_probe` feeds the decision strata below the quality gate, per origin,
     from one `loom.decision_strata` read on the lease holder.
     """
@@ -2361,6 +2509,7 @@ def register_state_gauges(
         _register_restore_drill_gauge(meter, restore_drill_probe)
         _register_replica_gauges(meter, replicas_probe)
         _register_search_leg_gauges(meter, search_leg_probe)
+        _register_vector_part_gauges(meter, vector_parts_probe)
         _register_decision_strata_gauge(meter, decision_strata_probe)
         _register_backlog_gauges(meter, reading)
         _register_process_gauges(meter)
@@ -2378,6 +2527,7 @@ def register_state_gauges(
         _register_integrity_gauges(meter, reading)
         _register_code_plane_gauges(meter, _series)
         _register_worker_gauges(meter)
+        _register_capture_inbox_gauges(meter)
         _register_success_gauges(meter)
         _register_health_gauges(meter)
         _register_code_tier_gauges(meter)
@@ -2657,6 +2807,16 @@ def set_labelled_backlog(items: int, oldest_s: float) -> None:
         pass
 
 
+def set_capture_inbox(entries: int, oldest_s: float | None) -> None:
+    """Publish the capture inbox's entries and the age of its oldest not held (None for
+    none). Never raises."""
+    try:
+        with _worker_failure_lock:
+            _capture_inbox[:] = [(int(entries), oldest_s, time.time())]
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def _labelled_backlog_items(_options: Any) -> Any:
     from opentelemetry.metrics import Observation
 
@@ -2714,6 +2874,26 @@ def set_cards_probe_failing(sources: int) -> None:
     try:
         with _worker_failure_lock:
             _cards_probe_failing[:] = [(int(sources), time.time())]
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def set_decision_owners_inactive(decisions: int) -> None:
+    """Publish how many open decisions with an owner who left the decision cascade's pass
+    counted. Never raises."""
+    try:
+        with _worker_failure_lock:
+            _decision_owners_inactive[:] = [(int(decisions), time.time())]
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def set_decision_mining_queued_past(sources: int) -> None:
+    """Publish how many sources the decision mining pass counted with a document queued
+    for their spent budget past the alert days. Never raises."""
+    try:
+        with _worker_failure_lock:
+            _decision_mining_queued_past[:] = [(int(sources), time.time())]
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -2839,6 +3019,37 @@ def _aged_lag(levels: list[tuple[float, float]]) -> Callable[[Any], Any]:
     return cb
 
 
+def _capture_inbox_readings() -> list[tuple[int, float | None, float]]:
+    """The capture sweep's last reading, (entries, oldest age, when), while fresh; none once
+    this process lost the workers' lease: the holder's sweep reads the inbox now, and a
+    former holder's age, counting on, would hold the alert."""
+    from server.workers import leader
+
+    lease = leader.current()
+    if lease is not None and not lease.held:
+        return []
+    with _worker_failure_lock:
+        items = list(_capture_inbox)
+    now = time.time()
+    return [item for item in items if now - item[2] <= _LAG_FRESH_S]
+
+
+def _capture_inbox_age(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    now = time.time()
+    return [
+        Observation(0.0 if age is None else age + max(0.0, now - at))
+        for _entries, age, at in _capture_inbox_readings()
+    ]
+
+
+def _capture_inbox_entries(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    return [Observation(entries) for entries, _age, _at in _capture_inbox_readings()]
+
+
 def _stt_queue_age_reading(_options: Any) -> Any:
     from opentelemetry.metrics import Observation
 
@@ -2878,6 +3089,24 @@ def _cards_probe_failing_sources(_options: Any) -> Any:
 
     with _worker_failure_lock:
         items = list(_cards_probe_failing)
+    now = time.time()
+    return [Observation(n) for n, at in items if now - at <= _LAG_FRESH_S]
+
+
+def _decision_owners_inactive_count(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    with _worker_failure_lock:
+        items = list(_decision_owners_inactive)
+    now = time.time()
+    return [Observation(n) for n, at in items if now - at <= _LAG_FRESH_S]
+
+
+def _decision_mining_queued_past_sources(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    with _worker_failure_lock:
+        items = list(_decision_mining_queued_past)
     now = time.time()
     return [Observation(n) for n, at in items if now - at <= _LAG_FRESH_S]
 

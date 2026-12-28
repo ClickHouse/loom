@@ -63,6 +63,39 @@ def _setup(*rows: str) -> list[str]:
     return [*EMBEDDINGS, *rows]
 
 
+def test_named_key_reads_only_the_reviewed_current_rows_in_its_scope() -> None:
+    from server.memory.app.search.sql import named_key_sql
+    from server.memory.domain.search_types import SearchQuery
+
+    key = "accounts/plan/current-review"
+    setup = _setup(
+        _row("s4", key, verified=1),
+        _row("s2", key, verified=1),
+        _row("s0", key),
+        _row("s1", key, verified=1, status="proposed"),
+        _row("s3", key + "-notes", verified=1),
+        _row("s5", key, verified=1).replace("'n'", "'other'"),
+        _row("s6", key, "shared", verified=1),
+        _row("s7", key, verified=1).replace("'semantic'", "'reflection'"),
+    )
+    query = SearchQuery(
+        org="o",
+        namespace="n",
+        scope="private",
+        agent="a",
+        label=_LABEL,
+        embedding_model="m",
+        query_vec=[0.1] * 3072,
+        top_k=10,
+        reviewed_only=True,
+    )
+    sql, params = named_key_sql(query, key, per_key=1)
+    rows = run(setup, sql, params)
+    assert [(r["memory_key"], r["session_id"], r["strength"]) for r in rows] == [(key, "s2", 1)]
+    rows = run(setup, sql, {**params, "per_key": 10})
+    assert [r["session_id"] for r in rows] == ["s2", "s4"]
+
+
 def test_rows_of_one_key_that_tie_keep_one_order() -> None:
     # one value in four sessions: the same strength and the same vector
     setup = _setup(*(_row(s) for s in ("s4", "s2", "s3", "s1")))

@@ -67,7 +67,7 @@ class FilesMixin(CodeRepoBase):
         cols = "*" if with_embedding else "* EXCEPT (embedding)"
         return await self._ch.query_all(
             f"""
-            SELECT {cols} FROM loom.code_chunks FINAL
+            SELECT {cols} FROM {_chunk_table(embedding_model)} FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND path = {{path:String}}
               AND embedding_model = {{model:String}}
@@ -133,17 +133,18 @@ class FilesMixin(CodeRepoBase):
     async def live_chunk_index_for_path(
         self, org: str, ns: str, path: str, embedding_model: str
     ) -> list[dict[str, Any]]:
-        """(chunk_id, start_line, end_line, kind, doc_lines, indexed_commit, version) of
+        """(chunk_id, start_line, end_line, kind, doc_lines, symbol_ids, indexed_commit, version) of
         one path's live chunks — what the content-addressed reconcile in ingest compares
         on (`indexed_commit` only the apply of a shipped index). The full rows for the
         chunks it then rewrites (moved spans, tombstones) come from `chunks_full_by_ids`."""
         return await self._ch.query_all(
-            """
-            SELECT chunk_id, start_line, end_line, kind, doc_lines, indexed_commit, version
-            FROM loom.code_chunks FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND path = {path:String}
-              AND embedding_model = {model:String}
+            f"""
+            SELECT chunk_id, start_line, end_line, kind, doc_lines, symbol_ids,
+                   indexed_commit, version
+            FROM {_chunk_table(embedding_model)} FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND path = {{path:String}}
+              AND embedding_model = {{model:String}}
               AND tombstoned_at IS NULL
             """,
             {"org": org, "ns": ns, "path": path, "model": embedding_model},
@@ -158,13 +159,13 @@ class FilesMixin(CodeRepoBase):
         out: dict[str, list[dict[str, Any]]] = {str(p): [] for p in paths}
         for batch in _batched(sorted(out), 100):
             rows = await self._ch.query_all(
-                """
-                SELECT chunk_id, start_line, end_line, kind, doc_lines, indexed_commit,
-                       version, path
-                FROM loom.code_chunks FINAL
-                WHERE org = {org:String} AND namespace = {ns:String}
-                  AND path IN {paths:Array(String)}
-                  AND embedding_model = {model:String}
+                f"""
+                SELECT chunk_id, start_line, end_line, kind, doc_lines, symbol_ids,
+                       indexed_commit, version, path
+                FROM {_chunk_table(embedding_model)} FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND path IN {{paths:Array(String)}}
+                  AND embedding_model = {{model:String}}
                   AND tombstoned_at IS NULL
                 """,
                 {"org": org, "ns": ns, "paths": batch, "model": embedding_model},
@@ -390,10 +391,10 @@ class FilesMixin(CodeRepoBase):
         for batch in _batched(sorted(set(chunk_ids)), 500):
             out.extend(
                 await self._ch.query_all(
-                    """
-                SELECT * FROM loom.code_chunks FINAL
+                    f"""
+                SELECT * FROM {_chunk_table(embedding_model)} FINAL
                 WHERE (org, namespace, embedding_model, path, chunk_id)
-                      IN {keys:Array(Tuple(String, String, String, String, String))}
+                      IN {{keys:Array(Tuple(String, String, String, String, String))}}
                   AND tombstoned_at IS NULL
                 """,
                     {"keys": [(org, ns, embedding_model, path, cid) for cid in batch]},
@@ -558,25 +559,6 @@ class FilesMixin(CodeRepoBase):
             {"org": org, "ns": ns, "path": path, "line": line},
         )
         return str(rows[0]["content"]) if rows else None
-
-    async def chunk_line_span(
-        self, org: str, ns: str, path: str, start: int, end: int
-    ) -> tuple[int, int] | None:
-        """(lowest start_line, highest end_line) of the live chunks of `path` that
-        overlap `start..end`; None when none does."""
-        row = await self._ch.query_one(
-            """
-            SELECT min(start_line) AS lo, max(end_line) AS hi
-            FROM loom.code_chunks FINAL
-            WHERE org = {org:String} AND namespace = {ns:String} AND path = {path:String}
-              AND tombstoned_at IS NULL
-              AND start_line <= {end:UInt32} AND end_line >= {start:UInt32}
-            """,
-            {"org": org, "ns": ns, "path": path, "start": start, "end": end},
-        )
-        if not row or row.get("lo") is None:
-            return None
-        return int(row["lo"]), int(row["hi"])
 
     async def live_files_for_path(self, org: str, ns: str, path: str) -> list[dict[str, Any]]:
         return await self._ch.query_all(
@@ -794,6 +776,31 @@ class FilesMixin(CodeRepoBase):
                 return True
         return False
 
+    async def chunk_tag_owners(
+        self, org: str, ns: str, ids: list[str], embedding_model: str
+    ) -> list[dict[str, Any]]:
+        """One witness per path and revision, including paths outside a listing.
+
+        The symbol table can collapse two owners with the same qualified name
+        and signature. The chunk key contains the path. One extra witness
+        suffices to reject a batch that cannot have one owner per id.
+        """
+        if not ids:
+            return []
+        return await self._ch.query_all(
+            f"""
+            SELECT arrayJoin(arrayIntersect(symbol_ids, {{ids:Array(String)}})) AS symbol_id,
+                   path, indexed_commit
+            FROM {_chunk_table(embedding_model)} FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND embedding_model = {{model:String}} AND tombstoned_at IS NULL
+              AND hasAny(symbol_ids, {{ids:Array(String)}})
+            GROUP BY symbol_id, path, indexed_commit
+            LIMIT {{limit:UInt32}}
+            """,
+            {"org": org, "ns": ns, "ids": ids, "model": embedding_model, "limit": len(ids) + 1},
+        )
+
     async def definition_fingerprints(
         self, org: str, ns: str, paths: list[str], embedding_model: str
     ) -> dict[tuple[str, str], str]:
@@ -904,10 +911,11 @@ class FilesMixin(CodeRepoBase):
         return digests, origins
 
     async def file_rows_for_paths(
-        self, org: str, ns: str, paths: list[str]
+        self, org: str, ns: str, paths: list[str], *, with_declarations: bool = False
     ) -> dict[str, dict[str, Any]]:
         """Path to language, indexed revision, blob hash, line count, source chunk count
-        and the index error its ingest recorded ('' for none).
+        and the index error its ingest recorded ('' for none). A declaration listing
+        also reads the parser digest to check any retained metadata against the blob.
 
         A result requires a live file record. A cited line beyond `loc` is outside that
         file. One read on the (org, namespace, path) key, the list bound by
@@ -917,9 +925,10 @@ class FilesMixin(CodeRepoBase):
         if not wanted:
             return {}
         in_paths, params = ch_params.one_of("path", wanted, "paths")
+        proof = ", declaration_digest" if with_declarations else ""
         rows = await self._ch.query_all(
             f"""
-            SELECT path, lang, loc, indexed_commit, blob_sha, chunk_count, index_error
+            SELECT path, lang, loc, indexed_commit, blob_sha, chunk_count, index_error{proof}
             FROM loom.code_files FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND {in_paths} AND tombstoned_at IS NULL
@@ -934,6 +943,7 @@ class FilesMixin(CodeRepoBase):
                 "blob_sha": _hex(r.get("blob_sha")),
                 "chunk_count": int(r.get("chunk_count") or 0),
                 "index_error": str(r.get("index_error") or ""),
+                **({"declaration_digest": r["declaration_digest"]} if with_declarations else {}),
             }
             for r in rows
         }

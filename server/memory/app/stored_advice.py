@@ -2,10 +2,12 @@
 
 A namespace's health summary and an agent's mentor read each take seconds of scans. Kept
 in one process's cache alone, each would be computed by every web worker, and again by
-every process after a deploy. The answer is a row of `loom.stored_advice` that every
-process reads (`get`). A row older than the TTL is computed again by one process at a
-time, under the key's deployment lease, while the others serve it until it is twice the
-TTL old. A process that finds no row it may serve computes its own.
+every process after a deploy. The answer is a row that every process reads (`get`): of
+`loom.stored_advice`, or of `loom.scoped_advice` for advice counted under a label scope
+that is not plain, which only a reader under that scope is served. A row older than the
+TTL is computed again by one process at a time, under the key's deployment lease, while
+the others serve it until it is twice the TTL old. A process that finds no row it may
+serve computes its own.
 """
 
 from __future__ import annotations
@@ -124,8 +126,10 @@ async def _read[T](key: AdviceKey, parse: Callable[[Body, datetime], T]) -> _Sto
 
 def _lease_name(key: AdviceKey) -> str:
     # Hashed: an agent name has no length limit and may hold a NUL, which a lease name
-    # cannot (`leases._storable`).
-    parts = (key.kind, key.org, key.namespace, key.agent, str(key.window_seconds))
+    # cannot (`leases._storable`). A plain key's name is the one an older build takes.
+    parts = [key.kind, key.org, key.namespace, key.agent, str(key.window_seconds)]
+    if key.scope:
+        parts.append(key.scope)
     digest = hashlib.sha256("\0".join(parts).encode()).hexdigest()
     return "stored_advice:" + digest[:32]
 

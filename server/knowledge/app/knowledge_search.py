@@ -61,6 +61,7 @@ from server.knowledge.api.models_live_search import (
     LiveSourceRef,
 )
 from server.knowledge.app import (
+    citation_prior,
     coverage_tally,
     discussion_hits,
     document_rules,
@@ -106,7 +107,7 @@ from server.knowledge.domain.document_review import ReviewRules
 from server.knowledge.domain.documents import check_search_limits
 from server.knowledge.domain.hit_folding import CopyKey, Document
 from server.knowledge.domain.search_cursor import PageEdge, Position
-from server.knowledge.domain.search_match import check_every_token
+from server.knowledge.domain.search_match import check_every_token, joined_tokens
 from server.knowledge.domain.search_order import (
     UNSCORED_SOURCE,
     RecentClamp,
@@ -1027,11 +1028,22 @@ async def _knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutpu
         if recheck_applied is not None:
             output = output.model_copy(update={"applied": [*output.applied, recheck_applied]})
     # After the glossary's passages, and outside the tally: the linked items move no hit,
-    # and the copies their reads leave out count nowhere in the answer.
+    # and the copies their reads leave out count nowhere in the answer. A read of mirrored
+    # items reads their links and their credits as private work.
     with private_work() if request_work.mirror_marked() else nullcontext():
         expanded = await links_expand.decorate(
             input.org, input.namespace, expanding, output.results, op="knowledge.search"
         )
+        if input.citation_prior > 0:
+            # After every step that drops hits, so the prior reorders only the served ones,
+            # and before the coverage names the rechecks by their served places.
+            ranked = await citation_prior.apply_to_models(
+                input.org,
+                output.results,
+                input.citation_prior,
+                machine_authored=input.machine_authored,
+            )
+            output = output.model_copy(update={"results": ranked})
     # The coverage reads the search's own tally again.
     with coverage_tally.collect(tally):
         coverage = _covered(input, output, expanded)
@@ -1469,8 +1481,18 @@ def _reading(request: SearchRequest, plan: ReadPlan) -> Iterator[None]:
     (loom_search, memory.ask, source passages)."""
     if request.input.org != plan.org:
         raise ValueError("document read scope changed")
+    follow_link_plans(request.input, plan)
     with private_work() if plan.marked else nullcontext(), scan_slots.counting(plan.org):
         yield
+
+
+def follow_link_plans(input: KnowledgeSearchInput, plan: ReadPlan) -> None:
+    """Continue under `plan` the plans `input`'s link filters read mirrored copies
+    under (`ReadPlan.follow`), before the first read of a search that takes their terms.
+    Nothing for an input with no compiled terms, or whose terms carry no plan."""
+    links: LinkFilterTerms | None = input._links
+    if links is not None and links.plans:
+        plan.follow(links.plans)
 
 
 async def embed_query(embedder: Embedder, query: str) -> list[float]:
@@ -2279,7 +2301,7 @@ def scoped_query(
         source_classes=list(input.source_classes),
         formats=list(input.formats),
         block_types=list(input.block_types),
-        every_token=words if input.match == "all" else [],
+        **every_word(input, words),
         docset=docset_of(input) if docset is None else docset,
         **_link_docs(input),
         brute_force=input.brute_force,
@@ -2304,6 +2326,15 @@ def count_query(request: SearchRequest, model: str, docset: DocSetFilter) -> Hyb
         source_homes=request.sources.homes if request.sources is not None else (),
         kind_keys=request.kind_keys(),
     )
+
+
+def every_word(input: KnowledgeSearchInput, words: list[str]) -> dict[str, Any]:
+    """The filter of `match: "all"` on the query's words `words`, as the legs take it:
+    every word, and those the query writes in a run of a script written without spaces
+    (`joined_tokens`); none under `match: "any"`."""
+    if input.match != "all":
+        return {}
+    return {"every_token": words, "every_joined": joined_tokens(input.query, words)}
 
 
 def _link_docs(input: KnowledgeSearchInput) -> dict[str, Any]:
@@ -2354,9 +2385,10 @@ def _namespaces_search(
     tally its ranked statements count the chunks of the namespaces of `audience_cut` that
     rank ahead of the last row served, those of a search of several passes against the
     page its passes serve together (`coverage_tally.passes`), and cut namespaces it does
-    not read mark the tally (`AudienceCut.uncounted`). `docset`: the request's document-set
-    filter, its facet conditions among them (`SearchRequest.docset`); None takes its
-    literal filter alone (`docset_of`)."""
+    not read mark the tally (`AudienceCut.uncounted`); its vector leg counts the shadow
+    chunks the audience withheld for their label too (`HybridSearchQuery.counts_labels`).
+    `docset`: the request's document-set filter, its facet conditions among them
+    (`SearchRequest.docset`); None takes its literal filter alone (`docset_of`)."""
     from server.knowledge.app import pg_serving, source_search
     from server.knowledge.app.search_legs import collect
     from server.knowledge.app.source_ranking import ordinary_families
@@ -2389,6 +2421,7 @@ def _namespaces_search(
             source_homes=source_homes,
             kind_keys=kind_keys,
             audience_withheld=audience_cut.names if coverage_tally.counting() else (),
+            counts_labels=coverage_tally.counting() and reach.narrowed(),
         )
         return await collect(
             base,
@@ -2416,10 +2449,13 @@ def _namespaces_search(
             hits = await _unanswered(input.org, captured[0], hits)
             cut_at = captured[0].cut_at
             dropped.ordinary = dropped.served = PageEdge(more=cut_at is not None, resume=cut_at)
+        if left_out is None and checked is None:
+            return _grouped(hits, namespaces)
+        legs = captured[0]
+        # The count and the served pass share one read of the serving heads.
+        serving, fallback = await legs.serving(hits)
         if left_out is not None:
-            legs = captured[0]
             # A served pass is shadowed only by the ordinary heads it reads beside the copies.
-            serving, _ = await legs.serving(hits)
             await source_search.count_left_out(
                 left_out,
                 legs.query,
@@ -2427,8 +2463,6 @@ def _namespaces_search(
                 ordinary=ordinary_families(serving),
             )
         if checked is not None:
-            legs = captured[0]
-            serving, fallback = await legs.serving(hits)
             dropped.count += len(hits) - len(fallback)
             hits = fallback
             await checked.collect(
@@ -2559,7 +2593,9 @@ def _as_search_hits(
     for ns, hits in results_per_ns:
         for h in hits:
             # The revision this search read, for a receipt of a hit the answer keeps, under
-            # the namespace that stores it with its label (a shadow row records its set).
+            # the namespace that stores it with its label (a shadow row records its set);
+            # a copy renamed to its original is the item its mirror row stores. Noted
+            # before the page is cut: the record may hold a copy the reply leaves out.
             note_document(
                 h.namespace or ns,
                 h.source_uri,
@@ -2567,6 +2603,7 @@ def _as_search_hits(
                 doc_version=h.doc_version,
                 label_set_id=h.label_set_id,
                 reach_removed=h.reach_removed,
+                stored_at=h.stored_at,
             )
             ref = hit_ref(ns, h.source_uri, h.chunk_idx, h.doc_version)
             matched_by = ordered_matches((*h.matched, *also))

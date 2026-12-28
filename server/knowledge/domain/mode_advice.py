@@ -76,14 +76,14 @@ class Thresholds:
 @dataclass(frozen=True, slots=True)
 class DataSetMode:
     """A data set's mode now and what a rung of it relies on: the source's proven words,
-    its flags, its permission lag bound and whether its mode is a rolling window, which
-    only a rolling rung can change (`kind_options.rolling_days`)."""
+    its flags (`modes.ModeFlags`), its permission lag bound and whether its mode is a
+    rolling window, which only a rolling rung can change (`kind_options.rolling_days`)."""
 
     data_set: DataSet
     mode: Mode
     caps: Capabilities
     team_namespace: bool
-    permissioned: bool
+    access: str
     permissions_s: int
     window: bool = False
 
@@ -131,7 +131,7 @@ def target(at: DataSetMode, wanted: Rung) -> tuple[Rung, tuple[Reason, ...]] | N
             at.caps,
             at.data_set,
             team_namespace=at.team_namespace,
-            permissioned=at.permissioned,
+            access=at.access,
         )
     except (modes.ModeNotBuilt, modes.RungUnproven, modes.RungAboveCeiling):
         return None

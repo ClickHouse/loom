@@ -7,9 +7,11 @@ from collections.abc import Callable
 from functools import cached_property
 from typing import Any
 
+import pytest
+
 from server.identity.app import namespace_ontology as onto
 from server.identity.app.ontology_plan_apply import PlanView
-from server.identity.domain import relation_map, relations
+from server.identity.domain import ontology_layers, relation_map, relations
 from tests.unit._ontology_rows import stored_row
 
 
@@ -138,7 +140,6 @@ _FOLLOWED: dict[str, Callable[[Any], Any]] = {
     "terms": lambda t: (dict(t.by_key), t.unreadable),
     "memory_fact_defs": _by_name,
     "spelling_claims": _sorted,
-    "holders": list,
     "holder_words": dict,
     "words_held": lambda w: w.by_word,
     "live": lambda c: +c,
@@ -146,6 +147,7 @@ _FOLLOWED: dict[str, Callable[[Any], Any]] = {
     "type_children": lambda c: {p: s for p, s in c.items() if s},
     "defs": _by_name,
     "spelled_by": lambda s: s.by_fold,
+    "own_words": lambda o: (+o.keys, +o.stored),
 }
 
 
@@ -188,3 +190,71 @@ def test_every_cached_property_of_the_view_follows_each_row_put_in_place() -> No
                 row["name"],
                 name,
             )
+
+
+_ORG_ROWS = [
+    stored_row("entity_type", "invoice", aliases=["bill"]),
+    stored_row("entity_type", "receipt"),
+    stored_row("entity_type", "vendor", description="A supplier."),
+    stored_row("entity_type", "refund", aliases=["chargeback"], parent_type="invoice"),
+    stored_row("relation_verb", "manages", inverse="managed_by", aliases=["runs"]),
+]
+
+
+@pytest.mark.parametrize("layer", ["namespace", "org"])
+def test_a_view_over_the_org_layers_folded_rows_is_the_view_of_every_row(layer: str) -> None:
+    """Fails when a write's view laid over the shared view of the org layer's rows (its
+    folds copied and only the keys whose term changed folded again) differs from a view
+    that folds every row, before or after a put: a follow, a copy or a hide missed in a
+    fold, a spelling the namespace takes or leaves that does not move the org term it
+    shadows, or a put that changes the shared view other writes read."""
+    org = {(str(r["kind"]), str(r["name"])): r for r in _ORG_ROWS}
+    if layer == "org":
+        base = onto.LayersView([dict(r) for r in _ORG_ROWS], layer="org")
+        own = [dict(r) for r in _ORG_ROWS]
+    else:
+        whole = ontology_layers.build_base(_ORG_ROWS)
+        base = onto.LayersView([], org=org, org_base=whole)
+        # an own term holding an org alias: the org term is shadowed here
+        own = [stored_row("entity_type", "customer", aliases=["bill", "client"])]
+    base.fold()
+
+    def folds(v: onto.LayersView) -> dict[str, Any]:
+        return {n: c(getattr(v, n)) for n, c in _FOLLOWED.items() if hasattr(onto.LayersView, n)}
+
+    shared = folds(base)
+    view = PlanView(own, org={} if layer == "org" else org, layer=layer, base=base)
+    fresh = PlanView([dict(r) for r in own], org={} if layer == "org" else org, layer=layer)
+    for name, compared in _FOLLOWED.items():
+        assert compared(getattr(view, name)) == compared(getattr(fresh, name)), name
+    puts = [
+        # a follow of a term the namespace shadows, adding an alias; a copy; a hide
+        stored_row("entity_type", "invoice", status="follows", aliases=["inv"]),
+        stored_row("entity_type", "vendor", description="Ours."),
+        stored_row("relation_verb", "manages", status="tombstoned_follows"),
+        # spellings of org terms the namespace takes and leaves: a name, an inverse, and
+        # an alias customer held
+        stored_row("entity_type", "receipts"),
+        stored_row("relation_verb", "oversees", aliases=["managed_by"]),
+        stored_row("entity_type", "customer", aliases=["patron"]),
+        stored_row("relation_verb", "manages", status="follows"),
+        stored_row("entity_type", "receipts", status="tombstoned"),
+        # the parent type of a followed type hidden
+        stored_row("entity_type", "refund", status="follows", aliases=["payback"]),
+        stored_row("entity_type", "invoice", status="tombstoned_follows"),
+    ]
+    for row in puts:
+        if layer == "org" and row["status"] == "follows":
+            row = {**row, "status": "accepted"}
+        if layer == "org" and row["status"] == "tombstoned_follows":
+            row = {**row, "status": "tombstoned"}
+        view.put(row)
+        fresh = PlanView(
+            [dict(r) for r in view.rows], org={} if layer == "org" else org, layer=layer
+        )
+        for name, compared in _FOLLOWED.items():
+            assert compared(getattr(view, name)) == compared(getattr(fresh, name)), (
+                row["name"],
+                name,
+            )
+    assert folds(base) == shared

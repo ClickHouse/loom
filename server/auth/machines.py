@@ -136,10 +136,15 @@ async def fleet_at(ch: Any, migration: int) -> bool:
     return await instances.fleet_state(ch, migration) is True
 
 
-def rollout_refusal() -> OverloadedError:
+def rollout_refusal(*, stored_nothing: bool = False) -> OverloadedError:
     """The refusal of a call that waits for every live replica to run a migration: 503
-    `rollout_incomplete` with `ROLLOUT_INCOMPLETE`, retried after 30 seconds."""
-    return OverloadedError(ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete")
+    `rollout_incomplete` with `ROLLOUT_INCOMPLETE`, retried after 30 seconds.
+    `stored_nothing`: the caller asks before it writes anything, so the refusal names
+    `retryable: true`; any other names no `retryable`, and the transport decides it."""
+    named = {"retryable": True} if stored_nothing else {}
+    return OverloadedError(
+        ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete", **named
+    )
 
 
 async def require_fleet(ch: Any, migration: int) -> None:
@@ -231,6 +236,38 @@ async def orgs_of(names: Sequence[str], *, ch: Any = None) -> dict[str, str]:
             params={"names": list(names)},
         )
     return {str(r["name"]): str(r["org"]) for r in rows}
+
+
+async def by_client_id_url(org: str, url: str) -> Machine | None:
+    """The active bot of `org` registered as the public client whose client ID URL is
+    exactly `url`, read as of every write that landed; None for none, and for two, which
+    no create leaves (`account_admin.create_bot`), so a person is refused rather than bound
+    to either. Another org's registration of the same URL is never read."""
+    if pg.enabled():
+        rows = await pg_machines.by_client_id_url(org, url)
+    else:
+        with own_write_reads():
+            rows = await get_client().query_all(
+                f"SELECT * FROM {TABLE} FINAL WHERE org = {{org:String}} "
+                "AND client_id_url = {url:String} AND active = 1 AND public_client "
+                "ORDER BY name LIMIT 2",
+                params={"org": org, "url": url},
+            )
+    return _machine(rows[0]) if len(rows) == 1 else None
+
+
+async def client_id_url_registered(url: str) -> bool:
+    """Whether an active public client of any org is registered under the client ID URL
+    `url`: the authorization endpoint fetches no document for a URL no org registered."""
+    if pg.enabled():
+        return await pg_machines.client_id_url_registered(url)
+    with own_write_reads():
+        row = await get_client().query_one(
+            f"SELECT 1 AS found FROM {TABLE} FINAL WHERE client_id_url = {{url:String}} "
+            "AND active = 1 AND public_client LIMIT 1",
+            params={"url": url},
+        )
+    return row is not None
 
 
 def _machine(row: dict[str, Any]) -> Machine:

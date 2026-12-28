@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -19,12 +20,14 @@ from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
 from server.clients import _vendor, connected_oauth
 from server.clients._checked_access import CheckedAccess
+from server.clients._vendor import CredentialRefused
 from server.core import ch, grant_cache, secrets_at_rest
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.core.secrets_at_rest import seal, unseal
 from server.erasure.app import ledger_reads
 from server.erasure.store import census
 from server.knowledge.app import connected_accounts as accounts
+from server.knowledge.app import media_sources, mirror_readiness
 from server.knowledge.domain.connected_accounts import CREDENTIAL_PURPOSE, ConnectedAccount, stopped
 from server.knowledge.domain.sources import KnowledgeSource
 from server.operations.base import Role, grant_rank
@@ -209,8 +212,8 @@ class _World:
     def code_entry(self, _org: str, _namespace: str) -> None:
         return None
 
-    async def active(self, org: str, spellings: list[str]) -> bool:
-        assert org == "team" and "person" in spellings
+    async def active(self, org: str, owners: list[str], holders: list[str]) -> bool:
+        assert org == "team" and "person" in owners and "person" in holders
         return self.account_active
 
     async def deactivated(self, email: str, *, org: str = "") -> bool:
@@ -365,6 +368,28 @@ async def test_an_indexed_read_stops_while_mirrored_sources_are_off(
             await accounts.validate_indexed(state.source, auth)
         monkeypatch.setattr(accounts.settings, "knowledge_mirrored_sources_enabled", True)
         await accounts.validate_indexed(state.source, auth)
+    assert state.refresh_requests == [] and state.writes == []
+
+
+async def test_a_media_job_waits_while_mirror_readiness_is_not_green(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the switch on and readiness not green the owner still stands behind the source,
+    so its media job's checkout waits (SourceBusy, which keeps the paid transcript) and
+    nothing is refreshed; with the switch off the source is unavailable, the credential's
+    refusal, as the operator set it."""
+    state, _http = world
+    assert state.source is not None
+    monkeypatch.setattr(mirror_readiness, "_kept", (math.inf, False))
+    auth = _auth()
+    with acting_as(auth), pytest.raises(accounts.NotServing) as waited:
+        await accounts.validate_indexed(state.source, auth)
+    assert not isinstance(waited.value, accounts.OwnerUnavailable)
+    with pytest.raises(media_sources.SourceBusy):
+        await media_sources._drive_token(state.source)
+    monkeypatch.setattr(accounts.settings, "knowledge_mirrored_sources_enabled", False)
+    with pytest.raises(CredentialRefused):
+        await media_sources._drive_token(state.source)
     assert state.refresh_requests == [] and state.writes == []
 
 

@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
 from server.core.hashing import sha256_value_json
 from server.identity.api.models_namespace_catalog import NamespaceAuditInput, NamespaceAuditOutput
 from server.identity.app import namespace_audit as na
@@ -836,6 +837,7 @@ def test_cli_command_prints_the_table_or_json_and_exits_on_criticals(
 def _revision(key: str, version: int, *, agent: str = "writer", mid: str = "") -> dict[str, Any]:
     # As the citation read returns it: the id under `id`.
     return {
+        "namespace": "ns",
         "memory_key": key,
         "id": mid or _mid(key),
         "version": version,
@@ -1061,7 +1063,6 @@ async def test_a_row_is_cited_with_the_hash_of_the_value_memory_get_serves(
 ) -> None:
     # memory.get hashes the value it serves, decoded: an object from the JSON column, and
     # a string value, which is stored raw (not JSON).
-    ident = {"agent": "writer", "user_id": "-", "session_id": "-"}
     out, ch = await _run(
         monkeypatch,
         {
@@ -1069,8 +1070,8 @@ async def test_a_row_is_cited_with_the_hash_of_the_value_memory_get_serves(
             M_OVER: _value_rows(2, 900, ["a", "b"]),
             M_CITE: [_revision("a", 1), _revision("b", 1)],
             M_VALUE: [
-                {**ident, "memory_key": "a", "version": 1, "value": '{"b": 1}'},
-                {**ident, "memory_key": "b", "version": 1, "value": "Tuesdays."},
+                {**_revision("a", 1), "value": '{"b": 1}'},
+                {**_revision("b", 1), "value": "Tuesdays."},
             ],
         },
     )
@@ -1101,14 +1102,13 @@ async def test_a_value_over_the_hash_bound_is_cited_without_reading_it(
     assert not any(M_VALUE in sql for sql in ch.sqls)
     # A value exactly at the bound is hashed, and the value read carries the bound too.
     at = {**_revision("at", 1), "value_len": 100}
-    ident = {"agent": "writer", "user_id": "-", "session_id": "-", "memory_key": "at"}
     out, ch = await _run(
         monkeypatch,
         {
             M_LIVE: _live(1, 1),
             M_OVER: _value_rows(1, 100, ["at"]),
             M_CITE: [at],
-            M_VALUE: [{**ident, "version": 1, "value": '"x"'}],
+            M_VALUE: [{**_revision("at", 1), "value": '"x"'}],
         },
     )
     assert [e.content_sha256 for e in _finding(out, "oversized_values").evidence] == [
@@ -1150,14 +1150,13 @@ async def test_a_high_sensitivity_row_is_cited_without_its_hash(
 async def test_a_row_revised_between_the_two_reads_is_cited_without_a_hash(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    newer = {"agent": "writer", "user_id": "-", "session_id": "-", "memory_key": "a"}
     out, _ = await _run(
         monkeypatch,
         {
             M_LIVE: _live(1, 1),
             M_OVER: _value_rows(1, 900, ["a"]),
             M_CITE: [_revision("a", 1)],
-            M_VALUE: [{**newer, "version": 2, "value": '"latte"'}],
+            M_VALUE: [{**_revision("a", 2), "value": '"latte"'}],
         },
     )
     # Version 1 is cited: version 2's value is not its hash, so none is given.
@@ -1831,6 +1830,29 @@ async def test_coordination_judges_each_key_by_its_newest_version() -> None:
 
 
 @pytest.mark.asyncio
+async def test_an_audit_waits_for_publication_in_the_shadows_it_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core.naming import shadow_of
+    from server.memory.app.search import pg_validation
+
+    shadow = shadow_of("ns")
+    seen: list[str] = []
+
+    async def load(_org: str, targets: tuple[str, ...]) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, shadows={shadow: (7,)})
+
+    async def published(_org: str, names: list[str]) -> bool:
+        seen.extend(names)
+        return True
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(pg_validation, "admit", published)
+    await _run(monkeypatch, {M_LIVE: _live(10, 1)})
+    assert seen == ["ns", shadow]
+
+
+@pytest.mark.asyncio
 async def test_an_unpublished_projection_reads_on_and_marks_the_report_incomplete(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1882,7 +1904,7 @@ async def test_a_postgres_down_at_the_citation_read_leaves_the_findings_uncited(
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_validation, "admit", published)
     monkeypatch.setattr(pg_memory, "live_keys", held)
-    monkeypatch.setattr(pg_memory, "heads_by_keys", down)
+    monkeypatch.setattr(pg_memory, "served_key_heads", down)
     out, _ = await _run(
         monkeypatch,
         {
@@ -1971,8 +1993,8 @@ async def test_under_postgres_a_sample_of_a_key_the_authority_does_not_hold_is_l
     judged every finding's keys. A hot key is a key callers read and is not judged."""
     asked: list[Any] = []
 
-    async def _held(org: str, namespace: str, keys: Any) -> set[str]:
-        asked.append((org, namespace, sorted(keys)))
+    async def _held(org: str, label: label_scope.LabelScope, keys: Any) -> set[str]:
+        asked.append((org, label.targets, sorted(keys)))
         return {"kept"}
 
     monkeypatch.setattr(na, "keys_held", _held)
@@ -1986,7 +2008,7 @@ async def test_under_postgres_a_sample_of_a_key_the_authority_does_not_hold_is_l
             M_VER: _churn_rows(["kept", "gone"]),
         },
     )
-    assert asked == [("o", "ns", ["gone", "kept"])]
+    assert asked == [("o", ("ns",), ["gone", "kept"])]
     churn = _finding(out, "version_churn")
     assert [s["memory_key"] for s in churn.samples] == ["kept"]
     assert (churn.count, churn.samples_complete) == (18, False)
@@ -2024,20 +2046,27 @@ async def test_the_authority_judges_sample_keys_only_under_postgres(
     from server.memory.store import pg_memory
 
     async def _live_keys(
-        org: str, namespaces: list[str], keys: list[str], *, deleted: bool = False
+        org: str,
+        namespaces: list[str],
+        keys: list[str],
+        *,
+        deleted: bool = False,
+        label: label_scope.LabelScope,
     ) -> set[str]:
+        assert label is scope
         return {(org, tuple(namespaces), tuple(keys), deleted)}  # type: ignore[arg-type]
 
+    scope = label_scope.LabelScope(targets=("ns",))
     monkeypatch.setattr(pg_memory, "live_keys", _live_keys)
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    assert await finding_evidence.keys_held("o", "ns", ["b", "a"]) is None
+    assert await finding_evidence.keys_held("o", scope, ["b", "a"]) is None
     # On ClickHouse the samples are the rows it matched, each one listed.
     out, _ = await _run(monkeypatch, {M_LIVE: _live(2, 1), M_VER: _churn_rows(["kept", "gone"])})
     churn = _finding(out, "version_churn")
     assert [s["memory_key"] for s in churn.samples] == ["kept", "gone"] and churn.samples_complete
     monkeypatch.setattr(pg, "enabled", lambda: True)
     # One statement for the batch: each key once, in a stable order, a deleted head counted.
-    held = await finding_evidence.keys_held("o", "ns", ["b", "a", "b"])
+    held = await finding_evidence.keys_held("o", scope, ["b", "a", "b"])
     assert held == {("o", ("ns",), ("a", "b"), True)}
 
 
@@ -2055,7 +2084,7 @@ async def test_under_postgres_the_sample_of_a_deleted_key_is_listed(
     tombstoned = {"kept": False, "deleted": True}  # the authority's heads; none of `gone`
 
     async def _live_keys(
-        _org: str, _namespaces: list[str], keys: list[str], *, deleted: bool = False
+        _org: str, _namespaces: list[str], keys: list[str], *, deleted: bool = False, **_: object
     ) -> set[str]:
         return {k for k in keys if k in tombstoned and (deleted or not tombstoned[k])}
 

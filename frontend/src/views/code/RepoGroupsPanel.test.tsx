@@ -304,7 +304,7 @@ describe("the repository groups section", () => {
   });
 
   it("says a server without the op does not serve groups, with no error", async () => {
-    vi.mocked(listRepoGroups).mockRejectedValue(new ApiError({ status: 404, code: "NOT_FOUND" }));
+    vi.mocked(listRepoGroups).mockRejectedValue(new ApiError({ status: 404, code: "UNKNOWN_OP" }));
     renderPanel();
     expect(await screen.findByText("This server does not serve repository groups yet.")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();

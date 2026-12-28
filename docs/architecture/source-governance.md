@@ -119,10 +119,11 @@ lists and fetches on its own host, so retention applies in three places:
 - **The floor.** `knowledge.source.worker.claim` answers the turn `item_floor`: the later
   of the retention cut-off and the window's start (`created_at` less `backfill_days`), as
   an ISO 8601 UTC time, or `""` when neither applies. The worker skips a listed item
-  changed before the floor that has no copy, without fetching it, and keeps it in what
-  it has seen, so it is not reported gone; its turn log counts it as `kept_out`. A
-  worker that does not know the field fetches every item, and the put keeps the item
-  out.
+  changed before the floor that has no copy, without fetching it, and one whose fetched
+  time is before the floor without sending it (a listing may give no time, or another
+  time than the upload's), and keeps it in what it has seen, so it is not reported gone;
+  its turn log counts it as `kept_out`. A worker that does not know the field fetches
+  every item, and the put keeps the item out.
 - **The gate at put.** `put` and each `put_batch` entry answer `unchanged`, storing
   nothing, for an upload whose item time is past retention, or before the window with no
   copy at its address, nor at the listed id a moved document's upload names
@@ -628,9 +629,10 @@ counts the current extractor versions below the precision floor
 last 5 minutes. The sources leg starts no source past half the pass's deadline and the
 rolling leg none past 70% of it. A failed revocation, sources or rolling leg is noted on
 the pass and the release leg still runs; a failed catalogue, opt-out, floor or advice leg
-is noted and the other legs' counts stand. A pass whose only failures are the advice leg's
-waits the worker's interval, not the sooner retry a failed pass gets: a namespace whose
-advice failed is due again a day later. Five deployment-wide reads (the active sources,
+is noted and the other legs' counts stand. A pass whose only failures are the floor and
+advice legs' waits the worker's interval, not the sooner retry a failed pass gets: the
+floor's gauge keeps its last count until it ages out, and a namespace whose advice failed
+is due again a day later. Five deployment-wide reads (the active sources,
 the governance rows, the controls that can delete, the sources with an active exclusion
 rule, the due changes) decide which sources a pass takes, and why:
 
@@ -1547,18 +1549,20 @@ reads up to 200 completed erasures with open notices, on from where the last ful
 stopped. It settles each webhook notice by its delivery: `delivered`, or failed
 `webhook_missing` (the webhook was removed), `webhook_dead` (the delivery was given up)
 or `webhook_unknown` (no outcome within the 3 days the delivery records are kept from the
-notice's enqueue). It sends each notice still `pending`, one held for the rollout or one a
-build without the notify step completed past. The row is rewritten only while its
-`detail` reads as it did, so a run of the saga that wrote since keeps its own, and the
-pass logs and counts a row once it reads what the pass wrote. Two passes that overlap, as
-two colours do during a deploy, may both send an email a completed erasure left pending,
-as a crash just after the send may. `erasure.status` answers the notices as
-`owner_notices`, a person receipt's limited to the namespaces in the reader's view and a
-mirror receipt's without counts; a notice is no residue: the census leaves the outbox's
-notices out, and under the Postgres authority each is a job filed in namespace '' as
-`memory.erased` is. A restore's replay sends none again: the owner steps are no step it
-replays, and the Postgres ledger keeps a namespace erasure's `detail`, which a replay
-writes the request row again from, without the notices.
+notice's enqueue). It sends each notice still `pending`: one held for the rollout, one a
+build without the notify step completed past, or one on the row of an erasure whose wait
+for a reconcile a later erasure of the same scope ended. The owner of a source both
+erasures captured is told under each erasure's id, with the count that erasure captured.
+The row is rewritten only while its `detail` reads as it did, so a run of the saga that
+wrote since keeps its own, and the pass logs and counts a row once it reads what the pass
+wrote. Two passes that overlap, as two colours do during a deploy, may both send an email
+a completed erasure left pending, as a crash just after the send may. `erasure.status`
+answers the notices as `owner_notices`, a person receipt's limited to the namespaces in
+the reader's view and a mirror receipt's without counts; a notice is no residue: the
+census leaves the outbox's notices out, and under the Postgres authority each is a job
+filed in namespace '' as `memory.erased` is. A restore's replay sends none again: the
+owner steps are no step it replays, and the Postgres ledger keeps a namespace erasure's
+`detail`, which a replay writes the request row again from, without the notices.
 
 The card's `derived` flag says the source's documents are produced from Loom reads: every
 document it stores declares the namespaces it came from (`labels`) or a run whose reads

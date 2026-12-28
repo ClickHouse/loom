@@ -86,6 +86,8 @@ async def test_restore_rechecks_policy_after_its_real_admin_grant(monkeypatch, c
     monkeypatch.setattr(pg_memory, "erased_ids", AsyncMock(return_value=set()))
     # The target's derived shadow holds no version of a restored key.
     monkeypatch.setattr(pg_memory, "heads_by_keys", AsyncMock(return_value={}))
+    # No stored version matches a payload row: each is written as the caller's content.
+    monkeypatch.setattr(store, "find_history_targets", AsyncMock(return_value=[]))
     monkeypatch.setattr(blacklist_guard, "_ensure_loaded", AsyncMock())
     monkeypatch.setattr(blacklist_guard, "note_hit", AsyncMock())
     monkeypatch.setattr(blacklist_guard, "_cache", {})
@@ -171,12 +173,17 @@ async def test_rollback_preflight_reads_only_one_batch_at_a_time(monkeypatch, co
         ],
         remove=[],
     )
+    at = datetime.now(UTC)
+    checked = await namespace_rollback.refuse_before_writes(
+        "o", [("n", plan)], applied_at=at, ch=object()
+    )
     await namespace_rollback.apply_rollback(
         "o",
         "n",
         plan,
-        applied_at=datetime.now(UTC),
+        applied_at=at,
         ch=object(),
         applied=namespace_rollback.Applied(),
+        checked=checked,
     )
     assert seen == ([2, 1] if count == 3 else [2]) * 2

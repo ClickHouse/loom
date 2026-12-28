@@ -60,6 +60,7 @@ def test_pass_with_no_llm_is_deterministic_and_fail_open():
             max_memories=2,
             max_chars_per_memory=500,
             max_chars_total=1000,
+            held_out=True,
             ch=_CH(),
         )
     )

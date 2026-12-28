@@ -52,6 +52,45 @@ const CHAT_RE = /^(?:thanks(?:,? that(?:'s| is) all)?|thank you|hello|hi|good mo
 const CONTINUATION_RE =
   /^(?:(?:yes|ok(?:ay)?),? )?(?:please )?(?:continue|proceed|resume|go ahead|keep going)(?: (?:where you left off|(?:with )?the (?:same|current) task))?(?:,? (?:please|and let me know when done))?[.!]?$/i;
 
+// Match whole instructions. A second clause can name the bug or the change.
+const WORKFLOW_START =
+  /^(?:(?:ok(?:ay)?|yes|yeah|yep|thanks|thank you|sounds good|all right)[.,?!]? )?(?:(?:could|would|can|will) you |let's )?(?:please )?(?:just )?/;
+const WORKFLOW_END = /(?: (?:now|again|once more|when you're done))?(?:,? (?:please|thanks|for me))?[.?!]?$/;
+const WORKFLOW_ONLY = [
+  /^(?:what(?:'s| is) (?:the (?:current )?(?:status|progress)|(?:still )?(?:left(?: to do)?|pending))|what remains)$/,
+  /^(?:is (?:it|this|everything)|are we) (?:now )?(?:done|complete|finished)(?: yet)?$/,
+  /^(?:which|how many) (?:prs|pull requests) (?:are )?(?:still )?(?:open|left|pending|merged|closed|done)$/,
+  /^(?:any (?:updates?|progress)(?: on (?:this|that|it))?(?: yet)?|have you finished(?: yet)?|are you (?:done|still working on it))$/,
+  /^(?:how (?:did (?:the )?(?:tests|checks|test run) go|far along are we)|how's it going)$/,
+  /^show (?:me )?the (?:pr|pull request) (?:link|url)$/,
+  /^check (?:the )?ci status(?: of (?:this|the) (?:pr|pull request))?$/,
+  /^(?:is ci|are (?:all |the )?(?:checks|tests)) (?:passing|green)$/,
+  /^(?:did (?:the )?(?:tests|checks) pass|have (?:the )?(?:tests|checks) passed)$/,
+  /^check (?:whether|if) (?:the )?(?:tests|checks)(?: on (?:this|the current) (?:pr|pull request))? (?:passed|have passed)$/,
+  /^(?:check|show(?: me)?) (?:the )?git status$/,
+  /^(?:commit|push|commit and push) (?:the|my|these|all) changes$/,
+  /^commit(?: (?:the|my|these|all) changes)? and push$/,
+  /^push (?:this|the current) branch$/,
+  /^(?:(?:commit and )?push(?: and|,? then) )?(?:open|create) a (?:draft )?(?:pr|pull request)$/,
+  /^(?:squash and )?merge (?:(?:this|the) (?:pr|pull request)|(?:pr|pull request) #\d+)$/,
+  /^(?:run|rerun|re-run) (?:all )?(?:the )?(?:(?:full|whole|relevant) )?(?:tests|checks|test suite|suite)$/,
+  /^(?:continue|resume|proceed|carry on|keep going|go ahead|pick up)(?: (?:from )?where (?:we|you) (?:stopped|left off)| as planned| (?:with )?(?:it|that|the (?:rest|next step|remaining (?:work|tasks|items|steps))))?$/,
+  /^(?:go ahead and )?(?:finish|complete|do) (?:(?:it|this|that)(?: up| off)?|everything|the rest|the (?:current |remaining )?(?:task|work)|(?:all )?(?:the )?remaining (?:tasks|items|steps))$/,
+  /^(?:fix|resolve|investigate|diagnose|look into|test|retest|reproduce) (?:it|this|that|(?:this|that|the) (?:bug|issue|problem)|what went wrong)(?: there)?$/,
+  /^(?:find|identify|diagnose|investigate|analyze|analyse|look into) (?:(?:this|that|the) (?:bug|problem|issue|root cause)|what went wrong)(?: and fix (?:it|this|that|the (?:bug|problem|issue)))?$/,
+  /^(?:investigate|analyze|analyse|evaluate|figure out|find out)(?: deeply)? why(?: (?:it|this|that) (?:failed|happened|broke))? and fix(?: it| this| that)?$/,
+  /^(?:(?:any idea |explain |tell me )?what went wrong|why did(?:n't)? (?:it|this|that) (?:work|fail|happen))$/,
+  /^(?:that|it|this) (?:didn't work|is still broken|still fails|still doesn't work)$/,
+  /^(?:have you (?:tested|finished)|did you (?:test|finish)) (?:it|this|that)(?: yet)?$/,
+  /^(?:what do we have left|how far did you get|is (?:it|this) ready for review|still working on (?:it|this|that))$/,
+];
+
+function workflowOnly(text) {
+  if (text.length > 128) return false;
+  const line = text.toLowerCase().replaceAll("’", "'").replace(WORKFLOW_START, "").replace(WORKFLOW_END, "");
+  return WORKFLOW_ONLY.some((pattern) => pattern.test(line));
+}
+
 /** A local code task can still need saved context; supplied-only tasks cannot. */
 export function shouldRecall(prompt, asksMemory) {
   if (!asksMemory) return shouldAsk(prompt);
@@ -177,7 +216,8 @@ export function codeLookup(prompt, token, { compact = false } = {}) {
     return null;
   }
   // searchQuery can strip a second sentence that names the next task.
-  if (CONTINUATION_RE.test(oneLine(prompt))) return null;
+  const whole = oneLine(prompt);
+  if (CONTINUATION_RE.test(whole) || workflowOnly(whole)) return null;
   const text = searchQuery(prompt);
   const query = text.slice(0, 2000);
   if (compact) {
@@ -219,6 +259,17 @@ export function lookupBody(repo, lookup, { topK = 3, token } = {}) {
   if (lookup.op === "code.search") {
     const request = searchBody(repo, lookup.prompt, { topK, token });
     if (lookup.compact) request.rerank = "none";
+    // Length alone can qualify a location question for a bug diagnosis.
+    // The server still checks the intent and the competing definitions.
+    if (
+      request.rerank === PICK &&
+      topK >= 2 &&
+      !request.report &&
+      !/[\r\n]/.test(lookup.prompt) &&
+      /^(?:where|which|find|locate|show)\s/i.test(request.query)
+    ) {
+      request.allow_source_pick = true;
+    }
     return request;
   }
   const name = String(lookup.name || "");
@@ -243,6 +294,7 @@ export function lookupBody(repo, lookup, { topK = 3, token } = {}) {
       token_budget: 600,
       include_body: !lookup.compact && lookup.includeBody === true,
       include_history: false,
+      include_relationships: false,
       include_examples: false,
       uses: false,
       uses_brief: false,
@@ -556,16 +608,12 @@ const LANE_SOURCE_RE = /\.(?:cs|php|kt|kts|swift|scala|sc)$/i;
 // directories and C++ test files only, and examples, fuzzers and benchmarks
 // with them.
 const TEST_PATH_RE =
-  /(?:^|\/)(?:tests?|__tests__|specs?|test[-_]?data)\/|(?:^|\/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$/;
-// A document: the index's document suffixes, a change log, release notes or a
-// README by its name, and a text file of a documentation directory that is
-// not a build file. `changelog`, `release notes` and `readme` name one in any
-// letter case, as the index's ranking reads the first two. `CHANGES`,
-// `HISTORY` and `NEWS` name one as written here: in lower case each is also
-// the name of a script (`bin/history`), which the ranking reads as a change
-// log all the same.
+  /(?:^|\/)(?:tests?|__tests__|specs?|test[-_]?data)\/|(?:^|\/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$|[.](?:(?:test|spec)-d[.][cm]?[jt]sx?|test-prop[.]ts)$/;
+// HTML outside a published documentation tree can be a template or an application page.
+// CHANGES, HISTORY and NEWS are case sensitive because bin/history can be a script.
 const DOCUMENT_RES = [
   /\.(?:md|mdx|markdown|rst|adoc)$/i,
+  /(?:^|\/)(?:_site|_build\/(?:dir)?html)\/.+\.html?$/i,
   /(?:^|\/)(?:CHANGES|HISTORY|NEWS)(?:\.txt)?$/,
   /(?:^|\/)(?:changelog|release[-_]?notes|readme)(?:\.txt)?$/i,
   /(?:^|\/)(?:docs?|documentation)\/(?:.*\/)?(?!(?:requirements|constraints)[^/]*$|CMakeLists\.txt$)[^/]+\.txt$/i,
@@ -939,11 +987,27 @@ export function pointerBlock(body, res, prompt, { topK = 3, minConfidence = null
   if (overlap && topK === 1 && accept(res, minConfidence, picked)) {
     res = { ...res, results: [compactChoice(body, res, prompt, overlap)] };
   }
+  // A source pick carries no model confidence. Apply the usual checks
+  // only to the supported definitions, leaving the rest of the page out.
+  const n = res?.retrieval_work?.source_picks;
+  if (!word && body?.allow_source_pick === true && n === 2) {
+    const head = res.results?.slice(0, n);
+    // Keep the rest of the page if the hook hides both definitions.
+    if (
+      head?.length &&
+      head.every((unit) => unit.path === head[0].path) &&
+      head.some((unit) => isPlace(unit, { tests: false, docs: false }, prompt, false))
+    ) {
+      res = { ...res, results: head };
+    }
+  }
   const pointers =
     accept(res, minConfidence, picked) && word !== "low"
       ? places(res, { query: body.query, text: prompt, cap, picked })
       : [];
-  const said = word === "high" && typeof res.pick_cause === "string" ? oneLine(res.pick_cause) : "";
+  // A server that ignores the request option can still return a sentence.
+  const said =
+    !body?.omit_pick_cause && word === "high" && typeof res.pick_cause === "string" ? oneLine(res.pick_cause) : "";
   const cause = [...said].length <= CAUSE_MAX_CHARS ? said : "";
   return { pointers, text: renderPack({ results: pointers }, { cap: pointers.length, cause }).text };
 }

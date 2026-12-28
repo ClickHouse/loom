@@ -67,6 +67,12 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
         frozenset(),
     ),
     (
+        "server.memory.store.decision_rederivations",
+        "COLUMNS",
+        "loom.decision_rederivations",
+        frozenset(),
+    ),
+    (
         "server.memory.store.session_briefs",
         "MARK_COLUMNS",
         "loom.session_brief_marks",
@@ -88,6 +94,12 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
         "server.memory.store.stored_advice",
         "COLUMNS",
         "loom.stored_advice",
+        frozenset(),
+    ),
+    (
+        "server.memory.store.stored_advice",
+        "SCOPED_COLUMNS",
+        "loom.scoped_advice",
         frozenset(),
     ),
     (
@@ -204,6 +216,12 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
         frozenset(),
     ),
     # `version` is stamped by the DDL (now64 nanoseconds), never by a writer.
+    (
+        "server.code.store.index.ingest_refusals",
+        "INGEST_REFUSAL_COLUMNS",
+        "loom.code_ingest_refusals",
+        frozenset({"version"}),
+    ),
     (
         "server.identity.store.policy",
         "_RULE_COLUMNS",

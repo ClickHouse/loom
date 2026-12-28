@@ -220,7 +220,8 @@ describe("RepoAudienceGrants: a maintainer who is not an org admin", () => {
 
   it("shows the server's words for a list the configuration took over", async () => {
     const user = userEvent.setup();
-    const owned = "code-app's audience grants are set in the deployment configuration (entry app); change them there";
+    const owned =
+      "the audience grants of 'code-app' are set in the deployment configuration (entry app); change them there";
     set.mockRejectedValue(
       new ApiError({
         status: 409,

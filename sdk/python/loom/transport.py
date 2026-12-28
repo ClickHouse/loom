@@ -44,6 +44,7 @@ from typing import Any, NamedTuple
 
 import httpx
 
+from loom import per_item
 from loom._address import not_sendable, path_shown, sendable, server_shown
 from loom._logging import is_header_name, logger, redact_headers, redact_secret
 from loom._not_applied import (
@@ -693,6 +694,9 @@ class Transport:
     only once `ops.capabilities` reads `write_labels: enforced`: until then it raises
     `NotAppliedError` (`fields` `("write_labels",)`, `stored` False) and sends nothing.
     `enforced` is kept for the client's life and `pending` for `WRITE_LABELS_PENDING_S`.
+    `automatic_per_item` is what a read the client makes on its own asks of per-item
+    content (`Agent.automatic_read`, `loom.per_item`): `"own"` (the default), `False` or
+    `True`.
     """
 
     # Cap a single pre-flight sleep so a long Reset can't stall a caller forever.
@@ -716,6 +720,7 @@ class Transport:
         key_source: str = "api_key",
         audience: str = "",
         require_write_labels: bool = False,
+        automatic_per_item: per_item.AutomaticPerItem = per_item.DEFAULT_AUTOMATIC_PER_ITEM,
     ) -> None:
         # Refused when built, not on the first call. `key_source` names where `api_key`
         # came from (`Credential.source`) in a refusal of it.
@@ -725,6 +730,11 @@ class Transport:
             raise _input_error(
                 "Transport: declare_session_protection needs a session_protection capsule"
             )
+        setting = per_item.as_setting(automatic_per_item)
+        if setting is None:
+            raise _input_error("Transport: automatic_per_item must be True, False or 'own'")
+        #: What a read the client makes on its own sends as `include_per_item`.
+        self.automatic_per_item: per_item.AutomaticPerItem = setting
         #: The consumer this process speaks for. Stamped into every body that
         #: names none (the ledger's `consumer` column); '' sends nothing and
         #: leaves every payload unchanged.

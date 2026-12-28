@@ -18,7 +18,7 @@ import { ApiError } from "../../lib/errors";
 import { fmtInt } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
 import { pct, toPromote } from "../../lib/linkAudit";
-import { isOpAbsentNotMissing } from "../../lib/opAbsent";
+import { isOpAbsent } from "../../lib/opAbsent";
 import { setViewParam, useIdentity } from "../../lib/state";
 import { useUrlParam } from "../../lib/useUrlParam";
 
@@ -233,7 +233,7 @@ function ExtractorAudit({ source, extractor }: { source: string; extractor: stri
   );
 
   if (error !== null) {
-    if (isOpAbsentNotMissing(error))
+    if (isOpAbsent(error))
       return (
         <p className="m-0 text-sm text-text-muted" role="status">
           Link audits are not available on this server yet.

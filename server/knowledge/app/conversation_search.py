@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.core import label_scope
+from server.core import label_scope, naming
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import class_index
 from server.core.vectors.index.classes import BASES
@@ -158,6 +158,7 @@ async def vector_search(
         )
 
     agent = q.agent if q.agent and q.agent not in ("*", "-") else ""
+    read = label_scope.read_names(labels)
     rows = await class_index.nearest(
         "conversation_embeddings",
         q.org,
@@ -170,7 +171,8 @@ async def vector_search(
         # The graph holds the namespace's own rows, of every reader: a read of a
         # shadow's rows, under label removals, or narrowed by its own terms scans.
         filtered=labels.narrows or bool(scoped) or _narrowed(q),
-        spans_scopes=not agent or label_scope.read_names(labels) != [q.namespace],
+        spans_scopes=not agent or read != [q.namespace],
+        shadow=naming.shadow_of(q.namespace) in read,
         max_distance=q.max_distance if q.max_distance < 2.0 else None,
         ch=ch,
     )

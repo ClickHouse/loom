@@ -51,8 +51,9 @@ corpus's model, a provider's, and every leg's searches spend on it:
         --leg permissioned --corpus encyclopedia-1536 --corpus-dir <dir>
 
 The `analyst-isolation` leg (`bench/documents_scale_analyst.py`) measures the semantic
-search while `insights.query` saturates a separate analyst compute: it needs a server
-with `LOOM_CH_ANALYST_HOST` set, and a URL of each compute, which reaches every replica of
+search while `insights.query` saturates a separate analyst compute. It needs a test server
+with `LOOM_CH_ANALYSIS_ENABLED=true` and `LOOM_CH_ANALYST_HOST` set.
+Supply a URL of each compute which reaches every replica of
 its cluster `default` (a server with no such cluster takes one URL per node):
 
     PYTHONPATH=$PWD .venv/bin/python -m bench.documents_scale --size full \\
@@ -93,9 +94,10 @@ import sys
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from itertools import accumulate
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -326,16 +328,25 @@ COPY_COLUMNS = (
 )
 
 
-def _rows_sql(first: int, count: int, largest: int, versions: int, corpus: str = "") -> str:
+def _rows_sql(
+    first: int,
+    count: int,
+    largest: int,
+    versions: int,
+    corpus: str = "",
+    narrow: Sequence[int] = (),
+) -> str:
     """One row per chunk of documents `first` to `first + count - 1` in each of
     `versions` versions (the live one, then the retired ones): its address, version and
-    text. The first `largest` documents are the source `src00/`; the rest spread evenly
-    over the other eleven. With `corpus` (a numbered corpus table) chunk `n` takes the
-    text of corpus row `n` in place of drawn words, and its vector as `vec`."""
-    uri = (
-        f"concat('src', leftPad(toString(if(d < {largest}, 0, 1 + (d - {largest}) % "
-        f"{SOURCES - 1})), 2, '0'), '/doc', toString(d))"
-    )
+    text. The first `largest` documents are the source `src00/`, and each next `narrow`
+    count the next source (`src01/`, `src02/`, ...); the rest spread evenly over the
+    other sources. With `corpus` (a numbered corpus table) chunk `n` takes the text of
+    corpus row `n` in place of drawn words, and its vector as `vec`."""
+    bounds = list(accumulate((largest, *narrow)))
+    source = f"{len(bounds)} + (d - {bounds[-1]}) % {SOURCES - len(bounds)}"
+    for i, bound in reversed(list(enumerate(bounds))):
+        source = f"if(d < {bound}, {i}, {source})"
+    uri = f"concat('src', leftPad(toString({source}), 2, '0'), '/doc', toString(d))"
     words = (
         f"arrayStringConcat(arrayMap(i -> {_WORD_SQL}, "
         f"arrayMap(j -> {_RANK_SQL}, range({WORDS_PER_CHUNK}))), ' ')"
@@ -459,16 +470,23 @@ def load_documents(
     source_class: str = "asserted",
     batch: int = 5_000,
     corpus: CorpusSpec | None = None,
+    narrow: Sequence[int] = (),
 ) -> None:
     """`docs` documents of `CHUNKS_PER_DOC` chunks into `namespace`: each live chunk and
     document row and, with `versions` above 1, the retired versions' chunks and their
-    supersession rows. `largest`: the documents of `src00/` (every one when None).
-    `corpus`: chunk `n` takes corpus row `n`'s text and vector."""
+    supersession rows. `largest`: the documents of `src00/` (every one when None);
+    `narrow`: those of each next source (`_rows_sql`). `corpus`: chunk `n` takes corpus
+    row `n`'s text and vector."""
     big = docs if largest is None else largest
     over = corpus_chunk_columns(corpus) if corpus else None
     for first in range(0, docs, batch):
         rows = _rows_sql(
-            first, min(batch, docs - first), big, versions, corpus.numbered if corpus else ""
+            first,
+            min(batch, docs - first),
+            big,
+            versions,
+            corpus.numbered if corpus else "",
+            narrow,
         )
         insert_rows(ch, namespace, rows, source_class=source_class, chunk_columns=over)
         print(f"  {namespace}: {min(docs, first + batch):,}/{docs:,} documents", flush=True)
@@ -881,28 +899,33 @@ def bench_tokens(base_url: str) -> Tokens:
     return Tokens(ops=bearer(ORG, "admin"), admin=bearer("*", "platform_admin"))
 
 
-def serves_loaded_store(base_url: str, headers: dict[str, str] | None = None) -> None:
+def serves_loaded_store(
+    base_url: str,
+    headers: dict[str, str] | None = None,
+    *,
+    namespace: str = NS_A,
+    query: str = "",
+) -> None:
     """Refuse a server that does not read the ClickHouse this run loaded: a semantic
-    search in `a` returns a hit there. The run sets rate limits and, in `backfill`, writes
-    documents through the server, into whatever store it is on."""
+    search of `query` (a word of the vocabulary by default) in `namespace`, loaded there,
+    returns a hit. The run sets rate limits and, in `backfill`, writes documents through
+    the server, into whatever store it is on."""
     body = {
         "org": ORG,
-        "namespace": NS_A,
-        "query": word(0),
+        "namespace": namespace,
+        "query": query or word(0),
         "top_k": 1,
         "search_mode": "semantic",
         "namespace_scope": "this",
         "rerank": "none",
     }
     r = httpx.post(f"{base_url}/v1/{SEARCH}", json=body, timeout=120, headers=headers or {})
+    where = f"a search in {ORG}/{namespace} through {base_url}"
     if r.status_code != 200:
-        raise SystemExit(
-            f"a search in {ORG}/{NS_A} through {base_url} answered {r.status_code}: {r.text[:200]}"
-        )
+        raise SystemExit(f"{where} answered {r.status_code}: {r.text[:200]}")
     if not r.json().get("results"):
         raise SystemExit(
-            f"a search in {ORG}/{NS_A} through {base_url} returned no hit: the server does "
-            "not read the store this run loaded"
+            f"{where} returned no hit: the server does not read the store this run loaded"
         )
 
 
@@ -1276,38 +1299,43 @@ def backfill(run: Run, _keep: Keep) -> dict[str, Any]:
     }
 
 
-# The tables that hold a document vector, each in its `embedding` column: the chunks, the
-# coded copy every search reads and the `hnsw` index rows.
-VECTOR_TABLES = ("chunks", "chunk_ivf", "chunk_vectors")
+# The tables that hold a document vector beside the graph tables, each in its
+# `embedding` column: the chunks and the coded copy every search reads.
+VECTOR_TABLES = ("chunks", "chunk_ivf")
 
 
 def stored_bytes(run: Run, _keep: Keep) -> dict[str, Any]:
     """The bytes the document vectors take on disk, the compressed `embedding` column of
-    each of `VECTOR_TABLES`' active parts (`system.parts_columns`), against what one
-    full-precision copy of each copy row's vector takes (`full`, two bytes a value), the
-    codes of those rows (`codes`, one bit a value) and the index rows' copy (`index`, two
-    bytes a value). The chunks of an access mirror and of a derived shadow keep their
-    vectors (`kept`, two bytes a value) beside their copy rows. Held to: the chunks at
-    most 1% of `full` past `kept`, and the three tables at most 10% over
+    the active parts (`system.parts_columns`) of each of `VECTOR_TABLES` and of every
+    document graph table, where a namespace's `hnsw` index rows may be placed, against
+    what one full-precision copy of each copy row's vector takes (`full`, two bytes a
+    value), the codes of those rows (`codes`, one bit a value) and the index rows' copy
+    (`index`, two bytes a value). The chunks of an access mirror and of a derived shadow
+    keep their vectors (`kept`, two bytes a value) beside their copy rows. Held to: the
+    chunks at most 1% of `full` past `kept`, and the tables together at most 10% over
     `full + codes + index + kept`. The counts read narrow columns alone; with no copy
     row the leg is not built."""
+    from server.core.vectors.index.classes import graph_tables
     from server.knowledge.domain.vector_copy import keeps_vector_sql
 
     ch = run.ch
+    graphs = [t.removeprefix("loom.") for t in graph_tables("documents")]
+    tables = [*VECTOR_TABLES, *graphs]
     stored = {
         str(table): int(n)
         for table, n in ch.query(
             "SELECT table, sum(column_data_compressed_bytes) FROM system.parts_columns "
             "WHERE database = 'loom' AND table IN {tables:Array(String)} "
             "AND column = 'embedding' AND active GROUP BY table",
-            parameters={"tables": list(VECTOR_TABLES)},
+            parameters={"tables": tables},
         ).result_rows
     }
     copies = int(ch.query("SELECT count() FROM loom.chunk_ivf").result_rows[0][0])
     if not copies:
         return {"not_built": "loom.chunk_ivf holds no row"}
     dim = int(ch.query("SELECT max(embedding_dim) FROM loom.chunks").result_rows[0][0])
-    indexed = int(ch.query("SELECT count() FROM loom.chunk_vectors").result_rows[0][0])
+    counts = " + ".join(f"(SELECT count() FROM loom.{t})" for t in graphs)
+    indexed = int(ch.query(f"SELECT {counts}").result_rows[0][0])
     kept_rows = int(
         ch.query(
             f"SELECT count() FROM loom.chunks WHERE {keeps_vector_sql()} AND notEmpty(embedding)"
@@ -1316,12 +1344,12 @@ def stored_bytes(run: Run, _keep: Keep) -> dict[str, Any]:
     full, codes = copies * dim * 2, copies * dim // 8
     index, kept = indexed * dim * 2, kept_rows * dim * 2
     chunks = stored.get("chunks", 0)
-    total = sum(stored.get(t, 0) for t in VECTOR_TABLES)
+    total = sum(stored.get(t, 0) for t in tables)
     whole = 1.1 * (full + codes + index + kept)
     misses = _at_most("the chunks' vector bytes", chunks, 0.01 * full + kept)
-    misses += _at_most("the vector bytes of the three tables", total, whole)
+    misses += _at_most("the vector bytes of the chunk, copy and graph tables", total, whole)
     return {
-        "stored_bytes": {t: stored.get(t, 0) for t in VECTOR_TABLES},
+        "stored_bytes": {t: stored.get(t, 0) for t in tables},
         "copy_rows": copies,
         "index_rows": indexed,
         "kept_rows": kept_rows,

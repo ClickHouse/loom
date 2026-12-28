@@ -2891,7 +2891,6 @@ def pair_judge(harness: str, model: str, a: str, b: str) -> JudgeContext:
     fingerprint, gold = _harness_judge(harness, model)
     return JudgeContext(
         fingerprint=fingerprint,
-        judge_models=(model,),
         snapshot=None,
         gold=gold,
         circular=circular_arms((model,), {a: (model,), b: (model,)}),

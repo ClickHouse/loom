@@ -131,6 +131,9 @@ class _Proven:
             "ran_at": "2026-03-10T12:00:00+00:00",
         }
 
+    def proves(self, word: str) -> bool:
+        return word == "document_permissions"
+
     def link_pattern_check(self) -> dict[str, str]:
         return {"outcome": "passed", "reason": "", "fixture": ""}
 

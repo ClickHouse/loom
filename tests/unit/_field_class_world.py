@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import authz, field_access, reach, sharing
+from server.auth import authz, fail_closed, field_access, reach, sharing
 from server.auth.jwt import AuthInfo
 from server.core import grant_cache
 from server.core.field_classes import Declaration, Held, OrgClasses
@@ -26,12 +26,15 @@ from tests.unit.principals import principal
 
 class ClassedWorld:
     """`declared` the org's declarations; `held` the classes the caller reads per
-    namespace (none where unset); `values` what each item holds; `reads` each values read
-    and `counted` each count of `loom.read.masked_values`, in order."""
+    namespace (none where unset); `unverified` the namespaces whose classes are read while
+    a role they rest on cannot be, which the read notes as the tree's reads do; `values`
+    what each item holds; `reads` each values read and `counted` each count of
+    `loom.read.masked_values`, in order."""
 
     def __init__(self, declared: Iterable[Declaration]) -> None:
         self.declared = list(declared)
         self.held: dict[str, Held] = {}
+        self.unverified: set[str] = set()
         self.values: list[store.ItemValue] = []
         self.owners: dict[tuple[str, str], str] = {}
         self.counted: list[tuple[str, str, int]] = []
@@ -48,6 +51,8 @@ def classed_world(monkeypatch: pytest.MonkeyPatch, declared: Iterable[Declaratio
         return OrgClasses.build(w.declared)
 
     async def held(org: str, namespace: str) -> Held:
+        if namespace in w.unverified:
+            fail_closed.note_unreadable()
         return w.held.get(namespace, Held(False))
 
     async def item_values(

@@ -8,9 +8,10 @@ import type {
   StorageResourceType,
 } from "@mastra/core/storage";
 import { MemoryStorage } from "@mastra/core/storage";
-import type { Agent, Body } from "../agent.js";
+import type { Agent, Body, PerItemOp } from "../agent.js";
 import { LoomError } from "../errors.js";
 import type { OpName } from "../generated/ops.js";
+import { automaticReadOf, warnKept } from "../per-item.js";
 import { boundProtection, requireAutomaticAllowed, responseRoots, SessionCapture } from "../session-protection.js";
 import type { CallOptions } from "../transport.js";
 import { hasIdentityWhitespace } from "../whitespace.js";
@@ -43,6 +44,13 @@ type StorageScope = Pick<CallOptions, "capture" | "observe">;
  * so user erasure includes every row without an ownership cache.
  * When capture is supplied, use one instance per complete logical conversation family;
  * thread and resource IDs identify rows and never restore protection authority.
+ * Every read of the rows is one the client makes on its own (`Agent.automaticRead`), which
+ * sends the client's `automaticPerItem` (`per-item.ts`), the reads behind updates, deletes
+ * and `dangerouslyClearAll` included: a row that carries per-item content, one Loom kept or
+ * labelled, comes back at `true`, and at `"own"` when the client's token wrote it; where it
+ * does not come back it reads as missing and stays. A save Loom kept where the storage does
+ * not read it back, in another namespace, under another user than its resource or anywhere
+ * at `false`, warns with a `LoomKeptWriteWarning`.
  */
 export class LoomMemoryStorage extends MemoryStorage {
   override readonly supportsPartialThreadUpdate = true;
@@ -89,6 +97,12 @@ export class LoomMemoryStorage extends MemoryStorage {
     return this.client.call(op, { ...body, ...this.identity } as never, scope);
   }
 
+  // A read of the storage's own rows, one the client makes on its own (`Agent.automaticRead`).
+  private ownRead<K extends PerItemOp>(op: K, body: Body<K>, scope: StorageScope) {
+    const read = automaticReadOf({ ...body, ...this.identity }, this.client.transport.automaticPerItem, scope);
+    return this.client.call(op, read.body as never, read.opts);
+  }
+
   private belongs(resourceId?: string): boolean {
     return resourceId === undefined || resourceId === this.resourceId;
   }
@@ -103,7 +117,7 @@ export class LoomMemoryStorage extends MemoryStorage {
   }
 
   private async readKey<K extends Kind>(scope: StorageScope, kind: K, key: string): Promise<Stored<K> | null> {
-    const out = await this.call(
+    const out = await this.ownRead(
       "memory.get",
       {
         memory_key: key,
@@ -152,6 +166,8 @@ export class LoomMemoryStorage extends MemoryStorage {
       (body) => this.call("memory.set", body, scope),
     );
     await this.allowed(scope);
+    const { automaticPerItem, log } = this.client.transport;
+    warnKept(this, out, this.identity.namespace, automaticPerItem, log, this.resourceId);
     if (
       !(out.version > 0) ||
       out.duplicate_of ||
@@ -203,7 +219,7 @@ export class LoomMemoryStorage extends MemoryStorage {
     const rows: Stored<K>[] = [];
     const seen = new Set<string>();
     for (let offset = 0; ; ) {
-      const page = await this.call(
+      const page = await this.ownRead(
         "memory.list",
         {
           prefix: `${await this.prefix}${kind}/`,
@@ -211,13 +227,16 @@ export class LoomMemoryStorage extends MemoryStorage {
           offset,
           include_duplicates: true,
           include_superseded: true,
-          fields: ["memory_key"],
+          fields: ["memory_key", "user_id"],
         },
         scope,
       );
       await this.allowed(scope);
       offset += Math.max(1, page.entries.length);
       for (const entry of page.entries) {
+        // A row kept for the token's person is filed under that person's user: this storage
+        // neither reads nor changes it, and its save warned of it.
+        if (entry.user_id !== undefined && entry.user_id !== this.resourceId) continue;
         if (seen.has(entry.memory_key)) continue;
         seen.add(entry.memory_key);
         const row = await this.readKey(scope, kind, entry.memory_key);

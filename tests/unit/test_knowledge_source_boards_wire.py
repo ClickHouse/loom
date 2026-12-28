@@ -33,7 +33,13 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceKindOptions,
     KnowledgeSourceRemoveInput,
 )
-from server.knowledge.app import item_links_write, scheduled_probes, source_gates, source_probes
+from server.knowledge.app import (
+    github_boards,
+    item_links_write,
+    scheduled_probes,
+    source_gates,
+    source_probes,
+)
 from server.knowledge.app import sources as app
 from server.knowledge.domain import sources as domain
 from server.knowledge.store import source_boards
@@ -375,7 +381,9 @@ def test_a_removal_retracts_the_sources_links_and_empties_its_board_state(
     world: _World, boards: FakeGitHub, key: tuple[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The removal's retraction takes the source's board listings' rows with its rules'
-    (`test_item_links_write`), and the board state goes with the source."""
+    (`test_item_links_write`), the links of each board its state names are retracted once
+    the row is retired, before that state goes with the source, since a board listing
+    keeps no record the late retraction reads."""
     asyncio.run(app.handle_knowledge_source_add(_add(key, items=[_repo(API, boards=[7])])))
     src = _stored(world)
     calls: list[str] = []
@@ -384,10 +392,14 @@ def test_a_removal_retracts_the_sources_links_and_empties_its_board_state(
         calls.append(f"retract {removed.source_id}")
         return 0
 
+    async def boards_retracted(removed: Any) -> None:
+        calls.append(f"boards {removed.source_id}")
+
     async def forget(org: str, namespace: str, name: str, **_: Any) -> None:
         calls.append(f"forget {namespace}/{name}")
 
     monkeypatch.setattr(item_links_write, "retract_source", retract)
+    monkeypatch.setattr(github_boards, "retract_removed", boards_retracted)
     monkeypatch.setattr(source_boards, "forget", forget)
     removal = KnowledgeSourceRemoveInput(
         org=ORG, namespace=NS, name="issues", confirm="issues", delete_documents=False
@@ -395,5 +407,5 @@ def test_a_removal_retracts_the_sources_links_and_empties_its_board_state(
     asyncio.run(app.handle_knowledge_source_remove(removal))
     # Retracted before the row is retired, and again once it is, for a turn still running.
     retracted = f"retract {src.source_id}"
-    assert calls == [retracted, f"forget {NS}/issues", retracted]
+    assert calls == [retracted, f"boards {src.source_id}", f"forget {NS}/issues", retracted]
     assert "board:issues/" in item_links_write.removal_asserters(src)

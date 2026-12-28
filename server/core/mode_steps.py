@@ -10,7 +10,8 @@ unless the rows expire on their own. `loom.mode_step_passes` records each step
 (`boot.carry_moved_queues` runs them). `run_once` runs a step in one process; `run_split`
 runs one too large for that in chunks every booting process takes. Why a step is sound and
 what holds the erasure sagas back while one runs: docs/architecture/storage-layout.md, "How
-a table moves".
+a table moves". A one-time step a worker runs a part of each pass, once every live process
+can, keeps its record in the same table (`recorded`, `advance`, `mark_passed`, `forget`).
 """
 
 from __future__ import annotations
@@ -233,6 +234,7 @@ _CHUNKS = (
     "WHERE starts_with(step, $1 || '/') AND passed_at IS NULL ORDER BY step"
 )
 _PASS_CHUNK = "UPDATE loom.mode_step_passes SET passed_at = now() WHERE step = $1"
+_FORGET = "DELETE FROM loom.mode_step_passes WHERE step = $1"
 _DROP_CHUNKS = "DELETE FROM loom.mode_step_passes WHERE starts_with(step, $1 || '/')"
 # Seconds a process with no free chunk waits before it looks again.
 # not a setting: a chunk takes seconds to minutes, and the wait delays only this boot
@@ -294,6 +296,28 @@ async def _run_once(name: str, step: Step) -> int:
 async def _read_page(step: Step, after: Any) -> Page:
     with sequential_reads():
         return await step.page(after)
+
+
+async def recorded(step: str) -> tuple[Any, datetime | None]:
+    """The cursor the record of `step` holds and when the step passed, None while it has
+    not: (None, None) for a step with no record."""
+    row = await pg.fetchrow(_READ, step)
+    return (None, None) if row is None else (row["cursor"], row["passed_at"])
+
+
+async def advance(step: str, cursor: Any) -> None:
+    """Record `cursor` (JSON that jsonb stores) as the last key `step` has done."""
+    await pg.execute(_ADVANCE, step, cursor)
+
+
+async def mark_passed(step: str) -> None:
+    """Record `step` passed, its cursor cleared."""
+    await pg.execute(_PASS, step)
+
+
+async def forget(step: str) -> None:
+    """Delete the record of `step`, so that it runs again from its start."""
+    await pg.execute_in_transaction(_FORGET, step)
 
 
 class StepOpen(RuntimeError):

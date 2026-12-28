@@ -316,10 +316,12 @@ def may_cover(scope_type: str, scope_value: str, namespace: str) -> bool:
     """Whether an erasure of this scope may reach rows of `namespace`. A user scope always
     may (a caller narrows those by writer); an unreadable list or unknown scope does too.
     A session scope never does: it deletes one session's raw turns, which only memory
-    intake waits for (`may_cover_intake`). Nor does a speaker scope: it touches only
-    discussion documents, extractor decisions and the person's entity rows and mention
-    links, whose readers ask `may_cover_documents` and `may_cover_links`; answering True
-    would stop every memory feature of its namespaces while it runs."""
+    intake waits for (`may_cover_intake`). Nor does a speaker scope: it touches discussion
+    documents, extractor decisions, the person's entity rows and mention links, and the
+    read records that name the person by an identifier that is no Loom user id, whose
+    readers and writers ask `may_cover_documents`, `may_cover_links` and
+    `may_cover_read_records`; answering True would stop every memory feature of its
+    namespaces while it runs."""
     if scope_type in ("session", "speaker"):
         return False
     return names_namespace(scope_type, scope_value, namespace) is not False
@@ -336,6 +338,23 @@ def may_cover_documents(scope_type: str, scope_value: str, namespace: str) -> bo
         return speaker_fence_of(scope_value).covers(namespace)
     except ValueError:
         return True
+
+
+def may_cover_read_records(scope_type: str, scope_value: str, namespace: str) -> bool:
+    """Whether an erasure of this scope may reach the read records of `namespace` that a
+    person erasure deletes (`speaker.receipts`: the search misses and the gap builds made
+    from them, an answer's record and labels). A speaker scope covers its own namespaces,
+    the mirrors it includes, and every mirror's name: its step deletes in every mirror its
+    namespaces have had (`mirrors_of`), the removed ones and those the request left out
+    too, and a mirror's name is random, so a fence that reads the scope alone cannot tell
+    whose mirror it is. An unreadable value covers every namespace, and any other scope
+    answers as `may_cover`. What the answer record and a label's close
+    (`answer_record.erasure_may_have_passed`), the gap pass and its drafts
+    (`gaps.erasure_since` with no askers) and the miss insert (`gaps.erasure_since` with
+    `read_records`) ask."""
+    if scope_type == "speaker" and is_mirror_name(namespace):
+        return True
+    return may_cover_documents(scope_type, scope_value, namespace)
 
 
 def may_cover_links(scope_type: str, scope_value: str, namespace: str) -> bool:

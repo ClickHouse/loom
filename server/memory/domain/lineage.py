@@ -16,6 +16,7 @@ from typing import Any, Final, Literal, Protocol
 from server.code.domain.run_links import PR_NUMBER_MAX
 from server.knowledge.domain.discussion import discussion_kind
 from server.knowledge.domain.removals import PRIVACY_CAUSES
+from server.knowledge.domain.source_fields import ITEM_TYPE_KEY
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.memory.domain import trust
 from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG
@@ -27,6 +28,9 @@ from server.memory.domain.provenance import cli_actor
 EXTRACTOR_AGENT: Final = "loom-decisions"
 # The writer identity (agent, user_id, session_id) of every row the extractor writes.
 EXTRACTOR_WRITER: Final = (EXTRACTOR_AGENT, "-", "-")
+# The extractor's rows, as a statement's condition on a bare identity: team rows of its
+# one identity.
+EXTRACTOR_ROWS_SQL: Final = f"agent = '{EXTRACTOR_AGENT}' AND user_id = '-' AND session_id = '-'"
 # The actor read-back of merged pull request descriptions writes as.
 PR_DECISIONS_ACTOR: Final = "worker:code-pr-decisions"
 # The actors whose versions never freeze a row (frozen rule 3): the sync worker, the
@@ -39,7 +43,16 @@ EXTRACTOR_ACTORS: Final = frozenset(
 CASCADE_ACTOR: Final = "worker:decision-cascade"
 MemoryKey = tuple[str, str, str, str, str]  # (namespace, agent, user_id, session_id, memory_key)
 # A PR description's edge reads `document`: every read serves `origin` as this closed list.
-ORIGINS: Final = ("meeting", "chat", "document", "recorded")
+ORIGINS: Final = ("meeting", "chat", "email", "issue", "document", "recorded")
+# The origins of a written thread, whose quotes fall in messages, each with its own link.
+THREAD_ORIGINS: Final = ("chat", "email", "issue")
+# The origins of a discussion: a meeting and every written thread, whose quotes fall in turns.
+DISCUSSION_ORIGINS: Final = ("meeting", *THREAD_ORIGINS)
+# The edge states that support a version: a live source, or one a removal kept.
+SUPPORTING_STATES: Final = ("live", "kept")
+# The stances of an edge whose document stated a version: '' is an edge an earlier build
+# wrote, which stated its row's decision.
+AUTHOR_STANCES: Final = ("states", "changes", "")
 ITEM_TYPES: Final = (
     "meeting_transcript",
     "slack_thread",
@@ -82,8 +95,9 @@ REMOVAL_CAUSES: Final = (
     "excluded_author",
     "unknown",
 )
-KEPT_BY: Final = ("pinned", "attested", "edited", "outcome", "restored")
-CASCADE_ACTIONS: Final = ("retired", "deleted", "kept", "restored")
+# The frozen reason of a row a person restored while one of its documents is gone (R7).
+RESTORED: Final = "restored"
+KEPT_BY: Final = ("pinned", "attested", "edited", "outcome", RESTORED)
 # The cause an erasure step stamps on an edge holding text of an erased document; no
 # extractor write or backfill replaces it.
 ERASURE_CAUSE: Final = "erasure"
@@ -97,6 +111,12 @@ DECIDABLE_STATUSES: Final = ("active", "conflicted", "proposed")
 
 _CITATION_PREFIX: Final = "knowledge:"
 _SOURCE_TAG: Final = "source:"
+
+
+def is_served(tombstoned_at: datetime | None, status: str | None) -> bool:
+    """Whether a decision row is served: not tombstoned, and in a status the cascade
+    judges (DECIDABLE_STATUSES), so neither deleted nor marked wrong."""
+    return tombstoned_at is None and status in DECIDABLE_STATUSES
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,7 +179,8 @@ class LineageEdge:
     # The stored version this copy was read at; 0 for an edge not read from the store. A
     # rewrite of a stored edge names it and lands only over it.
     version: int = 0
-    # The latest time the source said the decision; None when unknown.
+    # When the source said the decision (`quote_turns.said_time`): its outcome quote's
+    # time, else its item time; None when unknown.
     said_at: datetime | None = None
     # The outcome quote's speaker as the source holds it, and the speaker's person keys.
     speaker: str = ""
@@ -178,8 +199,18 @@ class LineageEdge:
         return (self.doc_namespace, self.source_uri)
 
 
-def origin_of(md: Mapping[str, Any]) -> str:
-    """Where a document's words were said: a meeting transcript, a chat, or a document."""
+def origin_of(md: Mapping[str, Any], *, widened: bool) -> str:
+    """Where a document's words were said: a meeting transcript, a chat, or a document;
+    with `widened` (every live server serves the email and issue origins), an issue thread
+    reads `issue` and an email thread `email`. Without it an issue or email thread reads
+    `chat`, as `discussion_kind` answers, so no row holds an origin an older server
+    refuses."""
+    if widened:
+        stated = md.get(ITEM_TYPE_KEY)
+        if stated == "issue_thread":
+            return "issue"
+        if stated == "email_thread":
+            return "email"
     return discussion_kind(md) or "document"
 
 
@@ -196,12 +227,14 @@ def item_time_of(md: Mapping[str, Any]) -> datetime | None:
     """A document's item time as a UTC time: a meeting copy's `source_created_at` (its
     start) when that reads, else `source_modified_at`; None when absent, unreadable or out
     of range."""
-    if md.get("source_kind") in CREATED_DATE_KINDS and (at := _time_at(md, "source_created_at")):
+    if md.get("source_kind") in CREATED_DATE_KINDS and (at := time_at(md, "source_created_at")):
         return at
-    return _time_at(md, "source_modified_at")
+    return time_at(md, "source_modified_at")
 
 
-def _time_at(md: Mapping[str, Any], key: str) -> datetime | None:
+def time_at(md: Mapping[str, Any], key: str) -> datetime | None:
+    """The time a document's metadata holds at `key` as a UTC time; None when absent,
+    unreadable or out of range."""
     raw = md.get(key)
     if not isinstance(raw, str):
         return None
@@ -314,7 +347,7 @@ def frozen_reason(
         return "edited"
     if OUTCOME_KNOWN_TAG in tags:
         return "outcome"
-    return "restored" if edge_kept_by == "restored" else ""
+    return RESTORED if edge_kept_by == RESTORED else ""
 
 
 class _HasMemoryId(Protocol):
@@ -675,8 +708,8 @@ def _served(
     document is gone: once every one is live the row answers to them again, so R11
     releases its edges, or under the mark R9 purges it."""
     if gone and any(e.state == "retired" for e in own):
-        return Verdict("keep", cause, "restored")  # R7: a person restored the row
-    if frozen == "restored" and live:
+        return Verdict("keep", cause, RESTORED)  # R7: a person restored the row
+    if frozen == RESTORED and live:
         frozen = ""
     if frozen and (gone or m):
         return Verdict("keep", cause, frozen)  # R8

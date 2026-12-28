@@ -69,7 +69,8 @@ def test_the_copy_is_ranked_codes_first_where_its_own_column_is_coded(
 ) -> None:
     """Fails when a ranking of the copy follows the chunks' column, which a fresh install
     creates plain and an older one may still hold coded, rather than the copy's own:
-    every vector but a derived shadow's is ranked from the copy alone."""
+    every vector but a derived shadow's is ranked from the copy, an access mirror's
+    per-item read aside, which ranks its chunks' own."""
     monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
     coded = {"loom.chunk_ivf": copy_coded, "loom.chunks": not copy_coded}
     monkeypatch.setattr(codes_state, "codes_apply", lambda table, column: coded[table])

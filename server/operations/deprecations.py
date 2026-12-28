@@ -76,9 +76,7 @@ DEPRECATIONS: tuple[Deprecation, ...] = (
         "clip at every `top_k`.",
     ),
     # A bot's write that declares nothing after reading nothing is refused on every stable
-    # op that labels what it stores, instead of stored unchecked. On a bulk op the
-    # `label_unchecked_reason` that goes is a field of each entry's outcome, so its row
-    # names the outcome list.
+    # op that labels what it stores, instead of stored unchecked.
     Deprecation(
         "memory.set",
         "labels",
@@ -133,6 +131,8 @@ DEPRECATIONS: tuple[Deprecation, ...] = (
         "while its run recorded no read is refused alone, with `conflict_verdict` "
         "`derivation_required`; `labels: []` declares content from outside Loom.",
     ),
+    # On a bulk op the `label_unchecked_reason` that goes is a field of each entry's
+    # outcome, so its row names the outcome list.
     Deprecation(
         "memory.bulk_set",
         "written",

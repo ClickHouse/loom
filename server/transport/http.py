@@ -3,13 +3,17 @@
 Each request flow:
     1. Extract + verify bearer JWT if present (required when auth_required=True)
     2. Parse body, then draw the early rate charge (the token's org and credential
-       buckets) and one of the org's in-flight slots, before any gate reads a store
-    3. On a single-user server, for a call with no token, fill the install's
-       identity (`gates.with_single_user_identity`); validate the body
-       (Pydantic via op.input_model)
-    4. Authz: role + namespace ACL check (if auth present + payload has identity),
-       then the namespace rate tier, then the audit row and first-write registration
-    5. Run handler
+       buckets) and, for a token that names an org, one of the org's in-flight
+       slots, before any gate reads a store
+    3. Session protection and the body checks; on a single-user server, for a call
+       with no token, fill the install's identity
+       (`gates.with_single_user_identity`); resolve a `<repository>@<branch>`
+       namespace and address a private save; validate the body (Pydantic via
+       op.input_model); resolve `@me`
+    4. The audience, then authz (role + namespace ACL check), the org's in-flight
+       slot for a token that names no org, the namespace rate tier, the bot's daily
+       cost, the audit row and first-write registration, then read scope and policy
+    5. Serve an idempotency replay, or run the handler
     6. Emit one row to loom.agent_events (success or failure)
     7. Return response with X-Request-Id / X-Schema-Version / Server-Timing
 
@@ -108,6 +112,7 @@ from server.transport._common import (
     ledger_identity,
     ledger_keeps_error_message,
     ledger_keeps_result_names,
+    log_server_refusal,
     op_audit_actor,
     sli_columns,
     validation_errors,
@@ -253,18 +258,20 @@ def server_timing_header(elapsed_ms: int, handler_ms: int | None = None, *, narr
     work bag summed from every statement's summary, with the statement count and bytes
     read in its description; `pg` is the time of the statements on pooled Postgres
     connections, with their count. Absent bag → `app` (and `handler`) alone. `narrowed`
-    leaves `ch` and `pg` out: the two store parts go to a request that reads the whole
-    namespace. Never raises."""
+    leaves `ch` and `pg` out, and so does the mark of a request that touched a mirror, on
+    the bound bag or on the HTTP request's owner: the two store parts go to a request that
+    reads the whole namespace and carries no mark. The mark is read before either store
+    part is built, so a build that raises there answers neither. Never raises."""
     parts = [f"app;dur={int(elapsed_ms)}"]
     if handler_ms is not None:
         parts.append(f"handler;dur={int(handler_ms)}")
     try:
-        from server.core.request_work import current
+        from server.core.request_work import current, http_mirror_marked, mirror_marked
 
         bag = current()
         if bag is not None and bag.provider_wait_ms:
             parts.append(f"provider;dur={bag.provider_wait_ms:.1f}")
-        if narrowed:
+        if narrowed or mirror_marked() or http_mirror_marked():
             return ", ".join(parts)
         if bag is not None and bag.ch_statements:
             mb = bag.ch_read_bytes / 1e6
@@ -435,7 +442,9 @@ async def _idempotency_gate(
     """The replay decision (`gates.idempotency_check`) for the call's
     Idempotency-Key, rendered: a key reused with another body is a 409, one
     whose first request still runs a retryable 503; a stored answer replays
-    with its headers. A store that cannot answer refuses the call as raised."""
+    with its headers. A refusal raised here (a store that cannot answer, a pool that sheds
+    the replay's reads) refuses the call as raised, a 5xx one with its `op.refused` line
+    (`log_server_refusal`), as over MCP."""
     request_id, raw_body = call.request_id, call.raw_body
     try:
         replay = await gates.idempotency_check(
@@ -447,6 +456,8 @@ async def _idempotency_gate(
             transport="http",
         )
     except LoomServerError as e:
+        waited_ms = request_work.ms_since(request_work.request_began())
+        log_server_refusal(log, op.name, call.identity["namespace"], request_id, e, waited_ms)
         _emit_event(op, request_id, raw_body, 0, success=False, error_code=e.code, error=e)
         raise
     if replay.conflict:
@@ -637,10 +648,11 @@ def _hold_tenant_slot(
     op: Operation, call: _HttpCall, target: gates.Target | None, slots: ExitStack
 ) -> None:
     """One of the org's in-flight slots (`gates.tenant_slot`), held in `slots` until the
-    call ends; a 429 when the org's share is all in use."""
+    call ends; a 429 when the org's share is all in use (`RATE_LIMITED`), or when a
+    process pool's tenant reserve refuses the org what the request holds (`SERVER_BUSY`)."""
     try:
         slots.enter_context(gates.tenant_slot(call.auth, target))
-    except RateLimitedError as e:
+    except (RateLimitedError, admission.ServerBusyError) as e:
         wait = int(e.extra.get("retry_after_s") or 1)
         raise _refuse(
             op,
@@ -944,6 +956,7 @@ async def _run_handler(op: Operation, payload: Any, call: _HttpCall) -> tuple[An
     except LoomServerError as le:
         le = await gates.handler_refusal(op, le, call.auth, transport="http")
         elapsed_ms = request_work.ms_since(began)
+        log_server_refusal(log, op.name, identity["namespace"], request_id, le, elapsed_ms)
         _emit_event(
             op,
             request_id,
@@ -1039,11 +1052,13 @@ async def _finish_success(
         # they cannot be committed.
         await read_receipts.flush_deferred(fitted.payload, dropped=fitted.dropped, kept=fitted.kept)
     except (ReplyBudgetTooSmallError, ReceiptsUnavailable) as refused:
+        refused_ms = elapsed_ms + read_receipts.held_commit_ms()
+        log_server_refusal(log, op.name, identity["namespace"], request_id, refused, refused_ms)
         _emit_event(
             op,
             request_id,
             raw_body,
-            elapsed_ms + read_receipts.held_commit_ms(),
+            refused_ms,
             success=False,
             error_code=refused.code,
             error=refused,
@@ -1165,13 +1180,14 @@ async def _handled_within_budget(
 def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any]]:
     async def endpoint(request: Request, response: Response) -> Any:
         # The phases run in this order and each refusal raises its own HTTP
-        # error: token, body parse, early rate charge and the org's in-flight slot,
-        # session protection, body checks, validation, audience, authorization, namespace rate
-        # tier, what an admitted call leaves, read scope and policy, idempotency replay,
-        # then the handler. Nothing after a gate runs when it refuses; a replay is served
-        # only to an admitted caller who holds each role its stored answer records, and
-        # that of a call by a row's id only to one who also holds the op's role on the
-        # namespace it records.
+        # error: token, body parse, early rate charge and an org token's in-flight slot,
+        # session protection, body checks, single-user identity, branch and private-save
+        # addressing, validation, `@me`, audience, authorization, the slot of a token that
+        # names no org, namespace rate tier, the bot's daily cost, what an admitted call
+        # leaves, read scope and policy, idempotency replay, then the handler. Nothing
+        # after a gate runs when it refuses; a replay is served only to an admitted caller
+        # who holds each role its stored answer records, and that of a call by a row's id
+        # only to one who also holds the op's role on the namespace it records.
         call = _HttpCall(request_id=_begin_request(op, request, response))
         request_id = call.request_id
 

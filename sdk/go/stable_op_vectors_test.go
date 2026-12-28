@@ -61,15 +61,18 @@ func roundTrip[T any](t *testing.T, raw []byte, what string) {
 	}
 }
 
-func typedRoundTrip[In, Out any]() func(*testing.T, []byte, []byte, string) {
-	return func(t *testing.T, request, response []byte, what string) {
-		roundTrip[In](t, request, what)
-		roundTrip[Out](t, response, what+" answer")
-	}
+// opTypes round-trips an op's requests through its input type and its answer through its
+// output type.
+type opTypes struct {
+	request, response func(*testing.T, []byte, string)
+}
+
+func typedRoundTrip[In, Out any]() opTypes {
+	return opTypes{request: roundTrip[In], response: roundTrip[Out]}
 }
 
 // The ops this test has types for; a vector of any other op fails.
-var stableOpTypes = map[string]func(*testing.T, []byte, []byte, string){
+var stableOpTypes = map[string]opTypes{
 	"assistant.ask":             typedRoundTrip[AssistantAskInput, AssistantAskOutput](),
 	"assistant.feedback.submit": typedRoundTrip[AssistantFeedbackSubmitInput, AssistantFeedbackSubmitOutput](),
 	"delegation.consent_link":   typedRoundTrip[DelegationConsentLinkInput, DelegationConsentLinkOutput](),
@@ -112,6 +115,8 @@ func TestStableOpVectors(t *testing.T) {
 	}
 	for _, vector := range file.Ops {
 		t.Run(vector.Op, func(t *testing.T) {
+			types := stableOpTypes[vector.Op]
+			types.response(t, vector.Response, vector.Op+" answer")
 			for _, request := range vector.Requests {
 				// The identity a client sends beside the body, as far as the op takes it.
 				body := maps.Clone(vector.Identity)
@@ -120,7 +125,7 @@ func TestStableOpVectors(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				stableOpTypes[vector.Op](t, encoded, vector.Response, vector.Op+" "+request.Field)
+				types.request(t, encoded, vector.Op+" "+request.Field)
 			}
 		})
 	}

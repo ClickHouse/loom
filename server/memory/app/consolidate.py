@@ -35,6 +35,7 @@ from server.core.errors import (
 )
 from server.core.hashing import hash_text, sha256_value
 from server.core.naming import named
+from server.core.per_item_scope import Rows
 from server.embedding.documents import document_vector
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_admin import (
@@ -112,7 +113,7 @@ _MEMBER_VALUE_CHARS = 600
 
 
 def _consolidation_compatible(row: Mapping[str, Any], seed: Mapping[str, Any]) -> bool:
-    """Whether two candidate memories may be consolidated into one cluster.
+    """Whether two candidate memories agree on type and polarity.
 
     Guards applied before the cosine/entity-overlap test: same memory_type, and
     same polarity — a suppression/negative memory must never merge into a positive
@@ -537,9 +538,10 @@ async def candidates(
     or those of `ids`, read by `keys`, the keys those ids are stored under. Beside them,
     how many more it leaves because only a person may change them (`_left_out`).
     `age_cutoff` is naive UTC. A preview serves the members' text and a merge writes it into
-    its summary, so only the rows the request's label scope admits are read; the active
-    records that keep a decision out of a merge are read by the namespace's names, every
-    one of them."""
+    its summary, so only the rows the request's label scope admits are read, and no row
+    whose label carries items, nor counted as left: a summary's label does not carry them,
+    so their text would reach readers an item's list refuses. The active records that keep
+    a decision out of a merge are read by the namespace's names, every one of them."""
     asked_keys = sorted(set(keys))
     params: dict[str, Any] = {
         "org": identity.org,
@@ -557,13 +559,14 @@ async def candidates(
         "guarded": int(bool(await protection_gate.of(identity.org, identity.namespace, ch=ch))),
     }
     label = await label_scope.scope(identity.org, [identity.namespace])
-    sql = label_scope.fill(_CONSOLIDATION_CANDIDATES_SQL, label, params)
+    sql = label_scope.fill(_CONSOLIDATION_CANDIDATES_SQL, label, params, per_item=Rows.NONE)
     rows = await ch.query_all(sql, params=params)
     left = 0
     if params["guarded"]:
-        left = await _left_out(
-            ch, label_scope.fill(_CONSOLIDATION_PROTECTED_SQL, label, params), params
+        protected = label_scope.fill(
+            _CONSOLIDATION_PROTECTED_SQL, label, params, per_item=Rows.NONE
         )
+        left = await _left_out(ch, protected, params)
     # A row whose value reads as high, whatever its label (unset after copy_to or an import,
     # or `low` from its writer), never goes into the merge prompt, which is sent to the LLM.
     rows = [r for r in rows if not value_reads_high(r.get("value"))]
@@ -657,21 +660,64 @@ def _entities_of(row: Mapping[str, Any], names: identity.EntityIdentity | None) 
     return {names.display(n) for n in written if not names.hidden(n)}
 
 
+class _MergeScope(NamedTuple):
+    files: frozenset[str]
+    repos: frozenset[str]
+
+    def fits(self, scopes: set[_MergeScope]) -> bool:
+        """An unscoped seed can match two rows that cannot merge with each other."""
+        if self in scopes:
+            return True
+        for other in scopes:
+            if self.files and other.files and self.files.isdisjoint(other.files):
+                return False
+            if self.repos and other.repos and self.repos.isdisjoint(other.repos):
+                return False
+        return True
+
+
+def _merge_scope(row: Mapping[str, Any]) -> _MergeScope:
+    tags = row.get("tags") or ()
+    return _MergeScope(
+        frozenset(row.get("files") or ()),
+        frozenset(tag for tag in tags if tag.startswith(fact_scope.REPO_PREFIX)),
+    )
+
+
+def _compatible_cluster(
+    rows: list[dict[str, Any]], *, stored: Mapping[str, Any] | None = None
+) -> bool:
+    """Check the current scopes of a preview without rerunning similarity scoring."""
+    # A retry cannot add a member's new files or repositories to an existing summary.
+    covered = _merge_scope(stored) if stored is not None else None
+    scopes: set[_MergeScope] = set()
+    for row in rows:
+        scope = _merge_scope(row)
+        if covered is not None and (
+            not scope.files <= covered.files or not scope.repos <= covered.repos
+        ):
+            return False
+        if not _consolidation_compatible(row, stored or rows[0]) or not scope.fits(scopes):
+            return False
+        scopes.add(scope)
+    return True
+
+
 def _cluster_rows(
     rows: list[dict[str, Any]],
     threshold: float,
     names: identity.EntityIdentity | None = None,
 ) -> list[list[dict[str, Any]]]:
     """Greedy single-link agglomeration: each row joins the first cluster whose
-    seed it's close to, else starts a new singleton. Entity overlap is read through
-    the namespace's identity `names`."""
-    clusters: list[list[dict[str, Any]]] = []
+    seed it's close to and whose scopes it fits, else starts a new singleton.
+    Entity overlap is read through the namespace's identity `names`."""
+    clusters: list[tuple[list[dict[str, Any]], set[_MergeScope]]] = []
     for row in rows:
+        scope = _merge_scope(row)
         row_entities = _entities_of(row, names)
-        merged_into = False
-        for cluster in clusters:
+        for cluster, scopes in clusters:
             seed = cluster[0]
-            if not _consolidation_compatible(row, seed):
+            if not _consolidation_compatible(row, seed) or not scope.fits(scopes):
                 continue
             seed_entities = _entities_of(seed, names)
             # Require entity overlap OR very-high similarity, so memories that
@@ -680,12 +726,12 @@ def _cluster_rows(
             if sim >= threshold and (
                 (row_entities & seed_entities) or sim >= max(threshold + 0.05, 0.92)
             ):
+                scopes.add(scope)
                 cluster.append(row)
-                merged_into = True
                 break
-        if not merged_into:
-            clusters.append([row])
-    return clusters
+        else:
+            clusters.append(([row], {scope}))
+    return [cluster for cluster, _ in clusters]
 
 
 _MERGE_SYSTEM = (
@@ -867,13 +913,12 @@ def _merged_label(cluster: list[dict[str, Any]]) -> LabelSet | None:
         raise _LabelTooWide() from e
 
 
-def _held_since(row: memory_repo.MemoryRow, read_sha: str) -> bool:
-    """Whether `row`, a head the merge read as holding `read_sha`, holds other text now,
-    is redacted (a redaction keeps the hash), is pinned or locked against a merge, or is
-    judged alone, scoped or holds a reserved tag now (a type-only or tags-only rewrite
-    keeps the hash too)."""
+def _held_since(row: memory_repo.MemoryRow, member: Mapping[str, Any]) -> bool:
+    """A member can change files or repository tags without changing its text hash.
+    Neither overwriting its key nor retiring it may discard that change."""
     return (
-        hash_text(row.content_sha256) != read_sha
+        hash_text(row.content_sha256) != hash_text(member.get("content_sha256"))
+        or _merge_scope({"files": row.files, "tags": row.tags}) != _merge_scope(member)
         or row.redacted_at is not None
         or bool(row.pinned)
         or refuses_cross_key_retirement(row)
@@ -933,7 +978,7 @@ async def _summary_target(
             head is None
             or head.tombstoned_at is not None
             or str(head.memory_id) != str(over["memory_id"])
-            or _held_since(head, hash_text(over.get("content_sha256")))
+            or _held_since(head, over)
         ):
             raise _HeldSince(key)
         if any(
@@ -1183,10 +1228,8 @@ async def _retire_merged(
         # Each row is retired under the name it is stored under.
         by_name.setdefault(str(r["namespace"]), []).append(str(r["memory_id"]))
 
-    # Each above the head it reads, as a delete's tombstone, and only while that head holds
-    # the text the merge read, unpinned and unlocked: a value written, a pin or a lock since
-    # is not the merge's to undo. Its vector retire carries the tombstone's version.
-    merged = {str(r["memory_id"]): hash_text(r.get("content_sha256")) for r in cluster}
+    # Compare each fresh head with the member the merge checked, even on a retry.
+    merged = {str(r["memory_id"]): r for r in merged_rows}
 
     versions: dict[str, int] = {}
     held_ids: set[str] = set()  # a row deleted since is not held: it is gone
@@ -1300,13 +1343,15 @@ async def _left_alone(
     ran_at: datetime,
 ) -> bool:
     """Whether a required regression suite covers a key of `cluster`, which is then left
-    as it is before the model is asked, in a dry run too: counted, recorded in the drop
-    ledger and, outside a dry run, as a `skipped` run that names the covered key."""
+    as it is before the model is asked, in a dry run too: counted and, outside a dry run,
+    recorded in the drop ledger and as a `skipped` run that names the covered key."""
     keys = [str(r["memory_key"]) for r in cluster]
     covered = next((k for k in keys if cover.covers(k)), None)
     if covered is None:
         return False
     out.clusters_checks_required += 1
+    if input.dry_run:
+        return True
     record_drop(
         input.org,
         input.namespace,
@@ -1315,24 +1360,23 @@ async def _left_alone(
         item=",".join(keys),
         n=len(cluster),
     )
-    if not input.dry_run:
-        await _record_consolidation_run(
-            ch,
-            input,
-            merged_keys=keys,
-            cluster_size=len(cluster),
-            cluster_cohesion=_cluster_cohesion(cluster, _cos),
-            output_memory_key="",
-            memory_type=cluster[-1].get("memory_type", "semantic"),
-            llm=None,  # no model was asked
-            llm_result=None,
-            duration_ms=0,
-            status="skipped",
-            failure_reason=f"{_CHECKS_REQUIRED}{covered}",
-            source_memory_ids=[],
-            output_memory_id=None,
-            ran_at=ran_at,
-        )
+    await _record_consolidation_run(
+        ch,
+        input,
+        merged_keys=keys,
+        cluster_size=len(cluster),
+        cluster_cohesion=_cluster_cohesion(cluster, _cos),
+        output_memory_key="",
+        memory_type=cluster[-1].get("memory_type", "semantic"),
+        llm=None,  # no model was asked
+        llm_result=None,
+        duration_ms=0,
+        status="skipped",
+        failure_reason=f"{_CHECKS_REQUIRED}{covered}",
+        source_memory_ids=[],
+        output_memory_id=None,
+        ran_at=ran_at,
+    )
     return True
 
 
@@ -1357,8 +1401,8 @@ async def handle_memory_consolidate(
     Fetch active memories under identity (age >= min_age_seconds), cluster by
     cosine similarity + entity overlap, ask the LLM to merge each cluster of >= 2
     into a canonical key/value, then write the canonical row over its key's head and
-    tombstone the merged-from keys. `dry_run=True` skips the write step. 409 LLM_DISABLED
-    under LOOM_LLM_PROVIDER=none, before any read.
+    tombstone the merged-from keys. `dry_run=True` writes no memory, run or drop row.
+    409 LLM_DISABLED under LOOM_LLM_PROVIDER=none, before any read.
     """
     from server.core.ch import get_client
     from server.embedding import get_embedder
@@ -1437,19 +1481,19 @@ async def handle_memory_consolidate(
                 tokens_out += llm_result.tokens_out
 
             async def _failed(*, reason: str, drop: str) -> None:
-                # Recorded like a written merge, so the Admin UI and the drop ledger see
-                # every cluster examined. The run's status is `failed` whatever the cause:
-                # the ledger's column lists no other for one, and `reason` names it.
+                # A merging call records it like a written merge, so the Admin UI and the drop
+                # ledger see each cluster it examined; a dry run, which loses nothing, counts
+                # it alone. The run's status is `failed` whatever the cause; `reason` names it.
                 out.clusters_failed += 1
-                record_drop(
-                    input.org,
-                    input.namespace,
-                    "consolidate.merge",
-                    drop,
-                    item=",".join(merged_keys),
-                    n=len(cluster),
-                )
                 if not input.dry_run:
+                    record_drop(
+                        input.org,
+                        input.namespace,
+                        "consolidate.merge",
+                        drop,
+                        item=",".join(merged_keys),
+                        n=len(cluster),
+                    )
                     await _record_consolidation_run(
                         ch,
                         input,

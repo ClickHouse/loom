@@ -10,20 +10,34 @@ leaves out a document, and no refusal counts one. A search compiles them once, b
 any leg reads, and refuses past a bound rather than filter part of what it names: past
 `knowledge_links_traverse_max_nodes` links of the item or candidates holding one, or
 past the candidates one `not_linked` reads, it answers 422 with the narrowing to send.
+The candidates are the documents of the namespaces searched and the mirrored copies a
+search shows the reader: a mirror's copies are read apart, each page checked as it is
+read (`item_links_read.visible`), and the bound counts the copies the check keeps.
 When the finding records cannot be read, a link with a finding at an end or owned by one
 counts for neither filter, and `degraded` names `knowledge: finding_records_unread`. A
+link with a mined decision at an end counts only where the decision resolves for the
+reader (`decision_ends.resolve`, as a links read shows it); when the decisions cannot be
+read it counts for neither filter, and `degraded` names `knowledge: decisions_unread`. A
 copy of a source past the withhold bound (`copy_freshness`) is no candidate, as no leg
 reads it; one whose stamps could not be read is, as a leg that reads them later may serve
 it. A later page of the search reads the links of the documents it serves again alone.
+The filters read mirrored copies under the plan of their own links read
+(`item_links_read.scope_for`), and a `linked_to` item in a namespace outside it under a
+second one. The terms carry those plans, and every search run that takes the terms
+continues them before its first read (`ReadPlan.follow`).
 """
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass
-from typing import Any, Final, Literal
+from dataclasses import dataclass, field, replace
+from itertools import batched
+from typing import TYPE_CHECKING, Any, Final, Literal
 
-from server.core.ch import caller_shaped, plain_reads, query_tag
+from server.core import pg
+from server.core.ch import caller_shaped, class_timeout_s, plain_reads, query_tag
+from server.core.diagnostics import private_work
 from server.core.errors import ValidationError
 from server.core.instances import fleet_at_cached
 from server.core.tag_sql import exact_tag_filter
@@ -39,8 +53,12 @@ from server.knowledge.domain.addresses import canonical, strip_mirror
 from server.knowledge.domain.date_range import date_filters
 from server.knowledge.domain.item_links import LINK_STORE_MIGRATION, AuthorityTerms
 from server.knowledge.domain.source_links import document_addresses
+from server.knowledge.domain.sources import source_id_tag
 from server.knowledge.store import item_links as store
 from server.settings import LINK_NODES_MAX_SETTING, settings
+
+if TYPE_CHECKING:
+    from server.knowledge.app.source_access import ReadPlan
 
 # not a setting: candidates read per page
 WITNESS_CANDIDATES: Final = 1_000
@@ -63,6 +81,9 @@ class LinkFilterTerms:
     linked: tuple[Address, ...] | None = None
     # `not_linked`: the candidates holding a visible link; () leaves none out.
     unlinked: tuple[Address, ...] = ()
+    # The plans the filters read mirrored copies under, which a search that takes the
+    # terms continues (`ReadPlan.follow`); no part of the terms' value.
+    plans: tuple[ReadPlan, ...] = field(default=(), compare=False, repr=False)
 
     def __deepcopy__(self, memo: dict[int, object]) -> LinkFilterTerms:
         # Immutable: a deep copy of the input it rides on shares it rather than copying
@@ -107,17 +128,18 @@ async def compile_link_filters(
         if not namespaces or not await fleet_at_cached(LINK_STORE_MIGRATION):
             return LinkFilterTerms(None if lt is None else ())
         scope = await item_links_read.scope_for(input.org, input.namespace, also=namespaces)
+        plans = [scope.plan]
         limit = settings.knowledge_links_traverse_max_nodes
         linked = None
         if lt is not None:
-            linked = await _linked_to(input, scope, lt, lt_pairs, skip, limit)
+            linked = await _linked_to(input, scope, lt, lt_pairs, skip, limit, plans)
         unlinked: tuple[Address, ...] = ()
         if nl is not None and among is not None:
             unlinked = await _holding_among(scope, nl, nl_pairs, skip, among)
         elif nl is not None:
             candidates = _candidates(input, scope, namespaces, selection)
             unlinked = await _not_linked(scope, nl, nl_pairs, skip, candidates, limit)
-    return LinkFilterTerms(linked, unlinked)
+    return LinkFilterTerms(linked, unlinked, tuple(plans))
 
 
 def _pairs(
@@ -172,17 +194,20 @@ async def _linked_to(
     pairs: Sequence[tuple[str, str]],
     skip: Sequence[str],
     limit: int,
+    plans: list[ReadPlan],
 ) -> tuple[Address, ...]:
     """The live documents the visible links of the item at `lt.address` reach, none
     stored under a relation `skip` names, each the copy the read resolved its end to. The
     item's namespace widens `scope` for this read alone, so the links `not_linked` counts
-    do not depend on it. More than `limit` links refuse; an entity end is no document."""
+    do not depend on it, and the plan of the widened scope joins `plans`. More than
+    `limit` links refuse; an entity end is no document."""
     at = await _item_namespace(input, lt)
     if at is None:
         return ()
     if at not in scope.namespaces:
         also = {*scope.namespaces, at}
         scope = await item_links_read.scope_for(scope.org, input.namespace, also=also)
+        plans.append(scope.plan)
     forms = [(at, form) for form in document_addresses(lt.address)]
     seeds, _ = await item_links_read.seed_refs(scope, forms)
     if not seeds:
@@ -216,17 +241,35 @@ def _candidates(
     scope: LinkScope,
     namespaces: Sequence[str],
     selection: SourceSelection | None,
-) -> store.CandidateFilter:
-    """The documents `input`'s legs may read, a superset: those of `namespaces` and of
-    the mirrors that hold copies of sources registered there, under the filters a
-    document row answers as its chunks do, its date bounds as the legs read them."""
-    mirrors = {m for (m, _), registered in scope.plan.sources.items() if registered in namespaces}
-    return store.CandidateFilter(
-        namespaces=tuple(sorted({*namespaces, *mirrors})),
+) -> tuple[store.CandidateFilter, store.CandidateFilter | None]:
+    """The documents `input`'s legs may read, a superset, as the two reads of
+    `_not_linked`, both under the filters a document row answers as its chunks do, its
+    date bounds as the legs read them: those of `namespaces`, and the copies in the
+    mirrors of the sources registered there that the reader's plan binds and the source
+    filter keeps, None when it keeps none. The read of mirrors takes those sources'
+    `source-id:` tags and, outside the Postgres authority, the stored keys that may admit
+    the reader, as a mirror's discovery statements take them."""
+    searched = store.CandidateFilter(
+        namespaces=tuple(sorted(set(namespaces))),
         source_homes=selection.homes if selection is not None else (),
         tags=exact_tag_filter(input.tags, every=input.tags_every, exclude=input.exclude_tags),
         uri_prefixes=tuple(input.uri_prefix),
         **date_filters(input),
+    )
+    bound = {
+        (mirror, source_id_tag(sid))
+        for (mirror, sid), registered in scope.plan.sources.items()
+        if registered in namespaces
+    }
+    if selection is not None:
+        bound &= set(selection.homes)  # a mirrored source's home is its mirror and that tag
+    if not bound:
+        return searched, None
+    return searched, replace(
+        searched,
+        namespaces=tuple(sorted({mirror for mirror, _ in bound})),
+        source_tags=tuple(sorted({tag for _, tag in bound})),
+        access_keys=None if pg.enabled() else tuple(scope.plan.discovery_keys()),
     )
 
 
@@ -235,29 +278,44 @@ async def _not_linked(
     nl: NotLinked,
     pairs: Sequence[tuple[str, str]],
     skip: Sequence[str],
-    candidates: store.CandidateFilter,
+    candidates: tuple[store.CandidateFilter, store.CandidateFilter | None],
     limit: int,
 ) -> tuple[Address, ...]:
-    """The candidates the reader may read that hold a visible link of `pairs`, none
-    stored under a relation `skip` names. Every candidate is read before any link, so a
-    search past the candidates one filter reads refuses at the cost of those reads alone;
-    their links are read a page of whole candidates at a time, and more than `limit`
-    candidates holding one refuse rather than leave out part of them. When the finding
-    records cannot be read, a link with a finding at an end or owned by one counts for
-    neither filter (`findings.resolve_records`)."""
+    """The candidates the reader is shown that hold a visible link of `pairs`, none
+    stored under a relation `skip` names. Every candidate is read before any link, in two
+    reads: the documents of the namespaces searched (`_candidate_pages`), then the
+    mirrored copies a search shows the reader (`_shown_copies`), so a search past the
+    candidates one filter reads refuses at the cost of those reads alone. Their links are
+    read a page of whole candidates at a time, and more than `limit` candidates holding
+    one refuse rather than leave out part of them. When the finding records cannot be
+    read, a link with a finding at an end or owned by one counts for neither filter
+    (`findings.resolve_records`), nor, when the decisions cannot be read, one with a
+    decision at an end (`decision_ends.resolve`)."""
+    searched, mirrors = candidates
     terms = item_links_read.authority_terms(scope, nl.authority)
-    held = await copy_freshness.withheld(scope.org, candidates.namespaces)
+    read = {*searched.namespaces, *(mirrors.namespaces if mirrors is not None else ())}
+    held = await copy_freshness.withheld(scope.org, tuple(sorted(read)))
+    exclude = held.past_bound_only().sql
+    pages = await _candidate_pages(scope.org, searched, exclude)
+    room = WITNESS_PAGES_MAX * WITNESS_CANDIDATES - sum(len(rows) for rows in pages)
+    copies = await _shown_copies(scope, mirrors, exclude, room)
     holding: set[Address] = set()
-    for rows in await _candidate_pages(scope.org, candidates, held.past_bound_only().sql):
+    for rows in pages:
         holding |= await _holding(scope, rows, pairs, skip, terms, nl.direction)
         if len(holding) > limit:
-            raise _past_nodes(
-                "not_linked",
-                "more documents hold such a link",
-                f"narrow the search by {NARROW}",
-                limit,
-            )
+            raise _past_holders(limit)
+    # The copies are those their check kept: their links are read with no second check.
+    for part in batched(copies, WITNESS_CANDIDATES):
+        holding |= await _linked(scope, part, pairs, skip, terms, nl.direction)
+        if len(holding) > limit:
+            raise _past_holders(limit)
     return tuple(sorted(holding))
+
+
+def _past_holders(limit: int) -> ValidationError:
+    return _past_nodes(
+        "not_linked", "more documents hold such a link", f"narrow the search by {NARROW}", limit
+    )
 
 
 async def _holding_among(
@@ -278,9 +336,9 @@ async def _holding_among(
 async def _candidate_pages(
     org: str, candidates: store.CandidateFilter, exclude: Callable[[dict[str, Any]], str]
 ) -> list[list[dict[str, Any]]]:
-    """Every candidate of `candidates` in key order, less the copies `exclude` leaves
-    out, WITNESS_CANDIDATES a page. One past WITNESS_PAGES_MAX pages refuses, read by a
-    page of one."""
+    """Every candidate of `candidates`, the documents of the namespaces searched, in key
+    order, less the copies `exclude` leaves out, WITNESS_CANDIDATES a page. One past
+    WITNESS_PAGES_MAX pages refuses, read by a page of one."""
     pages: list[list[dict[str, Any]]] = []
     after: Address = ("", "")
     for page in range(WITNESS_PAGES_MAX + 1):
@@ -290,18 +348,82 @@ async def _candidate_pages(
                 org, candidates, after=after, n=1 if past else WITNESS_CANDIDATES, exclude=exclude
             )
         if rows and past:
-            raise ValidationError(
-                f"not_linked: the search has more than {WITNESS_PAGES_MAX * WITNESS_CANDIDATES} "
-                f"candidate documents, more than one filter reads; narrow it by {NARROW}",
-                reason="link_filter_candidates",
-                field="not_linked",
-            )
+            raise _past_candidates()
         if rows:
             pages.append(rows)
         if len(rows) < WITNESS_CANDIDATES:
             break
-        after = (str(rows[-1]["namespace"]), str(rows[-1]["source_uri"]))
+        after = _address(rows[-1])
     return pages
+
+
+def _refused(why: str) -> ValidationError:
+    """The refusal of a search whose candidates one `not_linked` does not read."""
+    return ValidationError(
+        f"not_linked: {why}; narrow it by {NARROW}",
+        reason="link_filter_candidates",
+        field="not_linked",
+    )
+
+
+def _past_candidates() -> ValidationError:
+    return _refused(
+        f"the search has more than {WITNESS_PAGES_MAX * WITNESS_CANDIDATES} candidate "
+        "documents, more than one filter reads"
+    )
+
+
+def _clock() -> float:
+    """The clock a read of mirrors is timed by."""
+    return time.monotonic()
+
+
+def _address(row: Mapping[str, Any]) -> Address:
+    return (str(row["namespace"]), str(row["source_uri"]))
+
+
+async def _shown_copies(
+    scope: LinkScope,
+    mirrors: store.CandidateFilter | None,
+    exclude: Callable[[dict[str, Any]], str],
+    room: int,
+) -> list[dict[str, Any]]:
+    """The copies of `mirrors` that search and listing show the reader, in key order,
+    less the copies `exclude` leaves out: each page of WITNESS_CANDIDATES is checked as
+    it is read (`item_links_read.visible`), and only the copies the check keeps are
+    candidates, so a copy that is absent, deleted, not readable, or readable and not
+    shown is none. The first copy kept past `room` refuses. The pages run within the
+    time one caller-shaped read may run, the statements, the checks and the wait of the
+    plan's asks together, and a page that would start past it refuses; 0 is no ceiling.
+    No copy for no mirror, nor for a plan that failed or could not be read, before the
+    read or during it: such a plan is shown no copy."""
+    plan = scope.plan
+    if mirrors is None or plan.failed or plan.unread:
+        return []
+    ceiling_s = settings.ch_caller_shaped_max_execution_s or class_timeout_s("read")
+    started = _clock()
+    kept: list[dict[str, Any]] = []
+    after: Address = ("", "")
+    while True:
+        # The statement alone runs under the caller-shaped ceilings, as the first read's, and
+        # as private work, as a mirror leg of search does.
+        with caller_shaped(narrow=NARROW), private_work():
+            rows = await store.witness_candidates(
+                scope.org, mirrors, after=after, n=WITNESS_CANDIDATES, exclude=exclude
+            )
+        shown = await item_links_read.visible(scope.org, scope, rows)
+        if plan.failed or plan.unread:
+            return []
+        kept += [row for row in rows if _address(row) in shown]
+        if len(kept) > room:
+            raise _past_candidates()
+        if len(rows) < WITNESS_CANDIDATES:
+            return kept
+        if ceiling_s > 0 and _clock() - started > ceiling_s:
+            raise _refused(
+                "the search's candidate documents take longer to read than one read may run"
+            )
+        after = _address(rows[-1])
 
 
 async def _holding(
@@ -313,14 +435,27 @@ async def _holding(
     direction: Direction,
 ) -> set[Address]:
     """The candidates of `rows` the reader may read that hold a visible link of `pairs`,
+    none stored under a relation `skip` names."""
+    readable = await item_links_read.visible(scope.org, scope, rows)
+    shown = [row for row in rows if _address(row) in readable]
+    return await _linked(scope, shown, pairs, skip, terms, direction)
+
+
+async def _linked(
+    scope: LinkScope,
+    rows: Sequence[Mapping[str, Any]],
+    pairs: Sequence[tuple[str, str]],
+    skip: Sequence[str],
+    terms: AuthorityTerms,
+    direction: Direction,
+) -> set[Address]:
+    """Those of `rows`, candidates their check kept, that hold a visible link of `pairs`,
     none stored under a relation `skip` names: each a seed of `node_links`, which stops
     it at its first."""
-    readable = await item_links_read.visible(scope.org, scope, rows)
     refs: list[SeedRef] = []
     for row in rows:
-        ns, uri = str(row["namespace"]), str(row["source_uri"])
-        if (ns, uri) in readable:
-            refs.append(SeedRef(ns, uri, strip_mirror(uri, list(row.get("tags") or ())), ns, ()))
+        ns, uri = _address(row)
+        refs.append(SeedRef(ns, uri, strip_mirror(uri, list(row.get("tags") or ())), ns, ()))
     if not refs:
         return set()
     seeds = [ref for ref in await item_links_read.with_keys(scope.org, refs) if ref.keys]

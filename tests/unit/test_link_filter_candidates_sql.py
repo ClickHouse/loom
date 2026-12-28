@@ -1,7 +1,8 @@
 """The candidate read of a `not_linked` filter, run on clickhouse-local against the real
 documents table: the live documents of its namespaces in key order past a position, under
 each filter a document row answers, a document whose source records no date passing a
-date filter, and none of the copies the request withholds."""
+date filter, none of the copies the request withholds, and, over a mirror, the copies of
+the sources it names whose stored keys may admit the reader."""
 
 from __future__ import annotations
 
@@ -16,9 +17,11 @@ from server.core import label_scope
 from server.core.label_scope import LabelScope
 from server.core.tag_sql import TagFilter
 from server.knowledge.app.copy_freshness import Withheld
+from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.source_fields import CREATED_KEY, DATE_KEY
+from server.knowledge.domain.sources import mirror_uri, source_id_tag
 from server.knowledge.store.item_links import CandidateFilter, witness_candidates
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
@@ -27,6 +30,12 @@ pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary no
 ORG = "acme"
 SOURCE = "5f0c1d2e-3a4b-4c5d-8e9f-0a1b2c3d4e5f"
 COPY = assigned_uri(SOURCE, "doc-1")
+# A mirror, under a name the table's constraint stores an access list in, and the two
+# mirrored sources whose copies it holds.
+MIRROR = "acl-" + "1" * 24
+PLANS = "11111111-1111-4111-8111-111111111111"
+OTHER = "22222222-2222-4222-8222-222222222222"
+ONE, TWO, THREE = (f"doc://made-up/{name}" for name in ("one", "two", "three"))
 
 
 def _doc(
@@ -37,14 +46,23 @@ def _doc(
     tags: Iterable[str] = (),
     version: int = 1,
     deleted: bool = False,
+    access: AccessList | None = None,
     **metadata: str,
 ) -> str:
     gone = "toDateTime('2026-05-02 00:00:00')" if deleted else "NULL"
+    access_json = to_json(access) if access is not None else ""
     return (
         "INSERT INTO loom.documents (org, namespace, source_uri, content, tags, metadata, "
-        f"version, superseded_at, ingested_at) VALUES ('{org}', '{ns}', '{uri}', 'text', "
-        f"{list(tags)!r}, '{json.dumps(metadata)}', {version}, {gone}, "
+        f"access_json, version, superseded_at, ingested_at) VALUES ('{org}', '{ns}', '{uri}', "
+        f"'text', {list(tags)!r}, '{json.dumps(metadata)}', '{access_json}', {version}, {gone}, "
         "toDateTime('2026-05-01 00:00:00'))"
+    )
+
+
+def _copy(address: str, source: str, access: AccessList) -> str:
+    """The copy of `source`'s document at `address` in the mirror, under `access`."""
+    return _doc(
+        mirror_uri(address, source), ns=MIRROR, tags=(source_id_tag(source),), access=access
     )
 
 
@@ -67,6 +85,10 @@ SETUP = [
     _doc("docs/g.md", ns="team"),
     _doc(COPY, ns="team"),
     _doc("docs/h.md", org="other"),
+    _copy(ONE, PLANS, AccessList(emails=("u1@org-a.example",))),
+    _copy(TWO, PLANS, AccessList(anyone=True)),
+    _copy(THREE, PLANS, AccessList(emails=("u2@org-a.example",))),
+    _copy(ONE, OTHER, AccessList(emails=("u1@org-a.example",))),
 ]
 
 
@@ -142,3 +164,34 @@ async def test_the_copies_the_request_withholds_are_no_candidates() -> None:
     held = Withheld(pairs=frozenset({("team", SOURCE)}))
     assert await read(team, exclude=held.sql) == [("team", "docs/g.md")]
     assert await read(team, exclude=Withheld().sql) == [("team", "docs/g.md"), ("team", COPY)]
+
+
+async def test_a_mirror_read_keeps_the_copies_of_its_sources_whose_keys_may_admit_the_reader() -> (
+    None
+):
+    """Fails when a read of a mirror keeps a copy of a source it does not name, or one
+    whose stored keys hold none of the reader's, or when a filter with neither term adds
+    one to the statement."""
+    plans, other = source_id_tag(PLANS), source_id_tag(OTHER)
+
+    def copies(*kept: tuple[str, str]) -> list[tuple[str, str]]:
+        return sorted((MIRROR, mirror_uri(address, source)) for address, source in kept)
+
+    every = copies((ONE, PLANS), (TWO, PLANS), (THREE, PLANS), (ONE, OTHER))
+    assert await read(CandidateFilter((MIRROR,))) == every
+    assert await read(CandidateFilter((MIRROR,), source_tags=(plans,))) == copies(
+        (ONE, PLANS), (TWO, PLANS), (THREE, PLANS)
+    )
+    keys = ("anyone", "e:u1@org-a.example")
+    assert await read(CandidateFilter((MIRROR,), source_tags=(plans,), access_keys=keys)) == (
+        copies((ONE, PLANS), (TWO, PLANS))
+    )
+    assert await read(CandidateFilter((MIRROR,), source_tags=(plans, other), access_keys=keys)) == (
+        copies((ONE, PLANS), (TWO, PLANS), (ONE, OTHER))
+    )
+    # no stored key of the reader: no copy, where no key term keeps every copy
+    assert await read(CandidateFilter((MIRROR,), source_tags=(plans,), access_keys=())) == []
+    # the other filters hold over a mirror as they do over a namespace searched
+    assert await read(
+        CandidateFilter((MIRROR,), source_tags=(plans,), access_keys=keys, uri_prefixes=(TWO,))
+    ) == copies((TWO, PLANS))

@@ -7,6 +7,7 @@ collapses to the latest version of each doc.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 import uuid
@@ -15,6 +16,7 @@ from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, datetime
 from typing import Any, Literal, NamedTuple, NotRequired, TypedDict, cast
 
+from clickhouse_connect.driver.exceptions import DatabaseError
 from pydantic import BaseModel, ConfigDict, Field
 
 from server.core import audit_label, ch_params, label_scope
@@ -26,6 +28,7 @@ from server.core.ch import (
     query_step_tag,
     sequential_reads,
 )
+from server.core.ch_errors import TOO_MANY_ROWS_CODE, error_code
 from server.core.errors import (
     BackendUnavailableError,
     HoldsUnreadableError,
@@ -48,12 +51,13 @@ from server.knowledge.domain.document_gate import DocumentAdmission
 from server.knowledge.domain.document_heads import TEXT_FIELDS
 from server.knowledge.domain.legal_holds import source_names_of, unreadable_message
 from server.knowledge.domain.list_order import PathBound, Position
-from server.knowledge.domain.live_chunks import live_chunk_sql
-from server.knowledge.domain.source_fields import CREATED_KEY
-from server.knowledge.domain.sources import SOURCE_TAG_PREFIX
+from server.knowledge.domain.live_chunks import has_live_chunks_sql, live_chunk_sql
+from server.knowledge.domain.source_fields import CREATED_KEY, LINK_KEY, PARTS_INLINE_KEY
+from server.knowledge.domain.sources import SOURCE_TAG_PREFIX, json_object
 from server.knowledge.store import document_parses, document_removals
 from server.knowledge.store import legal_holds as holds_store
 from server.observability.store.event_reads import MASKED_EVENTS
+from server.settings import settings
 
 log = logging.getLogger(__name__)
 
@@ -631,13 +635,21 @@ def held_addresses_sql(
 
 
 async def admitted_heads(
-    org: str, namespace: str, source_uris: list[str]
+    org: str,
+    namespace: str,
+    source_uris: list[str],
+    *,
+    columns: Sequence[str] = _HEAD_LABELS,
+    ch: _CHClient | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """`head_labels` less the heads the label condition leaves out: what a read that
-    serves a head's existence, revision or labels without its text answers from."""
+    """Each live head of `source_uris` as `get_many_by_uris` finds it (`head_columns`),
+    `columns` and the label columns, less the heads the label condition leaves out: what a
+    read that serves a head's existence, revision or labels without its text answers
+    from."""
     if not source_uris:
         return {}
-    heads = await head_labels(org, namespace, source_uris)
+    selected = (*columns, *label_scope.DEPENDENT_COLUMNS)
+    heads = await head_columns(org, namespace, source_uris, selected, deleted=False, ch=ch)
     return _admitted(heads, namespace, await label_scope.scope(org, [namespace]))
 
 
@@ -1436,6 +1448,45 @@ async def copies_under(
     ]
 
 
+class CopySet(NamedTuple):
+    """One source's live copies: the namespace they live in, the tag that marks them its
+    own, and the end its stored addresses carry past the item's address ('' for none)."""
+
+    namespace: str
+    tag: str
+    suffix: str
+
+
+async def shared_items(
+    org: str, own: CopySet, other: CopySet, *, ch: _CHClient | None = None
+) -> int:
+    """How many item addresses both copy sets hold a live copy of: one statement, which
+    reads `other`'s rows only at the stored addresses `own`'s items would have there (the
+    table key's `source_uri`), so a small set counted against a large one reads the small
+    one's share of it; the text of neither is read."""
+    row = await (ch or _default_client()).query_one(
+        "SELECT count() AS n FROM (SELECT DISTINCT source_uri FROM loom.documents FINAL "
+        "WHERE org = {org:String} AND namespace = {other_ns:String} "
+        "AND superseded_at IS NULL AND has(tags, {other_tag:String}) "
+        "AND source_uri IN (SELECT concat(address, {other_suffix:String}) FROM ("
+        "SELECT DISTINCT if(endsWith(source_uri, {own_suffix:String}), "
+        "substring(source_uri, 1, length(source_uri) - length({own_suffix:String})), "
+        "source_uri) AS address FROM loom.documents FINAL "
+        "WHERE org = {org:String} AND namespace = {own_ns:String} "
+        "AND superseded_at IS NULL AND has(tags, {own_tag:String}))))",
+        params={
+            "org": org,
+            "own_ns": own.namespace,
+            "own_tag": own.tag,
+            "own_suffix": own.suffix,
+            "other_ns": other.namespace,
+            "other_tag": other.tag,
+            "other_suffix": other.suffix,
+        },
+    )
+    return int(row["n"]) if row else 0
+
+
 class StoredFields(NamedTuple):
     """What a writer that rebuilds whole documents compares of one live document under
     an address prefix, besides its text: its address, who wrote it, the title,
@@ -1608,17 +1659,120 @@ async def _revision_rows(
     }
 
 
+class LinkScanTooLarge(Exception):
+    """The lookup of documents by their source link passed its row ceiling."""
+
+
+# The documents a link names, at most this many each: one that the head read confirms is
+# enough to resolve the link.
+LINK_CANDIDATES = 4  # not a setting: bounds one link's answer
+# `source_link` is outside the sort key, so the scan of the namespace reads it with no
+# FINAL and its link filter applies before any merge; the FINAL read is keyed by the
+# addresses the scan matched, so an older version that carried the link and a document
+# deleted since are both dropped, and it alone tests the label columns (`label_scope.fill`).
+_BY_LINK_SQL = f"""
+SELECT source_link, source_uri, version
+FROM loom.documents FINAL
+WHERE org = {{org:String}} AND /*label*/
+  AND source_uri IN (SELECT source_uri FROM loom.documents
+                     WHERE org = {{org:String}} AND /*key*/
+                       AND source_link IN {{links:Array(String)}})
+  AND superseded_at IS NULL
+  AND source_link IN {{links:Array(String)}}
+LIMIT {LINK_CANDIDATES} BY source_link
+LIMIT {{n:UInt32}}"""
+
+
+async def live_uris_by_link(
+    org: str,
+    namespace: str,
+    links: list[str],
+    *,
+    own_write: bool = False,
+    ch: _CHClient | None = None,
+) -> dict[str, list[str]]:
+    """The live documents whose current source link is one of `links`, up to
+    `LINK_CANDIDATES` addresses per link; a link no document carries is absent. Unlike
+    `source_documents.uris_by_link`, which finds superseded versions too, it reads heads
+    alone. Candidates only: a caller confirms each through `revision_heads`. The
+    namespace's own rows the request's label scope admits are read, not its shadow's, as
+    that head read reads. Raises `LinkScanTooLarge` when the statement would read more
+    than `knowledge_citation_link_rows_read` rows.
+
+    `own_write` is as in `revision_heads`: under the ClickHouse authority the statement
+    reads with sequential consistency. Under the Postgres authority it reads without, as
+    that head read does, and a document's head newer than the row the statement found
+    answers for the document's link (`_linked_at_heads`); a link only a head carries yet
+    is found once the replica that answers holds the commit that gave it."""
+    from server.core import pg
+
+    if not links:
+        return {}
+    params: dict[str, Any] = {"org": org, "links": links, "n": LINK_CANDIDATES * len(links)}
+    scope = label_scope.without_shadows(await label_scope.scope(org, [namespace]))
+    sql = label_scope.fill(_BY_LINK_SQL, scope, params)
+    authority = pg.enabled()
+    try:
+        with _first_read(own_write, postgres=authority):
+            rows = await (ch or _default_client()).query_all(
+                sql,
+                params=params,
+                settings={
+                    "max_rows_to_read": settings.knowledge_citation_link_rows_read,
+                    "read_overflow_mode": "throw",
+                },
+            )
+    except DatabaseError as e:
+        if error_code(e) == TOO_MANY_ROWS_CODE:
+            raise LinkScanTooLarge from e
+        raise
+    if authority and rows:
+        rows = await _linked_at_heads(org, namespace, rows)
+    found: dict[str, list[str]] = {}
+    for r in rows:
+        found.setdefault(str(r["source_link"]), []).append(str(r["source_uri"]))
+    return found
+
+
+# What a read that tells whether a head still carries a source link selects.
+_HEAD_LINK = ("source_uri", "version", "metadata")
+
+
+async def _linked_at_heads(
+    org: str, namespace: str, rows: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The rows of a lookup by source link whose document still carries the row's link
+    under the Postgres authority. A head newer than its row, a commit the replica that
+    answered does not hold yet, answers by its `metadata`, as the newer of the two answers
+    in `get_many_by_uris`; without one the row answers."""
+    from server.knowledge.store import pg_documents
+
+    heads = await pg_documents.heads(
+        org, namespace, [str(r["source_uri"]) for r in rows], columns=_HEAD_LINK
+    )
+
+    def current(r: dict[str, Any]) -> bool:
+        head = heads.get(str(r["source_uri"]))
+        if head is None or int(head.row["version"]) <= int(r["version"]):
+            return True
+        held = json_object(str(head.row.get("metadata") or ""))
+        return str(r["source_link"]) == held.get(LINK_KEY)
+
+    return [r for r in rows if current(r)]
+
+
 class DocumentHead(NamedTuple):
     """A document's row version, its stored `content_sha256` ('' on a row stored
     without one), the user it belongs to ('-' for the namespace's own), the revision
-    its text was last written as and whether the head is a deleted one, which only a
-    read that asks for deleted heads returns."""
+    its text was last written as, whether the head is a deleted one, which only a
+    read that asks for deleted heads returns, and the removals its row carries."""
 
     version: int
     content_sha256: str
     user_id: str
     revision: int
     deleted: bool = False
+    reach_removed: tuple[str, ...] = ()
 
 
 async def document_heads(
@@ -1657,7 +1811,12 @@ async def document_heads(
             # At one version ClickHouse's copy answers, as in `get_many_by_uris`.
             if uri not in newest or newest[uri].version < head.version:
                 newest[uri] = DocumentHead(
-                    head.version, head.content_sha256, head.user_id, head.revision, head.deleted
+                    head.version,
+                    head.content_sha256,
+                    head.user_id,
+                    head.revision,
+                    head.deleted,
+                    head.reach_removed,
                 )
         live = (u for u, head in newest.items() if not head.deleted)
         headless = _headless(own_write, live, heads)
@@ -1675,7 +1834,7 @@ async def _head_rows(
     unless `deleted`."""
     rows = await ch.query_all(
         "SELECT source_uri, version, content_sha256, user_id, revision,"
-        " superseded_at IS NOT NULL AS deleted FROM loom.documents FINAL"
+        " superseded_at IS NOT NULL AS deleted, reach_removed FROM loom.documents FINAL"
         " WHERE org = {org:String} AND namespace = {ns:String}"
         " AND source_uri IN {uris:Array(String)}"
         + ("" if deleted else " AND superseded_at IS NULL")
@@ -1689,6 +1848,7 @@ async def _head_rows(
             str(r["user_id"]),
             int(r["revision"]),
             bool(r["deleted"]),
+            tuple(str(e) for e in r["reach_removed"]),
         )
         for r in rows
     }
@@ -1705,6 +1865,44 @@ async def committed_lists(org: str, namespace: str, source_uris: list[str]) -> d
     from server.knowledge.store import pg_documents
 
     return await pg_documents.head_lists(org, namespace, source_uris)
+
+
+class CommittedList(NamedTuple):
+    """A copy's permission list (`access_json`) and the embedded parts its text holds, by
+    the ids its metadata names (`source_fields.PARTS_INLINE_KEY`; '' for none)."""
+
+    access_json: str
+    parts_inline: str
+
+
+async def committed_lists_with_parts(
+    org: str, namespace: str, source_uris: list[str]
+) -> dict[str, CommittedList]:
+    """`committed_lists`, each list with the embedded parts its head's text holds, from
+    the same read: a list refresh decides from the commit it rewrites."""
+    from server.core import pg
+
+    if not pg.enabled():
+        return {}
+    from server.knowledge.store import pg_documents
+
+    heads = await pg_documents.head_lists_with_metadata(org, namespace, source_uris)
+    return {
+        uri: CommittedList(listed, _parts_inline(metadata))
+        for uri, (listed, metadata) in heads.items()
+    }
+
+
+def _parts_inline(metadata: str) -> str:
+    """The parts a copy's `metadata` names as held inline, as ClickHouse's
+    `JSONExtractString` reads them: '' for none, a value that is not a string, or metadata
+    that is not a JSON object."""
+    try:
+        meta = json.loads(metadata or "{}")
+    except (ValueError, RecursionError):
+        return ""
+    parts = meta.get(PARTS_INLINE_KEY) if isinstance(meta, dict) else None
+    return parts if isinstance(parts, str) else ""
 
 
 async def publications_owed(
@@ -3138,13 +3336,104 @@ async def reconcile_rows(
 
 
 async def written_since(
-    org: str, version: int, *, limit: int, ch: _CHClient | None = None
+    org: str,
+    version: int,
+    *,
+    limit: int,
+    namespaces: Sequence[str] | None = None,
+    ch: _CHClient | None = None,
 ) -> list[tuple[str, str, int]]:
     """(namespace, source_uri, version) of the org's rows written past `version`, oldest
-    first, at most `limit`: candidate keys (no FINAL)."""
+    first, at most `limit`: candidate keys (no FINAL). With `namespaces`, only theirs: the
+    read covers those namespaces' ranges of the sort key alone."""
+    within = "" if namespaces is None else " AND namespace IN {nss:Array(String)}"
     rows = await (ch or _default_client()).query_all(
-        "SELECT namespace, source_uri, version FROM loom.documents"
-        " WHERE org = {org:String} AND version > {v:UInt64} ORDER BY version LIMIT {lim:UInt32}",
-        {"org": org, "v": int(version), "lim": int(limit)},
+        f"SELECT namespace, source_uri, version FROM loom.documents WHERE org = {{org:String}}"
+        f"{within} AND version > {{v:UInt64}} ORDER BY version LIMIT {{lim:UInt32}}",
+        {"org": org, "v": int(version), "lim": int(limit), "nss": sorted(set(namespaces or ()))},
     )
     return [(str(r["namespace"]), str(r["source_uri"]), int(r["version"])) for r in rows]
+
+
+class MiningHead(TypedDict):
+    """What decision mining reads of a document's newest row (`mining_heads`)."""
+
+    source_uri: str
+    version: int
+    revision: int  # the row's revision, which its turn map is keyed by
+    tags: list[str]
+    actor: str
+    author_kind: str
+    ingested_at: datetime
+    gone: bool  # the newest row is a tombstone
+    content_sha256: str  # the hash of its title and text, '' on a row stored without one
+    # Whether its chunks are live; False when the read did not ask.
+    searchable: bool
+    # From its metadata, '' when absent.
+    source_revision: str
+    text_sha256: str
+    source_item_type: str
+    ingested_format: str
+    source_kind: str
+    source_created_at: str
+    source_modified_at: str
+
+
+_MINING_META = ", ".join(
+    f"JSONExtractString(metadata, '{key}') AS {key}"
+    for key in (
+        "source_revision",
+        "text_sha256",
+        "source_item_type",
+        "ingested_format",
+        "source_kind",
+        "source_created_at",
+        "source_modified_at",
+    )
+)
+
+
+async def mining_heads(
+    org: str,
+    namespace: str,
+    uris: Sequence[str],
+    *,
+    searchable: bool = False,
+    ch: _CHClient | None = None,
+) -> list[MiningHead]:
+    """The newest row of each of `uris` in `namespace` that has one, tombstones included,
+    with what decision mining reads of it; with `searchable`, whether its chunks are live
+    (`has_live_chunks_sql`). Keyed reads of a form field's worth of addresses each."""
+    live = (
+        has_live_chunks_sql(
+            "org = {org:String} AND namespace = {ns:String} AND source_uri IN {uris:Array(String)}",
+            live_chunk_sql(namespace="ns"),
+        )
+        if searchable
+        else "0"
+    )
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        "SELECT source_uri, version, revision, tags, actor, "
+        "toString(author_kind) AS author_kind, content_sha256, "
+        f"ingested_at, superseded_at IS NOT NULL AS gone, {live} AS searchable, "
+        f"{_MINING_META} FROM loom.documents FINAL WHERE org = {{org:String}} "
+        "AND namespace = {ns:String} AND source_uri IN {uris:Array(String)}",
+        {"org": org, "ns": namespace, "uris": sorted(set(uris))},
+        "uris",
+    )
+    return [
+        cast(
+            MiningHead,
+            {
+                **r,
+                "version": int(r["version"]),
+                "revision": int(r["revision"]),
+                "tags": [str(t) for t in r["tags"]],
+                "gone": bool(r["gone"]),
+                "content_sha256": hash_text(r["content_sha256"]),
+                "searchable": bool(r["searchable"]),
+            },
+        )
+        for r in rows
+    ]

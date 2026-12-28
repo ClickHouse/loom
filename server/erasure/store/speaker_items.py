@@ -28,11 +28,24 @@ from server.memory.domain.decision_verdicts import Kept
 from server.memory.domain.lineage import MemoryKey
 
 TABLE = "loom.speaker_erasure_items"
-# A saga's lists: documents rewritten, deleted ones removed, held ones, decision keys, kept
-# titles, documents whose head no longer held the person (`erased`: every version below it
-# purged, a deleted head removed for good; `already_removed`: no copy held their words),
-# and the keys of the decisions quoting the person outside the erasure's reach, which stay
-# and the receipt counts (`decision_outside`).
+# A person saga's decision items, each recorded before the writes it guards.
+# `decision_found`: each decision found through its sources or its stored people fields.
+# `decision_quote` (key: the decision key, a tab, a record or proposal id): a version or
+# pending proposal that quotes the person through an item the erasure removes, as a page
+# read it or by the runs recorded of the item, so the decision is judged on all at once.
+# `decision_kept`: each kept decision the erasure changes, its value the earlier versions
+# it scrubs (record id -> the memory versions holding its text), the proposals it deletes
+# and whether its people fields lose the person's keys; a later judgement adds to it and
+# never drops an entry.
+DECISION_FOUND = "decision_found"
+DECISION_QUOTE = "decision_quote"
+DECISION_KEPT = "decision_kept"
+# A saga's lists this module names (the derived, added and outside rows name their own
+# kinds): documents rewritten, deleted ones removed, held ones, decision keys, kept titles,
+# documents whose head no longer held the person (`erased`: every version below it purged,
+# a deleted head removed for good; `already_removed`: no copy held their words), the keys
+# of the decisions quoting the person outside the erasure's reach, which stay and the
+# receipt counts (`decision_outside`), and the decision items above.
 OUTSIDE = "decision_outside"
 KINDS = (
     "document",
@@ -43,6 +56,9 @@ KINDS = (
     "erased",
     "already_removed",
     OUTSIDE,
+    DECISION_FOUND,
+    DECISION_QUOTE,
+    DECISION_KEPT,
 )
 # The preview record: one marker row per namespace the preview answered, one row per
 # document it listed, one with the keyed hashes of the person's words in each listed
@@ -80,18 +96,6 @@ PREVIEW_ADDED = "preview_added"
 # it. A confirmation stores the keys in its scope, since only the preview holds the ids
 # in clear, and no saga copies the row.
 PREVIEW_PERSON_KEYS = "preview_person_keys"
-# A person saga's decision items, each recorded before the writes it guards.
-# `decision_found`: each decision found through its sources or its stored people fields.
-# `decision_quote` (key: the decision key, a tab, a record or proposal id): a version or
-# pending proposal that quotes the person through an item the erasure removes, as a page
-# read it or by the runs recorded of the item, so the decision is judged on all at once.
-# `decision_kept`: each kept decision the erasure changes, its value the earlier versions
-# it scrubs (record id -> the memory versions holding its text), the proposals it deletes
-# and whether its people fields lose the person's keys; a later judgement adds to it and
-# never drops an entry.
-DECISION_FOUND = "decision_found"
-DECISION_QUOTE = "decision_quote"
-DECISION_KEPT = "decision_kept"
 # not a setting: rows one insert or one page read carries
 WRITE_PAGE = 1000
 # not a setting: value bytes one insert of the record carries (a document's run hashes

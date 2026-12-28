@@ -9,6 +9,12 @@ import { Agent } from "./agent.js";
 import { LoomClient } from "./client.js";
 import { NotAppliedError } from "./errors.js";
 import {
+  BATCH_THREADS,
+  EMAIL_THREAD_MEDIA_TYPE,
+  EMAIL_THREAD_PUT,
+  GZIP_ABOVE_BYTES,
+  ISSUE_THREAD_MEDIA_TYPE,
+  ISSUE_THREAD_PUT,
   OBSERVATIONS_PER_COMMIT,
   PUSH_PROFILE_DIGEST,
   type PushDocument,
@@ -120,6 +126,26 @@ function doc(id: string, revision = "r1"): PushDocument {
   return { id, title: `Page ${id}`, text: `the text of ${id}`, revision };
 }
 
+const RECORD = {
+  title: "Export fails",
+  opened_at: "2026-03-01T09:00:00Z",
+  number: "ENG-7",
+  comments: [{ created_at: "2026-03-02T10:00:00Z", body: "Reproduced." }],
+};
+
+function thread(id: string): PushDocument {
+  return { id, title: "", revision: "r1", shape: "issue_thread", thread: RECORD };
+}
+
+const EMAIL = {
+  mailbox: "help@example.com",
+  messages: [{ message_id: "<m0@example.com>", sent_at: "2026-03-01T09:00:00Z", body_text: "Monday?" }],
+};
+
+function email(id: string): PushDocument {
+  return { id, title: "", revision: "r1", shape: "email_thread", thread: EMAIL };
+}
+
 const OPTS: PushSessionOptions = { namespace: "docs", source: "pages" };
 const FULL: PushSessionOptions = { ...OPTS, full: true };
 
@@ -130,6 +156,19 @@ function refused(word: string) {
 
 function stores(fake: FakeTurn, ids: Iterable<string>, revision = "r1"): void {
   for (const id of ids) fake.copies.set(id, { revision, searchable: true });
+}
+
+// A put_batch entry the server failed, less its status.
+type FailedEntry = { error_code: string; retry_after_s?: number; category?: string; retryable?: boolean };
+
+// What a session whose one put_batch entry the server failed with `entry` rejects with.
+async function failedWith(entry: FailedEntry): Promise<unknown> {
+  const { fake, bot } = harness();
+  fake.putBatch = () => [{ status: "failed", ...entry }];
+  return PushSession.run(bot, OPTS, async (push) => {
+    await push.put(doc("a"));
+    return push.finish();
+  }).catch((e: unknown) => e);
 }
 
 describe("PushSession", () => {
@@ -324,6 +363,89 @@ describe("PushSession", () => {
     },
   );
 
+  // Fails when the PushError of an entry the server failed with a `category` reads the
+  // SDK's own class of its code or its wait instead of the entry's `category` and
+  // `retryable`.
+  it.each<{ entry: FailedEntry }>([
+    // Codes the SDK's own rule would read `internal`.
+    { entry: { error_code: "LEGAL_HOLD", category: "input", retryable: false } },
+    { entry: { error_code: "PROVIDER_REFUSED", category: "configuration", retryable: false } },
+    // The server's class wins over the wait, which alone reads `dependency`.
+    { entry: { error_code: "MODEL_CALL_DEFERRED", retry_after_s: 3, category: "capacity", retryable: true } },
+    { entry: { error_code: "PROVIDER_REFUSED", retry_after_s: 30, category: "dependency", retryable: true } },
+  ])("ends the turn with the class the server gave a failed entry ($entry)", async ({ entry }) => {
+    const err = await failedWith(entry);
+    expect(err).toBeInstanceOf(PushError);
+    expect(err).toMatchObject({
+      code: entry.error_code,
+      category: entry.category,
+      retryable: entry.retryable,
+      retryAfterS: entry.retry_after_s ?? 0,
+    });
+  });
+
+  // Fails when an entry that names a `category` and no `retryable` reads as retryable,
+  // as its wait alone would.
+  it("reads a classed entry that names no retryable as not retryable", async () => {
+    const err = await failedWith({ error_code: "MODEL_CALL_DEFERRED", retry_after_s: 3, category: "capacity" });
+    expect(err).toBeInstanceOf(PushError);
+    expect(err).toMatchObject({ category: "capacity", retryable: false, retryAfterS: 3 });
+  });
+
+  // Fails when the PushError of an entry that carries no `category` reads `dependency` for
+  // a wait that is not above 0, is retryable without one, or takes `retryable` from an
+  // entry whose `category` names none.
+  it.each<{ entry: FailedEntry; category: string; retryable: boolean }>([
+    // A server one version older sends no class: the wait decides, then the code.
+    { entry: { error_code: "PROVIDER_UNAVAILABLE", retry_after_s: 30 }, category: "dependency", retryable: true },
+    { entry: { error_code: "PROVIDER_UNAVAILABLE", retry_after_s: -5 }, category: "internal", retryable: false },
+    {
+      entry: { error_code: "MODEL_ENDPOINT_INSECURE", retry_after_s: -5 },
+      category: "configuration",
+      retryable: false,
+    },
+    { entry: { error_code: "LEGAL_HOLD" }, category: "internal", retryable: false },
+    { entry: { error_code: "CLAIM_LOST" }, category: "dependency", retryable: true },
+    // An empty category is no class, and neither is a word that names no category.
+    { entry: { error_code: "LEGAL_HOLD", category: "", retryable: true }, category: "internal", retryable: false },
+    {
+      entry: { error_code: "LEGAL_HOLD", category: "novel", retryable: true },
+      category: "internal",
+      retryable: false,
+    },
+  ])("classes a failed entry the server did not class ($entry)", async ({ entry, category, retryable }) => {
+    const err = await failedWith(entry);
+    expect(err).toBeInstanceOf(PushError);
+    expect(err).toMatchObject({ category, retryable });
+    expect((err as PushError).message.includes("after")).toBe((entry.retry_after_s ?? 0) > 0);
+  });
+
+  // Fails when a turn call the server refuses with CLAIM_LOST throws a PushError that reads
+  // as Loom's fault or as not retryable: its message says to run the session again.
+  it("ends the turn to run again when a call is refused for a lost claim", async () => {
+    const { fake, bot } = harness();
+    const detail = { code: "CLAIM_LOST", message: "the turn ended" };
+    fake.refuseCall = () => new Response(JSON.stringify({ detail }), { status: 409 });
+    const err = await PushSession.run(bot, OPTS, async (push) => {
+      await push.put(doc("a"));
+      return push.finish();
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PushError);
+    expect(err).toMatchObject({ code: "CLAIM_LOST", category: "dependency", retryable: true });
+    expect((err as PushError).message).toMatch(/run the session again$/);
+  });
+
+  // Fails when an entry the server failed with CLAIM_LOST takes the entry's class, `input`
+  // and not retryable (the class of the call, which cannot pass again), where a call
+  // refused for a lost claim is `dependency` and retryable: both messages say to run the
+  // session again.
+  it("ends the turn as a refused call does when an entry failed for a lost claim", async () => {
+    const err = await failedWith({ error_code: "CLAIM_LOST", category: "input", retryable: false });
+    expect(err).toBeInstanceOf(PushError);
+    expect(err).toMatchObject({ code: "CLAIM_LOST", category: "dependency", retryable: true });
+    expect((err as PushError).message).toMatch(/run the session again$/);
+  });
+
   it("names kept documents without sending them, and a full session retires none of them", async () => {
     const { fake, bot } = harness();
     const kept = Array.from({ length: 1000 }, (_, i) => `k${i}`);
@@ -413,6 +535,7 @@ describe("PushSession", () => {
     expect(message).toContain("a turn lasts 20 s");
     expect(message).toContain("knowledge_source_sync_max_pass_seconds");
     expect(message).toContain("keep()");
+    expect(err).toMatchObject({ category: "input", retryable: false });
     expect(fake.ops("knowledge.source.worker.commit")).toEqual([expect.objectContaining({ error: "internal" })]);
   });
 
@@ -426,6 +549,7 @@ describe("PushSession", () => {
     );
     expect(err).toBeInstanceOf(PushNotDue);
     expect((err as PushNotDue).retryAfterS).toBe(15);
+    expect(err).toMatchObject({ category: "dependency", retryable: true });
     expect(waits).toEqual([15_000, 15_000, 15_000]);
     expect(fake.ops("knowledge.source.worker.claim")).toHaveLength(4);
   });
@@ -440,6 +564,7 @@ describe("PushSession", () => {
     }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(PushError);
     expect((err as PushError).code).toBe("UNREADABLE");
+    expect(err).toMatchObject({ category: "internal", retryable: false });
     expect(fake.ops("knowledge.source.worker.stored")).toHaveLength(2);
     expect(fake.ops("knowledge.source.worker.commit").at(-1)).toMatchObject({ error: "internal" });
   });
@@ -456,7 +581,9 @@ describe("PushSession", () => {
   });
 
   // Fails when a session sleeps a wait past `maxWaitS`, or any wait for a source the claim
-  // answer says waits for a person, instead of throwing PushNotDue at once.
+  // answer says waits for a person, instead of throwing PushNotDue at once: a dependency
+  // to wait out with a wait, and the source's configuration, which only a person changes,
+  // with none.
   it.each([
     // The sync interval: the source is not one the caller may claim, or a turn runs.
     { answer: { status: "none", retry_after_s: 900 }, maxWaitS: 60, waits: [], retryAfterS: 900 },
@@ -486,12 +613,14 @@ describe("PushSession", () => {
     expect(slept).toEqual(waits);
     expect((err as PushNotDue).retryAfterS).toBe(retryAfterS);
     expect((err as PushNotDue).retryable).toBe(retryAfterS > 0);
+    expect((err as PushNotDue).category).toBe(retryAfterS > 0 ? "dependency" : "configuration");
     expect(fake.ops("knowledge.source.worker.claim")).toHaveLength(waits.length + 1);
     if ("attention" in answer) expect((err as Error).message).toContain("waits for a person: blocked (x)");
   });
 
   // The turn started with a plain request that still waited: its empty listing answers that
-  // request, so the next session's full request is the one that waits.
+  // request, so the next session's full request is the one that waits, and the error says
+  // the session can be run again.
   it("ends a turn that is not full when a full one was asked for", async () => {
     const { fake, bot } = harness();
     fake.fullTurn = false;
@@ -499,6 +628,7 @@ describe("PushSession", () => {
     const err = await PushSession.open(bot, FULL).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(PushError);
     expect((err as PushError).message).toContain("not full");
+    expect(err).toMatchObject({ code: "PUSH_FAILED", category: "dependency", retryable: true });
     const commits = fake.ops("knowledge.source.worker.commit");
     expect(commits).toEqual([expect.objectContaining({ done: true, listing: "complete", observations: [] })]);
     expect(commits[0]).not.toHaveProperty("absence_checked");
@@ -510,7 +640,7 @@ describe("PushSession", () => {
     stores(fake, ["old"]);
     const err = await PushSession.run(bot, FULL, (push) => push.finish()).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(PushError);
-    expect(err).toMatchObject({ code: "EMPTY_LISTING" });
+    expect(err).toMatchObject({ code: "EMPTY_LISTING", category: "input", retryable: false });
     expect((err as Error).message).toContain("names no document");
     expect(fake.ops("knowledge.source.worker.commit")).toEqual([
       expect.objectContaining({ done: true, listing: "partial", observations: [] }),
@@ -607,6 +737,161 @@ describe("PushSession", () => {
     expect(done.counts).toMatchObject({ listed: 2, failed: 1 });
   });
 
+  // Fails when an issue thread is sent other than as its record's JSON with sorted keys
+  // under the record's media type, or a record the server's format refuses is counted
+  // other than `invalid_format`.
+  it("sends an issue thread as its record to a server that composes it", async () => {
+    const { fake, bot } = harness();
+    fake.features = ["put_batch", "push_contract", ISSUE_THREAD_PUT];
+    fake.putBatch = (ids) => ids.map((id) => ({ status: id === "bad" ? "invalid_format" : "stored" }));
+    const result = await PushSession.run(bot, OPTS, async (push) => {
+      await push.put(thread("eng-7"));
+      await push.put({ ...thread("bad"), thread: { ...RECORD, title: "" } });
+      return push.finish();
+    });
+    const [entry] = (fake.ops("knowledge.source.worker.put_batch")[0]?.entries ?? []) as Json[];
+    expect([entry?.mime_type, entry?.title]).toEqual([ISSUE_THREAD_MEDIA_TYPE, ""]);
+    expect(entry?.payload).toBe(
+      '{"comments":[{"body":"Reproduced.","created_at":"2026-03-02T10:00:00Z"}],"number":"ENG-7",' +
+        '"opened_at":"2026-03-01T09:00:00Z","title":"Export fails"}',
+    );
+    expect([result.written, result.refused]).toEqual([1, { invalid_format: 1 }]);
+  });
+
+  // Fails when a put_batch carries more threads, issue and email ones together, than the
+  // server takes in a call, which it writes one by one, or a batch is cut before that bound
+  // by its threads.
+  it("sends a batch once it holds its bound of threads", async () => {
+    const { fake, bot } = harness();
+    fake.features = ["put_batch", "push_contract", ISSUE_THREAD_PUT, EMAIL_THREAD_PUT];
+    const result = await PushSession.run(bot, OPTS, async (push) => {
+      for (let n = 0; n <= BATCH_THREADS; n++) {
+        await push.put(n % 2 ? thread(`eng-${n}`) : email(`conv-${n}`));
+        await push.put(doc(`page-${n}`));
+      }
+      return push.finish();
+    });
+    const sizes = fake.ops("knowledge.source.worker.put_batch").map((b) => (b.entries as Json[]).length);
+    expect([sizes, result.written]).toEqual([[2 * BATCH_THREADS - 1, 3], 2 * BATCH_THREADS + 2]);
+  });
+
+  // Fails when an issue thread is sent to a server whose claim does not list
+  // `issue_thread_put`, is hashed or compressed for it, is not counted `withheld_n1`, or
+  // goes unnamed, so a full session retires its copy.
+  it("withholds an issue thread from a server that composes none", async () => {
+    const { fake, bot } = harness();
+    stores(fake, ["eng-7"]);
+    const result = await PushSession.run(bot, { ...FULL, source: "issues" }, async (push) => {
+      // A record long enough that a put of it would be sent as gzip.
+      const long = { ...thread("eng-7"), thread: { ...RECORD, body: "x".repeat(GZIP_ABOVE_BYTES) } };
+      const digest = vi.spyOn(globalThis.crypto.subtle, "digest");
+      const gzip = vi.spyOn(globalThis, "CompressionStream");
+      try {
+        await push.put(long);
+        expect([digest.mock.calls.length, gzip.mock.calls.length]).toEqual([0, 0]);
+      } finally {
+        digest.mockRestore();
+        gzip.mockRestore();
+      }
+      await push.put(doc("a"));
+      return push.finish();
+    });
+    const sent = fake.ops("knowledge.source.worker.put_batch").flatMap((b) => b.entries as Json[]);
+    expect(sent.map((e) => e.document_id)).toEqual(["a"]);
+    expect([fake.copies.has("eng-7"), result.refused]).toEqual([true, { withheld_n1: 1 }]);
+    const done = fake.ops("knowledge.source.worker.commit").at(-1) as Json;
+    expect(done.counts).toMatchObject({ listed: 2, withheld_n1: 1 });
+  });
+
+  // Fails when a thread with another shape, a text or media type of its own, or a record
+  // that is no object of JSON values is sent, or not counted refused.
+  it.each([
+    { shape: "issue" },
+    { text: "the issue" },
+    { mimeType: "text/plain" },
+    { thread: ["not", "a", "record"] },
+    { thread: { ...RECORD, score: Number.NaN } },
+    { thread: { ...RECORD, big: 1n } },
+  ])("refuses an issue thread out of its format before it is sent: %o", async (wrong) => {
+    const { fake, bot } = harness();
+    fake.features = ["put_batch", "push_contract", ISSUE_THREAD_PUT];
+    const result = await PushSession.run(bot, OPTS, async (push) => {
+      const bad = { ...thread("eng-7"), ...wrong } as unknown as PushDocument;
+      await expect(push.put(bad)).rejects.toMatchObject({ category: "input" });
+      return push.finish();
+    });
+    expect(fake.ops("knowledge.source.worker.put_batch")).toEqual([]);
+    expect(result.refused).toEqual({ validation_failed: 1 });
+  });
+
+  // Fails when an email thread is sent other than as its record's JSON with sorted keys
+  // under its media type, or a thread the server refuses for its mailbox is counted other
+  // than `mailbox_refused`, in the result and in the commit's counts.
+  it("sends an email thread as its record and counts a refused mailbox", async () => {
+    const { fake, bot } = harness();
+    fake.features = ["put_batch", "push_contract", EMAIL_THREAD_PUT];
+    fake.putBatch = (ids) =>
+      ids.map((id) =>
+        id === "other" ? { status: "mailbox_refused", reason: "mailbox_unnamed" } : { status: "stored" },
+      );
+    const result = await PushSession.run(bot, { ...OPTS, source: "mail" }, async (push) => {
+      await push.put(email("conv-1"));
+      await push.put({ ...email("other"), thread: { ...EMAIL, mailbox: "x@example.com" } });
+      return push.finish();
+    });
+    const [entry] = (fake.ops("knowledge.source.worker.put_batch")[0]?.entries ?? []) as Json[];
+    expect([entry?.mime_type, entry?.title]).toEqual([EMAIL_THREAD_MEDIA_TYPE, ""]);
+    expect(entry?.payload).toBe(
+      '{"mailbox":"help@example.com","messages":[{"body_text":"Monday?",' +
+        '"message_id":"<m0@example.com>","sent_at":"2026-03-01T09:00:00Z"}]}',
+    );
+    expect([result.written, result.refused]).toEqual([1, { mailbox_refused: 1 }]);
+    const done = fake.ops("knowledge.source.worker.commit").at(-1) as Json;
+    expect(done.counts).toMatchObject({ mailbox_refused: 1 });
+  });
+
+  // Fails when an email thread is sent to a server whose claim lists `issue_thread_put`
+  // but not `email_thread_put`, or is not counted `withheld_n1`.
+  it("withholds an email thread from a server that composes issue threads alone", async () => {
+    const { fake, bot } = harness();
+    fake.features = ["put_batch", "push_contract", ISSUE_THREAD_PUT];
+    const result = await PushSession.run(bot, { ...OPTS, source: "mail" }, async (push) => {
+      await push.put(email("conv-1"));
+      await push.put(thread("eng-7"));
+      return push.finish();
+    });
+    const sent = fake.ops("knowledge.source.worker.put_batch").flatMap((b) => b.entries as Json[]);
+    expect(sent.map((e) => e.document_id)).toEqual(["eng-7"]);
+    expect(result.refused).toEqual({ withheld_n1: 1 });
+  });
+
+  // Fails when a session of a mail source, which asks no directory about a mailbox, reports
+  // none of the mailboxes its claim names, states a type or a credential's reach for one,
+  // reports them before its last commit, or sends the evidence to a server that does not
+  // read mail sources.
+  it.each([true, false])("reports each mailbox with no type or reach on its last commit (%s)", async (reads) => {
+    const { fake, bot } = harness();
+    fake.features = ["put_batch", "push_contract", EMAIL_THREAD_PUT, ...(reads ? ["mail_sources"] : [])];
+    fake.source = {
+      mailboxes: [
+        { address: "help@example.com", withheld: "" },
+        { address: "sales@example.com", withheld: "mailbox_pending" },
+      ],
+    };
+    await PushSession.run(bot, { ...OPTS, source: "mail" }, async (push) => {
+      await push.put(email("conv-1"));
+      return push.finish();
+    });
+    const commits = fake.ops("knowledge.source.worker.commit");
+    const last = commits.at(-1) as Json;
+    expect(commits.slice(0, -1).some((c) => "mailbox_evidence" in c)).toBe(false);
+    if (reads) {
+      expect(last.mailbox_evidence).toEqual([{ address: "help@example.com" }, { address: "sales@example.com" }]);
+    } else {
+      expect("mailbox_evidence" in last).toBe(false);
+    }
+  });
+
   it("sends a long text as base64 of gzip, and the optional fields under their wire names", async () => {
     const { fake, bot } = harness();
     const text = "x".repeat(70 * 1024);
@@ -638,13 +923,55 @@ describe("PushSession", () => {
 describe("PushError", () => {
   it("carries what its options name, and PUSH_FAILED with no wait, documents or request id by default", () => {
     const opts: PushErrorOptions = { code: "PROVIDER_UNAVAILABLE", retryAfterS: 30, documents: 3, requestId: "req-1" };
-    expect(new PushError("the provider is down", opts)).toMatchObject({ ...opts, retryable: true });
+    expect(new PushError("the provider is down", opts)).toMatchObject({
+      ...opts,
+      category: "dependency",
+      retryable: true,
+    });
+    // The default code is the SDK's for a turn to run again.
     expect(new PushError("stopped")).toMatchObject({
       code: "PUSH_FAILED",
       retryAfterS: 0,
       documents: 0,
       requestId: "",
-      retryable: false,
+      category: "dependency",
+      retryable: true,
     });
+  });
+
+  // Fails when a PushError reads `dependency` for a wait that is not above 0, or `internal`,
+  // Loom's fault, for a code the SDK raises itself.
+  it.each([
+    { err: new PushError("no document", { code: "EMPTY_LISTING" }), category: "input", retryable: false },
+    { err: new PushTurnExpired("no time"), category: "input", retryable: false },
+    { err: new PushNotDue("waits for a person"), category: "configuration", retryable: false },
+    { err: new PushNotDue("a turn runs", { retryAfterS: 15 }), category: "dependency", retryable: true },
+    { err: new PushError("the turn ended", { code: "CLAIM_LOST" }), category: "dependency", retryable: true },
+    { err: new PushError("not full"), category: "dependency", retryable: true },
+    { err: new PushError("no answer", { code: "UNREADABLE" }), category: "internal", retryable: false },
+    // A code the SDK never resends keeps its category; any other code is `internal`.
+    {
+      err: new PushError("plain HTTP", { code: "MODEL_ENDPOINT_INSECURE" }),
+      category: "configuration",
+      retryable: false,
+    },
+    { err: new PushError("committed", { code: "PUBLICATION_PENDING" }), category: "dependency", retryable: false },
+    { err: new PushError("held", { code: "LEGAL_HOLD" }), category: "internal", retryable: false },
+    // A wait above 0 is a dependency to wait out, whatever the code.
+    {
+      err: new PushError("no document", { code: "EMPTY_LISTING", retryAfterS: 5 }),
+      category: "dependency",
+      retryable: true,
+    },
+    { err: new PushTurnExpired("no time", { retryAfterS: 0.5 }), category: "dependency", retryable: true },
+    // A wait that is not above 0 is none.
+    {
+      err: new PushError("down", { code: "PROVIDER_UNAVAILABLE", retryAfterS: -1 }),
+      category: "internal",
+      retryable: false,
+    },
+    { err: new PushNotDue("waits for a person", { retryAfterS: -1 }), category: "configuration", retryable: false },
+  ])("classes $err.code by its wait, then its code", ({ err, category, retryable }) => {
+    expect(err).toMatchObject({ category, retryable });
   });
 });

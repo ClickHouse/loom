@@ -66,7 +66,14 @@ async def enqueue_reads(cfg: Any, prs: Sequence[MergedPR]) -> Queued:
         row = queued_row(cfg, repo_id, pr)
         hs = held.get(n, [])
         newest = max(hs, key=lambda h: (h.queued_at, h.requeue), default=None)
-        if newest is not None and newest.body_sha256 == row.body_sha256:
+        # The worker can see an edit and discard the row before a sync sees
+        # the edit. Restoring the original text must queue it again.
+        if (
+            newest is not None
+            and newest.repo_id == repo_id
+            and newest.body_sha256 == row.body_sha256
+            and not newest.replaced
+        ):
             continue
         same = [h.requeue for h in hs if h.body_sha256 == row.body_sha256]
         out.append(replace(row, requeue=max(same) + 1) if same else row)

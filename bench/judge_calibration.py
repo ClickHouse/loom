@@ -175,7 +175,8 @@ def loom_labels(
     empty for the server's default window), one per labeler and answer, paged from
     `assistant.feedback.list` without notes. Labels of automation and the judge, and
     withdrawn ones, are left out. Each stored labeler key is held only while its page is
-    read, and the pseudonyms' key only for this call."""
+    read, and the pseudonyms' key only for this call. ValueError for a page that is not a
+    labels page (an error object, a list)."""
     body: dict[str, Any] = {
         "org": org,
         "namespace": namespace,
@@ -193,18 +194,24 @@ def loom_labels(
             page = post_json(
                 client, "/v1/assistant.feedback.list", {**body, "cursor": cursor}, token=api_key
             )
-            out += [
-                HumanLabel(
-                    answer_id=item["run_id"],
-                    label=label["label"],
-                    labeler=labeler_pseudonym(key, label["labeler"]),
-                    labeler_kind=label["labeler_kind"],
-                )
-                for item in page["items"]
-                for label in item["labels"]
-                if label["labeler_kind"] == "person" and label["label"] != "retracted"
-            ]
-            cursor = page["next_cursor"]
+            try:
+                out += [
+                    HumanLabel(
+                        answer_id=item["run_id"],
+                        label=label["label"],
+                        labeler=labeler_pseudonym(key, label["labeler"]),
+                        labeler_kind=label["labeler_kind"],
+                    )
+                    for item in page["items"]
+                    for label in item["labels"]
+                    if label["labeler_kind"] == "person" and label["label"] != "retracted"
+                ]
+                cursor = page["next_cursor"]
+            except (KeyError, TypeError, AttributeError) as e:
+                raise ValueError(
+                    f"assistant.feedback.list answered a page with no labels to read "
+                    f"({type(e).__name__}: {e})"
+                ) from None
             if not cursor:
                 return out
 
@@ -854,7 +861,7 @@ def tier_label(
     return label, min(c for _, c in outcomes)
 
 
-def _tier_outcome(value: Any) -> bool:
+def _is_tier_outcome(value: Any) -> bool:
     """Whether a claim's tier outcome is a tier, an outcome and a confidence, a finite
     number or null."""
     if not isinstance(value, dict) or "confidence" not in value:
@@ -868,7 +875,7 @@ def _tier_outcome(value: Any) -> bool:
     )
 
 
-def _confidence_claim(value: Any) -> bool:
+def _is_confidence_claim(value: Any) -> bool:
     """Whether a confidence row's claim holds what `tier_label` reads: its repeat, its role
     and, when it has them, its tier outcomes."""
     if not isinstance(value, dict):
@@ -878,7 +885,7 @@ def _confidence_claim(value: Any) -> bool:
         type(value.get("repeat")) is int
         and isinstance(value.get("role"), str)
         and isinstance(outcomes, list)
-        and all(map(_tier_outcome, outcomes))
+        and all(map(_is_tier_outcome, outcomes))
     )
 
 
@@ -890,14 +897,17 @@ def read_confidences(path: Path) -> tuple[str, list[dict[str, Any]]]:
     for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
         if not line.strip():
             continue
-        row = json.loads(line)
+        try:
+            row = json.loads(line)
+        except ValueError as e:
+            raise SnapshotError(f"{path.name}:{n}: {e}") from e
         if not (
             isinstance(row, dict)
             and isinstance(row.get("answer_id"), str)
             and isinstance(row.get("repeat_labels"), list)
             and row["repeat_labels"]
             and isinstance(row.get("claims"), list)
-            and all(map(_confidence_claim, row["claims"]))
+            and all(map(_is_confidence_claim, row["claims"]))
         ):
             raise SnapshotError(
                 f"{path.name}:{n}: a row has a string answer_id, its repeat_labels and its "

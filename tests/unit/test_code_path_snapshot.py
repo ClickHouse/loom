@@ -115,6 +115,7 @@ _RECEIVER_SET = frozenset(
         "embedding_model",
         "embedding",
         "embedding_dim",
+        "declaration_digest",  # derived only from a local parse
         "embed_attempts",
         "embed_last_error",
         "embed_failed_at",

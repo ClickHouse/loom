@@ -3,20 +3,21 @@
 An `insights.query` result is named by its own `sql_digest`, and each `live.query` call
 by its own `receipt.digest`, the live plane's digest of the operation, its bound
 parameters and the whole result: the value the model read on the result and a citation
-names, never one the host computes again. A `knowledge.query` result carries no digest,
-so it alone is named by the host's digest of its op, arguments, statement, columns and
-rows, which the model is shown beside the result. A shape these rules do not cover
-gives no receipt, never an error. Pure: the app layer's charts read them
-(docs/architecture/assistant.md#charts)."""
+names, never one the host computes again. Each query or live part of a composite call is
+named by the part's own receipt digest, the one its `cite` marker gives. A
+`knowledge.query` result carries no digest, so it alone is named by the host's digest of
+its op, arguments, statement, columns and rows, which the model is shown beside the
+result. A shape these rules do not cover gives no receipt, never an error. Pure: the app
+layer's charts read them (docs/architecture/assistant.md#charts)."""
 
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, replace
 from typing import Any, Final, Literal
 
-from server.assistant.domain import live_cites
+from server.assistant.domain import composite_parts, live_cites
 from server.core.hashing import sha256_value
 from server.core.read_envelope import continues
 
@@ -74,14 +75,15 @@ def bare(digest: str) -> str:
     return _LENGTH_SUFFIX.sub("", digest.strip().lower().removeprefix("sha256:"))
 
 
-def find_receipt(receipts: Sequence[QueryReceipt], ref: str) -> QueryReceipt | None:
-    """The one receipt `ref` names: its digest whole, or a prefix of at least `REF_MIN`
-    hex digits, compared bare. None for a shorter or malformed ref, for one no receipt
-    has, and for a prefix several receipts share, which is never guessed."""
+def find_receipt(held: Mapping[str, QueryReceipt], ref: str) -> QueryReceipt | None:
+    """The one receipt of `held`, keyed by its bare digest (`bare`), that `ref` names: its
+    digest whole, or a prefix of at least `REF_MIN` hex digits, compared bare. None for a
+    shorter or malformed ref, for one no receipt has, and for a prefix several receipts
+    share, which is never guessed."""
     ref = bare(ref)
     if not _REF.fullmatch(ref):
         return None
-    found = [r for r in receipts if bare(r.digest).startswith(ref)]
+    found = [r for digest, r in held.items() if digest.startswith(ref)]
     return found[0] if len(found) == 1 else None
 
 
@@ -90,7 +92,8 @@ def query_receipts(
 ) -> tuple[QueryReceipt, ...]:
     """The receipts of one call of a query op: one for an `insights.query` result that
     carries a `sql_digest` and for a `knowledge.query` result, one per usable call of a
-    `live.query` result; () for any other op and any shape the rules do not cover."""
+    `live.query` result and per usable query or live part of its composite calls; () for
+    any other op and any shape the rules do not cover."""
     read = _READERS.get(op)
     if read is None or not isinstance(result, Mapping):
         return ()
@@ -146,8 +149,32 @@ def _knowledge(arguments: Mapping[str, Any], result: Mapping[str, Any]) -> tuple
 
 
 def _live(_arguments: Mapping[str, Any], result: Mapping[str, Any]) -> tuple[QueryReceipt, ...]:
-    found = (_live_call(call) for call in live_cites.calls(result))
+    found = [_live_call(call) for call in live_cites.calls(result)]
+    found += [
+        _composite_part(part)
+        for call in composite_parts.composite_calls(result)
+        for part in composite_parts.usable_parts(call)
+    ]
     return tuple(r for r in found if r is not None)
+
+
+def _composite_part(part: Mapping[str, Any]) -> QueryReceipt | None:
+    """A usable query or live part's receipt: its result read as the op it ran reads one
+    (`_knowledge`, `_live_call`), named by the part's own digest, a lower bound for a
+    `partial` part too; None for a part of another kind, without a digest, or of a shape
+    those rules do not cover."""
+    digest, kind, result = composite_parts.part_digest(part), part["kind"], part["result"]
+    if not digest:
+        return None
+    if kind == "query":
+        read = next(iter(_knowledge({}, result)), None)
+    elif kind == "live":
+        read = _live_call({**result, "status": part["status"], "receipt": {"digest": digest}})
+    else:
+        return None
+    if read is None:
+        return None
+    return replace(read, digest=digest, lower_bound=read.lower_bound or part["status"] == "partial")
 
 
 def _live_call(call: Mapping[str, Any]) -> QueryReceipt | None:

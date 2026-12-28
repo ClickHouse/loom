@@ -11,7 +11,7 @@ import { ListTime, Loading, SectionHeading } from "../../components/ui";
 import { mappedLines, WHY_NEEDS_NEWER, whyCauseLines } from "../../lib/codeWords";
 import { errorLine } from "../../lib/errorWords";
 import { useAbortableEffect } from "../../lib/hooks";
-import { isOpAbsentNotMissing } from "../../lib/opAbsent";
+import { isOpAbsent } from "../../lib/opAbsent";
 import { OPEN_DECISION } from "../../lib/runWords";
 import { useStore } from "../../lib/state";
 import { LinkedRuns } from "./LinkedRuns";
@@ -109,7 +109,7 @@ export function WhyPanel({ id, step, atCommit }: { id: CodeId; step: ReadingStep
         );
         if (live()) setRead({ kind: "done", why });
       } catch (error) {
-        if (live()) setRead(isOpAbsentNotMissing(error) ? { kind: "absent" } : { kind: "failed", error });
+        if (live()) setRead(isOpAbsent(error) ? { kind: "absent" } : { kind: "failed", error });
       }
     },
     [id.org, id.namespace, step.path, step.start_line, step.end_line, atCommit, tries],

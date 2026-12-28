@@ -9,6 +9,11 @@ import math
 import re
 
 _PREFIX_LABEL = re.compile(r"^prefix:(\d+):(.+)$")
+# The width of a content namespace's vectors when `content_embedding_model` names none: a
+# 1,024-dim prefix ranks within the shipping margin of the full width on five BEIR sets
+# (docs/benchmarks/results.md#document-search-at-a-1024-dimension-prefix). Not a setting:
+# the content model's label names any other width.
+CONTENT_DIMS = 1024
 
 
 def parse_prefix_label(label: str) -> tuple[int, str] | None:

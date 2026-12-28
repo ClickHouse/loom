@@ -107,6 +107,21 @@ def test_a_paragraph_deep_in_quotes_is_fitted_once_and_keeps_every_word() -> Non
     assert sum(p.text.count("freeze") for p in payloads) == 2000
 
 
+def test_a_paragraph_cut_past_four_messages_counts_no_blank_line_between_its_pieces() -> None:
+    [paragraph] = markdown.parse(SENTENCE * 950, ())
+    told: list[int] = []
+
+    def line(chars: int) -> ir.Block:
+        told.append(chars)
+        return omission(chars)
+
+    cut = split.parts([paragraph], (), blocks.LIMITS, omission=line)
+    pieces = split.expand(paragraph, blocks.LIMITS)
+    shown = sum(len(m) for m in cut.messages) - 1  # every block but the omission line
+    left = sum(len(ir.plain_blocks((p,))) for p in pieces[shown:])
+    assert cut.cut and len(pieces) - shown > 1 and told[-1] == left
+
+
 @pytest.mark.parametrize("label", ["", DOCS, "the freeze window"])
 def test_a_link_measures_at_least_its_markup(label: str) -> None:
     paragraph = ir.Paragraph((ir.Link(label, DOCS),))

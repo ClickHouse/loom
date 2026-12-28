@@ -516,10 +516,12 @@ answer within two seconds, every pooled connection busy included. `/v1/health/re
 not wait for Postgres: a replica that cannot reach it still serves the planes that do not
 use it. It answers 503 `POSTGRES_UNAVAILABLE` for memory ops, for every knowledge op that
 reads a document's current row from its head or commits one, for search and the reads that
-check heads (`knowledge.search`, `knowledge.outline`, `knowledge.synthesize`), and for the
-dataset ops, which read or commit the dataset catalog there (`knowledge.dataset_get`,
-`knowledge.dataset_approve`, `knowledge.query`). The knowledge ops that read or write
-ClickHouse alone, such as `knowledge.list` and `knowledge.dedup_resolve`, keep serving.
+check heads (`knowledge.search`, `knowledge.grep`, `knowledge.covering`,
+`knowledge.outline`, `knowledge.synthesize`; the first three whatever ClickHouse finds), and
+for the dataset ops, which read or commit the dataset catalog there
+(`knowledge.dataset_get`, `knowledge.dataset_approve`, `knowledge.query`). The knowledge
+ops that read or write ClickHouse alone, such as `knowledge.list` and
+`knowledge.dedup_resolve`, keep serving.
 `knowledge.ingest`, `knowledge.ingest_status` and `knowledge.ingest_cancel` answer 503 too,
 as each reads or commits its job there (`loom.knowledge_jobs`); a run stopped by an outage
 counts that attempt and runs again once Postgres answers.

@@ -239,8 +239,10 @@ _FINISHED_RADIUS = 40
 # The overlap read's statement without the live filter, for comparison: the store's
 # file arm, grouped and ordered as the store reads it.
 _UNFILTERED_SQL = """
+WITH argMax((summary, item_set_id, kept_person), last_seen) AS o_line
 SELECT repo_id, path, symbol, namespace, run_id, kind, source,
-       argMax(summary, last_seen) AS o_summary, max(last_seen) AS seen_last
+       o_line.1 AS o_summary, o_line.2 AS o_item_set_id, o_line.3 AS o_kept_person,
+       max(last_seen) AS seen_last
 FROM loom.run_intents
 PREWHERE org = {org:String} AND (repo_id, path) IN {files:Array(Tuple(String, String))}
 WHERE NOT (namespace = {ns:String} AND run_id = {rid:String})
@@ -321,6 +323,8 @@ def state_rows(
                 "last_activity_at": last,
                 "doing": f"editing module {i % 97}" if reported else "",
                 "last_action": "ran pytest" if reported else "",
+                "item_set_id": 0,
+                "kept_person": "",
                 "started_at": last - timedelta(minutes=30),
                 "updated_at": last,
                 "version": base + i,
@@ -359,6 +363,8 @@ def check_rows(
                     "command": f"{name} tests/module_{k % 13}",
                     "result": _CHECK_RESULTS[(i + k // 3) % len(_CHECK_RESULTS)],
                     "summary": f"{k} failed, {100 + k} passed",
+                    "item_set_id": 0,
+                    "kept_person": "",
                     "requirement": f"R{k % 5}" if k % 3 == 0 else "",
                     "source": "hook",
                     "subagent": "",
@@ -1105,6 +1111,8 @@ def _intent_row(
         "source_class": "observed",
         "branch": f"feature/{run_id}",
         "summary": "",
+        "item_set_id": 0,
+        "kept_person": "",
         "subagent": "",
         "first_seen": seen,
         "last_seen": seen,
@@ -1814,6 +1822,8 @@ def _task_row(
         "updated_at": at,
         "version": version,
         "is_deleted": 0,
+        "item_set_id": 0,
+        "kept_person": "",
     }
     return row | over
 

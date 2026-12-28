@@ -1255,10 +1255,11 @@ def test_mcp_refuses_every_label_field_and_its_dry_run(name: str) -> None:
         "label_person_writes": False,
         "declassify_review": False,
     }[name]
-    for op, model in (
-        ("namespace.register", _register(**{name: value}, dry_run=True)),
-        ("collection.settings_set", _change(**{name: value}, dry_run=True)),
+    # Each op's hook is called with its own input model, as the transport calls it.
+    for op, model, empty in (
+        ("namespace.register", _register(**{name: value}, dry_run=True), _register()),
+        ("collection.settings_set", _change(**{name: value}, dry_run=True), _change()),
     ):
         person_fields = OPERATIONS_BY_NAME[op].person_fields
         assert person_fields is not None and person_fields(model) == (name,)
-        assert person_fields(_register()) == ()
+        assert person_fields(empty) == ()

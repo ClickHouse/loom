@@ -76,6 +76,19 @@ HELD_APART = (
     "it cannot be held as a proposal for them: send it without proposed, into a namespace "
     "whose review rule does not hold it."
 )
+# The refusal of a capture held for its writer's review (`proposed`) that per-item reads
+# attribute: each of its facts would be stored apart, which nothing held for review is.
+CAPTURE_HELD_APART = (
+    "This capture draws on restricted items read for it, so none of its facts can be held "
+    "for review: send it without proposed, and each fact is stored as per_item_outcome asks."
+)
+# The refusal of a capture into the namespace-wide scope that per-item reads attribute,
+# where the namespace's review rule would hold each fact it stores apart.
+CAPTURE_UNDER_RULE = (
+    "This capture draws on restricted items read for it, so none of its facts can be held "
+    "for this namespace's review: send it under a user or a session, or into a namespace "
+    "whose review rule does not hold it."
+)
 # The refusal of a guide save by a writer who is not a person.
 GUIDE_ADMIN_REQUIRED = "Only an admin signed in directly can edit or restore this guide."
 GUIDE_REVIEW_REQUIRED = "This namespace requires independent review: a person saves the guide."
@@ -514,6 +527,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "admin.users",
             "assistant.feedback.list",
             "compliance.export",
+            "content.screen_terms.list",
             "credentials.list",
             "curator.status",
             "delegation.admin_consent.list",
@@ -552,11 +566,14 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "ops.projection_failures.list",
             "org.domain.add",
             "org.domain.list",
+            "org.export_ontology",
             "org.get",
             "org.identity_source",
             "org.issuers.get",
             "org.list",
+            "org.list_ontology",
             "org.model_calls",
+            "org.plan_ontology",
             "org.retention",
             "org.sso.get",
             "usage.month",
@@ -618,6 +635,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "code.repo.set_documents",
             "code.repo.set_pr_decisions",
             "code.repo.set_source",
+            "code.repo.update",
             "code.repo_group.delete",
             "code.repo_group.set",
             "code.scip_ingest",
@@ -629,6 +647,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "collection.settings_set",
             "conflicts.allowlist_remove",
             "connection.disconnect",
+            "content.screen_terms.set",
             "context.offload",
             "conversation.append",
             "conversation.compact",
@@ -764,15 +783,18 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "ops.projection_failures.retry",
             "org.admin.add",
             "org.admin.remove",
+            "org.apply_ontology",
             "org.create",
             "org.delete",
             "org.domain.remove",
             "org.domain.verify",
             "org.issuers.delete",
             "org.issuers.set",
+            "org.register_ontology",
             "org.scim.issue",
             "org.scim.revoke",
             "org.set_identity_source",
+            "org.set_inherited_ontology",
             "org.set_model_calls",
             "org.set_retention",
             "org.sso.delete",
@@ -820,6 +842,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "webhook.register",
             "webhook.remove",
             "working_memory.append",
+            "working_memory.compact",
             "working_memory.delete",
             "working_memory.replace",
             "working_memory.set",

@@ -34,7 +34,6 @@ import hashlib
 import json
 import re
 import unicodedata
-from bisect import bisect_right
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import suppress
@@ -685,18 +684,12 @@ def _state(f: Figure, min_n: int) -> FigureState:
     return "pass" if measured >= GATE[f.key] else "fail"
 
 
-def gate(
-    figs: Mapping[str, Figure], *, min_n: int = 0, unmeasured: Collection[str] = ()
-) -> dict[str, Figure]:
-    """Each figure with its state: `not_measured` for a key of `unmeasured`, which nothing
-    measures yet, whatever its items; else `too_few` below `min_n` items (0 included, only
-    when `min_n` is above 0), then over no items `not_measured` for an attribution or
-    lineage precision and `fail` for decision precision and a recall figure, then the
-    comparison with `GATE`."""
-    return {
-        key: replace(f, state="not_measured" if key in unmeasured else _state(f, min_n))
-        for key, f in figs.items()
-    }
+def gate(figs: Mapping[str, Figure], *, min_n: int = 0) -> dict[str, Figure]:
+    """Each figure with its state: `too_few` below `min_n` items (0 included, only when
+    `min_n` is above 0), then over no items `not_measured` for an attribution or lineage
+    precision and `fail` for decision precision and a recall figure, then the comparison
+    with `GATE`."""
+    return {key: replace(f, state=_state(f, min_n)) for key, f in figs.items()}
 
 
 def passes(figs: Mapping[str, Figure]) -> bool:
@@ -733,7 +726,11 @@ def same_person(a: str, b: str) -> bool:
 
 # --- a deployment stratum's draw ------------------------------------------------------------
 
-# not a setting: a measurement task's lifetime; the owner draws a new task after it
+# not a setting: a measurement task's lifetime; the owner draws a new task after it. A
+# task's rows store only their expiry, its draw time plus this lifetime, and a reply
+# reads the draw time back through it: a new value would change the `drawn_at` of every
+# stored task, and builds N-1 and N would answer one task apart, so it changes only with
+# the stored form.
 TASK_DAYS: Final = 180
 # not a setting: the documents linked to one sampled document that join its set
 LINKED_MAX: Final = 3
@@ -1242,26 +1239,25 @@ class Reviewed:
     source: str  # the source of the item it was first said in
     outcome: ReviewOutcome
     stated: frozenset[str] = frozenset()  # the people fields its mined version stated
-    corrected: frozenset[str] = frozenset()  # of them, those a person's correction changed
+    # the people fields a person's standing correction changed, stated or not
+    corrected: frozenset[str] = frozenset()
 
 
-def precision_figures(
-    reviewed: Iterable[Reviewed], *, checked: Collection[str]
-) -> dict[str, dict[str, Figure]]:
+def precision_figures(reviewed: Iterable[Reviewed]) -> dict[str, dict[str, Figure]]:
     """The precision sample's figures per origin of `STRATUM_ORIGINS` (`REVIEWED_KEYS`):
     decision precision, correct / (correct + wrong), and each people field's precision over
-    the correct decisions whose mined version stated it, kept / (kept + corrected). A people
-    field outside `checked`, which no review can correct, counts nothing; a pending decision
-    counts nowhere."""
+    the correct decisions whose mined version stated it, kept / (kept + corrected). A field
+    a correction set that the mined version did not state counts nothing, and a pending
+    decision counts nowhere."""
     t = _Tally()
     for r in reviewed:
         if r.outcome == "pending":
             continue
         t.add((r.origin,), "decision_precision", r.outcome == "correct")
         if r.outcome == "correct":
-            for name in r.stated:
-                if name in checked:
-                    t.add((r.origin,), PEOPLE_PRECISION[name], name not in r.corrected)
+            for name, key in PEOPLE_PRECISION.items():
+                if name in r.stated:
+                    t.add((r.origin,), key, name not in r.corrected)
     return {o: {k: figs[k] for k in REVIEWED_KEYS} for o, figs in t.figures().items()}
 
 
@@ -1270,24 +1266,16 @@ def report_figures(
     labelled: Mapping[str, Mapping[str, Figure]],
     lineage: Mapping[str, Mapping[str, Figure]],
     origins: Sequence[str],
-    *,
-    checked: Collection[str],
 ) -> dict[str, dict[str, Figure]]:
     """Per origin of `origins`, every figure from the half that measures it, in
     `FIGURE_KEYS` order, gated with `ALERT_MIN_N`: the precision figures of `reviewed`
-    (`precision_figures`), and the recall and lineage figures of `labelled` and `lineage`.
-    A people field outside `checked`, which no review can correct, reads `not_measured`
-    whatever its items, so it never fails."""
+    (`precision_figures`), and the recall and lineage figures of `labelled` and `lineage`."""
     half = {
-        **dict.fromkeys(REVIEWED_KEYS, precision_figures(reviewed, checked=checked)),
+        **dict.fromkeys(REVIEWED_KEYS, precision_figures(reviewed)),
         **dict.fromkeys(LABELLED_KEYS, labelled),
         **dict.fromkeys(LINEAGE_KEYS, lineage),
     }
-    unmeasured = {k for name, k in PEOPLE_PRECISION.items() if name not in checked}
-    return {
-        o: gate({k: half[k][o][k] for k in FIGURE_KEYS}, min_n=ALERT_MIN_N, unmeasured=unmeasured)
-        for o in origins
-    }
+    return {o: gate({k: half[k][o][k] for k in FIGURE_KEYS}, min_n=ALERT_MIN_N) for o in origins}
 
 
 def below_gate(figures_by_origin: Mapping[str, Mapping[str, Figure]]) -> list[str]:
@@ -1395,19 +1383,20 @@ def settled_set(
     return out
 
 
-def revision_span(turns: Sequence[Turn] | None, char_start: int, char_end: int) -> Span | None:
+def revision_span(turn_map: TurnMap | None, char_start: int, char_end: int) -> Span | None:
     """A lineage quote's offsets, which count in the whole text of its revision, as a span
-    of the item's own turns: within the turn holding `char_start`, clipped at that turn's
-    end, or of the whole text for an item with no turn map (turn 0). None for an empty
-    range or a start no turn holds."""
+    of the item's own turns: within the turn holding `char_start`, found as the miner
+    found it (`quote_turns.locate_quotes`), clipped at that turn's end, or of the whole
+    text for an item with no turn map (turn 0). None for an empty range or a start no turn
+    holds."""
     if not 0 <= char_start < char_end:
         return None
-    if not turns:
+    if turn_map is None or not turn_map.turns:
         return Span(0, char_start, char_end)
-    i = bisect_right(turns, char_start, key=lambda t: t.char_start) - 1
-    if i < 0 or char_start >= turns[i].char_end:
+    holding = turn_map.overlapping(char_start, char_start + 1)
+    if not holding:
         return None
-    turn = turns[i]
+    turn = holding[0]
     return Span(
         turn.turn_id, char_start - turn.char_start, min(char_end, turn.char_end) - turn.char_start
     )

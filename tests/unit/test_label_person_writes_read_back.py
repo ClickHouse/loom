@@ -16,7 +16,7 @@ from server.identity.api.models_collections import CollectionListInput
 from server.identity.app import collections, namespace_membership
 from server.observability import degradations
 from server.operations.base import Role
-from tests.unit.test_namespace_get_classification import _get, _row
+from tests.unit.namespace_get_fake import get_namespace, registry_row
 
 _PAGE = ["col-a", "col-b"]
 
@@ -41,7 +41,7 @@ async def test_namespace_get_reads_it_from_the_name_s_label_settings(
     monkeypatch: pytest.MonkeyPatch, on: set[str] | None, served: bool | None
 ) -> None:
     asked = _stored(monkeypatch, on)
-    out = await _get(monkeypatch, _row("standard"))
+    out = await get_namespace(monkeypatch, registry_row())
     assert out.found and out.label_person_writes is served
     assert asked == ["n"]
 

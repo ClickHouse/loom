@@ -23,9 +23,13 @@ class Reviews:
     approved_by: str = ""
 
 
-async def reviews_for(org: str, namespace: str, name: str, target: Revision) -> Reviews:
+async def reviews_for(
+    org: str, namespace: str, name: str, target: Revision, *, hides_answer: bool = True
+) -> Reviews:
     """Read a writer's choices after checking the skill's reach. An administrator signs
-    for the exact files at review time. Each author may then publish that draft.
+    for the exact files at review time. Each author may then publish that draft. A role
+    check that could not be verified answers no and marks the request the server's, unless
+    `hides_answer` is False (`authz.CachedGate`).
     """
     with sequential_reads():
         rows = await repo.approvals(org, namespace, name, target.revision, target.content_sha256)
@@ -33,7 +37,7 @@ async def reviews_for(org: str, namespace: str, name: str, target: Revision) -> 
     auth = reviewers.person()
     if not auth or not reviewers.own_call():
         return Reviews(approvals)
-    gate = CachedGate(auth, org)
+    gate = CachedGate(auth, org, hides_answer=hides_answer)
     if not await gate.admits(namespace, Role.WRITER):
         return Reviews(approvals)
     reviewer = await reviewers.personal_subjects(org, auth)

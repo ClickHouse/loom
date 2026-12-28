@@ -183,7 +183,9 @@ subject, what was wrong, what to do instead and the stated memory it names, if a
 count of sessions, the newest five sessions with their date and their run's goal, and
 `reopened_at`, when the caller last reopened it with an undecline. It reads no totals:
 `corrections` and `turns` are 0. Nobody else sees an author's offers, and a token narrowed
-below the namespace sees none.
+below the namespace sees none. An offer carries no item and is served to its author alone
+at every `include_per_item` value, a session start's automatic read at `false` included
+([labels](../../architecture/labels.md#decisions-and-user-corrections)).
 
 The author answers an offer through their agent:
 

@@ -48,7 +48,7 @@ from server.core import (
 from server.core.background import retrieve_task
 from server.core.ch_errors import error_line
 from server.core.error_summary import error_summary
-from server.core.errors import LoomServerError, OverloadedError, ValidationError
+from server.core.errors import BACKEND_NOT_NOW, LoomServerError, OverloadedError, ValidationError
 from server.core.tenant_pool import TenantPool, no_reserve
 from server.settings import settings
 
@@ -153,6 +153,12 @@ class PgPoolBusyError(OverloadedError):
 class PgSessionBusyError(OverloadedError):
     """503 OVERLOADED: every dedicated Postgres session of its class in this process
     stayed open for as long as the task may wait (`acquire_wait_s`)."""
+
+
+# A store that cannot answer now, so a later try may: `BACKEND_NOT_NOW` (ClickHouse down or
+# past a statement's deadline, a busy pool, the Postgres busy errors above among them) or
+# Postgres not answering. Not in server.core.errors, which this module imports.
+STORE_NOT_NOW = (*BACKEND_NOT_NOW, PostgresUnavailableError)
 
 
 # not a setting: the connections a web process opens beside pg_pool_max_size for the pool's
@@ -272,6 +278,11 @@ _reserved: contextvars.ContextVar[_Reservation | None] = contextvars.ContextVar(
 def answer_request() -> None:
     """Mark the current context as the one answering a request."""
     _answering.set(True)
+
+
+def answering() -> bool:
+    """Whether the current context answers a request (`answer_request`)."""
+    return _answering.get()
 
 
 def leave_request(ctx: contextvars.Context) -> contextvars.Context:
@@ -952,6 +963,7 @@ def _raise_if_unavailable(
     if isinstance(e, LoomServerError):
         return  # already the answer, a refusal raised in the block included
     _raise_if_tenancy_refused(e)
+    _raise_if_org_moving(e)
     if lost or is_outage(e):
         raise PostgresUnavailableError(
             "the commit's answer was lost" if outcome_unknown else "Postgres did not answer",
@@ -984,6 +996,26 @@ def _raise_if_tenancy_refused(e: BaseException) -> None:
             "this cell's Postgres refused a write from a session without the tenancy "
             "marker; see loom doctor, or run with LOOM_CELL set"
         ) from None
+
+
+# The SQLSTATE of `tenancy_fence`, which refuses a write of an org a move has fenced
+# (schemas/pg_migrations/192_org_move.sql).
+ORG_MOVING_SQLSTATE = "LT002"
+
+
+def _raise_if_org_moving(e: BaseException) -> None:
+    """503 ORG_MOVING for a write `tenancy_fence` refused, from the JSON its DETAIL holds."""
+    if getattr(e, "sqlstate", None) != ORG_MOVING_SQLSTATE:
+        return
+    from server.core.errors import OrgMovingError
+
+    try:
+        detail = json.loads(getattr(e, "detail", None) or "{}")
+    except ValueError:
+        detail = {}
+    if not isinstance(detail, dict):
+        detail = {}
+    raise OrgMovingError(str(detail.get("org") or ""), str(detail.get("state") or "")) from None
 
 
 # The setting that marks a session as one that ran the tenancy check: the WHEN of the org

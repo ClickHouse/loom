@@ -24,6 +24,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceDisabled,
     ProbeOut,
 )
+from server.knowledge.domain.source_containers import CONTAINER_NAME_MAX
 
 # The most rows one page holds.
 LIST_ORG_PAGE_MAX = 200  # not a setting: a wire bound clients validate against
@@ -141,6 +142,14 @@ class OrgSourceRow(BaseModel):
     progress: KnowledgeSourceProgress | None = Field(default=None, description=PROGRESS_DESCRIPTION)
     last_good_pass: list[KnowledgeSourcePass] = Field(
         default_factory=list, description=LAST_GOOD_DESCRIPTION
+    )
+    lagging_container: str = Field(
+        default="",
+        max_length=CONTAINER_NAME_MAX,
+        description="The channel, project or repository past the row's bound longest, as "
+        "knowledge.source.list's `sync.lagging_container` names it, a Linear project by its "
+        "id; empty when none is, and for a source whose containers the namespace's readers "
+        "are not shown.",
     )
 
 

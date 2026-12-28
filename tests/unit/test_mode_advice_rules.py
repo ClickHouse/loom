@@ -55,14 +55,14 @@ def _at(
     choice: Rung | None = LIVE,
     permissions_s: int = 3600,
     window: bool = False,
-    permissioned: bool = False,
+    access: str = "namespace",
 ) -> DataSetMode:
     """The one data set `documents` of a source in a personal namespace, so no team
-    credential adds a word, read at the admin's `choice`; a `permissioned` one's copies
-    need `document_permissions`."""
+    credential adds a word, read at the admin's `choice`; a mirrored one's copies need
+    `document_permissions`."""
     caps = _caps(proven)
     ds = DataSet("documents", frozenset(proven))
-    flags = {"team_namespace": False, "permissioned": permissioned}
+    flags = modes.ModeFlags(team_namespace=False, access=access)
     return DataSetMode(
         data_set=ds,
         mode=modes.mode(caps, ds, terms, choice, **flags),
@@ -102,7 +102,7 @@ CASES: list[tuple[str, DataSetMode, Signals, tuple[str, Rung, tuple[str, ...]] |
     ("terms forbid copies", _at(terms=Terms("forbidden")), BUSY_SLOW, None),
     (
         "capability ceiling live",
-        _at(proven=("live_ops",), permissioned=True),
+        _at(proven=("live_ops",), access="mirrored"),
         replace(BUSY_SLOW, repeat_share=0.9),
         None,
     ),

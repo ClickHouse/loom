@@ -6,24 +6,42 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from server.code.app.index.denylist import default_denylist
 from server.code.app.index.gitrepo import BlobTooLarge
 from server.code.app.index.ingest import record_oversize
+from server.code.app.index.newer_content import newer_paths
 from server.code.app.index.pass_budget import _PR_NUMBER_RE, CodeIngestResult, git_text_source
 from server.core.ch import own_write_reads, stops_when_cut
 from server.core.errors import caller_text
 from server.settings import settings
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from server.code.app.index.dependents import DependentsResult
+    from server.code.app.index.ingest_stats import FileIngestStats
 
 logger = logging.getLogger("loom.workers.code_ingest")
 
 # A review brief cut short during a merge is built on its first read.
 # not a setting: a stuck read must not hold the commit's lane and git_head past the pass
 _BRIEF_SECONDS = 60.0
+# how many of a file's symbols the pack lists, for a file written or kept, with the keys of
+# ingest's `symbol_summaries`
+_PACK_SYMBOLS_PER_FILE = 20
+_PACK_SYMBOL_KEYS = ("qualified_name", "signature", "symbol_id", "path", "kind")
+
+
+class CommitFiles(NamedTuple):
+    """What `_ingest_commit_files` did with the commit's files."""
+
+    changed_paths: list[str]  # every file it wrote or kept, for the risk refresh
+    changed_symbols: list[dict[str, Any]]  # of the files it wrote, for the pack
+    file_stats: list[FileIngestStats]  # each file's, refused too, for the risk refresh
+    done: int  # how many of the commit's files are durable
+    kept_files: list[str]  # files, deletes aside, it kept because a newer commit wrote them
 
 
 async def _ingest_commit(
@@ -74,6 +92,8 @@ async def _ingest_commit(
         entries = entries[: settings.code_ingest_max_files_per_commit]
 
     owed = None
+    # the dependents steps' re-extracted files, whose edge moves the risk refresh reads
+    dependents: list[DependentsResult] = []
     if settings.code_ingest_dependents_enabled or settings.code_closure_repair_enabled:
         from server.code.app.index.dependents import read_owed_record
 
@@ -87,7 +107,7 @@ async def _ingest_commit(
             # whose writes it records, kept with it (this commit's when its own rounds
             # wrote it, the commit the index holds for a reconcile's), so a dependent, and
             # every sibling text it reads, is never read from a tree not landed.
-            await _resolve_owed(
+            deps = await _resolve_owed(
                 repo,
                 org,
                 ns,
@@ -101,8 +121,10 @@ async def _ingest_commit(
                 result=result,
                 fail=True,
             )
+            if deps:
+                dependents.append(deps)
             owed = {}
-    changed_paths, changed_symbols, file_stats, done = await _ingest_commit_files(
+    files = await _ingest_commit_files(
         repo,
         org,
         ns,
@@ -125,7 +147,7 @@ async def _ingest_commit(
     )
 
     if owed:
-        await _resolve_owed(
+        deps = await _resolve_owed(
             repo,
             org,
             ns,
@@ -138,11 +160,20 @@ async def _ingest_commit(
             denylist=denylist,
             result=result,
         )
+        if deps:
+            dependents.append(deps)
     await _refresh_unit_risk(
-        repo, org, ns, embedder.model_name, sha, changed_paths, file_stats, result
+        repo,
+        org,
+        ns,
+        embedder.model_name,
+        sha,
+        files.changed_paths,
+        [*files.file_stats, *dependents],
+        result,
     )
-    if done < len(entries):
-        return done  # This slice's files and dependents are durable
+    if files.done < len(entries):
+        return files.done  # This slice's files and dependents are durable
     # The pack names every file of the commit, whichever slice ingested it.
     changed_paths = [e.path for e in entries]
 
@@ -153,6 +184,9 @@ async def _ingest_commit(
     matches = _PR_NUMBER_RE.findall(subject)
     if matches and changed_paths:
         pr_number = int(matches[-1])
+        listed = await _kept_symbols(repo, org, ns, git_dir, sha, files.kept_files, gitrepo)
+        kept_symbols = [s for symbols in listed.values() for s in symbols]
+        earlier_files = sum(1 for e in entries[:skip] if e.status != "D")
         pack = await build_pack(
             repo,
             org,
@@ -161,7 +195,8 @@ async def _ingest_commit(
             title=subject,
             commit_sha=sha,
             changed_paths=changed_paths,
-            changed_symbols=changed_symbols,
+            changed_symbols=files.changed_symbols + kept_symbols,
+            unlisted_files=earlier_files + len(files.kept_files) - len(listed),
         )
         await repo.insert_rows(
             "code_context_packs",
@@ -216,42 +251,42 @@ async def _ingest_commit_files(
     clock: Any = None,
     on_round: Any = None,
     owed: dict[str, Any] | None = None,
-) -> tuple[list[str], list[dict[str, Any]], list[Any], int]:
-    """The commit's files, in rounds: each round's per-file
-    resolution reads are answered from two round-wide statements; the order
-    (headers first) and the per-file sequence are unchanged. Returns the
-    changed paths, the changed symbols (for the pack) and the per-file stats
-    (the commit's name-table delta) and how many of the
-    commit's files are durable. The first `skip` files landed
-    in an earlier pass; a round starts only if `clock` says it can finish
-    before the pass deadline, so the pass stops between rounds (each flushed)
-    and never dies holding unsaved work. With `owed`, each round's paths are
-    recorded there (`reconcile.owe_symbols`) before the round writes them."""
+) -> CommitFiles:
+    """The commit's files, in rounds: each round's per-file resolution reads are answered
+    from two round-wide statements; the order (headers first) and the per-file sequence are
+    unchanged. The first `skip` files landed in an earlier pass; a round starts only if
+    `clock` says it can finish before the pass deadline, so the pass stops between rounds
+    (each flushed) and never dies holding unsaved work. With `owed`, each round's paths are
+    recorded there (`reconcile.owe_symbols`) before the round writes them. A file whose live
+    row a newer commit wrote is kept as it is (`newer_content`): it counts as done and among
+    the changed paths, which the risk refresh reads."""
     from server.code.app.index.round_reads import RoundReads, round_size, rounds
 
     changed_paths: list[str] = []
     changed_symbols: list[dict[str, Any]] = []
-    file_stats: list[Any] = []
+    file_stats: list[FileIngestStats] = []
     done = min(max(0, skip), len(entries))
     result.files_planned += len(entries) - done
     size = round_size()
-    for round_entries in rounds(entries[done:], size):
-        if clock is not None and not clock.can_start(len(round_entries)):
+    descends: dict[str, bool] = {}
+    kept: list[Any] = []
+    for planned in rounds(entries[done:], size):
+        if clock is not None and not clock.can_start(len(planned)):
             break
         round_started = time.monotonic()
-        sources: dict[str, bytes] = {}
-        oversize: dict[str, BlobTooLarge] = {}
-        for entry in round_entries:
-            if entry.status != "D":
-                try:
-                    src = await gitrepo.show_file(
-                        git_dir, sha, entry.path, max_bytes=settings.code_ingest_max_file_bytes
-                    )
-                except BlobTooLarge as e:
-                    oversize[entry.path] = e
-                    continue
-                if src is not None:
-                    sources[entry.path] = src
+        newer = await newer_paths(
+            repo,
+            org,
+            ns,
+            git_dir,
+            sha,
+            [e.path for e in planned],
+            is_ancestor=gitrepo.is_ancestor,
+            descends=descends,
+        )
+        round_entries = [e for e in planned if e.path not in newer]
+        round_kept = [e for e in planned if e.path in newer]
+        sources, oversize = await _read_round_sources(gitrepo, git_dir, sha, round_entries)
         if owed is not None:
             from server.code.app.index.reconcile import owe_symbols
 
@@ -296,12 +331,81 @@ async def _ingest_commit_files(
             await reads.flush()  # The round's buffered rows
         result.read_hits += reads.hits
         result.read_misses += reads.misses
-        done += len(round_entries)
+        done += len(planned)
+        kept += round_kept
+        _count_kept(result, round_kept)  # once the round lands
         if clock is not None:
+            # the time of the files it wrote: a kept file costs no blob read and no write
             clock.observe(len(round_entries), time.monotonic() - round_started)
         if on_round is not None and done < len(entries):
             await on_round(done)  # the round is flushed: a kill now loses nothing
-    return changed_paths, changed_symbols, file_stats, done
+    changed_paths += [e.path for e in kept]  # the risk refresh reads their live rows
+    kept_files = [e.path for e in kept if e.status != "D"]
+    if kept:
+        logger.info(
+            "code_ingest: %s commit %s kept %d files (%d deletes) a newer commit wrote",
+            ns,
+            sha[:12],
+            len(kept),
+            len(kept) - len(kept_files),
+        )
+    return CommitFiles(changed_paths, changed_symbols, file_stats, done, kept_files)
+
+
+def _count_kept(result: CodeIngestResult, kept: list[Any]) -> None:
+    """Count a landed round's kept entries in the pass result."""
+    deletes = sum(1 for e in kept if e.status == "D")
+    result.files_done += len(kept)
+    result.kept_newer_files += len(kept) - deletes
+    result.kept_newer_deletes += deletes
+
+
+async def _read_round_sources(
+    gitrepo: Any, git_dir: str, sha: str, entries: list[Any]
+) -> tuple[dict[str, bytes], dict[str, BlobTooLarge]]:
+    """The round's blobs at `sha`, deletes aside, and the files over the size cap."""
+    sources: dict[str, bytes] = {}
+    oversize: dict[str, BlobTooLarge] = {}
+    for entry in entries:
+        if entry.status == "D":
+            continue
+        try:
+            src = await gitrepo.show_file(
+                git_dir, sha, entry.path, max_bytes=settings.code_ingest_max_file_bytes
+            )
+        except BlobTooLarge as e:
+            oversize[entry.path] = e
+            continue
+        if src is not None:
+            sources[entry.path] = src
+    return sources, oversize
+
+
+async def _kept_symbols(
+    repo: Any, org: str, ns: str, git_dir: str, sha: str, paths: list[str], gitrepo: Any
+) -> dict[str, list[dict[str, Any]]]:
+    """The live symbols of the kept `paths` whose row holds the file as it is at `sha`, by
+    path and in source order, listed in the pack as a written file's are: a later commit
+    wrote that row without changing the file again. A file it did change has none, and none
+    are read when a read fails: the pack counts those files as not listed."""
+    if not paths:
+        return {}
+    try:
+        with own_write_reads():  # a heal's rows just written through another replica
+            rows = await repo.file_rows_for_paths(org, ns, paths)
+            held = (await gitrepo.blob_ids_at(git_dir, [sha], set(rows)))[sha]
+            same = [p for p, row in rows.items() if row["blob_sha"] == held.get(p)]
+            live = await repo.live_symbols_for_paths(org, ns, same, "treesitter") if same else {}
+    except Exception as e:  # noqa: BLE001 — the pack is written all the same, without them
+        logger.warning("code_ingest: %s commit %s kept files' symbols unread: %s", ns, sha[:12], e)
+        return {}
+    return {
+        path: [
+            {key: s[key] for key in _PACK_SYMBOL_KEYS}
+            for s in sorted(symbols, key=lambda s: s["start_line"])[:_PACK_SYMBOLS_PER_FILE]
+        ]
+        for path, symbols in live.items()
+    }
 
 
 async def _prefetch_round_models(
@@ -352,7 +456,7 @@ async def _ingest_round_files(
     tombstone_file: Any,
     changed_paths: list[str],
     changed_symbols: list[dict[str, Any]],
-    file_stats: list[Any],
+    file_stats: list[FileIngestStats],
 ) -> None:
     """One round's files in order (headers first), each through `ingest_file`; a file
     over the byte cap gets its verdict from its size, unread."""
@@ -401,13 +505,14 @@ async def _ingest_round_files(
                 denylist=denylist,
                 parsed=reads.parsed.get(entry.path),
             )
+        # a refused file's tombstones and a declared-only file's edges move risk rows too
+        file_stats.append(stats)
         if stats.excluded:
             result.files_excluded += 1
             continue
         if stats.skipped:
             continue
         _count_file(result, stats, changed_symbols)
-        file_stats.append(stats)
 
 
 def _count_file(
@@ -426,7 +531,7 @@ def _count_file(
     result.edges_new += stats.edges_new
     result.described += stats.described
     # only symbols in files that actually changed matter for the pack
-    changed_symbols.extend(stats.symbol_summaries[:20])
+    changed_symbols.extend(stats.symbol_summaries[:_PACK_SYMBOLS_PER_FILE])
 
 
 async def _refresh_unit_risk(
@@ -436,23 +541,22 @@ async def _refresh_unit_risk(
     model: str,
     sha: str,
     changed_paths: list[str],
-    file_stats: list[Any],
+    diffs: Sequence[FileIngestStats | DependentsResult],
     result: CodeIngestResult,
 ) -> None:
-    """After a commit's files and their dependents are
-    durable, rewrite the precomputed risk rows of the changed files and of
-    the files their calls reach (their amp moved). Never fatal to the
-    commit — a unit without a fresh row is annotated live."""
+    """After a commit's files and their dependents are durable, rewrite the precomputed risk
+    rows of the changed files and of the files whose amp or callees the edge `diffs` of the
+    commit's files and dependents steps moved. Never fatal to the commit — a unit without a
+    fresh row is annotated live."""
     from server.code.app import unit_risk as code_unit_risk
 
-    if not changed_paths:
+    moves = [m for d in diffs for m in d.caller_moves]
+    sources = sorted({s for d in diffs for s in d.call_sources})
+    if not (changed_paths or moves or sources):
         return
-    callee_ids = sorted(
-        {sid for fs in file_stats for sid in (getattr(fs, "callee_symbol_ids", None) or [])}
-    )
     try:
         result.unit_risk_rows += await code_unit_risk.refresh_for_commit(
-            repo, org, ns, model, changed_paths, callee_ids
+            repo, org, ns, model, changed_paths, moves, sources
         )
     except Exception as e:  # noqa: BLE001 — the live reads serve until the weekly pass
         result.unit_risk_failed += 1
@@ -501,7 +605,8 @@ async def _brief_after_pack(
                     merge_sha=merge_sha,
                     parent_sha=parent_sha,
                     changed_paths=changed_paths,
-                    # the rows of the PR's files are at the merge this step wrote; `git_head`
+                    # the rows of the PR's files are at the merge this step wrote, except
+                    # those it kept or did not write, which the brief checks; `git_head`
                     # moves after it
                     rows_at=merge_sha,
                 )
@@ -521,13 +626,14 @@ async def _resolve_owed(
     owed: dict[str, Any],
     fail: bool = False,
     **step: Any,
-) -> None:
+) -> DependentsResult | None:
     """The commit's dependents step from `owed`, the `dependents.OWED_KEY` record its
     rounds wrote before their writes (and whatever an earlier step left): the delta is
     what the rows say changed since, as the reconcile's `resolve_owed_dependents` takes
     it, so a worker that died after the writes, a commit sliced across passes and a
     failed step all leave the record for the next step or reconcile to run. It is
-    cleared once the step has run. A failure is recorded; with `fail` it is raised too."""
+    cleared once the step has run. Returns the step's result, None when nothing ran. A
+    failure is recorded; with `fail` it is raised too."""
     from server.code.app.index.dependents import settle_owed
     from server.code.app.index.reconcile import changes_since, symbol_keys
 
@@ -540,7 +646,7 @@ async def _resolve_owed(
         # `sha` too, the revision the step re-extracts at, not the pass's commit.
         with own_write_reads(), git_text_source(git_dir, sha):
             now = await symbol_keys(repo, org, ns, list(owed))
-            await resolve_dependents(
+            deps = await resolve_dependents(
                 repo,
                 org,
                 ns,
@@ -558,6 +664,8 @@ async def _resolve_owed(
             logger.exception("code_ingest: dependents record for %s failed", sha[:12])
         if fail:
             raise
+        return None
+    return deps
 
 
 async def resolve_dependents(
@@ -576,15 +684,16 @@ async def resolve_dependents(
     result: CodeIngestResult,
     stop_after: float | None = None,
     reraise: bool = False,
+    at_head: bool = False,
 ) -> DependentsResult | None:
     """After a commit's touched files (or a reconcile's healed ones): bind declined sites
-    whose name just gained its one definition, then re-extract edges for the
-    untouched files whose edges or declined sites depend on what this commit
-    added, removed or retired. Bounded per commit; failures are recorded,
-    never fatal to the commit (its own files are already durable). Paths
-    `stop_after` leaves unread queue with the overflow. Returns the
-    dependents' result, None when nothing ran; with `reraise`, a failure is raised
-    once it is recorded."""
+    whose name just gained its one definition, then re-extract edges for the untouched files
+    whose edges or declined sites depend on what this commit added, removed or retired.
+    Bounded per commit; failures are recorded, never fatal to the commit (its own files are
+    already durable). Paths `stop_after` leaves unread queue with the overflow. Returns the
+    dependents' result, None when nothing ran; with `reraise`, a failure is raised once it
+    is recorded. With `at_head`, `sha` is the branch head a heal wrote at: no row is past
+    it, so no dependent's row is checked for a newer commit (`newer_content`)."""
     if not (settings.code_ingest_dependents_enabled or settings.code_closure_repair_enabled):
         return None
     from server.code.app.index.dependents import CommitDelta, run_for_commit
@@ -601,6 +710,7 @@ async def resolve_dependents(
             commit_sha=sha,
             git_dir=git_dir,
             show_file=gitrepo.show_file,
+            is_ancestor=None if at_head else gitrepo.is_ancestor,
             ingest_file=ingest_file,
             embedding_model=embedding_model,
             dependents_enabled=settings.code_ingest_dependents_enabled,
@@ -624,6 +734,7 @@ async def resolve_dependents(
     if deps is not None:
         result.dependents_reingested += deps.reingested
         result.dependents_queued += deps.queued
+        result.kept_newer_dependents += deps.kept_newer
         result.dependents_ms += deps.ms
         result.edges_new += deps.edges_new
         if deps.errors:
@@ -631,7 +742,7 @@ async def resolve_dependents(
     if (closure and closure.resolved) or (deps and (deps.candidates or deps.queued)):
         logger.info(
             "code_ingest: %s dependents: %d candidate paths %s, re-extracted %d "
-            "(edges +%d/-%d, misses +%d/-%d/~%d), queued %d (pending %d, scans %d) in %d ms; "
+            "(edges +%d/-%d, misses +%d/-%d/~%d), queued %d (pending %d, saved %d) in %d ms; "
             "closure: %d/%d names unique, %d sites bound, %d left declined in %d ms",
             sha[:12],
             deps.candidates if deps else 0,

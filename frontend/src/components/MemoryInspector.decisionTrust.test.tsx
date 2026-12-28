@@ -1,7 +1,8 @@
-import { cleanup, render, screen } from "../test/rtl";
+import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DecisionConfirmation, MemoryDetail, MyNamespaceEntry, WhoAmI } from "../api";
+import { CURRENT_LABEL, compareLabel, versionLabel } from "../lib/pastTimeWords";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { MemoryInspector } from "./MemoryInspector";
@@ -82,7 +83,12 @@ vi.mock("../api", async (importOriginal) => {
     listMine: vi.fn(async () => []),
   };
 });
-import { getMemory, getMemoryById } from "../api";
+import { getMemory, getMemoryById, memoryHistory } from "../api";
+vi.mock("../api/decisionReview", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/decisionReview")>()),
+  reviewDecision: vi.fn(),
+}));
+import { reviewDecision } from "../api/decisionReview";
 
 const member: MyNamespaceEntry = {
   namespace: "team",
@@ -101,6 +107,29 @@ const person: WhoAmI = {
   namespaces: ["team"],
 };
 const identity = { org: "dev", namespace: "team", agent: "loom-ui" };
+// Two memory versions of the decision, newest first, as History lists them.
+const memoryVersion = (version: number, written_at: string) => ({
+  version,
+  version_text: String(version),
+  value: "Ship the beta on Friday.",
+  created_at: "2026-11-03T15:00:00Z",
+  written_at,
+  tombstoned_at: null,
+  redacted_at: null,
+  source_trace: "",
+});
+const MEMORY_VERSIONS = [memoryVersion(4, "2026-11-04T09:00:00Z"), memoryVersion(3, "2026-11-03T15:00:00Z")];
+const decisionVersion = (memory_versions: string[]) => ({
+  version_id: "v1",
+  said_at: "2026-11-03 14:12:00",
+  current: true,
+  superseded: false,
+  statement: "Ship the beta on Friday.",
+  changed_by: "worker:knowledge-source-sync",
+  lineage: [],
+  memory_versions,
+  source_gone: false,
+});
 const UNCONFIRMED: DecisionConfirmation = {
   state: "unconfirmed",
   by: [],
@@ -130,6 +159,8 @@ describe("MemoryInspector decision trust", () => {
   });
   afterEach(() => {
     cleanup();
+    // The drawer keeps its open sections for the session.
+    sessionStorage.clear();
     useStore.setState({ whoami: null, myNamespaces: null, identity: null, inspectedMemoryKey: null });
     window.history.replaceState(null, "", "/");
   });
@@ -176,6 +207,18 @@ describe("MemoryInspector decision trust", () => {
     expect(screen.getByText(BANNER)).toBeInTheDocument();
   });
 
+  // Fails when a decision its remaining sources are stating again shows no reason for its
+  // empty text, or loses the quote of the source that still supports it.
+  it("says a decision is being updated from its remaining sources, with their quote", async () => {
+    vi.mocked(getMemory).mockResolvedValue({ ...DECISION, value: "", rederiving: true });
+    render(<MemoryInspector identity={identity} memoryKey="beta-date" onClose={() => {}} onChanged={() => {}} />);
+    expect(
+      await screen.findByText(/one of this decision's versions came from\. Being updated from its remaining sources/),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Said by Ben · 12:34 into the recording · Nov 3, 2026, 14:12 UTC")).toBeInTheDocument();
+    expect(screen.queryByText(BANNER)).toBeNull();
+  });
+
   it("labels the decision's confirmation and reads its review history when opened", async () => {
     vi.mocked(getMemory).mockResolvedValue({
       ...DECISION,
@@ -205,7 +248,9 @@ describe("MemoryInspector decision trust", () => {
     vi.mocked(getMemory).mockResolvedValue({ ...DECISION, confirmation: UNCONFIRMED });
     const ops = { ...identity, namespace: "ops" };
     render(<MemoryInspector identity={ops} memoryKey="beta-date" onClose={() => {}} onChanged={() => {}} />);
-    const link = await screen.findByRole("link", { name: "Unconfirmed: review it in the Review queue" });
+    const link = await screen.findByRole("link", {
+      name: "Unconfirmed · from a meeting: review it in the Review queue",
+    });
     const href = new URL(link.getAttribute("href") ?? "", "http://x");
     expect(href.pathname).toBe("/admin/review_queue");
     expect(Object.fromEntries(href.searchParams)).toEqual({ namespace: "ops", tab: "meetings_chat", key: "beta-date" });
@@ -223,7 +268,113 @@ describe("MemoryInspector decision trust", () => {
     vi.mocked(getMemory).mockResolvedValue({ ...DECISION, source_gone: true, confirmation: UNCONFIRMED });
     await open();
     expect(screen.getByText("Unconfirmed · from a meeting")).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Unconfirmed: review it in the Review queue" })).toBeNull();
+    expect(
+      screen.queryByRole("link", { name: "Unconfirmed · from a meeting: review it in the Review queue" }),
+    ).toBeNull();
+  });
+
+  it("reads the people fields and a pending revision from its one memory.get read, and accepts it", async () => {
+    const sha = "d".repeat(64);
+    vi.mocked(getMemory).mockResolvedValue({
+      ...DECISION,
+      content_sha256: sha,
+      confirmation: { ...UNCONFIRMED, state: "confirmed" },
+      owner: "Ben",
+      owner_basis: "stated",
+      decision_maker: "Ana",
+      decision_maker_basis: "reviewed",
+      review_actions: ["accept", "decline"],
+      review_refusals: {},
+      review_refusal_text: {},
+      review_kinds: ["proposed_revision"],
+      proposed_revision: {
+        proposed_revision_id: "pr1",
+        base_record_id: "rec1",
+        said_at: "2026-11-05T10:00:00Z",
+        source: { title: "Beta sync", origin: "meeting", link: "" },
+        quotes: [],
+        changes: [{ field: "due", current: "2026-11-07", proposed: "2026-11-10" }],
+      },
+    });
+    vi.mocked(reviewDecision).mockResolvedValue({} as Awaited<ReturnType<typeof reviewDecision>>);
+    await open();
+    expect(screen.getByText("“Ben”")).toBeInTheDocument();
+    expect(screen.getByText("From a quote")).toBeInTheDocument();
+    expect(screen.getByText("Confirmed by a person")).toBeInTheDocument();
+    expect(screen.getByText("Proposed revision from Beta sync, said Nov 5, 2026")).toBeInTheDocument();
+    // A confirmed decision with a pending revision waits: its label links to the queue.
+    expect(screen.getByRole("link", { name: /review it in the Review queue/ })).toBeInTheDocument();
+    // The revision came with the decision: no second read. The accept reads it again.
+    expect(getMemory).toHaveBeenCalledTimes(1);
+    await userEvent.click(screen.getByRole("button", { name: "Accept…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Accept the proposed revision" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Accept" }));
+    await waitFor(() =>
+      expect(reviewDecision).toHaveBeenCalledWith({ org: "dev", namespace: "team" }, DECISION.memory_id, "accept", {
+        ifMatch: sha,
+        proposedRevisionId: "pr1",
+      }),
+    );
+    expect(getMemoryById).not.toHaveBeenCalled();
+  });
+
+  it("says the people fields went unread in their place", async () => {
+    vi.mocked(getMemory).mockResolvedValue({
+      ...DECISION,
+      degraded: ["decision_trust: people_unread (TimeoutError)"],
+    });
+    await open();
+    expect(
+      screen.getByText("Couldn't read who decided, who owns this decision and when it's due."),
+    ).toBeInTheDocument();
+  });
+
+  it("lists the decision's versions first inside its one History section", async () => {
+    vi.mocked(memoryHistory).mockResolvedValueOnce({
+      rows: MEMORY_VERSIONS,
+      decision_versions: [decisionVersion(["3"])],
+    });
+    await open();
+    await userEvent.click(screen.getByRole("button", { name: "History" }));
+    const versions = await screen.findByRole("heading", { name: "Versions by said time" });
+    const memory = screen.getByRole("heading", { name: "Memory versions" });
+    expect(versions.compareDocumentPosition(memory) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText("One version so far.")).toBeInTheDocument();
+    expect(screen.getByText("Mined by Loom")).toBeInTheDocument();
+    // One History section, its name with its count of memory versions.
+    expect(screen.getAllByRole("button", { name: /^History/ })).toHaveLength(1);
+    // The link names the memory version as its row below is labelled: by when it was written.
+    const label = versionLabel({ written_at: "2026-11-03T15:00:00Z" }, false);
+    expect(screen.getByRole("button", { name: `Memory version of ${label}` })).toBeInTheDocument();
+    expect(screen.getAllByText(label).length).toBeGreaterThan(0);
+  });
+
+  // Fails if a link leaves the focus on itself: the current row's button is disabled and
+  // takes none.
+  it("moves the focus to the memory version's row in History, the current row too", async () => {
+    vi.mocked(memoryHistory).mockResolvedValueOnce({
+      rows: MEMORY_VERSIONS,
+      decision_versions: [decisionVersion(["4", "3"])],
+    });
+    await open();
+    await userEvent.click(screen.getByRole("button", { name: "History" }));
+    // The focused row holds that version's Compare box.
+    const focusedRow = () => within(document.activeElement as HTMLElement);
+    const label = versionLabel({ written_at: "2026-11-03T15:00:00Z" }, false);
+    await userEvent.click(await screen.findByRole("button", { name: `Memory version of ${label}` }));
+    expect(focusedRow().getByRole("checkbox", { name: compareLabel(label) })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Current memory version" }));
+    expect(focusedRow().getByRole("checkbox", { name: compareLabel(CURRENT_LABEL) })).toBeInTheDocument();
+    expect(focusedRow().queryByRole("checkbox", { name: compareLabel(label) })).toBeNull();
+  });
+
+  it("shows no decision versions, and no line that says none were recorded, when the read names none", async () => {
+    vi.mocked(memoryHistory).mockResolvedValueOnce({ rows: [] });
+    await open();
+    await userEvent.click(screen.getByRole("button", { name: "History" }));
+    await screen.findByText("Only this version.");
+    expect(screen.queryByRole("heading", { name: "Versions by said time" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Memory versions" })).toBeNull();
   });
 
   it("shows none of them from a server a release behind", async () => {

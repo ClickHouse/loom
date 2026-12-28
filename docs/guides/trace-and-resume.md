@@ -148,8 +148,9 @@ Clear the checkpoint once your scheduler has recorded the job as finished.
 ## Over MCP
 
 `working_memory.set` is listed (`loom_working_memory_set`) on the `coding`, `atomic` and
-`all` toolsets, and runs through `loom_op` on every other toolset except `readonly` and
-`assistant`. A coding-agent plugin's connection on `coding` does not list it
+`all` toolsets. A `core` connection calls it through `loom_op`. The `assistant` and
+`recall` toolsets serve neither checkpoint operation. A coding-agent plugin's
+connection on `coding` does not list it
 ([endpoint](../reference/mcp.md#endpoint)) and runs it through `loom_op` too. `working_memory.get` is not listed on any toolset, including `all`; call it
 through `loom_op` with `{"op": "working_memory.get", "arguments": {...}}`. An agent:
 

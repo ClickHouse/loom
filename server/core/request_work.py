@@ -54,9 +54,8 @@ _MAX_SKIPPED = 16
 _MAX_VECTOR_FALLBACKS = 4  # not a setting: the reasons one ledger row names
 _MAX_MARKED = 10  # not a setting: marked sections one ledger row names
 _MAX_DOCUMENT_SECTIONS = 3  # not a setting: the covering rows one file read prints
+_MAX_VECTOR_LEGS = 32  # not a setting: the vector legs one ledger row names
 _SECTION_URI_CHARS = 160  # not a setting: a longer source URI is cut, its section key kept
-_MAX_TRAIL_KEYS = 8  # not a setting: an answer's trail has five figures
-_TRAIL_VALUE_CHARS = 32  # not a setting: a trail figure is a count or a closed word
 # How a call's idempotency key can answer it, each named on its ledger row
 # (`note_idempotent_replay`, `out_idempotent_replay`).
 IDEMPOTENT_ANSWERS = frozenset({"replayed", "committed", "refused"})
@@ -121,9 +120,10 @@ class RequestWork:
     # Schema guard: tables a pending migration creates that a
     # leg of this request tried to read; the leg continued without them.
     schema_skipped: list[str] = field(default_factory=list)
-    # Why a vector leg read a namespace's scan in place of the graph its method names
+    # Why a vector leg read a namespace's fallback in place of the graph its method names
     # (`note_vector_fallback`): `cold`, a graph not loaded on every replica or read too
-    # slowly. Each reason once.
+    # slowly, or the read plan's skip reason (`building`, `filtered`, `failed`, ...).
+    # Each reason once.
     vector_fallback: list[str] = field(default_factory=list)
     # Each hit a knowledge search render ranked, by its (namespace, source_uri,
     # chunk_idx): `namespace|source_uri#section_key` of the stored document and the
@@ -137,9 +137,6 @@ class RequestWork:
     # `namespace|source_uri#section_key` with the URI cut at _SECTION_URI_CHARS: the hook
     # metrics read them from the ledger.
     document_sections: list[str] = field(default_factory=list)
-    # An assistant answer's quality trail (`server.assistant.domain.trail`): the `out_*`
-    # figures its ledger row carries, noted once its checks ran; a later note replaces it.
-    answer_trail: dict[str, str] = field(default_factory=dict)
     # The request answered as if refused because a read the check needed
     # failed (`row_in_scope`'s found=False; server.auth.fail_closed): its
     # row is the server's.
@@ -260,17 +257,16 @@ class RequestWork:
     # The private notes the call's texts are compared with (`memory.app.private_echo`), by
     # (org, namespace, person), read once; None where they could not be read.
     private_notes: dict[tuple[str, str, str], Any] = field(default_factory=dict, repr=False)
-    # The audience label lookup of each (org, namespace) a reply of the request named
-    # (`audience_label_lookups`): a namespace keeps its first label in every task of the
-    # request, a search's sections included, and a lookup in flight is awaited, not made
-    # again. Each holds a lookup task and its labels: kept out of the repr.
+    # The request's audience label lookups by (org, namespace) (`audience_label`): a task
+    # each, kept out of the repr.
     audience_labels: dict[tuple[str, str], asyncio.Future[Any]] = field(
         default_factory=dict, repr=False
     )
     # The live legs the request ran, in the order the broker answered them
     # (`note_live_legs`). A leg holds parameters and items: kept out of the repr.
     live_legs: list[Any] = field(default_factory=list, repr=False)
-    # An assistant answer's ledger facts (`server.assistant.app.ledger_facts`): counts,
+    # An assistant answer's ledger facts (`server.assistant.app.ledger_facts`), its quality
+    # trail among them once its checks ran (`server.assistant.domain.trail`): counts,
     # states and codes, never text, each flattened onto the row as `out_<key>`.
     answer_facts: dict[str, str] = field(default_factory=dict)
     # What the handler adds to its call's audit row beyond its answer (`note_audit`).
@@ -281,15 +277,30 @@ class RequestWork:
     row_labels: dict[tuple[str, str, str], list[dict[str, Any]]] = field(
         default_factory=dict, repr=False
     )
+    # The MCP revision an HTTP request spoke, and a stateless client's version, on the
+    # request's owner bag (`note_mcp_request`): every entry's ledger row names them.
+    mcp_revision: str = ""
+    mcp_client_version: str = ""
     # Unique to this bag, the request or worker pass it was bound for, as the key of state
     # only its own calls share (`share_key`). It equals only itself, and no other object can
     # be it while a key holds it. Not an init field: no caller can pass another bag's key,
     # and a copy (`dataclasses.replace`) gets its own.
     share_key: object = field(default_factory=object, init=False, compare=False, repr=False)
+    # Facts a request reads once and shares between its reads, by name (`memo`). Kept with
+    # the bag, so none outlives the request, and out of the repr.
+    memos: dict[str, dict[Any, Any]] = field(default_factory=dict, repr=False)
+    # The vector legs the request ran (`note_vector_leg`), at most _MAX_VECTOR_LEGS, each
+    # `namespace|class|scope|method|skipped|would_skip|stage` with `-` for no reason: the
+    # threshold watch counts each scope's reads, and those a filter or a version
+    # resolution would keep from a graph, from the ledger. Each names closed words and a
+    # namespace an admin sets, never a row, so a row whose arguments are withheld, or a
+    # mirror-marked one, keeps them (`event_args.private_vector_legs`).
+    vector_legs: list[str] = field(default_factory=list)
 
-    def mark(self, name: str) -> float:
+    def mark(self, name: str, *, since: float | None = None) -> float:
         now = time.perf_counter()
-        ms = (now - self.last_mark) * 1000.0
+        start = self.last_mark if since is None else max(self.last_mark, since)
+        ms = (now - start) * 1000.0
         self.last_mark = now
         self.stage_ms[name] = round(float(self.stage_ms.get(name, 0.0)) + ms, 1)
         return ms
@@ -340,6 +351,20 @@ def http_owner(scope: MutableMapping[str, Any]) -> Iterator[None]:
         _current.reset(local_token)
         _request_began.reset(began_token)
         _http_owner.reset(owner_token)
+
+
+def note_mcp_request(revision: str, client_version: str) -> None:
+    """Note the MCP revision this HTTP request speaks and a stateless client's version on
+    its owner bag, which outlives each entry's own (`begin`); nothing outside one."""
+    owner = _http_owner.get()
+    if owner is not None:
+        owner.mcp_revision, owner.mcp_client_version = revision, client_version
+
+
+def owner_work() -> RequestWork | None:
+    """The HTTP request's owner bag (`http_owner`), None outside one or when diagnostics
+    hide the bags."""
+    return None if codes_only() else _http_owner.get()
 
 
 def request_began() -> float:
@@ -520,7 +545,8 @@ class Served:
     `admitted`: each shadow the request's label scopes let in, with the sets they admit
     there; the reply names their targets. `capped`: each of them whose statements judged
     its sets in SQL, with the entries the request holds, which every set served there is
-    made of. `items`: each mirrored document served (`note_served_item`)."""
+    made of. `items`: each mirrored document served (`note_served_item`). `item_sets`: the
+    item set of each task or run line whose text is served (`note_served_item_set`)."""
 
     namespaces: set[str] = field(default_factory=set)
     unknown: bool = False
@@ -531,6 +557,7 @@ class Served:
     admitted: dict[str, set[int]] = field(default_factory=dict)
     capped: dict[str, set[str]] = field(default_factory=dict)
     items: set[ItemRef] = field(default_factory=set)
+    item_sets: set[int] = field(default_factory=set)
 
 
 # The running content read's served namespaces; None outside one. A note mutates the set and
@@ -552,6 +579,18 @@ def collect_served() -> Iterator[Served]:
     token = _served.set(served)
     try:
         yield served
+    finally:
+        _served.reset(token)
+
+
+@contextmanager
+def uncollected() -> Iterator[None]:
+    """Inside the block, a read notes nothing as served: for a count a content read makes
+    beside its rows, which serves no row it counts, so the run's record takes none of
+    what the count's label scopes let in."""
+    token = _served.set(None)
+    try:
+        yield
     finally:
         _served.reset(token)
 
@@ -588,11 +627,21 @@ def note_served_row(
 
 def note_served_item(mirror: str, source_uri: str) -> None:
     """Note a mirrored document the running content read serves, by its mirror and source
-    URI; nothing outside `collect_served` or for an empty one. Only a served document is
-    noted: a read that counts or checks an item without serving it notes nothing."""
+    URI; nothing outside `collect_served` or for an empty one. A content read notes each
+    mirrored document it serves, and a search also notes each copy it ranked for its page
+    before the page is cut; a read that only counts or checks an item notes nothing."""
     served = _served.get()
     if served is not None and mirror and source_uri:
         served.items.add(ItemRef(mirror, source_uri))
+
+
+def note_served_item_set(set_id: int) -> None:
+    """Note the item set of a task or run line whose text the running content read serves;
+    nothing outside `collect_served` or for 0. The record reads its items with the reply's
+    other item sets (`run_reads.items_of`)."""
+    served = _served.get()
+    if served is not None and set_id:
+        served.item_sets.add(set_id)
 
 
 def note_admitted(
@@ -904,6 +953,16 @@ def audience_label_lookups() -> dict[tuple[str, str], asyncio.Future[Any]]:
     return bag.audience_labels if bag is not None else {}
 
 
+def memo(name: str) -> dict[Any, Any]:
+    """The request's memo `name`: one dict shared by every read of the request that names
+    it, so a fact read once is not read again. Outside a request, a fresh dict kept
+    nowhere."""
+    bag = _current.get()
+    if bag is None:
+        return {}
+    return bag.memos.setdefault(name, {})
+
+
 def note_live_legs(legs: Iterable[Any]) -> None:
     """Add the results of the live legs a broker run answered to the request's record.
     Kept under private work too: it is what the request read, not a diagnostic."""
@@ -1157,14 +1216,40 @@ def note_accepted() -> None:
         bag.accepted_at = time.perf_counter()
 
 
-def mark_stage(name: str) -> None:
+def note_vector_leg(
+    namespace: str,
+    cls: str,
+    scope: str,
+    method: str,
+    skipped: str | None,
+    would_skip: str | None,
+    stage: str = "search",
+) -> None:
+    """One vector leg over a scope: the method that ranked it, why it is not its own
+    method (`skipped`), why a graph could not serve it whatever the scope's method
+    (`would_skip`: a filter, label removals, a past record time, or a read across scopes)
+    and the stage that read it (`search`, or `conflict` for a write's conflict check). A
+    leg is named by the address its control sets it by: a derived shadow's as its
+    target's scope `derived`, and a mirror's not at all, as no ledger row names a mirror.
+    No bag bound: nothing happens."""
+    bag = current()
+    if bag is None or len(bag.vector_legs) >= _MAX_VECTOR_LEGS or naming.is_mirror_name(namespace):
+        return
+    if naming.is_shadow(namespace):
+        namespace, scope = naming.target_of(namespace), "derived"
+    fields = (namespace, cls, scope, method, skipped or "-", would_skip or "-", stage)
+    bag.vector_legs.append("|".join(fields))
+
+
+def mark_stage(name: str, *, since: float | None = None) -> None:
     """Charge the wall since the previous mark (or the bag's start) to
-    `name`. No bag bound: nothing happens."""
+    `name`, or only since the `perf_counter()` reading `since` when that is
+    later: the wall before it stays in no stage. No bag bound: nothing happens."""
     bag = current()
     if bag is None:
         return
     try:
-        bag.mark(str(name))
+        bag.mark(str(name), since=since)
     except Exception:  # noqa: BLE001 — telemetry never fails a request
         pass
 
@@ -1264,8 +1349,8 @@ def note_injected(*, facts: int = 0, chunks: int = 0) -> None:
 
 
 def note_vector_fallback(reason: str) -> None:
-    """Note that a vector leg of the request read a scan in place of a graph, for
-    `reason`; nothing outside a request."""
+    """Note that a vector leg of the request read a namespace's fallback, a scan or its
+    clusters, in place of its graph, for `reason`; nothing outside a request or for ''."""
     bag = current()
     if bag is None or not reason or reason in bag.vector_fallback:
         return
@@ -1324,16 +1409,6 @@ def note_document_section(namespace: str, source_uri: str, section_key: str) -> 
         bag.document_sections.append(entry)
 
 
-def note_answer_trail(args: Mapping[str, str]) -> None:
-    """An assistant answer's trail figures, for its ledger row: `out_*` keys only, at most
-    `_MAX_TRAIL_KEYS`, each value cut at `_TRAIL_VALUE_CHARS`."""
-    bag = current()
-    if bag is None:
-        return
-    kept = [(k, v) for k, v in args.items() if k.startswith("out_")]
-    bag.answer_trail = {k: v[:_TRAIL_VALUE_CHARS] for k, v in kept[:_MAX_TRAIL_KEYS]}
-
-
 def summary_int(v: Any) -> int | None:
     """A number of a statement's response summary, which sends each as a string; None
     when it is missing or not a number."""
@@ -1360,8 +1435,8 @@ __all__ = [
     "filed_in",
     "keep_policy_call",
     "mark_stage",
+    "memo",
     "next_query_seq",
-    "note_answer_trail",
     "note_argument_clamp",
     "note_ch_refused",
     "note_ch_summary",
@@ -1378,6 +1453,7 @@ __all__ = [
     "note_served_hits",
     "note_share_held",
     "note_share_wait",
+    "note_vector_leg",
     "policy_call",
     "row_namespace",
     "summary_int",

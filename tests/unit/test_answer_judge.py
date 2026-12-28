@@ -52,6 +52,7 @@ SAMPLE = ROOT / "bench" / "fixtures" / "judge_trust" / "snapshot.json"
 ORG, HOME, READ, CODE = "acme", "support", "policies", "code-acme"
 ASKER = "ada@example.com"
 ANSWERED = datetime(2026, 3, 1, 12, 0, 0, 125000)
+STORED_ANSWERED = datetime(2026, 3, 1, 12, 0, 0, 750000)
 STORED_TS = datetime(2026, 3, 1, 12, 0, 1, 500000)
 STORED_RETENTION = 90  # the record's, below the live setting's default of 365
 JUDGE_MODEL = "judge-model-1"
@@ -168,13 +169,22 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         w.reads.append((org, run_id))
         if w.answer_rows:
             return w.answer_rows.pop(0)
-        return {"answer_sha256": HASH, "ts": STORED_TS, "retention_days": STORED_RETENTION}
+        return {
+            "answered_at": ANSWERED,
+            "ts": STORED_TS,
+            "namespace": HOME,
+            "run_id": run_id,
+            "answer_sha256": HASH,
+            "namespaces_read": [HOME, READ],
+            "user_id": ASKER,
+            "retention_days": STORED_RETENTION,
+        }
 
     async def insert_rows(rows: list[dict[str, Any]]) -> None:
         w.order.append("insert")
         w.rows.extend(rows)
 
-    async def unfinished_since(org: str, since_s: int, margin_s: int) -> list[dict[str, Any]]:
+    async def unfinished_since(org: str, since_s: int, margin_s: int, **_: Any) -> list[Any]:
         return []  # no erasure passed the answer, so its record is written
 
     def client_for(model: str) -> FakeJudge:
@@ -377,7 +387,12 @@ def _ticket() -> runtime.Ticket:
 
 
 def _answer() -> runtime.Answer:
-    state = agent.State(receipts=[GET], carried={(ORG, READ), (ORG, CODE)})
+    # A read after the text's last check, such as a correction turn's whose first text the
+    # answer kept, gives the judge no evidence.
+    checked = evidence.check(ANSWER, [GET], unknown_names=[], require_quotes=False)
+    state = agent.State(
+        receipts=[GET, _search("later", 1)], carried={(ORG, READ), (ORG, CODE)}, checked=checked
+    )
     return runtime.Answer(
         AnswerSet(HOME, (HOME, READ)),
         run_id=state.run_id,
@@ -595,10 +610,25 @@ async def test_shutdown_drops_the_backlog_and_counts_it(
 # ----- The judgment -----------------------------------------------------------------
 
 
-async def test_a_judged_answer_writes_one_judge_row_with_its_answer_rows_ts_and_retention(
+async def test_a_judged_answer_writes_one_judge_row_placed_and_expired_by_its_answer_row(
     world: World,
 ) -> None:
+    """Fails when a column that places or expires the judge row comes from the queued item
+    or the live setting: every one of them differs here from the item's, all but the hash
+    the item is matched by."""
     assert settings.answer_feedback_retention_days != STORED_RETENTION
+    stored = {
+        "answered_at": STORED_ANSWERED,
+        "ts": STORED_TS,
+        "namespace": "support-stored",
+        "run_id": "run-stored",
+        "answer_sha256": HASH,
+        "namespaces_read": ["support-stored", "policies-stored"],
+        "user_id": "bo@example.com",
+        "retention_days": STORED_RETENTION,
+    }
+    # Read before the calls and again before the write.
+    world.answer_rows = [stored, stored]
     fp = aj.fingerprint_in_force()
     await aj._judge_one(_item())
     # The calls' spans name the asker, so the asker's erasure finds them.
@@ -616,11 +646,11 @@ async def test_a_judged_answer_writes_one_judge_row_with_its_answer_rows_ts_and_
         assert kw == {"max_tokens": llm_max_tokens("answer_judge"), "response_format": JSON_REPLY}
     assert world.rows == [
         {
-            "answered_at": ANSWERED,
+            "answered_at": STORED_ANSWERED,
             "ts": STORED_TS,
             "org": ORG,
-            "namespace": HOME,
-            "run_id": "run-1",
+            "namespace": "support-stored",
+            "run_id": "run-stored",
             "kind": "judge",
             "labeler": "judge:" + fp,
             "labeler_kind": "judge",
@@ -628,9 +658,9 @@ async def test_a_judged_answer_writes_one_judge_row_with_its_answer_rows_ts_and_
             "criteria": YES,
             "answer_sha256": HASH,
             "fingerprint": fp,
-            "namespaces_read": [HOME, READ],
+            "namespaces_read": ["support-stored", "policies-stored"],
             "agent": "-",
-            "user_id": ASKER,
+            "user_id": "bo@example.com",
             "session_id": "-",
             "actor": "process:answer-judge",
             "source_class": "derived",
@@ -740,23 +770,27 @@ def _search(prefix: str, n: int) -> Receipt:
     return Receipt("knowledge.search", {"namespace": HOME}, _hits(prefix, n), "model_tool", 1)
 
 
+def _checked(text: str, receipts: list[Receipt]) -> evidence.Checked:
+    return evidence.check(text, receipts, unknown_names=[], require_quotes=False)
+
+
 def test_the_cited_fetch_comes_first_after_any_number_of_search_hits() -> None:
     receipts = [_search("a", 10), _search("b", 10), _search("c", 10), GET]
-    got = aj.evidence_for(ANSWER, receipts)
+    got = aj.evidence_for(_checked(ANSWER, receipts))
     assert got[0] == "The server listens on port 7777."
     assert got[1:] == tuple(f"a hit {i}" for i in range(9))
 
 
 def test_containers_take_no_slot() -> None:
     receipts = [_search(p, n) for p, n in (("a", 3), ("b", 2), ("c", 2), ("d", 2), ("e", 2))]
-    got = aj.evidence_for("No citation.", receipts)
+    got = aj.evidence_for(_checked("No citation.", receipts))
     assert len(got) == 10 and all(got)
 
 
 def test_a_cited_item_met_again_in_the_walk_appears_once() -> None:
     hit = {"source_uri": DOC, "section": "Ports", "content_excerpt": "Port 7777."}
     search = Receipt("knowledge.search", {}, {"results": [hit]}, "model_tool", 1)
-    assert aj.evidence_for(ANSWER, [search, _search("a", 2)]) == (
+    assert aj.evidence_for(_checked(ANSWER, [search, _search("a", 2)])) == (
         "Port 7777.",
         "a hit 0",
         "a hit 1",
@@ -779,23 +813,20 @@ def test_a_cited_history_row_comes_first_and_a_statement_adds_no_excerpt() -> No
         1,
     )
     text = "Use vim [memory:prefs/editor@v2].\n```sql\nSELECT count() AS n FROM t\n```"
-    assert aj.evidence_for(text, [query, history]) == ("editor v2", "editor v1", "editor v3")
-    assert evidence.cited_nodes(text, [query, history]) == [
-        history.result["rows"][1],
-        query.result,
-    ]
+    checked = _checked(text, [query, history])
+    assert aj.evidence_for(checked) == ("editor v2", "editor v1", "editor v3")
+    assert [node for _, _, node in checked.matched] == [history.result["rows"][1], query.result]
 
 
-def test_a_citation_whose_match_cannot_be_read_is_skipped(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    matching = evidence._matching_node
-
-    def unreadable(citation: Any, receipt: Receipt) -> Any:
-        if citation.kind == "memory":
-            raise ValueError("not a version")
-        return matching(citation, receipt)
-
-    monkeypatch.setattr(evidence, "_matching_node", unreadable)
-    text = "See [memory:prefs/editor@v2] and " + ANSWER
-    assert evidence.cited_nodes(text, [GET]) == [GET.result]
+def test_a_read_after_the_last_check_gives_no_evidence() -> None:
+    """A correction turn that read the document its first text cited, then could not
+    finish: the kept first text's check never saw that read, so the judge reads none of
+    it, cited or not."""
+    receipts = [_search("a", 1)]
+    checked = _checked(ANSWER, receipts)
+    receipts.append(GET)
+    assert aj.evidence_for(checked) == ("a hit 0",)
+    assert aj.evidence_for(_checked(ANSWER, receipts)) == (
+        "The server listens on port 7777.",
+        "a hit 0",
+    )

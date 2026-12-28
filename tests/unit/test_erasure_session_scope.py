@@ -339,6 +339,33 @@ async def test_the_answer_cache_and_originals_never_wait_for_a_session_saga(
     assert await erasure_ledger.unfinished_since(ORG, since_s=0, margin_s=0, ch=ch) == []  # type: ignore[arg-type]
 
 
+@needs_clickhouse
+async def test_an_org_fence_can_leave_an_abandoned_saga_out(tmp_path: Path) -> None:
+    """Fails when `skip_abandoned` keeps a saga the recovery worker gave up on, or drops
+    a failed one it will still resume."""
+    ch = KeptCH(tmp_path, ddl("erasure_requests"))
+    await ch.execute(
+        "INSERT INTO loom.erasure_requests"
+        " (id, org, scope_type, scope_value, requester, status, failure_reason) VALUES"
+        " (generateUUIDv4(), {org:String}, 'namespace', 'gone', 'r', 'failed', {reason:String}),"
+        " (generateUUIDv4(), {org:String}, 'namespace', 'retry', 'r', 'failed', 'a step failed')",
+        {"org": ORG, "reason": ABANDONED_REASON_PREFIX + "5)"},
+    )
+
+    async def unfinished(skip_abandoned: bool) -> list[str]:
+        rows = await erasure_ledger.unfinished_since(
+            ORG,
+            since_s=0,
+            margin_s=0,
+            skip_abandoned=skip_abandoned,
+            ch=ch,
+        )
+        return sorted(str(r["scope_value"]) for r in rows)
+
+    assert await unfinished(False) == ["gone", "retry"]
+    assert await unfinished(True) == ["retry"]
+
+
 async def test_a_session_saga_never_holds_back_a_collection_write() -> None:
     class _Conn:
         async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:

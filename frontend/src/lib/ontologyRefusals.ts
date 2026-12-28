@@ -1,3 +1,4 @@
+import { withRequestBound } from "../api";
 import {
   applyOntology,
   exportOntology,
@@ -9,8 +10,10 @@ import {
   type TermRef,
 } from "../api/structure";
 import { docsText } from "./docsText";
+import { isRolloutIncomplete } from "./errorWords";
 import { ApiError } from "./errors";
 import { fmtInt } from "./format";
+import { isOpAbsent } from "./opAbsent";
 import { wait } from "./wait";
 
 /** A term of a loom-ontology/1 document, as `namespace.export_ontology` writes it: a field
@@ -29,7 +32,31 @@ export class TermsRefused extends Error {
   }
 }
 
+/** A dry run's or a plan's failure that the change itself would meet, for the caller to say
+ *  as the change's own: a refusal (422), a term changed since it was read (409), a release
+ *  not yet on every server, or a server without the op. */
+export const refusedAsTheChange = (err: unknown): boolean =>
+  isOpAbsent(err) ||
+  isRolloutIncomplete(err) ||
+  (err instanceof ApiError && (err.status === 409 || err.status === 422));
+
+/** The export or the plan of `applyTerms` failed short of a refusal (a lost connection, a
+ *  timeout, a server error): only those reads were sent, so nothing was written. `cause` is
+ *  the failure, for the caller to word as a read. */
+export class PlanUnread extends Error {
+  constructor(cause: unknown) {
+    super("The terms' export or plan failed.", { cause });
+  }
+}
+
 const blocking = (rows: readonly PlanRow[]) => rows.find((r) => r.action === "refused" || r.action === "conflict");
+
+/** The rows a 422 `plan_refused` names, as the apply planned them; null for any other failure. */
+export function refusedRows(err: unknown): PlanRow[] | null {
+  return err instanceof ApiError && err.detail.reason === "plan_refused" && Array.isArray(err.detail.rows)
+    ? (err.detail.rows as PlanRow[])
+    : null;
+}
 
 /** A busy parse or an empty `ontology.file` bucket: the wait it names, in seconds; null for
  *  any other failure. */
@@ -64,14 +91,28 @@ export async function applyRetried(
  * `only` naming them, the plan's `expect`, and each term's recorded source kept
  * (`keep_source`): the Structure page's multi-term actions (Accept service too, a retire
  * with its subtypes). A plan holding a refused or conflicting row throws `TermsRefused`
- * and writes nothing; a lease-busy apply goes once more after 1 s.
+ * and writes nothing; a lease-busy apply goes once more after 1 s. `confirm`, when given,
+ * is asked with the plan (an org plan carries its reach) before the apply, which a no
+ * answers with null. `signal` ends the export and the plan, as the dialog that asked for
+ * them closes: once the apply is sent it runs to its answer. The export and the plan are
+ * reads: a refusal of either throws as it came, as the apply would meet it, the caller's
+ * abort too, and any other failure throws as `PlanUnread`.
  */
 export async function applyTerms(
   id: { org: string; namespace: string },
   keys: readonly TermRef[],
   edit: (term: DocTerm) => DocTerm,
-): Promise<OntologyApplied> {
-  const exported = await exportOntology(id, { format: "json", withMeta: false });
+  confirm?: (plan: OntologyPlan) => Promise<boolean>,
+  signal?: AbortSignal,
+): Promise<OntologyApplied | null> {
+  const unread = (err: unknown): never => {
+    throw refusedAsTheChange(err) || signal?.aborted ? err : new PlanUnread(err);
+  };
+  const exported = await exportOntology(id, {
+    format: "json",
+    withMeta: false,
+    signal: withRequestBound(signal),
+  }).catch(unread);
   const doc = JSON.parse(exported.document) as { terms?: DocTerm[] };
   const listed = new Set(keys.map((k) => `${k.kind}/${k.name}`));
   const terms = (doc.terms ?? []).filter((t) => listed.has(`${t.kind}/${t.name}`)).map(edit);
@@ -81,9 +122,10 @@ export async function applyTerms(
     only: [...keys],
     keepSource: true,
   };
-  const plan = await planOntology(id, request);
+  const plan = await planOntology(id, request, { signal: withRequestBound(signal) }).catch(unread);
   const refused = blocking(plan.rows);
   if (refused) throw new TermsRefused(refused);
+  if (confirm && !(await confirm(plan))) return null;
   return applyRetried(id, request, plan.expect);
 }
 
@@ -97,14 +139,11 @@ export function entriesMax(err: unknown, namespace: string): string | null {
 
 /** The toast of an in-memory apply that failed, or null for a failure `toastError` words:
  *  a refused row's text, a term changed after the list was read, a busy bucket or parse,
- *  or another save that kept the vocabulary's claim. */
+ *  or another save that kept the vocabulary's claim. A busy plan says so as a busy apply
+ *  does, since both say nothing was changed. */
 export function termsFailure(err: unknown, namespace: string): string | null {
-  const row =
-    err instanceof TermsRefused
-      ? err.row
-      : err instanceof ApiError && err.detail.reason === "plan_refused" && Array.isArray(err.detail.rows)
-        ? blocking(err.detail.rows as PlanRow[])
-        : undefined;
+  if (err instanceof PlanUnread) return termsFailure(err.cause, namespace);
+  const row = err instanceof TermsRefused ? err.row : blocking(refusedRows(err) ?? []);
   if (row) {
     if (row.cause === "changed_since_preview") return docsText("ui.structure.review.changed_row", { name: row.name });
     return row.refusal?.text ?? docsText("ui.structure.review.changed_row", { name: row.name });

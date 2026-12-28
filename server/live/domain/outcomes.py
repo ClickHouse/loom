@@ -43,6 +43,10 @@ _BREAKER_CLASSES: Final = frozenset({"", "timeout", "other"})
 # The bounds an engine stops a leg at itself, which end an answer, not an outage.
 _OWN_BOUNDS: Final = frozenset({"bytes", "hits", "series"})
 
+# The statuses of a `live.query` call that answered, whose rows an answer may cite;
+# every other is a refusal of the call.
+ANSWERED: Final = ("ok", "partial")
+
 # The fixed reasons a live call is refused with.
 REFUSAL_REASONS: Final = frozenset(
     {

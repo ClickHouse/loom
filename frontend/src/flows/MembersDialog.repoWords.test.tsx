@@ -23,6 +23,7 @@ vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
   listGrants: vi.fn(),
   createGrant: vi.fn(async () => ({})),
+  approveGrant: vi.fn(async () => ({})),
   cancelNamespaceRequest: vi.fn(async () => ({})),
   listMine: vi.fn(async () => []),
   isAuthDisabled: vi.fn(() => false),
@@ -138,6 +139,49 @@ describe("MembersDialog on a repository", () => {
       }),
     );
     expect(toast).toHaveBeenCalledWith("bob keeps maintainer access with no end date", "ok");
+  });
+
+  // An org or platform admin's own reach covers no repository (`authz._reach_covers`): its
+  // rows decide who changes its readers.
+  it("keeps a platform admin with no grant there from changing the readers, and says what it needs", async () => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "pat", org: "dev", roles: ["PLATFORM_ADMIN"], reads_org: true },
+    });
+    vi.mocked(api.listGrants).mockResolvedValue({
+      rows: [row("carol", "admin"), row("bob", "viewer"), row("dan", "viewer", { status: "pending" })],
+    } as never);
+    const user = userEvent.setup();
+    render(dialog());
+    await screen.findByText("bob");
+    const line = "Needs maintainer on code-api. A maintainer of it can grant that.";
+    const add = screen.getByRole("button", { name: "Add reader" });
+    await waitFor(() => expect(add).toHaveAccessibleDescription(line));
+    const controls = [
+      add,
+      screen.getByRole("button", { name: /^Approve as/ }),
+      screen.getByRole("button", { name: "Reject" }),
+    ];
+    for (const b of controls) {
+      expect(b).toHaveAttribute("aria-disabled", "true");
+      await user.click(b);
+    }
+    expect(screen.queryByLabelText("Role for bob")).toBeNull();
+    expect(api.approveGrant).not.toHaveBeenCalled();
+    expect(api.createGrant).not.toHaveBeenCalled();
+  });
+
+  // The gate admits an org admin's own token to the ops that administer access on a
+  // repository of its org (`authz._administers_access`). Pins the other side of the case
+  // above, that the readers stay this caller's to change.
+  it("lets an org admin's own token change the readers with no grant there", async () => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "olga", org: "dev", roles: ["ORG_ADMIN"], reads_org: true },
+    });
+    vi.mocked(api.listGrants).mockResolvedValue({ rows: [row("carol", "admin"), row("bob", "viewer")] } as never);
+    render(dialog());
+    await screen.findByText("bob");
+    expect(screen.getByRole("button", { name: "Add reader" })).not.toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByLabelText("Role for bob")).toBeInTheDocument();
   });
 
   it("words a reader's view of a maintainer, and the withdrawal of their own request", async () => {

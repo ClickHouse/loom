@@ -213,11 +213,12 @@ class ErasureSpeakerPreviewInput(ReplyChars, PerItemInput, AudienceInput):
     the meeting, chat and issue documents and turns that match, each upstream id
     matched with the step that found it, a repository's change-history rows by the
     person's login, the mirrors of per-item sources, what could not be checked, names the
-    person may appear under, titles that name them, documents on legal hold, and the
-    decisions that quote or name them. Writes the preview record, which a confirmation
-    reads by the answer's preview_id (addresses, revisions and hashes, kept 90 days), and
-    an audit row with hashed identifiers. ["*"] over more namespaces with meetings, chats
-    or the person's change history in the caller's view than
+    person may appear under, titles that name them, documents on legal hold, the
+    decisions that quote or name them, and the documents, memories and shadow rows built
+    from the person's items that quote or name them. Writes the preview record, which a
+    confirmation reads by the answer's preview_id (addresses, revisions and hashes, kept
+    90 days), and an audit row with hashed identifiers. ["*"] over more namespaces with
+    meetings, chats or the person's change history in the caller's view than
     erasure_preview_org_max_namespaces is refused 422 preview_org_too_large. MCP does not
     serve it: a person previews on the dashboard's Erasures tab or with `loom erasure
     speaker preview`."""
@@ -348,7 +349,8 @@ class SpeakerMatchedId(BaseModel):
     step: Step
     # A chat member id's speaker labels in the turns this preview lists.
     display_names: list[str] = Field(default_factory=list)
-    # A chat member id's name as the chat source shows it now; '' when not read.
+    # The account's name as its source shows it now: a chat member's, or the login or name
+    # a source's user directory holds for an id it found; '' when not read.
     current_name: str = ""
     # A chat member id with no display name in the listed turns and no current name.
     no_display_name: bool = False
@@ -401,6 +403,9 @@ class SpeakerNameSuggestion(BaseModel):
     label: Annotated[str, CONTENT]
     sources: list[SpeakerSuggestionSource]
     sample_turn: Annotated[str, CONTENT]
+    # The user id the sampled participant holds, as `identifiers.upstream_ids` takes it
+    # (`<kind>:<id>`), which finds that account's items once given; '' for none.
+    upstream_id: str = ""
 
 
 class SpeakerTitle(BaseModel):
@@ -424,8 +429,10 @@ class SpeakerQuotingDecision(BaseModel):
     frozen: bool
     frozen_by: str = ""  # pinned | attested | edited | outcome | restored
     source_uri: str = ""
-    # `imported` or `external` for a decision copied from outside Loom, whose outcome MCP
-    # fences as data; '' otherwise.
+    # `imported` or `external` for a decision whose row or record was copied from outside
+    # Loom, `imported` too for one whose row stores no class Loom knows or whose record
+    # stores one Loom does not know, so that a reader can fence its outcome as data; ''
+    # otherwise.
     source_class: str = ""
     # Kept: only earlier versions or pending proposals quote the person, and an erasure
     # removes their words from them.

@@ -28,8 +28,8 @@ PAGE_PATHS = 5000
 PAGE_READS = 8
 TARGETS_PER_READ = 1000
 # A batch of ambiguous targets also ends at a target whose hash is a multiple of this.
-# not a setting: a step's checkpoint names each lookup by its batch's targets, so another
-# value moves where batches end and a retry misses each saved lookup whose batch moved.
+# not a setting: the scan record keeps one cursor for each batch, so batches cut the same
+# way from one step to the next take its room once.
 _BATCH_END = 512
 _TARGET_EDGES = ("calls", "inherits", "fixture_use", "reads", READ_DEPENDENCY)
 _EDGE_KINDS = {
@@ -173,7 +173,7 @@ async def first_pages(
         ("readers", readers),
         ("misses", names),
     ):
-        # Ambiguous targets come from the live name table, which changes while a step waits.
+        # Ambiguous targets come from the live name table, which changes between steps.
         if kind == "ambiguous":
             batches = target_batches(targets)
         else:
@@ -199,8 +199,8 @@ def target_batches(targets: list[str]) -> list[tuple[str, ...]]:
     target whose hash is a multiple of `_BATCH_END`. Where a batch ends depends on the
     targets in it, not on how many come before, so a target added or removed changes its
     own batch, and the next only when the target ended its batch or while batches end at
-    the limit. A step's retry then finds the other batches it saved as they were
-    (`dependents._admit_scans`)."""
+    the limit. Steps whose targets differ by a few definitions then save mostly the same
+    batches, which the scan record keeps once (`dependents._admit_scans`)."""
     batches: list[tuple[str, ...]] = []
     batch: list[str] = []
     for target in targets:

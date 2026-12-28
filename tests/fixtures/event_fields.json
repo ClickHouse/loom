@@ -1,0 +1,10 @@
+{
+  "fields": {
+    "github": ["status", "resolution", "assignee", "labels", "title", "milestone"],
+    "linear": ["status", "assignee", "priority", "project", "cycle", "title", "labels"]
+  },
+  "defaults": {
+    "github": ["status", "resolution", "assignee"],
+    "linear": ["status", "assignee"]
+  }
+}

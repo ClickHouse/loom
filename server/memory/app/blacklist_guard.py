@@ -103,14 +103,16 @@ def regex_work_spent() -> int:
     return box[0] if box is not None else 0
 
 
-# An operator's own process (`loom instance import`) checks each value whole: no
-# request waits on it, so the work budget, which bounds a request, does not apply.
+# Values checked whole, past the work budget and not counted in it: those of an operator's
+# own process (`loom instance import`), which no request waits on, and those of a capture's
+# landing, each of which passed its own request's budget when it was accepted.
 _whole: ContextVar[bool] = ContextVar("blacklist_whole_checks", default=False)
 
 
 @contextmanager
 def whole_checks() -> Iterator[None]:
-    """Every value checked in this block is checked whole, past the regex work budget."""
+    """Every value checked in this block is checked whole, past the regex work budget, and
+    its work is left out of the request's."""
     token = _whole.set(True)
     try:
         yield
@@ -571,7 +573,7 @@ async def find_match(
             return hit
         widest = max(regexes, key=lambda p: _SCOPE_PRECEDENCE.get(p.scope, 0)).scope
         return _over_budget(org, namespace, widest, len(data), program, alone=alone)
-    if spent_box is not None:
+    if spent_box is not None and not _whole.get():
         spent_box[0] = spent
     return await _search(org, applicable, value, data)
 
@@ -748,21 +750,27 @@ async def capture_policy(org: str) -> dict[tuple[str, str], int]:
 @dataclass
 class Blacklisted:
     """The rows of a copy the blacklist refuses, kept while the check goes on over the
-    rest: `refuse` raises the first row's refusal as a single write's, with every refused
-    row named. The other rows' patterns are not served."""
+    rest: `refuse` raises the refusal of the first refused row its caller reads as a single
+    write's, with every refused row named. The other rows' patterns are not served, nor is
+    anything of what matched a row its caller does not read (`RefusedRows.unread`): when
+    every refused row is such a row, the refusal names no pattern."""
 
     rows: RefusedRows = field(default_factory=RefusedRows)
     first: dict[str, Any] | None = None
 
     def add(self, row: Mapping[str, Any], detail: dict[str, Any]) -> None:
-        self.rows.add(row)
-        self.first = self.first or detail
+        if self.rows.add(row):
+            self.first = self.first or detail
 
     def refuse(self) -> None:
-        if self.first is None:
+        if not self.rows.total:
             return
-        named = {"message": self.rows.message(self.first["message"]), **self.rows.detail()}
-        raise HTTPException(status_code=422, detail={**self.first, **named})
+        first = self.first or {
+            "code": "BLACKLISTED",
+            "message": "the value matches a blacklist pattern",
+        }
+        named = {"message": self.rows.message(first["message"]), **self.rows.detail()}
+        raise HTTPException(status_code=422, detail={**first, **named})
 
 
 async def enforce_rows(

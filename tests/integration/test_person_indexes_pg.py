@@ -49,14 +49,14 @@ ORG = "people"
 # index probe and its few rows, where reading the org costs one buffer per ~20 accounts.
 BUFFERS = 20
 # The grant map's one statement at 100,000 accounts: 18 for the registry's three probes and
-# the links' row, 2 for the aliases, 4 for the grants.
-GRANT_MAP_BUFFERS = 24
+# the links' row, 1 for the aliases, 10 for the probes of who else holds each alias, 7 for
+# the grants of the person's two spellings.
+GRANT_MAP_BUFFERS = 36
+# The indexes of the accounts' handles and emails as addresses, which the grant map probes
+# for each verified alias of the person.
+ADDRESSES = {"namespaces_owner_address", "namespaces_contact_address"}
 # A read's bound where it is not BUFFERS, by its name in `_reads`.
 READ_BUFFERS = {"grant map": GRANT_MAP_BUFFERS}
-# A part of a read's statement left out of the checks, by the read's name in `_reads`: the
-# grant map's `holders` reads the org's accounts, but only for a person with a verified
-# alias, which no seed holds (`grant_cache._pg_read_sql`).
-UNCHECKED_PART = {"grant map": "CTE holders"}
 # The deployment IdP's view, which a sign-in with no org reads (`sso_links.reach`).
 DEPLOYMENT_IDP = pg_sso_links.Reach(env=True, tag=sso_links.ORG_SSO_TAG, issuers=("",))
 
@@ -90,6 +90,16 @@ _SEED = (
        SELECT $1, 'bot' || i, 'sa:bot' || i, 'admin@example.com', 'admin@example.com',
               ARRAY['user' || i]
        FROM generate_series(0, $2::int - 1, 1000) AS i""",
+)
+# The person's verified aliases (`$2`): another account holds the first only as its login
+# handle, spelled with the Kelvin sign, which `str.lower()` lowers to `k`, so it ties nobody;
+# no account holds the second, which the grant map holds and reads the grants of.
+_ALIASES = (
+    """INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email)
+       VALUES ($1, 'kelvin', U&'\\212Aate@example.com', 'kelvin@example.com')""",
+    """INSERT INTO loom.person_aliases (org, person, address, origin, state, version)
+       SELECT $1, $2, a, 'admin', 'verified', 1
+       FROM unnest(ARRAY['kate@example.com', 'alias@example.com']) AS a""",
 )
 # An account in each of 2,000 other orgs with $1 as its owner and contact: an exact match
 # with no folded one beside it reads them all, or the whole org.
@@ -136,13 +146,18 @@ async def admin(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
 
 
 async def _seed(admin: Any, accounts: int) -> str:
-    """`accounts` accounts of ORG, analyzed; a linked password account's email."""
+    """`accounts` accounts of ORG, analyzed; a linked password account's email, whose person
+    holds the verified aliases `_ALIASES` names."""
+    person = f"user{accounts // 2 + 5}@example.com"
     for sql in _SEED:
         await admin.execute(sql, *((ORG, accounts) if "$1" in sql else ()))
+    for sql in _ALIASES:
+        await admin.execute(sql, *((ORG, person) if "$2" in sql else (ORG,)))
     await admin.execute(
-        "ANALYZE loom.namespaces, loom.namespace_grants, loom.sso_links, loom.service_accounts"
+        "ANALYZE loom.namespaces, loom.namespace_grants, loom.sso_links, loom.service_accounts,"
+        " loom.person_aliases"
     )
-    return f"user{accounts // 2 + 5}@example.com"
+    return person
 
 
 def _decision(person: str) -> scim_people._Decision:
@@ -171,7 +186,7 @@ def _reads(person: str) -> dict[str, Read]:
             lambda: account_admin._verified_elsewhere(ORG, "other", person),
             {contact},
         ),
-        "reader": (lambda: pg_sso_links.reader_rows(ORG, person, person), {owner, contact}),
+        "reader": (lambda: pg_sso_links.reader_rows(ORG, person, person, 129), {owner, contact}),
         "account handle": (lambda: namespaces.account_handle(ORG, person), {owner}),
         "account held": (lambda: namespaces.holds_account(ORG, person), {owner}),
         "owned memberships": (
@@ -188,18 +203,18 @@ def _reads(person: str) -> dict[str, Read]:
         "sign-up email": (lambda: self_signup.email_in_use(None, ORG, person), {contact}),
         "sign-up names": (lambda: pg.fetchval(self_signup._HEADS_HELD, ORG, person), {owner}),
         "delegation account": (
-            lambda: pg.fetch(delegation._PG_ACCOUNT, ORG, [person]),
+            lambda: pg.fetch(delegation._PG_ACCOUNT, ORG, [person], [person]),
             {owner, grants},
         ),
         "connected account": (
-            lambda: connected_accounts.account_active(ORG, [person]),
+            lambda: connected_accounts.account_active(ORG, [person], [person]),
             {owner, grants},
         ),
         "refresh": (lambda: login.refreshed_roles(person, ORG, ["writer"]), {owner}),
         "aliases": (lambda: aliases.read_aliases(ORG, person, None), {owner, contact}),
         "grant map": (
             lambda: grant_cache._read(ORG, person),
-            {owner, contact, "namespaces_released", grants},
+            {owner, contact, "namespaces_released", grants, *ADDRESSES},
         ),
         "my grants": (lambda: pg.fetch(me_routes._PG_MY_GRANTS, ORG, [person]), {grants}),
         "namespace standing": (lambda: namespace._my_standing(ORG, person), {grants}),
@@ -210,7 +225,7 @@ def _reads(person: str) -> dict[str, Read]:
         ),
         "granted namespaces": (lambda: pg_grants.granted_namespaces(ORG, [person]), {grants}),
         "administered tokens": (
-            lambda: pg_service_accounts.listed_for(ORG, [person], 50),
+            lambda: pg_service_accounts.listed_for(ORG, [person], [person], 50),
             {grants},
         ),
         "JIT accounts": (lambda: jit.accounts_naming(ORG, person), {contact}),
@@ -227,24 +242,10 @@ def _reads(person: str) -> dict[str, Read]:
     }
 
 
-def _checked(nodes: list[dict[str, Any]], read: str) -> list[dict[str, Any]]:
-    """The plan's nodes less the subtree of the read's `UNCHECKED_PART`, if it has one."""
-    if read not in UNCHECKED_PART:
-        return nodes
-    part = UNCHECKED_PART[read]
-    left, stack = {id(n) for n in nodes}, [n for n in nodes if n.get("Subplan Name") == part]
-    while stack:
-        node = stack.pop()
-        left.discard(id(node))
-        stack.extend(node.get("Plans", []))
-    return [n for n in nodes if id(n) in left]
-
-
 async def _assert_indexed(admin: Any, sent: list[Statement], reads: dict[str, Read]) -> None:
     """Each read's statements on the registry or the grants, prepared again under the
-    custom plan and the generic one: neither table read in full (outside UNCHECKED_PART), at
-    most BUFFERS shared buffers each (READ_BUFFERS where it names the read), and the read's
-    indexes used."""
+    custom plan and the generic one: neither table read in full, at most BUFFERS shared
+    buffers each (READ_BUFFERS where it names the read), and the read's indexes used."""
     for read, (call, wanted) in reads.items():
         bound = READ_BUFFERS.get(read, BUFFERS)
         sent.clear()
@@ -257,11 +258,7 @@ async def _assert_indexed(admin: Any, sent: list[Statement], reads: dict[str, Re
             used: set[str] = set()
             for statement in statements:
                 nodes = await plan_nodes(admin, statement, plan)
-                scanned = {
-                    n.get("Relation Name")
-                    for n in _checked(nodes, read)
-                    if n["Node Type"] == "Seq Scan"
-                }
+                scanned = {n.get("Relation Name") for n in nodes if n["Node Type"] == "Seq Scan"}
                 assert not scanned & {"namespaces", "namespace_grants"}, (read, plan, statement)
                 root = nodes[0]
                 buffers = root.get("Shared Hit Blocks", 0) + root.get("Shared Read Blocks", 0)
@@ -309,7 +306,58 @@ async def test_each_read_in_a_large_org_beside_many_small_ones_reads_the_person(
     for sql in _SMALL_ORGS:
         await admin.execute(sql, small_orgs)
     await admin.execute("ANALYZE loom.namespaces, loom.namespace_grants")
+    found = await grant_cache._read(ORG, person)
+    assert found.held == (person, person, person, "alias@example.com")
     await _assert_indexed(admin, record_statements(admin, monkeypatch), _reads(person))
+
+
+async def test_an_alias_another_account_holds_as_str_lower_reads_it_ties_nobody(
+    admin: Any,
+) -> None:
+    """Another account holds an alias where its login handle, in any state, or its verified
+    email is the address as `str.lower()` lowers it: the Kelvin sign and ASCII letters in
+    any case fold, a dotted capital I lowers to text that is not ASCII, so it holds nothing,
+    and an email a password account only typed holds nothing, where a linked one holds it."""
+    person = await _seed(admin, 1_000)
+    await admin.execute(
+        "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email,"
+        " password_hash, active)"
+        " VALUES ($1, 'shouted', 'shouted', 'ANN@Example.COM', '', true),"
+        " ($1, 'dotted', U&'\\0130vy@example.com', '', '', true),"
+        " ($1, 'typed', 'typist', 'Typed@example.com', 'hash', true),"
+        " ($1, 'linked', 'linker', 'Linked@example.com', 'hash', true),"
+        " ($1, 'gone', U&'Le\\212Ay@example.com', '', '', false),"
+        " ($1, 'signed', 'mk', U&'Ma\\212Ae@example.com', '', true)",
+        ORG,
+    )
+    await admin.execute(
+        "INSERT INTO loom.sso_links (org, namespace, email, linked, linked_at)"
+        " VALUES ($1, 'linked', 'Linked@example.com', true, now())",
+        ORG,
+    )
+    await admin.execute(
+        "INSERT INTO loom.person_aliases (org, person, address, origin, state, version)"
+        " SELECT $1, $2, a, 'admin', 'verified', 1 FROM unnest($3::text[]) AS a",
+        ORG,
+        person,
+        [
+            "ann@example.com",
+            "ivy@example.com",
+            "typed@example.com",
+            "linked@example.com",
+            "leky@example.com",
+            "make@example.com",
+        ],
+    )
+    found = await grant_cache._read(ORG, person)
+    assert found.held == (
+        person,
+        person,
+        person,
+        "alias@example.com",
+        "ivy@example.com",
+        "typed@example.com",
+    )
 
 
 async def test_an_address_in_another_case_still_misses_where_an_exact_match_is_kept(

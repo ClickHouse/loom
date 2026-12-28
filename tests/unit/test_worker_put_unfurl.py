@@ -44,6 +44,9 @@ class _Lane:
     def defer(self, i: int) -> None:
         self.deferred.append(i)
 
+    def unfurl_deadline(self) -> float:
+        return float(unfurl_app.BATCH_UNFURL_S)
+
 
 def _screened(text: str) -> screening.Screened:
     return screening.Screened(

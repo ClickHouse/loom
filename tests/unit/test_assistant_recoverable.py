@@ -13,6 +13,7 @@ import pydantic
 import pytest
 from starlette.responses import JSONResponse, Response
 
+from server.assistant.api.models import AskOptions
 from server.assistant.app import ledger_facts, outcomes, tools
 from server.assistant.domain.recoverable import MESSAGE_MAX, Recoverable, classify
 from server.core.errors import (
@@ -335,7 +336,7 @@ def _doc_set_unsupplied() -> dict[str, Any]:
 def test_an_argument_the_op_refuses_comes_back_to_the_model_as_one_call(
     monkeypatch: pytest.MonkeyPatch, tool: str, args: dict[str, Any], refusal: Any, code: str
 ) -> None:
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     answer, events = run_answer(
         monkeypatch,
         "How many refunds were filed?",
@@ -357,7 +358,7 @@ def test_a_statement_the_database_refused_is_corrected_and_its_result_cited(
 ) -> None:
     """The model reads the database's own refusal of a column the table lacks, runs the
     corrected statement, and a citation of that statement verifies."""
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     # Loaded before any statement runs, as `load_secrets` loads it.
     monkeypatch.setattr(analysis, "_setting_names", boundary.SettingNames("SQL_"))
     wrong = "SELECT owner, count() FROM documents GROUP BY owner"
@@ -417,6 +418,8 @@ def test_an_error_result_is_no_evidence(monkeypatch: pytest.MonkeyPatch) -> None
             "Deploys freeze from Friday noon [doc:handbook/deploys.md § Deploys > Freeze].",
         ],
         tools_answer=_refusing(SEARCH, {"query": "freeze"}, refusal),
+        # The unverified citation stays in the one text the model writes.
+        options=AskOptions(citation_retry=False),
     )
     assert answer.state is not None
     # The host's two reads hold the only receipts.

@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from server.assistant.api.models import AskOptions
 from server.assistant.app import runtime, tools
 from server.assistant.app import sink as sink_app
 from server.assistant.domain import sink
@@ -147,16 +148,16 @@ def test_an_item_the_read_refined_from_labelled_reads_labelled() -> None:
         0,
     )
     assert sink.check(ifc, GROUP, group, content_op=True) == sink.ADMITTED
-    refined = sink.check(ifc, GROUP, group, content_op=True, labelled={"docs-a"})
+    refined = sink.check(ifc, GROUP, group, content_op=True, refined={"docs-a"})
     assert refined == sink.SinkCheck(1, (LABELLED,))
     # An item that names no namespace may be any of the read's.
     unnamed = result_label([_item(GROUP, "")], 0)
-    assert sink.check(unnamed, GROUP, group, content_op=True, labelled={"docs-a"}).withheld == 1
+    assert sink.check(unnamed, GROUP, group, content_op=True, refined={"docs-a"}).withheld == 1
     assert sink.check(unnamed, GROUP, group, content_op=True) == sink.ADMITTED
     # For everyone a refined label reads `internal`, the destination's own target.
     everyone = DESTINATIONS["everyone"]
     internal = result_label([_item(INTERNAL, "docs-a")], 0)
-    assert sink.check(internal, "everyone", everyone, content_op=True, labelled={"docs-a"}) == (
+    assert sink.check(internal, "everyone", everyone, content_op=True, refined={"docs-a"}) == (
         sink.SinkCheck(1, (LABELLED,))
     )
 
@@ -197,6 +198,11 @@ def _search(
     return answer
 
 
+# A citation of an item the model never read stays unverified: the model plays no
+# correction turn.
+NO_RETRY = AskOptions(citation_retry=False)
+
+
 def _answer(
     monkeypatch: pytest.MonkeyPatch,
     tools_answer: ToolAnswer,
@@ -217,6 +223,7 @@ def _answer(
         tools_answer=tools_answer,
         answer_set=AnswerSet(NAMESPACE, (NAMESPACE,), audience=to.echo() or ""),
         answer_reach=reach.Reach(org=ORG, audience=to) if to.kind != "self" else None,
+        options=NO_RETRY,
     )
     return answer, events, scripted, counted
 
@@ -367,6 +374,22 @@ def test_an_audience_reach_that_cannot_be_read_ends_the_answer(
     answer, events, scripted, _ = _answer(monkeypatch, _search(DEFAULT_LABEL))
     assert events[-1]["error"]["reason"] == "tool_failed"
     assert scripted.requests == [] and "".join(answer.text) == ""
+
+
+def test_a_result_that_does_not_echo_the_group_is_withheld_before_any_reach_is_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a content result withheld whole for its missing echo still asks what the
+    audience reads of its items' namespaces: the answer is discarded, and a reach that
+    cannot be read would end the whole answer instead of withholding that result."""
+
+    async def unread(*_: Any) -> frozenset[str]:
+        raise AssertionError("an unechoed result read the audience's reach")
+
+    monkeypatch.setattr(reach, "audience_allows", unread)
+    answer, _, _, counted = _answer(monkeypatch, _search(DEFAULT_LABEL, echo=""))
+    assert all(r.withheld == 1 for r in _searches(answer))
+    assert counted and all(labels == (sink.NO_ECHO,) for labels in counted)
 
 
 @pytest.mark.parametrize(("echo", "withheld"), [(GROUP, 0), ("", 1)])

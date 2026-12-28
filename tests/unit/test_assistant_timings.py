@@ -43,7 +43,7 @@ class _Recorded(model.FakeAgentModel):
         max_tokens: int,
         turn: model.Turn,
     ) -> AsyncGenerator[str]:
-        self.sent.append(json.dumps(messages).encode())
+        self.sent.append(json.dumps(messages, ensure_ascii=False).encode())
         async for text in super().stream(messages, tools, max_tokens, turn):
             yield text
         self.counted.append(turn.usage.input)

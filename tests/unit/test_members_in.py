@@ -196,7 +196,7 @@ async def test_an_address_two_accounts_verified_is_unresolved_while_one_is_liste
         {"owner_email": "eve", "contact_email": "eve@example.com"},
     ]
 
-    async def tie_rows(org: str, keys: list[str], ch: Any, addresses: Any = None) -> Any:
+    async def tie_rows(org: str, keys: list[str], ch: Any, addresses: Any = None, **_: Any) -> Any:
         tied = {k: [r for r in accounts if k in r.values()] for k in keys}
         return {k: found for k, found in tied.items() if found}, []
 

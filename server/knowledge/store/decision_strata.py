@@ -4,16 +4,17 @@
 
 Every statement of the table is here, and the three reads a draw takes its documents by:
 `document_candidates` over the live documents a list scans, `linked_addresses` over the
-link ends of the documents it sampled, and `documents_at` over the documents those ends
-name. Each takes the namespaces' own rows the request's label condition keeps (`_names`;
-a link copies the label columns of the item that states it), and both document reads
-leave out the copies the caller's `exclude` term withholds: a draw never takes a document
-or follows a link its caller's list leaves out. Both also leave out a document holding a
-detected hidden passage, which a report never scores. Every read of the table binds the org, the
-namespace and the task, selects named columns and reads `FINAL` without merging across
-partitions: every row of a task carries its `expires_at`, so a task lies in one part. A
-row is inserted without `version`, which the column default stamps, and without `ts` but
-for a report row, whose writer stamps it to answer with the time the row holds.
+link ends of the documents it sampled, under the authority rule every link read takes,
+and `documents_at` over the documents those ends name. Each takes the namespaces' own
+rows the request's label condition keeps (`_names`; a link copies the label columns of
+the item that states it), and both document reads leave out the copies the caller's
+`exclude` term withholds: a draw never takes a document or follows a link its caller's
+list leaves out. Both also leave out a document holding a detected hidden passage, which
+a report never scores. Every read of the table binds the org, the namespace and the task,
+selects named columns and reads `FINAL` without merging across partitions: every row of a
+task carries its `expires_at`, so a task lies in one part. A row is inserted without
+`version`, which the column default stamps, and without `ts` but for a report row, whose
+writer stamps it to answer with the time the row holds.
 """
 
 from __future__ import annotations
@@ -25,9 +26,10 @@ from typing import Any, Final
 from server.core import ch, ch_params, label_scope
 from server.core.repo_base import query_all_sliced
 from server.knowledge.domain.decision_strata import ORIGIN_KEYS
+from server.knowledge.domain.item_links import AuthorityTerms
 from server.knowledge.domain.kinds import created_date_kinds
 from server.knowledge.domain.source_fields import created_sql
-from server.knowledge.store.documents import excluded_sql, holds_hidden_sql, list_filters_sql
+from server.knowledge.store.documents import excluded_sql, holds_hidden_sql
 
 TABLE: Final = "loom.decision_strata"
 # A task's rows share one monthly part.
@@ -173,9 +175,12 @@ WHERE {_SCOPE} AND task_id = {{task:String}} AND row_kind IN ('item', 'claim')
 _ORIGIN_VALUES: Final = ", ".join(f"JSONExtractString(metadata, '{k}') AS {k}" for k in ORIGIN_KEYS)
 _SOURCE_NAME: Final = "JSONExtractString(metadata, 'source_name')"
 _CREATED: Final = created_sql("metadata")
-# A document's item time, as a lineage edge holds it (`lineage.item_time_of`): a meeting
-# copy's start when it records one, else its source date (`dated_at`). Both samples of a
-# rule take their window by it.
+# A document's item time, which the labelling sample takes its window by: a meeting
+# copy's start when it records one, else its source date (`dated_at`). The precision
+# sample takes its window by a lineage edge's item time (`lineage.item_time_of`), which
+# reads the same two dates within bounds of its own and is unset for a document whose
+# source records no readable date. `dated_at` then reads when Loom wrote the document, so
+# only the labelling sample takes such a document, by that time.
 _ITEM_TIME: Final = (
     "if(JSONExtractString(metadata, 'source_kind') IN {created_kinds:Array(String)}"
     f" AND {_CREATED} IS NOT NULL, {_CREATED}, dated_at)"
@@ -190,7 +195,8 @@ SELECT namespace, source_uri, {_SOURCE_NAME} AS source_name, {_ORIGIN_VALUES},
 FROM loom.documents FINAL
 WHERE org = {{org:String}} AND /*names*/
   AND {_SOURCE_NAME} IN {{sources:Array(String)}}
-  AND {_ITEM_TIME} BETWEEN {{since:DateTime64(3)}} AND {{until:DateTime64(3)}}/*where*/
+  AND {_ITEM_TIME} BETWEEN {{since:DateTime64(3)}} AND {{until:DateTime64(3)}}
+  AND superseded_at IS NULL/*where*/
 ORDER BY h, namespace, source_uri
 LIMIT {{per:UInt32}} BY {", ".join(ORIGIN_KEYS)}"""
 
@@ -212,13 +218,13 @@ WHERE org = {{org:String}} AND /*names*/
   AND {_SOURCE_NAME} IN {{sources:Array(String)}} AND superseded_at IS NULL
   AND {_cut("source_uri")} IN (SELECT {_cut("address")} FROM (/*addresses*/))/*where*/"""
 # The other ends of the live links one of the namespace's own items (`/*names*/`) asserts
-# at each key, items only (an entity end names no document), each pair once, in the draw's
-# hash order.
+# at each key that the one authority rule of every link read serves (`/*authority*/`),
+# items only (an entity end names no document), each pair once, in the draw's hash order.
 _LINKED: Final = """
 SELECT end_key, other_key, other_address
 FROM loom.item_link_ends FINAL
 WHERE org = {org:String} AND end_key IN {keys:Array(UInt64)} AND /*names*/
-  AND removed = 0 AND NOT startsWith(other_address, 'entity:')
+  AND removed = 0 AND NOT startsWith(other_address, 'entity:') AND /*authority*/
 GROUP BY end_key, other_key, other_address
 ORDER BY end_key, cityHash64({seed:UInt64}, {ns:String}, other_address), other_address
 LIMIT {per:UInt32} BY end_key"""
@@ -323,10 +329,7 @@ async def document_candidates(
         "until": until,
     }
     names = await _names(org, namespaces, params)
-    where = list_filters_sql(
-        params, include_superseded=False, tag_filter=None, tags_none=(), dated=None
-    )
-    where += excluded_sql(params, exclude) + _without_hidden(params)
+    where = excluded_sql(params, exclude) + _without_hidden(params)
     sql = _CANDIDATES.replace("/*names*/", names).replace("/*where*/", where)
     return await ch.get_client().query_all(sql, params)
 
@@ -362,12 +365,13 @@ async def documents_at(
 
 
 async def linked_addresses(
-    org: str, namespace: str, keys: Sequence[int], *, seed: int, per: int
+    org: str, namespace: str, keys: Sequence[int], *, seed: int, per: int, terms: AuthorityTerms
 ) -> list[dict[str, Any]]:
     """For each address key of `keys`, the items at the other end of the live links an
     item of `namespace` asserts there, in either direction, of the rows the request's
-    label condition keeps (`_names`): rows of `end_key`, `other_key` and `other_address`
-    (canonical), at most `per` a key, in the hash order of `seed`."""
+    label condition keeps (`_names`) and `terms`, the one authority rule of a link read,
+    serves: rows of `end_key`, `other_key` and `other_address` (canonical), at most `per`
+    a key, in the hash order of `seed`."""
     if not keys:
         return []
     params: dict[str, Any] = {
@@ -376,11 +380,11 @@ async def linked_addresses(
         "keys": list(keys),
         "seed": seed,
         "per": per,
+        **terms.params,
     }
     names = await _names(org, [namespace], params)
-    return await query_all_sliced(
-        ch.get_client(), _LINKED.replace("/*names*/", names), params, "keys"
-    )
+    sql = _LINKED.replace("/*names*/", names).replace("/*authority*/", terms.where)
+    return await query_all_sliced(ch.get_client(), sql, params, "keys")
 
 
 async def set_rows(

@@ -47,7 +47,7 @@ class DecisionSampleInput(BaseModel):
     task_id: str = Field(default="", max_length=64)
     # With `draw` only: the rule the task is drawn by; unset takes every default.
     rule: SampleRuleIn | None = None
-    # With `get`: also list the sampled items your own read admits, a page at a time.
+    # With any action: also list the sampled items your own read admits, a page at a time.
     include_items: bool = False
     # Items per page (1-100).
     limit: int = Field(default=50, ge=1, le=100)
@@ -77,7 +77,8 @@ class OriginProgress(BaseModel):
     claimed: int = 0
     labelled_twice: int = 0
     adjudicated: int = 0
-    # Items whose address holds no live document now.
+    # Items whose address holds no live document your own read serves now: a document your
+    # label condition leaves out, or a copy the reads withhold, counts as left.
     left: int = 0
     # How many fewer than the rule asked the draw found.
     short: int = 0
@@ -118,8 +119,9 @@ class FigureOut(BaseModel):
     value: float | None = None
     ci_low: float | None = None
     ci_high: float | None = None
-    # `pass`; `fail`, below the gate; `too_few`, over fewer than 30 items, which never
-    # alerts; `not_measured`, a people figure no review can correct yet, which never alerts.
+    # `pass`; `fail`, below the gate; `too_few`, over fewer than 30 items, which never alerts.
+    # `not_measured` only on a people figure of a stored report from a build whose review
+    # could not correct that field; `get` serves a stored report as computed.
     state: Literal["pass", "fail", "too_few", "not_measured"] = "too_few"
 
 
@@ -273,7 +275,8 @@ class LabelItemOut(SampledItemOut):
     label: list[GoldDecisionIn] = Field(default_factory=list)
     # The version of that label or adjudication; 0 before the first.
     label_version: int = 0
-    # To the adjudicator, while the item needs adjudication: the two labels, in their order.
+    # To the adjudicator of an item whose two labels disagree, also once it is adjudicated:
+    # the two labels, in their order.
     other_labels: list[list[GoldDecisionIn]] = Field(default_factory=list)
 
 

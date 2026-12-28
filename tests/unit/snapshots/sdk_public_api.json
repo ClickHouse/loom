@@ -19,9 +19,19 @@
     "auth",
     "audience",
     "membership_cache_s",
-    "require_write_labels"
+    "require_write_labels",
+    "automatic_per_item"
   ],
   "Agent.methods": {
+    "automatic_read": [
+      "op",
+      "body",
+      "user_id",
+      "session_id",
+      "run_id",
+      "agent_id",
+      "timeout_s"
+    ],
     "call": [
       "op",
       "body",
@@ -128,7 +138,8 @@
     "auth",
     "audience",
     "membership_cache_s",
-    "require_write_labels"
+    "require_write_labels",
+    "automatic_per_item"
   ],
   "SyncAgent.__init__": [
     "org",
@@ -151,7 +162,8 @@
     "auth",
     "audience",
     "membership_cache_s",
-    "require_write_labels"
+    "require_write_labels",
+    "automatic_per_item"
   ],
   "clients": {
     "account": {
@@ -193,6 +205,9 @@
           "audience",
           "live",
           "charts",
+          "citation_retry",
+          "require_quotes",
+          "clarify",
           "read_timeout_s",
           "request_id",
           "on_behalf_of",
@@ -215,6 +230,9 @@
           "audience",
           "live",
           "charts",
+          "citation_retry",
+          "require_quotes",
+          "clarify",
           "read_timeout_s",
           "request_id",
           "on_behalf_of",
@@ -657,6 +675,10 @@
               "options"
             ],
             "repo_set_source": [
+              "body",
+              "options"
+            ],
+            "repo_update": [
               "body",
               "options"
             ],
@@ -1772,6 +1794,10 @@
               "body",
               "options"
             ],
+            "vector_search_report": [
+              "body",
+              "options"
+            ],
             "vector_search_set": [
               "body",
               "options"
@@ -1975,6 +2001,10 @@
               "body",
               "options"
             ],
+            "delete_unreadable": [
+              "body",
+              "options"
+            ],
             "delete_version": [
               "body",
               "options"
@@ -2120,6 +2150,14 @@
               "options"
             ],
             "provenance": [
+              "body",
+              "options"
+            ],
+            "publish_decline": [
+              "body",
+              "options"
+            ],
+            "publish_request": [
               "body",
               "options"
             ],
@@ -2386,6 +2424,10 @@
               "body",
               "options"
             ],
+            "list_ontology_starters": [
+              "body",
+              "options"
+            ],
             "mark_seen": [
               "body",
               "options"
@@ -2517,6 +2559,10 @@
               "body",
               "options"
             ],
+            "apply_ontology": [
+              "body",
+              "options"
+            ],
             "create": [
               "body",
               "options"
@@ -2538,6 +2584,10 @@
               "options"
             ],
             "domain_verify": [
+              "body",
+              "options"
+            ],
+            "export_ontology": [
               "body",
               "options"
             ],
@@ -2565,7 +2615,19 @@
               "body",
               "options"
             ],
+            "list_ontology": [
+              "body",
+              "options"
+            ],
             "model_calls": [
+              "body",
+              "options"
+            ],
+            "plan_ontology": [
+              "body",
+              "options"
+            ],
+            "register_ontology": [
               "body",
               "options"
             ],
@@ -2582,6 +2644,10 @@
               "options"
             ],
             "set_identity_source": [
+              "body",
+              "options"
+            ],
+            "set_inherited_ontology": [
               "body",
               "options"
             ],
@@ -3135,6 +3201,10 @@
               "body",
               "options"
             ],
+            "compact": [
+              "body",
+              "options"
+            ],
             "delete": [
               "body",
               "options"
@@ -3272,18 +3342,21 @@
         "file_catalog": [
           "namespace",
           "path_prefix",
-          "extension"
+          "extension",
+          "include_links"
         ],
         "file_selection": [
           "query",
-          "namespace"
+          "namespace",
+          "sources"
         ],
         "files": [
           "glob",
           "stem",
           "path_prefix",
           "limit",
-          "include_declarations"
+          "include_declarations",
+          "include_links"
         ],
         "first_build": [
           "sha",
@@ -3549,6 +3622,7 @@
           "situation",
           "token_budget",
           "top_k",
+          "snippet_chars",
           "mode",
           "startup_pins_only",
           "include_knowledge",
@@ -3603,6 +3677,7 @@
           "ref",
           "window",
           "max_chars",
+          "mode",
           "include_messages",
           "limit",
           "offset",
@@ -3668,7 +3743,12 @@
           "category",
           "top_k",
           "with_outcome_only",
-          "namespaces"
+          "namespaces",
+          "owner",
+          "decision_maker",
+          "origin",
+          "since",
+          "until"
         ],
         "record": [
           "category",
@@ -3703,11 +3783,16 @@
           "outcome",
           "reasoning",
           "alternatives",
+          "owner",
+          "due",
+          "decision_maker",
           "reason",
-          "note"
+          "note",
+          "proposed_revision_id"
         ],
         "review_queue": [
           "origin",
+          "kind",
           "source",
           "has_check_flags",
           "needs_evidence",
@@ -4635,7 +4720,12 @@
           "stated_dates_only",
           "cursor",
           "include_per_item",
-          "private_to"
+          "private_to",
+          "owner",
+          "decision_maker",
+          "origin",
+          "since",
+          "until"
         ],
         "lock": [
           "memory_key",
@@ -4775,6 +4865,7 @@
           "auto_touch",
           "namespace_scope",
           "bodies",
+          "snippet_chars",
           "body_budget_tokens",
           "recipe",
           "hyde",
@@ -4860,6 +4951,7 @@
           "messages",
           "extra_tags",
           "max_tokens",
+          "extract_profile",
           "user_id",
           "session_id",
           "run_id",
@@ -4986,7 +5078,10 @@
               "valid_at",
               "valid_to",
               "namespace",
-              "if_record_version"
+              "if_record_version",
+              "derived_from_run",
+              "labels",
+              "derived_from_complete"
             ]
           }
         },
@@ -5704,6 +5799,9 @@
           "addition",
           "block_key",
           "separator",
+          "on_overflow",
+          "compact_summary",
+          "ttl_seconds",
           "user_id",
           "session_id",
           "run_id",
@@ -5720,6 +5818,21 @@
           "user_id",
           "session_id",
           "agent_id"
+        ],
+        "compact": [
+          "block_key",
+          "replace_prefix_chars",
+          "target_text",
+          "keep_tail_chars",
+          "summary",
+          "ttl_seconds",
+          "user_id",
+          "session_id",
+          "run_id",
+          "agent_id",
+          "derived_from_run",
+          "labels",
+          "derived_from_complete"
         ],
         "delete": [
           "block_key",
@@ -5779,12 +5892,15 @@
     }
   },
   "loom.__all__": [
+    "AccessListDict",
     "Agent",
     "AgentTools",
     "AnswerAlreadyStarted",
     "AssistantAnswer",
     "AssistantChart",
+    "AssistantChoice",
     "AssistantCitation",
+    "AssistantClarification",
     "AssistantCompletion",
     "AssistantHistoryUsed",
     "AssistantNotChecked",
@@ -5804,20 +5920,30 @@
     "DelegatedToken",
     "DelegationClient",
     "DelegationRequired",
+    "EMAIL_THREAD_MEDIA_TYPE",
+    "EMAIL_THREAD_PUT",
     "ErrorCategory",
     "GrantStore",
     "INVALID_RESPONSE_CODE",
+    "ISSUE_THREAD_MEDIA_TYPE",
+    "ISSUE_THREAD_PUT",
     "IdempotentConflict",
     "LOOM_TOOL_SPECS",
     "LabelRefused",
     "Locked",
     "LoomError",
+    "LoomKeptWriteWarning",
+    "LoomPerItemWarning",
     "MemoryGrantStore",
     "NETWORK_ERROR_CODE",
     "NotAppliedError",
     "NotFound",
     "OlderReplicaError",
     "OpsClient",
+    "OrgMoving",
+    "PUSH_CONTRACT",
+    "PUSH_PROFILE_DIGEST",
+    "PUSH_READER",
     "PartResult",
     "PastTimeNotAnswered",
     "Postable",

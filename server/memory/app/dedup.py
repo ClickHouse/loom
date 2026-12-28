@@ -131,8 +131,9 @@ async def _lineage_from_memory_tags(input: MemoryLineageInput) -> MemoryLineageO
                 seeded_from_msg_id=(cand_row.get("seeded_from_msg_id") or ""),
             )
 
+    # The lineage is served either way; this picks whether it names the candidate.
     if candidate is not None and not await candidate_visible(
-        input.org, input.namespace, candidate.source_kind
+        input.org, input.namespace, candidate.source_kind, hides_answer=False
     ):
         candidate = None
     return MemoryLineageOutput(
@@ -273,8 +274,9 @@ async def handle_memory_lineage(input: MemoryLineageInput) -> MemoryLineageOutpu
         for r in audit_rows
     ]
 
+    # The lineage is served either way; this picks whether it names the candidate.
     if candidate is not None and not await candidate_visible(
-        input.org, input.namespace, candidate.source_kind
+        input.org, input.namespace, candidate.source_kind, hides_answer=False
     ):
         candidate = None
     return MemoryLineageOutput(
@@ -330,15 +332,20 @@ async def handle_memory_dedup_list(input: MemoryDedupListInput) -> MemoryDedupLi
     """
     import server.memory.store as memory_repo
     from server.core.ch import decision_reads, get_client, sequential_reads
+    from server.memory.app.search import pg_validation
     from server.memory.store import conflicts as conflicts_repo
 
-    # A pending rewrite can leave a stale original in both reads of the preview.
+    scope = await label_scope.scope(input.org, [input.namespace])
     current = True
     if pg.enabled():
-        seen = await pg_memory.barrier(
-            input.org, [input.namespace], pg_memory.MEMORY_ROW, parked="history", marked=True
-        )
-        current = not (seen.behind or seen.parked or seen.marked)
+        names = label_scope.read_names(scope)
+        if await pg_validation.admit_review_rows(input.org, names, check_markers=True):
+            # A later rewrite can arrive during the wait. Keep the rows readable,
+            # but withhold bulk cleanup until the newer write is confirmed.
+            seen = await pg_memory.barrier(
+                input.org, names, pg_memory.MEMORY_ROW, parked="history", marked=True
+            )
+            current = not (seen.behind or seen.parked or seen.marked)
     # The preview can feed a delete. A lagging replica can return an older version as a hit.
     with sequential_reads(), decision_reads():
         rows = await memory_repo.find_duplicate_clusters(
@@ -356,7 +363,7 @@ async def handle_memory_dedup_list(input: MemoryDedupListInput) -> MemoryDedupLi
 
         refs = await memory_repo.canonical_refs(input.org, input.namespace, sorted(named))
     # Replacing the original would orphan any copies the label filter hid.
-    whole = not (await label_scope.scope(input.org, [input.namespace])).narrows
+    whole = not scope.narrows
     clusters: list[_DedupCluster] = []
     for row in rows:
         canonical_id = row.canonical_id if row.canonical_id in named else ""

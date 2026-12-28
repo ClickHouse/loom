@@ -57,7 +57,5 @@ export const KIND_LABEL: Record<CredentialKind, string> = {
 export const ROOT_LABEL: Record<CredentialRoot, string> = {
   sealing: "Sealing secret",
   sealing_previous: "Sealing secret (previous; reseal needed)",
-  jwt: "Signing secret",
-  jwt_previous: "Previous signing secret (reseal needed)",
   none: "Does not open",
 };

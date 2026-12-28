@@ -91,6 +91,12 @@ UNPROJECTED: dict[str, str] = {
         " memory's text; the merged ids and keys are the cluster's members, at most 1000, each"
         " key of any length"
     ),
+    "ContentScreenTermsListInput": (
+        "an org admin's list kept off MCP of at most 100000 terms a page, 1000 unless the call"
+        " asks for more, five short fields per term (an id, the term of at most 256"
+        " characters, its action, its author and a time), which the Guardrails page and"
+        " `loom guardrails screen-terms list` read whole"
+    ),
     "ConversationListInput": "messages carry content; a caller reads them whole",
     "CredentialsListInput": (
         "an operator read kept off MCP (the dashboard and `loom call`); the dashboard's"

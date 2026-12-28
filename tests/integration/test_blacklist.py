@@ -38,10 +38,23 @@ sys.path.insert(0, str(ROOT))
 
 from server.core import pg  # noqa: E402
 from server.core.ch import get_client  # noqa: E402
+from server.memory import store as memory_repo  # noqa: E402
 from server.memory.api.models_bulk import MemoryBulkSetInput  # noqa: E402
-from server.memory.api.models_crud import MemorySetInput  # noqa: E402
-from server.memory.app import blacklist_sweep, bulk_set, drops, write  # noqa: E402
+from server.memory.api.models_crud import (  # noqa: E402
+    MemorySetInput,
+    MemoryTouchInput,
+    MemoryUnpinInput,
+)
+from server.memory.app import (  # noqa: E402
+    blacklist_sweep,
+    bulk_set,
+    conflicts,
+    drops,
+    handlers,
+    write,
+)
 from server.memory.store import lifecycle  # noqa: E402
+from server.memory.store.pg_memory import SourceDeletedError  # noqa: E402
 from server.settings import settings  # noqa: E402
 from tests.integration import _in_process  # noqa: E402
 from tests.integration._eventually import eventually  # noqa: E402
@@ -530,3 +543,45 @@ async def test_a_write_swept_between_its_row_and_its_vector_leaves_no_vector(
             parameters={"o": ORG, "n": ns},
         ).result_rows
         assert live == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("copy", ["memory.touch", "memory.unpin", "conflict_mark"])
+async def test_a_copy_in_flight_across_a_sweep_does_not_bring_the_row_back(
+    control_plane_url: str, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch, copy: str
+) -> None:
+    """The copy has read the row, and another process sweeps it before the copy lands. Fails
+    when the refused text is live again above the tombstone, or when the conflict mark of a
+    stored write is refused for the deleted row in place of leaving it out."""
+    word = f"tok-{uuid.uuid4().hex[:10]}"
+    async with _server(control_plane_url, mint_test_token) as (ns, call):
+        write_op = "memory.pin" if copy == "memory.unpin" else "memory.set"
+        note = await call(write_op, **_NOTE, value=f"the {word} opens it", labels=[])
+        beside = {**_NOTE, "memory_key": "k1"}
+        other = await call("memory.set", **beside, value="nothing opens it", labels=[])
+        insert, swept = lifecycle.insert_versions_over_heads, []
+
+        async def after_a_sweep(rows: list[dict[str, Any]], *args: Any, **kw: Any) -> int:
+            if not swept and any(row["memory_key"] == "k" for row in rows):
+                swept.append((await call("blacklist.add", pattern=word, sweep=True))["swept"])
+            return await insert(rows, *args, **kw)
+
+        monkeypatch.setattr(lifecycle, "insert_versions_over_heads", after_a_sweep)
+        monkeypatch.setattr(memory_repo, "insert_versions_over_heads", after_a_sweep)
+        scope = {"org": ORG, "namespace": ns, "agent": "t", "memory_key": "k"}
+        if copy == "conflict_mark":
+            verdict = await conflicts.mark_peers_conflicted(
+                org=ORG,
+                namespace=ns,
+                new_memory_id=other["memory_id"],
+                peer_ids=[note["memory_id"]],
+            )
+            assert verdict == "conflict"
+        else:
+            with pytest.raises(SourceDeletedError):
+                if copy == "memory.touch":
+                    await handlers.handle_memory_touch(MemoryTouchInput(**scope, ttl_seconds=3600))
+                else:
+                    await handlers.handle_memory_unpin(MemoryUnpinInput(**scope))
+        assert swept == [1]
+        assert await _live_text(call) is None

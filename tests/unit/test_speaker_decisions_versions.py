@@ -20,7 +20,7 @@ from server.memory.app import speaker_decisions as sd
 from server.memory.domain import decision_verdicts as dv
 from server.memory.domain.decision_people import People, PersonRef
 from server.memory.domain.decision_versions import EdgeRead, VersionRead
-from server.memory.domain.lineage import Quote
+from server.memory.domain.lineage import EXTRACTOR_AGENT, Quote
 
 WHEN = datetime(2026, 12, 1, 9, 0)
 DUE = date(2026, 12, 4)
@@ -239,5 +239,5 @@ def test_a_kept_record_keeps_a_ref_with_no_keys_list_as_stored() -> None:
 
 
 def test_only_the_extractors_decisions_are_purged_whole() -> None:
-    assert sd.purgeable(("eng", sd.EXTRACTOR_AGENT, "-", "-", "k"))
+    assert sd.purgeable(("eng", EXTRACTOR_AGENT, "-", "-", "k"))
     assert not sd.purgeable(("eng", "planner", "-", "-", "k"))

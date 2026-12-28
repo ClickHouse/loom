@@ -4,19 +4,20 @@ each item owns a lookup alias of its own address. A link is served only to a rea
 the item that asserts it and of both its ends; a link toward an item the reader cannot
 read is absent and uncounted, the graph the same as with no such row, its cut and
 remainder included; a link toward a mirrored copy is served only to a person its access
-list admits, the copy shown in the namespace its source is registered in, at its bare
-address; an item stored after its link, in a namespace neither the link's asserter nor
-the seed is in, resolves on the next read; each read prunes by its primary key on the
-server's tables; and a read of an item's links at depth 1 stays within its latency
-budget.
+list admits and search and listing show the copy, the copy shown in the namespace its
+source is registered in, at its bare address, and a read of the copy's own address
+lists its links to every person the list admits; an item stored after its link, in a
+namespace neither the link's asserter nor the seed is in, resolves on the next read;
+each read prunes by its primary key on the server's tables; and a read of an item's
+links at depth 1 stays within its latency budget.
 
 A defect these fail on: an owner namespace the statement does not filter, an end
 resolved in a namespace the reader does not read, a copy served without its access list
 checked, a mirror's name or a copy's suffix in a node, a count taken before the ends are
 checked, a read that stops pruning by its key, or one that adds round trips.
 
-Skips without LOOM_BASE_URL and LOOM_CH_HOST; the mirrored case also where sign-in is not
-required, since no access list is checked there.
+Skips without LOOM_BASE_URL and LOOM_CH_HOST; the mirrored cases also where sign-in is
+not required, since no access list is checked there.
 """
 
 from __future__ import annotations
@@ -57,6 +58,7 @@ from tests.unit.ch_fake import RecordingCH
 pytestmark = pytest.mark.usefixtures("ch_target_required")
 
 _WRITER = Writer(actor="human:ana", source_class="derived", user_id="ana")
+_OWNER_ALONE = AccessList(owner="source-owner")
 
 
 def _now() -> Any:
@@ -132,16 +134,19 @@ class _World:
         self._insert("loom.address_aliases", [self._own_alias(ns, u, u, 1) for u in uris])
         return list(uris)
 
-    async def mirrored_copy(self, uri: str) -> _mirrored_copy.MirroredCopy:
-        """A mirrored source of `pub` with one copy, named `uri` by its readers, whose
-        access list names the person `source-owner` alone, written to the stores the
-        server reads; and the lookup alias of its address the copy owns in its mirror."""
+    async def mirrored_copy(
+        self, uri: str, access: AccessList = _OWNER_ALONE
+    ) -> _mirrored_copy.MirroredCopy:
+        """A mirrored source of `pub` with one copy, named `uri` by its readers, under
+        `access`, by default a list that names the person `source-owner` alone, written
+        to the stores the server reads; and the lookup alias of its address the copy
+        owns in its mirror."""
         async with process_stores(self.url):
             copy = await _mirrored_copy.install(
                 self.org,
                 self.pub,
                 "Plan of the harbour works.",
-                AccessList(owner="source-owner"),
+                access,
                 public_uri=uri,
             )
         self._insert("loom.address_aliases", [self._own_alias(copy.mirror, copy.uri, uri, 0)])
@@ -293,6 +298,42 @@ async def test_a_mirrored_end_follows_its_access_list(
     assert _edges(graph) == [(d, e)] and graph["nodes"][0]["degree"] == 1
     assert "cut" not in graph["nodes"][0] and "cut" not in graph
     assert not [s for s in (*internal, copy.public_uri, "Mirrored copy") if s in r.text]
+
+
+async def test_a_mirrored_end_shared_by_link_is_listed_where_search_and_listing_show_it(
+    control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
+) -> None:
+    """D, in `pub`, links a mirrored copy shared with anyone who holds its link, and an
+    ordinary document E. The copy's owner, whom search and listing show the copy, is shown
+    it as a node of D's graph. Another signed-in person of `pub`, whom the list admits and
+    search and listing do not show the copy, is shown D's graph without it: no edge or
+    node names it, and the seed's `degree` and `cut` count E alone. That person's read of
+    the copy's own address, a read by address, lists the link D asserts to it."""
+    if not auth_on_sync(control_plane_url):
+        pytest.skip("who reads a mirrored copy is checked only where sign-in is required")
+    w = _World(control_plane_url, mint_test_token, ch_client, "linkshared")
+    shared = AccessList(owner="source-owner", anyone=True, discoverability="link")
+    copy = await w.mirrored_copy("kb://drive/plan.md", shared)
+    d, e = w.doc(w.pub, "kb://docs/d.md"), w.doc(w.pub, "kb://docs/e.md")
+    w.links(w.pub, d, d, [copy.public_uri, e])
+    internal = (copy.mirror, mirror_uri_suffix(copy.source))
+
+    owned = w.get(w.person("source-owner"), w.pub, d)
+    assert sorted(_edges(owned)) == sorted([(d, copy.public_uri), (d, e)])
+    shown = {n["address"]: n for n in owned["nodes"][1:]}[copy.public_uri]
+    assert (shown["namespace"], shown["title"], shown["state"]) == (w.pub, "Mirrored copy", "live")
+
+    outsider = w.person("outsider")
+    r = w.call(outsider, "knowledge.get", namespace=w.pub, source_uri=d, links={"limit": 1})
+    assert r.status_code == 200, r.text[:400]
+    graph = r.json()["graph"]
+    assert _edges(graph) == [(d, e)] and graph["nodes"][0]["degree"] == 1
+    assert "cut" not in graph["nodes"][0] and "cut" not in graph
+    assert not [s for s in (*internal, copy.public_uri, "Mirrored copy") if s in r.text]
+
+    named = w.get(outsider, w.pub, copy.public_uri)
+    assert _edges(named) == [(d, copy.public_uri)]
+    assert not [s for s in internal if s in json.dumps(named)]
 
 
 def test_a_document_pushed_into_a_third_namespace_resolves_on_the_next_read(

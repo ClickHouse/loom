@@ -21,6 +21,13 @@ reviews — memory changes, deletes included, become a diff. With `--own` the bu
 planned from the rows no import wrote, after the whole namespace was read: what this
 Loom wrote itself, for machines that exchange memory through a folder each.
 
+A bundle is a file its readers open without any item's access check, so every read of the
+export sends `include_per_item: false` (`_EXPORT_READ`): no row whose label carries a
+per-item item, no row kept for a person because it drew on one, and none of their raw
+chunks, session digests or typed edges, the caller's own rows included. The summary line
+ends with how many of the rows left out that way the caller's own check admits, as
+memory.list counts them (`_Fetched.restricted`); no bundle file holds the count.
+
 Typed edges travel: export pages the namespace's live
 `operator_edges` through `memory.export_evidence kind=edges` and writes them
 as `relates_to` frontmatter; import re-creates them with `memory.link`
@@ -53,11 +60,12 @@ import json
 import math
 import sys
 from collections import Counter
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from types import MappingProxyType
+from typing import Any, Final
 
 import yaml
 
@@ -71,6 +79,7 @@ from server.cli._client import (
     not_signed_in,
     printed_command,
     refusal_code,
+    refusal_detail,
     refused_for_agent,
     renewed,
     run_notes,
@@ -84,6 +93,7 @@ from server.core.datetimes import to_naive_utc
 from server.core.hashing import sha256_value
 from server.core.http_redirects import drop_location
 from server.core.naming import SENTINEL, fits_rule, named
+from server.core.per_item_scope import FIELD as PER_ITEM_FIELD
 from server.memory.domain import okf_bundle as okf
 from server.memory.domain import okf_evidence as okf_ev
 from server.memory.domain import okf_lint
@@ -109,6 +119,11 @@ _BULK = 500
 _DIGESTS = 2000  # not a setting: the most digests memory.export_evidence serves in one call
 # Listings of a namespace that keeps changing before the export gives up calling it complete.
 _LIST_ATTEMPTS = 3  # not a setting: a CLI's consistency retry while a namespace changes
+# What every read of an export adds to its body: the bundle serves no per-item row, the
+# caller's own included (server.core.per_item_scope). An import's reads take the server's
+# default for a bulk read: what they read decides what the import writes in its target, and
+# none of it reaches a bundle.
+_EXPORT_READ: Final[Mapping[str, Any]] = MappingProxyType({PER_ITEM_FIELD: False})
 # The agent of a concept that names none, imported without --agent.
 _NO_AGENT = "okf-import"
 # A target row: (agent, user_id, session_id, memory_key).
@@ -173,11 +188,7 @@ class _OpRefused(RuntimeError):
 
     def __init__(self, line: str, raw: bytes) -> None:
         super().__init__(line)
-        try:
-            detail = json.loads(raw or b"{}").get("detail")
-        except (ValueError, AttributeError):
-            detail = None
-        self.detail: dict[str, Any] = detail if isinstance(detail, dict) else {}
+        self.detail = refusal_detail(raw)
         self.code = str(self.detail.get("code") or "")
 
 
@@ -270,6 +281,24 @@ class _Client:
 # ------------------------------------------------------------------
 
 
+@dataclass(frozen=True, slots=True)
+class _Fetched:
+    """What an export read of a namespace (`_fetch_namespace`)."""
+
+    # Every live row (all agents, users and sessions), full values, as memory_to_concept
+    # dicts.
+    rows: list[dict[str, Any]]
+    # The keys left out because memory.bulk_get did not answer them.
+    unreadable: list[str]
+    # Why the rows are not known to be every row, '' when they are.
+    why: str
+    # The listing stopped at `limit`, which caps the rows for smoke runs.
+    capped: bool
+    # The rows the listing left out for carrying per-item items, of those the caller's check
+    # admits (`_per_item_count`); None when the server answered no count.
+    restricted: int | None
+
+
 async def _fetch_namespace(
     client: _Client,
     org: str,
@@ -278,16 +307,14 @@ async def _fetch_namespace(
     include_tombstoned: bool,
     include_high: bool = False,
     limit: int | None = None,
-) -> tuple[list[dict[str, Any]], list[str], str, bool]:
-    """Every live row of `namespace` (all agents, users and sessions), full
-    values, as memory_to_concept dicts; the keys left out because bulk_get did not
-    answer them; why the rows are not known to be every row ('' when they are); and
-    whether the listing stopped at `limit`, which caps the rows for smoke runs."""
+) -> _Fetched:
+    """Every live row of `namespace`, with what the read knows of the rows it left out
+    (`_Fetched`)."""
     # Offset pages shift when the namespace changes mid-listing, which can skip a live row;
     # a bundle that says complete without it would let --prune delete its copy. An export
     # that stopped at --limit, or keeps deleted rows, is never complete, so it is listed once.
     for _ in range(_LIST_ATTEMPTS):
-        entries, capped = await _list_namespace(
+        entries, capped, restricted = await _list_namespace(
             client, org, namespace, include_tombstoned=include_tombstoned, limit=limit
         )
         if capped or include_tombstoned:
@@ -307,7 +334,7 @@ async def _fetch_namespace(
     if unreadable and not why:
         # Its absence says nothing about the rows around it.
         why = "a listed row was deleted before its full read"
-    return rows, unreadable, why, capped
+    return _Fetched(rows, unreadable, why, capped, restricted)
 
 
 _SHIFTED = "the source changed while it was read (a row was written while it was listed)"
@@ -320,8 +347,10 @@ async def _list_namespace(
     *,
     include_tombstoned: bool,
     limit: int | None = None,
-) -> tuple[list[dict[str, Any]], bool]:
-    """The `memory.list` entries of every row, and whether the listing stopped at `limit`."""
+) -> tuple[list[dict[str, Any]], bool, int | None]:
+    """The `memory.list` entries of every row, whether the listing stopped at `limit`, and
+    the per-item rows it left out as its last page counts them (`_per_item_count`): every
+    page counts them over the whole listing, never over the page."""
     query: dict[str, Any] = {
         "org": org,
         "namespace": namespace,
@@ -337,6 +366,7 @@ async def _list_namespace(
         # them would let --prune delete their copies.
         "include_superseded": True,
         "include_duplicates": True,
+        **_EXPORT_READ,
     }
     # A row a shifted page served twice counts once, as the pages arrive: a repeat must not
     # count toward --limit.
@@ -349,12 +379,26 @@ async def _list_namespace(
         for r in rows:
             seen.setdefault(_entry_id(r), r)
         if not page.get("truncated") or not rows:
-            return list(seen.values()), False
+            return list(seen.values()), False, _per_item_count(page)
         # Stopped at the limit only when the server said more rows remain: a namespace of
         # exactly `limit` rows was read whole.
         if limit is not None and len(seen) >= limit:
-            return list(seen.values())[:limit], True
+            return list(seen.values())[:limit], True, _per_item_count(page)
         offset += len(rows)
+
+
+def _per_item_count(answer: dict[str, Any]) -> int | None:
+    """The count an answer's `include_per_item` entry of `applied` carries: the rows the
+    read left out for carrying per-item items, of those the caller's own check admits.
+    None with no such entry (a server that counts none, or a namespace whose label scope
+    reads no set that carries an item the caller may open) or a count that failed, since a
+    partial count would read as exact."""
+    applied = answer.get("applied")
+    for entry in applied if isinstance(applied, list) else ():
+        if isinstance(entry, dict) and entry.get("field") == PER_ITEM_FIELD:
+            n = entry.get("left_out")
+            return n if isinstance(n, int) and not isinstance(n, bool) else None
+    return None
 
 
 async def _not_listed(
@@ -364,7 +408,7 @@ async def _not_listed(
     statement, so the namespace at one moment) is among them. A row written after that
     moment is a later change, which the next export carries."""
     try:
-        got = await client.post("memory.keys", {"org": org, "namespace": namespace})
+        got = await client.post("memory.keys", {"org": org, "namespace": namespace, **_EXPORT_READ})
     except RuntimeError as e:
         return f"the source did not answer memory.keys ({e})"
     keys = got.get("keys") or []
@@ -426,6 +470,7 @@ async def _with_full_values(
                     "user_id": user_id,
                     "session_id": session_id,
                     "memory_keys": keys[i : i + _BULK],
+                    **_EXPORT_READ,
                 },
             )
             full.update(got.get("results") or {})
@@ -513,6 +558,7 @@ async def _fetch_evidence(
                 "limit": page,
                 "cursor": cursor,
                 "include_high": include_high,
+                **_EXPORT_READ,
             },
         )
         held += int(resp.get("held_high") or 0)
@@ -544,6 +590,7 @@ async def _fetch_evidence(
             "kind": "digests",
             "limit": _DIGESTS,
             "include_high": include_high,
+            **_EXPORT_READ,
         },
     )
     held += int(resp.get("held_high") or 0)
@@ -569,7 +616,13 @@ class _OwnNotListed(RuntimeError):
 
 
 async def _fetch_edges(
-    client: _Client, org: str, namespace: str, *, own: bool = False, page: int = 2000
+    client: _Client,
+    org: str,
+    namespace: str,
+    *,
+    own: bool = False,
+    fields: Mapping[str, Any] = MappingProxyType({}),
+    page: int = 2000,
 ) -> tuple[list[dict[str, Any]], str]:
     """Every live typed edge of the namespace, paged by edge
     `(from_key, to_key, relation)` through memory.export_evidence kind=edges, and why the
@@ -577,10 +630,12 @@ async def _fetch_edges(
     part, or a listing that ended before its last page. With `own`, the edges the caller
     holds a live row of, each with that row's explanation. A server that does not know
     `own` lists every author's edges and names the field in `ignored_args`; only an answer
-    that says `own` is taken as the caller's, and any other raises `_OwnNotListed`."""
+    that says `own` is taken as the caller's, and any other raises `_OwnNotListed`.
+    `fields` join every request's body (an export's `_EXPORT_READ`)."""
     edges: list[dict[str, Any]] = []
     cursor, why = "", ""
-    body = {"org": org, "namespace": namespace, "kind": "edges", "limit": page}
+    body: dict[str, Any] = {"org": org, "namespace": namespace, "kind": "edges", "limit": page}
+    body |= fields
     if own:
         body["own"] = True
     while True:
@@ -863,6 +918,17 @@ def _copies_note(args: argparse.Namespace, left_out: Counter[str]) -> str:
     return f", {left_out['rows']} rows left out as copies (--own)" if args.own else ""
 
 
+def _restricted_note(restricted: int | None) -> str:
+    """What an export's summary line ends with for the rows its reads left out because
+    they carry per-item items (`_Fetched.restricted`), naming no item; '' when memory.list
+    counted none or answered no count."""
+    if not restricted:
+        return ""
+    return (
+        f", {restricted} rows that drew on items only some readers may open left out as restricted"
+    )
+
+
 def _left_home_note(left_out: Counter[str]) -> str:
     """The line an export prints for the evidence and the links `--own` left out, '' for
     none."""
@@ -886,7 +952,7 @@ async def _export_namespace(
     held_evidence = 0
     all_digests = True
     async with _Client(args, token) as client:
-        entries, unreadable, why, capped = await _fetch_namespace(
+        fetched = await _fetch_namespace(
             client,
             org,
             namespace,
@@ -899,16 +965,16 @@ async def _export_namespace(
                 client, org, namespace, include_high=bool(args.include_high)
             )
         if not args.no_links:
-            edges, links_why = await _fetch_edges(client, org, namespace)
+            edges, links_why = await _fetch_edges(client, org, namespace, fields=_EXPORT_READ)
     # The listing and its comparison with memory.keys ran over every row, so `--own`
     # leaves the completeness of the bundle as it is: only what is planned narrows.
     plan, held_here, left_out = _travelling(
-        args, _Planned(entries, chunks, digests, edges), unreadable
+        args, _Planned(fetched.rows, chunks, digests, edges), fetched.unreadable
     )
     entries, chunks, digests = plan.entries, plan.chunks, plan.digests
     held_evidence += held_here
     # A bundle that keeps deleted rows says nothing about which keys left the source.
-    complete = not why and not capped and not args.include_tombstoned
+    complete = not fetched.why and not fetched.capped and not args.include_tombstoned
     files, orphans, skipped_high = _plan_export(
         entries,
         plan.edges,
@@ -937,10 +1003,11 @@ async def _export_namespace(
         else ""
     )
     edge_note = "" if args.no_links else f", {len(edges)} typed edges read"
+    left_note = _copies_note(args, left_out) + _restricted_note(fetched.restricted)
     if args.dry_run:
         print(
             f"would write {len(files)} files ({n_concepts} concepts{evidence_note}"
-            f"{edge_note}) to {out_dir}{_copies_note(args, left_out)}"
+            f"{edge_note}) to {out_dir}{left_note}"
         )
         for rel in sorted(files):
             print(f"  {rel}")
@@ -951,8 +1018,7 @@ async def _export_namespace(
         print(
             f"wrote {n_concepts} concepts{evidence_note}{edge_note} to {out_dir} "
             f"({created} new files, {updated} changed, "
-            f"{len(files) - created - updated} unchanged, {len(stale)} removed)"
-            f"{_copies_note(args, left_out)}"
+            f"{len(files) - created - updated} unchanged, {len(stale)} removed){left_note}"
         )
     if left_home := _left_home_note(left_out):
         print(left_home)
@@ -973,7 +1039,7 @@ async def _export_namespace(
             "linked to a row kept home, or holding a high shape "
             "(--include-high exports them)"
         )
-    if unreadable:
+    if unreadable := fetched.unreadable:
         print(
             f"  {len(unreadable)} row(s) left out: bulk_get did not answer them (deleted "
             "since the list, a high row past its retention window, or a deleted row whose "
@@ -981,7 +1047,7 @@ async def _export_namespace(
             + ", ".join(unreadable[:5])
             + (" …" if len(unreadable) > 5 else "")
         )
-    unmarked = _unmarked_note(args, capped=capped, why=why, links_why=links_why)
+    unmarked = _unmarked_note(args, capped=fetched.capped, why=fetched.why, links_why=links_why)
     if unmarked:
         print(unmarked)
     if orphans:

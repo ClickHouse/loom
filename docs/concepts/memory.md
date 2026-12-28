@@ -115,10 +115,9 @@ flowchart LR
 1. **Write.** `memory.set` runs its checks ([below](#how-a-write-is-judged)), embeds the
    value inline, and inserts the memory row, its embedding row, verbatim chunks for long
    values and a hash-only audit row. If the inline embed fails, the call fails and nothing
-   is written. A new key's write that answers `pending` stores its row first and is
-   embedded and judged after the answer.
-   `memory.set_from_messages` has the LLM pick the durable facts in a transcript and
-   writes through the same bulk path.
+   is written. A write that answers `pending` stores its row first and is embedded and
+   judged after the answer. `memory.set_from_messages` has the LLM pick the durable facts in
+   a transcript and writes through the same bulk path.
 2. **Derive.** Workers add what is too slow for the write path: entity tags
    (`entity_extractor`), deferred extraction (`extraction_queue`), consolidated facts,
    gate recalibration, and usage folded into ranking signals (`usage_fold`). Derived rows
@@ -154,6 +153,11 @@ is stored and served as that string: no op answers it in another spelling, and
 `memory.aggregate` groups and filters a string field by its text. Such a string leaves
 the hash `memory.get` serves, which `if_match_sha256` takes, equal to the one the write
 answered.
+
+The JSON column names a field by its path, so it cannot hold an object that gives one path
+two values, such as `{"a.b": 1, "a": {"b": 2}}`, or a value and members, such as
+`{"a": 1, "a.b": 2}`. Such a value is stored in the row's text alone and every op serves it
+as written. Its JSON column holds `{}`.
 
 An op reads the object from the row's text. Three reads take it from the row's JSON column
 instead: the [SQL views](../reference/sql-surface.md#sql_v1_memories), the `value_json`
@@ -505,11 +509,12 @@ A searchable `memory.set` runs these checks in order:
 6. **Insert** into `loom.memory` and `loom.memory_embeddings`, supersession, entity
    projection and one hash-only row in `loom.audit_log`.
 
-Under ClickHouse alone, a new key's write that does not wait answers `pending` once its
-row is stored, and is judged after the answer: a text close to a pinned peer is then
-stored and flagged `conflicted`, not refused. A write that sends
-`wait_for_verdict: true`, or comes over MCP, runs step 5 before step 6
-([a verdict reached after the answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
+A write that does not wait, a new key or under ClickHouse alone a key's next value, answers
+`pending` once its row is stored, under the Postgres authority once it is committed, and is
+judged after the answer: a text close to a pinned peer is then stored and flagged
+`conflicted`, not refused. A write that sends `wait_for_verdict: true`, or comes over MCP,
+runs step 5 before step 6 ([a verdict reached after the
+answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
 
 A non-searchable type or a `high`-sensitivity row skips the peer search: it has no
 embedding to compare. `dry_run=true` runs every check and writes nothing, which answers

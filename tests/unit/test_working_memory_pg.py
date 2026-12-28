@@ -4,6 +4,7 @@ Postgres (server/memory/store/pg_working_memory.py)."""
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -12,9 +13,10 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
-from server.core import label_scope, lease_writes, pg, pg_code_repos, request_work
-from server.core.errors import ValidationError
-from server.core.label_scope import LabelScope
+from server.auth.namespace_labels import NamespaceLabelFacts
+from server.core import grant_cache, label_scope, lease_writes, pg, pg_code_repos, request_work
+from server.core.errors import DerivationPendingError, ValidationError
+from server.core.label_scope import ItemRef, LabelScope, label_identity
 from server.core.set_ids import pg_int64, set_id
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_working_memory import (
@@ -27,7 +29,7 @@ from server.memory.api.models_working_memory import (
 )
 from server.memory.app import labels, scratchpad
 from server.memory.app import working_memory as wm
-from server.memory.domain.labels import LabelSet
+from server.memory.domain.labels import LabelSet, Resolved
 from server.memory.store import label_sets_pg, pg_working_memory, refusals, rows
 
 pytestmark = pytest.mark.asyncio
@@ -413,12 +415,16 @@ def _labelled(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         return LabelScope(targets=targets, shadows={"n~derived": readable})
 
+    async def no_items(org: str, shadow: str, label_set: int) -> tuple[int, tuple[Any, ...]]:
+        return 0, ()  # the shadow's sets carry no item
+
     noted: list[str] = []
 
     async def set_stored(org: str, target: str) -> None:
         noted.append(target)
 
     monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(labels, "items_of_set", no_items)
     monkeypatch.setattr(labels, "set_stored", set_stored)
     return noted
 
@@ -488,6 +494,145 @@ async def test_a_union_set_is_announced_when_stored_or_its_commit_lost_and_not_w
         _input(WorkingMemoryAppendInput, addition="more"), label=_label("r2#0")
     )
     assert noted == ["n"] and store.rows[SHADOW_KEY]["content"] == "secret\nmore"
+
+
+def _carrying_items(monkeypatch: pytest.MonkeyPatch, store: Store, moves: bool) -> list[int]:
+    """A head in the shadow whose label set carries one item, a scope that lets it in,
+    the item set reads, each of which moves the head when `moves`, and a write settled
+    `labelled` over the head's items, whose item set is stored as set 9."""
+    carried = label_identity(("r1#0",), 9)
+
+    async def resolve(ctx: Any, found: Any, person: str, requested: str, revising: Any) -> Any:
+        return Resolved("labelled", tuple(sorted(set(found))))
+
+    async def item_set_for(org: str, items: Any) -> int:
+        return 9
+
+    async def record_items(org: str, settled: LabelSet) -> None:
+        store.statements.append("INSERT item set")
+
+    monkeypatch.setattr(labels, "_resolve", resolve)
+    monkeypatch.setattr(labels, "item_set_for", item_set_for)
+    monkeypatch.setattr(labels, "record_items", record_items)
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        shadows = {"n~derived": (carried,)}
+        return LabelScope(targets=targets, shadows=shadows, per_item={"n~derived": {carried}})
+
+    read: list[int] = []
+
+    async def items_of_set(org: str, shadow: str, label_set: int) -> tuple[int, tuple[Any, ...]]:
+        read.append(label_set)
+        if moves:
+            store.rows[SHADOW_KEY]["version"] += 2
+        return 9, (ItemRef("acl-0123456789abcdef01234567", "doc://acme/a"),)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(labels, "items_of_set", items_of_set)
+    store.rows[SHADOW_KEY] = {
+        "content": "secret",
+        "char_limit": 100,
+        "created_at": AT,
+        "updated_at": AT,
+        "version": 5,
+        "input_namespaces": ["r1#0"],
+        "label_set_id": carried,
+        "reach_removed": [],
+        "derived_from_run": "",
+    }
+    return read
+
+
+async def test_an_append_over_a_head_that_carries_items_keeps_them(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an append over a head whose label set carries items stores its row
+    without them, or reads that set inside the transaction, which holds the block's row
+    locked: the first transaction stops once it finds the head, the item set is stored
+    between the two, and the second writes the row with its label set."""
+    read = _carrying_items(monkeypatch, store, moves=False)
+    await wm.handle_working_memory_append(
+        _input(WorkingMemoryAppendInput, addition="more"), label=_label("r1#0")
+    )
+    assert read == [label_identity(("r1#0",), 9)]
+    shapes = _shapes(store)
+    # The new label set is announced after the commit, in a transaction of its own.
+    assert shapes[: shapes.index("COMMIT")].count("BEGIN") == 2 and shapes.count("COMMIT") == 1
+    row = store.rows[SHADOW_KEY]
+    assert (row["content"], row["label_set_id"]) == ("secret\nmore", read[0])
+    first, second = [i for i, s in enumerate(store.statements) if s == "BEGIN"][:2]
+    assert first < store.statements.index("INSERT item set") < second
+    assert store.sets == [("o", "n~derived", pg_int64(read[0]), ["r1#0"], "", pg_int64(9), 1)]
+
+
+async def test_an_append_whose_head_moved_while_it_settled_is_pending(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an append stores a label settled over a head another write replaced
+    between its two transactions."""
+    _carrying_items(monkeypatch, store, moves=True)
+    with pytest.raises(DerivationPendingError):
+        await wm.handle_working_memory_append(
+            _input(WorkingMemoryAppendInput, addition="more"), label=_label("r1#0")
+        )
+    assert store.rows[SHADOW_KEY]["content"] == "secret"
+
+
+async def test_a_set_its_own_reads_settled_stores_its_removals_before_the_row(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a write whose own per-item reads settled its label stores its row
+    without the removal entries that label carries, which the target's summary then
+    lacks, stores its label set apart from the row's transaction, or opens a transaction
+    that locks the block's row before its label is settled, which a set that replaces the
+    text settles over no head."""
+    noted = _labelled(monkeypatch)
+    item = ItemRef("acl-0123456789abcdef01234567", "doc://acme/a")
+    removal = "wm-settled#3:everyone"
+    label = dataclasses.replace(
+        _label("r1#0"),
+        reach_removed=(removal,),
+        items=(item,),
+        item_set_id=9,
+        resolved=Resolved("labelled", (item,)),
+    )
+
+    async def record_items(org: str, settled: LabelSet) -> None:
+        store.statements.append("INSERT item set")
+
+    async def insert_removals(org: str, target: str, keys: Any, *, actor: str) -> None:
+        store.statements.append(f"INSERT removals {target} {list(keys)}")
+
+    async def changed(*_: Any, **__: Any) -> None:
+        return None
+
+    async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
+        return {n: NamespaceLabelFacts() for n in names}
+
+    async def live_removals(org: str, target: str) -> frozenset[Any]:
+        return frozenset()
+
+    monkeypatch.setattr(labels.namespace_labels, "facts", facts)
+    monkeypatch.setattr(labels.namespace_labels, "live_removals", live_removals)
+    monkeypatch.setattr(labels, "record_items", record_items)
+    monkeypatch.setattr(label_sets_pg, "insert_removals", insert_removals)
+    monkeypatch.setattr(grant_cache, "changed", changed)
+    await wm.handle_working_memory_set(_input(WorkingMemorySetInput, content="x"), label=label)
+    done = store.statements
+    removals = done.index(f"INSERT removals n {[('wm-settled', 3, 'everyone')]}")
+    assert done.count("BEGIN") == 1
+    assert done.index("INSERT item set") < removals < done.index("BEGIN")
+    assert done.index("BEGIN") < done.index(pg_working_memory._PUT)
+    assert _shapes(store)[-4:] == [
+        "INSERT label set",
+        "INSERT ... ON CONFLICT DO UPDATE",
+        "DELETE",
+        "COMMIT",
+    ]
+    carried = label_identity(("r1#0",), 9)
+    assert store.sets == [("o", "n~derived", pg_int64(carried), ["r1#0"], "", pg_int64(9), 1)]
+    assert store.rows[SHADOW_KEY]["reach_removed"] == [removal]
+    assert noted == ["n"]
 
 
 async def test_an_unlabelled_set_moves_the_block_back_to_its_namespace(
@@ -689,3 +834,152 @@ async def test_a_delete_of_a_served_labelled_block_makes_its_request_touch_one(
         out = await wm.handle_working_memory_delete(_input(WorkingMemoryDeleteInput))
         assert (out.deleted, request_work.touched_labelled()) == (admitted, admitted)
     assert store.rows == {}
+
+
+# --- a person's kept block beside the shared one ---------------------------------------------
+
+X = "x@example.com"
+KEPT = ("r1#0", label_scope.kept_entry(X))
+KEPT_SET = set_id(KEPT)
+
+
+def _as(monkeypatch: pytest.MonkeyPatch, person: str) -> None:
+    """A label scope of `n` whose shadow holds x's kept set, readable by x alone, and a
+    request that reads as `person` under per-item rows."""
+    from server.core.per_item_scope import Rows
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(
+            targets=targets,
+            shadows={"n~derived": (KEPT_SET,) if person == X else ()},
+            kept={"n~derived": frozenset({KEPT_SET})},
+        )
+
+    async def no_items(org: str, shadow: str, label_set: int) -> tuple[int, tuple[Any, ...]]:
+        return 0, ()
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(labels, "items_of_set", no_items)
+    monkeypatch.setattr(labels, "_reader", lambda: (person, Rows.ADMITTED))
+
+
+async def _content(monkeypatch: pytest.MonkeyPatch, person: str) -> str | None:
+    _as(monkeypatch, person)
+    got = await wm.handle_working_memory_get(_input(WorkingMemoryGetInput))
+    return got.content if got.found else None
+
+
+async def _beside(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The shared block under `n`, then x's kept block under the shadow beside it."""
+    _as(monkeypatch, "y@example.com")
+    await wm.handle_working_memory_set(
+        _input(WorkingMemorySetInput, content="the team's plan"), label=_label()
+    )
+    _as(monkeypatch, X)
+    store.statements.clear()
+    await wm.handle_working_memory_set(
+        _input(WorkingMemorySetInput, content="my plan"), label=_label(*KEPT)
+    )
+
+
+async def test_a_kept_block_is_stored_beside_the_shared_one_in_one_transaction(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """x's kept write deletes no row under `n`: the transaction spares it
+    (`Decided.spared`). A teammate's write of the shared block spares x's kept one."""
+    await _beside(store, monkeypatch)
+    assert "DELETE" not in _shapes(store)
+    assert sorted(store.rows) == sorted([KEY, SHADOW_KEY])
+    assert store.rows[SHADOW_KEY]["content"] == "my plan"
+    assert await _content(monkeypatch, X) == "my plan"
+    assert await _content(monkeypatch, "y@example.com") == "the team's plan"
+
+    store.statements.clear()
+    await wm.handle_working_memory_set(
+        _input(WorkingMemorySetInput, content="the team's new plan"), label=_label()
+    )
+    assert "DELETE" not in _shapes(store) and sorted(store.rows) == sorted([KEY, SHADOW_KEY])
+    assert await _content(monkeypatch, X) == "the team's new plan"
+
+
+async def test_a_kept_block_alone_drops_the_placeholder_under_the_namespace(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as(monkeypatch, X)
+    await wm.handle_working_memory_set(
+        _input(WorkingMemorySetInput, content="my plan"), label=_label(*KEPT)
+    )
+    assert list(store.rows) == [SHADOW_KEY]
+
+
+async def test_a_delete_spares_the_block_on_the_other_side(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """x, served their kept block, deletes it alone, and reads the shared one again; a
+    teammate deletes the shared block alone, and x reads their kept one."""
+    await _beside(store, monkeypatch)
+    assert (await wm.handle_working_memory_delete(_input(WorkingMemoryDeleteInput))).deleted
+    assert list(store.rows) == [KEY]
+    assert await _content(monkeypatch, X) == "the team's plan"
+
+    store.rows.clear()
+    await _beside(store, monkeypatch)
+    _as(monkeypatch, "y@example.com")
+    assert (await wm.handle_working_memory_delete(_input(WorkingMemoryDeleteInput))).deleted
+    assert list(store.rows) == [SHADOW_KEY]
+    assert await _content(monkeypatch, X) == "my plan"
+    assert await _content(monkeypatch, "y@example.com") is None
+
+
+async def test_a_delete_left_only_a_kept_block_it_is_not_served_removes_nothing(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A teammate's delete finds x's kept block alone: it removes none, and its placeholder
+    under `n` rolls back with the transaction. x's own delete then removes the block."""
+    _as(monkeypatch, X)
+    await wm.handle_working_memory_set(
+        _input(WorkingMemorySetInput, content="my plan"), label=_label(*KEPT)
+    )
+    _as(monkeypatch, "y@example.com")
+    out = await wm.handle_working_memory_delete(_input(WorkingMemoryDeleteInput))
+    assert out.deleted is False and list(store.rows) == [SHADOW_KEY]
+    _as(monkeypatch, X)
+    assert (await wm.handle_working_memory_delete(_input(WorkingMemoryDeleteInput))).deleted
+    assert store.rows == {}
+
+
+async def test_a_write_landing_on_another_persons_kept_block_is_refused(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _beside(store, monkeypatch)
+    before = {k: dict(v) for k, v in store.rows.items()}
+    _as(monkeypatch, "y@example.com")
+    with pytest.raises(ValidationError) as raised:
+        await wm.handle_working_memory_set(
+            _input(WorkingMemorySetInput, content="ours"), label=_label("r1#0")
+        )
+    # y does not read x's kept block: the refusal names nothing of it.
+    assert raised.value.extra == {"reason": "row_key_held"}
+    assert store.rows == before
+
+
+async def test_the_transaction_judges_an_unknown_set_by_its_rows_entries(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In a shadow the loader read short, x's kept set is unknown to the scope: the
+    transaction, where no statement runs, reads it from the row's own entries and spares
+    the kept block."""
+    from server.core.per_item_scope import Rows
+
+    await _beside(store, monkeypatch)
+
+    async def capped(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, capped=frozenset({"n~derived"}))
+
+    monkeypatch.setattr(label_scope, "_loader", capped)
+    monkeypatch.setattr(labels, "_reader", lambda: ("y@example.com", Rows.ADMITTED))
+    await wm.handle_working_memory_set(
+        _input(WorkingMemorySetInput, content="the team's new plan"), label=_label()
+    )
+    assert sorted(store.rows) == sorted([KEY, SHADOW_KEY])
+    assert store.rows[SHADOW_KEY]["content"] == "my plan"

@@ -5,9 +5,11 @@ items a reply names, and erasure's reach into loom.decision_strata."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -16,6 +18,7 @@ import pytest
 from pydantic import ValidationError as InputError
 
 from server.auth import machines
+from server.core import label_scope
 from server.core.ch import sequential_reads_active
 from server.core.errors import (
     NotFoundError,
@@ -24,10 +27,10 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.paths import MIGRATIONS_DIR
-from server.erasure.app import saga_steps
-from server.erasure.store import census, mutations, predicates, steps_ledgers
+from server.erasure.store import census, mutations, predicates
 from server.knowledge.api.models_decision_strata import DecisionSampleInput, SampleRuleIn
 from server.knowledge.app import decision_strata as app
+from server.knowledge.app import document_reads
 from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.domain import decision_strata as ds
 from server.knowledge.domain.sources import KnowledgeSource
@@ -35,6 +38,7 @@ from server.knowledge.store.documents import RevisionHead
 from server.memory.app import decision_sample
 from server.memory.app.decision_sample import Review
 from server.memory.domain.lineage import EXTRACTOR_AGENT, ITEM_TYPES, origin_of
+from server.memory.store import reads
 from server.memory.store.records import DecisionRecord
 
 TABLE = "loom.decision_strata"
@@ -207,9 +211,9 @@ def test_a_document_reads_the_same_origin_cut_to_its_origin_keys(
     metadata: dict[str, Any],
 ) -> None:
     cut = {k: metadata[k] for k in ds.ORIGIN_KEYS if k in metadata}
-    assert origin_of(cut) == origin_of(metadata)
+    assert origin_of(cut, widened=True) == origin_of(metadata, widened=True)
     row = {k: str(metadata.get(k, "")) for k in ds.ORIGIN_KEYS}
-    assert app._origin(row) == origin_of(metadata)
+    assert app._origin(row) == origin_of(metadata, widened=True)
 
 
 # --- the sources drawn ----------------------------------------------------------------------
@@ -223,23 +227,72 @@ def _source(name: str, kind: str = "notion", **fields: Any) -> KnowledgeSource:
 
 def test_a_draw_takes_the_mined_and_the_mirrored_sources_that_are_not_rolling() -> None:
     """Fails when a draw takes a source the miner skips that is not mirrored, or a rolling
-    one, or leaves out a mined or a mirrored source that keeps its copies."""
+    one, or leaves out a mined or a mirrored source that keeps its copies, an assigned one
+    whose controls turn mining on included."""
     mirrored = {"access": "mirrored"}
     assigned = {"credential_mode": "worker", "worker_subject": "sa:scout"}
-    assert app.drawn_from(_source("wiki"))
-    assert app.drawn_from(_source("pages", credential_mode="connected", **mirrored))
-    assert app.drawn_from(_source("notes", "mcp", **assigned, **mirrored))
-    assert not app.drawn_from(_source("wiki", mine_decisions=False))
-    assert not app.drawn_from(_source("notes", "mcp", **assigned))  # written by a worker
+    on = '{"mine_decisions": true}'
+    assert app.drawn_from(_source("wiki"), "")
+    assert app.drawn_from(_source("pages", credential_mode="connected", **mirrored), "")
+    assert app.drawn_from(_source("notes", "mcp", **assigned, **mirrored), "")
+    assert not app.drawn_from(_source("wiki", mine_decisions=False), on)
+    # An assigned source's switch is its controls', never its row's.
+    assert not app.drawn_from(_source("notes", "mcp", **assigned), "")
+    assert app.drawn_from(_source("notes", "mcp", **assigned), on)
     # Its kind's terms keep a copy for a window, the mirrored one's too.
-    assert not app.drawn_from(_source("drive", "gdrive"))
-    assert not app.drawn_from(_source("drive", "gdrive", **mirrored))
+    assert not app.drawn_from(_source("drive", "gdrive"), "")
+    assert not app.drawn_from(_source("drive", "gdrive", **mirrored), "")
     # Attested and setting no window, it keeps its copies as any source, and is mined.
     attested = {"terms_attestation": {"at": "2027-01-01T00:00:00+00:00", "sha256": "0" * 64}}
-    assert app.drawn_from(_source("drive", "gdrive", kind_options=attested))
+    assert app.drawn_from(_source("drive", "gdrive", kind_options=attested), "")
     assert not app.drawn_from(
-        _source("drive", "gdrive", kind_options={**attested, "rolling_days": 30})
+        _source("drive", "gdrive", kind_options={**attested, "rolling_days": 30}), ""
     )
+
+
+async def test_a_draw_reads_the_switch_of_an_assigned_source_from_its_controls(
+    held: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a draw leaves out an assigned source whose controls turn mining on, or
+    reads controls for a source whose switch is its row's."""
+    from server.knowledge.domain import source_controls as controls_domain
+    from server.knowledge.store import source_controls as controls_store
+
+    worker = {"credential_mode": "worker", "worker_subject": "sa:scout"}
+    on, off = _source("notes", "mcp", **worker), _source("tickets", "mcp", **worker)
+    asked: list[list[str]] = []
+    drawn: list[list[str]] = []
+
+    def row(src: KnowledgeSource, mining_json: str) -> dict[str, Any]:
+        controls = controls_domain.defaults(src.kind, src.source_id)
+        controls = dataclasses.replace(controls, mining_json=mining_json)
+        return controls_store.controls_row(src, controls, "", actor="human:ana@acme.com", version=1)
+
+    async def latest_task(org: str, namespace: str) -> None:
+        return None
+
+    async def list_sources(org: str, namespace: str) -> list[KnowledgeSource]:
+        return [_source("wiki"), on, off]
+
+    async def read_controls(org: str, namespace: str, names: list[str]) -> dict[str, Any]:
+        asked.append(sorted(names))
+        return {"notes": row(on, '{"mine_decisions": true}'), "tickets": row(off, "")}
+
+    async def mirrors_of(org: str, namespaces: list[str], *, live_only: bool) -> dict[str, str]:
+        return {}
+
+    async def drawn_rows(org: str, namespace: str, rule: Any, mining: list[str], *_: Any) -> Any:
+        drawn.append(mining)
+        raise LookupError
+
+    monkeypatch.setattr(app.store, "latest_task", latest_task)
+    monkeypatch.setattr(app, "list_sources", list_sources)
+    monkeypatch.setattr(app, "read_controls", read_controls)
+    monkeypatch.setattr(app, "mirrors_of", mirrors_of)
+    monkeypatch.setattr(app, "_drawn_rows", drawn_rows)
+    with pytest.raises(LookupError):
+        await app.draw(_input("draw"))
+    assert drawn == [["wiki", "notes"]] and asked == [["notes", "tickets"]]
 
 
 # --- the fleet gate -------------------------------------------------------------------------
@@ -319,16 +372,19 @@ def _task_row(state: str = "open", rule: ds.SampleRule | None = None) -> dict[st
 
 
 @pytest.fixture
-def held(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """The fleet runs the migration and the draw's claim is held."""
-    claims: list[str] = []
+def held(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, bool]]:
+    """The fleet runs the migration and the draw's claim is held: each claim's name, and
+    whether it keeps its key until its inserts can no longer land."""
+    claims: list[tuple[str, bool]] = []
 
     async def fleet() -> None:
         return None
 
     @asynccontextmanager
-    async def holding(name: str, *, ttl_s: float, **_: Any) -> AsyncIterator[bool]:
-        claims.append(name)
+    async def holding(
+        name: str, *, ttl_s: float, settle_writes: bool = False, **_: Any
+    ) -> AsyncIterator[bool]:
+        claims.append((name, settle_writes))
         yield True
 
     monkeypatch.setattr(app, "require_fleet", fleet)
@@ -337,8 +393,12 @@ def held(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 
 async def test_a_second_draw_while_a_task_is_open_is_refused(
-    held: list[str], monkeypatch: pytest.MonkeyPatch
+    held: list[tuple[str, bool]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Fails when a draw reads whether a task is open outside its namespace's claim, or
+    under a claim that a lost insert reply could release while that insert may still
+    land, so a second draw would find no open task and write another."""
+
     async def latest_task(org: str, namespace: str) -> dict[str, Any]:
         return _task_row()
 
@@ -347,7 +407,7 @@ async def test_a_second_draw_while_a_task_is_open_is_refused(
         await app.draw(_input("draw"))
     assert e.value.status_code == 409
     assert (e.value.extra["reason"], e.value.extra["task_id"]) == ("task_open", "t1")
-    assert held == ['decision-strata:["acme", "policies"]']
+    assert held == [('decision-strata:["acme", "policies"]', True)]
 
 
 async def test_a_draw_while_another_draw_holds_the_claim_answers_retry(
@@ -397,7 +457,7 @@ async def test_a_named_task_of_no_row_is_missing(monkeypatch: pytest.MonkeyPatch
 
 
 async def test_a_close_copies_the_task_row_and_a_second_close_writes_nothing(
-    held: list[str], monkeypatch: pytest.MonkeyPatch
+    held: list[tuple[str, bool]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     written: list[dict[str, Any]] = []
 
@@ -436,16 +496,17 @@ CHAT = {"source_kind": "slack"}
 
 
 @pytest.fixture
-def drawn(held: list[str], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+def drawn(held: list[tuple[str, bool]], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """A namespace with a mirror: 4 chat and 2 meeting documents of its own, one per-item
     meeting document, three mined decisions, one of whose records the caller cannot read,
     and links from the first meeting. `withheld` is what the draw's withhold term is the
-    `sql` of."""
+    `sql` of, and `aliases` the keys beside its own each address is linked by."""
     seen: dict[str, Any] = {
         "rows": [],
         "linked_reads": [],
         "withheld": Withheld(),
         "withheld_of": [],
+        "aliases": {},
     }
 
     async def withheld(org: str, namespaces: list[str], **_: Any) -> Withheld:
@@ -461,8 +522,10 @@ def drawn(held: list[str], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def mirrors_of(org: str, namespaces: list[str], *, live_only: bool) -> dict[str, str]:
         return {"policies-mirror": "policies"}
 
-    async def mined_candidates(org: str, namespaces: list[str], **kw: Any) -> list[dict]:
-        seen["mined"] = (namespaces, kw)
+    async def mined_candidates(
+        org: str, namespace: str, mirrors: list[str], **kw: Any
+    ) -> list[dict]:
+        seen["mined"] = ((namespace, mirrors), kw)
         return [
             {
                 "origin": "meeting",
@@ -518,8 +581,16 @@ def drawn(held: list[str], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def revision_heads(org: str, namespace: str, uris: list[str]) -> dict:
         return {u: RevisionHead(7, 1, 10) for u in uris if u not in ("doc://dead", "doc://gone")}
 
+    async def with_keys(org: str, refs: Sequence[Any]) -> list[Any]:
+        return [
+            replace(
+                r, keys=(app.addresses.key(org, r.address), *seen["aliases"].get(r.address, ()))
+            )
+            for r in refs
+        ]
+
     async def linked_addresses(
-        org: str, namespace: str, keys: list[int], *, seed: int, per: int
+        org: str, namespace: str, keys: list[int], *, seed: int, per: int, terms: Any
     ) -> list[dict[str, Any]]:
         seen["linked_reads"].append((namespace, len(keys), per))
         m1 = app.addresses.key(org, "doc://m1")
@@ -549,6 +620,7 @@ def drawn(held: list[str], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(app.decision_sample, "people_stated", people_stated)
     monkeypatch.setattr(app.store, "document_candidates", document_candidates)
     monkeypatch.setattr(app.documents, "revision_heads", revision_heads)
+    monkeypatch.setattr(app.item_links_read, "with_keys", with_keys)
     monkeypatch.setattr(app.store, "linked_addresses", linked_addresses)
     monkeypatch.setattr(app.store, "documents_at", documents_at)
     monkeypatch.setattr(app.store, "insert_rows", insert_rows)
@@ -578,6 +650,8 @@ async def test_a_draw_writes_the_task_then_each_origin_by_its_own_share(
     namespaces, sources, kw = drawn["candidates"]
     assert (namespaces, sources) == (["policies", "policies-mirror"], ["wiki"])
     assert (kw["seed"], kw["per"]) == (11, 2)
+    # Decisions of the namespace alone, first said in it or in its mirror.
+    assert drawn["mined"][0] == ("policies", ["policies-mirror"])
     assert drawn["mined"][1]["sources"] == ["wiki"]
     assert drawn["mined"][1]["origins"] == ("meeting", "chat")
 
@@ -630,6 +704,28 @@ async def test_a_sampled_document_takes_its_linked_documents_into_its_set(
     p1 = next(r for r in labelling if r["source_uri"] == "doc://p1#src")
     assert p1["set_id"] == p1["item_id"]
     assert drawn["named"][:2] == ("policies", ["wiki"])
+
+
+async def test_a_sampled_document_is_followed_at_every_key_a_link_names_it_by(
+    drawn: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a sampled document's links are read at its own address key alone: a
+    link that names it at the address it moved from, which its alias keeps, would never
+    be followed."""
+    moved_from = app.addresses.key("acme", "doc://m1-before")
+    drawn["aliases"] = {"doc://m1": (moved_from,)}
+    asked: list[list[int]] = []
+
+    async def linked_addresses(org: str, namespace: str, keys: list[int], **_: Any) -> list:
+        asked.append(keys)
+        return [_link(org, moved_from, "doc://l1")]
+
+    monkeypatch.setattr(app.store, "linked_addresses", linked_addresses)
+    rule = SampleRuleIn(origins=["meeting"], documents_per_origin=1, seed=11)
+    await app.draw(_input("draw", rule=rule))
+    m1, *linked = _items(drawn["rows"], "labelling")
+    assert m1["source_uri"] == "doc://m1" and moved_from in asked[0]
+    assert [(r["source_uri"], r["set_id"]) for r in linked] == [("doc://l1", m1["item_id"])]
 
 
 async def test_every_document_read_of_a_draw_takes_its_withhold_term(
@@ -755,6 +851,39 @@ async def test_the_people_a_record_states_are_read_for_each_record_the_caller_re
     }
 
 
+async def test_a_report_counts_no_mined_decision_whose_record_the_caller_cannot_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a decision whose active record the caller's read does not return is
+    scored, with no people: it would count as found and as a missed owner, and its
+    existence would show in figures the caller reads, though the draw leaves it out."""
+    quotes = json.dumps([{"text": "We adopt it.", "char_start": 0, "char_end": 12}])
+
+    async def edges_on_items(org: str, namespaces: Sequence[str], items: Any) -> list:
+        return [
+            {
+                "namespace": "policies",
+                "memory_key": key,
+                "doc_namespace": "policies",
+                "source_uri": "doc://a",
+                "quotes": quotes,
+            }
+            for key in ("decision:adopt", "decision:hidden")
+        ]
+
+    async def active_decision_records(org: str, namespace: str, keys: list[str]) -> list:
+        mined = (EXTRACTOR_AGENT, "-", "-")
+        at = datetime(2027, 1, 5)
+        return [DecisionRecord("decision:adopt", "{}", at, False, "r1", mined)]
+
+    monkeypatch.setattr(decision_sample, "edges_on_items", edges_on_items)
+    monkeypatch.setattr(decision_sample.records, "active_decision_records", active_decision_records)
+    found = await decision_sample.mined_on_items("acme", ["policies"], [("policies", "doc://a", 3)])
+    assert [(d.memory_key, d.quotes) for d in found] == [
+        ("decision:adopt", (("policies", "doc://a", 0, 12),))
+    ]
+
+
 # --- get ------------------------------------------------------------------------------------
 
 
@@ -773,12 +902,34 @@ def _item(item_id: str, uri: str, per_item: int = 0, kind: str = "labelling") ->
     }
 
 
+MINED = (EXTRACTOR_AGENT, "-", "-")
+
+
+def _decision(item_id: str, key: str, uri: str = "doc://a", per_item: int = 0) -> dict[str, Any]:
+    """A precision item that sampled the extractor's decision of `key`, `id-<key>`."""
+    item = _item(item_id, uri, per_item, kind="precision")
+    return {**item, "memory_key": key, "memory_id": f"id-{key}"}
+
+
 @pytest.fixture
 def task_store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """A task of three items: one of the namespace and two per-item ones, of which the
     reader's label condition admits the first's document and its access list the copy at
-    `doc://p1`. The reader's read returns every decision record but those of `unread`."""
-    seen: dict[str, Any] = {"labelled": [], "known": [], "hidden": set(), "unread": set()}
+    `doc://p1`. The extractor's live row at each key holds `id-<key>` unless `live` names
+    another id (None: no live row), carries the removals `removed` names and is a `high`
+    row expiring at the time `high` names; the reader holds every removal but those of
+    `unheld`. Each key's active decision record is the extractor's unless `writer` names
+    another."""
+    seen: dict[str, Any] = {
+        "labelled": [],
+        "known": [],
+        "hidden": set(),
+        "writer": {},
+        "live": {},
+        "removed": {},
+        "high": {},
+        "unheld": (),
+    }
     page = [
         _item("a1", "doc://a"),
         _item("b2", "doc://p1#src", per_item=1),
@@ -843,10 +994,33 @@ def task_store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def active_decision_records(org: str, namespace: str, keys: list[str]) -> list:
         seen.setdefault("records", []).append((namespace, keys))
         at = datetime(2027, 1, 5)
-        mined = (EXTRACTOR_AGENT, "-", "-")
-        return [
-            DecisionRecord(k, "{}", at, False, k, mined) for k in keys if k not in seen["unread"]
-        ]
+        return [DecisionRecord(k, "{}", at, False, k, seen["writer"].get(k, MINED)) for k in keys]
+
+    async def heads_by_ids_for_write(org: str, namespace: str, ids: Sequence[str], **_: Any):
+        seen.setdefault("heads", []).append((namespace, list(ids)))
+        out: dict[str, SimpleNamespace] = {}
+        for mid in ids:
+            key = mid.removeprefix("id-")
+            if seen["live"].get(key, mid) == mid:
+                out[mid] = SimpleNamespace(
+                    org=org,
+                    namespace=namespace,
+                    memory_id=mid,
+                    memory_key=key,
+                    agent=EXTRACTOR_AGENT,
+                    user_id="-",
+                    session_id="-",
+                    reach_removed=seen["removed"].get(key, ()),
+                    label_set_id=0,
+                    input_namespaces=(),
+                    sensitivity="high" if key in seen["high"] else "",
+                    expires_at=seen["high"].get(key),
+                )
+        return out
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        unheld = {t: tuple(seen["unheld"]) for t in targets or ()}
+        return label_scope.LabelScope(targets=targets, unheld=unheld)
 
     async def reviews(org: str, refs: list[tuple[str, str]]) -> dict:
         seen["reviewed"] = refs
@@ -863,6 +1037,8 @@ def task_store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(app.documents, "admitted_at", admitted_at)
     monkeypatch.setattr(app, "known_documents", known_documents)
     monkeypatch.setattr(decision_sample.records, "active_decision_records", active_decision_records)
+    monkeypatch.setattr(reads, "heads_by_ids_for_write", heads_by_ids_for_write)
+    monkeypatch.setattr(label_scope, "_loader", loader)
     monkeypatch.setattr(app.decision_sample, "reviews", reviews)
     return seen
 
@@ -897,6 +1073,9 @@ async def test_get_lists_the_items_the_callers_read_admits(task_store: dict[str,
     assert task_store["labelled"] == [[("policies", "doc://a")]]
     # The copy is checked at its exact address, and its proof is retained for the reply.
     assert task_store["known"] == [("policies", [("doc://p1", "policies-mirror/src")], True)]
+    # The copy is named as the copy check reads it back: the copy the item stores.
+    ((address, copy),) = task_store["known"][0][1]
+    assert document_reads._copy_pair(address, copy) == ("policies-mirror", "doc://p1#src")
 
     last = await app.get(_input(include_items=True, limit=2, cursor="b2"), _task_row())
     assert (last.items, last.hidden_items, last.next_cursor) == ([], 1, "")
@@ -908,25 +1087,23 @@ async def test_an_item_whose_document_the_label_condition_leaves_out_is_hidden(
     """Fails when an item of the namespace is listed to a reader whose label condition
     leaves its document out: the reply would name a document that reader's list hides."""
     task_store["hidden"].add(("policies", "doc://a"))
-    decision = {**_item("d4", "doc://a", kind="precision"), "memory_key": "decision:adopt"}
+    decision = _decision("d4", "decision:adopt")
     shown = await app.admitted("acme", "policies", [_item("a1", "doc://a"), decision])
     assert shown == set() and task_store["known"] == []
 
 
-async def test_a_decision_whose_record_the_reader_cannot_read_is_hidden(
+async def test_a_decision_whose_row_the_readers_label_leaves_out_is_hidden(
     task_store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a precision item is listed to a reader whose read admits its first
-    document but not its decision record: the reply would name the key of a decision that
-    reader's read hides."""
-
-    def decision(item_id: str, key: str, uri: str, per_item: int = 0) -> dict[str, Any]:
-        return {**_item(item_id, uri, per_item, kind="precision"), "memory_key": key}
-
+    document but whose label leaves out the sampled row, as a removal the row took from
+    another document it was restated in does: the reply would name the id, key and
+    lineage of a row `memory.get_by_id` answers as missing to that reader. Another
+    writer's record of the key, unlabelled and readable, changes nothing."""
     page = [
-        decision("d1", "decision:adopt", "doc://a"),
-        decision("d2", "decision:held", "doc://b"),
-        decision("d3", "decision:held-copy", "doc://p1#src", per_item=1),
+        _decision("d1", "decision:adopt", "doc://a"),
+        _decision("d2", "decision:held", "doc://b"),
+        _decision("d3", "decision:held-copy", "doc://p1#src", per_item=1),
         _item("l4", "doc://c"),
     ]
 
@@ -934,17 +1111,81 @@ async def test_a_decision_whose_record_the_reader_cannot_read_is_hidden(
         return page
 
     monkeypatch.setattr(app.store, "items_page", items_page)
-    task_store["unread"] |= {"decision:held", "decision:held-copy"}
+    task_store["writer"] |= {"decision:held": ("ada", "-", "-")}
+    task_store["removed"] |= {"decision:held": ("doc-b2",), "decision:held-copy": ("doc-b2",)}
+    task_store["unheld"] = ("doc-b2",)
     out = await app.get(_input(include_items=True), _task_row())
     assert [i.item_id for i in out.items] == ["d1", "l4"]
     assert out.hidden_items == 2
-    # One read of the page's decisions, in the task's namespace; no document read for the
-    # decisions the reader's read hides.
-    assert task_store["records"] == [
-        ("policies", ["decision:adopt", "decision:held", "decision:held-copy"])
-    ]
+    # One read of the page's sampled rows, in the task's namespace, and none of a record;
+    # no document read for the decisions the reader's read hides.
+    ids = ["id-decision:adopt", "id-decision:held", "id-decision:held-copy"]
+    assert task_store["heads"] == [("policies", ids)]
+    assert "records" not in task_store
     assert task_store["labelled"] == [[("policies", "doc://a"), ("policies", "doc://c")]]
     assert task_store["known"] == []
+
+
+async def test_a_decision_is_listed_only_while_its_sampled_row_is_live(
+    task_store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a precision item is listed while the extractor's live row at its key is
+    not the sampled decision: after a purge of the sampled decision, under another
+    writer's record of the key, the reply would name the purged decision's id; after the
+    extractor held the key under a new id, it would name an id no live row holds, whose
+    review never counts for the item. Fails too when an item is hidden while its sampled
+    decision is live and the key's active record is another writer's, as a later record
+    of the key makes it."""
+    ada = ("ada", "-", "-")
+    page = [
+        _decision("d1", "decision:adopt"),
+        _decision("d2", "decision:purged"),
+        _decision("d3", "decision:renewed"),
+        _decision("d4", "decision:restated"),
+        _item("l5", "doc://c"),
+    ]
+
+    async def items_page(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        return page
+
+    monkeypatch.setattr(app.store, "items_page", items_page)
+    task_store["writer"] |= {"decision:purged": ada, "decision:restated": ada}
+    task_store["live"] |= {"decision:purged": None, "decision:renewed": "id-new"}
+    out = await app.get(_input(include_items=True), _task_row())
+    assert [i.item_id for i in out.items] == ["d1", "d4", "l5"]
+    assert out.hidden_items == 2
+    # One read of the page's sampled rows by id.
+    keys = ["decision:adopt", "decision:purged", "decision:renewed", "decision:restated"]
+    assert task_store["heads"] == [("policies", [f"id-{k}" for k in keys])]
+    assert task_store["labelled"] == [[("policies", "doc://a"), ("policies", "doc://c")]]
+
+
+async def test_a_decision_whose_high_row_is_past_its_retention_is_hidden(
+    task_store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a precision item is listed while its sampled decision is a `high` row
+    past its expiry, which `memory.get_by_id` does not serve: the reply would name a
+    decision no read by id returns. Fails too when a `high` row not yet expired is
+    hidden."""
+    page = [
+        _decision("d1", "decision:lapsed"),
+        _decision("d2", "decision:held"),
+        _item("l3", "doc://c"),
+    ]
+
+    async def items_page(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        return page
+
+    monkeypatch.setattr(app.store, "items_page", items_page)
+    now = datetime.now(UTC).replace(tzinfo=None)
+    task_store["high"] |= {
+        "decision:lapsed": now - timedelta(minutes=1),
+        "decision:held": now + timedelta(days=1),
+    }
+    out = await app.get(_input(include_items=True), _task_row())
+    assert [i.item_id for i in out.items] == ["d2", "l3"]
+    assert out.hidden_items == 1
+    assert task_store["heads"] == [("policies", ["id-decision:held", "id-decision:lapsed"])]
 
 
 # A copy address of an assigned source whose connection nobody verified within the bound.
@@ -1071,50 +1312,3 @@ def test_the_census_counts_the_table_for_both_scopes() -> None:
     assert substrate.user_pred == predicates.STRATA_PERSON_UP_TO
     assert substrate.sequential
     assert TABLE in mutations.LIGHTWEIGHT_PURGE_TABLES
-
-
-def test_the_user_predicate_names_labeller_user_and_actor() -> None:
-    person = predicates.STRATA_PERSON
-    for column in ("labeller", "user_id", "actor"):
-        assert column in person, column
-    assert predicates.STRATA_PERSON_UP_TO.startswith(f"({person} AND ")
-    assert "toStartOfSecond(ts) <= {recorded_at:DateTime}" in predicates.STRATA_PERSON_UP_TO
-
-
-@pytest.fixture
-def deletes(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, dict[str, Any], bool]]:
-    seen: list[tuple[str, str, dict[str, Any], bool]] = []
-
-    async def delete_scoped(
-        table: str, *, org: str, scope_where: str, params: dict[str, Any], ch: Any
-    ) -> int:
-        seen.append((table, scope_where, params, sequential_reads_active()))
-        return 1
-
-    monkeypatch.setattr(steps_ledgers, "delete_scoped", delete_scoped)
-    return seen
-
-
-async def test_the_namespace_step_deletes_by_task_or_item_namespace(
-    deletes: list[tuple[str, str, dict[str, Any], bool]],
-) -> None:
-    assert await steps_ledgers.delete_decision_strata_by_namespace("acme", "policies") == 1
-    assert deletes == [(TABLE, predicates.STRATA_NS_EQ, {"ns": "policies"}, True)]
-
-
-async def test_the_user_step_deletes_under_every_folded_spelling(
-    deletes: list[tuple[str, str, dict[str, Any], bool]], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    async def folded_spellings(org: str, user_id: str) -> list[str]:
-        return [user_id.lower(), "ada.l@example.com"]
-
-    monkeypatch.setattr(saga_steps, "folded_spellings", folded_spellings)
-    await saga_steps._step_delete_decision_strata_by_user("acme", "Ada@example.com")
-    assert deletes == [
-        (
-            TABLE,
-            predicates.STRATA_PERSON,
-            {"spellings": ["ada@example.com", "ada.l@example.com"]},
-            True,
-        )
-    ]

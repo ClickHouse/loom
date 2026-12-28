@@ -17,6 +17,7 @@ from pydantic import BaseModel
 from server.auth import machines
 from server.identity.store import namespaces as namespaces_repo
 from server.memory.domain.decision_categories import DECISION_CATEGORIES_MIGRATION, categories_of
+from server.memory.domain.decision_statement import collapse_ws
 
 FIELD: Final = "decision_categories"
 
@@ -28,7 +29,7 @@ def patch_of(request: BaseModel) -> dict[str, Any]:
     sent = getattr(request, FIELD, None)
     if sent is None:
         return {}
-    return {FIELD: list(dict.fromkeys(" ".join(c.split()) for c in sent))}
+    return {FIELD: list(dict.fromkeys(collapse_ws(c) for c in sent))}
 
 
 async def admit(patch: Mapping[str, Any], ch: Any) -> None:

@@ -19,13 +19,18 @@ KIND_TAG_PREFIX = "kind:"
 SUMMARY_TAG = "kind:summary"
 
 
+def served_whole(hit: Any) -> bool:
+    """A snippet must preserve the condition that qualifies a decision or constraint."""
+    return is_whole_row(
+        str(getattr(hit, "memory_type", "") or ""), getattr(hit, "_row_tags", None) or ()
+    )
+
+
 def served_by_its_head(hit: Any) -> bool:
     """Whether `short_summaries` serves `hit` by its head: a `kind:summary` row that is not
     a decision or a constraint, which are read whole."""
     tags = getattr(hit, "_row_tags", None) or ()
-    return SUMMARY_TAG in tags and not is_whole_row(
-        str(getattr(hit, "memory_type", "") or ""), tags
-    )
+    return SUMMARY_TAG in tags and not served_whole(hit)
 
 
 def kind_tags(kinds: Iterable[str]) -> frozenset[str]:

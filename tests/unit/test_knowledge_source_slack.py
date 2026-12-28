@@ -59,6 +59,14 @@ from tests.unit.test_knowledge_sources import NS, ORG, _Store
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
 from tests.unit.upstream_budget_fake import FakeBudgets
 
+
+@pytest.fixture(autouse=True)
+def _chat_mined_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A deployment whose chat origin passed its decision quality check: a new slack source
+    mines unless its add says otherwise, so the notices these cases hold name mining."""
+    monkeypatch.setattr(settings, "knowledge_mine_decisions_default_origins", "chat")
+
+
 MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
 DESIGN, LEADERSHIP, RANDOM = "C0123ABCD", "C0123ABCE", "C0123ABCF"
 LINK = f"https://acme.slack.com/archives/{DESIGN}"
@@ -113,6 +121,7 @@ class _World(SimpleNamespace):
             "bot_threads_keep_channels": [],
             "bot_threads_keep_authors": [],
             "backfill_days": None,
+            "disclosure": "",
             "version": 1,
         }
 
@@ -1069,6 +1078,36 @@ def _listed(world: _World) -> Any:
     return listed.sources[0], seen
 
 
+@pytest.mark.parametrize("listed", ["", "chat"])
+def test_the_add_after_the_notice_keeps_the_reason_of_the_default_it_sends(
+    world: _World, monkeypatch: pytest.MonkeyPatch, listed: str
+) -> None:
+    """Fails when the add that confirms a Slack notice, sending the switch its dry run's
+    default took as the printed command and the dashboard's Add after its Check do, is
+    stored or answered as an admin's choice: the card would then say "Set by an admin."
+    for a switch nobody chose."""
+    monkeypatch.setattr(settings, "knowledge_mine_decisions_default_origins", listed)
+    fleet = [True]
+
+    async def fleet_at_cached(migration: int) -> bool:
+        return fleet[0]
+
+    monkeypatch.setattr(app.instances, "fleet_at_cached", fleet_at_cached)
+    checked = asyncio.run(app.handle_knowledge_source_add(_add(dry_run=True)))
+    [default] = checked.applied
+    on = default.served
+    assert on is bool(listed) and checked.notice == _notice(mining=on)
+    out = asyncio.run(app.handle_knowledge_source_add(_add(mine_decisions=on)))
+    assert [(a.requested, a.served, a.reason) for a in out.applied] == [(on, on, "default")]
+    reason = "origin_listed" if on else "origin_not_listed"
+    assert json.loads(world.controls["eng-slack"]["mining_json"]) == {"default_reason": reason}
+    # Before the fleet mark the view reads no figures: only the reason is asked of it.
+    fleet[0] = False
+    for entry in _listed(world):
+        assert entry.mining is not None
+        assert (entry.mining.mine_decisions, entry.mining.default_reason) == (on, reason)
+
+
 def test_the_read_floor_is_the_window_or_a_shorter_retention() -> None:
     assert slack_domain.read_floor_days(3650, 0) == 3650
     assert slack_domain.read_floor_days(3650, 400) == 400
@@ -1549,7 +1588,10 @@ def test_a_channel_not_found_then_another_answer_is_settled_or_left(
     assert result.kind_state["slack_channels"][DESIGN]["status"] == status
     assert result.kind_state["slack_channels"][LEADERSHIP]["status"] == "ok"
     if status == "ok":
-        assert result.status == "failed"
+        # Unsettled: the channel fails alone, and the other one is read.
+        assert result.status == "ok"
+        assert result.containers[DESIGN]["health"] == "failing"
+        assert result.containers[LEADERSHIP]["health"] == "ok"
     else:
         assert result.kind_state["slack_channels"][DESIGN]["stopped_at"]
 

@@ -20,6 +20,7 @@ import { parseChTime } from "./chTime";
 import { ApiError } from "./errors";
 import { andList, shortDay } from "./format";
 import { actorName } from "./grantSubject";
+import { isOpAbsent } from "./opAbsent";
 import { stewardName } from "./stewardship";
 
 // ===== Limits =====
@@ -114,10 +115,11 @@ export const sameEntityAsName = (name: string) => `Same entity as… for ${name}
 /** "and 12 more" under a cluster listed to 50 members. */
 export const andMore = (total: number, shown = MEMBERS_SHOWN) => `and ${(total - shown).toLocaleString()} more`;
 
-/** The `UNKNOWN_OP` or `SCHEMA_PENDING` of a server a release behind, or of one whose
- *  migration has not run: the decision controls wait for the rollout. */
+/** The answer of a server that does not serve the op (`isOpAbsent`), or the
+ *  `SCHEMA_PENDING` of one whose migration has not run: the decision controls wait for the
+ *  rollout. */
 export function rollingOut(e: unknown): boolean {
-  return e instanceof ApiError && (e.code === "UNKNOWN_OP" || e.code === "SCHEMA_PENDING");
+  return isOpAbsent(e) || (e instanceof ApiError && e.code === "SCHEMA_PENDING");
 }
 
 /** The answer read names as written: the identity could not be read in time. */

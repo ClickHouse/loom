@@ -714,8 +714,9 @@ def test_a_turn_with_no_said_time_reads_a_relative_date_on_the_day_it_was_held()
     assert de._stated_people(cand, loc).due == date(2026, 11, 20)
 
 
-def _source(assignee: str = "") -> Any:
-    return type("S", (), {"assignee": PersonRef(assignee) if assignee else None})()
+def _source(assignee: str = "", located: de.Located | None = None) -> Any:
+    lead = PersonRef(assignee) if assignee else None
+    return type("S", (), {"assignee": lead, "located": located or _located()})()
 
 
 @pytest.mark.parametrize(
@@ -755,6 +756,22 @@ def test_an_assignee_who_wrote_in_the_thread_is_keyed_as_that_participant() -> N
     for people in others:
         loc = _located(head, lines, people=people)
         assert de._assignee("issue_thread", loc) == PersonRef("Priya Rao"), people
+
+
+def test_a_turn_map_not_read_keeps_the_keys_of_the_stored_lead() -> None:
+    """Fails when a run that could not read the issue's turn map rewrites its decision's
+    owner lead without the person keys the stored lead holds: the people tags the owner
+    filter and person erasure read leave the row until a run reads the map again. A lead
+    by another name, or one a map read keys as no one, is taken as read."""
+    keyed = PersonRef("Priya Rao", ("k-priya",))
+    stored = to_record(People(owner=keyed, owner_basis="field"))
+    state = de._Kept(max_per_section=3)
+    unread = replace(_located("Issue: Refunds\nAssignee: Priya Rao\n\n"), turn_map=None)
+    people = de._people_of(_source("Priya Rao", unread), state, "k", stored)
+    assert (people.owner, people.owner_basis) == (keyed, "field")
+    other = de._people_of(_source("Ben Ode", unread), state, "k", stored)
+    assert other.owner == PersonRef("Ben Ode")
+    assert de._people_of(_source("Priya Rao"), state, "k", stored).owner == PersonRef("Priya Rao")
 
 
 def test_a_stated_owner_wins_over_the_assignee() -> None:

@@ -124,6 +124,8 @@ class _CH:
         self.retired: set[str] = set()
         # when each key's decision took effect, as its record's valid_at; absent = unset
         self.valid_at: dict[str, datetime] = {}
+        # the class each key's record stores; absent = none
+        self.classes: dict[str, str] = {}
         # what resting_documents answers for any keys
         from server.knowledge.app.resting_documents import NONE_RESTING
 
@@ -176,6 +178,7 @@ class _CH:
                 "session_id": session_id,
                 "record_json": json.dumps(rec),
                 "created_at": datetime(2026, 1, 1),
+                "source_class": self.classes.get(key, ""),
             }
         return None
 
@@ -205,10 +208,13 @@ def env(monkeypatch):
         calls["schema"].append(inp)
         return SimpleNamespace(schema_id="sid")
 
-    async def fake_record_write(inp, *, retire_unless_live=False, raise_pending=True):
+    async def fake_record_write(inp, *, retire_unless_live=False, raise_pending=True, removals=()):
         calls["record"].append(inp)
         calls.setdefault("flags", []).append((retire_unless_live, raise_pending))
+        calls.setdefault("removals", []).append(list(removals))
         ch.identities[inp.memory_key] = (inp.agent, inp.user_id, inp.session_id)
+        # As the record write stores it: the declared downgrade, else `asserted`.
+        ch.classes[inp.memory_key] = inp.source_class or "asserted"
         if inp.valid_at is None:
             ch.valid_at.pop(inp.memory_key, None)
         else:
@@ -227,6 +233,8 @@ def env(monkeypatch):
             ch.proposed.discard(inp.memory_key)
         mid = f"mem-{inp.memory_key}"
         row = {"memory_id": mid, "source_class": inp.source_class or "asserted"}
+        if inp._label is not None:
+            row["reach_removed"] = list(inp._label.reach_removed)
         return SimpleNamespace(version=1, memory_id=mid, _row=row)
 
     async def fake_link(inp):
@@ -333,6 +341,11 @@ def env(monkeypatch):
         calls["resting"].append(list(keys))
         return ch.resting
 
+    async def no_item_reads(ctx):
+        return None
+
+    # The writer read no per-item document; `test_per_item_write` holds the refusal.
+    monkeypatch.setattr(h.labels, "refuse_drawn_from_items", no_item_reads)
     monkeypatch.setattr(h, "tombstone_kind_records", fake_tombstone)
     monkeypatch.setattr(h, "resting_documents", fake_resting)
     monkeypatch.setattr(h, "get_by_key", fake_get_by_key)
@@ -372,6 +385,28 @@ def test_record_writes_schema_once_record_memory_and_edges(env) -> None:
     # second write for the same scenario: schema not re-registered, prior reported
     again = asyncio.run(h.handle_decision_record(record_input(outcome="hotfix forward")))
     assert again.superseded_prior is True and len(calls["schema"]) == 1
+
+
+def test_a_derived_label_rides_the_row_and_its_record(env) -> None:
+    """Fails when a decision derived for no request is written without the label its
+    sources pass on, which the row write stores with its removal entries, with a record
+    that lacks the row's removals, or under a label that names a namespace, whose readers
+    its record would reach."""
+    from server.memory.domain.labels import LabelSet
+
+    _ch, calls, h = env
+    label = LabelSet((), ("k#3:default_label",), "bot", "workload")
+    asyncio.run(h.handle_decision_record(record_input(), label=label))
+    assert calls["set"][0]._label == label
+    # The record is read as its row is.
+    assert calls["removals"] == [["k#3:default_label"]]
+    with pytest.raises(ValueError, match="names a namespace"):
+        asyncio.run(
+            h.handle_decision_record(
+                record_input(), label=LabelSet(("r#2",), (), "bot", "workload")
+            )
+        )
+    assert len(calls["set"]) == 1
 
 
 @pytest.mark.parametrize("postgres", [False, True])
@@ -451,6 +486,23 @@ def test_under_postgres_a_pending_row_is_recorded_linked_and_supersedes(env, mon
     assert calls["resting"] == []  # read only for an answer
 
 
+def test_under_postgres_a_pending_rows_record_carries_the_removals_it_holds(
+    env, monkeypatch
+) -> None:
+    """Fails when the record of a row whose publication is pending is written without the
+    removals Postgres holds on the row: a fold over another writer's record would quote
+    both in conflict rows, which every viewer of the namespace reads."""
+    from server.core import pg_lease
+
+    ch, calls, h = env
+    key = svc.decision_key("Deploy", "Roll back or hotfix the 26.5 image?")
+    held = {"memory_id": "held-row", "reach_removed": ["k#3:default_label"]}
+    _publication_pending(monkeypatch, h, {key: held})
+    with pytest.raises(pg_lease.PublicationPending):
+        asyncio.run(h.handle_decision_record(record_input()))
+    assert calls["removals"] == [["k#3:default_label"]]
+
+
 def test_under_postgres_a_pending_row_deleted_since_refuses_once_recorded(env, monkeypatch) -> None:
     """Fails when a pending row deleted before its head is read skips its record (which the
     record write retires), links and supersedes behind no row, or answers anything but a
@@ -475,8 +527,8 @@ def test_under_postgres_a_row_deleted_before_its_record_refuses_pending_or_not(
     """Fails when a decision whose row was deleted before its record write, which retires
     the record it wrote, links, supersedes or answers anything but the 409 of a pending row
     found gone: a 200 would let question.answer close its question on a deleted decision.
-    The pending row's head, were it read, is the key's row written again since; the
-    retirement refuses before that read."""
+    The pending row's head, read before the record for its removals, is the key's row
+    written again since, and the retirement refuses all the same."""
     from fastapi import HTTPException
 
     from server.memory.app.decision_supersede import SupersedeResult
@@ -507,7 +559,7 @@ def test_under_postgres_a_row_deleted_before_its_record_refuses_pending_or_not(
     }
     assert len(calls["record"]) == 1 and calls["flags"] == [(True, False)]
     assert calls["link"] == [] and superseded == [] and "tombstone" not in calls
-    assert asked == []
+    assert asked == ([("o", "n", "claude", "-", "-", key)] if pending else [])
 
 
 def test_under_postgres_an_outcome_whose_row_is_pending_is_recorded_and_credited(
@@ -673,6 +725,41 @@ def test_outcome_revises_the_record_and_credits_the_run(env) -> None:
         "runbook:rollback",
     ]
     assert run_call.run_id == "r1"
+
+
+def test_an_outcome_drawn_from_items_is_refused_once_its_decision_is_found(
+    env, monkeypatch
+) -> None:
+    """Fails when decision.outcome writes an outcome per-item reads attribute into a
+    decision, served to every reader of its namespace, or when one sent for a decision
+    that is not there is told to save its text elsewhere instead of answering 404."""
+    from server.core.errors import DerivedFromMirrorError
+    from server.memory.api.models_decision import DecisionOutcomeInput
+    from server.memory.app import labels
+
+    _ch, calls, h = env
+    asked: list[str] = []
+
+    async def drawn(ctx: Any) -> None:
+        asked.append(ctx.op.name)
+        raise DerivedFromMirrorError(labels.DECISION_FROM_ITEMS_TEXT, namespaces=())
+
+    d = asyncio.run(h.handle_decision_record(record_input()))
+    monkeypatch.setattr(h.labels, "refuse_drawn_from_items", drawn)
+    written = (len(calls["record"]), len(calls["set"]))
+
+    def outcome(key: str) -> Any:
+        body = DecisionOutcomeInput(
+            org="o", namespace="n", memory_key=key, realized_outcome="it held", success=True
+        )
+        return asyncio.run(h.handle_decision_outcome(body))
+
+    with pytest.raises(h.NoActiveDecisionError):
+        outcome("decision:none")
+    with pytest.raises(DerivedFromMirrorError):
+        outcome(d.memory_key)
+    assert asked == ["decision.outcome"]
+    assert (len(calls["record"]), len(calls["set"])) == written and calls["outcome_run"] == []
 
 
 def _resting_one() -> Any:
@@ -848,6 +935,60 @@ def test_a_failed_resting_read_lists_none_and_the_decision_stands(env, monkeypat
     assert degradations.current() == ["decision: resting_documents_unread (TimeoutError)"]
 
 
+def test_resting_documents_whose_field_classes_cannot_be_read_are_not_listed(
+    env, monkeypatch
+) -> None:
+    """A decision write is stored before its answer lists the documents resting on what
+    it changed: where the field classes of those documents cannot be read the decision
+    stands, the answer lists no document and names none in `next`, and `degraded` names
+    `decision: resting_documents_unread`."""
+    from server.knowledge.app import field_masking, link_targets
+    from server.knowledge.app.resting_documents import resting_documents
+    from server.knowledge.store import document_links, documents
+    from server.memory.app.decision_supersede import SupersedeResult
+    from server.observability import degradations
+
+    ch, calls, h = env
+    old = svc.decision_key("Deploy", "Hotfix forward on a bad image?")
+    page = ("a", "doc://made-up/one")
+
+    async def supersede(input, *, new_key, new_row, follows):
+        return SupersedeResult([old], [])
+
+    async def resting_pages(org, namespace, keys, *, limit, ch=None):
+        return [page]
+
+    async def readable(org, targets, *, verified=False):
+        return set(targets)
+
+    async def document_heads(org, targets, *, deleted=False):
+        return {t: object() for t in targets}
+
+    async def page_documents(org, addresses, **kw):
+        return [
+            {"namespace": "a", "source_uri": page[1], "title": "Call with ACME-7", "revision": 3}
+        ]
+
+    async def unread(org):
+        raise field_masking.FieldClassesUnavailable()
+
+    monkeypatch.setattr(h, "supersede_keys", supersede)
+    monkeypatch.setattr(h, "resting_documents", resting_documents)
+    monkeypatch.setattr(document_links, "resting_pages", resting_pages)
+    monkeypatch.setattr(link_targets, "readable", readable)
+    monkeypatch.setattr(link_targets, "document_heads", document_heads)
+    monkeypatch.setattr(documents, "page_documents", page_documents)
+    monkeypatch.setattr(field_masking, "org_classes", unread)
+    degradations.begin()
+    out = asyncio.run(h.handle_decision_record(record_input(supersedes=[old])))
+    assert out.superseded_keys == [old] and out.record_id
+    assert out.resting_documents == [] and out.resting_documents_total == 0
+    assert "rests on" not in out.next and "ACME-7" not in out.model_dump_json()
+    assert [note.split(" (")[0] for note in degradations.current()] == [
+        "decision: resting_documents_unread"
+    ]
+
+
 def test_the_writer_read_and_the_tombstone_are_sequential() -> None:
     # Pinned by text: a single-node engine treats the setting as a no-op, so no local
     # test can show a replica missing the delete's tombstone.
@@ -856,6 +997,31 @@ def test_the_writer_read_and_the_tombstone_are_sequential() -> None:
     sequential = "SETTINGS select_sequential_consistency = 1"
     assert records._LIVE_WRITER_RECORD.rstrip().endswith(sequential)
     assert records._TOMBSTONE_KIND_RECORDS.rstrip().endswith(sequential)
+
+
+@pytest.mark.parametrize(("agent", "sends"), [("loom-decisions", True), ("claude", False)])
+def test_an_outcome_on_a_mined_decision_sends_its_lineage_links(
+    env, monkeypatch, agent: str, sends: bool
+) -> None:
+    """Fails when decision.outcome writes a mined decision's new version and leaves its
+    `supersedes` link to the decision's next lineage event; a recorded decision has none."""
+    from server.memory.api.models_decision import DecisionOutcomeInput
+    from server.memory.app import decision_lineage_links
+
+    _, _, h = env
+    sent: list[tuple[str, str, str]] = []
+
+    async def assert_set(org, namespace, memory_key, **kw):
+        sent.append((org, namespace, memory_key))
+        return True
+
+    monkeypatch.setattr(decision_lineage_links, "assert_set", assert_set)
+    d = asyncio.run(h.handle_decision_record(record_input(agent=agent)))
+    outcome = DecisionOutcomeInput(
+        org="o", namespace="n", memory_key=d.memory_key, realized_outcome="held"
+    )
+    assert asyncio.run(h.handle_decision_outcome(outcome)).updated
+    assert sent == ([("o", "n", d.memory_key)] if sends else [])
 
 
 def test_outcome_on_unknown_decision_is_not_found(env) -> None:
@@ -1219,7 +1385,14 @@ def test_a_rewrite_stores_the_class_its_row_is_read_by(
 ) -> None:
     """Fails when a rewrite over a row that stores no class, or one Loom does not know,
     declares none: the version keeps the row's text, which is read as copied, and would be
-    stored as its writer's own statement. A row written in Loom declares none."""
+    stored as its writer's own statement. A row written in Loom declares none. The record
+    stores no class here, so the decision is read by its row alone."""
+    assert _rewritten_class(monkeypatch, row=stored, record="") == written
+
+
+def _rewritten_class(monkeypatch: pytest.MonkeyPatch, *, row: str, record: str) -> str | None:
+    """The class `rewrite_decision` declares for the next version of a decision whose row
+    stores the class `row` and whose live record stores the class `record`."""
     from server.memory.app import decision
 
     sent: dict[str, Any] = {}
@@ -1229,21 +1402,105 @@ def test_a_rewrite_stores_the_class_its_row_is_read_by(
         return "written"
 
     monkeypatch.setattr(decision, "_write_decision", write)
-    row = SimpleNamespace(
+    held = SimpleNamespace(
         org="o",
         namespace="n",
         memory_key="decision:deploy:x",
         valid_at=None,
         files=[],
-        source_class=stored,
+        source_class=row,
         source_resource_id="",
         pinned=False,
         entities=[],
     )
-    writer = SimpleNamespace(agent="a", user_id="-", session_id="-", record_json="{}")
+    writer = SimpleNamespace(
+        agent="a", user_id="-", session_id="-", record_json="{}", source_class=record
+    )
     payload = {"scenario": "Roll back or hotfix?", "outcome": "rollback"}
-    asyncio.run(decision.rewrite_decision(row, writer, payload, tags=[], if_match_sha256="h"))
-    assert sent["source_class"] == written
+    asyncio.run(decision.rewrite_decision(held, writer, payload, tags=[], if_match_sha256="h"))
+    declared: str | None = sent["source_class"]
+    return declared
+
+
+@pytest.mark.parametrize(
+    ("row", "record", "written"),
+    [
+        ("asserted", "imported", "imported"),
+        ("asserted", "external", "external"),
+        ("extracted", "mirrored", "imported"),
+        ("derived", "external", "external"),
+        ("external", "imported", "imported"),
+    ],
+    ids=[
+        "imported record",
+        "external record",
+        "unknown record",
+        "external record under an inference",
+        "imported record under an external row",
+    ],
+)
+def test_a_rewrite_stores_the_copied_class_its_record_is_read_by(
+    monkeypatch: pytest.MonkeyPatch, row: str, record: str, written: str
+) -> None:
+    """Fails when a rewrite over a record that stores a copied class, or one Loom does not
+    know, takes the class of its writer's row alone: after a write in Loom replaced that
+    row, the next version would keep the copied record's text as its writer's own
+    statement, and no read would name it copied again."""
+    assert _rewritten_class(monkeypatch, row=row, record=record) == written
+
+
+@pytest.mark.parametrize(
+    ("row", "record", "written"),
+    [
+        ("asserted", "asserted", None),
+        ("observed", "asserted", None),
+        ("derived", "asserted", "derived"),
+        ("asserted", "derived", "derived"),
+        ("imported", "asserted", "imported"),
+        ("external", "derived", "external"),
+    ],
+    ids=["asserted", "observed", "derived", "derived record", "imported row", "external row"],
+)
+def test_a_rewrite_of_a_record_written_in_loom_stores_the_stricter_of_its_two_classes(
+    monkeypatch: pytest.MonkeyPatch, row: str, record: str, written: str | None
+) -> None:
+    """Fails when a rewrite over a record written in Loom declares another class than the
+    stricter of its row's and its record's: a copied row's, else `derived` when either is
+    a model's inference, and a row and a record that are both statements declare none."""
+    assert _rewritten_class(monkeypatch, row=row, record=record) == written
+
+
+@pytest.mark.parametrize(
+    ("stored", "declared"),
+    [("imported", "imported"), ("external", "external"), ("asserted", None), ("", None)],
+    ids=["imported", "external", "asserted", "unclassed"],
+)
+def test_an_outcome_keeps_the_class_its_record_is_read_by(
+    env, stored: str, declared: str | None
+) -> None:
+    """Fails when `decision.outcome` over a record that stores a copied class, under a
+    row a write in Loom replaced, declares none for the next version, or declares one for
+    the row and another for its record; a record written in Loom, and one that stores no
+    class, under a row written in Loom declare none."""
+    from server.memory.api.models_decision import DecisionOutcomeInput
+
+    ch, calls, h = env
+    d = asyncio.run(h.handle_decision_record(record_input()))
+    assert (calls["set"][-1].source_class, calls["record"][-1].source_class) == (None, None)
+    if stored:
+        ch.classes[d.memory_key] = stored
+    else:
+        del ch.classes[d.memory_key]
+    asyncio.run(
+        h.handle_decision_outcome(
+            DecisionOutcomeInput(
+                org="o", namespace="n", memory_key=d.memory_key, realized_outcome="done"
+            )
+        )
+    )
+    assert calls["set"][-1].source_class == declared
+    assert calls["record"][-1].source_class == declared
+    assert calls["record"][-1].fields["realized_outcome"].value == "done"
 
 
 def test_record_input_refuses_a_class_the_body_may_not_declare() -> None:
@@ -2009,7 +2266,19 @@ def test_a_mined_decision_whose_writer_row_is_gone_reads_its_edges_origin(env, m
         return row.origin
 
     assert node_origin() == "document"
-    served_edges.append(SimpleNamespace(origin="meeting", state="refused", memory_id="id-old"))
+    served_edges.append(
+        SimpleNamespace(
+            origin="meeting",
+            state="refused",
+            memory_id="id-old",
+            stance="states",
+            quotes=(),
+            said_at=None,
+            item_time=None,
+            changed_at=None,
+            record_ids=(),
+        )
+    )
     assert node_origin() == "meeting"
 
 
@@ -2087,11 +2356,8 @@ def test_before_the_marks_a_record_stores_no_people_key_and_reads_self(env) -> N
     assert _value(fields, "decision_maker") == "claude"
     for name in ("decision_maker_basis", "decision_maker_ref", "owner", "revision"):
         assert _value(fields, name) is None
-    assert out.people.model_dump() == {
-        "decision_maker": "claude",
-        "decision_maker_basis": "self",
-        "unlinked": ["decision_maker"],
-    }
+    # The writer itself is no person a sent address could link.
+    assert out.people.model_dump() == {"decision_maker": "claude", "decision_maker_basis": "self"}
 
 
 @pytest.mark.parametrize("people", [False, True], ids=["before", "after"])
@@ -2134,7 +2400,7 @@ def test_after_the_marks_the_server_sets_each_basis(env, monkeypatch) -> None:
         "owner_basis": "asserted",
         "due": date(2031, 4, 2),
         "due_basis": "asserted",
-        "unlinked": ["decision_maker", "owner"],
+        "unlinked": ["owner"],
     }
     # A named decision maker who is not the writer is asserted too.
     other = asyncio.run(h.handle_decision_record(record_input(decision_maker="Bob Lee")))
@@ -2148,8 +2414,9 @@ def test_a_verified_email_or_person_address_is_stored_with_its_person_keys(
     env, monkeypatch
 ) -> None:
     """Fails when a sent email an account holds verified, or a person address, is stored
-    with no person keys, its row with no people tags, or served with no address and named
-    unlinked; or when a name, or an email no account holds verified, gains keys."""
+    with no person keys, under another name than the value sent, its row with no people
+    tags, or served with no address and named unlinked; or when a name, or an email no
+    account holds verified, gains keys."""
     from server.memory.app import person_identity
     from server.memory.domain.person_identity import PersonIdentity
 
@@ -2174,6 +2441,11 @@ def test_a_verified_email_or_person_address_is_stored_with_its_person_keys(
     fields = calls["record"][-1].fields
     assert json.loads(_value(fields, "owner_ref"))["keys"] == ["k-ana"]
     assert json.loads(_value(fields, "decision_maker_ref"))["keys"] == ["k-bob"]
+    # The name stored is the writer's own text, never a person record's.
+    assert (_value(fields, "owner"), _value(fields, "decision_maker")) == (
+        "ana@example.com",
+        "entity:person/bob",
+    )
     assert {"decision:owner:k-ana", "decision:maker:k-bob"} <= set(calls["set"][-1].tags)
     assert (out.people.owner_address, out.people.decision_maker_address) == (
         "entity:person/ana",
@@ -2229,6 +2501,67 @@ def test_evidence_that_states_a_field_stores_it_stated(env, monkeypatch) -> None
     assert asked == [{"owner": "Ana Ruiz", "due": date(2031, 4, 2)}]
     assert (out.people.owner_basis, out.people.due_basis) == ("stated", "asserted")
     assert "evidence could not be checked" not in out.next
+
+
+def test_a_person_address_is_never_asked_of_the_evidence(env, monkeypatch) -> None:
+    """Fails when a field sent as a person address goes to the model with the evidence: no
+    turn says an address, so the call could never find it stated."""
+    from server.memory.app import decision_evidence, person_identity
+
+    _, calls, h = env
+    _marks(monkeypatch, h)
+    asked: list[dict[str, Any]] = []
+
+    async def check(org, namespace, refs, fields):
+        asked.append(dict(fields))
+        return decision_evidence.EvidenceVerdicts()
+
+    async def keys_of_address(org, address):
+        return None
+
+    monkeypatch.setattr(decision_evidence, "check", check)
+    monkeypatch.setattr(person_identity, "keys_of_address", keys_of_address)
+    evidence = [{"source_uri": "m", "turn": 1}]
+    out = asyncio.run(
+        h.handle_decision_record(record_input(owner="entity:person/bob", evidence=evidence))
+    )
+    assert asked == [] and out.people.owner_basis == "asserted"
+    sent = record_input(owner="entity:person/bob", due="2031-04-02", evidence=evidence)
+    asyncio.run(h.handle_decision_record(sent))
+    assert asked == [{"due": date(2031, 4, 2)}]
+
+
+def test_the_person_lookup_runs_beside_the_evidence_check(env, monkeypatch) -> None:
+    """Fails when the lookup of the persons sent waits for the evidence check's model call
+    instead of running beside it, or looks up a decision maker sent where the server
+    proved another, whose answer nothing uses."""
+    from server.memory.app import decision_evidence, decision_people_resolve
+    from server.memory.domain.decision_provenance import DecisionProvenance
+
+    _, calls, h = env
+    _marks(monkeypatch, h)
+    identify = decision_people_resolve.identify_sent
+    looked_up: list[list[str]] = []
+    looked = asyncio.Event()
+
+    async def identify_sent(org, values):
+        looked_up.append(list(values))
+        looked.set()
+        return await identify(org, values)
+
+    async def check(org, namespace, refs, fields):
+        await asyncio.wait_for(looked.wait(), 5.0)
+        return decision_evidence.EvidenceVerdicts(frozenset({"owner"}))
+
+    monkeypatch.setattr(decision_people_resolve, "identify_sent", identify_sent)
+    monkeypatch.setattr(decision_evidence, "check", check)
+    sent = record_input(owner="Ana Ruiz", evidence=[{"source_uri": "m", "turn": 1}])
+    out = asyncio.run(h.handle_decision_record(sent))
+    assert out.people.owner_basis == "stated"
+    proven = DecisionProvenance("cli", question_id="q1", decision_maker="process:claude")
+    sent = record_input(decision_maker="Bob Lee", owner="Ana Ruiz")
+    asyncio.run(h.handle_decision_record(sent, provenance=proven))
+    assert looked_up == [["", "Ana Ruiz"]] * 2
 
 
 def test_unread_evidence_stores_asserted_and_says_so(env, monkeypatch) -> None:

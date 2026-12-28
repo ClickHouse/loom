@@ -60,6 +60,33 @@ export interface Citation {
   fetchedAt?: string;
   rowCount?: number | null;
   complete?: boolean;
+  /** The quote a doc, memory or live citation ends with, as written; "" for none. A verified
+   *  citation's quote is in the text of the item it matched, in the form that text holds,
+   *  so a quote copied with a JSON escape such as `\n` that verified as the text it
+   *  encodes carries that text. */
+  quote?: string;
+  /** The decision a verified memory citation names; absent for any other citation. */
+  decision?: CitationDecision;
+}
+
+/** A cited decision as the server served it: the title of the source its quote is from,
+ *  and the line every client shows for it, which the server builds and a client never
+ *  rewords. */
+export interface CitationDecision {
+  sourceTitle: string;
+  line: string;
+}
+
+/** One cited version of a decision: the 1-based number of the citation it rests on in the
+ *  answer's citations, and the line to show for it ("Version 2, superseded: …"). */
+export interface HistoryVersion {
+  citation: number;
+  line: string;
+}
+
+/** The cited versions of one decision, in the order they were said. */
+export interface DecisionHistory {
+  versions: HistoryVersion[];
 }
 
 /** One leg of an answer's coverage (server/core/read_envelope.py): a state or reason this
@@ -262,13 +289,48 @@ export interface SetRead {
   unread: number;
 }
 
+/** What an answer asks in place of answering a question with two or more readings
+ *  (`loom.citations.clarification`, server/assistant/app/clarify.py): one question, its
+ *  choices in order, each a button's `label` and the whole question it asks (`value`), and
+ *  the index of the recommended one. */
+export interface Clarification {
+  question: string;
+  choices: { label: string; value: string }[];
+  recommended: number;
+}
+
+/** The clarification an event carried, or a stored turn kept; null for none and for one
+ *  that is malformed: no question, a choice without a label and a value, or a recommended
+ *  index that names no choice. */
+export function clarificationOf(raw: unknown): Clarification | null {
+  if (!isRecord(raw) || typeof raw.question !== "string" || !Array.isArray(raw.choices)) return null;
+  const choices = raw.choices.flatMap((c) =>
+    isRecord(c) && typeof c.label === "string" && typeof c.value === "string"
+      ? [{ label: c.label, value: c.value }]
+      : [],
+  );
+  const { recommended } = raw;
+  if (
+    choices.length === 0 ||
+    choices.length !== raw.choices.length ||
+    typeof recommended !== "number" ||
+    !Number.isInteger(recommended) ||
+    recommended < 0 ||
+    recommended >= choices.length
+  )
+    return null;
+  return { question: raw.question, choices, recommended };
+}
+
 export interface ChatHandlers {
   /** Each piece of the answer's text, in order. */
   onText: (text: string) => void;
   /** The answer's citations, checked, its support, the op and setting names it wrote that
    *  the server neither serves nor documents, what it read, what its searches covered,
-   *  what its reads covered (null from a server that sends none), and what it read of its
-   *  namespace set, once its text is complete. */
+   *  what its reads covered (null from a server that sends none), what it read of its
+   *  namespace set, the change history of each decision it cites two or more versions of
+   *  ([] from a server that sends none), and what it asks in place of answering (null for
+   *  an answer), once its text is complete. */
   onCitations?: (
     citations: Citation[],
     support: Support,
@@ -277,6 +339,8 @@ export interface ChatHandlers {
     scope: AnswerScope,
     coverage: ReadCoverage | null,
     set: SetRead,
+    decisionHistory: DecisionHistory[],
+    clarification?: Clarification | null,
   ) => void;
   /** What the answer has read so far, while it streams: the whole list each time. */
   onSteps?: (read: { steps: Step[]; cut: boolean; listed: boolean }) => void;
@@ -286,6 +350,9 @@ export interface ChatHandlers {
   /** How the answer ran, once its checks passed (`loom.done`; a server that sends none
    *  never calls it). */
   onDone?: (completion: Completion) => void;
+  /** The text so far is void: a citation or name failed its check and the answer writes
+   *  its text again (`loom.text_retry`); the pieces that follow are the whole answer. */
+  onTextRetry?: () => void;
   /** Each chart of the answer, in order, once its checks passed (`loom.chart`; a server
    *  that sends none never calls it). */
   onChart?: (chart: Chart) => void;
@@ -354,8 +421,37 @@ export function droppedOf(raw: unknown): ChartDropped[] {
   );
 }
 
+/** The decision of a citation as the server sent it; absent without a line to show. */
+function decisionOf(raw: unknown): CitationDecision | undefined {
+  return isRecord(raw) && typeof raw.line === "string" && raw.line
+    ? { sourceTitle: textOf(raw.source_title), line: raw.line }
+    : undefined;
+}
+
+/** A version that names its citation by number and carries a line. */
+const isVersion = (v: unknown): v is HistoryVersion =>
+  isRecord(v) &&
+  typeof v.citation === "number" &&
+  Number.isInteger(v.citation) &&
+  v.citation >= 1 &&
+  typeof v.line === "string" &&
+  v.line !== "";
+
+/** The change histories of an answer, as its event or a stored turn holds them: of each
+ *  group the versions `isVersion` keeps, a group left with none dropped; [] for any other
+ *  value. */
+export function decisionHistoryOf(raw: unknown): DecisionHistory[] {
+  return (Array.isArray(raw) ? raw : []).flatMap((h) => {
+    const versions = (isRecord(h) && Array.isArray(h.versions) ? h.versions : [])
+      .filter(isVersion)
+      .map(({ citation, line }) => ({ citation, line }));
+    return versions.length > 0 ? [{ versions }] : [];
+  });
+}
+
 function citationOf(raw: unknown): Citation | null {
   if (!isRecord(raw) || typeof raw.text !== "string") return null;
+  const decision = decisionOf(raw.decision);
   return {
     kind: textOf(raw.kind),
     text: raw.text,
@@ -368,6 +464,7 @@ function citationOf(raw: unknown): Citation | null {
     date: textOf(raw.date),
     dateKind: raw.date_kind === "created" || raw.date_kind === "modified" ? raw.date_kind : "",
     namespace: textOf(raw.namespace),
+    ...(typeof raw.quote === "string" && raw.quote !== "" && { quote: raw.quote }),
     ...(raw.kind === "live" && {
       operation: textOf(raw.operation),
       operationTitle: textOf(raw.operation_title),
@@ -375,6 +472,7 @@ function citationOf(raw: unknown): Citation | null {
       rowCount: typeof raw.row_count === "number" ? raw.row_count : null,
       complete: raw.complete === true,
     }),
+    ...(decision && { decision }),
   };
 }
 
@@ -428,6 +526,8 @@ function readEvent(data: string, on: ChatHandlers, requestId: string): boolean {
       ),
       coverageOf(chunk.coverage),
       setReadOf(chunk),
+      decisionHistoryOf(chunk.decision_history),
+      clarificationOf(chunk.clarification),
     );
     return false;
   }
@@ -449,6 +549,10 @@ function readEvent(data: string, on: ChatHandlers, requestId: string): boolean {
     if (completion) on.onDone?.(completion);
     return false;
   }
+  if (chunk.object === "loom.text_retry") {
+    on.onTextRetry?.();
+    return false;
+  }
   const choices = Array.isArray(chunk.choices) ? chunk.choices : [];
   for (const choice of choices) {
     const delta = isRecord(choice) && isRecord(choice.delta) ? choice.delta : null;
@@ -460,18 +564,21 @@ function readEvent(data: string, on: ChatHandlers, requestId: string): boolean {
 /** Ask the assistant in `namespace`, with the whole conversation in `messages` (its last is
  *  the question). `namespaces`: the namespaces it reads besides `namespace`, sent in the
  *  body's `loom` object ([] reads `namespace` alone); omitted, the server reads the
- *  namespace's default set. Resolves when the answer ends; an abort of `signal` closes the
- *  request and rejects with the abort. */
+ *  namespace's default set. `clarify`: whether the answer may ask which reading of an
+ *  ambiguous question is meant (`onCitations`' clarification), sent whether true or not
+ *  (a server before the option ignores it). The `loom` object also asks for the
+ *  correction turn, whose `loom.text_retry` the panel reads (`onTextRetry`). Resolves when
+ *  the answer ends; an abort of `signal` closes the request and rejects with the abort. */
 export async function streamAssistantChat(
   namespace: string,
   messages: ChatMessage[],
   on: ChatHandlers,
   signal: AbortSignal,
-  { namespaces }: { namespaces?: string[] } = {},
+  { namespaces, clarify = false }: { namespaces?: string[]; clarify?: boolean } = {},
 ): Promise<void> {
   const r = await postStreaming(
     CHAT_PATH,
-    { stream: true, messages, ...(namespaces && { loom: { namespaces } }) },
+    { stream: true, messages, loom: { citation_retry: true, clarify, ...(namespaces && { namespaces }) } },
     { "X-Loom-Namespace": namespace, Accept: "text/event-stream" },
     signal,
   );

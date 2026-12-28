@@ -36,6 +36,10 @@ SITES = {
     "server/cli/authority_mover.py::copy_scope": "a Postgres statement",
     "server/cli/backup.py::_cmd_restore": "a message",
     "server/cli/backup.py::_next_steps": "a message",
+    "server/cli/backup.py::_print_plan": "a message",
+    "server/cli/backup.py::_read_unsure": (
+        "DROP TABLE of the definition-only copy a restore's read made, which reads no rows"
+    ),
     "server/cli/backup.py::_restore_failure": "a message",
     "server/cli/backup.py::_take": "SYSTEM SYNC REPLICA reads no rows",
     "server/cli/backup.py::_take_backup_definitions": "a restore, which publishes the mirrors it writes",
@@ -103,6 +107,9 @@ SITES = {
     "server/core/rmt_carry.py::_newest_versions": "a carried memory table",
     "server/core/rmt_carry.py::_writers_sql": "system.processes",
     "server/core/schema/block_columns.py::apply": "the migration runner's client",
+    "server/core/schema/content_migrate.py::set_figure": (
+        "ALTER TABLE MODIFY SETTING on a content shard's own tables, which reads no rows"
+    ),
     "server/core/schema/mode_views.py::statement": "a view's DDL",
     "server/core/schema/prechecks.py::_refuse_while_held": "the migration runner's client",
     "server/core/schema/preflight.py::_readable": "the migration runner's client",

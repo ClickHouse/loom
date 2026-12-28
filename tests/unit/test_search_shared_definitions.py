@@ -198,7 +198,8 @@ async def test_the_check_runs_after_the_last_pool_and_before_fusion(
         resolved_dates=None,
         audience_count=None,
     )
-    await handler._run_retrieval_stages(ctx, None, None, None, None, None)  # type: ignore[arg-type]
+    run = SimpleNamespace(calibration_task=nothing())
+    await handler._run_retrieval_stages(ctx, run, None, None, None, None, None)  # type: ignore[arg-type]
     assert fused == [["note"]]
     assert ctx.actual_work["shared_definitions_withheld"] == 1
 

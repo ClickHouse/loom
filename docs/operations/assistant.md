@@ -159,26 +159,31 @@ budget for the answer; the budgets themselves still end an answer that does not 
 counts tool calls refused for their arguments, which the model corrects instead of the
 answer failing.
 
-In a namespace with documents, an answer's system block also holds the source catalogue
-and the namespace's guide ([corpus context](../architecture/assistant.md#corpus-context)),
-each within a live setting:
+When a namespace of an answer's set holds documents, the answer's system block also holds
+the source catalogue and the guide of each namespace of the set
+([corpus context](../architecture/assistant.md#corpus-context)), each within a live
+setting:
 
 | Setting                        | Default | Bounds       | Past the bound                                                                       |
 | ------------------------------ | ------- | ------------ | ------------------------------------------------------------------------------------ |
 | `LOOM_ASSISTANT_CATALOG_CHARS` | 12,000  | 1,000–64,000 | item descriptions, then item names, then counts and dates, with a line counting them |
-| `LOOM_ASSISTANT_GUIDE_CHARS`   | 8,000   | 0–32,000     | the guide is cut at a line break, with a note; 0 leaves it out                       |
+| `LOOM_ASSISTANT_GUIDE_CHARS`   | 8,000   | 0–32,000     | a guide over its share is cut at a line break, with a note; 0 leaves them out        |
 
-Both bounds count characters, headings and fences included, so a guide bound too small to
-hold the guide's heading and fence also leaves the guide out. A character takes up to 4
-bytes of UTF-8, so at their defaults the two take 20,000 to 80,000 bytes of
-`LOOM_ASSISTANT_MAX_CONTEXT_BYTES` (100,000 bytes). Every model turn sends the system
-block again: a turn's request is checked against `LOOM_ASSISTANT_MAX_TOKENS` and its cost
-reserved against `LOOM_ASSISTANT_ANSWER_CEILING_USD` by its size in bytes, and the input
-the turn was billed for, cache reads included, counts toward the token bound after it. A
-namespace whose catalogue and guide fill their bounds therefore brings an answer of
-several turns to `token_budget` or `cost_ceiling` sooner: raise the context, token and
-cost bounds before these two. Each process keeps a catalogue and a guide it read for 60
-seconds, so an edit of a source's card or of the guide shows in answers within a minute.
+Both bounds count characters, headings and fences included. The guides take equal shares
+of theirs, a short guide leaving what it does not use to the others. When the bound
+cannot hold 200 characters of each guide, or the whole of a shorter one, the last in
+order are left out, the home namespace's guide coming first and the others by name, and a
+line counts them; a bound too small to hold the heading, a fence and the note leaves the
+guides out. A character takes up to 4 bytes of UTF-8, so at their defaults the two take
+20,000 to 80,000 bytes of `LOOM_ASSISTANT_MAX_CONTEXT_BYTES` (100,000 bytes). Every model
+turn sends the system block again: a turn's request is checked against
+`LOOM_ASSISTANT_MAX_TOKENS` and its cost reserved against
+`LOOM_ASSISTANT_ANSWER_CEILING_USD` by its size in bytes, and the input the turn was
+billed for, cache reads included, counts toward the token bound after it. A set whose
+catalogue and guides fill their bounds therefore brings an answer of several turns to
+`token_budget` or `cost_ceiling` sooner: raise the context, token and cost bounds before
+these two. Each process keeps a catalogue and each guide it read for 60 seconds, so an
+edit of a source's card or of a guide shows in answers within a minute.
 
 Configure the total deadline, model steps, tool count, context, output, token and
 cost bounds in the [configuration reference](../reference/configuration.md).
@@ -216,9 +221,9 @@ tokens grow with the square of its rounds of reads. Size the bounds for the answ
 expect from what one request holds:
 
 - P, the prefix: the instructions and corpus block (about 7 KB), the tool definitions
-  (about 26 KB with SQL and facet counting offered), the catalogue and the guide, within
-  `LOOM_ASSISTANT_CATALOG_CHARS` and `LOOM_ASSISTANT_GUIDE_CHARS`. About 54 KB of ASCII
-  text at the defaults.
+  (about 26 KB with SQL, facet counting and charts offered), the catalogue and the
+  guides, within `LOOM_ASSISTANT_CATALOG_CHARS` and `LOOM_ASSISTANT_GUIDE_CHARS`. About
+  54 KB of ASCII text at the defaults.
 - H, the caller's thread, at most `LOOM_ASSISTANT_HISTORY_SHARE` (0.3) of the context
   bound; older messages past it are left out and counted in `history_used`.
 - Q, the question, and the K results read so far, each at most
@@ -236,8 +241,16 @@ An answer is asked to wrap up before a turn would take a bound past
 | `LOOM_ASSISTANT_ANSWER_CEILING_USD` | the measured p99 of the answers' `cost_usd`, plus the last turn's reservation                                       |
 
 The token check counts the next request by its bytes, a bound on its tokens, and the last
-turn's reservation is its request's bytes at the price's cache-write rate plus a whole
-output. For example, a thread of 30 messages of 1,650 characters (about 50 KB, under the
+turn's reservation is its request's bytes at the highest rate Loom books its input at,
+plus a whole output. On the `anthropic` and `bedrock` routes with
+`LOOM_ASSISTANT_PROMPT_CACHE` on, the request's marker can write all of it to the
+provider's cache, so that is the write rate of the lifetime the request's marker asks
+for, 1.25 times the input rate for `5m` and twice for `1h`. The marker asks for
+`LOOM_ASSISTANT_PROMPT_CACHE_TTL`, except that a model Loom has learned refuses the
+lifetime is sent none, so it gets the provider's `5m`. On the other routes, and with
+caching off, Loom books no write, so it is the input rate. The reservation bounds what
+the ledger books, not what a provider that caches a prefix by itself bills.
+For example, a thread of 30 messages of 1,650 characters (about 50 KB, under the
 history share, 0.3 × 260,000 = 78,000 bytes), a short catalogue and no guide (P about
 34 KB), and five rounds of two 10 KB reads after the planned search: the last of six
 requests is about 200 KB, 8 KB under 0.8 × 260,000. By that turn the answer has used
@@ -248,8 +261,31 @@ asked to wrap up; a context bound of 285,000 holds it. At the defaults the same 
 reads one round: its thread is cut to 30,000 bytes, the history share of a 100,000-byte
 context bound, and its second turn passes the token share and then the token bound,
 ending on `token_budget`.
-With a catalogue and guide at their bounds, P grows by about 20 KB, so raise the context
-bound by 25,000 or plan on fewer results.
+With the catalogue and the guides at their bounds, P grows by about 20 KB, so raise the
+context bound by 25,000 or plan on fewer results.
+
+The first turn's reservation alone must fit too. A token takes at least one byte, so
+counting bytes as tokens bounds any text, and loosely for English text and tool
+definitions, which take several bytes a token; the ledger books the tokens the provider
+reports. Priced at `claude-haiku-4-5` ($1 and $5 per million input and output tokens) on
+the `anthropic` route at the defaults, a first turn is asked to wrap up past about 55,800
+request bytes and refused as `cost_ceiling` past about 71,800 with `5m`, and past about
+34,900 and 44,900 with `1h`. An answer's first request holds P, H, Q and the planned
+search's results. Before any result it is about 32 KB for a question with no thread outside
+corpus mode, and about 55 KB in a namespace whose catalogue and guides fill their default
+bounds. For a first turn to fit under the share whenever its request fits under the
+context bound's, set the ceiling to at least (0.8 × `LOOM_ASSISTANT_MAX_CONTEXT_BYTES` ×
+the input rate × the write multiple + `LOOM_ASSISTANT_MAX_OUTPUT_TOKENS` × the output
+rate) / 0.8, rates per token: $0.14 for `claude-haiku-4-5` with `5m` and $0.22 with `1h`,
+rounded up, at the other defaults. The rates are those of the price tier the request's
+bytes reach. A model with a long-context tier (`_LONG_CONTEXT` in
+`server/observability/cost_accumulator.py`) bills every token at the tier's rates past
+its threshold, and the reservation counts bytes as tokens to pick the tier:
+`claude-haiku-5-5` costs five times its rates past 100,000 input tokens, and `gpt-5.4`,
+`gpt-5.5` and the `gpt-6` and `gpt-6.1` models twice the input and 1.5 times the output
+rate past 272,000. So with the context bound at 260,000, a `claude-haiku-5-5` first turn
+of 208,000 bytes at `5m` reserves about $0.135, and its ceiling is at least $0.17, where
+its base rates give $0.034.
 
 ## Verification
 

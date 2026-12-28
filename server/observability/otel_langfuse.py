@@ -248,14 +248,8 @@ def _add_langfuse_processor(provider: Any) -> Any:
                 "Langfuse span export disabled"
             )
         return None
-    try:
-        from opentelemetry.exporter.otlp.proto.http.trace_exporter import (
-            OTLPSpanExporter,
-        )
-        from opentelemetry.sdk.trace.export import BatchSpanProcessor
-    except ImportError as e:
-        log.warning("OTLP HTTP exporter unavailable (%s); Langfuse export off", e)
-        return None
+    from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+    from opentelemetry.sdk.trace.export import BatchSpanProcessor
 
     try:
         proc = _LangfuseSpanProcessor(

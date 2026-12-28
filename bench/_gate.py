@@ -121,17 +121,17 @@ except ModuleNotFoundError:  # `python bench/<runner>.py` puts bench/ on sys.pat
 
 # The trust rules are imported where a judged gate reads them: importing the
 # server.observability package loads the server's settings and ClickHouse client,
-# which a gate over fixed labels never needs.
+# which a gate over fixed labels never needs. The identifier names are those
+# `__getattr__` serves, bound here so `__all__` can list them.
 if TYPE_CHECKING:
-    from server.observability.judge_trust import TrustSnapshot, TrustThresholds
-
-if TYPE_CHECKING:  # binds the names `__getattr__` serves, so `__all__` can list them
     from loom.parity.identifiers import (
         IdentifierCase,
         IdentifierVerdict,
         identifier_case,
         identifier_verdict,
     )
+
+    from server.observability.judge_trust import TrustSnapshot, TrustThresholds
 
 JUDGED = ("CORRECT", "WRONG")
 # A judge that abstains below its confidence threshold labels the answer UNDECIDED: a
@@ -414,7 +414,6 @@ class JudgeContext:
     """The judge behind the labels a gate reads, and what its verdict may claim."""
 
     fingerprint: str
-    judge_models: tuple[str, ...]
     snapshot: TrustSnapshot | None
     gold: GoldProvenance | None  # None: no person wrote or verified the gold
     thresholds: TrustThresholds | None = None  # None: the defaults
@@ -591,7 +590,6 @@ def judge_context(
         )
     return JudgeContext(
         fingerprint=fingerprint,
-        judge_models=tuple(judge_models),
         snapshot=snapshot,
         gold=gold,
         thresholds=load_thresholds(str(getattr(args, "trust_thresholds", "") or "")),
@@ -772,8 +770,9 @@ class WithheldResult:
             "health_b": self.health_b.as_dict(),
         }
 
-    def lines(self) -> list[str]:
-        return [
+    def lines(self, *, verdict: bool = True) -> list[str]:
+        """Run health, the judge and, unless `verdict` is False, the verdict line."""
+        out = [
             *_health_lines(
                 self.excluded,
                 self.health_a,
@@ -782,8 +781,10 @@ class WithheldResult:
                 self.undecided_limit,
             ),
             _judge_line(self.judge, self.trust),
-            f"  VERDICT WITHHELD — {self.reason}",
         ]
+        if verdict:
+            out.append(f"  VERDICT WITHHELD — {self.reason}")
+        return out
 
 
 def _judge_line(judge: str, trust: str) -> str:
@@ -878,7 +879,10 @@ class GateResult:
             self.excluded, self.health_a, self.health_b, self.failure_limit, self.undecided_limit
         )
 
-    def lines(self) -> list[str]:
+    def lines(self, *, verdict: bool = True) -> list[str]:
+        """The gate's block. `verdict=False`, for a pair that is reported and not gated,
+        leaves out every verdict: the verdict line, the stable items' verdict and the
+        few-cluster line, which confirms one."""
         fr_a = "-" if self.flip_rate_a is None else f"{100 * self.flip_rate_a:.1f}%"
         fr_b = "-" if self.flip_rate_b is None else f"{100 * self.flip_rate_b:.1f}%"
         out = [
@@ -901,23 +905,27 @@ class GateResult:
         if self.stable and self.stable["verdict"] != "withheld":
             st = self.stable
             disc = st.get("discordance")
-            out.append(
+            line = (
                 f"  stable items only (excl. {self.n_unstable} unstable within-run): n={st['n']} "
                 f"delta {st['delta_pp']:+.2f} pp  CI [{st['lb_pp']:+.2f}, {st['ub_pp']:+.2f}]  "
-                f"discordance {'-' if disc is None else f'{100 * disc:.1f}%'}  {st['verdict']}"
+                f"discordance {'-' if disc is None else f'{100 * disc:.1f}%'}"
             )
-        if self.small_sample:
+            if verdict:
+                line += f"  {st['verdict']}"
+            out.append(line)
+        if self.small_sample and verdict:
             out.append(_small_sample_line(self.small_sample))
         band = (
             "default, not measured for this run" if self.band_pp == DEFAULT_BAND_PP else "measured"
         )
-        stated = self.statistical_verdict
-        statistically = f"statistically {stated.upper()}: " if stated else ""
         out += [
             _judge_line(self.judge, self.trust),
             f"  A/A band ±{self.band_pp:.1f} pp ({band})",
-            f"  VERDICT {self.verdict.upper()} — {statistically}{self.reason}",
         ]
+        if verdict:
+            stated = self.statistical_verdict
+            statistically = f"statistically {stated.upper()}: " if stated else ""
+            out.append(f"  VERDICT {self.verdict.upper()} — {statistically}{self.reason}")
         return out
 
 

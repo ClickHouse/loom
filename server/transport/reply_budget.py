@@ -497,6 +497,7 @@ class _Fit:
     park: ParkFn | None
     render: Callable[[NextCall], dict[str, Any] | None]
     park_live: ParkFn | None = None
+    park_template: NextCall | None = None
     # The text field the answer's op paged (`_paged_text`), where the answer's own
     # `cut.next` reads on from; None for an answer no op paged.
     paged: str | None = None
@@ -564,6 +565,12 @@ class _Fit:
         if rendered is not None:
             merged["next"] = rendered
             payload = without(payload, self.shape.replaced_by_next)
+        # The ranked tail is deferred while the reply serves its earlier decisions.
+        # Measure the skeleton and every candidate with the same cuts the reader gets.
+        if self.op == "search.query" and parked.defer_ranked_cut(
+            self.result, payload, rendered is not None
+        ):
+            payload = without(payload, ["memory.cut"])
         rendered_live = self.render(next_live) if next_live is not None else None
         if rendered_live is not None:
             merged["next_live"] = rendered_live
@@ -638,6 +645,8 @@ class _Fit:
             return None
         if self.park is None and self.offset is not None:
             return self.replay_from(REPLY_OFFSET_MAX, REPLY_OFFSET_MAX)
+        if self.park_template is not None:
+            return self.park_template
         name, value = _PLACEHOLDER_ARGS.get(self.op, _PLACEHOLDER_ARG)
         return NextCall(op=self.op, arguments={**self.args, name: value})
 
@@ -669,6 +678,15 @@ class _Fit:
         return parked.live_next(self.args, _PLACEHOLDER_ARG[1], live_count)
 
 
+async def _has_more_items(park: ParkFn | None, result: Any) -> bool:
+    """A page already knows its next offset. Asking its parker can write the skipped positions."""
+    if park is None:
+        return False
+    if (page := getattr(result, "_parked_page", None)) is not None:
+        return page[2] is not None
+    return await park([], 0) is not None
+
+
 async def fit_reply(
     payload: dict[str, Any],
     budget: ReplyBudget,
@@ -683,6 +701,7 @@ async def fit_reply(
     resume_at: ResumeAt | None = None,
     park_live: ParkFn | None = None,
     pin: PinFn | None = None,
+    park_template: NextCall | None = None,
 ) -> Fitted:
     """`payload` fitted to `budget` by `shape`, measured by `measure`. A call's `reply_chars`
     that a lower bound clamped is named in `applied`. `args` are the call's arguments as
@@ -710,8 +729,7 @@ async def fit_reply(
     if budget.chars is None:
         return _served(payload, shape, offset)
     size = measure.whole(payload)
-    # Given nothing dropped, a parker names the rest of an answer that holds part of a list.
-    if size <= budget.chars and (park is None or await park([], 0) is None):
+    if size <= budget.chars and not await _has_more_items(park, result):
         return _served(payload, shape, offset)
     paged = _paged_text(payload, shape)
     if offset is None:
@@ -744,6 +762,7 @@ async def fit_reply(
         offset=offset,
         plain=plain,
         park_live=park_live,
+        park_template=park_template,
     )
     if shape.kind == "whole":
         raise fit.refuse(size)
@@ -782,7 +801,7 @@ async def _shed_fit(fit: _Fit, size: int) -> _Fit | Fitted:
             return fit
         shed = lean
         if fit.measure.whole(lean) <= fit.chars:
-            if fit.park is None or await fit.park([], 0) is None:
+            if not await _has_more_items(fit.park, fit.result):
                 return _served(lean, fit.shape, fit.offset)
             break
     return dataclasses.replace(fit, payload=shed, arguments=fit.args)
@@ -1476,6 +1495,9 @@ async def fit_answer(
         resume_at=at,
         park_live=live_factory(result, auth, input_obj) if live_factory is not None else None,
         pin=pinner(result, auth, input_obj) if pinner is not None else None,
+        park_template=parked.search_page_template(input_obj, result)
+        if op.name == "search.query"
+        else None,
     )
     cut = fitted.cut or (_own_cut(payload) if shape.kind == "self" else None)
     carried, filed = fitted.carried, cut

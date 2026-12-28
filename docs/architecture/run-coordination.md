@@ -1427,17 +1427,20 @@ the four tables in each scope:
 - **Namespace:** every row of the namespace.
 - **User:** `CODE_CALLER` (`server/erasure/store/predicates.py`): the rows filed under the
   user id or whose `actor` is one of the user's spellings. A coding plugin's run carries
-  `user_id` `-`, so the `actor` arm is what finds a person's runs. The census predicates
-  bound it in time, so a person who keeps running agents still passes the residue
-  census: `RUN_STATE_CALLER_UP_TO` by `updated_at`, `RUN_ROW_CALLER_UP_TO` by the
-  `recorded_at` of a check or a link, and `RUN_INTENT_CALLER_UP_TO` by the `first_seen`
-  of an intent, since an intent row first seen after the step was written after it. A
-  link copies the run's person whoever reported it, so the person's user erasure reaches
-  every link but a trailer marker, which carries no person and is reached only when the
-  run is filed under their user id. A check a CI job reported on a person's run carries
-  the job's principal, so the person's user erasure reaches it only when the run is
-  filed under their user id. A coding plugin's run is filed under none: the erasure of
-  its session and of its namespace find such a check.
+  `user_id` `-`, so the `actor` arm is what finds a person's runs. The step then blanks
+  the texts of each line kept for the user on another run's live state, check or intent,
+  and clears the line (`KEPT_LINE`, [labels](labels.md#tasks-and-the-run-board)); the row
+  stays. The census predicates count both and bound them in time, so a person who keeps
+  running agents still passes the residue census: `RUN_STATE_CALLER_UP_TO` by
+  `updated_at`, `RUN_CHECK_CALLER_UP_TO` by the `recorded_at` of a check,
+  `RUN_ROW_CALLER_UP_TO` by that of a link, and `RUN_INTENT_CALLER_UP_TO` by the
+  `first_seen` of an intent, since an intent row first seen after the step was written
+  after it. A link copies the run's person whoever reported it, so the person's user
+  erasure reaches every link but a trailer marker, which carries no person and is reached
+  only when the run is filed under their user id. A check a CI job reported on a person's
+  run carries the job's principal, so the person's user erasure reaches it only when the
+  run is filed under their user id. A coding plugin's run is filed under none: the erasure
+  of its session and of its namespace find such a check.
 - **Session:** the rows of the session (`SESSION_TABLES` in
   `server/erasure/domain/scopes.py`).
 
@@ -1447,13 +1450,17 @@ The deletes are lightweight (`LIGHTWEIGHT_PURGE_TABLES` in
 A question is a task, which a namespace erasure deletes with its inbox. A user erasure's
 step `tasks.person_delete` (`delete_person_tasks_by_user`) deletes the tasks
 `PERSON_TASKS` matches: the reminders that name the user, and the questions addressed to
-one of the user's label spellings (`q_addressed_to`) or posted by one of the user's
-subjects (`from_subject`). A question's events carry no question text, and its outcome
-no answer text and no answerer, so the answerer needs no task predicate. The answer
-lives in the decision it recorded, a row of the namespace with `user_id` `-`: a
-namespace erasure removes it, and the answerer's user erasure does not, so the decision
-keeps the answer's text, its note and `decision_maker` naming the answerer. Erasing it
-by answerer would need a user predicate over decision records that no step has yet.
+one of the user's label spellings (`q_addressed_to`), posted by one of the user's
+subjects (`from_subject`) or kept for them (`readers`). An answer kept for the user on
+another's question (`QUESTION_KEPT_FOR`, the outcome's `kept_for`) is blanked in place:
+the outcome becomes `{"answered_privately": true}`, so the question stays answered and
+its asker keeps it. A question's events carry no question text. An answer
+recorded as a decision leaves no answer text and no answerer in the outcome, so that
+answerer needs no task predicate. The answer lives in the decision it recorded, a row of
+the namespace with `user_id` `-`: a namespace erasure removes it, and the answerer's user
+erasure does not, so the decision keeps the answer's text, its note and
+`decision_maker` naming the answerer. Erasing it by answerer would need a user predicate
+over decision records that no step has yet.
 
 ## Rolling upgrades
 
@@ -1624,7 +1631,8 @@ by answerer would need a user predicate over decision records that no step has y
 - `server/tasks/app/questions.py` — `handle_question_ask`, `handle_question_answer`,
   `answer_view`, `open_questions_for`, `questions_for_run`.
 - `server/tasks/store/questions.py` — `open_for_run`, `for_run`, `open_counts_by_run`,
-  `open_for_namespace`, `question_counts`; `server/tasks/store/repo.py` — `task_waits`.
+  `open_for_namespace`, `question_line_sets`, `question_counts`; `server/tasks/store/repo.py`
+  — `task_waits`.
 - `server/memory/app/decision.py` — `decision_versions`;
   `server/memory/store/records.py` — `decision_record_versions`.
 

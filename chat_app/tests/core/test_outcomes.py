@@ -122,7 +122,7 @@ async def test_an_error_posts_loom_s_next_step_and_nothing_else_of_it(
         ("", "overloaded"),
     ],
 )
-async def test_no_room_in_loom_waits_again_with_the_attempt_not_counted_and_no_post(
+async def test_no_room_in_loom_waits_again_uncounted_with_only_its_progress_post(
     store: Store,
     backend: Backend,
     platform: MemoryPlatform,
@@ -231,7 +231,7 @@ async def test_a_completed_turn_key_with_no_answer_post_says_the_answer_was_lost
     )
 
 
-async def test_a_running_turn_key_is_asked_again_with_no_post(
+async def test_a_running_turn_key_is_asked_again_with_only_its_progress_post(
     store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
 ) -> None:
     tid = await put(store, platform)

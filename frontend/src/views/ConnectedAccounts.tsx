@@ -27,6 +27,7 @@ import { urlParam, useStore } from "../lib/state";
 import { PROVIDER_LABELS } from "../lib/connections";
 import { canCallOwnConnections, isOwnPerson } from "../lib/ownConnections";
 import { utcDate } from "../lib/format";
+import { coveredWords } from "../lib/sourceCovering";
 import { isAuthDisabled } from "../api";
 
 export function ConnectedAccounts() {
@@ -209,6 +210,9 @@ function OwnConnections({ org, subject }: { org: string; subject: string }) {
                   <SectionHeading id={`connection-${kind}`} label={PROVIDER_LABELS[kind]} level={2} focusable />
                   {entry?.connected && entry.account_email && (
                     <p className="m-0 break-all text-sm text-text-muted">{entry.account_email}</p>
+                  )}
+                  {entry?.connected && !!entry.covered && (
+                    <p className="m-0 text-sm text-text-muted">Covered: {coveredWords(entry.covered)}</p>
                   )}
                   <Badge
                     text={

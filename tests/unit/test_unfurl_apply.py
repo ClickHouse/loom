@@ -426,13 +426,21 @@ def test_a_cancelled_write_gives_back_its_reservation_less_the_time_it_waited(
 def test_a_put_batch_entry_whose_timeout_passes_the_deadline_is_deferred(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Fails when an entry with a link to fetch starts its fetches with less than its
+    timeout left before the batch's deadline, or when an entry with nothing to fetch takes
+    the deadline: the batch's first fetch starts it."""
     asked = _fake_fetch(monkeypatch, lambda _u: _text("x"))
     with pytest.raises(app.UnfurlDeferred):
-        _apply(_cfg(timeout_s=5), "https://docs.example.com/a", deadline=monotonic() + 2)
-    # An entry with nothing to fetch costs no time.
-    u = _apply(_cfg(timeout_s=5), "https://other.example.com/a", deadline=monotonic() + 2)
+        _apply(_cfg(timeout_s=5), "https://docs.example.com/a", deadline=lambda: monotonic() + 2)
+    taken: list[float] = []
+
+    def deadline() -> float:
+        taken.append(monotonic())
+        return monotonic() + 2
+
+    u = _apply(_cfg(timeout_s=5), "https://other.example.com/a", deadline=deadline)
     assert dict(u.counts) == {"not_allowlisted": 1}
-    assert asked == []
+    assert (asked, taken) == ([], [])
 
 
 def test_a_fetch_not_done_by_the_timeout_is_unreachable(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -475,12 +483,19 @@ def test_a_page_whose_text_is_not_read_in_time_is_unusable_and_charges_no_host(
 
 
 def _served(
-    monkeypatch: pytest.MonkeyPatch, handler: Callable[[httpx.Request], httpx.Response]
+    monkeypatch: pytest.MonkeyPatch,
+    handler: Callable[[httpx.Request], httpx.Response],
+    *,
+    pin: tuple[str, str, str] | None = None,
 ) -> list[httpx.Request]:
+    """The requests `handler` answers. `pin` is the vetted target of a host that resolves
+    to a public address: the request URL at that address, the Host header and the TLS
+    server name (`webhooks.pinned_target`); without it the host is reached by its name,
+    as an allowlisted one is."""
     seen: list[httpx.Request] = []
 
     async def pinned(url: str, **_kw: Any) -> tuple[str, str, str, str]:
-        return "", url, "", ""
+        return ("", *pin) if pin else ("", url, "", "")
 
     def recorded(request: httpx.Request) -> httpx.Response:
         seen.append(request)
@@ -541,6 +556,22 @@ def test_a_text_page_is_fetched_without_its_fragment_cookie_or_credential(
     assert str(request.url) == "https://docs.example.com/p"
     assert "cookie" not in request.headers and "authorization" not in request.headers
     assert request.headers["user-agent"].startswith("Loom-unfurl/")
+
+
+def test_the_get_goes_to_the_vetted_address_under_the_hosts_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the GET names the host again, which a second lookup may resolve to
+    another address than the one vetted, or drops the Host header or the TLS server name
+    the vetted target carries."""
+    pin = ("https://203.0.113.7:8443/p", "docs.example.com:8443", "docs.example.com")
+    seen = _served(monkeypatch, lambda _r: _page("Hello"), pin=pin)
+    got = _get("https://docs.example.com:8443/p#part")
+    assert isinstance(got, app.Fetched) and got.text == "Hello"
+    (request,) = seen
+    assert str(request.url) == "https://203.0.113.7:8443/p"
+    assert request.headers["host"] == "docs.example.com:8443"
+    assert request.extensions["sni_hostname"] == "docs.example.com"
 
 
 def _moved(status: int = 301) -> httpx.Response:

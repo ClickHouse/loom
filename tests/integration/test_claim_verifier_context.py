@@ -135,7 +135,8 @@ async def _add(c: httpx.AsyncClient, token: str, body: dict[str, Any]) -> None:
     assert r.status_code == 200, r.text[:400]
 
 
-@pytest.fixture
+# Seeded once for the module: no test writes to it.
+@pytest.fixture(scope="module")
 async def world(control_plane_url: str, mint_test_token: Any) -> _World:
     org, elsewhere = unique_org("claimv"), unique_org("claimv")
     writer = mint_test_token(org=org, namespaces=["docs", "other"], roles=["writer"])

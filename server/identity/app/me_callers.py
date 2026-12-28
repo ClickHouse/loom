@@ -3,7 +3,8 @@
 These endpoints authenticate here, not through the operation registry's
 role gate: `require_authed_caller` verifies the bearer, `caller_identity`
 tolerates dev mode, and `caller_role_on` / `caller_admin_of` read the
-caller's live grants under every spelling the directory ties to them.
+caller's live grants under every spelling the directory ties to them that
+holds a grant of theirs (`lowered_grant_aliases`).
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ from typing import TYPE_CHECKING
 
 from fastapi import Request
 
-from server.auth.aliases import lowered
+from server.auth.aliases import grant_spellings, lowered
 from server.core import pg, pg_grants
 from server.core.grant_sql import LIVE_GRANT
 from server.identity.domain.read_scope import request_read_narrowed
@@ -27,7 +28,7 @@ async def caller_admin_of(org: str, namespace: str, subject: str) -> bool:
     """True if `subject` holds an active admin grant on `(org, namespace)`."""
     from server.core.ch import get_client
 
-    subs = await lowered_aliases(org, subject)
+    subs = await lowered_grant_aliases(org, subject)
     if pg.enabled():
         return await pg_grants.exists(
             "org = $1 AND namespace = $2 AND lower(subject) = ANY($3) AND role = 'admin'"
@@ -71,7 +72,7 @@ async def caller_role_on(org: str, namespace: str, subject: str) -> str | None:
     from server.core.ch import get_client
     from server.core.grant_sql import GRANT_RANK_SQL
 
-    subs = await lowered_aliases(org, subject)
+    subs = await lowered_grant_aliases(org, subject)
     if pg.enabled():
         rows = await pg.fetch_rows(
             "SELECT role FROM loom.namespace_grants"
@@ -185,8 +186,15 @@ async def made_by_caller(org: str, subject: str, created_by: str) -> bool:
 
 
 async def lowered_aliases(org: str, subject: str) -> list[str]:
-    """The caller's spellings in lower case, matched the way the gate matches a grant."""
+    """The caller's spellings in lower case: what names the rows the caller made or
+    entered, such as a token's `created_by`."""
     return lowered(await subject_aliases_of(org, subject))
+
+
+async def lowered_grant_aliases(org: str, subject: str) -> list[str]:
+    """The caller's spellings that hold their grants (`aliases.grant_spellings`), in lower
+    case, matched the way the gate matches a grant."""
+    return lowered(grant_spellings(subject, await subject_aliases_of(org, subject)))
 
 
 async def caller_identity(request: Request) -> tuple[str, str]:
@@ -209,6 +217,7 @@ __all__ = [
     "caller_identity",
     "caller_role_on",
     "lowered_aliases",
+    "lowered_grant_aliases",
     "made_by_caller",
     "parse_ns_roles",
     "remember_caller",

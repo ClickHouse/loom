@@ -271,32 +271,30 @@ WHERE turn_id = :turn_id AND lease_holder = :holder AND state = 'running'
 RETURNING turn_id
 """
 
-_QUEUED_TOO_LONG = """
-SELECT t.turn_id FROM chat_turns t
-WHERE t.state IN ('stored', 'admitted') AND t.queued_since < :cutoff
-  AND NOT EXISTS (
+# A waiting turn `t` no earlier open turn of its requester in its thread holds back: the
+# turns `_QUEUED_TOO_LONG` takes and `_SLOT_WAITING_SINCE` reads, so the two read one set.
+_NOT_HELD_BACK = """NOT EXISTS (
       SELECT 1 FROM chat_turns e
       WHERE e.platform = t.platform AND e.workspace = t.workspace
         AND e.conversation = t.conversation AND e.thread_key = t.thread_key
         AND e.requester = t.requester
         AND e.state IN ('stored', 'admitted', 'running')
-        AND (e.posted_at, e.turn_id) < (t.posted_at, t.turn_id))
+        AND (e.posted_at, e.turn_id) < (t.posted_at, t.turn_id))"""
+
+_QUEUED_TOO_LONG = f"""
+SELECT t.turn_id FROM chat_turns t
+WHERE t.state IN ('stored', 'admitted') AND t.queued_since < :cutoff
+  AND {_NOT_HELD_BACK}
 ORDER BY t.queued_since
 LIMIT 1
 """
 
 # The oldest start of a wait for a slot, of the turns `_QUEUED_TOO_LONG` takes; a retry's
 # wait starts at its next attempt.
-_SLOT_WAITING_SINCE = """
+_SLOT_WAITING_SINCE = f"""
 SELECT min(t.queued_since) FROM chat_turns t
 WHERE t.state IN ('stored', 'admitted') AND t.queued_since <= :now
-  AND NOT EXISTS (
-      SELECT 1 FROM chat_turns e
-      WHERE e.platform = t.platform AND e.workspace = t.workspace
-        AND e.conversation = t.conversation AND e.thread_key = t.thread_key
-        AND e.requester = t.requester
-        AND e.state IN ('stored', 'admitted', 'running')
-        AND (e.posted_at, e.turn_id) < (t.posted_at, t.turn_id))
+  AND {_NOT_HELD_BACK}
 """
 
 _EXPIRE = """

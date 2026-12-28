@@ -15,7 +15,11 @@ type Policy = "canonical" | "newest";
 /** Copies can be seconds apart. The date alone cannot explain the choice. */
 function WrittenAt({ time }: { time?: string | null }) {
   const stamp = parseChTime(time)?.toISOString();
-  return stamp ? <time dateTime={stamp}>{stamp.replace("T", " ").replace(/(?:\.000)?Z$/, " UTC")}</time> : null;
+  return stamp ? (
+    <time className="inline-block break-normal" dateTime={stamp}>
+      {stamp.replace("T", " ").replace(/(?:\.000)?Z$/, " UTC")}
+    </time>
+  ) : null;
 }
 
 function plan(group: MemoryDuplicateCluster, policy: Policy) {
@@ -30,8 +34,8 @@ function plan(group: MemoryDuplicateCluster, policy: Policy) {
   if (policy === "newest") {
     const dates = members.map((m) => parseChTime(m.created_at)?.getTime() ?? NaN);
     const newest = Math.max(...dates);
-    // An undated member or a tie cannot identify a single newest memory.
-    if (!Number.isFinite(newest) || dates.indexOf(newest) !== dates.lastIndexOf(newest)) return null;
+    if (!Number.isFinite(newest)) return "At least one memory has no usable write time.";
+    if (dates.indexOf(newest) !== dates.lastIndexOf(newest)) return "Several memories share the latest write time.";
     keep = members[dates.indexOf(newest)];
   }
   return { group, keep, remove: members.filter((m) => m !== keep) };
@@ -60,7 +64,11 @@ export function DuplicateReview({
     (g) =>
       g.bulk_revision && g.canonical_id && g.canonical_key && g.dup_count > 0 && g.dup_count === g.duplicates.length,
   );
-  const plans = eligible.map((g) => plan(g, policy)).filter((p) => p !== null);
+  const choices = eligible.map((group) => ({ group, choice: plan(group, policy) }));
+  const plans = choices.flatMap(({ choice }) => (typeof choice === "string" ? [] : [choice]));
+  const skipped = choices.flatMap(({ group, choice }) =>
+    typeof choice === "string" ? [{ group, reason: choice }] : [],
+  );
   const selected = plans.filter((p) => !excluded.has(p.group.canonical_id));
   const removed = selected.flatMap((p) => p.remove);
   const resting = useRestingOn(scope, open ? removed.map((m) => m.memory_key) : []);
@@ -164,10 +172,16 @@ export function DuplicateReview({
             },
           ]}
         />
-        {plans.length < groups.length && (
+        {eligible.length < groups.length && (
           <p className="text-sm text-text-muted">
-            {groups.length - plans.length} left for individual review. These groups are incomplete, include a protected,
-            time-limited or unavailable memory, or lack a clear winner.
+            {groups.length - eligible.length} left for individual review. Bulk cleanup skips incomplete groups, linked
+            redirects, and protected or time-limited memories.
+          </p>
+        )}
+        {skipped.length > 0 && (
+          <p role="status" className="text-sm text-text-muted">
+            {skipped.length} {skipped.length === 1 ? "group has" : "groups have"} no clear newest memory. Choose “Keep
+            the canonical memory” to keep the original or cancel to compare copies individually.
           </p>
         )}
         <ul className="mt-4 max-h-[40vh] space-y-3 overflow-auto">
@@ -195,6 +209,12 @@ export function DuplicateReview({
               </div>
             </li>
           ))}
+          {skipped.map(({ group, reason }) => (
+            <li key={group.canonical_id} className="text-sm">
+              Skipped <strong className="break-all">{group.canonical_key}</strong> · {group.canonical_agent}
+              <p className="text-text-muted">{reason}</p>
+            </li>
+          ))}
         </ul>
         {resting && (
           <p className="text-sm">
@@ -217,7 +237,9 @@ export function DuplicateReview({
             disabled={busy || held || removed.length === 0}
             onClick={() => void apply()}
           >
-            Delete {removed.length} {removed.length === 1 ? "copy" : "copies"}
+            {removed.length === 0
+              ? "No copies selected"
+              : `Delete ${removed.length} ${removed.length === 1 ? "copy" : "copies"}`}
           </Button>
         </ModalFooter>
       </Modal>

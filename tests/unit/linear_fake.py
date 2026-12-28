@@ -1,5 +1,6 @@
 """A project tracker's GraphQL API for the tests of the team and workspace turn and of a
-fresh read of its copies: teams, issues with their comments, and the other data sets,
+fresh read of its copies: teams, issues with their comments and their history, and the
+other data sets,
 answered from memory through a mock transport, and its token endpoint, which mints an
 app's read-only tokens. Every team, issue, comment, node and token is made up by the test
 that adds it."""
@@ -47,6 +48,8 @@ class FakeTracker:
         self.teams: dict[str, dict[str, Any]] = {}
         self.issues: dict[str, dict[str, Any]] = {}
         self.comments: dict[str, list[dict[str, Any]]] = {}  # issue id -> its comments
+        # issue id -> its history nodes, oldest first; the API lists them newest first.
+        self.history: dict[str, list[dict[str, Any]]] = {}
         self.members: dict[str, list[dict[str, Any]]] = {}  # team id -> its members
         self.sets: dict[str, dict[str, dict[str, Any]]] = {d: {} for d in _ROOTS.values()}
         self.requests: list[dict[str, Any]] = []
@@ -112,6 +115,20 @@ class FakeTracker:
                 "archivedAt": None,
                 "user": {"id": uid(600 + n), "displayName": f"Commenter {n}", "app": False},
                 "botActor": None,
+            }
+        )
+
+    def change(self, issue_n: int, *, minute: int, by: int = 1, **changed: Any) -> None:
+        """One history node of the issue, by `Person <by>`, after its earlier ones; each
+        field it changed in `changed` as the API names it (`fromState`, `toAssignee`)."""
+        nodes = self.history.setdefault(uid(issue_n), [])
+        nodes.append(
+            {
+                "id": uid(8_000_000 + issue_n * 1000 + len(nodes)),
+                "createdAt": at(minute),
+                "actor": {"id": uid(500 + by), "displayName": f"Person {by}", "app": False},
+                "botActor": None,
+                **changed,
             }
         )
 
@@ -202,7 +219,21 @@ class FakeTracker:
             if variables["id"] not in self.issues:
                 return _not_found()
             comments = self.comments.get(variables["id"], [])
-            page = self._page("comments", comments, variables)
+            issue = json.loads(self._page("comments", comments, variables).content)["data"]
+            if variables.get("history"):
+                newest = list(reversed(self.history.get(variables["id"], [])))
+                first = {"first": variables["first"]}
+                issue |= json.loads(self._page("history", newest, first).content)["data"]
+            return self._data({"issue": issue})
+        if op in ("IssueHistory", "IssueHistoryOldest"):
+            if variables["id"] not in self.issues:
+                return _not_found()
+            newest = list(reversed(self.history.get(variables["id"], [])))
+            if op == "IssueHistoryOldest":
+                info = {"hasNextPage": False, "endCursor": None}
+                page = {"nodes": newest[-int(variables["last"]) :], "pageInfo": info}
+                return self._data({"issue": {"history": page}})
+            page = self._page("history", newest, variables)
             return self._data({"issue": json.loads(page.content)["data"]})
         if op == "IssueIds":
             issues = [i for i in self.issues.values() if i["team"]["id"] == variables["team"]]

@@ -12,6 +12,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from tests.integration._redact import redact
+from tests.integration._session_protection import DECLARED
 
 _ROOT = Path(__file__).resolve().parents[2]
 _SUCCESS = "CHECKED_ASK_ASGI_COMPLETE"
@@ -113,8 +114,13 @@ async def _main(payload: dict[str, str]) -> None:
         try:
             await ch.connect()
             set_query_tag("test.checked_ask_asgi")
+            # Declared here: the suite's wrapper is installed in the test process alone, and
+            # the scenario seeds through `memory.set`, a session-content op.
             async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=app), base_url="http://test", timeout=45
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://test",
+                timeout=45,
+                headers=DECLARED,
             ) as client:
                 health = await client.get("/v1/health")
                 assert health.status_code == 200

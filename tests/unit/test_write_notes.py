@@ -181,7 +181,7 @@ def _set_pass(monkeypatch: pytest.MonkeyPatch, row: dict[str, Any], noted: Noted
         return input, input.memory_type, ""
 
     async def fetched(input: MemorySetInput, ch: Any) -> tuple[Any, ...]:
-        return None, None, None, Pair(served=None, hidden=(), live=()), None
+        return None, None, None, Pair(served=None, hidden=(), live=()), None, None
 
     async def nothing(*_a: Any, **_k: Any) -> None:
         return None

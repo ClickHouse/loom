@@ -1,6 +1,7 @@
 """What a ClickHouse memory insert checks of its keys' current heads inside its fences
 (`server/memory/store/write_fence.py::checked_write`): a write over a head a blacklist sweep
-deleted since the write read it starts over, before any other rule judges it."""
+deleted since the write read it starts over, and a live copy of a row deleted since the copy
+read it is refused, each before any other rule judges it."""
 
 from __future__ import annotations
 
@@ -13,16 +14,13 @@ import pytest
 
 from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX, is_sweep_tombstone
 from server.memory.store import MemoryRow, refusals, review_gate, suite_gate, write_fence
-from server.memory.store.pg_memory import HeadMoved
+from server.memory.store.pg_memory import HeadMoved, SourceDeletedError
 from server.memory.store.rows import IdentityKey, build_memory_version_row, identity_key
 from server.memory.store.suite_gate import SuiteAnswer
 
 _NOW = datetime(2026, 9, 12)
-_SWEPT = {
-    "status": "tombstoned",
-    "tombstoned_at": _NOW,
-    "expire_reason": f"{SWEEP_REASON_PREFIX}p1",
-}
+_DELETED = {"status": "tombstoned", "tombstoned_at": _NOW, "expire_reason": ""}
+_SWEPT = _DELETED | {"expire_reason": f"{SWEEP_REASON_PREFIX}p1"}
 
 
 def _row(version: int = 100, **over: Any) -> MemoryRow:
@@ -128,7 +126,7 @@ async def test_a_write_that_read_the_tombstone_lands(fence: _Fence) -> None:
     "head",
     [
         # Left to the lift, which moves the write above it.
-        {"status": "tombstoned", "tombstoned_at": _NOW, "expire_reason": ""},
+        _DELETED,
         # A row restored with the sweep's marker is live.
         {"expire_reason": f"{SWEEP_REASON_PREFIX}p1"},
     ],
@@ -143,11 +141,38 @@ async def test_only_a_sweeps_tombstone_starts_a_write_over(
     assert fence.admitted == 1
 
 
-async def test_a_copy_over_a_sweeps_tombstone_never_raises_head_moved(fence: _Fence) -> None:
-    """Fails when the check applies to a writer that has no loop to start over in: its caller
-    would answer 500."""
-    fence.current = [_row(102, **_SWEPT)]
-    await fence.write(_row(104), _row(100))
+@pytest.mark.parametrize("tombstone", [90, 100, 102], ids=["below", "level", "above"])
+@pytest.mark.parametrize("deleted", [_DELETED, _SWEPT], ids=["by_a_delete", "by_a_sweep"])
+@pytest.mark.parametrize("status", ["active", "conflicted", "superseded"])
+async def test_a_copy_of_a_row_deleted_since_it_was_read_is_refused(
+    fence: _Fence, tombstone: int, deleted: Mapping[str, Any], status: str
+) -> None:
+    """Fails when a copy stores a deleted row live again, or raises what only a value write
+    has a loop for: its caller would answer 500."""
+    fence.current = [_row(tombstone, **deleted)]
+    with pytest.raises(SourceDeletedError):
+        await fence.write(_row(104, status=status), _row(100), copies=True)
+    assert fence.admitted == 0
+
+
+@pytest.mark.parametrize(
+    ("current", "row", "read"),
+    [
+        (_row(102, **_DELETED), _row(104, **_DELETED), _row(100)),
+        (_row(102, **_DELETED), _row(104), _row(102, **_DELETED)),
+        (_row(102, **_DELETED), _row(104), None),
+        (_row(102), _row(104), _row(100)),
+        (None, _row(104), _row(100)),
+    ],
+    ids=["a_tombstone", "a_restore", "over_no_row", "a_row_rewritten", "a_row_not_found"],
+)
+async def test_every_other_copy_lands(
+    fence: _Fence, current: MemoryRow | None, row: MemoryRow, read: MemoryRow | None
+) -> None:
+    """Fails when the check refuses a second delete, a restore over the tombstone it read, or
+    a copy whose row nobody deleted."""
+    fence.current = [current] if current is not None else []
+    await fence.write(row, read, copies=True)
     assert fence.admitted == 1
 
 

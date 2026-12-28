@@ -72,7 +72,6 @@ from server.knowledge.domain.transcript_upload import parse_transcript_json
 from server.knowledge.domain.worker_originals import (
     CLAIM_HEADER,
     ORIGINALS,
-    PUT_STATUSES,
     WORKER_ORIGINALS_MIGRATION,
     kind_of,
 )
@@ -218,12 +217,41 @@ def test_a_stored_original_beside_bytes_the_request_sends_is_refused() -> None:
     assert alone == writes._Fresh(*stored, b64="")
 
 
+# Every status a put may answer. A worker that does not know one fails its turn on it, so
+# a worker sends an original only once the claim lists ORIGINALS, and only a put that
+# sent one is answered the six after `access_missing`; likewise an issue thread's record
+# only once it lists `issue_thread_put`, and only such a put, or an email thread's, is
+# answered `invalid_format`; an email thread's only once it lists `email_thread_put`, and
+# only such a put is answered the last.
+PUT_STATUSES = (
+    "stored",
+    "unchanged",
+    "too_large",
+    "over_cap",
+    "over_budget",
+    "access_missing",
+    "queued",
+    "upload_required",
+    "object_mismatch",
+    "no_extractor",
+    "extraction_failed",
+    "extractor_unavailable",
+    "invalid_format",
+    "mailbox_refused",
+)
+
+
 def test_the_status_list_names_every_status_a_put_answers() -> None:
     """Fails when a put answers a status `PUT_STATUSES` leaves out, or the list names one
     no put answers: a worker that does not know a status fails its turn on it."""
     answered = set(get_args(turns.CopyStatus))
     app = Path(__file__).parents[2] / "server/knowledge/app"
-    for module in ("worker_originals.py", "source_worker_turns.py"):
+    for module in (
+        "worker_originals.py",
+        "source_worker_turns.py",
+        "worker_threads.py",
+        "worker_mail.py",
+    ):
         for node in ast.walk(ast.parse((app / module).read_text())):
             if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
                 continue

@@ -1,5 +1,5 @@
 """`loom memory import`: import a memory store another system exported as JSON lines into
-one agent's memory, in batches of at most 200 that a stopped run continues.
+one agent's memory, in batches that a stopped run continues.
 
   loom memory import --namespace team --agent bot --file notes.jsonl --dry-run
   loom memory import --namespace team --agent bot --file notes.jsonl
@@ -28,26 +28,36 @@ line is listed, and it is never sent. No row's text is printed.
 `--dry-run` sends each batch to memory.import as a dry run, which makes every check and
 writes nothing, then prints the rows, the duplicates (repeats in the file, and items the
 memory already holds), the secret holds with their lines, and the rows that would be
-written, left as stored and refused, by reason. It writes no checkpoint.
+written, left as stored and refused, by reason; then, when there are any, the rows to be
+written that would also be cut into chunks (a row whose stored JSON, each non-ASCII
+character a six-character escape, runs past the 1,200 characters of the excerpt it is
+embedded by), and those of them past the chunk cap, whose tail no search finds. It
+writes no checkpoint. A real import prints no chunk count, since a checkpoint keeps
+none: a row whose chunks failed to embed is counted written, and only the `chunked`
+count of memory.import's own answer leaves it out.
 
-The import sends the rows in batches of at most 200, in file order, each with an
-idempotency key drawn from the run, the file and the batch. After each batch the server
-answered, the checkpoint (FILE.loom-import.json, or `--checkpoint`) records how far the
-import got and the server and identity it went to: counts, never a row's text, readable
-by its owner alone. An import that stops, refused or killed, continues with `--resume`:
-the batch in flight is sent again under its key, which the server answers as before,
-once its first send is done, so no row is stored twice. An import of a file the
-checkpoint says was imported to the same server and identity prints that import's
-counts and sends nothing; with the checkpoint deleted, the file is imported again and
-stores nothing new. When a row carries `valid_to` or a label field, the first batch that
-does is sent as a dry run before anything is written: a server that would store the rows
-without it stops the command there. A later batch a server stores without it stops the
-import unrecorded, and the command lists the lines of that batch's rows that sent a field
-it dropped, and how to import the rest.
+The import sends the rows in file order, in batches of at most 200 rows and 240,000
+characters of text, each with an idempotency key drawn from the run, the file and the
+batch. After each batch the server answered, the checkpoint (FILE.loom-import.json, or
+`--checkpoint`) records how far the import got and the server and identity it went to:
+counts, never a row's text, readable by its owner alone. An import that stops, refused
+or killed, continues with `--resume`: the batch in flight is sent again under its key,
+which the server answers as before, once its first send is done, so no row is stored
+twice. An import of a file the checkpoint says was imported to the same server and
+identity prints that import's counts and sends nothing; with the checkpoint deleted, the
+file is imported again and stores nothing new. When a row carries `valid_to` or a label
+field, the first batch that does is sent as a dry run before anything is written: a
+server that would store the rows without it stops the command there. A later batch a
+server stores without it stops the import unrecorded, and the command lists the lines of
+that batch's rows that sent a field it dropped, and how to import the rest.
 
 Progress and refusals go to standard error. The summary goes to standard output: the
 counts, then the next step, a preview of merges of near-duplicates. `--json` prints one
-JSON document on standard output in its place, and the summary on standard error.
+JSON document on standard output in its place, and the summary on standard error. After
+the summary, when there are any, one line on standard error counts the rows written (in a
+dry run, to be written) that draw on restricted items and are labelled with them or kept
+apart, so they may not reach every reader of the namespace: the document and the
+checkpoint name that count `withheld`.
 
 Exit 0 when the import wrote every row, found it already held or left it as stored, when
 every batch of a dry run was answered (its holds and the rows it would refuse listed),
@@ -148,6 +158,7 @@ RESERVED_TRACES: Final = (
     "amend:",
     "decision_cascade:",
     "memory.set_aside:",
+    "live.proven:",
 )
 MOVE_MARK: Final = "\nmoved:"
 CHECKPOINT_SUFFIX: Final = ".loom-import.json"
@@ -157,11 +168,20 @@ KEY_PREFIX: Final = "import-batch:"
 ERRORS_SHOWN: Final = 20
 # How long one batch may take: the server embeds and conflict-checks each entry.
 BATCH_TIMEOUT_S: Final = 120.0
+# The most characters of text one batch carries, the text of 200 rows the server's
+# 1,200-character excerpt holds whole. Before it answers, the server also embeds a chunk
+# for about every 700 characters of a text whose stored JSON runs past those 1,200
+# characters, and this keeps those to a few hundred a batch, within `BATCH_TIMEOUT_S`.
+BATCH_CHARS: Final = 240_000
 OUTCOMES: Final = ("written", "held", "skipped", "refused")
 # The words of the progress lines and the summary for the rows written, left as stored
 # and refused; a dry run's say what it would do, since it writes nothing.
 _DID: Final = ("written", "left as stored", "refused")
 _WOULD: Final = ("would write", "would leave as stored", "would refuse")
+# The words of a dry run's count of the rows to be written that are also cut into chunks,
+# and of those past the chunk cap, whose tail no search finds.
+_CHUNKED: Final = "would also chunk"
+_CLIPPED: Final = "past the chunk cap"
 # The answers that mean the memory already holds the row: the same fact or text under
 # another key, or the row's own key holding it.
 DUPLICATE_REASONS: Final = frozenset(
@@ -178,6 +198,8 @@ _SAME_BATCHES: Final = ("batches", "plan_sha256")
 # The preview of merges reads memories at least this old by default; an imported row is new.
 _MIN_AGE: Final = ("--min-age-seconds", "0")
 _CLUSTERS: Final = "clusters.json"
+# Where the guide explains an entry labelled with, or kept apart for, the items it draws on.
+_WITHHELD_SEE: Final = 'see "Refusals and kept writes" in the agent-framework migration guide'
 
 
 class InputError(Exception):
@@ -187,7 +209,7 @@ class InputError(Exception):
 def add_parser(commands: Any) -> None:
     p = commands.add_parser(
         "import",
-        help="import a memory store exported as JSON lines in batches of 200: "
+        help="import a memory store exported as JSON lines in batches: "
         "--dry-run previews, --resume continues a stopped import",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -407,8 +429,8 @@ def _parsed(n: int, raw: bytes) -> tuple[dict[str, Any], bytes] | None:
 
 
 def plan(path: Path) -> ImportPlan:
-    """The file at `path`, read line by line, checked and cut into batches of `BATCH_MAX`
-    in file order; raises InputError naming each refused line, at most `ERRORS_SHOWN`."""
+    """The file at `path`, read line by line, checked and cut into batches in file order
+    (`cut_batches`); raises InputError naming each refused line, at most `ERRORS_SHOWN`."""
     digest = hashlib.sha256()
     errors: list[str] = []
     rows: list[Row] = []
@@ -451,8 +473,24 @@ def plan(path: Path) -> ImportPlan:
         rows=count,
         file_duplicates=repeats,
         held_line_numbers=tuple(held),
-        batches=tuple(tuple(rows[i : i + BATCH_MAX]) for i in range(0, len(rows), BATCH_MAX)),
+        batches=cut_batches(rows),
     )
+
+
+def cut_batches(rows: Sequence[Row]) -> tuple[tuple[Row, ...], ...]:
+    """`rows` in order, cut into batches of at most `BATCH_MAX` rows and `BATCH_CHARS`
+    characters of text, each as full as both bounds let it be."""
+    cut: list[tuple[Row, ...]] = []
+    batch: list[Row] = []
+    chars = 0
+    for row in rows:
+        n = len(row.entry["value"])
+        if batch and (len(batch) == BATCH_MAX or chars + n > BATCH_CHARS):
+            cut.append(tuple(batch))
+            batch, chars = [], 0
+        batch.append(row)
+        chars += n
+    return (*cut, tuple(batch)) if batch else tuple(cut)
 
 
 def batch_key(run_id: str, file_sha256: str, index: int, batch_sha256: str) -> str:
@@ -473,15 +511,30 @@ def _line_of(batch: Sequence[Row], result: Mapping[str, Any]) -> str:
     return f"entry {_escaped(index)}"
 
 
+def _counts_withheld(result: Mapping[str, Any]) -> bool:
+    """Whether a result row counts as `withheld`: written, and answering that it draws on
+    restricted items and is labelled with them or kept apart (`withheld`, or
+    `withheld_from_readers` above 0), so it may not reach every reader of the namespace."""
+    return result.get("outcome") == "written" and bool(
+        result.get("withheld") or result.get("withheld_from_readers")
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class Tally:
     """The batches' answers folded: the outcome totals, the reasons by outcome, how many
-    refused rows were printed, and the answers that carry notes."""
+    refused rows were printed, the answers that carry notes, the written rows labelled
+    with, or kept apart for, the restricted items they draw on (`withheld`, also counted in
+    `totals`), and the written rows whose text is also cut into chunks (`chunked`) and,
+    of those, past the chunk cap (`clipped`)."""
 
     totals: Counter[str] = field(default_factory=Counter)
     reasons: Counter[str] = field(default_factory=Counter)
     refused_shown: int = 0
     noted: tuple[Mapping[str, Any], ...] = ()
+    withheld: int = 0
+    chunked: int = 0
+    clipped: int = 0
 
     def fold(
         self, batch: Sequence[Row], out: Mapping[str, Any], *, dry_run: bool
@@ -489,6 +542,7 @@ class Tally:
         """This tally with batch's answer added, and the line and reason of each row the
         answer refused, while fewer than `ERRORS_SHOWN` were."""
         totals, reasons, shown = self.totals.copy(), self.reasons.copy(), self.refused_shown
+        withheld = self.withheld
         given = out.get("totals") or {}
         for outcome in OUTCOMES:
             totals[outcome] += int(given.get(outcome) or 0)
@@ -496,6 +550,8 @@ class Tally:
         refused: list[str] = []
         for result in out.get("results") or ():
             outcome, reason = str(result.get("outcome", "")), str(result.get("reason") or "")
+            if _counts_withheld(result):
+                withheld += 1
             if reason:
                 reasons[f"{outcome}:{reason}"] += 1
             if outcome == "refused":
@@ -503,7 +559,9 @@ class Tally:
                     refused.append(f"{_line_of(batch, result)}: {verb} ({_escaped(reason)})")
                 shown += 1
         noted = (*self.noted, out) if notes(out) else self.noted
-        return Tally(totals, reasons, shown, noted), refused
+        chunked = self.chunked + int(out.get("chunked") or 0)
+        clipped = self.clipped + int(out.get("clipped") or 0)
+        return Tally(totals, reasons, shown, noted, withheld, chunked, clipped), refused
 
     def _held_already(self) -> int:
         """The rows the memory already held, under their key or another."""
@@ -547,6 +605,7 @@ class Checkpoint:
     reasons: dict[str, int]
     secret_holds: int
     file_duplicates: int
+    withheld: int
     started_at: str
     updated_at: str
 
@@ -562,6 +621,7 @@ class Checkpoint:
             totals={o: tally.totals[o] for o in OUTCOMES},
             reasons=dict(sorted(tally.reasons.items())),
             updated_at=_now(),
+            withheld=tally.withheld,
         )
 
 
@@ -579,7 +639,7 @@ _TEXTS: Final = (
     "started_at",
     "updated_at",
 )
-_COUNTS: Final = ("batches", "next_batch", "secret_holds", "file_duplicates")
+_COUNTS: Final = ("batches", "next_batch", "secret_holds", "file_duplicates", "withheld")
 _MAPS: Final = ("totals", "reasons")
 _FIELDS: Final = frozenset(("version", *_TEXTS, *_COUNTS, "complete", *_MAPS))
 
@@ -619,6 +679,9 @@ def read_checkpoint(path: Path) -> Checkpoint | None:
         ) from None
     except ValueError:
         raw = None
+    if isinstance(raw, dict):
+        # The previous version of the command counted no withheld row.
+        raw.setdefault("withheld", 0)
     if not isinstance(raw, dict) or not _well_formed(raw):
         raise InputError(
             f"the file {shown} is not a checkpoint this version of the command reads: "
@@ -675,6 +738,7 @@ def checkpoint_for(
         reasons={},
         secret_holds=len(p.held_line_numbers),
         file_duplicates=p.file_duplicates,
+        withheld=0,
         started_at=now,
         updated_at=now,
     )
@@ -811,7 +875,8 @@ def _counted(label: str, total: int, reasons: Mapping[str, int]) -> str:
 
 def summary(p: ImportPlan, tally: Tally, *, dry_run: bool) -> list[str]:
     """The counts: rows, duplicates, secret holds with their lines, then the rows written,
-    left as stored and refused, by reason. Never a row's text."""
+    left as stored and refused, by reason, and in a dry run the rows to be written that
+    would be cut into chunks, those past the chunk cap named. Never a row's text."""
     holds = f"secret holds {len(p.held_line_numbers)}"
     if p.held_line_numbers:
         holds += f" (lines {', '.join(map(str, p.held_line_numbers))}; never sent)"
@@ -821,6 +886,9 @@ def summary(p: ImportPlan, tally: Tally, *, dry_run: bool) -> list[str]:
     if left := tally.left():
         lines.append(_counted(words[1], left, tally.by_reason("held", "skipped")))
     lines.append(_counted(words[2], tally.totals["refused"], tally.by_reason("refused")))
+    if dry_run and tally.chunked:
+        clipped = {_CLIPPED: tally.clipped} if tally.clipped else {}
+        lines.append(_counted(_CHUNKED, tally.chunked, clipped))
     return lines
 
 
@@ -837,8 +905,12 @@ def document(
         "batches": len(p.batches),
         "complete": complete,
         "totals": {o: tally.totals[o] for o in OUTCOMES},
+        "withheld": tally.withheld,
         "reasons": dict(sorted(tally.reasons.items())),
         "checkpoint": None if checkpoint is None else str(checkpoint),
+        # A checkpoint keeps no chunk counts, so only a dry run, which reads every batch's
+        # answer in one run, names them.
+        **({"chunked": tally.chunked, "clipped": tally.clipped} if dry_run else {}),
     }
 
 
@@ -867,6 +939,18 @@ def next_steps(args: argparse.Namespace) -> list[str]:
     ]
 
 
+def withheld_line(n: int, namespace: str, *, dry_run: bool) -> str:
+    """The line that names the `n` written rows, or in a dry run the rows to be written,
+    labelled with or kept apart for the restricted items they draw on, so they may not
+    reach every reader of `namespace`."""
+    rows, draw, they = ("entry", "draws", "it") if n == 1 else ("entries", "draw", "they")
+    done = "would be" if dry_run else ("was" if n == 1 else "were")
+    return (
+        f"{n} {rows} {draw} on restricted items and {done} labelled with them or kept apart, "
+        f"so {they} may not reach every reader of {_escaped(namespace)}: {_WITHHELD_SEE}"
+    )
+
+
 def finish(
     args: argparse.Namespace,
     p: ImportPlan,
@@ -877,7 +961,9 @@ def finish(
     checkpoint: Path | None,
 ) -> None:
     """The summary `lines` on standard output, or with `--json` the document there and
-    the lines on standard error; then the notes of the answers that carry them."""
+    the lines on standard error; then, on standard error, the line that names the rows
+    counted as `withheld`, when there are any, and then the notes, from the answers that
+    carry notes."""
     out: TextIO = sys.stdout
     if args.json:
         doc = document(p, tally, dry_run=args.dry_run, complete=complete, checkpoint=checkpoint)
@@ -886,6 +972,9 @@ def finish(
     if lines:
         sys.stdout.flush()
         print("\n".join(lines), file=out)
+    if tally.withheld:
+        sys.stdout.flush()
+        print(withheld_line(tally.withheld, args.namespace, dry_run=args.dry_run), file=sys.stderr)
     print_notes(*tally.noted)
 
 
@@ -950,7 +1039,7 @@ async def run_import(agent: Any, args: argparse.Namespace, p: ImportPlan, path: 
     server answered there before the next is sent."""
     server = server_shown(agent.transport.base_url)
     cp, replaced = checkpoint_for(args, p, path, org=agent.org, server=server)
-    tally = Tally(Counter(cp.totals), Counter(cp.reasons))
+    tally = Tally(Counter(cp.totals), Counter(cp.reasons), withheld=cp.withheld)
     if cp.complete:
         lines = [f"this file was imported on {utc_minute(cp.updated_at)}:"]
         lines += summary(p, tally, dry_run=False)

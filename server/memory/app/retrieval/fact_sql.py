@@ -199,11 +199,11 @@ def candidate_params(candidates: Sequence[tuple[str, str, str, str]]) -> dict[st
     return {"fact_keys": list(candidates)}
 
 
-def fact_limit(q: SearchQuery) -> int:
-    """The rows the fact statement returns: 4x top_k, at least 60, so weak semantic
-    candidates can rerank up on lexical and entity signals; the page is cut to top_k
-    after the statement returns."""
-    return max(int(q.top_k) * 4, 60)
+def fact_limit(top_k: int) -> int:
+    """The rows the fact statement of a page of `top_k` returns: 4x top_k, at least 60,
+    so weak semantic candidates can rerank up on lexical and entity signals; the page is
+    cut to top_k after the statement returns."""
+    return max(int(top_k) * 4, 60)
 
 
 async def _fact_leg_sql(
@@ -221,7 +221,7 @@ async def _fact_leg_sql(
     ranks the rows of the keys (agent, user_id, session_id, memory_key) a graph proposed
     alone, exactly, in the scan's order: few rows, so no codes. Those keys are the
     statement's own parameters (`candidate_params`), which its reader binds."""
-    internal_limit = fact_limit(q)
+    internal_limit = fact_limit(q.top_k)
     params["internal_limit"] = internal_limit
 
     order_clause = fact_order(q)
@@ -264,11 +264,11 @@ async def _fact_leg_sql(
     # every row of the scope, so the read takes nothing from the codes: the vector column
     # whole. Where `_neighbours_from_codes` says so, the test is asked of the nearest rows
     # instead (`_nearest_within_sql`): two reads the codes serve, for the rows of the one.
-    neighbour = token_or_neighbour()
+    neighbour = token_or_neighbour(unspaced=t.unspaced_hit)
     if neighbour in rest_clauses and _neighbours_from_codes(q, codes, _vs_settings):
         scope_clauses = [w for w in rest_clauses if w != neighbour]
         rest_clauses[rest_clauses.index(neighbour)] = token_or_neighbour(
-            _nearest_within_sql(prewhere_clauses, scope_clauses)
+            _nearest_within_sql(prewhere_clauses, scope_clauses), unspaced=t.unspaced_hit
         )
 
     select_from = f"""

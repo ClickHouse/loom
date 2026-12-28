@@ -7,6 +7,7 @@ import {
   type Citation,
   completionOf,
   coverageOf,
+  decisionHistoryOf,
   streamAssistantChat,
   submitAnswerFeedback,
 } from "./assistantChat";
@@ -117,6 +118,31 @@ describe("the citations event", () => {
     expect(scope).toEqual({ searched: [], coverage: [], wrappedUp: false, notChecked: [] });
   });
 
+  it("keeps a citation's decision only with a line to show, and of it the line and the source's title", async () => {
+    const memory = (decision: unknown) => ({
+      kind: "memory",
+      text: "[memory:d@v1]",
+      verified: true,
+      ref: "d",
+      decision,
+    });
+    const { citations } = await citationsOf({
+      citations: [
+        memory({ source_title: "Kickoff", line: "Decision, meeting: Kickoff", owner: "Ana", version: "1" }),
+        memory({ source_title: "Kickoff", line: "" }),
+        memory({ line: 3 }),
+        memory(null),
+      ],
+    });
+    expect(citations.map((c) => c.decision)).toEqual([
+      { sourceTitle: "Kickoff", line: "Decision, meeting: Kickoff" },
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    expect(citations[1]).not.toHaveProperty("decision");
+  });
+
   it("reads whether the answer wrapped up and the calls it did not check, each with a label", async () => {
     const { scope } = await citationsOf({
       citations: [],
@@ -125,6 +151,27 @@ describe("the citations event", () => {
     });
     expect(scope.wrappedUp).toBe(true);
     expect(scope.notChecked).toEqual([{ op: "memory.search", label: "Searching memories" }]);
+  });
+});
+
+describe("decisionHistoryOf", () => {
+  it("keeps each version that names a citation by its number and carries a line, and drops a group left with none", () => {
+    expect(
+      decisionHistoryOf([
+        {
+          versions: [
+            { citation: 2, line: "Version 1, superseded: a", state: "superseded", memory_key: "d" },
+            { citation: 1.5, line: "b" },
+            { citation: 1, line: "" },
+            { citation: 0, line: "c" },
+          ],
+        },
+        { versions: [{ citation: "1", line: "d" }] },
+        { versions: "x" },
+        "x",
+      ]),
+    ).toEqual([{ versions: [{ citation: 2, line: "Version 1, superseded: a" }] }]);
+    expect(decisionHistoryOf(undefined)).toEqual([]);
   });
 });
 
@@ -301,6 +348,49 @@ describe("an answer's charts", () => {
   it("calls neither chart handler for a server that sends no charts", async () => {
     const heard = await heardCharts([text, textDone, citations()]);
     expect(heard.map(([name]) => name)).toEqual(["citations"]);
+  });
+});
+
+describe("streamAssistantChat", () => {
+  const event = (data: object) => `data: ${JSON.stringify(data)}\n\n`;
+  const QUOTE = "Invoices go out on the first weekday of the month.";
+
+  it("voids the text on a correction turn and reads each citation's quote", async () => {
+    const stream = [
+      event({ id: "msg-1", choices: [{ delta: { content: "Invoices go out daily." } }] }),
+      event({ object: "loom.text_retry", id: "msg-1", choices: [] }),
+      event({ id: "msg-1", choices: [{ delta: { content: "On the first weekday." } }] }),
+      event({
+        object: "loom.citations",
+        id: "msg-1",
+        citations: [
+          { kind: "doc", text: `[doc:billing.md | "${QUOTE}"]`, verified: true, ref: "billing.md", quote: QUOTE },
+          { kind: "memory", text: "[memory:billing/day@v2]", verified: true, ref: "billing/day", quote: "" },
+        ],
+        support: "supported",
+      }),
+      "data: [DONE]\n\n",
+    ].join("");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } })),
+    );
+    const seen: string[] = [];
+    let cited: Citation[] = [];
+    await streamAssistantChat(
+      "team",
+      [{ role: "user", content: "When do invoices go out?" }],
+      {
+        onText: (t) => seen.push(t),
+        onTextRetry: () => seen.push("<retry>"),
+        onCitations: (c) => {
+          cited = c;
+        },
+      },
+      new AbortController().signal,
+    );
+    expect(seen).toEqual(["Invoices go out daily.", "<retry>", "On the first weekday."]);
+    expect(cited.map((c) => c.quote)).toEqual([QUOTE, undefined]);
   });
 });
 

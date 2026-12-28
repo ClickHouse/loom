@@ -253,7 +253,7 @@ async def test_two_hundred_deliveries_in_ten_minutes_start_at_most_six_turns(
     from server.knowledge.app import source_requests, source_sync
     from server.knowledge.store import source_requests as markers
     from server.settings import settings
-    from tests.integration.test_source_push import _push_app
+    from tests.integration.test_source_push import ADMIN, _push_app
 
     org, name = unique_org("ksreq-push"), "decks"
     drive = _Drive(f"1{uuid.uuid4().hex}")
@@ -297,7 +297,7 @@ async def test_two_hundred_deliveries_in_ten_minutes_start_at_most_six_turns(
     gap_s = settings.knowledge_source_sync_request_gap_seconds
     assert gap_s == 120  # ten minutes hold five gaps: six turns at most
     async with _push_app(mint_test_token, monkeypatch, org=org, namespace=NS) as admin:
-        await admin.post("namespace.register", owner_email="owner@example.com")
+        await admin.post("namespace.register", owner_email=ADMIN)
         await admin.post(
             "knowledge.source.add",
             name=name,

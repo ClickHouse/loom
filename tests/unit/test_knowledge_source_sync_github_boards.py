@@ -16,8 +16,10 @@ rule proposes a board without reading its items, an owner whose list fails or th
 pass leaves unlisted keeps its proposals and its count of capped boards and stops no
 other owner's; without the projects permission nothing is read; and the state is read on
 every replica's writes, written only when changed, under the sources lease and never once
-the source is removed, and none of it is read by a source added again under the name.
-Every board and item is made up here.
+the source is removed, and none of it is read by a source added again under the name; a
+listing that writes past its source's removal retracts its board's links, and the
+removal retracts those of each board the state names. Every board and item is made up
+here.
 
 A defect these fail on: a link written for an item the source does not store or one the
 installation may not see; a rewrite of an unchanged row; a removal after an incomplete
@@ -30,7 +32,8 @@ that move between turns that read the installation's list whole and turns that d
 proposed board's items read; one owner's failed list dropping every owner's proposals or
 its capped count; proposals stamped asked by a pass that asked no owner; a read without
 the permission; a stale state read; a state row written on every turn; a removed source's
-state written back by its last turn or read by its successor."""
+state written back by its last turn or read by its successor; board links a turn wrote
+past its source's removal left live."""
 
 from __future__ import annotations
 
@@ -681,6 +684,41 @@ async def test_a_turn_still_running_at_its_sources_removal_writes_no_state(
     world.removed.clear()
     await _step(world, _src())
     assert world.leased == [True, True]
+
+
+async def test_a_listing_that_writes_past_its_sources_removal_retracts_its_links(
+    world: World, hub: FakeGitHub, links: Store
+) -> None:
+    """A board listing keeps no derivation record, so the removal's passes over the
+    records never reach the links it writes once they ran: a listing that writes after
+    the removal retired the source finds it gone and retracts its board's links."""
+    world.stored = {_issue(1)}
+    await _step(world, _src())  # the board's entry stored, with no member yet
+    hub.board_item("acme", 7, repo=REPO, n=1)
+    world.removed.add(_src().source_id)
+    mark = links.mark()
+    await _step(world, _src())
+    assert [table for table, _ in links.calls[mark:]] == ["links", "links"]
+    assert _live(links, _issue(1)) == {}
+
+
+async def test_a_removal_retracts_the_links_of_each_board_its_state_names(
+    world: World, hub: FakeGitHub, links: Store
+) -> None:
+    """What a turn still running at the removal wrote after its first retraction: the
+    removal's own pass retracts the source's links of each board its state names, and
+    leaves another source's links of the same board."""
+    hub.board_item("acme", 7, repo=REPO, n=1)
+    hub.board_item("acme", 7, repo=TOOLS, n=2)
+    tools_issue = github.address(TOOLS, 2)
+    world.stored = {_issue(1), tools_issue}
+    await _step(world, _src(_repo("tools", boards=[7]), name="tools"), inside=frozenset({TOOLS}))
+    theirs = _live(links, tools_issue)
+    await _step(world, _src())
+    assert _link() in _live(links, _issue(1))
+    await step_module.retract_removed(_src())
+    assert _live(links, _issue(1)) == {}
+    assert _live(links, tools_issue) == theirs
 
 
 async def test_a_board_whose_entry_is_not_stored_is_not_listed(

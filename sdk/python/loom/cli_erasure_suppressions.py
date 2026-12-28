@@ -33,7 +33,13 @@ from typing import Any, Final
 from loom import cli_output, cli_text
 from loom.cli_curator import _line, _session, _session_options
 from loom.cli_erasure_saga import person_text
-from loom.erasure import CONFIRM_IS_ENTRY_ID, HELD_OUT_UNREAD, N1_REMOVE_WORDS, REMOVE_DIALOG
+from loom.erasure import (
+    CONFIRM_IS_ENTRY_ID,
+    HELD_OUT_UNREAD,
+    N1_REMOVE_WORDS,
+    REMOVE_DIALOG,
+    ErasureClient,
+)
 from loom.errors import LoomError, NotAppliedError, NotFound
 
 DEFAULT_LIMIT: Final = 50
@@ -132,8 +138,6 @@ def _refused(e: LoomError) -> int:
 
 
 async def _list(args: argparse.Namespace, base_url: str | None) -> Any:
-    from loom.erasure import ErasureClient
-
     async with _session(args, base_url) as agent:
         return await ErasureClient(agent).suppressions_list(
             namespace=args.namespace, person_email=args.email, limit=args.limit, cursor=args.cursor
@@ -141,8 +145,6 @@ async def _list(args: argparse.Namespace, base_url: str | None) -> Any:
 
 
 async def _remove(args: argparse.Namespace, base_url: str | None, confirm: str) -> Any:
-    from loom.erasure import ErasureClient
-
     async with _session(args, base_url) as agent:
         return await ErasureClient(agent).suppressions_remove(
             namespace=args.namespace, entry_id=args.entry_id, confirm=confirm, address=args.address
@@ -159,7 +161,7 @@ async def _holders(args: argparse.Namespace, base_url: str | None) -> list[dict[
                 {"namespace": args.namespace, "entries": [args.address]}
             )
         except NotFound as e:
-            if e.code == "UNKNOWN_OP":  # a server a release behind
+            if cli_output.op_not_served(e):  # a server a release behind, or a 404 naming no code
                 return []
             raise
     others: dict[str, dict[str, Any]] = {}

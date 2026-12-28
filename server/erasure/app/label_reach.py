@@ -57,7 +57,7 @@ from server.knowledge.app import legal_holds, vector_ivf_maintenance
 from server.knowledge.domain import vector_copy
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.app import labels
-from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.domain.vector_index import MEMORY_SPECS
 
 STEP: Final = "label_reached.erase"
 PLAN_KEY: Final = "label_reach"
@@ -178,8 +178,10 @@ async def _erase(
         rows += await pg_steps.delete_pg_reached(org, n, reach)
     rows += await steps_labels.erase_reached(org, n, r.label_set_ids, r.entries, admitted)
     if rows:
-        # The memory index still holds vector copies of the rows: built again at its audit.
-        await index_state.request_purge(MEMORY_INDEX, org, n, actor=ERASURE_ACTOR)
+        # The memory index and the memory chunk index still hold vector copies of the rows
+        # (a memory's family takes its chunks): each built again at its audit.
+        for spec in MEMORY_SPECS:
+            await index_state.request_purge(spec, org, n, actor=ERASURE_ACTOR)
     docs = await steps_labels.reached_documents(org, n, r.label_set_ids, r.entries, admitted)
     taken, waiting = await _erase_documents(org, erasure_id, n, docs, reference=reference)
     return rows + taken, waiting
@@ -188,10 +190,11 @@ async def _erase(
 @asynccontextmanager
 async def _index_rebuilt(org: str, n: str) -> AsyncIterator[None]:
     """A block that erases documents or versions of `n`: the document index's rebuild,
-    which drops their vector copies, asked for once after it when one had copies
-    (`hold_waits.note_index_due`), as a document purge asks for it, also when the block
-    failed part way, since a rerun no longer finds what was erased before it. A request
-    refused after a failure is logged, so the block's own error is the one raised."""
+    which drops their vector copies, asked for once after it when one had copies or may
+    have them after a step or a read that failed (`hold_waits.note_index_due`), as a
+    document purge asks for it, also when the block failed part way, since a rerun no
+    longer finds what was erased before it. A request refused after a failure is logged, so
+    the block's own error is the one raised."""
     with hold_waits.index_due() as due:
         try:
             yield

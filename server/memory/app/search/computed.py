@@ -295,14 +295,32 @@ async def _floor_and_computed_evidence(
     and the support count."""
     input = ctx.input
     _clock = ctx.clock
-    # The noise floor runs last, on the fused and assembled window.
+    # A parked page uses this search's scores and filters. It cannot
+    # recover a dropped row or the body of a weak match on the next read.
+    floor = _noise_floor(input, run.ns_calibration)
+    mode = _floor_mode(input)
+    chosen = input.min_similarity is not None
+    window = final_hits
     final_hits = _apply_min_similarity_floor(
-        final_hits,
-        _noise_floor(input, run.ns_calibration),
-        top_k=int(input.top_k),
-        mode=_floor_mode(input),
-        chosen=input.min_similarity is not None,
+        window, floor, top_k=int(input.top_k), mode=mode, chosen=chosen
     )
+    # A rejected key can draw from the ranked remainder without a page request.
+    if (
+        getattr(input, "paging", False) or ctx.actual_work.get("identifier_pinned")
+    ) and ctx.page_tail:
+        # A weak predecessor can outrank its successor. Give it the
+        # same history check as that successor before discarding it.
+        if mode == "drop" and not chosen and input.include_superseded:
+            kept = {id(h) for h in final_hits}
+            ctx.page_tail[:0] = [h for h in window if h.superseded_by and id(h) not in kept]
+        ctx.page_tail = _apply_min_similarity_floor(
+            ctx.page_tail,
+            floor,
+            top_k=len(ctx.page_tail),
+            mode=mode,
+            chosen=chosen,
+            beside=final_hits,
+        )
     # Computed-evidence injection: a computed scalar rides results[] as the
     # first row, before the abstain/calibration block so confidence accounts
     # for it. Two legs in precedence order:

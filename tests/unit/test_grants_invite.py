@@ -163,8 +163,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
             w.grants.append((input, issuer))
         return Granted(datetime.now(UTC), input.subject, [], input.expires_at)
 
-    async def subject_grant_role(org: str, namespace: str, subject: str) -> Role | None:
-        return w.maker_roles.get(subject)
+    async def account_grant_role(org: str, namespace: str, account: str) -> Role | None:
+        return w.maker_roles.get(account)
 
     async def account_active(org: str, creator: str) -> bool:
         return creator not in w.disabled
@@ -213,7 +213,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr("server.auth.aliases.canonical_subject", canonical)
     monkeypatch.setattr("server.auth.aliases.verified_owner", verified_owner)
     monkeypatch.setattr(mod, "store_grant", store_grant)
-    monkeypatch.setattr(mod, "subject_grant_role", subject_grant_role)
+    monkeypatch.setattr(mod, "account_grant_role", account_grant_role)
     monkeypatch.setattr(mod, "creator_account_active", account_active)
     monkeypatch.setattr(mod, "is_revoked", lambda subject, **_: subject in w.revoked)
     monkeypatch.setattr(mod.grants_repo, "find_active_grant", find_active_grant)
@@ -682,7 +682,7 @@ async def test_the_makers_grant_is_read_as_the_gate_reads_it(
         seen.append(sequential_reads_active())
         return Role.ADMIN
 
-    monkeypatch.setattr(mod, "subject_grant_role", role)
+    monkeypatch.setattr(mod, "account_grant_role", role)
     await invite("robin@example.com")
     assert seen == [True]
     # Listed right after, the new link stands: a lagging read would mark it stopped.
@@ -957,7 +957,7 @@ async def test_a_failed_read_of_the_makers_grants_refuses(
         fail_closed.note_unreadable()
         return None
 
-    monkeypatch.setattr(mod, "subject_grant_role", unreadable)
+    monkeypatch.setattr(mod, "account_grant_role", unreadable)
     signed_in("robin")
     with pytest.raises(BackendUnavailableError, match="could not be read"):
         await accept(secret)  # a 503: the dashboard keeps the link

@@ -460,6 +460,15 @@ test("an x line names each memory left out for its copied text, with the reason 
   ]);
 });
 
+test("an x line names each rule left out for the items it drew on, and never its text", () => {
+  const restricted = [{ memory_id: "m-3", key: "deploy/freeze", namespace: "ns" }];
+  const out = base({ reason: "all_stated", restricted, scanned: { namespaces: ["ns"], marked: 1 } });
+  const lines = cli.renderPlan(out, WORDS).split("\n");
+  assert.deepEqual(lines.slice(1, 2), [
+    "  x Left out deploy/freeze (m-3): it drew on items only some readers may open.",
+  ]);
+});
+
 test("one ! line lists every private rule, and an = line not applied carries the entry's marker", () => {
   const own = { own_namespace: true };
   const out = base({

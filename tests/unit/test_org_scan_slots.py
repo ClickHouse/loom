@@ -14,14 +14,16 @@ ClickHouse is a driver stand-in behind the real client."""
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 import server.core.ch as ch_mod
-from server.core import pg, request_work, scan_slots, tenant_slots
+from server.core import background, pg, request_work, scan_slots, tenant_slots
 from server.core.diagnostics import private_work
 from server.core.errors import RateLimitedError
 from server.core.pg import PostgresUnavailableError
@@ -109,9 +111,16 @@ class _Result:
     summary: dict[str, Any] = {}
 
 
+class _Described:
+    column_names = ("name", "type")
+    result_rows = [("a", "Int64")]
+    summary: dict[str, Any] = {}
+
+
 class _Driver:
     """ClickHouse stand-in: each query records its settings and how many ran at once, sets
-    `reached` once `want` run at once, and waits for `gate` when one is set."""
+    `reached` once `want` run at once, and waits for `gate` when one is set. An insert
+    raises the next of `insert_errors` while any is left."""
 
     def __init__(self) -> None:
         self.settings: list[dict[str, Any]] = []
@@ -120,6 +129,7 @@ class _Driver:
         self.gate: asyncio.Event | None = None
         self.want = 0
         self.reached = asyncio.Event()
+        self.insert_errors: list[str] = []
 
     async def query(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
         self.settings.append(dict(settings or {}))
@@ -130,9 +140,13 @@ class _Driver:
         try:
             if self.gate is not None:
                 await self.gate.wait()
-            return _Result()
+            return _Described() if sql.startswith("DESCRIBE TABLE ") else _Result()
         finally:
             self.running -= 1
+
+    async def insert(self, table: str, data: Any, **_kw: Any) -> None:
+        if self.insert_errors:
+            raise RuntimeError(self.insert_errors.pop(0))
 
     async def close(self) -> None:
         pass
@@ -566,6 +580,271 @@ async def test_shared_work_counts_on_no_request(table: _Table) -> None:
     assert table.sent == []
 
 
+async def test_a_search_s_recall_credit_decision_reads_on_its_scan_slots(
+    table: _Table, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The searches of one consumer share the closer read, yet it counts and is pinned as the
+    # reads of the search that starts it are.
+    from server.memory.app import recall_credit
+    from server.memory.app.search import telemetry
+    from server.observability import consumer
+
+    monkeypatch.setattr(settings, "memory_search_scan_max_threads", 2)
+    table.seed("acme", 2, 0)
+    client, driver = _client()
+    monkeypatch.setattr(ch_mod, "get_client", lambda: client)
+    search = SimpleNamespace(
+        org="acme", agent="clickgap", auto_touch=True, run_id=None, session_id=None
+    )
+    consumer.set_current_consumer("clickgap", consumer.SOURCE_SELF_REPORTED)
+    try:
+        with scan_slots.counting("acme"):
+            decision = telemetry.launch_recall_decision(search)
+            assert decision is not None and (await decision).credited
+        assert table.sent == ["claim"]
+        assert [s["max_threads"] for s in driver.settings] == [2]
+        # A first claim that finds no free row sends no read: not credited, nothing cached,
+        # and no warning, which the search's own claim would repeat.
+        recall_credit._reset_for_tests()
+        table.hold("acme", 0)
+        table.hold("acme", 1)
+        with tenant_slots.hold("acme"), scan_slots.counting("acme"):
+            decision = telemetry.launch_recall_decision(search)
+            assert decision is not None and not (await decision).credited
+        assert len(driver.settings) == 1
+        assert recall_credit._CLOSER_CACHE.get(("acme", "clickgap")) is None
+        assert [r for r in caplog.records if r.name == recall_credit.log.name] == []
+        # Nor does a claim Postgres does not answer.
+        table.down = True
+        with scan_slots.counting("acme"):
+            decision = telemetry.launch_recall_decision(search)
+            assert decision is not None and not (await decision).credited
+        assert len(driver.settings) == 1
+        assert recall_credit._CLOSER_CACHE.get(("acme", "clickgap")) is None
+        assert [r for r in caplog.records if r.name == recall_credit.log.name] == []
+    finally:
+        consumer.set_current_consumer("", "")
+
+
+async def test_a_searchs_child_tasks_count_on_its_account_and_a_shared_load_on_none(
+    table: _Table,
+) -> None:
+    seen: dict[str, Any] = {}
+
+    async def _note(name: str) -> None:
+        seen[name] = scan_slots.current_account()
+
+    with scan_slots.counting("acme"):
+        account = scan_slots.ACCOUNT.get()
+        await background.create_deferred_task(_note("deferred"))
+        await background.TaskSet().spawn(_note("held"), name="held")
+        await asyncio.create_task(_note("shared context"), context=ch_mod.shared_context())
+        with ch_mod.shared_work():
+            await background.create_deferred_task(_note("deferred under shared work"))
+        await background.detached_task(_note("detached"), name="detached")
+        with scan_slots.listing():
+            await background.create_deferred_task(_note("deferred in a listing"))
+    assert account is not None
+    assert seen == {
+        "deferred": account,
+        "held": account,
+        "shared context": None,
+        "deferred under shared work": None,
+        "detached": None,
+        "deferred in a listing": None,
+    }
+
+
+async def test_a_child_that_reads_after_its_search_counts_once_and_lets_go(
+    table: _Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # One permit: a permit the late read kept would hold back the next statement.
+    monkeypatch.setattr(settings, "memory_search_slot_statements", 1)
+    table.seed("acme", 2, 0)
+    client, driver = _client()
+    lingering, released = asyncio.Event(), asyncio.Event()
+
+    async def _read(go: asyncio.Event, sql: str) -> None:
+        await go.wait()
+        await client.query_all(sql)
+
+    with scan_slots.counting("acme"):
+        account = scan_slots.ACCOUNT.get()
+        await client.query_all("SELECT 'search'")
+        in_linger = background.create_deferred_task(_read(lingering, "SELECT 'in linger'"))
+        after_release = background.create_deferred_task(_read(released, "SELECT 'late'"))
+    assert account is not None
+    # The search answered while its claim lingers: a child reading now takes it back.
+    lingering.set()
+    await in_linger
+    assert table.sent == ["claim"]
+    await asyncio.sleep(0.06)
+    await _released()
+    assert table.sent == ["claim", "release"]
+    # After the release a child's read claims again, once, and lets that claim go too.
+    released.set()
+    await after_release
+    assert table.sent == ["claim", "release", "claim"]
+    assert [s["log_comment"] for s in driver.settings] == [scan_slots.MARK] * 3
+    assert account.running == 0 and account.pending is None
+    assert account.permits is not None and not account.permits.locked()
+    await asyncio.sleep(0.06)
+    await _released()
+    assert table.sent == ["claim", "release", "claim", "release"]
+    assert account.row is None
+    assert all(held_until == float("-inf") for _, _, held_until in table.rows.values())
+
+
+async def test_a_deferred_tasks_claim_waits_as_its_search_does_until_the_search_answered(
+    table: _Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The search answers a request, so while it runs its claim and renewal wait for a
+    # Postgres connection at the request's bound, also when a deferred task, which waits as
+    # background work does, sends them. Once it has answered, a child's renewal or claim
+    # waits as the child does: nobody retries it.
+    monkeypatch.setattr(settings, "pg_acquire_wait_ms", 250)
+    monkeypatch.setattr(settings, "pg_statement_timeout_ms", 5000)
+    table.seed("acme", 2, 0)
+    client, _ = _client()
+    sent = pg.fetchrow
+    waits: list[tuple[str, float]] = []
+    child_waits: list[float] = []
+    lingering, released = asyncio.Event(), asyncio.Event()
+
+    async def _fetchrow(sql: str, *args: Any) -> Any:
+        kind = "claim" if sql == scan_slots.CLAIM_SQL else "renew"
+        waits.append((kind, pg.acquire_wait_s()))
+        return await sent(sql, *args)
+
+    async def _child(sql: str, go: asyncio.Event | None = None) -> None:
+        if go is not None:
+            await go.wait()
+        child_waits.append(pg.acquire_wait_s())
+        await client.query_all(sql)
+
+    async def _search() -> tuple[Any, list[asyncio.Task[None]]]:
+        pg.answer_request()
+        with scan_slots.counting("acme"):
+            account = scan_slots.ACCOUNT.get()
+            assert account is not None
+            await background.create_deferred_task(_child("SELECT 'first'"))
+            account.confirmed_at -= scan_slots.RENEW_AFTER_S
+            await background.create_deferred_task(_child("SELECT 'renewed'"))
+            late = [
+                background.create_deferred_task(_child("SELECT 'in linger'", lingering)),
+                background.create_deferred_task(_child("SELECT 'after release'", released)),
+            ]
+        return account, late
+
+    monkeypatch.setattr(pg, "fetchrow", _fetchrow)
+    account, (in_linger, after_release) = await asyncio.create_task(
+        _search(), context=contextvars.copy_context()
+    )
+    assert waits == [("claim", 0.25), ("renew", 0.25)]
+    # A child that reads while the claim lingers renews it, one that reads after the release
+    # claims again; both wait as background work does.
+    account.confirmed_at -= scan_slots.RENEW_AFTER_S
+    lingering.set()
+    await in_linger
+    await asyncio.sleep(0.06)
+    await _released()
+    released.set()
+    await after_release
+    assert child_waits == [5.0] * 4
+    assert waits == [("claim", 0.25), ("renew", 0.25), ("renew", 5.0), ("claim", 5.0)]
+    assert table.sent == ["claim", "renew", "renew", "release", "claim"]
+
+
+async def test_the_closer_read_claims_as_a_request_does_after_its_search_answered(
+    table: _Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Other searches of the consumer wait for the closer read's answer, so a claim or
+    # renewal its statement sends waits as a request's does, also once the search that
+    # started it has answered.
+    from server.memory.app import recall_credit
+
+    monkeypatch.setattr(settings, "pg_acquire_wait_ms", 250)
+    monkeypatch.setattr(settings, "pg_statement_timeout_ms", 5000)
+    table.seed("acme", 2, 0)
+    client, _ = _client()
+    sent = pg.fetchrow
+    waits: list[tuple[str, float]] = []
+    claimed, renewed = asyncio.Event(), asyncio.Event()
+
+    async def _fetchrow(sql: str, *args: Any) -> Any:
+        kind = "claim" if sql == scan_slots.CLAIM_SQL else "renew"
+        waits.append((kind, pg.acquire_wait_s()))
+        return await sent(sql, *args)
+
+    class _Gated:
+        """The client, once `go` is set: the read's statement starts after the search."""
+
+        def __init__(self, go: asyncio.Event) -> None:
+            self.go = go
+
+        async def query_all(self, sql: str, **kw: Any) -> Any:
+            await self.go.wait()
+            return await client.query_all(sql, **kw)
+
+    def _closer_read(consumer: str, go: asyncio.Event) -> asyncio.Task[bool]:
+        return asyncio.create_task(
+            recall_credit.consumer_closed_loop("acme", consumer, ch=_Gated(go))
+        )
+
+    async def _search() -> tuple[Any, list[asyncio.Task[bool]]]:
+        pg.answer_request()
+        with scan_slots.counting("acme"):
+            await client.query_all("SELECT 'search'")
+            reads = [_closer_read("claims", claimed), _closer_read("renews", renewed)]
+            await asyncio.sleep(0)
+            return scan_slots.ACCOUNT.get(), reads
+
+    async def _joining_search() -> bool:
+        pg.answer_request()
+        return await _closer_read("claims", asyncio.Event())
+
+    recall_credit._reset_for_tests()
+    monkeypatch.setattr(pg, "fetchrow", _fetchrow)
+    try:
+        account, (claims, renews) = await asyncio.create_task(
+            _search(), context=contextvars.copy_context()
+        )
+        joined = asyncio.create_task(_joining_search(), context=contextvars.copy_context())
+        await asyncio.sleep(0.06)
+        await _released()
+        assert table.sent == ["claim", "release"]
+        # After the release the read claims again; while that claim lingers, the other read,
+        # more than 10 s into the hold, renews it.
+        claimed.set()
+        assert await claims and await joined
+        account.confirmed_at -= scan_slots.RENEW_AFTER_S
+        renewed.set()
+        assert await renews
+    finally:
+        recall_credit._reset_for_tests()
+    assert waits == [("claim", 0.25), ("claim", 0.25), ("renew", 0.25)]
+    assert table.sent == ["claim", "release", "claim", "renew"]
+
+
+async def test_an_insert_counts_on_no_slot_nor_do_its_own_reads(table: _Table) -> None:
+    # A deferred insert and one awaited inside the search, each a quorum insert whose first
+    # attempt fails: neither its column types nor its retry's replica count counts.
+    client, driver = _client()
+    quorum_error = (
+        "Code: 285. DB::Exception: Number of alive replicas (1) is less than requested "
+        "quorum (2/3). (TOO_FEW_LIVE_REPLICAS)"
+    )
+    with scan_slots.counting("acme"), ch_mod.quorum_writes():
+        driver.insert_errors = [quorum_error]
+        await background.create_deferred_task(client.insert("loom.deferred", [{"a": 1}]))
+        driver.insert_errors = [quorum_error]
+        await client.insert("loom.inline", [{"a": 1}])
+    assert driver.insert_errors == []
+    assert len(driver.settings) == 4  # two describes, two replica counts
+    assert not any(scan_slots.MARK in str(s.get("log_comment")) for s in driver.settings)
+    assert table.sent == []
+
+
 async def test_the_per_process_share_refuses_nothing_under_postgres(
     table: _Table, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -578,6 +857,25 @@ async def test_the_per_process_share_refuses_nothing_under_postgres(
     with tenant_slots.hold("acme"), tenant_slots.vector_scan("acme"):
         with tenant_slots.hold("acme"), tenant_slots.vector_scan("acme"):
             tenant_slots.check_vector_scan("acme")
+    assert tenant_slots._VECTOR_SCANS == {}
+
+
+async def test_the_per_process_share_counts_a_deferred_scan_on_its_request(
+    table: _Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The ClickHouse authority's bound: a task the request starts keeps the request's scans,
+    # so a scan it runs takes the request's slot.
+    monkeypatch.setattr(settings, "storage_authority", "clickhouse")
+    held: list[int] = []
+
+    async def _scan() -> None:
+        with tenant_slots.vector_scan("acme"):
+            held.append(tenant_slots._VECTOR_SCANS.get("acme", 0))
+
+    await _scan()  # outside a request a scan takes no slot
+    with tenant_slots.hold("acme"):
+        await background.create_deferred_task(_scan())
+    assert held == [0, 1]
     assert tenant_slots._VECTOR_SCANS == {}
 
 
@@ -654,7 +952,7 @@ async def _document_search() -> None:
     """memory.ask and the source passages search documents through run_checked_search."""
     from server.knowledge.app import knowledge_search, source_access
 
-    request = type("Request", (), {"input": _with_org("acme")})()
+    request = type("Request", (), {"input": _with_org("acme", _links=None)})()
     with pytest.raises(LookupError):
         await knowledge_search.run_checked_search(request, source_access.ReadPlan("acme"))
 

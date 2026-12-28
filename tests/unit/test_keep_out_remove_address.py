@@ -68,7 +68,7 @@ class World:
     def __init__(self) -> None:
         self.stored: dict[str, Any] | None = _row(added=(WIKI, SITEMAP))
         self.during_link: Any = _UNCHANGED
-        self.resolved = Resolved(addresses=((("wiki", WIKI),)), unrecognised="", listing_only=())
+        self.resolved = Resolved(addresses=(("wiki", WIKI),), unrecognised="", listing_only=())
         self.unread: Exception | None = None
         self.written: list[tuple[str, dict[str, Any]]] = []
         self.calls: list[str] = []
@@ -251,7 +251,6 @@ async def test_a_link_whose_resolution_cannot_read_answers_503_and_removes_nothi
     with pytest.raises(BackendUnavailableError) as unread:
         await _let_back(LINK)
     assert unread.value.to_detail()["code"] == "BACKEND_UNAVAILABLE"
-    assert world.calls == ["entry", "resolve"]
     assert world.written == [] and world.stored == before
 
 

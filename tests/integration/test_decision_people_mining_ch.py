@@ -29,10 +29,9 @@ and LOOM_CH_HOST.
 from __future__ import annotations
 
 import json
-import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import date
 from typing import Any
 
 import httpx
@@ -170,70 +169,6 @@ def _verified(people: Sequence[Participant]) -> tuple[Participant, ...]:
     return tuple(replace(p, email=EMAILS[p.name], email_verified=True) for p in people)
 
 
-async def _add_issue(org: str, ns: str, comments: Sequence[tuple[str, str]]) -> str:
-    """Write an issue Ben opened and Dana Smith is assigned to, composed as a tracker's
-    sync composes one (`compose_issue`, its `Assignee` head line the one a Linear issue
-    carries), with `comments` (author, words) after its body; its address."""
-    from server.knowledge.app import discussion_writes
-    from server.knowledge.domain.discussion import DiscussionItem, ItemMeta
-    from server.knowledge.domain.kinds.issues import (
-        IgnoreLists,
-        IssueComment,
-        IssueRecord,
-        compose_issue,
-    )
-    from server.memory.domain.provenance import pipeline_actor
-
-    number = uuid.uuid4().int % 10**6
-    uri = f"https://tracker.example.com/acme/export/issues/{number}"
-    opened = _speakers.START
-    record = IssueRecord(
-        number=f"EXP-{number}",
-        title="Export retries",
-        url=uri,
-        container_label="Team",
-        container="Export",
-        state="open",
-        labels=(),
-        author="Ben",
-        author_id="user-ben",
-        author_non_human=False,
-        opened_at=opened,
-        body=ISSUE_BODY,
-        comments=tuple(
-            IssueComment(
-                author=who,
-                author_id=f"user-{n}",
-                non_human=False,
-                created_at=opened + timedelta(hours=n),
-                url=f"{uri}#comment-{n}",
-                body=words,
-                hidden=False,
-            )
-            for n, (who, words) in enumerate(comments, 1)
-        ),
-        extra_head=(("Assignee", "Dana Smith"),),
-    )
-    composed = compose_issue(record, IgnoreLists(), store_kind="linear")
-    assert composed is not None
-    turn_map = composed.turn_map(topic=record.title, item_time=opened)
-    turn_map = replace(turn_map, participants=_verified(turn_map.participants))
-    title = f"{record.number} {record.title}"
-    f = {
-        "id": f"issue-{number}",
-        "name": title,
-        "modifiedTime": opened.isoformat().replace("+00:00", "Z"),
-    }
-    meta = ItemMeta(f["id"], uri, "issue_thread", opened, title)
-    item = DiscussionItem(
-        meta, title, composed.text, turn_map, {"source_item_type": "issue_thread"}
-    )
-    src = _speakers.source(org, ns, "tracker", "linear")
-    with pipeline_actor(SYNC_WORKER_ACTOR):
-        assert await discussion_writes.write_item(src, f, item, ingested_format="markdown")
-    return uri
-
-
 async def test_a_quoted_decision_maker_owner_and_due_date_are_stated(
     org: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -304,7 +239,9 @@ async def test_an_issue_assignee_is_an_owner_lead(
         reasons=[],
     )
     for ns, commenter in (("issues", "Dana Smith"), ("issues-quiet", "Ana Ruiz")):
-        uri = await _add_issue(org, ns, [(commenter, "Three retries is right for now.")])
+        uri = await _speakers.assigned_issue(
+            org, ns, ISSUE_BODY, [(commenter, "Three retries is right for now.")], EMAILS
+        )
         (key,) = await lineage.mine(org, ns, uri)
         row = await _decision(org, ns, key)
         assert (row.owner, row.owner_basis) == ("Dana Smith", "field"), row

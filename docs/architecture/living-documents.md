@@ -1473,10 +1473,12 @@ state with reason `unknown`. A readable one is listed in the namespaces that may
 mark the filter keeps (`document_marks.repo_namespaces_page`, a page of 1,000 namespaces
 at a time without `FINAL`), each kept only when the caller reads it, before the cap of
 200, so unreadable namespaces never crowd out readable ones; a cut list notes
-`repo_namespaces_capped`. Every repository filter (`document_marks._repo_term`) keeps a
-mark with an open part in the repository (`has(repo_ids, {repo})`), so a section open in
-two repositories lists under both, and a decision mark of one of the repository's own
-documents (`repo-doc:<id>:`), since a decision part names no repository.
+`repo_namespaces_capped`, and a namespace whose check could not be verified is left out
+and noted as `identity: mark_namespaces_unverified`. Every repository filter
+(`document_marks._repo_term`) keeps a mark with an open part in the repository
+(`has(repo_ids, {repo})`), so a section open in two repositories lists under both, and a
+decision mark of one of the repository's own documents (`repo-doc:<id>:`), since a
+decision part names no repository.
 
 **`checked`.** The page's one marks read (`marks_read.marks_for`, with `repos`) adds the
 check states of the repositories a stale list names whatever its rows: those the
@@ -1606,11 +1608,16 @@ model, so a re-run after the fixes finds nothing.
 not indexed yet (`not_indexed`): those have no indexed head to resolve at. A pending
 backticked name waits out its window with no finding.
 
-**Links.** A parse stores the Markdown links of the text in the record's `md_links`
+**Links.** Parse version 8 refreshes the stored links of unchanged documents on the
+regular reconciliation pass once the decision links gate is open. During a rolling
+upgrade, a reader of version 7 accepts a version 8 record. A write at version 7
+can still leave a false link until that pass. No migration is needed.
+
+A parse stores the Markdown links of the text in the record's `md_links`
 (`md_links.links`): inline and reference links outside fenced code, HTML blocks (the line
-that opens one included), code spans, comments and the passages the original hid
-([hidden text](#hidden-text)), at most 500, each with its section
-key, line, target as written and one or two addresses; a text with more sets
+that opens one included), code spans and comments (over the lines of one paragraph too)
+and the passages the original hid ([hidden text](#hidden-text)), at most 500, each with
+its section key, line, target as written and one or two addresses; a text with more sets
 `md_links_cut`. A link's key is its ordinal in `md_links`, its place in the text, so the
 same link twice on a line is two places and a long target never lengthens a cursor. A
 repository document's relative link to a Markdown file is the file's document address
@@ -1886,10 +1893,12 @@ is scanned off the event loop.
 Under the Postgres authority a hit row is scanned only when its source's head serves the
 revision the text read holds (`serving.serves_document`): a deleted head serves nothing,
 and a head of a newer revision no older row. A row dropped so still moves the call's
-position but is not counted in `scanned_documents`. Grep reads the namespaces' own
-documents, as a folder does: withheld copies are left out in SQL, and the copies of a
-source that admits each reader separately are not read, since only the checked mirror
-leg, which pages by time with each reader's proofs, reaches them.
+position but is not counted in `scanned_documents`. A page that checked no text against
+a head reads one row of the org's heads in its place (`pg_documents.heads_answer`), so a
+grep answers 503 `POSTGRES_UNAVAILABLE` while Postgres is down, whatever it found. Grep
+reads the namespaces' own documents, as a folder does: withheld copies are left out in SQL,
+and the copies of a source that admits each reader separately are not read, since only the
+checked mirror leg, which pages by time with each reader's proofs, reaches them.
 
 ## Hidden text
 
@@ -2129,8 +2138,11 @@ the row), the marks (`marks_read.marks_for`, then `served`) and the repository's
 state. Each ClickHouse read of the page binds a form field's worth of addresses a
 statement, so a page of 2,000 documents (about 140 KB of addresses) takes a few. A
 candidate whose document is not read is dropped, so a deleted document's leftover anchors
-stay invisible; `total` counts what passed. A row knows its section's key, so its code
-state reads the marks and tracking anchors of that key, its empty-bodied ancestors' and
+stay invisible; `total` counts what passed. Under the Postgres authority a lookup with no
+candidate reads one row of the org's heads beside the check state
+(`pg_documents.heads_answer`), so it answers 503 `POSTGRES_UNAVAILABLE` while Postgres is
+down, as a page does. A row knows its section's key, so its code state reads the marks
+and tracking anchors of that key, its empty-bodied ancestors' and
 the document level's (`marks_read.section_view_by_key`), never a sibling's on the same
 heading path, and the document level reads only its own, not the preamble's. Its mark is
 the section's code mark (the document level's code mark, else its source mark; the
@@ -2221,7 +2233,9 @@ and its token estimate is taken over the whole.
 document's open marks with a page read of its own (`_document_marks`), run beside the
 section text and the anchored symbols, and prints each under
 `Marked sections in <path> (Loom):`, with the lines the plugin chooses among once it
-compares the checkout's copy (`mark_notes.checkout_lines`).
+compares the checkout's copy (`mark_notes.checkout_lines`). That page read checks the
+document's Postgres head under that authority, so the lookup of a Markdown file with no
+candidate reads no `heads_answer` of its own: the part reads the heads once.
 
 **Anchored symbols.** The symbol anchors and the cited names of the file anchors on the
 path resolve on the code index from the file's own definitions
@@ -2504,11 +2518,9 @@ closed on any error. Closed, a parse writes version 6 (`anchor_grammar.parse_ver
 with no new pair, each entry `not_linked_yet`, and adds no edge; an undeclared edge still
 ends and a dropped part still closes, so a version-6 record never sits beside an edge its
 text no longer names. A version-6 record whose frontmatter cannot be read keeps the pairs
-of the record before it, so they still name its live edges when the gate opens and the
-record reads current. Open, a version-6 record whose frontmatter names decisions
-(`anchor_grammar.names_decisions`: a `decisions` property, a skipped one or a
-`decisions` link warning) is behind its text (`anchor_grammar.parse_current`), and every
-other version-6 record stays current. The reconcile queues one `decisions_behind` focus
+of the record before it so they still name its live edges. Once the gate opens, the
+regular pass refreshes records written before version 8, including records whose
+frontmatter names no decisions. The reconcile queues one `decisions_behind` focus
 item per org (`anchor_reconcile._queue_decisions_behind`, on the org's first turn that
 reads the gate open, and again after a page of the org reads it closed), served before
 the org's rest, so a resting org links them within a pass. In place of a second item, a
@@ -2519,7 +2531,7 @@ while the gate reads closed. The item pages those records with
 `document_parses.decisions_behind_page`, which names `org` and `parse_version` in an
 explicit `PREWHERE`, since ClickHouse moves no condition of a `FINAL` read there; a key it
 returns from an older version is read again by `needs`.
-Once every such record is version 7, an item costs one scan of the org's prefix of
+Once every such record is at least version 7, an item costs one scan of the org's prefix of
 `document_parses` before its short page ends it.
 
 **Confirm.** A confirm entry with `seen_decision` (or a `mark_id` of a decision mark) is

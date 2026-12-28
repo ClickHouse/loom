@@ -126,7 +126,7 @@ from server.core.ch import decision_reads, query_step_tag, set_query_tag
 from server.core.error_summary import error_summary
 from server.core.hashing import sha256_text
 from server.core.logging_config import log_value
-from server.core.vectors.index import budget, build, ivf, methods
+from server.core.vectors.index import budget, build, ivf, methods, vector_centroids
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import IndexState
@@ -134,8 +134,8 @@ from server.embedding import get_embedder
 from server.knowledge.app import ivf_routers
 from server.knowledge.domain import vector_copy
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from server.knowledge.store import vector_centroids, vector_recentre
 from server.knowledge.store import vector_copy as copy_repo
+from server.knowledge.store import vector_recentre
 from server.settings import settings
 from server.workers import pass_context
 
@@ -166,9 +166,10 @@ SERVE_WAIT_SECONDS: Final = 30.0
 # How often a clustered namespace's clusters are counted.
 # not a setting: it paces a background count, and bounds no resource
 MAINTENANCE_INTERVAL_SECONDS: Final = 3_600
-# The end of the worker's pass kept for the upkeep: the `ivf` builds, which run before
-# it, stop this long before the pass's budget (`vector_ivf_build.Pass.spent`), so a
-# build under way never leaves a split waiting.
+# The end of the worker's pass kept for the upkeep: the method-move checks
+# (`vector_method_move`) and the `ivf` builds, which run before it, stop this long before
+# the pass's budget ends (`upkeep_deadline`), so a check or a build under way never
+# leaves a split waiting.
 # not a setting: a share of the pass's own budget
 UPKEEP_SECONDS: Final = 20.0
 # not a setting: clusters split in one generation, which bounds a split's statements
@@ -188,6 +189,12 @@ COUNTED_AT: Final = "counted_at"
 FRESH_ROWS: Final = "fresh_rows"
 OVERSIZED: Final = "oversized"
 SWITCHED_AT: Final = "switched_at"
+
+
+def upkeep_deadline(started: float) -> float:
+    """When the turns of a worker's pass begun at `started` (`time.monotonic()`) that run
+    before the upkeep stop, leaving it the end of the pass's budget (`UPKEEP_SECONDS`)."""
+    return started + build.PASS_BUDGET_SECONDS - UPKEEP_SECONDS
 
 
 def lease_name(org: str, namespace: str) -> str:
@@ -933,20 +940,24 @@ class _Pass:
         return self.slots.get((org, namespace, slot)) or {}
 
 
-# The rows a turn reads: the namespace's serving generation and its upkeep's.
-_TURN_SLOTS: Final = [methods.GENERATION_SLOT, methods.MAINTENANCE_SLOT]
+# The rows a turn reads: the namespace's serving generation, its upkeep's, and the
+# clusters build of a namespace whose graph is asked for.
+_TURN_SLOTS: Final = [methods.GENERATION_SLOT, methods.MAINTENANCE_SLOT, methods.CLUSTERS_SLOT]
 
 
 def settled(state: IndexState, slots: Callable[[str], Mapping[str, Any]]) -> bool:
     """Whether a namespace's clusters are its upkeep's to change: its method is `ivf`
-    with a build that is ready or failed, or `hnsw`, or its move away from `ivf` keeps
-    them serving (`_kept_by_move`), and it has a serving generation. A build under way
-    owns them."""
+    with a build that is ready or failed, or its graph is asked for
+    (`IndexState.asks_graph`) with no clusters build under way on its `clusters` row
+    (`vector_ivf_build`), or its move away from `ivf` keeps them serving
+    (`_kept_by_move`), and it has a serving generation. A build under way owns them."""
     if not methods.generation_of(str(slots(methods.GENERATION_SLOT).get("value") or "")):
         return False
     if state.method == vi.IVF:
         return state.build in (vi.READY, vi.FAILED)
-    return state.method == vi.HNSW or _kept_by_move(state)
+    if state.asks_graph():
+        return not budget.clusters_in_flight(str(slots(methods.CLUSTERS_SLOT).get("value") or ""))
+    return _kept_by_move(state)
 
 
 def _kept_by_move(state: IndexState) -> bool:
@@ -967,17 +978,16 @@ def _due(p: _Pass, org: str, namespace: str) -> bool:
 
 
 async def run_once(after: build.AfterPass) -> dict[str, int]:
-    """One pass over every clustered namespace, after the `ivf` builds and the copy
-    count over the same state read and the same orgs that take work
-    (`build.AfterPass`), inside the worker's pass budget: each split under way goes on,
-    whatever the state of its build or the namespace's method (one moved off `ivf` and
-    `hnsw` would keep its copies under both ids), and each settled namespace due a count,
-    one whose move away from `ivf` keeps its clusters serving among them (`settled`),
-    has its recorded clusters re-centred, then is counted, its rows of no cluster
-    assigned and its oversized clusters split. A namespace whose lease another holder
-    keeps waits for the next pass. The largest fresh tier of the settled namespaces goes
-    to `loom.vector_ivf.fresh_rows`. Its outcomes are named `maintenance.<outcome>`; with
-    no namespace it reads nothing."""
+    """One pass over every clustered namespace, after the `ivf` builds over the same
+    state read and the same orgs that take work (`build.AfterPass`), inside the worker's
+    pass budget: each split under way goes on, whatever the state of its build or the
+    namespace's method (one moved off `ivf` and `hnsw` would keep its copies under both
+    ids), and each settled namespace due a count, one whose move away from `ivf` keeps
+    its clusters serving among them (`settled`), has its recorded clusters re-centred,
+    then is counted, its rows of no cluster assigned and its oversized clusters split. A
+    namespace whose lease another holder keeps waits for the next pass. The largest fresh
+    tier of the settled namespaces goes to `loom.vector_ivf.fresh_rows`. Its outcomes are
+    named `maintenance.<outcome>`; with no namespace it reads nothing."""
     if not after.states or after.refused is None or budget.switched_off():
         return {}
     set_query_tag(QUERY_TAG)
@@ -990,7 +1000,8 @@ async def run_once(after: build.AfterPass) -> dict[str, int]:
     asked = [
         s
         for s in after.states
-        if s.method in (vi.IVF, vi.HNSW)
+        if s.method == vi.IVF
+        or s.asks_graph()
         or _kept_by_move(s)
         or p.row(s.org, s.namespace, methods.MAINTENANCE_SLOT).get("value") == SPLIT
     ]

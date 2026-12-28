@@ -123,20 +123,23 @@ def test_the_stored_answer_of_a_call_by_id_records_the_namespace_its_handler_not
 
 
 @pytest.mark.parametrize(
-    ("name", "unknown", "stored"),
+    ("name", "dry_run", "unknown", "stored"),
     [
-        ("memory.search", False, True),
-        ("memory.search", True, False),
-        ("memory.set", True, True),
+        ("memory.search", False, False, True),
+        ("memory.search", False, True, False),
+        ("memory.set", False, True, True),
+        ("memory.set", True, False, True),
+        ("memory.set", True, True, False),
     ],
 )
 def test_a_read_that_served_an_item_of_an_unread_namespace_stores_no_answer(
-    writes: SimpleNamespace, name: str, unknown: bool, stored: bool
+    writes: SimpleNamespace, name: str, dry_run: bool, unknown: bool, stored: bool
 ) -> None:
     """Fails when the answer of a read whose served namespaces were not all read is
-    stored: a resend's replay would record the namespaces it keeps as all its call read,
-    under the resend's run, with no marker that the run's record is short. Or when a
-    write's answer is not stored then: its resend would apply the write again."""
+    stored, a write's dry run included: a resend's replay would record the namespaces it
+    keeps as all its call read, under the resend's run, with no marker that the run's
+    record is short. Or when a write's answer is not stored then: its resend would apply
+    the write again."""
 
     async def _served() -> None:
         request_work.begin()
@@ -152,7 +155,7 @@ def test_a_read_that_served_an_item_of_an_unread_namespace_stores_no_answer(
             namespace="team",
             agent="a",
             actor="human:x",
-            input_obj=SimpleNamespace(model_dump=lambda mode: {"org": "o"}),
+            input_obj=SimpleNamespace(model_dump=lambda mode: {"org": "o"}, dry_run=dry_run),
             elapsed_ms=1,
             response_body={"ok": True},
             idem=(idempotency.Scope(key="k", org="o", subject="x"), "h"),

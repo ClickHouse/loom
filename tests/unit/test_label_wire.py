@@ -23,6 +23,7 @@ from server.memory.domain.labels import Refusal
 from server.operations.applied_fields import APPLIED_FIELDS
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport.mcp_refusals import refusal_body
+from tests.unit.test_label_derivation_census import IN_NAMESPACE
 
 MIRROR = "acl-0123456789abcdef01234567"
 
@@ -73,8 +74,17 @@ def test_only_an_unread_record_is_retryable() -> None:
     lost = DerivationPendingError("m", run_incomplete=True)
     assert lost.headers() is None
     assert (lost.extra["retryable"], lost.extra["category"]) == (False, "configuration")
-    # The hint served beside the message gives the message's own advice.
-    assert labels.RUN_INCOMPLETE_TEXT.endswith(lost.to_detail()["next_step"])
+    # The hint served beside the message gives the message's own advice. A person's write
+    # held by the namespace reads its run's chain lost is not held by the MCP session's
+    # run, so that message leaves the new MCP session out of the advice the hint begins.
+    step = lost.to_detail()["next_step"]
+    assert labels.RUN_ITEMS_LOST_TEXT.endswith(step)
+    run_only = labels.RUN_INCOMPLETE_TEXT.split("nothing was stored. ")[1]
+    assert step.startswith(run_only.removesuffix(".")) and "MCP" not in run_only
+    # A writer identity's hold passes, from any run, once its reads leave the window.
+    held = DerivationPendingError("m", held_s=90)
+    assert held.headers() == {"Retry-After": "90"} and "retryable" not in held.to_detail()
+    assert held.to_detail()["next_step"].startswith("Retry after 90 seconds")
     unread = RunLabelUnavailableError("m", cause="label_state")
     assert unread.headers() == {"Retry-After": "5"}
     assert (unread.extra["reason"], unread.extra["cause"]) == (
@@ -178,6 +188,7 @@ def test_the_ops_that_take_label_fields_compute_the_label() -> None:
         "working_memory.append": "handle_working_memory_append_op",
         "working_memory.replace": "handle_working_memory_replace_op",
         "knowledge.source.worker.put": "handle_knowledge_source_worker_put",
+        "memory.record.write": "handle_memory_record_write_op",
     }
     per_entry = {
         op.name
@@ -194,7 +205,8 @@ def test_the_ops_that_take_label_fields_compute_the_label() -> None:
         "knowledge.source.worker.put_batch",
     }
     marked = {op.name for op in OPERATIONS_BY_NAME.values() if op.stores_content or op.ingest}
-    assert set(labelled) | per_entry == marked
+    # An op that stores its row in the namespace itself computes the label unmarked.
+    assert set(labelled) | per_entry == marked | set(IN_NAMESPACE)
 
 
 _ENTRY_LABELS = ("derived_from", "derived_from_complete", "derived_from_run", "labels")

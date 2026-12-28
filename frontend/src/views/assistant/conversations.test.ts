@@ -286,6 +286,27 @@ describe("stored conversations", () => {
     }
   });
 
+  it("reads a turn's stored change histories back as an answer's, and drops one that is malformed", () => {
+    const versions = [
+      { citation: 2, line: "Version 1, superseded: the first line" },
+      { citation: 1, line: "Version 2, current: the second line" },
+    ];
+    saveConversation(
+      conv("c1", [
+        { ...turn(0), decisionHistory: [{ versions }, { versions: [{ citation: 0, line: "x" }] }] },
+        { ...turn(1), decisionHistory: "x" } as unknown as Turn,
+        { ...turn(2), decisionHistory: [{ versions: [{ citation: "1", line: 3 }] }] } as unknown as Turn,
+      ]),
+    );
+    const back = readConversation("c1", alice)?.turns ?? [];
+    expect(back.map((t) => t.id)).toEqual(["t0", "t1", "t2"]);
+    expect(back[0].decisionHistory).toEqual([{ versions }]);
+    for (const t of back.slice(1)) {
+      expect(t).not.toHaveProperty("decisionHistory");
+      expect(t.answer).toBe(`a${t.id.slice(1)}`);
+    }
+  });
+
   it("keeps a turn saved mid-stream as it is when asked to, for a save to write it back", () => {
     saveConversation(conv("c1", [turn(0), { ...turn(1, "answering"), at: Date.now() }]));
     expect(readConversation("c1", alice, { answering: "kept" })?.turns[1].state).toBe("answering");

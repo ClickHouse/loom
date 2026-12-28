@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -360,10 +361,15 @@ def heeded(run: Any, op: str, got: dict[str, Any]) -> dict[str, Any]:
     """The answer of a search whose every field the server read. One that names a field
     the search sent in `ignored_args` stops the stage `unavailable`: the server did not
     make the search the case asks for."""
-    ignored = sorted(set(got.get("ignored_args") or []) & set(NEEDS[op]))
+    unheeded(run, op, got.get("ignored_args") or [])
+    return got
+
+
+def unheeded(run: Any, op: str, names: Iterable[str]) -> None:
+    """Stop the stage `unavailable` when `names` holds a field the search of `op` needs."""
+    ignored = sorted(set(names) & set(NEEDS[op]))
     if ignored:
         raise run.Stop("unavailable", f"{op}: the server ignored {', '.join(ignored)}")
-    return got
 
 
 async def searched(run: Any, case: dict[str, Any], want: str) -> dict[str, Any]:
@@ -381,6 +387,9 @@ async def searched(run: Any, case: dict[str, Any], want: str) -> dict[str, Any]:
     async def read() -> dict[str, Any]:
         first = heeded(run, SEARCH, (await run.search(question)).data)
         answer = await run.send(READER, ACROSS, query=question, **ACROSS_FIELDS)
+        # The SDK raises when the server names a field `search.query` sent as not
+        # applied: that search stops the stage `unavailable` too, not `failed`.
+        unheeded(run, ACROSS, answer.not_applied)
         second = heeded(run, ACROSS, run.accepted(answer, f"{ACROSS} as {READER}"))
         return {SEARCH: first, ACROSS: second}
 

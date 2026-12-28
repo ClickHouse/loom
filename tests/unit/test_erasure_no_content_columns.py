@@ -75,6 +75,10 @@ _REVIEWED: dict[str, dict[str, str]] = {
         "body": "context.pack's advice as JSON: counts, shares, flags and the server's own "
         "codes and texts (`namespace_health._compute`, `mentor._compute`)"
     },
+    "loom.scoped_advice": {
+        "body": "an agent's mentor read as JSON: counts, shares, flags and the server's own "
+        "codes and texts (`mentor._compute`)"
+    },
     "loom.security_canaries": {
         "detail": "a status code and a bounded refusal code (`security_canary.detail`), or a "
         "fixed word for why a check did not run, naming a canary namespace found taken"

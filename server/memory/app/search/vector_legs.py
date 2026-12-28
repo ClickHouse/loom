@@ -187,7 +187,7 @@ async def _run_vector_legs(
     # relevance floor. No visibility- or ownership-based reordering
     # (public-first if that's what the token says).
     if (
-        ctx.namespace_order_authoritative
+        ctx.namespace_order == "token"
         and input.namespace_scope == "all_mine"
         and len(ctx.namespaces) > 1
     ):
@@ -208,11 +208,14 @@ async def _run_vector_legs(
             results_per_ns = list(results_per_ns) + list(tier)
             if best_similarity(tier) >= TIER_HIT_THRESHOLD:
                 break
+        # The memory leg names the namespaces this loop ended before (`Looked.tier_stopped`).
+        ctx.looked.token_tiers = True
     else:
         # ---- unscoped path (no scoped-token order): visibility-based private-first
         # fallback, else a flat concurrent fan-out. Visibility is TTL-cached, so a
         # multi-namespace search does not pay a `loom.namespaces FINAL` round trip.
-        fan_out = input.namespace_scope == "all_mine"
+        # A list the caller selected is an instruction to search each name.
+        fan_out = input.namespace_scope == "all_mine" and ctx.namespace_order == "directory"
         results_per_ns = await search_private_first(
             input.namespace,
             list(ctx.namespaces),
@@ -335,7 +338,7 @@ def _stamp_row_fields[HitT](leg_hit: Any, wire_hit: HitT) -> HitT:
         _stamp_row_tags(wire_hit, getattr(leg_hit, "tags", None))
     if (identity := getattr(leg_hit, "identity", None)) is not None:
         wire_hit._row_identity = identity  # type: ignore[attr-defined]
-    if entities := getattr(leg_hit, "entities", None):
+    if (entities := getattr(leg_hit, "entities", None)) is not None:
         wire_hit._row_entities = tuple(entities)  # type: ignore[attr-defined]
     if stored := getattr(leg_hit, "row_namespace", ""):
         wire_hit._row_namespace = stored  # type: ignore[attr-defined]
@@ -349,6 +352,8 @@ def _stamp_row_fields[HitT](leg_hit: Any, wire_hit: HitT) -> HitT:
         wire_hit._record_parent = parent  # type: ignore[attr-defined]
     if "folded_from_chunk" in (getattr(leg_hit, "score_components", None) or {}):
         wire_hit._chunk_typed = True  # type: ignore[attr-defined]
+        if kind := getattr(leg_hit, "chunk_parent_type", ""):
+            wire_hit._row_fact = (kind, leg_hit.status, leg_hit.source_class, leg_hit.verified)  # type: ignore[attr-defined]
     if (repeats := getattr(leg_hit, "repeats_unattested_external", None)) is not None:
         wire_hit._repeats_unattested_external = repeats  # type: ignore[attr-defined]
     return wire_hit

@@ -269,9 +269,7 @@ def test_arm_summary_pairs_items_and_reports_the_bootstrap_delta() -> None:
     for i in range(12):
         rows.append(_arm_row(f"q{i}", "excerpt", "CORRECT" if i < 6 else "WRONG"))
         rows.append(_arm_row(f"q{i}", "raw", "CORRECT" if i < 10 else "WRONG", deep=True))
-    judge = JudgeContext(
-        fingerprint="jf1:" + "a" * 32, judge_models=("j",), snapshot=None, gold="person_verified"
-    )
+    judge = JudgeContext(fingerprint="jf1:" + "a" * 32, snapshot=None, gold="person_verified")
     summary = arm_summary(rows, judges={"raw": judge}, seed=1)
     assert [r["arm"] for r in summary] == ["excerpt", "raw"]
     assert summary[0]["judge"] == "6/12 (50.0%)" and summary[0]["delta"] == ""

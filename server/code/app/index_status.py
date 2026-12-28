@@ -37,7 +37,7 @@ from server.code.api.models_status import (
     CodeTierHealth,
     CodeWorkerStatus,
 )
-from server.code.app import groups, pr_decisions_state
+from server.code.app import groups, pr_decisions_state, repo_settings
 from server.code.app.common import require_code_intel, resolve_code_identity
 from server.code.app.index.ingest_stats import shown_index_error
 from server.code.app.spans import set_code_span_attributes
@@ -264,7 +264,17 @@ def published_status_snapshot(state: IndexState | None) -> CodeIndexStatusOutput
 # would grow on every publish and make every point read of `code_index_state` a 2 MB read
 # (the table is one granule). The slim row is a few KB.
 _SNAPSHOT_EXCLUDE = frozenset(
-    {"ops", "request_fields", "op_maturity", "op_reach", "op_toolsets", "files", "lang", "workers"}
+    {
+        "ops",
+        "request_fields",
+        "op_maturity",
+        "op_reach",
+        "op_toolsets",
+        "files",
+        "lang",
+        "workers",
+        "settings",
+    }
 )
 _SNAPSHOT_STATE_VALUE_MAX = 1024
 # The state keys a listing row reads (`indexed_at` from git_head, the bootstrap stage, the
@@ -696,15 +706,16 @@ async def _calibration_warnings(org: str, namespace: str) -> list[str]:
 
 
 def _unselected_tier_note(tool: str, producer: str, cfg: RepoConfig) -> str:
-    """A detected tier the entry's named producer leaves out, and how to select it: a
-    repository added from the dashboard has no `scip_extra_producers` to set."""
+    """A detected tier the entry's named producer leaves out, and how to select it: the
+    tiers of a repository added from the dashboard are set when it is added."""
     note = f"{tool} is detected for this tree but not selected"
     if cfg.source == "config":
         return f"{note}; adding {producer} to scip_extra_producers selects it."
     return (
         f"{note}; a repository added from the dashboard keeps the compiler producer it was "
         f"added with ({cfg.scip_producer}). Selecting the tree's tiers means removing the "
-        "repository, which purges its index, and adding it again with no producer."
+        "repository, which purges its index, and adding it again with no producer, or with "
+        f"{producer} in scip_extra_producers."
     )
 
 
@@ -722,18 +733,40 @@ def _moved_extractor(state: IndexState) -> list[str]:
 
 def _rechunk_paused(state: IndexState) -> str:
     """The extractor re-chunk owes this entry files at a moved stamp and waits while a
-    dependents step is owed (`ingest_pass._maybe_rechunk`): say so, with how far the step's
-    checkpoint has got when it has one. '' when the re-chunk is not waiting."""
-    from server.code.app.index.dependents import checkpoint_progress, owed_in
+    dependents step is owed (`ingest_pass._maybe_rechunk`): say so. '' when the re-chunk is
+    not waiting."""
+    from server.code.app.index.dependents import owed_in
 
     if not (settings.code_extractor_rechunk_enabled and owed_in(state) and _moved_extractor(state)):
         return ""
-    progress = checkpoint_progress(state)
-    got = f" ({progress[0]} of {progress[1]} lookups saved)" if progress else ""
     return (
-        f"The extractor re-chunk is paused behind the owed dependents step{got}: files keep "
-        "the previous extractor's rows until the step completes, and the re-chunk then goes "
-        "on from where it stopped."
+        "The extractor re-chunk is paused behind the owed dependents step: files keep the "
+        "previous extractor's rows until the step completes, and the re-chunk then goes on "
+        "from where it stopped."
+    )
+
+
+def _rederiving(state: IndexState) -> str:
+    """A lap re-derives every file's links (`dependents.Lap`): say so, with where it is.
+    '' when none runs."""
+    from server.code.app.index.dependents import lap_in
+
+    lap = lap_in(state)
+    if lap is None:
+        return ""
+    read = f" and read up to {lap.after}" if lap.after else ""
+    if lap.wrapped:
+        at, end = f"has started again from the first path{read}", f", and ends at {lap.until}"
+    else:
+        at = f"has read up to {lap.after}" if lap.after else "has read no path yet"
+        end = " and reads on to the last path"
+        if lap.until:
+            end += f", then from the first path to {lap.until}"
+    return (
+        f"Every file's links are being re-derived at the head, since a dependents step at "
+        f"{lap.head[:12]} had more lookups than their record holds: the lap {at}{end}. The "
+        "drain moves it on every pass, a page of live paths at a time, in turn with saved "
+        "lookups."
     )
 
 
@@ -782,10 +815,13 @@ async def _index_quality(
     ingest = tier_health.from_state(state).get("ingest")
     if ingest is not None and ingest.failing and ingest.kind == "dependents_backlog":
         warnings.append(
-            "The dependents repair queue is full: new commits wait until the drain frees "
-            "room, a first index runs its slice again each pass until then, and the fast "
-            "index falls behind its mirror meanwhile."
+            "A dependents step of the previous version found the repair queue full, so new "
+            "commits wait for it to run again. A worker of this version completes the step, "
+            "as a lap that re-derives every file's links when its lookups do not fit, and "
+            "the wait then ends."
         )
+    if rederiving := _rederiving(state):
+        warnings.append(rederiving)
     if paused := _rechunk_paused(state):
         warnings.append(paused)
     if not git_head:
@@ -1019,6 +1055,10 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
         # per call, from the settings now and this call's head: the status is cached
         has_head = bool(state_value(state, "git_head") or st.git_head)
         st.event_coverage = coverage_for(entry, coverage_cause(entry, has_head=has_head))
+    brief = input.brief if input.brief is not None else bool(input.commit)
+    if entry is not None and not brief:
+        # per call: which namespaces it names depends on the caller
+        st.settings = await repo_settings.shown_settings(entry)
     try:
         st.groups = await groups.holding(org, ns)
     except Exception as e:  # noqa: BLE001 — a group read must not fail the status
@@ -1046,7 +1086,6 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
             unfinished=unfinished,
         )
         st.commit_coverage = CodeCommitCoverage(**cov)
-    brief = input.brief if input.brief is not None else bool(input.commit)
     if brief:
         # What a poller needs; the `state` map is most of a whole status.
         st.state, st.workers, st.counts = {}, {}, {}

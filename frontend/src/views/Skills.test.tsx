@@ -95,7 +95,7 @@ const MISSING: SkillDetail = {
   files: [],
 };
 
-const absent = () => new ApiError({ status: 404, code: "NOT_FOUND", message: "no such operation" });
+const absent = () => new ApiError({ status: 404, code: "UNKNOWN_OP", message: "no such operation" });
 
 /** Two skills of the caller's namespaces: one served with a draft saved over it, one with
  *  nothing published and no draft the read answered. */

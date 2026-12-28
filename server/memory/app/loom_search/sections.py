@@ -330,6 +330,9 @@ class SectionResult:
     audience_lost: bool | None = None
     # What of its namespaces a section that answered did not read (`searched`).
     looked: Looked = field(default_factory=Looked)
+    # The knowledge hits an open mark ranked lower, by (namespace, source_uri, chunk_idx):
+    # the citation prior keeps their slots.
+    lowered: frozenset[tuple[str, str, int]] = frozenset()
 
 
 class Section(Protocol):
@@ -341,7 +344,8 @@ class Section(Protocol):
 
     async def run(self, plan: SearchPlan) -> SectionResult:
         """The section's answer and its leg: searched, or partly searched with the
-        readable namespaces a limit left unread."""
+        readable namespaces a limit left unread or, on memory, the vector search of the
+        question ended before at a tier."""
         ...
 
 

@@ -33,11 +33,19 @@ from server.knowledge.api.models_knowledge import (
 )
 from server.knowledge.app import writes
 from server.knowledge.domain.document_gate import HeldDocument
+from server.memory.api.models_labels import KeptIn
 from server.memory.app import labels as write_labels
-from server.memory.domain.labels import LabelSet, Pair
+from server.memory.domain.labels import LabelSet, Pair, Resolved
 
 PLAIN = LabelSet((), (), "bot", "service_account")
 R1 = LabelSet(("r1#0",), (), "bot", "service_account")
+KEPT = LabelSet(
+    ("r1#0",),
+    (),
+    "person",
+    "person",
+    resolved=Resolved("kept", person="ana", reason="derived_from_mirror", kept_in=("c", "ana")),
+)
 
 
 class Calls:
@@ -109,7 +117,9 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     monkeypatch.setattr(
         writes.write_labels.WriteContext,
         "current",
-        classmethod(lambda cls, *a: SimpleNamespace(op=SimpleNamespace(name="knowledge.bulk_add"))),
+        classmethod(
+            lambda cls, *a, **kw: SimpleNamespace(op=SimpleNamespace(name="knowledge.bulk_add"))
+        ),
     )
     monkeypatch.setattr(writes.source_claims, "served_documents", served)
     monkeypatch.setattr(writes.source_claims, "document_pair", no_pair)
@@ -178,6 +188,52 @@ async def test_each_entry_is_answered_in_its_place_with_its_label(calls: Calls) 
 
 def _entries(*uris: str, **fields: Any) -> list[dict[str, Any]]:
     return [{"source_uri": u, "content": "# Doc\n\nText.\n", **fields} for u in uris]
+
+
+async def test_an_entry_held_as_a_draft_answers_how_it_is_kept(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an entry kept for its person that review holds as a draft answers no
+    `withheld`, as knowledge.upsert answers it for a draft: the draft has no `written` row,
+    so its outcome is the one row that can say so. A written entry answers it on its
+    `written` row alone."""
+
+    async def kept(*_: Any, **__: Any) -> LabelSet:
+        return KEPT
+
+    async def upsert(body: Any, **_: Any) -> KnowledgeUpsertOutput:
+        drafted = body.source_uri == "drafted.md"
+        return KnowledgeUpsertOutput(
+            doc_id="" if drafted else "d2",
+            chunks_created=0 if drafted else 2,
+            chunks_superseded=0,
+            embedding_model="m",
+            embedding_dim=3,
+            outcome="draft" if drafted else "published",
+            revision=0 if drafted else 1,
+            written=not drafted,
+            draft_id="dr1" if drafted else "",
+        )
+
+    monkeypatch.setattr(writes.write_labels, "label_for_write", kept)
+    monkeypatch.setattr(writes, "handle_knowledge_upsert", upsert)
+    out = await writes.handle_knowledge_bulk_add_op(
+        KnowledgeBulkAddInput(
+            org="acme", namespace="c", entries=_entries("drafted.md", "written.md", labels=["r1"])
+        )
+    )
+    assert out.outcomes is not None
+    drafted, written = out.outcomes
+    assert drafted.withheld is not None
+    assert (drafted.outcome, drafted.withheld.reason, drafted.withheld.kept_in) == (
+        "draft",
+        "derived_from_mirror",
+        KeptIn(namespace="c", user_id="ana"),
+    )
+    assert written.withheld is None
+    [row] = out.written
+    assert row.source_uri == "written.md"
+    assert row.withheld == drafted.withheld
 
 
 async def test_entries_written_alone_prove_their_links(calls: Calls) -> None:

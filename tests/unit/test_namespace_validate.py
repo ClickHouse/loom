@@ -20,6 +20,7 @@ from server.identity.domain import ontology_layers
 from server.memory.app import code_link_reads, event_ref_reads
 from server.operations import toolsets
 from server.transport import mcp_descriptions
+from tests.unit import clickhouse_local
 from tests.unit.event_ref_fakes import marked, repo_entry
 
 _STALE_LINKS = code_link_reads.stale_links  # the real read, before `_no_code_links`
@@ -280,6 +281,42 @@ def test_divergent_status_joins_on_the_full_identity_and_names_the_reconcile() -
     assert f"USING ({nv._IDENT})" in sql and "session_id" in nv._IDENT
 
 
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_unembedded_ages_a_row_from_its_updated_at() -> None:
+    """A key's next value answered `pending` keeps the key's `created_at` and holds a stub
+    with no vector over its old document until its step lands one. The check passes it over;
+    a key whose stub has waited past the grace since its `updated_at` is reported."""
+    hour_ago = "now() - INTERVAL 1 HOUR"
+    memory = (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "version, value, created_at, updated_at) VALUES "
+        f"('o', 'ns', 'a', '-', '-', 'revised', 2, 'v2', {hour_ago}, now()), "
+        f"('o', 'ns', 'a', '-', '-', 'stalled', 1, 'v', {hour_ago}, {hour_ago}), "
+        f"('o', 'ns', 'a', '-', '-', 'embedded', 1, 'v', {hour_ago}, {hour_ago})"
+    )
+    vectors = (
+        "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id, "
+        "memory_key, scope, embedding_model, embedding_dim, created_at, version, "
+        "embed_retry_at) VALUES "
+        f"('o', 'ns', 'a', '-', '-', 'revised', 'private', 'm', 768, {hour_ago}, 1, NULL), "
+        f"('o', 'ns', 'a', '-', '-', 'revised', 'private', 'm', 0, {hour_ago}, 2, "
+        "now64(3) + INTERVAL 10 MINUTE), "
+        f"('o', 'ns', 'a', '-', '-', 'stalled', 'private', 'm', 0, {hour_ago}, 1, NULL), "
+        f"('o', 'ns', 'a', '-', '-', 'embedded', 'private', 'm', 768, {hour_ago}, 1, NULL)"
+    )
+    local = clickhouse_local.LocalCH(
+        clickhouse_local.ddl("memory"),
+        clickhouse_local.ddl_less_vector_codec("memory_embeddings"),
+        memory,
+        vectors,
+    )
+    params: dict[str, Any] = {"org": "o", "lim": 10, "grace": 600, "keys": []}
+    sql = label_scope.fill(nv._CHECKS["unembedded"][2], label_scope.every_row("ns"), params)
+    rows = await local.query_all(sql, params=params)
+    assert [r["memory_key"] for r in rows] == ["stalled"]
+
+
 # ---------------------------------------------------------------------------
 # A report scoped to the keys one session wrote.
 # ---------------------------------------------------------------------------
@@ -481,6 +518,7 @@ async def test_findings_carry_the_contract_and_cite_the_live_revisions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     revision = {
+        "namespace": "ns",
         "memory_key": "k1",
         "id": "00000000-0000-0000-0000-000000000001",
         "version": 7,

@@ -317,7 +317,7 @@ class ObjectReader:
         response = await self._get(ref, deadline)
         try:
             code = await _error_code(response, deadline)
-            if code in _SIGNING_REFUSED and self._renewed():
+            if code in _SIGNING_REFUSED and self._reload_credential():
                 # The file was replaced since the turn read it, as a temporary credential's
                 # is before its token expires: the new one signs the read once more.
                 await response.aclose()
@@ -435,19 +435,19 @@ class ObjectReader:
                 refused.append(host)
         return refused
 
-    def credential_reads(self) -> bool:
-        """Whether the credential file reads, as it does at a turn's first read; what it
-        holds signs the reads after it."""
+    def load_credential(self) -> bool:
+        """Read the credential file, as a turn's first read does, and answer whether it
+        read; what it holds signs the reads after it."""
         try:
             self._credential = read_credential(Path(self._config.credential_file))
         except OSError:
             return False
         return True
 
-    def _renewed(self) -> bool:
-        """Whether the credential file now holds another credential than the one the
-        turn signs with, which signs the turn's reads from then on; False for a file that
-        cannot be read."""
+    def _reload_credential(self) -> bool:
+        """Read the credential file again and, when it now holds another credential than
+        the one the turn signs with, sign the turn's reads with that one from then on;
+        whether it did. False for a file that cannot be read."""
         try:
             credential = read_credential(Path(self._config.credential_file))
         except OSError:

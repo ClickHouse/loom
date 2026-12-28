@@ -2,17 +2,19 @@
 it matched: title, link and dates, the source that wrote it and how far it is graded,
 its lifecycle, where the passage sits, whether it is a discussion and its topic, its
 tags and the start of its text, for a statement its digest and the document sets it read,
-and for a decision its quote, read off every item that holds the cited version
-(`decision_citations`). A field the item lacks is '' or empty, never a guess. Pure: the
-read that completes them is in the app layer (`server.assistant.app.citation_rows`)."""
+for a decision its quote, read off every item that holds the cited version
+(`decision_citations`), and the text a quote of the item is checked against
+(`read_text`). A field the item lacks is '' or empty, never a guess. Pure: the read that
+completes them is in the app layer (`server.assistant.app.citation_rows`)."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from typing import Any, Final, Literal
 
 from server.assistant.domain.decision_citations import decision_fields
-from server.assistant.domain.read_values import as_iso, as_mapping, as_text
+from server.assistant.domain.read_values import as_count, as_iso, as_mapping, as_text
 from server.knowledge.domain import source_fields
 from server.knowledge.domain.discussion import KINDS, discussion_kind
 from server.knowledge.domain.sources import json_object
@@ -23,6 +25,17 @@ CITATION_TAGS_MAX: Final = 20  # not a setting: the wire's bound on a citation's
 SNIPPET_CHARS: Final = 200  # not a setting: the wire's bound on a citation's snippet
 # The item fields that hold its text; the first one set gives the snippet.
 _TEXT_KEYS = ("content", "text", "value", "body")
+# The fields of a result node that hold text a read returned, all of them read for a
+# quote check (`read_text`).
+_READ_TEXT_FIELDS: Final = (
+    "content",
+    "text",
+    "line",
+    "body",
+    "snippet",
+    "excerpt",
+    "content_excerpt",
+)
 
 
 def _tags(value: object) -> list[str]:
@@ -38,11 +51,6 @@ def _texts(value: object) -> list[str]:
 def _discussion(value: object) -> str:
     """A discussion kind the wire knows; '' for anything else."""
     return value if isinstance(value, str) and value in KINDS else ""
-
-
-def _count(value: object) -> int:
-    """A count of zero or more; 0 for anything else."""
-    return value if type(value) is int and value >= 0 else 0
 
 
 def display_fields(
@@ -86,10 +94,11 @@ def display_fields(
         fields["doc_sets"] = _doc_sets(arguments.get("doc_sets"), result.get("doc_sets"))
     if (cited := decision_fields(reads)) is not None:
         # A decision's citation shows its quote's source title, its link at its offset
-        # and, as its modified date, the decision's said time.
+        # and, as its modified date, the decision's said time. No memory read serves a
+        # title of its own.
         fields |= {
             "decision": cited.fields,
-            "title": cited.fields["source_title"] or fields["title"],
+            "title": cited.fields["source_title"],
             "link": cited.link,
             **_dates(cited.fields["said_at"], created),
         }
@@ -129,7 +138,7 @@ def _doc_sets(applied: object, reported: object) -> list[dict[str, Any]]:
                     if since or until
                     else None
                 ),
-                "documents": _count(report.get("documents")),
+                "documents": as_count(report.get("documents")),
                 "truncated": report.get("truncated") is True,
                 "cut": as_text(as_mapping(report.get("cut")).get("reason")),
             }
@@ -165,11 +174,35 @@ def _dates(modified_at: str, created_at: str) -> dict[str, str]:
     return {"date": date, "date_kind": kind, "modified_at": modified_at, "created_at": created_at}
 
 
+def read_text(node: Mapping[str, Any]) -> str:
+    """The text a read returned on one result node: each text field of _READ_TEXT_FIELDS,
+    the `content` of each of its `passages` (an earlier revision's document, whose own
+    `content` is null), and a memory's `value` (a string, else its JSON), joined by
+    newlines."""
+    parts = [v for k in _READ_TEXT_FIELDS if isinstance(v := node.get(k), str)]
+    passages = node.get("passages")
+    if isinstance(passages, list):
+        parts += [
+            text
+            for p in passages
+            if isinstance(p, Mapping) and isinstance(text := p.get("content"), str)
+        ]
+    if "value" in node:
+        value = node["value"]
+        parts.append(
+            value
+            if isinstance(value, str)
+            else json.dumps(value, ensure_ascii=False, sort_keys=True)
+        )
+    return "\n".join(parts)
+
+
 __all__ = [
     "CITATION_TAGS_MAX",
     "SNIPPET_CHARS",
     "DateKind",
     "display_date",
     "display_fields",
+    "read_text",
     "row_fields",
 ]

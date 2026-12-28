@@ -34,21 +34,27 @@ from datetime import UTC, datetime
 from typing import Any, NamedTuple, cast, get_args
 from uuid import UUID
 
-from server.core import org_registry, pg
+from server.core import org_registry, pg, set_ids
 from server.core.errors import ValidationError
 from server.observability import metrics
 from server.tasks.domain.cursors import LAG_SECONDS
 from server.tasks.domain.questions import QUESTION_COLUMNS, question_columns
 from server.tasks.domain.states import TERMINAL, TaskStatus
 from server.tasks.store.rows import (
+    CHECKED_COLUMNS,
+    LINE_SETS_MAX,
+    NONE_LEFT_OUT,
     TASK_FIELDS,
     InboxCountRow,
+    LabelledCountRow,
+    LeftOut,
     OpenCountRow,
     OpenQuestionRow,
     QuestionCountRow,
     TaskRow,
     TaskWaitRow,
     is_uuid,
+    per_item_candidates_pg,
 )
 
 log = logging.getLogger(__name__)
@@ -99,6 +105,12 @@ def _bind(column: str, value: Any) -> Any:
         return _second(value)
     if column == "parent_task_id":
         return None if value in (None, "") else str(value)
+    if column == "item_set_id":
+        return set_ids.pg_int64(int(value or 0))
+    if column == "kept_person":
+        return str(value or "")
+    if column == "readers":
+        return list(value or ())
     return value
 
 
@@ -121,6 +133,10 @@ def _task(record: Mapping[str, Any], questions: Sequence[str] = ()) -> TaskRow:
     for c in ("task_id", "parent_task_id"):
         if row.get(c) is not None:
             row[c] = UUID(str(row[c]))
+    if "item_set_id" in row:
+        row["item_set_id"] = set_ids.u64(int(row["item_set_id"]))
+    if "readers" in row:
+        row["readers"] = list(row["readers"] or ())
     row["is_deleted"] = 0
     return cast(TaskRow, row)
 
@@ -268,7 +284,7 @@ def _project(records: Sequence[Mapping[str, Any]], fields: list[str] | None) -> 
     if not fields:
         return [_task(r) for r in records]
     asked = [c for c in QUESTION_COLUMNS if c in fields]
-    keep = {*fields, "org", "inbox", "task_id", "status", "version"}
+    keep = {*fields, "org", "inbox", "task_id", "status", "version", *CHECKED_COLUMNS}
     return [cast(TaskRow, {k: v for k, v in _task(r, asked).items() if k in keep}) for r in records]
 
 
@@ -325,6 +341,7 @@ async def list_tasks(
     fields: list[str] | None = None,
     newest_first: bool = False,
     for_me: Sequence[str] | None = None,
+    left_out: LeftOut,
 ) -> list[TaskRow]:
     """`repo.list_tasks` under the Postgres authority, over an inbox or a poster.
 
@@ -334,8 +351,8 @@ async def list_tasks(
     tasks_inbox_agent, one arm each, and `from_subject` with an inbox the first alone:
     those cost the poster's tasks in the inbox at most. Without an inbox, `from_subject`
     walks tasks_poster per status; newest first it sorts the poster's tasks of the
-    listed statuses. The other filters (namespace, kinds, owner, `for_me`) are applied in
-    the walk."""
+    listed statuses. The other filters (namespace, kinds, owner, `for_me`, `left_out`)
+    are applied in the walk."""
     wanted = list(statuses) if statuses else list(STATUSES)
     kept = _stored(kinds or [])
     exclude = _stored(exclude_kinds or [])
@@ -345,6 +362,8 @@ async def list_tasks(
         return []  # no stored task holds such text
     args = _Args(org)
     walk = _walk_filters(args, namespace, kept, exclude, owner, for_me)
+    if candidates := per_item_candidates_pg(left_out, args.values):
+        walk.append(candidates)
     lim = args.add(int(limit))
     order = "created_at DESC, task_id" if newest_first else "priority, created_at, task_id"
     outer = (
@@ -469,6 +488,93 @@ def _inbox_count(group: Mapping[str, Any], for_me: int, n: int, oldest: datetime
     )
 
 
+async def labelled_counts(
+    org: str,
+    *,
+    namespace: str | None = None,
+    inbox: str | None = None,
+    me: Sequence[str] = (),
+    readers: Sequence[str] | None = None,
+    per_set: bool = True,
+) -> list[LabelledCountRow]:
+    """`repo.labelled_counts` under the Postgres authority, through tasks_per_item, its
+    item set aliased `set_id` as there: a row with readers carries items too, so the
+    partial index holds it."""
+    if pg.unstorable((org, namespace, inbox)):
+        return []
+    args = _Args(org)
+    where = ["org = $1", "item_set_id <> 0"]
+    hidden = "false"
+    if readers is None:
+        where.append("kept_person = ''")
+    else:
+        mine_read = args.add(_stored(readers))
+        hidden = f"(cardinality(readers) > 0 AND NOT readers && {mine_read}::text[])"
+        where.append(f"((kept_person = '' AND cardinality(readers) = 0) OR {hidden})")
+    if inbox:
+        where.append(f"inbox = {args.add(inbox)}")
+    if namespace:
+        where.append(f"namespace = {args.add(namespace)}")
+    mine = args.add(_stored(me))
+    by_set, limit = "0::bigint", ""
+    if per_set:
+        by_set = f"CASE WHEN {hidden} THEN 0 ELSE item_set_id END"
+        limit = f" LIMIT {args.add(LINE_SETS_MAX + 1)}"
+    rows = await pg.fetch(
+        "SELECT inbox, status, blocked_on, (kind <> 'question' OR status <> 'blocked' "
+        f"OR q_addressed_to = '' OR q_addressed_to = ANY({mine}::text[])) AS for_me, "
+        f"{by_set} AS set_id, {hidden} AS hidden, count(*) AS n FROM loom.tasks "
+        f"WHERE {' AND '.join(where)} GROUP BY 1, 2, 3, 4, 5, 6{limit}",
+        *args.values,
+    )
+    return [
+        LabelledCountRow(
+            inbox=str(r["inbox"]),
+            status=str(r["status"]),
+            blocked_on=str(r["blocked_on"]),
+            for_me=int(bool(r["for_me"])),
+            item_set_id=set_ids.u64(int(r["set_id"])),
+            hidden=int(bool(r["hidden"])),
+            n=int(r["n"]),
+        )
+        for r in rows
+    ]
+
+
+async def todo_line_sets(org: str, inbox: str) -> list[int]:
+    """The item sets of the inbox's todo tasks whose line is labelled, at most
+    `LINE_SETS_MAX` + 1, through tasks_per_item: a pull leaves out those its
+    caller's check refuses."""
+    if pg.unstorable((org, inbox)):
+        return []
+    rows = await pg.fetch(
+        "SELECT DISTINCT item_set_id FROM loom.tasks WHERE org = $1 AND inbox = $2 "
+        "AND status = 'todo' AND item_set_id <> 0 AND kept_person = '' LIMIT $3",
+        org,
+        inbox,
+        LINE_SETS_MAX + 1,
+    )
+    return [set_ids.u64(int(r["item_set_id"])) for r in rows]
+
+
+async def task_line_sets(org: str, pairs: Sequence[tuple[str, str]]) -> dict[str, int]:
+    """`repo.task_line_sets` in one statement over the primary key: the item set of each
+    task of the `(inbox, task_id)` pairs, ids canonical, whose line is labelled."""
+    kept = [(inbox, tid) for inbox, tid in pairs if not pg.unstorable(inbox)]
+    if pg.unstorable(org) or not kept:
+        return {}
+    rows = await pg.fetch(
+        "SELECT task_id::text AS tid, item_set_id FROM loom.tasks "
+        "WHERE org = $1 AND (inbox, task_id) IN "
+        "(SELECT * FROM unnest($2::text[], $3::uuid[])) "
+        "AND item_set_id <> 0 AND kept_person = ''",
+        org,
+        [inbox for inbox, _ in kept],
+        [tid for _, tid in kept],
+    )
+    return {str(r["tid"]): set_ids.u64(int(r["item_set_id"])) for r in rows}
+
+
 async def triage_waiting(org: str, inbox: str) -> int:
     """The inbox's tasks in triage, for an empty pull's note."""
     if pg.unstorable((org, inbox)):
@@ -519,6 +625,9 @@ _PULL = (
     "AND (not_before IS NULL OR not_before <= now()) "
     "AND ($7::text[] IS NULL OR kind = ANY($7::text[])) "
     "AND ($8::text[] IS NULL OR kind <> ALL($8::text[])) "
+    "AND ($9::bigint[] IS NULL OR item_set_id = 0 OR kept_person <> '' "
+    "OR item_set_id = ANY($9::bigint[])) "
+    "AND ($10::text[] IS NULL OR cardinality(readers) = 0 OR readers && $10::text[]) "
     "ORDER BY priority, created_at, task_id LIMIT $6 FOR UPDATE SKIP LOCKED) "
     f"UPDATE loom.tasks t SET {_CLAIMED} FROM c "
     f"WHERE t.org = c.org AND t.task_id = c.task_id AND t.status = 'todo' {_RETURNING}"
@@ -583,9 +692,14 @@ async def pull(
     actor: str,
     kinds: list[str] | None = None,
     exclude_kinds: list[str] | None = None,
+    admitted: Sequence[int] | None,
+    readers: Sequence[str] | None,
 ) -> list[TaskRow]:
     """Claim up to `limit` todo tasks of the inbox in one statement, by priority and age,
-    skipping the rows other pulls hold; the claimed rows in that order."""
+    skipping the rows other pulls hold, every labelled line whose item set is not one of
+    `admitted` (`per_item.pull_admitted`; None claims every line) and every row whose
+    readers name none of `readers` (`per_item.identities`; None reads every row's); the
+    claimed rows in that order."""
     pg.refuse_unstorable({"owner": owner, "last_actor": actor})
     wanted = [k for k in kinds or [] if not pg.unstorable(k)]
     if (kinds and not wanted) or pg.unstorable((org, inbox)):
@@ -601,6 +715,8 @@ async def pull(
         int(limit),
         wanted or None,
         exclude or None,
+        None if admitted is None else [set_ids.pg_int64(i) for i in admitted],
+        None if readers is None else _stored(readers),
     )
     return sorted(rows, key=lambda r: (r["priority"], r["created_at"], str(r["task_id"])))
 
@@ -885,7 +1001,8 @@ def _ended_past(after: str, days: str) -> str:
     """The ended tasks past the retention (`days`), from the sweep's cursor (`after`)."""
     return (
         f"ended_at IS NOT NULL AND ended_at < now() - make_interval(days => {days}) "
-        f"AND ended_at >= coalesce({after}::timestamptz, '-infinity')"
+        f"AND ended_at >= coalesce({after}::timestamptz, '-infinity') "
+        f"AND {org_registry.pg_unfenced_sql('tasks.org')}"
     )
 
 
@@ -975,54 +1092,68 @@ _OF_RUN = f"{_QUESTION} AND q_run_id = $3 AND q_run_namespace = $2"
 _OPEN = "status = 'blocked'"
 # Whether the question is for anyone, or for one of the caller's principal spellings ($3).
 _FOR_ME = "(q_addressed_to = '' OR q_addressed_to = ANY($3::text[]))"
+# The item set a run's count groups a question by, as `questions._LINE_SET`.
+_LINE_SET = "CASE WHEN item_set_id <> 0 AND kept_person = '' THEN item_set_id ELSE 0 END"
 
 
 async def run_open_questions(
     org: str, run_ns: str, run_id: str, *, limit: int
 ) -> list[dict[str, Any]]:
-    """The open questions a run asked, oldest first: `task_id` and `title`."""
+    """The open questions a run asked, oldest first: `task_id`, `title` and the line, as
+    `questions.open_for_run` reads them."""
     if pg.unstorable((org, run_ns, run_id)):
         return []
     rows = await pg.fetch(
-        f"SELECT task_id, title FROM loom.tasks WHERE {_OF_RUN} AND {_OPEN} "
+        "SELECT task_id, title, item_set_id, kept_person, readers FROM loom.tasks "
+        f"WHERE {_OF_RUN} AND {_OPEN} "
         "ORDER BY created_at, task_id LIMIT $4",
         org,
         run_ns,
         run_id,
         int(limit),
     )
-    return [dict(r) for r in rows]
+    return [
+        {**r, "item_set_id": set_ids.u64(int(r["item_set_id"])), "readers": list(r["readers"])}
+        for r in map(dict, rows)
+    ]
 
 
-async def run_questions(org: str, run_ns: str, run_id: str, *, limit: int) -> list[TaskRow]:
-    """Every question a run asked, newest first, with the person it is for."""
+async def run_questions(
+    org: str, run_ns: str, run_id: str, *, limit: int, left: LeftOut = NONE_LEFT_OUT
+) -> list[TaskRow]:
+    """Every question a run asked that `left` keeps, newest first, with the person it is
+    for."""
     if pg.unstorable((org, run_ns, run_id)):
         return []
+    args: list[Any] = [org, run_ns, run_id, int(limit)]
+    left_cond = per_item_candidates_pg(left, args, prefix=" AND ")
     rows = await pg.fetch(
-        f"SELECT {_COLS}, q_addressed_to FROM loom.tasks WHERE {_OF_RUN} "
-        "ORDER BY created_at DESC, task_id LIMIT $4",
-        org,
-        run_ns,
-        run_id,
-        int(limit),
+        f"SELECT {_COLS}, q_addressed_to FROM loom.tasks WHERE {_OF_RUN}"
+        f"{left_cond} ORDER BY created_at DESC, task_id LIMIT $4",
+        *args,
     )
     return [_task(r, ["q_addressed_to"]) for r in rows]
 
 
-async def open_questions_by_run(org: str, run_ids: Sequence[str]) -> list[OpenCountRow]:
-    """`questions.open_counts_by_run` in one statement: one row per asking run and namespace
-    the open questions wait in, with the oldest one's id and inbox, ties broken by id."""
+async def open_questions_by_run(
+    org: str, run_ids: Sequence[str], *, left: LeftOut = NONE_LEFT_OUT
+) -> list[OpenCountRow]:
+    """`questions.open_counts_by_run` in one statement: one row per asking run, namespace
+    the open questions `left` keeps wait in and item set of the labelled ones, with the
+    oldest one's id and inbox, ties broken by id."""
     ids = _stored(sorted(set(run_ids)))
     if pg.unstorable(org) or not ids:
         return []
+    args: list[Any] = [org, ids]
+    left_cond = per_item_candidates_pg(left, args, prefix=" AND ")
     rows = await pg.fetch(
-        "SELECT q_run_namespace, q_run_id, namespace, count(*) AS n, min(created_at) AS oldest, "
+        f"SELECT q_run_namespace, q_run_id, namespace, {_LINE_SET} AS line_set, count(*) AS n, "
+        "min(created_at) AS oldest, "
         "(array_agg(task_id::text ORDER BY created_at, task_id))[1] AS oldest_id, "
         "(array_agg(inbox ORDER BY created_at, task_id))[1] AS oldest_inbox "
-        f"FROM loom.tasks WHERE {_QUESTION} AND q_run_id = ANY($2::text[]) AND {_OPEN} "
-        "GROUP BY q_run_namespace, q_run_id, namespace",
-        org,
-        ids,
+        f"FROM loom.tasks WHERE {_QUESTION} AND q_run_id = ANY($2::text[]) AND {_OPEN}"
+        f"{left_cond} GROUP BY q_run_namespace, q_run_id, namespace, line_set",
+        *args,
     )
     return [
         OpenCountRow(
@@ -1032,26 +1163,26 @@ async def open_questions_by_run(org: str, run_ids: Sequence[str]) -> list[OpenCo
             n=int(r["n"]),
             oldest=_naive(r["oldest"]),
             oldest_q=(r["oldest_id"], r["oldest_inbox"]),
+            line_set=set_ids.u64(int(r["line_set"])),
         )
         for r in rows
     ]
 
 
 async def namespace_open_questions(
-    org: str, ns: str, me: Sequence[str], *, limit: int
+    org: str, ns: str, me: Sequence[str], *, limit: int, left: LeftOut = NONE_LEFT_OUT
 ) -> list[OpenQuestionRow]:
-    """The open questions of a namespace for `me` or for anyone, oldest first, at most
-    `limit`; no title and no brief."""
+    """The open questions `left` keeps of a namespace for `me` or for anyone, oldest
+    first, at most `limit`, with their line; no title and no brief."""
     if pg.unstorable((org, ns)):
         return []
+    args: list[Any] = [org, ns, _stored(me), int(limit)]
+    left_cond = per_item_candidates_pg(left, args, prefix=" AND ")
     rows = await pg.fetch(
-        "SELECT task_id, inbox, from_agent, q_addressed_to, created_at FROM loom.tasks "
-        f"WHERE {_QUESTION} AND namespace = $2 AND {_OPEN} AND {_FOR_ME} "
-        "ORDER BY created_at, task_id LIMIT $4",
-        org,
-        ns,
-        _stored(me),
-        int(limit),
+        "SELECT task_id, inbox, from_agent, q_addressed_to, created_at, item_set_id, "
+        f"kept_person FROM loom.tasks WHERE {_QUESTION} AND namespace = $2 AND {_OPEN} "
+        f"AND {_FOR_ME}{left_cond} ORDER BY created_at, task_id LIMIT $4",
+        *args,
     )
     return [
         OpenQuestionRow(
@@ -1060,27 +1191,46 @@ async def namespace_open_questions(
             from_agent=r["from_agent"],
             addressed=r["q_addressed_to"],
             created_at=_naive(r["created_at"]),
+            item_set_id=set_ids.u64(int(r["item_set_id"])),
+            kept_person=r["kept_person"],
         )
         for r in rows
     ]
 
 
-async def question_counts(
-    org: str, nss: Sequence[str], me: Sequence[str], *, limit: int
-) -> list[QuestionCountRow]:
-    """Open questions per namespace, inbox and whether they are for `me` or anyone."""
+async def question_line_sets(org: str, nss: Sequence[str]) -> list[int]:
+    """`questions.question_line_sets`: the item sets of the open labelled questions of the
+    namespaces `nss`, at most `LINE_SETS_MAX` + 1, through tasks_per_item."""
     names = _stored(nss)
     if pg.unstorable(org) or not names:
         return []
     rows = await pg.fetch(
-        f"SELECT namespace, inbox, {_FOR_ME} AS for_me, count(*) AS n, "
-        "min(created_at) AS oldest FROM loom.tasks "
+        "SELECT DISTINCT item_set_id FROM loom.tasks "
         f"WHERE {_QUESTION} AND namespace = ANY($2::text[]) AND {_OPEN} "
-        "GROUP BY namespace, inbox, for_me ORDER BY namespace, inbox, for_me LIMIT $4",
+        "AND item_set_id <> 0 AND kept_person = '' LIMIT $3",
         org,
         names,
-        _stored(me),
-        int(limit),
+        LINE_SETS_MAX + 1,
+    )
+    return [set_ids.u64(int(r["item_set_id"])) for r in rows]
+
+
+async def question_counts(
+    org: str, nss: Sequence[str], me: Sequence[str], *, limit: int, left: LeftOut = NONE_LEFT_OUT
+) -> list[QuestionCountRow]:
+    """Open questions `left` keeps per namespace, inbox and whether they are for `me` or
+    anyone."""
+    names = _stored(nss)
+    if pg.unstorable(org) or not names:
+        return []
+    args: list[Any] = [org, names, _stored(me), int(limit)]
+    left_cond = per_item_candidates_pg(left, args, prefix=" AND ")
+    rows = await pg.fetch(
+        f"SELECT namespace, inbox, {_FOR_ME} AS for_me, count(*) AS n, "
+        "min(created_at) AS oldest FROM loom.tasks "
+        f"WHERE {_QUESTION} AND namespace = ANY($2::text[]) AND {_OPEN}{left_cond} "
+        "GROUP BY namespace, inbox, for_me ORDER BY namespace, inbox, for_me LIMIT $4",
+        *args,
     )
     return [
         QuestionCountRow(

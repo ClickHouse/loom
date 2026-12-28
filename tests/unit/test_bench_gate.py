@@ -1174,7 +1174,6 @@ TRUSTED = TrustSnapshot(
 def _judge(**changes: Any) -> JudgeContext:
     fields: dict[str, Any] = {
         "fingerprint": FP,
-        "judge_models": ("judge-model",),
         "snapshot": TRUSTED,
         "gold": "person_written",
     }

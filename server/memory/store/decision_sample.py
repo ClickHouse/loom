@@ -15,14 +15,15 @@ from server.core import ch_params, label_scope
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 
-# Per decision key with a live edge: its first live edge by item time (where it was first
-# said: the origin, the item and its revision, its source) and its newest edge's memory id.
-# Edges said at one time are told apart by their document, which is one edge's per key, so
-# every read files a decision under the same edge. The outer query keeps the origins, item
-# times and sources asked and the decisions whose first item the drawer's read serves
-# (`/*names*/` and `/*served*/` over the documents, read only at the addresses a live edge
-# names), and gives each origin its own first `n` in the hash order of the seed, whatever
-# the other origins hold.
+# Per decision key of the namespace with a live edge: its first live edge by item time
+# (where it was first said: the origin, the item and its revision, its source) and its
+# newest edge's memory id. Two edges of one key said at the same time are ordered by their
+# document's address, which no two edges of one key share, so every read files a decision
+# under the same edge. The outer query keeps the origins, item times and sources asked and
+# the decisions whose first item the drawer's read serves (`/*names*/` and `/*served*/`
+# over the documents of the namespace and its mirrors, read only at the addresses a live
+# edge names), and gives each origin its own first `n` in the hash order of the seed,
+# whatever the other origins hold.
 _CANDIDATES: Final = f"""
 SELECT first_origin AS origin, namespace, memory_key, memory_id, first_doc_namespace AS
        doc_namespace, first_source_uri AS source_uri, first_doc_revision AS doc_revision,
@@ -39,7 +40,7 @@ FROM (
            min(assumeNotNull(item_time)) AS first_said,
            toString(argMax(memory_id, version)) AS memory_id
     FROM loom.decision_sources FINAL
-    WHERE org = {{org:String}} AND namespace IN {{namespaces:Array(String)}}
+    WHERE org = {{org:String}} AND namespace = {{ns:String}}
       AND agent = '{EXTRACTOR_AGENT}' AND user_id = '-' AND session_id = '-'
       AND state = 'live' AND source_uri != '' AND item_time IS NOT NULL
     GROUP BY namespace, memory_key
@@ -52,7 +53,7 @@ WHERE first_origin IN {{origins:Array(String)}}
       WHERE org = {{org:String}} AND /*names*/
         AND (namespace, source_uri) IN (
             SELECT doc_namespace, source_uri FROM loom.decision_sources
-            WHERE org = {{org:String}} AND namespace IN {{namespaces:Array(String)}}
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND agent = '{EXTRACTOR_AGENT}' AND state = 'live'
         )/*served*/
   )
@@ -62,7 +63,8 @@ LIMIT {{n:UInt32}} BY origin"""
 
 async def mined_candidates(
     org: str,
-    namespaces: Sequence[str],
+    namespace: str,
+    mirrors: Sequence[str] = (),
     *,
     origins: Sequence[str],
     per_origin: int,
@@ -73,19 +75,21 @@ async def mined_candidates(
     exclude: Callable[[dict[str, Any]], str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The extractor's decisions of `namespaces` with a live edge whose first live edge
-    by item time is of one of `origins`, said within [since, until] (naive UTC) in an item
-    of `namespaces` written by one of `sources`, whose document, live or deleted, the
-    request's label condition keeps over the namespaces' own rows and `exclude` (a term
-    over `namespace` and `source_uri` that sets its values in the parameters it is given)
-    does not leave out: each origin's first `per_origin` in the hash order of `seed`,
-    origin by origin. Rows of `origin`, `namespace`, `memory_key`, `memory_id`,
-    `doc_namespace`, `source_uri`, `doc_revision` and `source_name`."""
-    if not namespaces or not origins or not sources or per_origin <= 0:
+    """The extractor's decisions of `namespace` with a live edge whose first live edge by
+    item time is of one of `origins`, said within [since, until] (naive UTC) in an item of
+    `namespace` or one of its `mirrors` written by one of `sources`, whose document, live
+    or deleted, the request's label condition keeps over those namespaces' own rows and
+    `exclude` (a term over `namespace` and `source_uri` that sets its values in the
+    parameters it is given) does not leave out: each origin's first `per_origin` in the
+    hash order of `seed`, origin by origin. No token writes a mirror, so no decision is a
+    mirror's. Rows of `origin`, `namespace`, `memory_key`, `memory_id`, `doc_namespace`,
+    `source_uri`, `doc_revision` and `source_name`."""
+    if not origins or not sources or per_origin <= 0:
         return []
+    namespaces = [namespace, *mirrors]
     params: dict[str, Any] = {
         "org": org,
-        "namespaces": list(namespaces),
+        "ns": namespace,
         "origins": list(origins),
         "n": per_origin,
         "seed": seed,

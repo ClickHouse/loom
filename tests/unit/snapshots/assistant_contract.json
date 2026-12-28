@@ -10,7 +10,8 @@
         "loom.tool",
         "loom.wrap_up",
         "loom.model",
-        "chat.completion.chunk"
+        "chat.completion.chunk",
+        "loom.text_retry"
       ],
       [
         "loom.text_done"
@@ -50,8 +51,10 @@
       "charts_dropped",
       "choices",
       "citations",
+      "clarification",
       "completion",
       "coverage",
+      "decision_history",
       "history_used",
       "id",
       "model",
@@ -157,6 +160,18 @@
           "title": "Charts",
           "type": "boolean"
         },
+        "citation_retry": {
+          "default": true,
+          "description": "Give the answer one turn to fix a citation or name that fails its check; true by default.",
+          "title": "Citation Retry",
+          "type": "boolean"
+        },
+        "clarify": {
+          "default": false,
+          "description": "Let the answer ask the person to choose between up to three readings of an ambiguous question instead of answering.",
+          "title": "Clarify",
+          "type": "boolean"
+        },
         "effort": {
           "default": "",
           "description": "How hard the model reasons: low, medium or high, sent where the provider takes one; '' (the default) takes the deployment's assistant_reasoning_effort.",
@@ -220,7 +235,7 @@
             }
           ],
           "default": null,
-          "description": "Live data in this answer: null offers the named live operations of the namespaces it reads, when they hold any; true also has its searches read their live sources; false does neither.",
+          "description": "Live data in this answer: null offers the named live operations and approved composite reads of the namespaces it reads, when they hold any; true also has its searches read their live sources; false does neither.",
           "title": "Live"
         },
         "namespace": {
@@ -243,7 +258,7 @@
             }
           ],
           "default": null,
-          "description": "Namespaces to read besides the home namespace (`@me`: your personal collection); omitted reads its default answer set, [] the home namespace only.",
+          "description": "Namespaces to read besides the home namespace (`@me`: your personal collection); omitted reads the home namespace's default answer set, [] the home namespace only.",
           "title": "Namespaces"
         },
         "org": {
@@ -256,6 +271,12 @@
           "minLength": 1,
           "title": "Question",
           "type": "string"
+        },
+        "require_quotes": {
+          "default": false,
+          "description": "Refuse the answer when a doc, memory or live citation carries no verified quote; false by default.",
+          "title": "Require Quotes",
+          "type": "boolean"
         },
         "turn_key": {
           "anyOf": [
@@ -489,7 +510,7 @@
             },
             "operation": {
               "default": "",
-              "description": "For live: the operation, as <namespace>/<live source>/<operation>.",
+              "description": "For live: the operation, as <namespace>/<live source>/<operation>; for a part of a composite read, <namespace>/composite/<name>#<part>.",
               "title": "Operation",
               "type": "string"
             },
@@ -515,8 +536,13 @@
             },
             "parameter_digest": {
               "default": "",
-              "description": "For live: the digest of the operation and its bound parameters.",
+              "description": "For live: the digest of the operation and its bound parameters; for a part of a composite read, the composite's approved digest, which covers no parameters.",
               "title": "Parameter Digest",
+              "type": "string"
+            },
+            "quote": {
+              "default": "",
+              "title": "Quote",
               "type": "string"
             },
             "reason": {
@@ -595,7 +621,7 @@
             },
             "title": {
               "default": "",
-              "description": "The cited item's title; for a decision, the title of the source its quote is from, which a `search.query` hit serves.",
+              "description": "The cited item's title; for a decision, the title of the source its quote is from, which a `memory.history` source or a `search.query` hit serves.",
               "title": "Title",
               "type": "string"
             },
@@ -619,7 +645,7 @@
           "type": "object"
         },
         "AssistantCompletion": {
-          "description": "How an answer ran: its cost, time, usage, steps, tool calls, ids and outcome, and\nwhether its run takes a label.\n\nSent once the answer ended and its checks passed.",
+          "description": "How an answer ran, and whether its run takes a label.\n\nIts cost, time, usage, steps, tool calls, ids and outcome, sent once the answer ended\nand its checks passed.",
           "properties": {
             "cost_status": {
               "description": "reported, estimated (part of the cost is a reservation) or unknown.",
@@ -882,7 +908,7 @@
           "type": "object"
         },
         "CitationDecision": {
-          "description": "The decision a verified memory citation names, as the read it matched served it.",
+          "description": "The decision a verified memory citation names, read off every read that holds its version.",
           "properties": {
             "decision_maker": {
               "default": "",
@@ -937,10 +963,12 @@
               "title": "Offset Ms"
             },
             "origin": {
-              "description": "Where the decision came from: meeting, chat, document or recorded.",
+              "description": "Where the decision's quote was said, else where the decision came from: meeting, chat, email, issue, document or recorded.",
               "enum": [
                 "meeting",
                 "chat",
+                "email",
+                "issue",
                 "document",
                 "recorded"
               ],
@@ -981,14 +1009,14 @@
             },
             "recording_file": {
               "default": 0,
-              "description": "The recording file `offset_ms` counts from, 1-based, when there are several; 0 for one file or none, and for file 1 when only a search hit gives the quote.",
+              "description": "The recording file `offset_ms` counts from, 1-based, when there are several; 0 for one file or none, and for file 1 of a search hit or a history source.",
               "minimum": 0,
               "title": "Recording File",
               "type": "integer"
             },
             "said_at": {
               "default": "",
-              "description": "When the quote was said, else when the decision was made, ISO UTC.",
+              "description": "When the quote was said, else when its decision version was, else when the decision was made, ISO UTC.",
               "title": "Said At",
               "type": "string"
             },
@@ -1002,6 +1030,17 @@
               "default": "",
               "description": "Who said the decision's quote, as the source labels them.",
               "title": "Speaker",
+              "type": "string"
+            },
+            "state": {
+              "default": "",
+              "description": "Whether the version is the decision's current one or a later one superseded it, as a memory.history read gives it; '' when no read the citation matched says.",
+              "enum": [
+                "current",
+                "superseded",
+                ""
+              ],
+              "title": "State",
               "type": "string"
             },
             "version": {
@@ -1127,6 +1166,69 @@
             "name"
           ],
           "title": "CitationDocSet",
+          "type": "object"
+        },
+        "Clarification": {
+          "additionalProperties": false,
+          "description": "What an answer asks in place of answering a question with two or more readings.",
+          "properties": {
+            "choices": {
+              "description": "Two or three readings, in order.",
+              "items": {
+                "$ref": "#/$defs/ClarificationChoice"
+              },
+              "maxItems": 3,
+              "minItems": 2,
+              "title": "Choices",
+              "type": "array"
+            },
+            "question": {
+              "description": "The question to the person.",
+              "maxLength": 300,
+              "minLength": 1,
+              "title": "Question",
+              "type": "string"
+            },
+            "recommended": {
+              "description": "The index of the recommended choice.",
+              "maximum": 2,
+              "minimum": 0,
+              "title": "Recommended",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "question",
+            "choices",
+            "recommended"
+          ],
+          "title": "Clarification",
+          "type": "object"
+        },
+        "ClarificationChoice": {
+          "additionalProperties": false,
+          "description": "One reading of an ambiguous question, shown as one button.",
+          "properties": {
+            "label": {
+              "description": "The choice's short label.",
+              "maxLength": 60,
+              "minLength": 1,
+              "title": "Label",
+              "type": "string"
+            },
+            "value": {
+              "description": "The whole question this choice asks, sent as the next question.",
+              "maxLength": 300,
+              "minLength": 1,
+              "title": "Value",
+              "type": "string"
+            }
+          },
+          "required": [
+            "label",
+            "value"
+          ],
+          "title": "ClarificationChoice",
           "type": "object"
         },
         "Coverage": {
@@ -1429,6 +1531,22 @@
           "title": "Coverage",
           "type": "object"
         },
+        "DecisionHistory": {
+          "description": "One decision's cited versions, in the order they were said.\n\nThe answer's citations name one decision by one memory key, or by keys a decision link\nit read joins.",
+          "properties": {
+            "versions": {
+              "description": "The versions in the order they were said, one with no said time last, at most 50.",
+              "items": {
+                "$ref": "#/$defs/HistoryVersion"
+              },
+              "maxItems": 50,
+              "title": "Versions",
+              "type": "array"
+            }
+          },
+          "title": "DecisionHistory",
+          "type": "object"
+        },
         "DocSetWindow": {
           "description": "The dates a document set kept its documents between.",
           "properties": {
@@ -1536,6 +1654,63 @@
             "reason"
           ],
           "title": "HeldBack",
+          "type": "object"
+        },
+        "HistoryVersion": {
+          "description": "One cited version of a decision in its change history.",
+          "properties": {
+            "citation": {
+              "description": "The 1-based number of the citation it rests on in `citations`.",
+              "minimum": 1,
+              "title": "Citation",
+              "type": "integer"
+            },
+            "line": {
+              "default": "",
+              "description": "The line every client shows: `Version <n>[, <state>]: <decision line>`.",
+              "title": "Line",
+              "type": "string"
+            },
+            "memory_key": {
+              "description": "The decision's memory key.",
+              "title": "Memory Key",
+              "type": "string"
+            },
+            "namespace": {
+              "default": "",
+              "description": "The namespace the version was read in.",
+              "title": "Namespace",
+              "type": "string"
+            },
+            "said_at": {
+              "default": "",
+              "description": "When the version's quote was said, else when the version was, else when the decision was made, ISO UTC; '' when unknown.",
+              "title": "Said At",
+              "type": "string"
+            },
+            "state": {
+              "default": "",
+              "description": "current or superseded, as its read gave it; '' when it did not.",
+              "enum": [
+                "current",
+                "superseded",
+                ""
+              ],
+              "title": "State",
+              "type": "string"
+            },
+            "version": {
+              "default": "",
+              "description": "The memory version cited, as a decimal string.",
+              "title": "Version",
+              "type": "string"
+            }
+          },
+          "required": [
+            "citation",
+            "memory_key"
+          ],
+          "title": "HistoryVersion",
           "type": "object"
         },
         "KindCoverage": {
@@ -1898,6 +2073,19 @@
               "default": null,
               "title": "Last Synced At"
             },
+            "mining_queued": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Mining Queued"
+            },
             "mode": {
               "anyOf": [
                 {
@@ -2064,6 +2252,34 @@
           "title": "Citations",
           "type": "array"
         },
+        "clarification": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Clarification"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What the answer asks in place of answering, under the clarify option: a question, its choices and the recommended one; null for an answer.",
+          "examples": [
+            {
+              "choices": [
+                {
+                  "label": "Production",
+                  "value": "When do production deploys freeze?"
+                },
+                {
+                  "label": "Staging",
+                  "value": "When do staging deploys freeze?"
+                }
+              ],
+              "question": "Which deploys do you mean?",
+              "recommended": 0
+            }
+          ]
+        },
         "completion": {
           "anyOf": [
             {
@@ -2087,6 +2303,15 @@
           ],
           "default": null,
           "description": "The union of the coverage blocks of the answer's searches; null when it made no search that reports one."
+        },
+        "decision_history": {
+          "description": "The change history of each decision the answer cites two or more versions of, in the order of its first citation, at most 20; empty by default.",
+          "items": {
+            "$ref": "#/$defs/DecisionHistory"
+          },
+          "maxItems": 20,
+          "title": "Decision History",
+          "type": "array"
         },
         "history_used": {
           "$ref": "#/$defs/AssistantHistoryUsed",
@@ -2902,6 +3127,7 @@
             "operation_title": "",
             "origin": null,
             "parameter_digest": "",
+            "quote": "",
             "reason": "",
             "ref": "",
             "row_count": null,
@@ -2918,7 +3144,9 @@
             "verified": true
           }
         ],
+        "clarification": null,
         "coverage": null,
+        "decision_history": [],
         "history_used": {
           "cut": 0,
           "left_out": 0,
@@ -3010,6 +3238,362 @@
       },
       "[DONE]"
     ],
+    "corrected": [
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.step",
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          }
+        ]
+      },
+      {
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.context",
+        "operation": "memory.search",
+        "origin": "host_context",
+        "outcome": "ok"
+      },
+      {
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.context",
+        "operation": "knowledge.search",
+        "origin": "host_context",
+        "outcome": "ok"
+      },
+      {
+        "attempts": 1,
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.model",
+        "reasoning_tokens": null,
+        "turn": 1,
+        "usage_status": "reported"
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.step",
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching team-wiki",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "model_tool",
+            "phase": "searching"
+          }
+        ]
+      },
+      {
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.tool",
+        "operation": "knowledge.search",
+        "origin": "model_tool",
+        "outcome": "ok"
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.step",
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching team-wiki",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "model_tool",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Writing the answer",
+            "ok": true,
+            "op": "",
+            "origin": "host",
+            "phase": "answering"
+          }
+        ]
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "Deploys freeze from Friday noon [doc:handbook/deploys.md \u00a7 Deploys > Freeze | \"Deploys freeze from Friday noon until Sunday night\"]."
+            },
+            "index": 0
+          }
+        ],
+        "id": "<run_id>",
+        "model": "fake-echo-1",
+        "object": "chat.completion.chunk"
+      },
+      {
+        "attempts": 1,
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.model",
+        "reasoning_tokens": null,
+        "turn": 2,
+        "usage_status": "reported"
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.text_retry"
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "Deploys freeze from Friday noon [doc:handbook/deploys.md \u00a7 Deploys > Freeze | \"Deploys freeze from Friday noon until Monday morning\"]."
+            },
+            "index": 0
+          }
+        ],
+        "id": "<run_id>",
+        "model": "fake-echo-1",
+        "object": "chat.completion.chunk"
+      },
+      {
+        "attempts": 1,
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.model",
+        "reasoning_tokens": null,
+        "turn": 3,
+        "usage_status": "reported"
+      },
+      {
+        "choices": [
+          {
+            "delta": {},
+            "finish_reason": "stop",
+            "index": 0
+          }
+        ],
+        "id": "<run_id>",
+        "model": "fake-echo-1",
+        "object": "chat.completion.chunk"
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "chat.completion.chunk",
+        "usage": {
+          "completion_tokens": 30,
+          "prompt_tokens": 300,
+          "total_tokens": 330
+        }
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.text_done"
+      },
+      {
+        "charts_dropped": [],
+        "choices": [],
+        "citations": [
+          {
+            "anchor": "",
+            "authority": "",
+            "complete": false,
+            "created_at": "",
+            "date": "2026-03-02T09:30:00+00:00",
+            "date_kind": "modified",
+            "decision": null,
+            "discussion": "",
+            "doc_sets": [],
+            "fetched_at": null,
+            "kind": "doc",
+            "link": "https://wiki.example.com/handbook/deploys",
+            "modified_at": "2026-03-02T09:30:00+00:00",
+            "namespace": "acme-handbook",
+            "operation": "",
+            "operation_title": "",
+            "origin": null,
+            "parameter_digest": "",
+            "quote": "Deploys freeze from Friday noon until Monday morning",
+            "reason": "",
+            "ref": "handbook/deploys.md",
+            "row_count": null,
+            "snippet": "Deploys freeze from Friday noon until Monday morning.",
+            "source": "team-wiki",
+            "source_kind": "wiki",
+            "sql_digest": "",
+            "status": "",
+            "synced_at": "<time>",
+            "tags": [
+              "deploys"
+            ],
+            "text": "[doc:handbook/deploys.md \u00a7 Deploys > Freeze | \"Deploys freeze from Friday noon until Monday morning\"]",
+            "title": "Deploy handbook",
+            "topic": "",
+            "verified": true
+          }
+        ],
+        "clarification": null,
+        "coverage": {
+          "complete": true,
+          "legs": [
+            {
+              "hits": 0,
+              "leg": "memory",
+              "state": "searched"
+            },
+            {
+              "hits": 2,
+              "leg": "knowledge",
+              "state": "searched"
+            }
+          ],
+          "sources": [],
+          "sources_current": 1,
+          "summary": "Searched memory, documents.",
+          "trimmed": {},
+          "withheld": {}
+        },
+        "decision_history": [],
+        "history_used": {
+          "cut": 0,
+          "left_out": 0,
+          "read": 0
+        },
+        "id": "<run_id>",
+        "namespaces_read": [
+          "acme-handbook"
+        ],
+        "namespaces_unread_count": 0,
+        "not_checked": [],
+        "object": "loom.citations",
+        "searched": [
+          "all sources",
+          "team-wiki"
+        ],
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching team-wiki",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "model_tool",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Writing the answer",
+            "ok": true,
+            "op": "",
+            "origin": "host",
+            "phase": "answering"
+          }
+        ],
+        "support": "supported",
+        "unknown_names": [],
+        "wrapped_up": false
+      },
+      {
+        "completion": {
+          "cost_status": "reported",
+          "cost_usd": 0.0,
+          "duration_ms": 0,
+          "effort_applied": false,
+          "feedback_note_chars": 0,
+          "feedback_recorded": false,
+          "model": "fake-echo-1",
+          "outcome": "ok",
+          "queue_ms": 0,
+          "request_id": "",
+          "run_id": "<run_id>",
+          "steps": 3,
+          "tool_calls": 3,
+          "turn_key_checked": null,
+          "usage": {
+            "cache_read": 0,
+            "cache_write": 0,
+            "input": 300,
+            "output": 30,
+            "reasoning": null
+          }
+        },
+        "id": "<run_id>",
+        "object": "loom.done"
+      },
+      "[DONE]"
+    ],
     "duplicate": {
       "detail": {
         "category": "input",
@@ -3056,6 +3640,242 @@
       },
       "status": 403
     },
+    "needs_choice": [
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.step",
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          }
+        ]
+      },
+      {
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.context",
+        "operation": "memory.search",
+        "origin": "host_context",
+        "outcome": "ok"
+      },
+      {
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.context",
+        "operation": "knowledge.search",
+        "origin": "host_context",
+        "outcome": "ok"
+      },
+      {
+        "attempts": 1,
+        "choices": [],
+        "duration_ms": 0,
+        "id": "<run_id>",
+        "object": "loom.model",
+        "reasoning_tokens": null,
+        "turn": 1,
+        "usage_status": "reported"
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.step",
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Writing the answer",
+            "ok": true,
+            "op": "",
+            "origin": "host",
+            "phase": "answering"
+          }
+        ]
+      },
+      {
+        "choices": [
+          {
+            "delta": {
+              "content": "Which deploys do you mean?\n\n1. Production (recommended)\n2. Staging"
+            },
+            "index": 0
+          }
+        ],
+        "id": "<run_id>",
+        "model": "fake-echo-1",
+        "object": "chat.completion.chunk"
+      },
+      {
+        "choices": [
+          {
+            "delta": {},
+            "finish_reason": "stop",
+            "index": 0
+          }
+        ],
+        "id": "<run_id>",
+        "model": "fake-echo-1",
+        "object": "chat.completion.chunk"
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "chat.completion.chunk",
+        "usage": {
+          "completion_tokens": 10,
+          "prompt_tokens": 100,
+          "total_tokens": 110
+        }
+      },
+      {
+        "choices": [],
+        "id": "<run_id>",
+        "object": "loom.text_done"
+      },
+      {
+        "charts_dropped": [],
+        "choices": [],
+        "citations": [],
+        "clarification": {
+          "choices": [
+            {
+              "label": "Production",
+              "value": "When do production deploys freeze?"
+            },
+            {
+              "label": "Staging",
+              "value": "When do staging deploys freeze?"
+            }
+          ],
+          "question": "Which deploys do you mean?",
+          "recommended": 0
+        },
+        "coverage": {
+          "complete": true,
+          "legs": [
+            {
+              "hits": 0,
+              "leg": "memory",
+              "state": "searched"
+            },
+            {
+              "hits": 1,
+              "leg": "knowledge",
+              "state": "searched"
+            }
+          ],
+          "sources": [],
+          "sources_current": 1,
+          "summary": "Searched memory, documents.",
+          "trimmed": {},
+          "withheld": {}
+        },
+        "decision_history": [],
+        "history_used": {
+          "cut": 0,
+          "left_out": 0,
+          "read": 0
+        },
+        "id": "<run_id>",
+        "namespaces_read": [
+          "acme-handbook"
+        ],
+        "namespaces_unread_count": 0,
+        "not_checked": [],
+        "object": "loom.citations",
+        "searched": [
+          "all sources"
+        ],
+        "steps": [
+          {
+            "duration_ms": 0,
+            "label": "Searching memories",
+            "ok": true,
+            "op": "memory.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Searching documents",
+            "ok": true,
+            "op": "knowledge.search",
+            "origin": "host_context",
+            "phase": "searching"
+          },
+          {
+            "duration_ms": 0,
+            "label": "Writing the answer",
+            "ok": true,
+            "op": "",
+            "origin": "host",
+            "phase": "answering"
+          }
+        ],
+        "support": "none",
+        "unknown_names": [],
+        "wrapped_up": false
+      },
+      {
+        "completion": {
+          "cost_status": "reported",
+          "cost_usd": 0.0,
+          "duration_ms": 0,
+          "effort_applied": false,
+          "feedback_note_chars": 0,
+          "feedback_recorded": false,
+          "model": "fake-echo-1",
+          "outcome": "needs_choice",
+          "queue_ms": 0,
+          "request_id": "",
+          "run_id": "<run_id>",
+          "steps": 1,
+          "tool_calls": 2,
+          "turn_key_checked": null,
+          "usage": {
+            "cache_read": 0,
+            "cache_write": 0,
+            "input": 100,
+            "output": 10,
+            "reasoning": null
+          }
+        },
+        "id": "<run_id>",
+        "object": "loom.done"
+      },
+      "[DONE]"
+    ],
     "no_answer": [
       {
         "choices": [],
@@ -3183,6 +4003,7 @@
         "charts_dropped": [],
         "choices": [],
         "citations": [],
+        "clarification": null,
         "coverage": {
           "complete": false,
           "legs": [
@@ -3207,6 +4028,7 @@
           "trimmed": {},
           "withheld": {}
         },
+        "decision_history": [],
         "history_used": {
           "cut": 0,
           "left_out": 0,
@@ -3485,6 +4307,7 @@
             "operation_title": "",
             "origin": null,
             "parameter_digest": "",
+            "quote": "",
             "reason": "",
             "ref": "handbook/deploys.md",
             "row_count": null,
@@ -3503,6 +4326,7 @@
             "verified": true
           }
         ],
+        "clarification": null,
         "coverage": {
           "complete": true,
           "legs": [
@@ -3523,6 +4347,7 @@
           "trimmed": {},
           "withheld": {}
         },
+        "decision_history": [],
         "history_used": {
           "cut": 0,
           "left_out": 0,
@@ -3872,6 +4697,7 @@
             "operation_title": "",
             "origin": null,
             "parameter_digest": "",
+            "quote": "",
             "reason": "",
             "ref": "handbook/deploys.md",
             "row_count": null,
@@ -3890,6 +4716,7 @@
             "verified": true
           }
         ],
+        "clarification": null,
         "coverage": {
           "complete": true,
           "legs": [
@@ -3910,6 +4737,7 @@
           "trimmed": {},
           "withheld": {}
         },
+        "decision_history": [],
         "history_used": {
           "cut": 0,
           "left_out": 0,

@@ -99,7 +99,7 @@ def site(
         return PEOPLE.get(identifier) if password == "pw" else None
 
     monkeypatch.setattr(machines, "live_roles", live_roles)
-    monkeypatch.setattr(authz.CachedGate, "_admits", admits)
+    monkeypatch.setattr(authz.CachedGate, "_verdict", admits)
     monkeypatch.setattr(tenancy, "acted_for_and_held", AsyncMock())
     monkeypatch.setattr(login, "resolve_user_credentials", credentials)
     monkeypatch.setattr(login, "sso_only_refusal", AsyncMock(return_value=""))

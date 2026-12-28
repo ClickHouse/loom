@@ -13,10 +13,10 @@ import {
 } from "../api";
 import { type PrefixEdit, prefixesAfter } from "../api/documentRules";
 import { useStore } from "../lib/state";
-import { isNamespaceAdmin } from "../lib/role";
-import { canUpdateNamespace, restrictedMisses, restrictedReason } from "../lib/namespaceUpdate";
+import { roleOnNamespace } from "../lib/namespaceRole";
+import { administersNamespace, canUpdateNamespace, restrictedReason } from "../lib/namespaceUpdate";
 import { useGrantRows } from "../lib/useGrantRows";
-import { holdsDirectRow, manageLine, unreadLine } from "../lib/callReason";
+import { holdsDirectRow, loadingLine, manageLine, unreadLine } from "../lib/callReason";
 import { toast, toastError } from "../components/Toast";
 import { confirmAction } from "../components/ConfirmDialog";
 import { useAbortableEffect } from "../lib/hooks";
@@ -31,10 +31,10 @@ import { Loading, SectionHeading } from "../components/ui";
 import { TabTrigger } from "../components/ui/TabTrigger";
 import type { BudgetAlertsHandle } from "./NamespaceBudgetAlerts";
 import type { PolicyControlsHandle, RereadOr, ReviewPolicy, WriterProposals } from "./NamespacePolicyControls";
-import { AnswersTab } from "./namespaceSettings/AnswersTab";
 import { GeneralTab } from "./namespaceSettings/GeneralTab";
 import type { Hold } from "./namespaceSettings/fields";
 import { GovernanceTab } from "./namespaceSettings/GovernanceTab";
+import { SettingRows } from "./namespaceSettings/SettingRows";
 import { readOnlySections, SETTINGS_TAB_TITLE, tabsShown, type SettingsTab } from "./namespaceSettings/tabs";
 import { VectorSearchTab } from "./namespaceSettings/VectorSearchTab";
 
@@ -120,19 +120,17 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
   // wants the grant even under an admin claim). Null until read, and on a failed read.
   const grants = useGrantRows(org, open);
   const rows = grants.rows;
-  // The restricted gate (`restrictedMisses`) decides both settings and Delete on a restricted
-  // row; elsewhere namespace.register's update path also admits the owner of an
-  // auto-registered row, and namespace.delete needs ADMIN on the namespace.
-  const restricted = ns?.classification === "restricted";
-  const misses = restricted ? restrictedMisses(whoami, rows, { org, namespace }) : [];
-  const canManage = restricted ? misses.length === 0 : canUpdateNamespace(whoami, rows, { org, namespace }, ns);
-  // An admin of the namespace: it deletes the namespace, and alone reads and changes its
-  // attribution opt-out list, which the owner completing the registration does not.
-  const admin = restricted ? misses.length === 0 : isNamespaceAdmin(whoami, rows, namespace);
-
   // Repository mode: a code index shows only what applies to read-only source —
   // description, the join rule, danger zone.
   const isRepo = ns?.kind === "code";
+  const restricted = ns?.classification === "restricted";
+  // An admin of the namespace (`administersNamespace`: a restricted row by its own gate, a
+  // repository by the repository's own role): it deletes the namespace, and alone reads and
+  // changes its attribution opt-out list, which the owner completing the registration does
+  // not. The settings also open to that owner (`canUpdateNamespace`).
+  const admin = administersNamespace(whoami, rows, { org, namespace }, ns);
+  const canManage = canUpdateNamespace(whoami, rows, { org, namespace }, ns);
+
   // A repository's admins are its maintainers, and it is named by its label.
   const name = isRepo ? (label ?? namespace) : namespace;
   const adminWord = isRepo ? "maintainer" : "admin";
@@ -141,7 +139,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
     holdsDirectRow(rows, namespace),
     isRepo,
     name,
-    rows?.find((r) => r.namespace === namespace)?.token_role,
+    roleOnNamespace(whoami, rows, namespace),
   );
 
   // Why the fields are locked. While the grants or whoami are unread (or the read failed),
@@ -152,7 +150,9 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
   const lockedReason = restricted
     ? restrictedReason(grants, whoami, { org, namespace }, { name, adminWord, what: "its settings" })
     : unread
-      ? unreadLine(grants.loading || !whoami, name)
+      ? grants.loading || !whoami
+        ? loadingLine(name, namespace)
+        : unreadLine(false, name)
       : needsAdmin;
 
   // The answer, or null for a save that failed and was said. A control that saves a field
@@ -362,8 +362,9 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
   const body = (t: SettingsTab, info: NamespaceInfo) => {
     if (t === "answers")
       return answersShown ? (
-        <AnswersTab
+        <SettingRows
           key={`answers:${openKey}`}
+          tab="answers"
           subject={subject}
           info={info}
           admin={admin}

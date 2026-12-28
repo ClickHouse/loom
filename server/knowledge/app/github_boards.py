@@ -15,6 +15,12 @@ the links of a board no item selects any more.
 The state of the boards is the source's own row (`store.source_boards`), read on every
 replica's writes and written only when the step changed it (`_save`); whether it holds
 anything is kept in the sync state (HELD), so a source with no board reads no row.
+
+A board listing keeps no derivation record, so a removal's passes over the records of the
+source's items do not see what a turn still running wrote after the first of them: once
+the removal retired the source, it retracts the links of each board the state names
+(`retract_removed`), and a listing that writes after that finds the source gone and
+retracts its board's links itself.
 """
 
 from __future__ import annotations
@@ -68,9 +74,9 @@ _HEAD_COLUMNS: Final = ("revision", *label_scope.DEPENDENT_COLUMNS)
 _closed_logged = False  # the links' write gate read closed: logged once a process
 
 
-def due(at: Any, interval_s: int, now: datetime) -> bool:
-    """Whether a listing started at `at` (ISO, '' for none) is `interval_s` old."""
-    started = parse_iso_aware(at) if isinstance(at, str) else None
+def due(at: str | None, interval_s: int, now: datetime) -> bool:
+    """Whether a listing started at `at` (ISO, '' or None for none) is `interval_s` old."""
+    started = parse_iso_aware(at)
     return started is None or (now - started).total_seconds() >= interval_s
 
 
@@ -139,14 +145,20 @@ async def _save(src: KnowledgeSource, state: BoardsState) -> bool:
     and writes their links only where they changed. True once written."""
     try:
         async with source_ops.sources_lease(src.org, src.namespace):
-            with sequential_reads():
-                if await source_ops.current_native_source(src) is None:
-                    return False
+            if await _gone(src):
+                return False
             await source_boards.write(src.org, src.namespace, src.name, state)
             return True
     except OverloadedError:
         log.info("github boards: %s/%s: state not written, busy", src.namespace, src.name)
         return False
+
+
+async def _gone(src: KnowledgeSource) -> bool:
+    """Whether a removal retired the source since the turn read it, on every replica's
+    writes."""
+    with sequential_reads():
+        return await source_ops.current_native_source(src) is None
 
 
 async def _list(
@@ -324,7 +336,9 @@ async def _refresh(
     complete: bool,
 ) -> bool:
     """List the board whole and write its members' links (`_written`); False when a rate
-    limit ended the step. The listing's start is the entry's `tried_at` however it ends,
+    limit ended the step, or when the source was removed while it wrote: its links are
+    then retracted, as the removal's own pass may have run before they landed
+    (`retract_removed`). The listing's start is the entry's `tried_at` however it ends,
     so a board whose listing never completes is asked for no more often than one that
     does. A repository not `inside` is outside the installation when its list was
     `complete`; after a list that stopped early, only one the board's last listing
@@ -363,6 +377,9 @@ async def _refresh(
             outside=None if complete else frozenset(entry.get("withheld_by_repository") or ()),
         )
         counts = await _written(src, board, cls, planned, live, heads)
+        if counts.written and await _gone(src):
+            await _retract(src, b)
+            return False
     except OverloadedError:
         _log_closed()
         entry.update(status="pending", error="")
@@ -521,18 +538,41 @@ async def _deselected(src: KnowledgeSource, gone: set[str], state: BoardsState) 
         if b is None:
             state["boards"].pop(text)
             continue
-        board, cls = github_boards.board_address(b), github_boards.asserter(src.name, b)
-        live = await _live(src, board, cls)
-        if live is None:
-            continue
-        heads = await _heads(src, live)
-        owned = [item_links_write.Asserted(_owner(src, uri, heads.get(uri)), ()) for uri in live]
         try:
-            await item_links_write.assert_batch(owned, writer=BOARD_WRITER, asserters=cls)
+            if not await _retract(src, b):
+                continue
         except OverloadedError:
             _log_closed()
             continue
         state["boards"].pop(text)
+
+
+async def _retract(src: KnowledgeSource, b: BoardId) -> bool:
+    """Tombstone each live link of the source's listing of board `b`, each with its owner
+    head's label columns; False, writing nothing, when the board holds more than one read
+    returns."""
+    board, cls = github_boards.board_address(b), github_boards.asserter(src.name, b)
+    live = await _live(src, board, cls)
+    if live is None:
+        return False
+    heads = await _heads(src, live)
+    owned = [item_links_write.Asserted(_owner(src, uri, heads.get(uri)), ()) for uri in live]
+    await item_links_write.assert_batch(owned, writer=BOARD_WRITER, asserters=cls)
+    return True
+
+
+async def retract_removed(src: KnowledgeSource) -> None:
+    """Once a removal retired `src`: tombstone the links of the source's listing of each
+    board its state names, which a turn still running may have written after the removal's
+    first retraction. Each board the turn lists has its entry stored first, and a listing
+    that writes after this finds the source gone and retracts its own (`_refresh`). Raises
+    on a store error or a closed write gate."""
+    with query_step_tag("knowledge.github_boards"):
+        with sequential_reads():
+            state = await source_boards.read(src.org, src.namespace, src.name, src.source_id)
+        for text in sorted(state["boards"]):
+            if (b := github_boards.board_of(text)) is not None:
+                await _retract(src, b)
 
 
 def _log_closed() -> None:
@@ -542,4 +582,4 @@ def _log_closed() -> None:
         log.info("github boards: links are not written until every replica runs their writers")
 
 
-__all__ = ["BOARD_WRITER", "HELD", "NO_PERMISSION_NOTE", "due", "step"]
+__all__ = ["BOARD_WRITER", "HELD", "NO_PERMISSION_NOTE", "due", "retract_removed", "step"]

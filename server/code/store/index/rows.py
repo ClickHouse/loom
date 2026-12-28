@@ -38,6 +38,7 @@ CODE_FILE_COLS: dict[str, Any] = {
     # `ls-tree` of head instead of one diff per distinct indexed commit.
     # '' on older rows — those fall back to the diff walk.
     "blob_sha": "",
+    "declaration_digest": "",
     "tombstoned_at": None,
     "created_at": None,
     "version": 0,
@@ -432,7 +433,7 @@ _TABLE_COLS: dict[str, dict[str, Any]] = {
 # Columns that every version row of one ReplacingMergeTree key carries
 # unchanged. `code_chunks` keys are content-addressed (chunk_id =
 # uuid5(path#scope@sha16) — chunker.py), tombstone_of() mirrors the live row
-# and moved_of() may only refresh spans/commits, so the content predicate of
+# and moved_of() cannot change the body or path, so the content predicate of
 # a grep is constant across a key's versions. That is what lets the grep
 # statements set `use_skip_indexes_if_final_exact_mode = 0`: a skipped
 # granule can hold no version whose content differs from the kept
@@ -505,7 +506,8 @@ def _mirror_row(table: str, live_row: dict[str, Any]) -> dict[str, Any]:
 
     cols = _TABLE_COLS[table]
     row = {k: _coerce(live_row.get(k, d)) for k, d in cols.items()}
-    row["version"] = version_now()
+    # A second writer may have a slower clock than the one that wrote this row.
+    row["version"] = max(version_now(), int(row.get("version") or 0) + 1)
     if "created_at" in cols and row.get("created_at") is None:
         row["created_at"] = _now()
     return row
