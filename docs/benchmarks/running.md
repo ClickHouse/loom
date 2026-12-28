@@ -1180,8 +1180,9 @@ records the share of each phase's time it spent on its own CPU (`ingest_cpu_shar
 `query_cpu_share`) and the queries a second it sent (`queries_a_second_offered`). Above 0.8
 the harness, not the server, may have set that phase's figure: its rate is a floor of the
 server's and its p99 a ceiling, so the phase can pass the run but not fail it. Queries sent
-below 95% of `--queries-a-second` put a lighter load on the server than asked, so their p99
-can do neither.
+below 95% of `--queries-a-second` came from a loop that fell behind: the server took a
+lighter load than asked and each query's time carries the loop's lag, so their p99 can do
+neither.
 
 Tokens are Loom's count of the windows sent, the unit the provider bills, with the
 endpoint's own count beside it. The ingest phase's tokens a second price a million tokens at
@@ -1193,15 +1194,15 @@ order:
 - `provider`: above the provider's small model's price a million tokens in Loom's table
   (`--provider-model`), so content's default embedder stays the provider;
 - `slow`: a query p99 above 30 ms, whatever the price;
-- `reprice`: above `--line-usd` a million tokens, so the self-hosted cost line is repriced
-  at the measured figure;
+- `reprice`: above `--line-usd` a million tokens, with a query p99 at or below 30 ms, so the
+  self-hosted cost line is repriced at the measured figure;
 - `pass`: at or below the line, with a query p99 at or below 30 ms.
 
-A miss on a figure that can fail the run stands, whatever the other phase's figure.
-Otherwise a miss on a figure only the harness may have set, or queries sent short of the
-rate, is `harness` instead, no verdict: run it again from a faster core. The price, the line
-and the query rate come from the cost model, so the command names them, with the model's
-parameter count and the server's `--max-batch-tokens`, which the report records.
+`provider` and `slow` stand whatever the other phase's figure, and `reprice` only with a p99
+that passed. Otherwise a miss on a figure only the harness may have set, or queries sent
+short of the rate, is `harness` instead, no verdict: run it again from a faster core. The
+price, the line and the query rate come from the cost model, so the command names them, with
+the model's parameter count and the server's `--max-batch-tokens`, which the report records.
 
 Run the server the chart's `contentEmbedder` runs, its image by digest with the chart's
 model, port and batch arguments, on a GPU host, and the harness from a checkout on the same
@@ -1228,8 +1229,9 @@ PYTHONPATH=$PWD .venv/bin/python bench/embedder_cost.py --data bench/datasets/be
   --line-usd <line> --queries-a-second <peak rate> --out /tmp/embedder_cost.json
 ```
 
-It exits 0 when the run passes, 3 on `harness` and 1 on any other outcome. `--gpus 0` is a
-CPU run: it checks that the endpoint answers every input at the content width and that the
+It exits 0 when the run passes, 1 on any other outcome or a crash, 3 on `harness`, and 2
+when it refuses the command or the content settings, before it sends anything. `--gpus 0` is
+a CPU run: it checks that the endpoint answers every input at the content width and that the
 harness counts and times them, exits 0 when they do, and gives no verdict, since a CPU's
 rate says nothing of a GPU's. `--windows N` sends only the first N windows: the rate is
 steady, so a sample that keeps the GPU busy for some minutes measures it. A CPU serves a

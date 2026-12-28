@@ -7,8 +7,9 @@ embedder's client (`content_embedder`): a BEIR corpus's windows in batch calls a
 else, whose tokens a second on one GPU price a million tokens, then single-text queries at
 random gaps with no batch call in flight, which give the p50 and p99. Exit 0 when a GPU run
 passes or a CPU run (`--gpus 0`) answers every input, 3 when the harness itself may have set
-a figure that decides a GPU run (no verdict: run it again from a faster core), else 1. How
-to run it and how it judges: docs/benchmarks/running.md#self-hosted-embedder-cost.
+a figure that decides a GPU run (no verdict: run it again from a faster core), 2 when it
+refuses the command or the content settings, and 1 when the gate fails or the run crashes.
+How to run it and how it judges: docs/benchmarks/running.md#self-hosted-embedder-cost.
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ import sys
 import time
 from collections.abc import Awaitable, Sequence
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, NoReturn
 
 from bench import beir_knowledge, prefix_dims
 from bench.knowledge_retrieval import digest
@@ -41,8 +42,10 @@ QUERY_P99_MS = 30.0
 HARNESS_CPU_SHARE = 0.8
 # Below this share of --queries-a-second sent, the server took a lighter load than asked.
 OFFERED_SHARE = 0.95
-# The exit code of a GPU run with no verdict; argparse exits 2 on a refused command.
+# The exit code of a GPU run with no verdict.
 NO_VERDICT = 3
+# The exit code of a refused command or settings, as argparse exits on a refused flag.
+REFUSED = 2
 PROVIDER_SMALL = "text-embedding-3-small"
 PROGRESS = 1000  # batches between two progress lines
 
@@ -91,17 +94,19 @@ def verdict(
     """`provider` above the provider's price a million tokens, else `slow` with a query p99
     above `QUERY_P99_MS`, else `reprice` above `line`, else `pass`. A phase bound by the
     harness's CPU measured a floor of the server's rate or a ceiling of its p99, so its
-    figure can pass the run but not fail it, and queries sent `short` of the asked rate
-    measured a lighter load, so their p99 can do neither. A miss on a figure that can fail
-    the run stands; else a miss, or a `short` p99, is `harness`, no verdict."""
+    figure can pass the run but not fail it. Queries sent `short` of the asked rate came
+    from a loop that fell behind: the load was lighter and the timings carry its lag, so
+    their p99 can do neither. `provider` and `slow` stand whatever the other figure, and
+    `reprice` only with a p99 that passed; any other miss, or a `short` p99, is `harness`,
+    no verdict."""
     if dollars > provider and not ingest_bound:
         return "provider"
     if query_p99_ms > QUERY_P99_MS and not (query_bound or short):
         return "slow"
-    if dollars > line and not ingest_bound:
-        return "reprice"
-    if dollars > line or query_p99_ms > QUERY_P99_MS or short:
+    if query_p99_ms > QUERY_P99_MS or short:
         return "harness"
+    if dollars > line:
+        return "harness" if ingest_bound else "reprice"
     return "pass"
 
 
@@ -243,8 +248,8 @@ OUTCOMES = {
     "provider": "fails: it costs more a million tokens than {provider_model}, so content's "
     "default embedder stays the provider",
     "slow": "fails: the query p99 is above {query_p99_line_ms:g} ms",
-    "reprice": "misses the line but costs less than {provider_model}: the self-hosted cost "
-    "line is repriced at the measured figure",
+    "reprice": "misses the line but costs less than {provider_model}, with the query p99 "
+    "within its budget: the self-hosted cost line is repriced at the measured figure",
     "harness": "gives no verdict: a figure that decides it may be the harness's, from a phase "
     "that kept the harness's CPU busy more than {harness_cpu_share_line:.0%} of its time or "
     "from queries sent below {offered_share_line:.0%} of the asked rate; run it again from a "
@@ -337,11 +342,18 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return args
 
 
+def refuse(message: str) -> NoReturn:
+    """Refuse the run before it sends anything: exit `REFUSED`, as argparse does, never a
+    failed gate's 1."""
+    print(message, file=sys.stderr)
+    raise SystemExit(REFUSED)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     context = settings.content_embedding_max_input_tokens
     if args.gpus and not context:
-        raise SystemExit(
+        refuse(
             "a GPU run needs LOOM_CONTENT_EMBEDDING_MAX_INPUT_TOKENS, the model's context, as "
             "a deployment sets it: without it the server cuts a longer window that Loom "
             "still counts in full"
@@ -349,9 +361,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         embedder = content_embedder(settings.content_model())
     except ValueError as e:
-        raise SystemExit(f"the content settings name no usable endpoint: {e}") from None
+        refuse(f"the content settings name no usable endpoint: {e}")
     if not isinstance(embedder, CompatibleEmbedder):
-        raise SystemExit(
+        refuse(
             "content embeds with the embedding provider's prefix: set "
             "LOOM_CONTENT_EMBEDDING_PROVIDER=compatible and the endpoint's URL and model"
         )

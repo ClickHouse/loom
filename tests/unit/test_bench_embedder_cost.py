@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from collections.abc import Awaitable
 from pathlib import Path
@@ -136,14 +137,15 @@ def test_the_verdict_at_each_line(dollars: float, p99: float, outcome: str) -> N
         (0.01, 5.0, True, False, "harness"),
         (0.0201, 5.0, True, False, "harness"),
         (0.001, 31.0, False, True, "harness"),
-        # A miss on the other phase's figure stands, whatever the bound phase's figure.
-        (0.01, 5.0, False, True, "reprice"),
-        (0.01, 31.0, False, True, "reprice"),
+        # A miss on the other phase's figure stands, whatever the bound phase's figure...
         (0.0201, 5.0, False, True, "provider"),
         (0.0201, 31.0, False, True, "provider"),
         (0.001, 31.0, True, False, "slow"),
         (0.01, 31.0, True, False, "slow"),
         (0.0201, 31.0, True, False, "slow"),
+        # ...apart from the line's: it reprices the line only beside a p99 that passed.
+        (0.01, 5.0, False, True, "reprice"),
+        (0.01, 31.0, False, True, "harness"),
     ],
 )
 def test_a_phase_bound_by_the_harness_can_pass_the_run_but_not_fail_it(
@@ -163,11 +165,13 @@ def test_a_phase_bound_by_the_harness_can_pass_the_run_but_not_fail_it(
 @pytest.mark.parametrize(
     ("dollars", "p99", "outcome"),
     [
-        # Queries sent short of the asked rate took a lighter load: their p99 decides nothing.
+        # Queries sent short of the asked rate came from a loop that fell behind: their p99
+        # decides nothing...
         (0.001, 5.0, "harness"),
         (0.001, 31.0, "harness"),
-        # The price came from the other phase, so its miss stands.
-        (0.01, 5.0, "reprice"),
+        # ...so the line's miss reprices nothing, and only the provider's stands.
+        (0.01, 5.0, "harness"),
+        (0.01, 31.0, "harness"),
         (0.0201, 31.0, "provider"),
     ],
 )
@@ -287,8 +291,9 @@ REQUIRED = [*WITHOUT_RATE, "--queries-a-second", "10"]
 def test_the_command_refuses_what_it_cannot_price_or_send(
     extra: list[str], refusal: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as refused:
         ec.parse_args([*REQUIRED, *extra])
+    assert refused.value.code == ec.REFUSED
     assert refusal in capsys.readouterr().err
 
 
@@ -298,7 +303,9 @@ def test_the_command_needs_the_query_rate(capsys: pytest.CaptureFixture[str]) ->
     assert "required: --queries-a-second" in capsys.readouterr().err
 
 
-def test_a_deployment_on_the_prefix_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_deployment_on_the_prefix_is_refused(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     served = FakeNGramEmbedder(dim=3072)
     monkeypatch.setattr(settings, "embedding_model", served.model_name)
     monkeypatch.setattr(settings, "embedding_dim", 3072)
@@ -307,24 +314,32 @@ def test_a_deployment_on_the_prefix_is_refused(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(settings, "content_embedding_model", "")
     monkeypatch.setattr(content_embedding, "get_embedder", lambda: served)
     assert isinstance(content_embedding.content_embedder(settings.content_model()), PrefixEmbedder)
-    with pytest.raises(SystemExit, match="LOOM_CONTENT_EMBEDDING_PROVIDER=compatible"):
+    with pytest.raises(SystemExit) as refused:
         ec.main([*REQUIRED, "--gpus", "0"])
+    assert refused.value.code == ec.REFUSED
+    assert "LOOM_CONTENT_EMBEDDING_PROVIDER=compatible" in capsys.readouterr().err
 
 
-def test_a_gpu_run_needs_the_models_context(self_hosted: pytest.MonkeyPatch) -> None:
+def test_a_gpu_run_needs_the_models_context(
+    self_hosted: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     self_hosted.setattr(settings, "content_embedding_max_input_tokens", 0)
-    with pytest.raises(SystemExit, match="needs LOOM_CONTENT_EMBEDDING_MAX_INPUT_TOKENS"):
+    with pytest.raises(SystemExit) as refused:
         ec.main([*REQUIRED, "--gpus", "1", "--gpu-hour-usd", "4", "--line-usd", "0.0028"])
+    assert refused.value.code == ec.REFUSED
+    assert "needs LOOM_CONTENT_EMBEDDING_MAX_INPUT_TOKENS" in capsys.readouterr().err
 
 
 def test_content_settings_that_name_no_url_are_refused(
-    self_hosted: pytest.MonkeyPatch,
+    self_hosted: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     self_hosted.setattr(settings, "content_embedding_base_url", "")
-    with pytest.raises(
-        SystemExit, match="the content settings name no usable endpoint: .*BASE_URL"
-    ):
+    with pytest.raises(SystemExit) as refused:
         ec.main([*REQUIRED, "--gpus", "0"])
+    assert refused.value.code == ec.REFUSED
+    assert re.search(
+        "the content settings name no usable endpoint: .*BASE_URL", capsys.readouterr().err
+    )
 
 
 def _run(
@@ -443,9 +458,11 @@ def test_a_gpu_run_under_the_provider_price_is_judged_on_the_line_and_the_p99(
         ((0.9, 0.1), 0.01, 0, "harness", 3),
         ((0.9, 0.1), 0.03, 0, "harness", 3),
         ((0.1, 0.9), 0.001, 0.05, "harness", 3),
-        # ...and a miss on the other phase's figure stands.
+        # ...and a miss on the other phase's figure stands...
         ((0.9, 0.1), 0.001, 0.05, "slow", 1),
         ((0.1, 0.9), 0.01, 0, "reprice", 1),
+        # ...apart from the line's beside a p99 the harness bound past 30 ms.
+        ((0.1, 0.9), 0.01, 0.05, "harness", 3),
     ],
 )
 def test_each_phase_cpu_share_gates_only_its_own_figure(
