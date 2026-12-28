@@ -240,6 +240,21 @@ describe("ApplyFileDialog", () => {
     expect(vi.mocked(applyOntology).mock.calls[0][1].onRefusal).toBe("skip");
   });
 
+  // Fails when Skip refused is offered over a plan whose only rows to review are refused:
+  // skipping them applies nothing, and at the org scope the reach plan of that apply, which
+  // writes nothing, plans the same table again at every press.
+  it.each([
+    ["a namespace", scope],
+    ["the org", ORG],
+  ])("offers neither Apply nor Skip refused in %s when every row to review is refused", async (_where, at) => {
+    vi.mocked(planOntology).mockResolvedValue(plan([REFUSED, SAME]));
+    show(null, at);
+    await upload();
+    expect(await screen.findByRole("button", { name: "1 refused: show it" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Skip refused and apply" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Apply/ })).toBeNull();
+  });
+
   it("shows the first-types line and warns when accepted types pass what extraction offers", async () => {
     const types = Array.from({ length: 18 }, (_, i) => row(`t${i}`, "add", { type_delta: 1 }));
     vi.mocked(planOntology).mockResolvedValue(
@@ -546,6 +561,30 @@ describe("ApplyFileDialog", () => {
     expect(planOntology).not.toHaveBeenCalled();
   });
 
+  // Fails when a picked earlier version refused for its size puts the controls back to the
+  // plan in the table while a later plan runs, as a failed plan does, so Prune reads unticked
+  // over the plan that sends it, or offers a Retry that plans no pick.
+  it("keeps the controls on the running plan when an earlier version is refused for its size", async () => {
+    let pruned: (p: OntologyPlan) => void = () => {};
+    vi.mocked(planOntology)
+      .mockResolvedValueOnce(plan([ADD]))
+      .mockReturnValueOnce(new Promise((resolve) => (pruned = resolve)));
+    show();
+    await upload();
+    await screen.findByRole("table");
+    const prune = screen.getByRole("checkbox", { name: "Also retire terms not in the file" });
+    await userEvent.click(prune);
+    const input = screen.getByLabelText("Compare with an earlier version of the file", { selector: "input" });
+    await userEvent.upload(input, new File(["#".repeat(2 * 1024 * 1024 + 1)], "base.yaml"));
+    const refusal = await screen.findByText(/^base\.yaml is 2\.1 MiB/);
+    expect(prune).toBeChecked();
+    expect(screen.queryByText(/The options are back/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    await act(async () => pruned(plan([ADD])));
+    expect(prune).toBeChecked();
+    expect(refusal).toBeInTheDocument();
+  });
+
   it("lets a viewer preview, with Apply unavailable and why", async () => {
     vi.mocked(planOntology).mockResolvedValue(plan([ADD]));
     show("Needs admin on billing. An admin of it can grant that.");
@@ -648,9 +687,8 @@ describe("ApplyFileDialog", () => {
     await userEvent.click(prune);
     expect(await screen.findByText("Could not check the file.")).toBeInTheDocument();
     expect(prune).toBeChecked();
-    expect(screen.getByText("The options are back to the plan in the table, which Apply sends.")).toHaveAttribute(
-      "role",
-      "status",
+    expect(screen.getByRole("status", { name: "" })).toHaveTextContent(
+      `${planSummary(pruned)} The options are back to those of this preview.`,
     );
     await userEvent.click(screen.getByRole("button", { name: "Apply 2 changes" }));
     await waitFor(() => expect(applyOntology).toHaveBeenCalled());
@@ -682,6 +720,23 @@ describe("ApplyFileDialog", () => {
     await userEvent.click(screen.getByRole("button", { name: "Apply 2 changes" }));
     await waitFor(() => expect(applyOntology).toHaveBeenCalled());
     expect(vi.mocked(applyOntology).mock.calls[0][1].mode).toBe("create_update");
+  });
+
+  // Fails when a failed plan drops the sentence of the plan still shown, or the sentence that
+  // follows it names a table and an Apply that a plan which changes nothing does not draw.
+  it("keeps the sentence of a plan that changes nothing when a later plan fails", async () => {
+    vi.mocked(planOntology)
+      .mockResolvedValueOnce(plan([SAME]))
+      .mockRejectedValueOnce(new ApiError({ status: 500, code: "INTERNAL" }));
+    show();
+    await upload();
+    await screen.findByText("Nothing to change: every term in the file matches billing.");
+    await userEvent.click(screen.getByRole("radio", { name: "Create only: never change a term Loom holds" }));
+    expect(await screen.findByText("Could not check the file.")).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "Create and update" })).toBeChecked();
+    expect(screen.getByRole("status", { name: "" })).toHaveTextContent(
+      "Nothing to change: every term in the file matches billing. The options are back to those of this preview.",
+    );
   });
 
   // Fails when an earlier plan's answer that lands after a later plan was asked for is asked
@@ -743,26 +798,39 @@ describe("ApplyFileDialog", () => {
     expect(expected).toEqual(compared.expect);
   });
 
-  // Fails when the prune count is asked before the table shows the terms it retires, so the
-  // question names terms the person cannot see, or when Apply can be pressed before they
-  // answer.
-  it("shows the terms Prune retires behind its count confirm and holds Apply until it is answered", async () => {
-    const pruned = plan([ADD, row("deal", "retire")]);
+  // Fails when the prune count is asked over a table whose Retire rows sort below the rows
+  // in view, or past the first 100, so the question counts terms the person cannot see, when
+  // the confirm names none of them for a screen reader, which cannot reach the table behind
+  // it, or when Apply can be pressed before they answer.
+  it("lists the Retire rows behind the prune confirm, names the first five in it, and holds Apply until it is answered", async () => {
+    const changed = Array.from({ length: 30 }, (_, i) => row(`c${String(i).padStart(2, "0")}`, "change"));
+    const retired = Array.from({ length: 7 }, (_, i) => row(`old${i}`, "retire"));
+    const pruned = plan([ADD, ...changed, ...retired]);
     vi.mocked(planOntology)
-      .mockResolvedValueOnce(plan([ADD]))
+      .mockResolvedValueOnce(plan([ADD, ...changed]))
       .mockResolvedValueOnce(pruned);
-    vi.mocked(applyOntology).mockResolvedValue({ ...pruned, applied: { written: 2, skipped: [] } });
+    vi.mocked(applyOntology).mockResolvedValue({ ...pruned, applied: { written: 38, skipped: [] } });
     show();
     await upload();
     await screen.findByRole("table");
     const prune = screen.getByRole("checkbox", { name: "Also retire terms not in the file" });
     await userEvent.click(prune);
-    const confirm = await screen.findByRole("dialog", { name: "Retire 1 term not in the file?" });
-    expect(screen.getByText("deal")).toBeInTheDocument();
-    const apply = screen.getByRole("button", { name: "Apply 2 changes", hidden: true });
+    const confirm = await screen.findByRole("dialog", { name: "Retire 7 terms not in the file?" });
+    expect(confirm).toHaveAccessibleDescription(
+      "Retires old0, old1, old2, old3, old4 and 2 more. With no earlier version to compare with, every term not in the file is retired, terms added in Loom included.",
+    );
+    const listed = () =>
+      screen
+        .getAllByRole("row", { hidden: true })
+        .slice(1)
+        .map((r) => r.getAttribute("data-row"));
+    expect(listed()).toEqual(retired.map((r) => `entity_type/${r.name}`));
+    const apply = screen.getByRole("button", { name: "Apply 38 changes", hidden: true });
     expect(apply).toHaveAttribute("aria-busy", "true");
     await userEvent.click(within(confirm).getByRole("button", { name: "Retire them" }));
     await waitFor(() => expect(apply).not.toHaveAttribute("aria-busy"));
+    // The answer puts back the rows the table listed before.
+    expect(listed()).toHaveLength(38);
     expect(prune).toBeChecked();
     await userEvent.click(apply);
     await waitFor(() => expect(applyOntology).toHaveBeenCalled());

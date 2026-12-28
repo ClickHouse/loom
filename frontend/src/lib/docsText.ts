@@ -979,6 +979,8 @@ export const DOCS_TEXT = {
     "Only terms the earlier version held are retired; a term added in Loom since stays.",
   "ui.structure.review.prune_no_base":
     "With no earlier version to compare with, every term not in the file is retired, terms added in Loom included.",
+  "ui.structure.review.prune_names": "Retires {names}.",
+  "ui.structure.review.prune_names_more": "Retires {names} and {n} more.",
   "ui.structure.review.prune_confirm": "Retire them",
   "ui.structure.review.retarget": "Apply to {namespace} anyway",
   "ui.structure.review.reading": "Reading the file…",
@@ -991,8 +993,9 @@ export const DOCS_TEXT = {
   "ui.structure.review.file_busy_retrying": "Too many file checks in {namespace} right now; trying again in {s} s",
   "ui.structure.review.file_busy": "Too many file checks in {namespace} right now; try again in {s} s",
   "ui.structure.review.plan_failed": "Could not check the file.",
-  // After a re-plan that failed: the controls show the plan in the table again.
-  "ui.structure.review.plan_kept": "The options are back to the plan in the table, which Apply sends.",
+  // After a re-plan that failed, following the sentence of the plan still shown: the controls
+  // show that plan's options again.
+  "ui.structure.review.plan_kept": "The options are back to those of this preview.",
   "ui.structure.review.apply_failed": "Could not apply the file.",
   "ui.structure.review.retry": "Retry",
   "ui.structure.review.changed_since": "{n} terms changed in Loom after this preview",

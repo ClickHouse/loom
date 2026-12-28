@@ -7,6 +7,7 @@ import {
   type OntologyPlan,
   type PlanAction,
   type PlanRequest,
+  type PlanRow,
   planOntology,
   scopeWords,
 } from "../../api/structure";
@@ -18,7 +19,7 @@ import { termKey } from "../../flows/TermDialog";
 import { docsCount, docsText } from "../../lib/docsText";
 import { ApiError } from "../../lib/errors";
 import { errorLine } from "../../lib/errorWords";
-import { fmtInt } from "../../lib/format";
+import { andList, fmtInt } from "../../lib/format";
 import { useUnmountSignal } from "../../lib/hooks";
 import { applyRetried, fileBusySeconds, leaseBusy, refusedRows } from "../../lib/ontologyRefusals";
 import { isOpAbsent } from "../../lib/opAbsent";
@@ -82,6 +83,20 @@ const ACCEPT: Record<OntologyFileFormat, string> = {
   json: ".json,application/json",
 };
 
+/** How many retired terms the prune confirm names before "and 2 more". */
+const PRUNE_NAMED = 5;
+
+/** "Retires deal, old and legacy.": the terms a prune retires, the first few by name, in the
+ *  order the table lists them. */
+function retiresWords(rows: readonly PlanRow[]): string {
+  const names = rows.map((r) => r.name);
+  if (names.length <= PRUNE_NAMED) return docsText("ui.structure.review.prune_names", { names: andList(names) });
+  return docsText("ui.structure.review.prune_names_more", {
+    names: names.slice(0, PRUNE_NAMED).join(", "),
+    n: fmtInt(names.length - PRUNE_NAMED),
+  });
+}
+
 /** A refusal of a document itself: its line, when it has one, and which document it is
  *  in, the file or the earlier version (`base`). */
 function documentFault(err: unknown): { text: string; line: number; inBase: boolean } | null {
@@ -101,7 +116,8 @@ function documentFault(err: unknown): { text: string; line: number; inBase: bool
  * sent: a file record is for a file a repository keeps, which the CI workflow applies. A
  * busy server is tried once more after its wait while planning; an apply that meets another
  * save's claim on the vocabulary is sent once more after 1 s. A plan that retires more terms
- * with Prune ticked is shown, then its count asked, with Apply waiting for the answer. An
+ * with Prune ticked is shown under its Retire rows, then its count and first names asked,
+ * with Apply waiting for the answer. Skip refused is offered while another row writes. An
  * apply refused for terms changed since the preview, or refused now, shows those terms as
  * the server planned them now, to be chosen again or skipped, and the next apply expects
  * them as Loom holds them now. A plan with no row to review says the file changes nothing.
@@ -133,8 +149,13 @@ export function ApplyFileDialog({
   const [asking, setAsking] = useState<{ plan: OntologyPlan; made: Controls } | null>(null);
   const [choices, setChoices] = useState<Choices>(() => new Map());
   const [filter, setFilter] = useState<PlanAction | null>(null);
+  // What runs now ("Checking ontology.yaml…"); empty once a plan answers or fails, when the
+  // status line says the plan in the table.
   const [status, setStatus] = useState("");
+  // The latest plan's failure: with a plan in the table, the controls show that plan again.
   const [planError, setPlanError] = useState<unknown>(null);
+  // A picked file refused before any plan, for its size or format: no plan failed.
+  const [pickError, setPickError] = useState<string | null>(null);
   // `reach`: the failure is the org apply's reach plan, a read, so nothing was applied.
   const [applyError, setApplyError] = useState<{ err: unknown; reach: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -165,6 +186,9 @@ export function ApplyFileDialog({
   const form = reverted ? shown : controls;
   // The changes a plan makes with the table's choices, which Apply and its reach confirm count.
   const changes = (p: OntologyPlan) => p.rows.filter((r) => writes(r, choices)).length;
+  // The status line's sentence for a plan: its counts, or that the file changes nothing.
+  const planSentence = (p: OntologyPlan) =>
+    reviewable(p) ? planSummary(p) : docsText("ui.structure.review.nothing", { namespace: where });
 
   // `retried`: a busy plan goes once more after the server's wait.
   const replan = async (c: Controls, retried = false): Promise<void> => {
@@ -173,28 +197,27 @@ export function ApplyFileDialog({
     setControls(c);
     setPlanning(true);
     setPlanError(null);
+    setPickError(null);
     // The moved terms' sentence describes the plan this one replaces.
     setChangedSince(0);
     setStatus(docsText("ui.structure.review.checking", { file: c.file.name }));
     try {
       const answer = await planOntology(scope, planRequest(c));
       if (!latest()) return;
-      const retiring = c.prune ? answer.rows.filter((row) => row.action === "retire").length : 0;
-      if (retiring > agreed.current) {
+      const retiring = c.prune ? answer.rows.filter((row) => row.action === "retire") : [];
+      if (retiring.length > agreed.current) {
         const yes = await pruneAgreed(c, answer, retiring);
         if (!latest()) return;
         // A no unticks Prune: the same controls plan again without it.
         if (!yes) return replan({ ...c, prune: false });
       }
-      agreed.current = retiring;
+      agreed.current = retiring.length;
       // Choices stay for the terms the new plan still lists: one now same or kept is there
       // again when a Mode change brings the change back.
       setChoices((ch) => new Map([...ch].filter(([key]) => answer.rows.some((row) => termKey(row) === key))));
       setPlan(answer);
       setShown(c);
-      setStatus(
-        reviewable(answer) ? planSummary(answer) : docsText("ui.structure.review.nothing", { namespace: where }),
-      );
+      setStatus("");
     } catch (err) {
       if (!latest()) return;
       const s = fileBusySeconds(err);
@@ -214,22 +237,22 @@ export function ApplyFileDialog({
     }
   };
 
-  // Shows a plan that retires more terms than the person agreed to, then asks for its count,
-  // so they see the terms behind the question; Apply waits for the answer (`planning`).
-  const pruneAgreed = async (c: Controls, answer: OntologyPlan, retiring: number): Promise<boolean> => {
-    const ask = { plan: answer, made: c };
-    setAsking(ask);
-    setStatus(planSummary(answer));
+  // Shows a plan that retires more terms than the person agreed to under its Retire rows, then
+  // asks with their count and first names, which a screen reader hears; Apply waits for the
+  // answer (`planning`).
+  const pruneAgreed = async (c: Controls, answer: OntologyPlan, retiring: PlanRow[]): Promise<boolean> => {
+    setAsking({ plan: answer, made: c });
+    setStatus("");
+    const base = docsText(c.base ? "ui.structure.review.prune_base" : "ui.structure.review.prune_no_base");
     const yes = await confirmAction({
-      title: docsCount("ui.structure.review.prune_title", retiring),
-      message: docsText(c.base ? "ui.structure.review.prune_base" : "ui.structure.review.prune_no_base"),
+      title: docsCount("ui.structure.review.prune_title", retiring.length),
+      message: `${retiresWords(retiring)} ${base}`,
       confirmLabel: docsText("ui.structure.review.prune_confirm"),
       danger: true,
       signal: gone.current,
     });
-    // A yes shows this plan; a no puts back the one the table showed. A later plan that asks
-    // replaced this confirm and keeps its own table.
-    setAsking((a) => (a === ask ? null : a));
+    // A yes shows this plan; a no puts back the one the table showed.
+    setAsking(null);
     return yes;
   };
 
@@ -248,14 +271,12 @@ export function ApplyFileDialog({
     if (picked.size > PLAN_MAX_BYTES) {
       const size = mibUp(picked.size);
       const key = which === "base" ? "ui.structure.review.base_too_large" : "ui.structure.review.too_large";
-      setPlanError(new Error(docsText(key, { file: picked.name, size, limit: PLAN_LIMIT_MIB })));
+      setPickError(docsText(key, { file: picked.name, size, limit: PLAN_LIMIT_MIB }));
       return;
     }
     if (which === "base" && form && formatOf(picked.name) !== form.file.format) {
       const words = { file: picked.name, format: formatOf(picked.name).toUpperCase() };
-      setPlanError(
-        new Error(docsText("ui.structure.review.base_format", { ...words, expected: form.file.format.toUpperCase() })),
-      );
+      setPickError(docsText("ui.structure.review.base_format", { ...words, expected: form.file.format.toUpperCase() }));
       return;
     }
     setStatus(docsText("ui.structure.review.reading"));
@@ -320,7 +341,6 @@ export function ApplyFileDialog({
         const moved = rows.filter((row) => row.cause === "changed_since_preview");
         setChoices((c) => new Map([...c].filter(([key]) => !named.has(key))));
         setPlan(now);
-        setStatus(planSummary(now));
         setChangedSince(moved.length);
         setFilter(null);
         if (moved.length > 0) focusFirstRow(moved);
@@ -437,13 +457,11 @@ export function ApplyFileDialog({
           </div>
         )}
         <p ref={summary} tabIndex={-1} role="status" className="m-0 text-sm">
-          {checking
-            ? docsText("ui.structure.review.reach_checking")
-            : reverted
-              ? docsText("ui.structure.review.plan_kept")
-              : status}
+          {checking ? docsText("ui.structure.review.reach_checking") : status || (table && planSentence(table))}
+          {reverted && ` ${docsText("ui.structure.review.plan_kept")}`}
           {changedSince > 0 && ` ${docsCount("ui.structure.review.changed_since", changedSince)}`}
         </p>
+        {pickError !== null && <Alert role="alert" state="danger" text={pickError} />}
         {planError !== null &&
           (fault ? (
             <div className="space-y-2">
@@ -509,7 +527,8 @@ export function ApplyFileDialog({
             base={Boolean(made?.base)}
             choices={choices}
             onChoices={setChoices}
-            filter={filter}
+            // While Prune's count is asked, the table lists the Retire rows it counts.
+            filter={asking ? "retire" : filter}
             onFilter={setFilter}
             disabled={busy}
           />
@@ -542,7 +561,8 @@ export function ApplyFileDialog({
             {docsCount("ui.structure.review.refused_open", refused.length)}
           </Button>
         )}
-        {refused.length > 0 && conflicts.length === 0 && !applyReason && (
+        {/* With no other row to write, skipping the refused terms would apply nothing. */}
+        {refused.length > 0 && conflicts.length === 0 && sending > 0 && !applyReason && (
           <BusyButton type="secondary" htmlType="button" busy={applyHeld} onClick={() => void apply(true)}>
             {docsText("ui.structure.review.skip_refused")}
           </BusyButton>
