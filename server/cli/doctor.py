@@ -1091,7 +1091,7 @@ def _doctor_session_search_checks() -> list[tuple[str, str, str]]:
 _SOURCES_CAPPED_READ_S = 5.0  # not a setting: a bound on one diagnostic read, not on serving
 
 
-def _in_force(snapshot: Any, name: str) -> Any:
+def setting_in_force(snapshot: Any, name: str) -> Any:
     """Setting `name`'s value as the server applies it, its stored override in `snapshot`
     (`runtime_overrides.load()`) first, read on the reading line's own connection, so a
     failed read says so on that line rather than leaving the environment's value."""
@@ -1132,8 +1132,8 @@ def _doctor_overrides_read[T](
 ) -> T:
     """`read(client, snapshot)` on a client of the deployment the doctor checks
     (`check_authority`), `snapshot` being its stored overrides (`runtime_overrides.load()`),
-    which `read` takes in (`_in_force`, `_doctor_overrides`' adopt), all within `timeout_s`.
-    Raises what the read raises, kept when the close raises too."""
+    which `read` takes in (`setting_in_force`, `_doctor_overrides`' adopt), all within
+    `timeout_s`. Raises what the read raises, kept when the close raises too."""
     import asyncio
 
     from server.core import runtime_overrides
@@ -1168,7 +1168,7 @@ def _doctor_sources_capped_check() -> tuple[str, str, str]:
     from server.settings import PERMISSION_LAG_CAP_SETTING as CAP
 
     async def read(client: Any, snapshot: Any) -> tuple[int, int]:
-        cap = int(_in_force(snapshot, CAP))
+        cap = int(setting_in_force(snapshot, CAP))
         return await source_store.count_bound_above(cap, ch=client), cap
 
     try:
@@ -1209,13 +1209,13 @@ _SETTINGS_NOTICES_READ_S = 10.0  # not a setting: a bound on one diagnostic read
 def _doctor_settings_notices_check() -> tuple[str, str, str]:
     """The `settings_notices` doctor line: the notices Deployment settings shows beside a
     value in force (`setting_notices.standing`), each value as the server applies it, its
-    stored override first (`_in_force`). A WARN carrying each notice's sentence while any
-    holds, such as `audit_reads_required` on a two-replica self-hosted ClickHouse, which
+    stored override first (`setting_in_force`). A WARN carrying each notice's sentence while
+    any holds, such as `audit_reads_required` on a two-replica self-hosted ClickHouse, which
     refuses every read it covers while one replica is down; never a FAIL."""
     from server.insights.app import setting_notices
 
     async def read(client: Any, snapshot: Any) -> list[dict[str, Any]]:
-        in_force = functools.partial(_in_force, snapshot)
+        in_force = functools.partial(setting_in_force, snapshot)
         return await setting_notices.standing(client, in_force=in_force)
 
     try:

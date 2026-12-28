@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from server.cli import cell as cell_cli
 from server.cli import doctor_cell
 from server.cli._ch import connect_declared, disconnect, reads
-from server.cli.doctor import FAIL, PASS, WARN, _in_force
+from server.cli.doctor import FAIL, PASS, WARN, setting_in_force
 from server.core import (
     capacity_class,
     cell,
@@ -109,10 +109,10 @@ async def _open_verified(ch: CHClient, why: str) -> bool:
 
 async def _deployment(ch: CHClient) -> Deployment:
     """The capacity class and the stored method thresholds, each as the server applies it,
-    its override in this one read of the stored overrides first (`_in_force`), which also
-    gives the thresholds' write times; nothing is adopted into this process. Each unread
-    reading is its own line, never the scope's: with the overrides unread, the class is
-    not judged from this process's environment."""
+    its override in this one read of the stored overrides first (`setting_in_force`), which
+    also gives the thresholds' write times; nothing is adopted into this process. Each
+    unread reading is its own line, never the scope's: with the overrides unread, the class
+    is not judged from this process's environment."""
     try:
         stored, versions = await runtime_overrides.stored(ch=ch)
     except Exception:  # noqa: BLE001 — unread overrides are their own lines, not the scope's
@@ -120,7 +120,7 @@ async def _deployment(ch: CHClient) -> Deployment:
     judged: capacity_class.Judgement | str
     try:
         seen = await ops_store.capacity_class_reading(ch=ch)
-        judged = capacity_class.judge(_in_force(stored, CAPACITY_CLASS_SETTING), seen)
+        judged = capacity_class.judge(setting_in_force(stored, CAPACITY_CLASS_SETTING), seen)
     except Exception:  # noqa: BLE001 — an unread class is its own line, not the scope's
         judged = "unavailable: the deployment's size could not be read"
     return Deployment(judged, threshold_settings(stored, versions))
@@ -190,20 +190,18 @@ def threshold_settings(
     stored: runtime_overrides.Snapshot, versions: runtime_overrides.Versions
 ) -> str:
     """Each vector class's scan and exact thresholds as the server applies them, their
-    overrides in `stored` first (`_in_force`), with where each came from: `set <date>` for
-    an override in force, from when it was written (`versions`), else the source the
-    settings listing names (`default`, `env`, ...)."""
+    overrides in `stored` first (`setting_in_force`), with where each came from:
+    `set <date>` for an override in force, from when it was written (`versions`), else the
+    source the settings listing names (`default`, `env`, ...)."""
     overrides = stored.get(runtime_overrides.SETTING, {})
     written = runtime_overrides.written_at(runtime_overrides.SETTING, stored, versions)
-    names = {thresholds.setting(c) for c in VECTOR_CLASSES} | {
-        thresholds.exact_setting(c) for c in VECTOR_CLASSES
-    }
-    sources = {r["name"]: r["source"] for r in settings_overrides.rows() if r["name"] in names}
+    rows = settings_overrides.rows(prefix="vector_method_threshold_")
+    sources = {r["name"]: r["source"] for r in rows}
 
     def one(name: str) -> str:
-        value = _in_force(stored, name)
-        # The override is in force when `_in_force` returned it, not the started-with value
-        # one the server ignores leaves: an override is stored as its checked value.
+        value = setting_in_force(stored, name)
+        # `setting_in_force` returns the started-with value for an override the server
+        # ignores; a stored override is its checked value, so equality means it is in force.
         at = written.get((name,))
         source = f"set {at:%Y-%m-%d}" if at and value == overrides[(name,)] else sources[name]
         return f"{value:,} ({source})"
