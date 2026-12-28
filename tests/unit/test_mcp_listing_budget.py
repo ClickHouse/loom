@@ -129,7 +129,7 @@ def test_input_schema_keeps_every_argument_and_field_description():
         if isinstance(node, dict):
             return any(
                 (k == "title" and not in_props and isinstance(v, str))
-                or _title_metadata(v, k == "properties")
+                or _title_metadata(v, k == "properties" and not in_props)
                 for k, v in node.items()
             )
         return isinstance(node, list) and any(_title_metadata(v) for v in node)
