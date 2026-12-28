@@ -30,6 +30,7 @@ from server.auth.reader_identity import (
     live_accounts_subject,
     persons_among,
     reader_in,
+    reader_subject,
     resolve_reader,
 )
 from server.auth.sessions import is_primary_session
