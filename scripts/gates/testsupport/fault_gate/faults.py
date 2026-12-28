@@ -254,11 +254,12 @@ class Runner:
         itself, but for a deleted key a later write set again. Any other reason fails the
         run."""
         from server.cli.journal_replay import PG_JOURNAL_RESTORED
+        from server.cli.restore_report import text_path
 
         start = time.monotonic()
         for mode, flags in (("dry-run", ()), ("apply", ("--apply",))):
             report = self.d.out / f"reconcile-{mode}.json"
-            for old in (report, report.with_name(f"{report.name}.txt")):
+            for old in (report, text_path(report)):
                 old.unlink(missing_ok=True)  # an earlier run's, which the command refuses
             args = ("--restored", "postgres", "--point", self.point, "--report", str(report))
             await self.blocking(

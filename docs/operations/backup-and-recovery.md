@@ -1771,7 +1771,10 @@ replayed commit:
    point only runs more again.
 3. Run `loom reconcile --restored postgres --point <that time>`, which names each erasure it
    would run again with its scope, then the same with `--apply`. `loom reconcile` refuses
-   while a worker reported a pass within two workers-lease terms.
+   while a worker reported a pass within two workers-lease terms. With the governance
+   journal in that Postgres, the default, both runs exit 3 when nothing else failed: the
+   journal went back with the rest of the store and cannot show the removals the failover
+   lost. Follow [the re-issue checklist](#the-re-issue-checklist) before step 4.
 4. Start the deployment.
 
 The promoted node keeps what the deployment committed on it between the promotion and the
