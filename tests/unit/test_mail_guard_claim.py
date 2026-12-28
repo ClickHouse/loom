@@ -13,7 +13,7 @@ from typing import Any, cast
 
 import pytest
 
-from server.core import instances, ttl_cache
+from server.core import instances
 from server.core.errors import LoomServerError
 from server.core.upstream_budget import BudgetKey
 from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerMailboxEvidence
@@ -466,7 +466,6 @@ def test_a_mailbox_refused_at_a_later_pass_stops_syncing_and_keeps_its_threads(
 
     monkeypatch.setattr(mail_guard, "facts_for", facts_for)
     world.fleet.update({rules.MAIL_SOURCES_MIGRATION, email_thread.EMAIL_THREAD_SHAPE_MIGRATION})
-    ttl_cache.clear_all()
     shared = {"address": A, "type": "shared", "credential_scope": "mailboxes"}
     claim = threads._admitted(world, A)
     record = {**threads.RECORD, "mailbox": A}

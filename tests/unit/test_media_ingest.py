@@ -193,7 +193,6 @@ def stt(
     settings_override(document_extractors_json='{"audio": "http://stt", "video": "http://stt"}')
     extractors._declared.clear()
     extractors._unreadable.clear()
-    instances._fleet.clear()
 
     @contextlib.asynccontextmanager
     async def stream(org: str, ns: str, sha: str, **_: Any) -> AsyncIterator[AsyncIterator[bytes]]:
@@ -255,7 +254,6 @@ def stt(
     yield t
     extractors._declared.clear()
     extractors._unreadable.clear()
-    instances._fleet.clear()
 
 
 def _media_upload(w: World, data: bytes = AUDIO, filename: str = "standup.mp3", **over: Any) -> str:

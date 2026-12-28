@@ -19,7 +19,7 @@ import pydantic
 import pytest
 from loom import push_session
 
-from server.core import ch_params, ttl_cache
+from server.core import ch_params
 from server.core.ch import sequential_reads_active
 from server.core.errors import OverloadedError
 from server.identity.domain import relations
@@ -507,7 +507,6 @@ def test_a_thread_before_every_process_composes_one_is_refused_and_writes_nothin
     world.assign()
     box = _Mail(monkeypatch, HELP)
     world.fleet.add(rules.MAIL_SOURCES_MIGRATION)
-    ttl_cache.clear_all()
     claim = ops._claim()
     assert email_thread.PUT_FEATURE not in claim.server_features
     with pytest.raises(OverloadedError) as refused:
