@@ -1067,16 +1067,15 @@ async def _count_undecoded(claims: list[Claimed], run: _Pass) -> None:
         assert error is not None
         counted = await pg_memory.record_failure(group, error, park=last)
         run.failed += counted
-        log.log(
-            logging.ERROR if last else logging.WARNING,
-            "pg_delivery: %d of %d claims that do not decode %s, from %s seq %s: %s",
-            counted,
-            len(group),
-            "parked" if last else "counted",
-            _ns(group[0]),
-            group[0].seq,
-            summary,
-        )
+        if counted:
+            log.log(
+                logging.ERROR if last else logging.WARNING,
+                "pg_delivery: %d claims that do not decode %s: %s: %s",
+                counted,
+                "parked" if last else "counted",
+                summary,
+                ", ".join(f"{_ns(c)} seq {c.seq}" for c in group),
+            )
 
 
 async def _park(c: Claimed, error: Exception, run: _Pass) -> None:
