@@ -676,6 +676,14 @@
     "sdk/typescript/src/session.ts:conversation.get:4f0475499f8aff4a0daf:1": {
       "category": "reference",
       "reason": "Reads history using the thread identity and fixed limits as a read the client makes on its own, without sending transcript text."
+    },
+    "integrations/claude-code-plugin/lib/case-recall.mjs:memory.get:0c3de54bb47c4719aa98:1": {
+      "category": "reference",
+      "reason": "Reads the full key the launcher supplied in LOOM_CASE_KEY with the scoped identity and a fixed field list. The prompt can suppress the read locally but contributes no part of the key or request."
+    },
+    "integrations/codex-plugin/lib/case-recall.mjs:memory.get:0c3de54bb47c4719aa98:1": {
+      "category": "reference",
+      "reason": "Reads the full key the launcher supplied in LOOM_CASE_KEY with the scoped identity and a fixed field list. The prompt can suppress the read locally but contributes no part of the key or request."
     }
   },
   "reviewed_source_sha256": {
@@ -685,7 +693,7 @@
     "integrations/claude-code-plugin/hooks/loom-flush.mjs": "256e8ad5df945fd272b834e7a96aa6d609323ec8a1b6f4572013a25807dfc49f",
     "integrations/claude-code-plugin/hooks/loom-namespace-health.mjs": "214710fb24746c407e4ddcf5f59c3f48a114e2ffe817e2c189092d5345340309",
     "integrations/claude-code-plugin/hooks/loom-prompt-pack.mjs": "c0dab85244ad70724e9c9b2b788d47a390d85e201704c736e6b3bedc96b1dece",
-    "integrations/claude-code-plugin/hooks/loom-session-start.mjs": "85917250b042ea8790d867e7a1e15e93d98620e131ad69a07113623f20990ced",
+    "integrations/claude-code-plugin/hooks/loom-session-start.mjs": "fffba40eaf6b3cfd43f0e925e8959306e32caf66fbbaf9344a57f81382598748",
     "integrations/claude-code-plugin/hooks/loom-working-memory.mjs": "95e81f401145498fb16dab49d38f8562d33247384a40987717ffb71fa9d22df2",
     "integrations/claude-code-plugin/lib/capture-review.mjs": "0c3b78661ae32b1eca48c09da5a476c6c7facc3422bf9e5a6be92da70387e955",
     "integrations/claude-code-plugin/lib/code-answer.mjs": "af2198acdc332c16be4b3840d97245bf2b1886cafec89d1599fa3b9ad23911e7",
@@ -720,7 +728,7 @@
     "integrations/codex-plugin/hooks/loom-flush.mjs": "256e8ad5df945fd272b834e7a96aa6d609323ec8a1b6f4572013a25807dfc49f",
     "integrations/codex-plugin/hooks/loom-namespace-health.mjs": "214710fb24746c407e4ddcf5f59c3f48a114e2ffe817e2c189092d5345340309",
     "integrations/codex-plugin/hooks/loom-prompt-pack.mjs": "c0dab85244ad70724e9c9b2b788d47a390d85e201704c736e6b3bedc96b1dece",
-    "integrations/codex-plugin/hooks/loom-session-start.mjs": "85917250b042ea8790d867e7a1e15e93d98620e131ad69a07113623f20990ced",
+    "integrations/codex-plugin/hooks/loom-session-start.mjs": "fffba40eaf6b3cfd43f0e925e8959306e32caf66fbbaf9344a57f81382598748",
     "integrations/codex-plugin/hooks/loom-working-memory.mjs": "95e81f401145498fb16dab49d38f8562d33247384a40987717ffb71fa9d22df2",
     "integrations/codex-plugin/lib/capture-review.mjs": "0c3b78661ae32b1eca48c09da5a476c6c7facc3422bf9e5a6be92da70387e955",
     "integrations/codex-plugin/lib/code-answer.mjs": "af2198acdc332c16be4b3840d97245bf2b1886cafec89d1599fa3b9ad23911e7",
@@ -770,6 +778,10 @@
     "sdk/typescript/src/integrations/mastra-memory.ts": "59db9d4fbe81ec76a0470b0e920c3b050134d25807631e4358322092835a4597",
     "sdk/typescript/src/integrations/openai-agents.ts": "a37aa1d3b53bfed7ffbcc8b90065ecf025d37fc16a3e1ec8455a749b0f596c6e",
     "sdk/typescript/src/session.ts": "4a1fd44f169097ae4e8bc7cdc3d087da2851abcd4546785bd807554188e686f4",
-    "server/cli/_ingest_extract.py": "c6ba988033532a1040f29dfb2292d41eb315a3b5f2cb91706ad9b747fea38832"
+    "server/cli/_ingest_extract.py": "c6ba988033532a1040f29dfb2292d41eb315a3b5f2cb91706ad9b747fea38832",
+    "integrations/claude-code-plugin/hooks/loom-prompt-recall.mjs": "9c0df42795aeb79de47bb5331df082119f6f8758c306fecfcfaa299d08bf0cf9",
+    "integrations/claude-code-plugin/lib/case-recall.mjs": "612e5ddddb2ae911a2c9804a1e5bcdeefc61ecdd579972725b8a855c739b62a6",
+    "integrations/codex-plugin/hooks/loom-prompt-recall.mjs": "9c0df42795aeb79de47bb5331df082119f6f8758c306fecfcfaa299d08bf0cf9",
+    "integrations/codex-plugin/lib/case-recall.mjs": "612e5ddddb2ae911a2c9804a1e5bcdeefc61ecdd579972725b8a855c739b62a6"
   }
 }

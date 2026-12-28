@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // loom-prompt-recall — UserPromptSubmit.
 //
+// With a case key in memory mode, one exact read replaces prompt search
+// (lib/case-recall.mjs). Otherwise:
 // One bounded context.pack(mode=task) restricted to the planes a prompt can
 // use mid-session — memories, decisions, procedures — with the prompt as the
 // query. Injects the records the session was not shown since its last
@@ -66,6 +68,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { caseInPrompt, caseKey, readCase } from "../lib/case-recall.mjs";
 import { hookClient } from "../lib/hook-client.mjs";
 import {
   envSwitch,
@@ -141,8 +144,9 @@ import {
 // "first" recalls once, when the task is stated, and leaves later lookups to
 // the model: one bounded call per session. "topic" recalls again when the task changes.
 const MODE = promptRecallMode();
+const CASE_KEY = caseKey();
 const ENABLED = planeEnabled("memory") && MODE !== "off";
-const VOCABULARY = planeEnabled("memory") && vocabularyMode() !== "off";
+const VOCABULARY = !CASE_KEY && planeEnabled("memory") && vocabularyMode() !== "off";
 // loom-file-context's own switch: off, no read of a file adds a record.
 const FILE_HOOK = envSwitch("LOOM_FILE_CONTEXT", true);
 const { minConf: MIN_CONF, topK: TOP_K, budget: BUDGET, maxChars: MAX_CHARS, format: FORMAT } = recallSettings();
@@ -289,6 +293,15 @@ async function recall(payload, prompt, token, { cwd, scopeOf, bound, vocabulary,
     if (MODE !== "first" || !firstDone) noteSilent(session, "no_task");
     return null;
   }
+  if (CASE_KEY) {
+    if (payload.agent_id || !session || firstPromptDone(session) || !caseInPrompt(CASE_KEY, prompt, token)) return null;
+    if (paused) {
+      noteSilent(session, "paused");
+      return null;
+    }
+    markFirstPromptDone(session);
+    return readCase(CASE_KEY, scopeOf(), payload, { token, bound, minConf: MIN_CONF, maxChars: MAX_CHARS });
+  }
   // A prompt with a history cue asks for past-session turns, on at most
   // HISTORY_PASSES prompts a session, searched without the cue phrases, which say
   // when, not what. A prompt without a cue never does, nor one of cue phrases alone
@@ -397,7 +410,7 @@ async function answer(wait) {
   const session = payload.session_id;
   // Before the gate's answer: a prompt that asks for nothing is still on the record, and
   // its follow-up is no new topic. A host's own notice holds no word of the person's.
-  const read = MODE === "topic" && session && may.why !== "off_record" && !hostNotice(prompt);
+  const read = !CASE_KEY && MODE === "topic" && session && may.why !== "off_record" && !hostNotice(prompt);
   const step = read ? readTopic(session, prompt) : null;
   // No request, no vocabulary, and a first prompt's recall is not spent.
   if (!may.ok && !paused) return undefined;

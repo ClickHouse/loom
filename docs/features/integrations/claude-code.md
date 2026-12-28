@@ -1630,6 +1630,39 @@ even when the hooks use one plane. The Claude Code plugin follows its endpoint, 
 and hand-wired clients use `LOOM_MODE` for their hooks; it does not change their MCP
 listings.
 
+### One case per session
+
+A launcher that already has the case ID can supply its full memory key. In memory
+mode the plugin then skips broad startup recall. On the first qualifying prompt
+that names just that case, it reads the key once with `memory.get`. The lookup sends
+the configured key and scope. The symptom stays out of the lookup. A miss or an
+unusable answer adds no lead and triggers no search. A prompt that names another
+case leaves the read available.
+
+Save the lead under a key such as `cases/OPS-42` in the session's namespace. Give
+`memory.set` a value like `{"topic":"OPS-42","lead":"Check the storage queue."}`.
+Use a slash-separated prefix of letters, digits, underscores or hyphens, then an
+ID of letters and digits starting with a letter, a hyphen and digits. The full key
+can have up to 160 characters. The ID in the prompt and the topic must match it
+exactly. The plugin quotes only the lead (up to 320 characters) with the key and
+agent name. It skips private, expired and inactive rows, and rows whose stored
+confidence falls below `LOOM_PROMPT_RECALL_MIN_CONF`. Verify the lead against
+current evidence.
+
+Set the Claude Code plugin's `server_url` to a memory endpoint such as
+`https://loom.example.com/mcp?toolset=recall&schema_profile=plugin&mode=memory`.
+With the relevant plugin installed, run one of these commands for the case.
+
+```bash
+LOOM_CASE_KEY=cases/OPS-42 claude "Investigate OPS-42. Writes have stopped."
+LOOM_MODE=memory LOOM_CASE_KEY=cases/OPS-42 codex "Investigate OPS-42. Writes have stopped."
+```
+
+Pass the key only to that process. Omit it for normal memory recall. Both
+`code` and `both` ignore it. `loom: no-recall` skips a prompt and
+`LOOM_PROMPT_RECALL=off` disables the read. Other hooks and explicit tool calls
+keep their own settings. The MCP toolset alone runs no hooks.
+
 ### The read surface (opt-in)
 
 The `context` toolset holds Loom's read tools: `loom_search` over memory, documents,

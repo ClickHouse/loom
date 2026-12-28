@@ -149,6 +149,14 @@ needs-attention section's `Tell the user once: …` line, who sees your active r
 with LOOM_RUN_PRESENCE=off. This applies to runs you start from now on."; until then a
 run shares none.
 
+### One case per session
+
+For a support session with a known key, pass `LOOM_MODE=memory` and
+`LOOM_CASE_KEY=cases/OPS-42` to Codex for that session only. The plugin reads the
+matching case once and skips broad startup recall. See the [case format and
+example](claude-code.md#one-case-per-session). The key has no effect in `code` or
+`both` mode.
+
 ### The read surface
 
 The read tools are opt-in. An entry on `?toolset=coding%2Bcontext` lists `loom_search`,
