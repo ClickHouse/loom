@@ -111,8 +111,9 @@ def test_a_code_span_closes_on_a_run_of_its_own_length_and_unclosed_markup_is_te
         "- See `foo\n  [broken](missing.md)\n  bar` here [kept](kept.md).\n",
         "See `foo\n2. [broken](missing.md)\nbar` here [kept](kept.md).\n",
         "> See `foo\n[broken](missing.md)\nbar` here [kept](kept.md).\n",
+        "See `foo [broken](missing.md)\n_\nbar` here [kept](kept.md).\n",
     ],
-    ids=["code", "comment", "crlf", "quote", "list item", "number 2", "no quote mark"],
+    ids=["code", "comment", "crlf", "quote", "list item", "number 2", "no quote mark", "mark"],
 )
 def test_a_code_span_or_comment_over_several_lines_hides_the_links_in_it(text: str) -> None:
     """Fails when a span is read one line at a time, or when the text after its end stays
@@ -185,6 +186,10 @@ _FIRST = [
     "> - a ` b",
     "- a\n\n  b ` c",
     "|a|b|\n|-|-|\n|c|`|",
+    "==\na ` b",
+    ">\ta ` b",
+    "-\ta ` b",
+    "- > a ` b",
 ]
 _NEXT = [
     *(
@@ -204,13 +209,15 @@ _NEXT = [
         "> 2. ",
     ),
     *("# h\n", "  # h\n", "> # h\n", "***\n", "\n", ">\n", "-\n", "2.\n", "|x|y|\n|-|-|\n"),
+    *("_\n", "**\n", "_ _ _\n", "=\n", "--\n", "  --\n", "> ==\n", "> --\n", "- **\n"),
+    *("\t- ", "-\t", ">\t", ">\t- ", "> -\t", ">\t> ", ">    > "),
 ]
 
 
-# Six columns in, the line under a table is indented code, which the scan reads as text.
+# Four columns in, the line under a table is indented code, which the scan reads as text.
 @pytest.mark.parametrize(
     ("first", "between"),
-    [(f, b) for f in _FIRST for b in _NEXT if not (f.startswith("|") and b == " " * 6)],
+    [(f, b) for f in _FIRST for b in _NEXT if not (f[0] == "|" and b.expandtabs(4)[:4] == " " * 4)],
 )
 def test_a_span_ends_where_a_markdown_renderer_ends_it(first: str, between: str) -> None:
     """Fails when a span opened in one block and a backtick two lines on pair where the

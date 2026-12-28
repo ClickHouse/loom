@@ -43,11 +43,13 @@ _TICKS = re.compile(r"`+")
 # What the scan for hidden spans stops at: a backslash with the character it escapes, a
 # backtick run, a comment's `<!--`.
 _MARK = re.compile(rf"\\.|`+|{OPEN}", re.DOTALL)
-_QUOTE_MARKS = re.compile(r"(?: {0,3}>)+ ?")
+_QUOTE_MARKS = re.compile(r" {0,3}>(?: {0,4}>)* ?")
 # A list marker, its number and the blanks after it.
 _LIST_ITEM = re.compile(r"(?:[-*+]|([0-9]{1,9})[.)])(\s+|$)")
-# A line that is a block of its own: an ATX heading, a setext underline or a rule.
-_OWN_BLOCK = re.compile(r"(?:#{1,6}(?:\s|$)|=+\s*$|([-*_])(?:[ \t]*\1)*\s*$)")
+# A line that is a block of its own: an ATX heading or a rule, three marks or more.
+_OWN_BLOCK = re.compile(r"(?:#{1,6}(?:\s|$)|([-*_])(?:[ \t]*\1){2,}\s*$)")
+# Under a paragraph's text, what makes it a heading; anywhere else, text or a list item.
+_UNDERLINE = re.compile(r"(?:=+|-+)\s*$")
 # What opens a fence or an HTML block inside a list item or a quote.
 _NO_PARAGRAPH = re.compile(r"`{3}|~{3}|<[!/?A-Za-z]")
 
@@ -89,6 +91,14 @@ def _is_table_rule(line: str) -> bool:
     return "|" in line and "-" in line and not line.strip(" \t\r|:-")
 
 
+def _unquoted(line: str) -> tuple[int, str]:
+    """How many quote marks open `line`, and the text after them. Tabs are expanded before
+    the marks are cut: a tab reaches a column of the line as written."""
+    body = line.expandtabs(4).rstrip()
+    marks = _QUOTE_MARKS.match(body)
+    return (marks[0].count(">"), body[marks.end() :]) if marks else (0, body)
+
+
 def _open_items(body: str, at: int, widths: list[int]) -> int:
     """Where the text after the list markers at `at` starts. The column at which the
     content of each item starts is added to `widths`."""
@@ -114,10 +124,9 @@ def _paragraphs(lines: Iterable[Line]) -> Iterator[list[Line]]:
     widths: list[int] = []  # where the content of each open list item starts
     table = False
     lazy = False  # the run is a paragraph, which may go on outside its quote or item
+    nested = False  # the run is in a quote a list item opens: a line below is outside it
     for number, offset, line in lines:
-        marks = _QUOTE_MARKS.match(line)
-        quoted = marks[0].count(">") if marks else 0
-        body = (line[marks.end() :] if marks else line).expandtabs(4).rstrip()
+        quoted, body = _unquoted(line)
         if not body or number != last + 1:
             if run:
                 yield run
@@ -127,10 +136,13 @@ def _paragraphs(lines: Iterable[Line]) -> Iterator[list[Line]]:
             continue
         column = len(body) - len(body.lstrip())
         held = bisect_right(widths, column) if quoted == depth else 0
-        inside = quoted == depth and held == len(widths)
+        inside = quoted == depth and held == len(widths) and not nested
         # Four columns in, a line is code or a paragraph's text: it opens no block.
         opens = column - (widths[held - 1] if held else 0) < 4
-        alone = opens and _OWN_BLOCK.match(body, column) is not None
+        block = _OWN_BLOCK.match(body, column)
+        if run and inside:
+            block = block or _UNDERLINE.match(body, column)
+        alone = opens and block is not None
         item = _LIST_ITEM.match(body, column) if opens and not alone else None
         if item and run and inside and (int(item[1] or 1) != 1 or item.end() == len(body)):
             item = None
@@ -151,6 +163,7 @@ def _paragraphs(lines: Iterable[Line]) -> Iterator[list[Line]]:
             text = _open_items(body, column, widths) if item else column
             alone = alone or _OWN_BLOCK.match(body, text) is not None
             lazy = _NO_PARAGRAPH.match(body, text) is None
+            nested = body.startswith(">", text)
         run.append((number, offset, line))
         if alone or table:
             yield run
