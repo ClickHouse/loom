@@ -675,11 +675,13 @@ async def test_a_postgres_verdict_of_a_write_stored_apart_captures_the_shadow_to
 ) -> None:
     """The shadow rows of the write's own label set are its peers too: the generations its
     verdict is reached at are the target's and the shadow's, so the commit sees what either
-    committed since. A write stored in its target captures the target's alone."""
+    committed since. A write stored in its target captures the target's alone. Each
+    capture waits for ClickHouse's copy until the write's deadline."""
     from server.memory.app import pg_admission
     from server.memory.store import pg_memory
 
-    async def capture(org: str, namespace: str) -> dict[tuple[str, str], int]:
+    async def capture(org: str, namespace: str, *, deadline: float) -> dict[tuple[str, str], int]:
+        assert deadline == 5.0
         return {(org, namespace): len(namespace)}
 
     monkeypatch.setattr(pg_admission, "capture", capture)
@@ -699,7 +701,7 @@ async def test_a_postgres_verdict_of_a_write_stored_apart_captures_the_shadow_to
             label=label,
         )
         memory_write._set_build_memory_row(w)
-        assert await memory_write._verdict_generations(w) == {**captured, **policy}
+        assert await memory_write._verdict_generations(w, 5.0) == {**captured, **policy}
 
 
 # --- the key lock and the label state of a memory write -----------------------------------

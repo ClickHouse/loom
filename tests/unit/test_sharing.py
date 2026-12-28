@@ -1496,11 +1496,11 @@ def test_an_unreadable_grant_refuses_with_the_short_words(
 
 def test_every_op_an_end_user_reaches_without_a_namespace_is_known() -> None:
     """An op that names no namespace and is not org-level passes the role gate
-    on the end user's org membership alone: memory.get_by_id authorizes its
-    row's namespace, and erasure.status, live.query, assistant.feedback.submit,
-    memory.publish_request and memory.publish_decline are refused by the end
-    user's own-user read scope (a live source's rows carry no user), whatever
-    their handler then checks. A new one must say which it does."""
+    on the end user's org membership alone: memory.get_by_id and memory.held_status
+    authorize their row's namespace, and erasure.status, live.query,
+    assistant.feedback.submit, memory.publish_request and memory.publish_decline are
+    refused by the end user's own-user read scope (a live source's rows carry no user),
+    whatever their handler then checks. A new one must say which it does."""
     from server.identity.domain.read_scope import honours_read_scope
     from server.operations.registry import ALL_OPERATIONS
 
@@ -1516,6 +1516,7 @@ def test_every_op_an_end_user_reaches_without_a_namespace_is_known() -> None:
         "erasure.status",
         "live.query",
         "memory.get_by_id",
+        "memory.held_status",
         "memory.publish_decline",
         "memory.publish_request",
     ], reachable

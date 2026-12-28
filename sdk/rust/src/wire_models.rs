@@ -336,6 +336,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["agent", "run_id", "session_id", "user_id"],
     ),
     ("memory.get_by_id", true, true, &["org"], &[]),
+    ("memory.held_status", true, true, &["org"], &[]),
     (
         "memory.update",
         false,
@@ -4587,6 +4588,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         "memory.health",
         &[("reply_offset", ""), ("audience", "audience")],
     ),
+    ("memory.held_status", &[("reply_offset", "")]),
     ("memory.history", &[("audience", "audience")]),
     ("memory.import_curated", &[("audience", "audience")]),
     (
@@ -12069,6 +12071,17 @@ pub enum MemoryGetOutputWithheld {
     Refused,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct HeldWriteVersion {
+    pub held_id: String,
+    pub held_at: String,
+    #[serde(default = "default_held_write_version_content_sha256")]
+    pub content_sha256: String,
+    #[serde(default = "default_held_write_version_operation")]
+    pub operation: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum EventRefKind {
@@ -12764,6 +12777,12 @@ pub struct MemoryGetOutput {
         deserialize_with = "present_value"
     )]
     pub unchanged: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub held_version: Option<Option<HeldWriteVersion>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -15611,6 +15630,10 @@ pub struct MemorySetOutput {
     pub private_to: String,
     #[serde(default = "default_memory_set_output_recorded_conversation_note")]
     pub recorded_conversation_note: String,
+    #[serde(default = "default_memory_set_output_admission")]
+    pub admission: String,
+    #[serde(default = "default_memory_set_output_held_id")]
+    pub held_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -105179,6 +105202,12 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub held_version: Option<Option<HeldWriteVersion>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub memory_id: Option<String>,
@@ -113137,6 +113166,157 @@ impl MemoryHealthInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<MemoryHealthOutput>, crate::CallFailure> {
         client.call("memory.health", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryHeldStatusOutput {
+    pub found: bool,
+    #[serde(default = "default_memory_held_status_output_held_id")]
+    pub held_id: String,
+    #[serde(default = "default_memory_held_status_output_status")]
+    pub status: String,
+    #[serde(default = "default_memory_held_status_output_namespace")]
+    pub namespace: String,
+    #[serde(default = "default_memory_held_status_output_memory_key")]
+    pub memory_key: String,
+    #[serde(default = "default_memory_held_status_output_operation")]
+    pub operation: String,
+    #[serde(default = "default_memory_held_status_output_content_sha256")]
+    pub content_sha256: String,
+    #[serde(default = "default_memory_held_status_output_reason")]
+    pub reason: String,
+    #[serde(default = "default_memory_held_status_output_held_at")]
+    pub held_at: Option<String>,
+    #[serde(default = "default_memory_held_status_output_decided_at")]
+    pub decided_at: Option<String>,
+    #[serde(default = "default_memory_held_status_output_memory_id")]
+    pub memory_id: String,
+    #[serde(default = "default_memory_held_status_output_version")]
+    pub version: Integer,
+    #[serde(default = "default_memory_held_status_output_detail")]
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MemoryHeldStatusInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_chars: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_offset: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_item_offset: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_set: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub held_id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub user_id: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub session_id: Option<Option<String>>,
+}
+impl MemoryHeldStatusInput {
+    pub fn new(held_id: impl Into<String>) -> Self {
+        Self {
+            reply_chars: None,
+            reply_offset: None,
+            reply_item_offset: None,
+            reply_set: None,
+            org: None,
+            held_id: held_id.into(),
+            user_id: None,
+            session_id: None,
+        }
+    }
+    pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
+        self.reply_chars = Some(Some(reply_chars.into()));
+        self
+    }
+    pub fn reply_chars_null(mut self) -> Self {
+        self.reply_chars = Some(None);
+        self
+    }
+    pub fn reply_offset(mut self, reply_offset: impl Into<Integer>) -> Self {
+        self.reply_offset = Some(Some(reply_offset.into()));
+        self
+    }
+    pub fn reply_offset_null(mut self) -> Self {
+        self.reply_offset = Some(None);
+        self
+    }
+    pub fn reply_item_offset(mut self, reply_item_offset: impl Into<Integer>) -> Self {
+        self.reply_item_offset = Some(Some(reply_item_offset.into()));
+        self
+    }
+    pub fn reply_item_offset_null(mut self) -> Self {
+        self.reply_item_offset = Some(None);
+        self
+    }
+    pub fn reply_set(mut self, reply_set: impl Into<String>) -> Self {
+        self.reply_set = Some(Some(reply_set.into()));
+        self
+    }
+    pub fn reply_set_null(mut self) -> Self {
+        self.reply_set = Some(None);
+        self
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn user_id(mut self, user_id: impl Into<String>) -> Self {
+        self.user_id = Some(Some(user_id.into()));
+        self
+    }
+    pub fn user_id_null(mut self) -> Self {
+        self.user_id = Some(None);
+        self
+    }
+    pub fn session_id(mut self, session_id: impl Into<String>) -> Self {
+        self.session_id = Some(Some(session_id.into()));
+        self
+    }
+    pub fn session_id_null(mut self) -> Self {
+        self.session_id = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<MemoryHeldStatusOutput>, crate::CallFailure> {
+        client.call("memory.held_status", &self, options).await
     }
 }
 
@@ -127768,6 +127948,10 @@ pub struct MemoryUpdateByIdOutput {
     pub ontology_notes: Vec<OntologyNote>,
     #[serde(default = "default_memory_update_by_id_output_dry_run")]
     pub dry_run: bool,
+    #[serde(default = "default_memory_update_by_id_output_admission")]
+    pub admission: String,
+    #[serde(default = "default_memory_update_by_id_output_held_id")]
+    pub held_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

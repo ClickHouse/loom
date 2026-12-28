@@ -1992,6 +1992,12 @@ fn default_memory_delete_output_dependents_tombstoned() -> Integer {
 fn default_memory_delete_output_dependents_downgraded() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_held_write_version_content_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_held_write_version_operation() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_event_ref_state_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -2725,6 +2731,12 @@ fn default_memory_set_output_private_to() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_set_output_recorded_conversation_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_set_output_admission() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_set_output_held_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_ops_capabilities_output_build_commit() -> String {
@@ -19267,6 +19279,42 @@ fn default_memory_health_identity_swept_at() -> Option<String> {
 fn default_memory_health_output_identity() -> Option<MemoryHealthIdentity> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_held_status_output_held_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_held_status_output_status() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_held_status_output_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_held_status_output_memory_key() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_held_status_output_operation() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_held_status_output_content_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_held_status_output_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_held_status_output_held_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_held_status_output_decided_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_held_status_output_memory_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_held_status_output_version() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_held_status_output_detail() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_history_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -21171,6 +21219,12 @@ fn default_memory_update_by_id_output_ontology_notes() -> Vec<OntologyNote> {
 }
 fn default_memory_update_by_id_output_dry_run() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_memory_update_by_id_output_admission() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_update_by_id_output_held_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_user_corrections_accept_output_memory_key() -> String {
     serde_json::from_str("\"\"").expect("schema default")

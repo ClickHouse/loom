@@ -2224,6 +2224,7 @@ jobs:
           tests/integration/test_pg_authority.py
           tests/integration/test_control_state_live_ch.py
           tests/integration/test_pg_connection_budget.py
+          tests/integration/test_pg_held_writes.py
           tests/integration/test_mcp_worker_pg_fence.py
           tests/integration/test_worker_boundary_requirements.py
           tests/integration/test_mcp_worker_pg_erasure.py
@@ -2964,6 +2965,7 @@ jobs:
           tests/integration/test_source_profile.py::test_preview_writes_nothing_and_hides_unreadable_mirrored_items
           tests/integration/test_source_profile.py::test_a_keyed_preview_sent_again_reads_what_its_caller_may_read_then
           tests/integration/test_source_profile.py::test_a_mirrored_preview_samples_the_copies_its_caller_is_listed
+          tests/integration/test_pg_held_writes.py
       # The OpenAI Agents session appends through memory.append_batch, which only this
       # authority serves, so its case of the framework stores file runs here (the ClickHouse
       # job's auth-on step runs the rest), with the SDK's extra in a private target outside

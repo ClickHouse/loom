@@ -2333,37 +2333,36 @@ verdict = await agent.policy.check(
 A call that names the namespace, to an op whose role gate checks the caller's role on it, is judged by that namespace's
 rules before its handler runs. A call addressed by a
 row's id (`memory.get_by_id`, `memory.update_by_id`, `memory.apply_everywhere` and `memory.verify` by `memory_id`,
-`memory.redact`, `decision.review`, `memory.publish_request`, `blacklist.remove` of a namespace's pattern,
-`erasure.status` of a namespace's or a session's erasure, sent with a token or with none) and a copy into the namespace (`memory.copy_to`,
-`memory.cross_promote`) are judged by the same rules once the handler has found the row and admitted the caller on its
-namespace (for a copy, on the namespace it writes to), before it writes or serves. An id the caller cannot read answers
-as a missing one, and no rule is read for it. `blacklist.sweep` with a namespace's pattern names a namespace, whose
-rules judge it before its handler runs, and tombstones rows in the pattern's namespace: where that is another one, its
-rules judge the sweep too, once the handler has admitted the caller as a writer there and before a row is tombstoned.
-The sweep is recorded under the namespace it names. A sweep with an org or a global pattern is judged by the rules of
-the namespace it names alone. A code read of a repository (`code.why`, `code.catch_up`,
-`code.draft_targets`) is judged the same way by the rules of the code namespace it reads, once the handler has admitted
-the caller on it: the repository's trunk namespace, or for `code.why` and `code.catch_up` the branch namespace of that
-repository the call names. A repository the caller cannot read answers as an unknown one, and no rule is read for it.
-`audit.list` of a namespace, `memory.verify` by key, `extraction_policy.get` of a namespace's rules by an admin of that
-namespace and `namespace.register` of a namespace that is registered are judged in their handler too, by the rules of
-the namespace they name, and `code.draft_doc` by the rules of the namespace it writes to (the one it names, else the
-repository's trunk), each once the handler has admitted the caller there; a caller the handler does not admit gets the
-handler's own answer, and no rule is read. `assistant.feedback.submit` is judged in its handler by the rules of the
-answer's home namespace, once the handler has admitted the caller to label the run and found they read that namespace
-as a viewer, before the label is stored. A person's `wrong` is also judged, as a write, by the rules of each namespace
-it files a review draft in, the home namespace included, once the labeler passed the viewer check there and before a
-cited item there is read; no draft is filed there when a rule denies it or the rules cannot be evaluated, and the
-stored label stands. `assistant.feedback.close` is judged by the rules of the answer's home
-namespace, once the handler has admitted the caller there as an admin and before it closes the label. A
-`knowledge.get` of several documents (`items`) is judged by the rules of
-the namespace it names and by those of each other namespace an item is read in that the caller reads, before any item
-is read, so a denying rule of any of them refuses the whole call; an item in a namespace the caller cannot read answers
-as a missing document, and no rule is read for it. A `knowledge.get` of an entity address is also judged by the rules
-of the namespace that holds the record it serves, when that is another than the one it names, once the record is
-found: a read of one address before the record is served, and a call of several before any item is read, for every
-entity item it names, served or deferred alike. A record the caller cannot read answers as a missing address, and no
-rule is read for it.
+`memory.held_status` by `held_id`, `memory.redact`, `decision.review`, `memory.publish_request`, `blacklist.remove` of a
+namespace's pattern, `erasure.status` of a namespace's or a session's erasure, sent with a token or with none) and a
+copy into the namespace (`memory.copy_to`, `memory.cross_promote`) are judged by the same rules once the handler has
+found the row and admitted the caller on its namespace (for a copy, on the namespace it writes to), before it writes or
+serves. An id the caller cannot read answers as a missing one, and no rule is read for it. `blacklist.sweep` with a
+namespace's pattern names a namespace, whose rules judge it before its handler runs, and tombstones rows in the
+pattern's namespace: where that is another one, its rules judge the sweep too, once the handler has admitted the caller
+as a writer there and before a row is tombstoned. The sweep is recorded under the namespace it names. A sweep with an
+org or a global pattern is judged by the rules of the namespace it names alone. A code read of a repository (`code.why`,
+`code.catch_up`, `code.draft_targets`) is judged the same way by the rules of the code namespace it reads, once the
+handler has admitted the caller on it: the repository's trunk namespace, or for `code.why` and `code.catch_up` the
+branch namespace of that repository the call names. A repository the caller cannot read answers as an unknown one, and
+no rule is read for it. `audit.list` of a namespace, `memory.verify` by key, `extraction_policy.get` of a namespace's
+rules by an admin of that namespace and `namespace.register` of a namespace that is registered are judged in their
+handler too, by the rules of the namespace they name, and `code.draft_doc` by the rules of the namespace it writes to
+(the one it names, else the repository's trunk), each once the handler has admitted the caller there; a caller the
+handler does not admit gets the handler's own answer, and no rule is read. `assistant.feedback.submit` is judged in its
+handler by the rules of the answer's home namespace, once the handler has admitted the caller to label the run and found
+they read that namespace as a viewer, before the label is stored. A person's `wrong` is also judged, as a write, by the
+rules of each namespace it files a review draft in, the home namespace included, once the labeler passed the viewer
+check there and before a cited item there is read; no draft is filed there when a rule denies it or the rules cannot be
+evaluated, and the stored label stands. `assistant.feedback.close` is judged by the rules of the answer's home
+namespace, once the handler has admitted the caller there as an admin and before it closes the label. A `knowledge.get`
+of several documents (`items`) is judged by the rules of the namespace it names and by those of each other namespace an
+item is read in that the caller reads, before any item is read, so a denying rule of any of them refuses the whole call;
+an item in a namespace the caller cannot read answers as a missing document, and no rule is read for it. A
+`knowledge.get` of an entity address is also judged by the rules of the namespace that holds the record it serves, when
+that is another than the one it names, once the record is found: a read of one address before the record is served, and
+a call of several before any item is read, for every entity item it names, served or deferred alike. A record the caller
+cannot read answers as a missing address, and no rule is read for it.
 
 For every call, judged before its handler or in it, the `formerly`, `count_within` and `not_since` leaves read the
 agent, user and session the call is recorded under in the trace: the ones the call sent, an empty one as it is, whether
