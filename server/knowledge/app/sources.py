@@ -169,6 +169,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import (
     catalog_admin,
+    collection_wide_ack,
     conformance,
     contract_admin,
     contract_view,
@@ -194,6 +195,7 @@ from server.knowledge.app import (
     source_items_view,
     source_notices,
     source_passes,
+    source_paths,
     source_probes,
     source_profile,
     source_publication,
@@ -325,9 +327,14 @@ _ACCESS_BY_MODE = (
 # A shared add's `access` other than mirrored where its kind options keep the copies for
 # members.
 _ACCESS_BY_OPTIONS = (
-    "access: {access}, but the kind options keep the private channels' or teams' copies, "
-    "or a participants audience's meetings, for their members; leave access out or send "
-    "mirrored"
+    "access: {access}, but the kind options keep the private channels' or teams' copies "
+    "for their members; leave access out or send mirrored"
+)
+# A recording add's `access` other than the one its `config.audience` reads as.
+_ACCESS_AUDIENCE_MISMATCH = (
+    "access: a recording source's readers follow config.audience (participants is access "
+    "mirrored, namespace is access namespace); set config.audience, and send no access or "
+    "the matching one"
 )
 # A per-item Drive add whose account the store does not tell who a file is shared with.
 _PERMISSIONS_UNREAD = (
@@ -337,7 +344,7 @@ _PERMISSIONS_UNREAD = (
 )
 # A shared add's `access: mirrored` on a kind whose release does not prove it keeps each
 # item's permission list, and the kind's own per-member path where it has one: a private
-# container's members, or a meeting's attendees.
+# container's members.
 _CAPABILITY_MISSING = (
     "access: mirrored needs a kind whose conformance run proves document_permissions, and "
     "{kind}'s does not; {instead}leave access out to add it for every reader of the namespace"
@@ -345,9 +352,6 @@ _CAPABILITY_MISSING = (
 _MEMBERS_INSTEAD = (
     "set kind_options.{option}.access to members, which keeps each private container's "
     "copies for its members, or "
-)
-_ATTENDEES_INSTEAD = (
-    "set config.audience to participants, which keeps each meeting for its attendees, or "
 )
 # A shared Drive source read per item: its turns keep their own sync state under the
 # namespace's mirror, which check, rotate, sync_now and a change of what it reads do not
@@ -1436,8 +1440,6 @@ def _access_rule(
     takes a recheck age (`domain.takes_recheck`) answers it, and any other None. A
     collection-wide source answers its acknowledgement state (`collection_wide_ack.
     card_state`), a source assigned to a worker's counting the `mail` its card names."""
-    from server.knowledge.app import collection_wide_ack  # it imports this module
-
     rule = domain.access_rule(
         src,
         auth_on=settings.auth_actually_required(),
@@ -3706,8 +3708,17 @@ async def _add_shared(
     private = domain.private_access(kind, options)
     attendees = _recording_attendees(input, kind)
     members = private == "members" or attendees
-    observed_add = await _observed_add(input, kind)
-    per_item = _per_item_add(input, kind, members=members)
+    pending = KnowledgeSource(
+        input.org,
+        input.namespace,
+        name,
+        kind,
+        source_id,
+        config=config,
+        items=items,
+        kind_options=options,
+    )
+    observed_add, per_item = await _added_path(input, pending, members=members)
     # Per-item access keeps each copy in the namespace's mirror for the readers its
     # upstream list admits, member access for the channel's or the team's current
     # members, and a participants audience each meeting's for its attendees.
@@ -3828,8 +3839,11 @@ async def _add_shared(
             controls[0] if controls else controls_domain.defaults(kind, source_id),
             RuleSet(tuple(rules), kind=kind),
         )
-        # A source whose options keep its copies for their members takes no Who reads pick.
-        return await _dry_run_answer(out, src, input.credential, found, governance, not members)
+        # A source whose options keep its copies for their members takes no Who reads
+        # pick, and neither does a recording source, whose audience is its pick.
+        return await _dry_run_answer(
+            out, src, input.credential, found, governance, not (members or kind == "recording")
+        )
     src = await _acknowledged_add(src, input, out)
     controls = _with_mining(src, controls, await _added_mining_json(input, choice, not_mined))
     await _land_add(src, controls, rules, card_sent, initial, private=bool(private))
@@ -3860,8 +3874,6 @@ async def _acknowledged_add(
     """`src` as the add stores it: with the acknowledgement `collection_wide_ack` sent, or
     stamped due (`collection_wide_ack.register`), which the answer names in `applied` and
     its `access_rule`."""
-    from server.knowledge.app import collection_wide_ack  # it imports this module
-
     registered = await collection_wide_ack.register(
         src,
         sent=input.collection_wide_ack,
@@ -3878,8 +3890,6 @@ async def _after_add(src: KnowledgeSource) -> None:
     """Once the add landed: its index starts, then a source stored with an acknowledgement
     reads its readers again (`collection_wide_ack.recheck`, which fails nothing), so a
     grant between the dry run and the write stamps it due."""
-    from server.knowledge.app import collection_wide_ack  # it imports this module
-
     catalog_admin.start_index(src)
     await collection_wide_ack.recheck(src)
 
@@ -3891,8 +3901,6 @@ async def _who_reads(
     when an offer needs the acknowledgement (with no offers, when the source as the add
     would store it does), what it exposes, its readers and the hash that acknowledges
     both. The hash depends on no path, so a later pick of any offer sends it."""
-    from server.knowledge.app import collection_wide_ack  # it imports this module
-
     offers = await collection_wide_ack.add_paths(src) if offered else None
     if offers is not None:
         out.paths = collection_wide_ack.wire_paths(offers)
@@ -3911,6 +3919,25 @@ def _added_access(*, observed_add: bool, per_item: bool) -> str:
     if observed_add:
         return domain.OBSERVED_ACCESS
     return domain.MIRRORED_ACCESS if per_item else domain.NAMESPACE_ACCESS
+
+
+async def _added_path(
+    input: KnowledgeSourceAddInput, pending: KnowledgeSource, *, members: bool
+) -> tuple[bool, bool]:
+    """Whether a shared add is observed (`_observed_add`) and read per item
+    (`_per_item_add`), each checked for what it needs; then that the add names a
+    permission path its kind offers for `pending`, the source with its parsed items, config
+    and options (`source_paths.require_path`), where its dry run offers any. All run
+    before the probe."""
+    observed_add = await _observed_add(input, pending.kind)
+    per_item = _per_item_add(input, pending.kind, members=members)
+    # A dry run answers the offers and the hash an acknowledgement sends, and a source
+    # whose options keep its copies for their members takes no pick (`_dry_run_answer`).
+    if not (input.dry_run or members):
+        await source_paths.require_path(
+            pending, access=input.access, collection_wide_ack=input.collection_wide_ack
+        )
+    return observed_add, per_item
 
 
 async def _observed_add(input: KnowledgeSourceAddInput, kind: str) -> bool:
@@ -3984,22 +4011,27 @@ def _per_item_add(input: KnowledgeSourceAddInput, kind: str, *, members: bool) -
             raise BadConfigError(_ACCESS_BY_OPTIONS.format(access=input.access), reason="access")
     elif input.access != domain.MIRRORED_ACCESS:
         return False
-    elif not domain.mirror_capable(kind):
-        instead = ""
-        if option := domain.PRIVATE_OPTION.get(kind):
-            instead = _MEMBERS_INSTEAD.format(option=option)
-        elif kind == "recording":
-            instead = _ATTENDEES_INSTEAD
-        raise BadConfigError(
-            _CAPABILITY_MISSING.format(kind=kind, instead=instead), reason="capability_missing"
-        )
-    elif refused := mirror_refusal(
-        "access: mirrored", without_sign_in=domain.REASON_MIRRORED_SOURCES_OFF
-    ):
-        raise refused
+    else:
+        _require_mirror_capable(kind)
+        if refused := mirror_refusal(
+            "access: mirrored", without_sign_in=domain.REASON_MIRRORED_SOURCES_OFF
+        ):
+            raise refused
     if input.repo.strip():
         raise BadConfigError(_MIRRORED_REPO)
     return not members
+
+
+def _require_mirror_capable(kind: str) -> None:
+    """A shared add read per item needs a kind whose release proves it keeps each item's
+    permission list (`domain.mirror_capable`): `capability_missing` otherwise, naming the
+    kind's per-member option where it has one."""
+    if not domain.mirror_capable(kind):
+        option = domain.PRIVATE_OPTION.get(kind)
+        instead = _MEMBERS_INSTEAD.format(option=option) if option else ""
+        raise BadConfigError(
+            _CAPABILITY_MISSING.format(kind=kind, instead=instead), reason="capability_missing"
+        )
 
 
 async def _added_tenant(kind: str, credential: str, config: dict[str, Any], *, op: str) -> str:
@@ -4087,14 +4119,22 @@ async def _mirror_for_add(src: KnowledgeSource) -> str:
 
 def _recording_attendees(input: KnowledgeSourceAddInput, kind: str) -> bool:
     """Whether a recording add keeps each meeting's copy for its attendees (`audience:
-    participants`), in the namespace's mirror: refused (`mirrored_sources_off`) before
-    any store request while mirrored sources are off or sign-in is not required."""
+    participants`), in the namespace's mirror. The audience is the one choice of who reads
+    its copies, and `access` only its echo. Before any store request: a sent `access`
+    other than the audience's is refused (`access_audience_mismatch`); then a participants
+    audience needs a release that proves the kind keeps each copy's list
+    (`capability_missing`), and mirrored sources on with sign-in required
+    (`mirrored_sources_off`)."""
     if kind != "recording" or input.config is None:
         return False
-    if recording_scope.parse(input.config)[0].audience != "participants":
-        return False
-    _require_participants_mirror()
-    return True
+    attendees = recording_scope.parse(input.config)[0].audience == "participants"
+    wanted = domain.MIRRORED_ACCESS if attendees else domain.NAMESPACE_ACCESS
+    if input.access is not None and input.access != wanted:
+        raise BadConfigError(_ACCESS_AUDIENCE_MISMATCH, reason="access_audience_mismatch")
+    if attendees:
+        _require_mirror_capable(kind)
+        _require_participants_mirror()
+    return attendees
 
 
 def _require_participants_mirror() -> None:
@@ -5166,8 +5206,6 @@ async def _set_acknowledgement(
     declaration that leaves the source needing an acknowledgement it lacks refused 422
     acknowledgement_required (`collection_wide_ack.acknowledge`). None when the call sends
     neither."""
-    from server.knowledge.app import collection_wide_ack  # it imports this module
-
     acking = input.collection_wide_ack is not None or input.upstream_rights is not None
     if not acking and not (
         input.dry_run and domain.changed_fields(input) <= {"dry_run", "audience"}
@@ -5967,8 +6005,6 @@ async def _commit_update(
     source's lifecycle options refused on items that read no team, and an acknowledged
     source whose added items name a new root stamped due (`collection_wide_ack.regrown`).
     Returns the source as written and the items added and removed."""
-    from server.knowledge.app import collection_wide_ack  # it imports this module
-
     async with sources_lease(input.org, input.namespace):
         # The probe ran outside the lease: what it checked holds only for the source as
         # it was read, so a source another change moved meanwhile is retried.

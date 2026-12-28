@@ -693,7 +693,15 @@ async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
     await R.message_home(ORG, NS, AGENT, "t1", "m1", writer="human:a@x.io", user_id="u1", ch=ch)
     await R.saved_message_owner(ORG, NS, AGENT, "t1", "m1", ch=ch)
     await R.saved_message_ids(
-        ORG, NS, AGENT if f else "*", "t1", ["m1", "m2"], scope=pinned, user_id="u1", ch=ch
+        ORG,
+        NS,
+        AGENT if f else "*",
+        "t1",
+        ["m1", "m2"],
+        scope=pinned,
+        user_id="u1",
+        reach=reach,
+        ch=ch,
     )
     await R.list_saved_messages(
         ORG,
@@ -704,6 +712,7 @@ async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
         listed=1264,
         conversation_id="t1" if f else None,
         before=(_DT, "t1", "m1") if f else None,
+        reach=reach,
         ch=ch,
     )
     for table in R.SAVED_MESSAGE_TABLES:
@@ -5071,6 +5080,16 @@ async def _matched_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await recent_page(replace(literal, docset=whole), ch=ch)
 
 
+async def _stack_recent_read(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The memory stack's recent layer: the rows it picks from the columns it filters and
+    orders by, read whole."""
+    from server.memory.api.models_lifecycle import MemoryStackInput
+    from server.memory.app import stack
+
+    asked = MemoryStackInput(org=ORG, namespace=NS, agent=AGENT)
+    await stack._stack_recent(ch, asked, stack._StackFill(budget=1000))
+
+
 async def _regression_suites(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of a namespace's regression suites (every head, one head, one revision)
     and the reads that say which origin runs still exist and who filed the origin
@@ -6056,4 +6075,5 @@ def cases() -> list[Case]:
             ),
         ),
     ]
+    out.append(Case("stack.recent", "server.memory.app.stack", _stack_recent_read, {}))
     return out

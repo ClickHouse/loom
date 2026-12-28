@@ -74,6 +74,7 @@ from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.principals import acting_as, over_http, principal
+from tests.unit.test_knowledge_sources import ACK
 
 _CREATED = datetime(2026, 1, 2, 3, 4, 5)
 ORG = "acme"
@@ -900,6 +901,7 @@ def test_every_source_op_but_list_inspect_remove_and_sync_now_refuses_an_assigne
         kind="notion",
         credential="secret",
         items=[{"type": "page", "id": "a" * 32}],
+        collection_wide_ack=ACK,  # its permission path
     )
     assert code(source_ops.handle_knowledge_source_add, add) == "SOURCE_EXISTS"
     with pytest.raises(LoomServerError) as taken:

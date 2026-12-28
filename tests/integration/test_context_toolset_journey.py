@@ -254,6 +254,8 @@ async def test_an_agent_reads_alike_on_every_transport_with_the_context_toolset(
             "kind": "notion",
             "items": [{"type": "page", "id": str(uuid.uuid4())}],
             "credential": CREDENTIAL,
+            # Its path: a service token's acknowledgement stores it due.
+            "collection_wide_ack": "0" * 64,
             "description": f"Team notes, part {i}.",
         }
         r = await past_rate_limit(
