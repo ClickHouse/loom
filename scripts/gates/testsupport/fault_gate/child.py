@@ -443,6 +443,12 @@ def _ch_vectors(client: Any, replica: int, scan: Scan) -> None:
 _PARTS = "(org, namespace) IN {parts:Array(Tuple(String, String))}"
 
 
+# What a search is to show of a memory (oracle._found_as): a head's row in Postgres leaves
+# out an active status.
+_PG_SHOWN = "concat(coalesce(row->>'status', 'active'), ' ', content_sha256)"
+_CH_SHOWN = "concat(if(tombstoned_at IS NULL, toString(status), 'tombstoned'), ' ', content_sha256)"
+
+
 def _heads(
     port: int, orgs: list[str], parts: Parts | None = None
 ) -> tuple[dict[Any, Any], dict[Any, Any], dict[Any, Any]]:
@@ -475,7 +481,7 @@ def _heads(
             tuple(r[:6]): (int(r[6]), int(r[7]), str(r[8]))
             for r in client.query(
                 "SELECT org, namespace, agent, user_id, session_id, memory_key, max(version),"
-                " argMax(embedding_dim, version), argMax(content_sha256, version)"
+                f" argMax(embedding_dim, version), argMax({_CH_SHOWN}, version)"
                 " FROM loom.memory_embeddings FINAL"
                 f" WHERE {memory} GROUP BY 1, 2, 3, 4, 5, 6",
                 parameters=params,
@@ -577,8 +583,8 @@ def _read_heads(
 # A head's text, the same in both stores: the rest of its key, its memory_id, its version
 # and whether it is tombstoned. Each store sums the first 64 bits of the text's MD5 over a
 # partition (org, namespace) modulo 2^64, beside the count: Postgres has no cityHash64,
-# and both have MD5. A live head's search document has the text of its key and its
-# content's hash (oracle._shows): Postgres's from the head, ClickHouse's from the newest
+# and both have MD5. A live head's search document has the text of its key and of
+# what a search shows of it (`_PG_SHOWN`): Postgres's from the head, ClickHouse's from the newest
 # search document with a vector of each live memory row, so the sums differ where a document
 # is missing, of another text or empty.
 _PG_MEMORY_TEXT = (
@@ -591,10 +597,10 @@ _CH_MEMORY_TEXT = (
     " toString(memory_id), '\\x1f', toString(version), '\\x1f',"
     " if(status = 'tombstoned' OR tombstoned_at IS NOT NULL, '1', '0'))"
 )
-_PG_SEARCH_TEXT = "concat_ws(E'\\x1f', agent, user_id, session_id, memory_key, content_sha256)"
+_PG_SEARCH_TEXT = f"concat_ws(E'\\x1f', agent, user_id, session_id, memory_key, {_PG_SHOWN})"
 _CH_SEARCH_TEXT = (
     "concat(agent, '\\x1f', user_id, '\\x1f', session_id, '\\x1f', memory_key, '\\x1f',"
-    " if(dim > 0, sha, ''))"
+    " if(dim > 0, shown, ''))"
 )
 _PG_LIVE = "NOT coalesce(row->>'status' = 'tombstoned' OR row->>'tombstoned_at' IS NOT NULL, false)"
 _PG_DOCUMENT_TEXT = "concat_ws(E'\\x1f', source_uri, version::text)"
@@ -672,7 +678,7 @@ def _ch_sums(port: int, orgs: list[str]) -> dict[tuple[str, str, str], tuple[int
                 " FROM loom.memory FINAL WHERE org IN {orgs:Array(String)}"
                 " AND NOT (status = 'tombstoned' OR tombstoned_at IS NOT NULL)) AS m"
                 " LEFT JOIN (SELECT org, namespace, agent, user_id, session_id, memory_key,"
-                " argMax(content_sha256, version) AS sha, argMax(embedding_dim, version) AS dim"
+                f" argMax({_CH_SHOWN}, version) AS shown, argMax(embedding_dim, version) AS dim"
                 " FROM loom.memory_embeddings FINAL WHERE org IN {orgs:Array(String)}"
                 " GROUP BY 1, 2, 3, 4, 5, 6) AS e"
                 " USING (org, namespace, agent, user_id, session_id, memory_key)"
@@ -710,18 +716,18 @@ async def _differing(conn: Any, ports: Iterable[int], orgs: list[str]) -> Parts:
 async def _memory_heads(
     conn: Any, where: str, args: list[Any]
 ) -> tuple[dict[oracle.Ident, tuple[str, int, bool]], dict[oracle.Ident, str]]:
-    """The Postgres heads `where` selects, and the hash of each one's text."""
+    """The Postgres heads `where` selects, and what a search is to show of each."""
     rows = await conn.fetch(
         "SELECT org, namespace, agent, user_id, session_id, memory_key, memory_id::text AS id,"
         " version, (row->>'status' = 'tombstoned' OR row->>'tombstoned_at' IS NOT NULL) AS gone,"
-        " content_sha256 AS sha"
+        f" {_PG_SHOWN} AS shown"
         f" FROM loom.memory_current WHERE {where}",
         *args,
     )
     key = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
     by_key = {tuple(r[c] for c in key): r for r in rows}
     heads = {k: (r["id"], int(r["version"]), bool(r["gone"])) for k, r in by_key.items()}
-    return heads, {k: str(r["sha"]) for k, r in by_key.items()}
+    return heads, {k: str(r["shown"]) for k, r in by_key.items()}
 
 
 async def _pg_heads(
@@ -738,7 +744,7 @@ async def _pg_heads(
             [o for o, _ in sorted(parts.documents)],
             [n for _, n in sorted(parts.documents)],
         ]
-    snap.pg_heads, snap.pg_texts = await _memory_heads(conn, where, args)
+    snap.pg_heads, snap.pg_shown = await _memory_heads(conn, where, args)
     if scan.keys:
         snap.key_heads, _ = await _memory_heads(
             conn,
@@ -848,11 +854,6 @@ async def _residue(scan: Scan) -> None:
             scan.snap.residue[str(e["id"])] = {t: n for t, n in counts.items() if n}
 
 
-# How long a commit of the workers may take to reach every replica: its publication holds a
-# lease of LOOM_PG_PUBLISH_LEASE_SECONDS (5), and one whose sender stopped waits it out.
-PUBLISHED_S = 10.0
-
-
 async def snapshot(payload: Mapping[str, Any]) -> dict[str, Any]:
     from server.settings import settings
 
@@ -877,7 +878,9 @@ async def snapshot(payload: Mapping[str, Any]) -> dict[str, Any]:
                 await _pg_heads(conn, scan, snap, parts)
                 _read_heads(snap, ports, scan.orgs, parts)
 
-            await oracle.settle(scan.snap, both, two_stores=True, pause_s=PUBLISHED_S)
+            # A commit whose sender stopped is published once its lease ended.
+            pause_s = 2.0 * settings.pg_publish_lease_seconds
+            await oracle.settle(scan.snap, both, two_stores=True, pause_s=pause_s)
         finally:
             await conn.close()
     else:
@@ -905,7 +908,7 @@ def dump(snap: oracle.Snapshot) -> dict[str, Any]:
 
     return {
         "pg_heads": keyed(snap.pg_heads),
-        "pg_texts": keyed(snap.pg_texts),
+        "pg_shown": keyed(snap.pg_shown),
         "ch_heads": [keyed(d) for d in snap.ch_heads],
         "ch_embeddings": [keyed(d) for d in snap.ch_embeddings],
         "extracted": keyed(snap.extracted),
@@ -930,7 +933,7 @@ def load(data: Mapping[str, Any]) -> oracle.Snapshot:
 
     return oracle.Snapshot(
         pg_heads=keyed(data["pg_heads"]),
-        pg_texts=keyed(data["pg_texts"], str),
+        pg_shown=keyed(data["pg_shown"], str),
         ch_heads=[keyed(d) for d in data["ch_heads"]],
         ch_embeddings=[keyed(d) for d in data["ch_embeddings"]],
         extracted=keyed(

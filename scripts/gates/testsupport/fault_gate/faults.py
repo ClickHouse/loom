@@ -747,10 +747,12 @@ class Runner:
 
     async def quiesce(self) -> None:
         await self.wl.stop()
+        # A request its client gave up on may commit until its own timeout.
+        stopped = time.time() + TIMEOUT_S
         bound = await self.quiesce_bound()
         start = time.monotonic()
         while True:
-            owed = await self.blocking(self.d.owed, self.wl.orgs)
+            owed = await self.blocking(self.d.owed, self.wl.orgs, stopped)
             open_sagas = [t for t in self.background if not t.done()]
             if owed == 0 and not open_sagas:
                 break

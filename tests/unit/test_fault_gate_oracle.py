@@ -86,10 +86,14 @@ class World:
         self.readback[w.ident()] = replace(rb, **kw)  # type: ignore[arg-type]
         head = (w.memory_id, w.version, False)
         self.snapshot.pg_heads[w.ident()] = head
-        self.snapshot.pg_texts[w.ident()] = w.sentinel  # each write's text is its own
+        self.snapshot.pg_shown[w.ident()] = f"active {w.sentinel}"
         for replica in range(2):
             self.snapshot.ch_heads[replica][w.ident()] = head
-            self.snapshot.ch_embeddings[replica][w.ident()] = (w.version, 1024, w.sentinel)
+            self.snapshot.ch_embeddings[replica][w.ident()] = (
+                w.version,
+                1024,
+                f"active {w.sentinel}",
+            )
         self.snapshot.present.add(w.sentinel)
 
     def head(self, ident: Ident, head: tuple[str, int, bool] | None) -> None:
@@ -476,11 +480,11 @@ def test_a_head_clickhouse_lacks_or_holds_at_another_version_fails(replica: int)
 
 def test_a_live_head_without_its_search_document_fails() -> None:
     world = _world()
-    world.snapshot.ch_embeddings[1][_ident("k-1")] = (100, 0, f"fg:{A}:1")
+    world.snapshot.ch_embeddings[1][_ident("k-1")] = (100, 0, f"active fg:{A}:1")
     _fails(world, "R", "k-1")
 
 
-def test_a_search_document_is_judged_by_its_text_not_its_version() -> None:
+def test_a_search_document_is_judged_by_what_it_shows_not_its_version() -> None:
     """The entity extractor writes a head a new version and copies its search document to
     one above the document's own, below the head's."""
     world = _world()
@@ -488,9 +492,11 @@ def test_a_search_document_is_judged_by_its_text_not_its_version() -> None:
     world.snapshot.extracted[_ident("k-1")] = {500: 100}
     world.readback[_ident("k-1")] = replace(world.readback[_ident("k-1")], version=500)
     for docs in world.snapshot.ch_embeddings:
-        docs[_ident("k-1")] = (101, 1024, f"fg:{A}:1")
+        docs[_ident("k-1")] = (101, 1024, f"active fg:{A}:1")
     _passes(world)
-    world.snapshot.ch_embeddings[1][_ident("k-1")] = (600, 1024, "an earlier text")
+    world.snapshot.ch_embeddings[1][_ident("k-1")] = (102, 1024, f"tombstoned fg:{A}:1")
+    _fails(world, "R", "k-1")
+    world.snapshot.ch_embeddings[1][_ident("k-1")] = (600, 1024, "active an earlier text")
     _fails(world, "R", "k-1")
 
 
@@ -834,7 +840,7 @@ def _reader(
 
     async def read(snap: Snapshot) -> None:
         later = reads[len(served)]
-        snap.pg_heads, snap.pg_texts = deepcopy(later.pg_heads), deepcopy(later.pg_texts)
+        snap.pg_heads, snap.pg_shown = deepcopy(later.pg_heads), deepcopy(later.pg_shown)
         snap.pg_docs = deepcopy(later.pg_docs)
         snap.ch_heads[:] = deepcopy(later.ch_heads)
         snap.ch_embeddings[:] = deepcopy(later.ch_embeddings)
@@ -885,6 +891,7 @@ async def test_a_head_rewritten_while_both_stores_are_read_settles() -> None:
     read, served = _reader([first, *[deepcopy(world.snapshot)] * 2])
     settled = Snapshot()
     await settle(settled, read, two_stores=True)
+    # Two reads settle k-1, and the third finds the other two as they were.
     assert len(served) == 3 and settled.pg_heads[moved] == ("m-1", 500, False)
     report = Report()
     reconcile(settled, set(settled.pg_heads), report)
