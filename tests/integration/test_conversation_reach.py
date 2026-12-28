@@ -250,7 +250,7 @@ def test_the_saved_listing_and_status_follow_the_session_reach(team: _Team) -> N
     """Fails when `conversation.list_saved_messages` or `conversation.saved_status` answers
     from a saved turn outside the caller's session reach: with recording off a member
     reads only the saved turns they wrote, and with recording on every saved turn of the
-    user."""
+    user. Fails too when an unsave no longer withdraws a saved turn outside that reach."""
     mine = {"agent": "a", "user_id": f"user-{team.nonce}", "conversation_id": f"saved-{team.nonce}"}
     both = {"m-ana", "m-ben"}
 
@@ -271,5 +271,11 @@ def test_the_saved_listing_and_status_follow_the_session_reach(team: _Team) -> N
     team.recording(False)
     assert answered(team.ana) == ({"m-ana"}, {"m-ana"})
     assert answered(team.ben) == ({"m-ben"}, {"m-ben"})
+    # A saved turn outside the caller's reach stays stored: its unsave still withdraws it.
+    withdrawn = team.ok(team.ben, "conversation.unsave_message", {**mine, "message_id": "m-ana"})
+    assert withdrawn["found"] is True, withdrawn
     team.recording(True)
-    assert answered(team.ana) == (both, both)
+    wait_until(
+        lambda: answered(team.ana) == ({"m-ben"}, {"m-ben"}),
+        description="the withdrawn turn left the listing",
+    )
