@@ -25400,9 +25400,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       chunks: it scans the chunks of a readable shadow, and its copy reads of the target
       name the target's readable shadows, under the label condition the copy rows carry
       as the chunks do. So N writes a shadow's copy rows only while
-      `instances.fleet_state_cached(504)` holds (`chunk_writes.shadow_copied`), from each
+      `instances.fleet_state_cached(505)` holds (`chunk_writes.shadow_copied`), from each
       writer that copies chunks: a batch, a move, a re-flag and a tag rewrite, each row
-      in its chunk's label set (`chunk_ivf.set_id`). While a process below 504 is live, N
+      in its chunk's label set (`chunk_ivf.set_id`). While a process below 505 is live, N
       writes the chunks alone, as N-1 does; while the fleet cannot be read, N refuses the
       write with a retryable 503 before it stores anything. An embedding rebuild's twin
       copies no shadow's rows in either build, so its verification counts the same rows
@@ -25410,12 +25410,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       unfilled. N fills a shadow's copy after the daily copy count, from the place the
       row keeps, then re-stamps the shadow's set-0 rows into their label sets and writes
       that row; the same shadows are filled again after `COUNT_RETRY_SECONDS` while one
-      is left unfilled, or while a process below 504 beat within the lag before: its live
+      is left unfilled, or while a process below 505 beat within the lag before: its live
       window, the fleet read's cache, and a write's deadline and insert limit, by which a
       writer that read the fleet then has committed its chunks (`shadow_copy.lag_ms`). A
       row left in set 0 is served before the re-stamp and after it, since every read's
       ranges take set 0. Each walk from the start stamps its start on the row
-      (`vi.STARTED_AT`). A beat of a process below 504 less than the lag after that
+      (`vi.STARTED_AT`). A beat of a process below 505 less than the lag after that
       start, or after it, as in a rollback, makes the shadow's copy stale
       (`shadow_copy.stale`), since such a process, or a writer whose fleet read it kept,
       may have written a shadow's chunks with no copy row: N reads a shadow through the
@@ -25433,7 +25433,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       erasure does not read; N-1 writes no shadow copy row, and its erasure deletes the
       shadow's copy rows by namespace or by user as N's does.
       `tests/unit/test_chunk_copy_writes.py` checks that a shadow's chunks take no copy
-      row while a process below 504 is live and that the write is refused while the fleet
+      row while a process below 505 is live and that the write is refused while the fleet
       cannot be read, and `tests/unit/test_shadow_copy.py` and
       `tests/integration/test_derived_shadow_methods.py` check N's side; the
       mixed-version gate does not check this rule.
