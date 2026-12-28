@@ -571,7 +571,10 @@ def _decides() -> bool:
 
 async def decide(input: ChangeRequestDecideInput) -> ChangeRequestDecideOutput:
     """A person's decision on one asked change. An accept revises the memory as that person;
-    a memory that moved since they read it is left as it is (409 MEMORY_MOVED)."""
+    a memory that moved since they read it is left as it is (409 MEMORY_MOVED). A change
+    that does not wait answers its state whichever version the call names, so a decision
+    sent again after it landed, an accept that revised the memory included, answers what
+    the first call left."""
     if not _decides():
         raise AuthInsufficientError(_PERSON_ONLY, reason="person_only")
     await require_fleet_cached(CHANGE_REQUESTS_MIGRATION)
@@ -580,8 +583,6 @@ async def decide(input: ChangeRequestDecideInput) -> ChangeRequestDecideOutput:
         head = await _head(org, namespace, input.memory_id)
         if head is None:
             raise NotFoundError("no live memory has that id in the namespace")
-        if int(head.version) != input.if_version:
-            raise _moved(head)
         group, text = await _asked_change(input)
         if group is None:
             past = History.of(
@@ -590,6 +591,8 @@ async def decide(input: ChangeRequestDecideInput) -> ChangeRequestDecideOutput:
             # An open one that does not wait: the memory settled it, and `_close` has yet to.
             state = "closed" if past.open else past.state
             return ChangeRequestDecideOutput(decided=False, state=state)
+        if int(head.version) != input.if_version:
+            raise _moved(head)
     if input.decision == "reject":
         await _record(input, group, "rejected")
     else:

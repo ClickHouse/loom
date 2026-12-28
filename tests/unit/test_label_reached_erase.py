@@ -899,7 +899,7 @@ async def test_on_the_real_tables_a_taken_version_leaves_no_row_of_its_own(
     monkeypatch.setattr(steps_labels, "_default_client", lambda: local)
     monkeypatch.setattr(steps_labels, "delete_scoped", delete_scoped)
     monkeypatch.setattr(steps_memory, "delete_scoped", delete_scoped)
-    monkeypatch.setattr(steps_memory, "fill_wait_seconds", no_wait)
+    monkeypatch.setattr(label_reach.index_state, "slot_fill_wait_seconds", no_wait)
     monkeypatch.setattr(label_reach.index_state, "fill_wait_seconds", no_wait)
     monkeypatch.setattr(
         label_reach.vector_ivf_maintenance, "recentre_and_delete", recentre_and_delete
@@ -1383,7 +1383,7 @@ def versions_taken(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(steps_labels, "taken_revisions", taken_revisions)
     monkeypatch.setattr(steps_labels, "delete_version_documents", delete_version_documents)
     monkeypatch.setattr(hold_waits, "_document_steps", document_steps)
-    monkeypatch.setattr(label_reach.steps_memory, "fill_wait_seconds", copy_fill)
+    monkeypatch.setattr(label_reach.index_state, "slot_fill_wait_seconds", copy_fill)
     monkeypatch.setattr(label_reach.index_state, "fill_wait_seconds", index_fill)
     monkeypatch.setattr(
         label_reach.vector_ivf_maintenance, "recentre_and_delete", recentre_and_delete
@@ -1424,8 +1424,9 @@ async def test_a_taken_versions_rows_go_in_order_their_documents_rows_last(
     assert seen["purges"] == [({"doc": [1]}, {"pass_id": "e", "actor": label_reach.ERASURE_ACTOR})]
     seen["copies"].clear()
     await label_reach._erase_versions("acme", "e", "c~derived", {"doc": (1,)}, sleep=seen["sleep"])
-    # A derived shadow has no copy: only a row found there moves a cluster.
-    assert seen["copies"][0][1]["whole"] == ()
+    # A derived shadow's clusters, trained within its label sets, go whole: the erasure
+    # drops them (`vector_ivf_maintenance.drop_shadow_clusters`).
+    assert seen["copies"][0][1]["whole"] == ["c~derived"]
 
 
 async def test_a_taken_versions_vectors_in_a_later_graph_table_note_the_rebuild(

@@ -438,6 +438,24 @@ def _decision_marks_unset() -> Iterator[tuple[Callable[[], Awaitable[bool]], ...
 
 
 @pytest.fixture(autouse=True)
+def _acknowledgements_not_kept() -> Iterator[Callable[[], Awaitable[bool]]]:
+    """Acknowledgements read as not kept yet, with no fleet read, which refuses while it
+    cannot be read: an add or an assignment is stored due and a grant is neither checked
+    nor stamped. A test of the rule sets it with `monkeypatch.setattr(collection_wide_ack,
+    "keeping", ...)`. Yields the real `keeping`, for the test of the gate itself. (Not
+    `monkeypatch`, as `_no_usage_meter_state` says.)"""
+    from server.knowledge.app import collection_wide_ack
+
+    async def not_kept() -> bool:
+        return False
+
+    real = collection_wide_ack.keeping
+    collection_wide_ack.keeping = not_kept  # type: ignore[assignment]
+    yield real
+    collection_wide_ack.keeping = real  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
 def _no_speaker_suppressions() -> Iterator[None]:
     """Every write reads its namespace's speaker suppressions; here a namespace has none,
     with no read. A test of suppression replaces them with

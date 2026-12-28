@@ -6,10 +6,11 @@
 // Wire shapes mirror server/identity/api/models_grants.py.
 import { post } from "../api";
 import type { GrantRole, Identity } from "../api";
+import { type RenewalAnswer, type RenewOpts, renewFields } from "./grants";
 
 type Scope = Pick<Identity, "org" | "namespace">;
 
-export interface InviteResult {
+export interface InviteResult extends RenewalAnswer {
   outcome: "granted" | "invited";
   role: GrantRole;
   /** The subject granted, for `granted`. */
@@ -43,7 +44,8 @@ export function invite(
   id: Scope,
   to: string,
   role: GrantRole,
-  opts: { expiresAt?: string | null; reason?: string } = {},
+  /** A grant made at once that widens an acknowledged source takes the pair (`RenewOpts`). */
+  opts: { expiresAt?: string | null; reason?: string } & RenewOpts = {},
 ): Promise<InviteResult> {
   return post("/v1/grants.invite", {
     org: id.org,
@@ -52,6 +54,7 @@ export function invite(
     role,
     ...(opts.expiresAt ? { expires_at: opts.expiresAt } : {}),
     ...(opts.reason ? { reason: opts.reason } : {}),
+    ...renewFields(opts),
   });
 }
 

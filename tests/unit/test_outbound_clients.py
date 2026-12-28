@@ -3,7 +3,7 @@ commands under server/cli/ run on an operator's machine, not in a server process
 
 - An httpx client is built only by `server/clients/_http.py` and `server/core/hosts.py`,
   whose clients run `hosts.egress_hook` first, but for `own_address_client`, which sends
-  only to the deployment's own public address. Nothing calls httpx's module-level helpers
+  only to one address of the deployment's own. Nothing calls httpx's module-level helpers
   (`httpx.get`, `httpx.stream` and the rest), which send through a client of their own.
 - Outside a live engine, a pinned send (the `sni_hostname` extension), which the hook does
   not check again, is made only where the same function vetted its host (`pinned_target` or
@@ -188,6 +188,26 @@ def test_only_the_two_factories_build_an_httpx_client() -> None:
         "hosts.egress_client in server/core), never httpx.get and the like, so the egress "
         "check runs first"
     )
+
+
+def test_only_the_canary_and_the_content_writer_send_to_an_address_of_their_own() -> None:
+    """`own_address_client` takes the place of the allowlist: a new caller must send to an
+    address of this deployment, never one a request names."""
+    name = "own_address_client"
+    named = {
+        path
+        for path, tree in _modules()
+        if path != "server/clients/_http.py"
+        and any(
+            (isinstance(n, ast.alias) and n.name == name)
+            or (isinstance(n, ast.Attribute) and n.attr == name)
+            for n in ast.walk(tree)
+        )
+    }
+    assert named == {
+        "server/insights/app/security_canary.py",
+        "server/knowledge/app/writer_client.py",
+    }
 
 
 def _sni_values(node: ast.AST) -> list[ast.expr]:

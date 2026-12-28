@@ -28,9 +28,11 @@ import type {
   RemovalReason,
   KnowledgeSourceRotateResult,
   KnowledgeSourceSyncNowResult,
+  PathOffer,
   PendingChange,
   RuleOut,
   RulePreview,
+  SourceExposure,
   SourceForm,
   StoreCheck,
   SyncProbe,
@@ -60,6 +62,12 @@ export interface KnowledgeSourceParsedLink {
 }
 
 export interface KnowledgeSourceUpdateChanges {
+  /** Sent alone: answer the acknowledgement the source takes now (`exposure`,
+   *  `reader_count`, `ack_hash`) and change nothing. */
+  dry_run?: boolean;
+  /** Sent alone: the `ack_hash` of the caller's own dry run, which renews the source's
+   *  acknowledgement at the reader count its collection has now. */
+  collection_wide_ack?: string;
   add_items?: Record<string, unknown>[];
   add_links?: string[];
   remove_items?: Record<string, unknown>[];
@@ -175,6 +183,11 @@ export type SecretPolicy = "" | "redact" | "hold" | "refuse";
 
 export interface KnowledgeSourceUpdateResult {
   name: string;
+  /** A dry run sent alone: what the source exposes, its readers and the hash that renews
+   *  its acknowledgement. */
+  exposure?: SourceExposure | null;
+  reader_count?: number | null;
+  ack_hash?: string;
   items: Record<string, unknown>[];
   include: string[];
   config: Record<string, unknown>;
@@ -457,8 +470,19 @@ export async function locateLinks(id: Ns, entries: string[], opts: RequestOpts =
 }
 
 /** `dryRun` probes the credential and stores nothing. */
-export async function addKnowledgeSource(id: Ns, form: SourceForm, dryRun: boolean): Promise<KnowledgeSourceAddResult> {
-  return post<KnowledgeSourceAddResult>("/v1/knowledge.source.add", sourceAddBody(id.org, id.namespace, form, dryRun));
+/** `collectionWideAck`: the check's `ack_hash`, sent with an add whose Who reads pick needs
+ *  the acknowledgement; a check never sends one. */
+export async function addKnowledgeSource(
+  id: Ns,
+  form: SourceForm,
+  dryRun: boolean,
+  collectionWideAck?: string,
+): Promise<KnowledgeSourceAddResult> {
+  const body = sourceAddBody(id.org, id.namespace, form, dryRun);
+  return post<KnowledgeSourceAddResult>(
+    "/v1/knowledge.source.add",
+    collectionWideAck ? { ...body, collection_wide_ack: collectionWideAck } : body,
+  );
 }
 
 /** Closing the Check dialog aborts the probe through `opts.signal`. */
@@ -796,6 +820,13 @@ export interface SourceAssignment {
   mailbox_attestations?: MailboxAttestation[];
   /** A person admin's acknowledgement that the credential's reach cannot be checked. */
   mailbox_credential_ack?: boolean;
+  /** Of a source every reader of the namespace reads: whether its provider restricts items
+   *  per person (`per_item`) or not (`none`). Left out, a held source keeps its own; a
+   *  person's assignment that makes or widens such a source without one is refused. */
+  upstream_rights?: "per_item" | "none";
+  /** The review's `ack_hash`: acknowledges what the source exposes to every reader of the
+   *  namespace and how many read it. A review never sends one. */
+  collection_wide_ack?: string;
 }
 
 export type MailboxAttestation =
@@ -847,6 +878,13 @@ export interface AssignmentPreview {
    *  assignment would answer it. Absent from a server a release behind, which names the
    *  mail fields in `ignored_args`. */
   mailboxes?: MailboxVerdict[];
+  /** The Who reads offers and, when one needs the acknowledgement, what the source exposes,
+   *  its readers and the hash the save sends as `collection_wide_ack`. Absent from an
+   *  older server. */
+  paths?: PathOffer[];
+  exposure?: SourceExposure | null;
+  reader_count?: number | null;
+  ack_hash?: string;
   ignored_args?: string[];
 }
 

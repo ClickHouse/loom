@@ -34,7 +34,7 @@ from server.knowledge.domain.source_contract import Terms
 from server.knowledge.domain.sources import TERMS_ATTESTATION_MIGRATION, KnowledgeSource
 from server.operations.base import Role
 from tests.unit.principals import acting_as
-from tests.unit.test_knowledge_sources import NS, ORG, _add, _Store
+from tests.unit.test_knowledge_sources import ACK, NS, ORG, _add, _Store
 from tests.unit.test_knowledge_sources import fake as fake  # the fixtures
 from tests.unit.test_knowledge_sources import no_grant_reads as no_grant_reads
 
@@ -177,7 +177,7 @@ def test_a_kind_that_takes_no_attestation_refuses_the_key_as_unknown(
     fake: _Store, fleet: dict[str, Any], no_grant_reads: None, auth: AuthInfo
 ) -> None:
     config = {"page_ids": ["0123456789abcdef0123456789abcdef"]}
-    src = _added(fake, kind="notion", config=config)
+    src = _added(fake, kind="notion", config=config, collection_wide_ack=ACK)
     detail = _refusal(app.handle_knowledge_source_update(_attest()), auth)
     assert (detail["code"], detail["reason"]) == ("BAD_CONFIG", "kind_options")
     assert "not an option of a notion source" in detail["message"]

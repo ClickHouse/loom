@@ -90,6 +90,7 @@ PersonAct = Literal[
     "composite",
     "link_confirm",
     "mailbox_attestation",
+    "collection_wide_ack",
 ]
 PersonRefusal = Literal["person_only", "include_hidden_person_only"]
 _PERSON_REFUSALS: Mapping[PersonAct, tuple[PersonRefusal, str]] = {
@@ -104,6 +105,7 @@ _PERSON_REFUSALS: Mapping[PersonAct, tuple[PersonRefusal, str]] = {
     "composite": ("person_only", "composite_person_only"),
     "link_confirm": ("person_only", "link_confirm_person_only"),
     "mailbox_attestation": ("person_only", "attestation_person_only"),
+    "collection_wide_ack": ("person_only", "acknowledgement_person_only"),
 }
 
 
@@ -786,16 +788,27 @@ def require_person(act: PersonAct, *, actor: str | None = None) -> None:
     call not served over HTTP (MCP, or an internal call that bound no transport) are
     refused, whatever the token: an agent reaches MCP with a person's token too. Runs
     before any read the act makes; counted in `loom.knowledge.person_only_refusals`."""
-    if not document_review.is_person(review_actor() if actor is None else actor):
-        why = "agent"
-    elif invocation.call_transport() != "http":
-        why = "mcp"
-    else:
+    why = _not_a_person(actor)
+    if not why:
         return
     metrics.record_person_only_refusal(act=act, why=why)
     reason, text = _PERSON_REFUSALS[act]
     named = {"refused_action": act} if reason == "person_only" else {}
     raise AuthInsufficientError(mark_notes.refusal_text(text), reason=reason, **named)
+
+
+def person_over_http(*, actor: str | None = None) -> bool:
+    """Whether a person takes the call's act over HTTP, as `require_person` admits one."""
+    return not _not_a_person(actor)
+
+
+def _not_a_person(actor: str | None) -> str:
+    """Why the call's act is no person's over HTTP: `agent` when `actor` (else
+    `review_actor()`) is no person, `mcp` for a call not served over HTTP; '' for a
+    person's."""
+    if not document_review.is_person(review_actor() if actor is None else actor):
+        return "agent"
+    return "mcp" if invocation.call_transport() != "http" else ""
 
 
 async def require_review_ready(*, migration: int) -> None:

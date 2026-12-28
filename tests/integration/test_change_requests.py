@@ -12,6 +12,7 @@ LOOM_BASE_URL and LOOM_CH_HOST.
 from __future__ import annotations
 
 import json
+import uuid
 from collections.abc import Callable, Iterator, Sequence
 from datetime import timedelta
 from typing import Any
@@ -411,6 +412,39 @@ def test_moved_memory_writes_nothing(team: _Asked) -> None:
     assert card["suggestions"][0]["changed_by"] == f"human:{ANN}"
     assert team.decide("ann", card, "accept").json()["decided"]
     assert team.head(mid).value == OTHER
+
+
+def test_an_accept_sent_again_under_its_key_answers_the_change_it_settled(team: _Asked) -> None:
+    """The op keeps no stored answer: its handler decides the call sent again, which names
+    a change that waits no more, and the memory keeps the one revision the accept wrote."""
+    mid = team.set("ann", pinned=True)["memory_id"]
+    team.ask(mid)
+    [card] = team.cards()["cards"]
+    sent = {
+        **team.base,
+        "memory_id": mid,
+        "fingerprint": card["suggestions"][0]["fingerprint"],
+        "decision": "accept",
+        "if_version": card["current"]["version_text"],
+    }
+    keyed = {
+        "Authorization": f"Bearer {team.tokens['ann']}",
+        "Idempotency-Key": f"accept-{uuid.uuid4()}",
+    }
+
+    def decide() -> Any:
+        return team.http.post("/v1/memory.change_request_decide", json=sent, headers=keyed)
+
+    first = decide()
+    assert first.json() == {"decided": True, "state": "accepted"}, first.text[:400]
+    accepted = team.head(mid)
+    assert accepted.value == OTHER
+    again = decide()
+    assert again.status_code == 200, again.text[:400]
+    assert again.json() == {"decided": False, "state": "accepted"}
+    assert "x-idempotent-replay" not in again.headers
+    assert team.head(mid) == accepted
+    assert team.cards()["total"] == 0
 
 
 def test_agent_cannot_decide(team: _Asked) -> None:
