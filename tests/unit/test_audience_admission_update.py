@@ -167,9 +167,6 @@ def world(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> _World:
     async def bot_row(name: str) -> Any:
         return w.bots.get(name)
 
-    async def resolve_reader(org: str, subject: str, **_: Any) -> ReaderIdentity | None:
-        return w.people.get(subject.strip().lower())
-
     async def resolve_readers(org: str, subjects: Any, **_: Any) -> dict[str, Any]:
         return {s: w.people.get(s.strip().lower()) for s in subjects}
 
@@ -188,7 +185,6 @@ def world(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> _World:
         return w.lists
 
     monkeypatch.setattr(authz, "bot_row", bot_row)
-    monkeypatch.setattr(reader_identity, "resolve_reader", resolve_reader)
     monkeypatch.setattr(reader_identity, "resolve_readers", resolve_readers)
     monkeypatch.setattr(scim, "any_deactivated", any_deactivated)
     monkeypatch.setattr(admission_app, "source_store", fake)

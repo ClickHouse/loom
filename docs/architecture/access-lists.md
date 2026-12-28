@@ -1116,8 +1116,10 @@ listing ended past the bound (or failed with none within it), and `not_listed` w
 listing is fresh and the set leaves them out. An admitted observed copy adds no code. When
 the source stores no copy because the person's current listing alone holds the item and
 they did not opt in to storing what only they can open, the answer is
-`single_presenter_not_opted_in`, not `item_not_found`; it never says who else lists an
-item, and never reads another presenter's row or set for the person.
+`single_presenter_not_opted_in`, not `item_not_found`. To tell whether one presenter's
+listing alone holds the item, explain reads the source's presenter rows and their current
+listings of the item, only once the principal names a person, and answers only for that
+person: it never says who else lists an item.
 
 With `audience` (`group:<id>`) the principal is a bot (`sa:<bot>`), and each copy is
 judged as the bot's read under that group audience admits it

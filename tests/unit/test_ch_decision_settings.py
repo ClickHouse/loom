@@ -3077,6 +3077,14 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "page/1",
         ch=c,  # type: ignore[arg-type]
     ),
+    # A group audience's members as the source's evidence holds them: a bot's read under
+    # the group admits a copy only while its list admits every one of them.
+    "group member lists": lambda c: knowledge_access_store.group_member_lists(
+        "acme",
+        [("acl-mirror", "src-1", "eng")],
+        most=50,
+        ch=c,  # type: ignore[arg-type]
+    ),
     # A binding's conversation's member list, as its chat source's copies hold it: a bot's
     # read under a group audience admits a copy only while it lies within the group.
     "conversation member lists": lambda c: knowledge_access_store.conversation_lists(

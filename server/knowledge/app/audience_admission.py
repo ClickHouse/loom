@@ -27,6 +27,7 @@ batch.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
@@ -34,13 +35,13 @@ from typing import Any, Final
 
 from server.auth import authz, reach, reader_identity, scim
 from server.auth.context import current_auth
-from server.auth.reader_identity import ReaderIdentity
 from server.core import request_work
 from server.core.ch import decision_reads, sequential_reads
 from server.core.datetimes import as_aware_utc, parse_iso_aware
 from server.core.diagnostics import private_work
 from server.core.errors import BackendUnavailableError, BadConfigError, ValidationError
 from server.core.principals import GROUP
+from server.core.ttl_cache import MISS, TtlCache
 from server.identity.domain import widening
 from server.knowledge.api.models_audience_admission import (
     BindingWarning,
@@ -247,35 +248,17 @@ async def _require_bot(org: str, name: str) -> None:
 
 
 async def _accountable(org: str, spellings: Iterable[str]) -> dict[str, str]:
-    """Each of `spellings` -> the login handle of the active person it names: an account
-    of the org with a verified address, none of whose addresses SCIM deactivated. Any
-    other answers 422 `binding_incomplete`; a directory that cannot be read refuses. The
-    spellings resolve in one batch and their addresses are checked together; only a
-    deactivated one is looked for person by person, to name them."""
-    wanted = sorted(set(spellings))
-    if not wanted:
-        return {}
-    # The word a user erasure writes in a person's place names no one.
-    asked = [s for s in wanted if s != admission.ERASED]
-    found = await reader_identity.resolve_readers(org, asked) if asked else {}
-    people: dict[str, ReaderIdentity] = {}
-    for spelling in wanted:
-        identity = found.get(spelling)
-        if identity is None or not identity.emails:
-            raise _not_active(spelling)
-        people[spelling] = identity
-    emails = sorted({e for p in people.values() for e in p.emails})
-    if await scim.any_deactivated(emails, org=org):
-        for spelling, identity in people.items():
-            if await scim.any_deactivated(sorted(identity.emails), org=org):
-                raise _not_active(spelling)
-        # Reactivated between the two reads: refused all the same, never let through.
-        raise _incomplete("an accountable person is no active Loom person of the org")
-    return {spelling: identity.subject for spelling, identity in people.items()}
-
-
-def _not_active(spelling: str) -> ValidationError:
-    return _incomplete(f"accountable person {shown(spelling)} is no active Loom person of the org")
+    """Each of `spellings` -> the login handle of the active person it names
+    (`active_people`, the rule every read checks the binding by). Any other answers 422
+    `binding_incomplete`; a directory that cannot be read refuses."""
+    out: dict[str, str] = {}
+    for spelling, identity in (await active_people(org, spellings)).items():
+        if identity is None:
+            raise _incomplete(
+                f"accountable person {shown(spelling)} is no active Loom person of the org"
+            )
+        out[spelling] = identity.subject
+    return out
 
 
 def _conversation_refused(conversation: str, reason: str) -> ValidationError:
@@ -304,19 +287,31 @@ async def conversation_states(
     if not wanted:
         return {}
     held: dict[str, list[tuple[KnowledgeSource, dict[str, str] | None]]] = {}
-    with sequential_reads():
-        chats = [
-            s
-            for s in await source_store.list_sources(src.org, src.namespace)
-            if s.kind == domain.CHAT_KIND and s.active
-        ]
-    for chat in chats:
+    for chat in await _chat_sources(src):
         entries = await slack_sources.channel_entries(chat)
         items = {str(i.get("id") or "") for i in domain.channel_items(chat.items)}
         for c in wanted:
             if c in entries or c in items:
                 held.setdefault(c, []).append((chat, entries.get(c)))
     return {c: _judged(held.get(c, [])) for c in wanted}
+
+
+async def _chat_sources(src: KnowledgeSource) -> list[KnowledgeSource]:
+    """The active chat sources of `src`'s collection, which hold its conversations."""
+    with sequential_reads():
+        return [
+            s
+            for s in await source_store.list_sources(src.org, src.namespace)
+            if s.kind == domain.CHAT_KIND and s.active
+        ]
+
+
+def _reported_public(chat: KnowledgeSource, entry: Mapping[str, str] | None) -> bool:
+    """Whether the chat source `chat` reports the conversation of `entry` (None: no entry
+    yet) public or a group conversation: a source that reads private channels finds it
+    not private, or one that reads public channels reads it."""
+    status = entry["status"] if entry is not None else ""
+    return status in _NOT_PRIVATE if domain.private_slack(chat) else status == "ok"
 
 
 def _judged(
@@ -326,9 +321,7 @@ def _judged(
     one that read most of it (`_MOST_READ`), so a source that has not read it yet never
     hides another's member list."""
     for chat, entry in held:
-        status = entry["status"] if entry is not None else ""
-        private_source = domain.private_slack(chat)
-        if (private_source and status in _NOT_PRIVATE) or (not private_source and status == "ok"):
+        if _reported_public(chat, entry):
             return "not_readable", "conversation_not_private"
     states = [_private_state(entry) for chat, entry in held if domain.private_slack(chat)]
     if not states:
@@ -799,11 +792,11 @@ async def bind(
     source's group evidence holds them within the source's bound (`_groups`), between the
     bounds a binding admits; each binding's conversation's member list as the
     collection's chat source last synced it within the bound (`conversation_members`),
-    every member in the group, unless the binding is host-enforced; and each binding's
-    accountable person an active person of the org. On an observed source it reads who
-    of the people present with a fresh listing. `reads` keeps the conversations and
-    accountable people read for an earlier source of the request. A read that fails
-    raises."""
+    every member in the group (`_outside_group`), unless the binding is host-enforced; and
+    each binding's accountable person an active person of the org. On an observed source
+    it reads who of the people present with a fresh listing. `reads` keeps the
+    conversations and accountable people read for an earlier source of the request. A
+    read that fails raises."""
     if reads is None:
         reads = BindReads()
     bindings = admission.bound_for(src.audience_admission, read.bot, read.group)
@@ -826,7 +819,7 @@ async def bind(
         if held is None:
             return Bound(code="conversation_unverified")
         listed, read_at = held
-        if not listed <= members:
+        if await _outside_group(src.org, listed - members, members):
             return Bound(code="conversation_member_outside_group")
         until = min(filter(None, (until, read_at + stale_s)))
     accountable = frozenset(b.accountable for b in bindings)
@@ -841,6 +834,19 @@ async def bind(
     return await _presenting_bound(src, bound)
 
 
+async def _outside_group(org: str, unmatched: frozenset[str], members: frozenset[str]) -> bool:
+    """Whether a conversation member whose address is none of the group's `members`
+    (`unmatched`) is someone else: one whose address resolves to no person, or to a person
+    no member's address resolves to (`reader_identity.resolve_readers`), as a copy's check
+    matches a member by every verified address of theirs. One resolution of them all, only
+    when an address is unmatched. A directory that cannot be read raises."""
+    if not unmatched:
+        return False
+    found = await reader_identity.resolve_readers(org, sorted(unmatched | members))
+    people = {who.subject for m in members if (who := found.get(m)) is not None}
+    return any((who := found.get(a)) is None or who.subject not in people for a in unmatched)
+
+
 async def _presenting_bound(src: KnowledgeSource, bound: Bound) -> Bound:
     """`bound` of the observed `src`, with who of its people present with a fresh listing
     and the spellings their presenter sets name them by (`_presence`); its evidence leaves
@@ -850,8 +856,11 @@ async def _presenting_bound(src: KnowledgeSource, bound: Bound) -> Bound:
     ends = [e for p in presenting for s in presence.spellings[p] if (e := presence.ended.get(s))]
     until = bound.until
     if presenting == set(bound.people) and ends:
-        stale_s = timedelta(seconds=int(settings.knowledge_source_acl_stale_seconds))
-        until = min(filter(None, (until, min(ends) + stale_s)))
+        # The bound `observed.fresh` judges a listing by, at most LISTING_BOUND_MAX_S.
+        stale_s = min(
+            int(settings.knowledge_source_acl_stale_seconds), observed.LISTING_BOUND_MAX_S
+        )
+        until = min(filter(None, (until, min(ends) + timedelta(seconds=stale_s))))
     return replace(bound, until=until, spellings=presence.spellings, presenting=presenting)
 
 
@@ -860,20 +869,24 @@ async def active_people(
 ) -> dict[str, reader_identity.ReaderIdentity | None]:
     """Each of `handles` -> the identity of the active person of the org it names, None
     when it names none: no account with a verified address, or one an address of which
-    SCIM deactivated. A directory that cannot be read raises."""
+    SCIM deactivated. The handles resolve in one batch and their addresses are checked
+    together; only when one is deactivated are they checked person by person. A
+    directory that cannot be read raises."""
     wanted = sorted(set(handles))
     # The word a user erasure writes in a person's place names no one.
     asked = [h for h in wanted if h != admission.ERASED]
     identities = await reader_identity.resolve_readers(org, asked) if asked else {}
-    out: dict[str, reader_identity.ReaderIdentity | None] = {}
-    for handle in wanted:
-        identity = identities.get(handle)
-        active = (
-            identity is not None
-            and bool(identity.emails)
-            and not await scim.any_deactivated(sorted(identity.emails), org=org)
-        )
-        out[handle] = identity if active else None
+    out = {h: i if (i := identities.get(h)) is not None and i.emails else None for h in wanted}
+    emails = sorted({e for i in out.values() if i is not None for e in i.emails})
+    if emails and await scim.any_deactivated(emails, org=org):
+        deactivated = [
+            h
+            for h, i in out.items()
+            if i is not None and await scim.any_deactivated(sorted(i.emails), org=org)
+        ]
+        # Reactivated between the two reads: none counts as active, never let through.
+        for handle in deactivated or out:
+            out[handle] = None
     return out
 
 
@@ -888,20 +901,15 @@ async def conversation_members(
     """The member list of `conversation`, as the chat sources of `src`'s collection that
     read private channels into its mirror last synced it, with when it was read (the
     oldest of their reads): the lower-cased addresses of its human members, the union of
-    its copies' lists as the storage authority holds them while a turn rewrites them.
-    None when its members are not known: no such source holds it with a list read within
-    `knowledge_source_acl_stale_seconds`; a source of the collection reports it public or
-    a group conversation; the last read of its members left one unidentified
-    (`slack.identified`), which a list leaves out, left a copy's list unwritten (the sync
-    stamps a read only once every copy holds its list), or was an older build's, which
-    does not say; or its copies' lists do not read as one list of addresses within the
-    rows one read takes (`access_store.conversation_lists`)."""
-    with sequential_reads():
-        chats = [
-            s
-            for s in await source_store.list_sources(src.org, src.namespace)
-            if s.kind == domain.CHAT_KIND and s.active
-        ]
+    its copies' lists as the storage authority holds them while a turn rewrites them
+    (`_copies_members`). None when its members are not known: no such source holds it
+    with a list read within `knowledge_source_acl_stale_seconds`; a source of the
+    collection reports it public or a group conversation; the last read of its members
+    left one unidentified (`slack.identified`), which a list leaves out, left a copy's
+    list unwritten (the sync stamps a read only once every copy holds its list), or was
+    an older build's, which does not say; or its copies' lists do not read as one list of
+    addresses within the rows one read takes (`access_store.conversation_lists`)."""
+    chats = await _chat_sources(src)
     mirror = await live_mirror(src.org, src.namespace)
     at = source_access.now()
     stale_s = int(settings.knowledge_source_acl_stale_seconds)
@@ -912,16 +920,14 @@ async def conversation_members(
         entry = slack_sources.entries_of(detail).get(conversation)
         if entry is None:
             continue
-        private = domain.private_slack(chat)
-        status = entry["status"]
-        if (private and status in _NOT_PRIVATE) or (not private and status == "ok"):
+        if _reported_public(chat, entry):
             return None
         read_at = parse_iso_aware(entry["members_read_at"])
         team = str(slack_sources.config_of(chat, detail).get("team_id") or "")
         if read_at is None or not (
             domain.slack_mirrored(chat)
-            and private
-            and status == "ok"
+            and domain.private_slack(chat)
+            and entry["status"] == "ok"
             and entry["acl_state"] == "ok"
             and fresh(read_at, at, stale_s)
             and team
@@ -931,16 +937,56 @@ async def conversation_members(
         if entry["members_identified_at"] != entry["members_read_at"]:
             return None
         prefix = slack_domain.channel_prefix(team, conversation)
-        lists = await access_store.conversation_lists(src.org, mirror, chat.source_id, prefix)
-        if not lists:
+        left_s = stale_s - (at - read_at).total_seconds()
+        listed = await _copies_members(src.org, mirror, chat.source_id, prefix, read_at, left_s)
+        if listed is None:
             return None
-        for raw in lists:
-            listed = from_json(raw)
-            if listed.unread or listed.anyone or listed.domains or listed.groups or listed.owner:
-                return None
-            members.update(e.lower() for e in listed.emails)
+        members |= listed
         oldest = read_at if oldest is None else min(oldest, read_at)
     return None if oldest is None else (frozenset(members), oldest)
+
+
+# The addresses a chat source's copies of one conversation list after one members read, by
+# (org, mirror, chat source id, the conversation's address prefix, the read's time); None
+# when they do not read as one list of addresses. A sync stamps a read only once every copy
+# holds its list, so an entry holds the list of a members read within the bound until the
+# read leaves `knowledge_source_acl_stale_seconds`, past which no binding takes it: each
+# process reads a conversation's copies once a members read, not once an answer.
+_COPIES_MEMBERS: TtlCache[tuple[str, str, str, str, datetime], frozenset[str] | None] = TtlCache(
+    lambda: float(settings.knowledge_source_acl_stale_seconds),
+    name="knowledge.conversation_members",
+)
+
+
+async def _copies_members(
+    org: str, mirror: str, source_id: str, prefix: str, read_at: datetime, left_s: float
+) -> frozenset[str] | None:
+    """The addresses the lists of the chat source `source_id`'s copies of the conversation
+    at `prefix` hold (`access_store.conversation_lists`), as they stand after the members
+    read at `read_at`, kept for `left_s` (`_COPIES_MEMBERS`); None when there are none or
+    a list holds anything but addresses. A read that fails raises and keeps nothing."""
+    key = (org, mirror, source_id, prefix, read_at)
+    held = _COPIES_MEMBERS.get(key, MISS)
+    if held is not MISS:
+        return held
+    started = time.monotonic()
+    found = _addresses(await access_store.conversation_lists(org, mirror, source_id, prefix))
+    _COPIES_MEMBERS.put(key, found, ttl_s=left_s, started=started)
+    return found
+
+
+def _addresses(lists: list[str] | None) -> frozenset[str] | None:
+    """The lower-cased addresses the stored access lists `lists` name; None when there are
+    none, or a list admits anyone else: unread, open, by domain, group or owner."""
+    if not lists:
+        return None
+    members: set[str] = set()
+    for raw in lists:
+        listed = from_json(raw)
+        if listed.unread or listed.anyone or listed.domains or listed.groups or listed.owner:
+            return None
+        members.update(e.lower() for e in listed.emails)
+    return frozenset(members)
 
 
 # A list's admission for a source the plan reads: (mirror, source id, the list).
@@ -976,13 +1022,6 @@ async def admit(
         if not lists:
             continue
         bound = held[key]
-        # An assigned source's memberships count only while its identity stream or the
-        # org's evidence writes them, as for any read.
-        trusted = (
-            key not in plan.document_bounds
-            or key in plan.identity_streams
-            or key in plan.org_evidence
-        )
         admitted = await people_admitted(
             plan.org,
             key,
@@ -990,7 +1029,7 @@ async def admit(
             bound,
             observed=key in plan.observed,
             evidence=plan.org_evidence.get(key, GroupEvidence()),
-            bound_s=plan.group_bound_s(key) if trusted else 0,
+            bound_s=plan.group_bound_s(key) if plan.trusts_memberships(key) else 0,
             identities=plan.audience_identities,
         )
         everyone = set(bound.people)

@@ -39,7 +39,7 @@ export const ACCESS_CODE_WORDS: Record<string, string> = {
   audience_too_small: "The group has fewer members than a binding admits.",
   audience_stale: "The group's members were not read recently enough.",
   conversation_unverified:
-    "A binding's conversation has no member list synced recently enough, and its host does not enforce the group.",
+    "A binding's conversation has no member list, synced recently enough, that identifies every member, and its host does not enforce the group.",
   conversation_member_outside_group: "A binding's conversation has a member who is not in the group.",
   accountable_person_inactive: "A binding's accountable person is no longer an active person of the org.",
   audience_member_not_listed: "A copy's access list leaves out a member of the group, or a member does not present it.",

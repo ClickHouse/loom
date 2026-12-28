@@ -476,6 +476,16 @@ class ReadPlan:
         evidence = AccessEvidence.from_admitted(item)
         return self._admits(evidence, at=None) and self._discoverable(evidence, at=None)
 
+    def trusts_memberships(self, key: tuple[str, str]) -> bool:
+        """Whether the memberships of the source `key` (mirror, source id) count: an
+        assigned source's only while its identity stream or the org's evidence writes
+        them, any other's always."""
+        return (
+            key not in self.document_bounds
+            or key in self.identity_streams
+            or key in self.org_evidence
+        )
+
     def group_bound_s(self, key: tuple[str, str]) -> int:
         """Seconds a membership of the source `key` (mirror, source id) is trusted after it
         was read: an assigned source's own bound, any other's the deployment's."""
@@ -1064,13 +1074,7 @@ class ReadPlan:
         when it is older, and a source whose over-cap row names the reader, or every
         reader, admits them by none of its groups."""
         reader = self.reader
-        wanted = [
-            w
-            for w in wanted
-            if w[:2] not in self.document_bounds
-            or w[:2] in self.identity_streams
-            or w[:2] in self.org_evidence
-        ]
+        wanted = [w for w in wanted if self.trusts_memberships(w[:2])]
         if reader is None:
             wanted = [w for w in wanted if w[2] in self.mappings.get(w[:2], NO_MAPPING).groups]
         elif not reader.emails:

@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError as InputError
 
+from server.auth.reader_identity import ReaderIdentity
 from server.core.errors import ValidationError
 from server.knowledge.api.models_access_explain import (
     KnowledgeAccessExplainInput,
@@ -127,7 +128,13 @@ def observed(world: World, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """An observed source beside the shared one, the person's own presenter row on it, the
     sets that name them, and the presenters whose current listing holds the item."""
     world.sources.append(_source(OBSERVED, access=domain.OBSERVED_ACCESS))
-    held: dict[str, Any] = {"row": None, "named": set(), "holders": [], "rows": []}
+    held: dict[str, Any] = {
+        "row": None,
+        "named": set(),
+        "holders": [],
+        "rows": [],
+        "rows_read": 0,
+    }
 
     async def own_rows(org: str, ids: Any, persons: Any) -> dict[str, Any]:
         row = held["row"]
@@ -137,6 +144,7 @@ def observed(world: World, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return {(MIRROR, i) for i in ids if i in held["named"]}
 
     async def source_rows(org: str, source_id: str) -> list[Any]:
+        held["rows_read"] += 1
         return list(held["rows"])
 
     async def listing_holders(org: str, source_id: str, address: str) -> list[str]:
@@ -222,6 +230,20 @@ async def test_an_item_held_back_for_its_one_presenter_is_named_so(
     assert (await _explain("ana@example.com")).codes == ["item_not_found"]
 
 
+async def test_no_presenter_row_is_read_for_a_principal_that_is_no_person(
+    world: World, observed: dict[str, Any]
+) -> None:
+    """Fails when explaining an item no copy stores, for a bot, an agent or a group, reads
+    the source's presenter rows and listings, which hold an item back only for a person."""
+    observed["rows"], observed["holders"] = [_row(**FRESH)], ["ana"]
+    assert await _explain("sa:desk-bot") == KnowledgeAccessExplainOutput(
+        reads=False, codes=["item_not_found"]
+    )
+    assert observed["rows_read"] == 0
+    assert (await _explain("ana@example.com")).codes[-1] == "single_presenter_not_opted_in"
+    assert observed["rows_read"] == 1
+
+
 # ------------------------------------------------------------------ a bot's audience
 
 
@@ -246,6 +268,7 @@ def bound(world: World, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "admitted": set(BOUND.people),
         "asked": [],
         "reaches": True,
+        "identities": [],
     }
 
     async def latest_source(org: str, namespace: str, name: str) -> KnowledgeSource:
@@ -261,9 +284,14 @@ def bound(world: World, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     async def bind(src: Any, mirror: str, read: Any, reads: Any) -> audience_admission.Bound:
         held["asked"].append(read)
-        return held["bound"]
+        bound: audience_admission.Bound = held["bound"]
+        reads.people.update(
+            {p: ReaderIdentity(p, frozenset({p}), frozenset()) for p in bound.accountable}
+        )
+        return bound
 
-    async def people_admitted(org: str, key: Any, lists: Any, b: Any, **_: Any) -> Any:
+    async def people_admitted(org: str, key: Any, lists: Any, b: Any, **kw: Any) -> Any:
+        held["identities"].append(dict(kw["identities"]))
         return [frozenset(held["admitted"]) for _ in lists]
 
     async def audience_reads(org: str, namespaces: Any, audience: Any) -> frozenset[str]:
@@ -284,6 +312,9 @@ async def test_a_bots_read_under_the_audience_is_explained_without_naming_anyone
     out = await _explain("sa:desk-bot", "group:eng")
     assert out == KnowledgeAccessExplainOutput(reads=True, codes=["namespace_grant"])
     assert bound["asked"] == [audience_admission.AudienceRead(BOT, "group:eng", "")]
+    # The list check starts from the accountable people `bind` resolved.
+    ann = ReaderIdentity("ann@example.com", frozenset({"ann@example.com"}), frozenset())
+    assert bound["identities"] == [{"ann@example.com": ann}]
 
     bound["admitted"] = {"ann@example.com", "bo@example.com"}
     out = await _explain("sa:desk-bot", "group:eng")

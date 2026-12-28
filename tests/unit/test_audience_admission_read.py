@@ -33,6 +33,7 @@ from server.knowledge.domain.slack import channel_entry, channel_prefix
 from server.knowledge.domain.sources import KnowledgeSource
 from server.memory.app import labels, read_receipts, run_reads
 from server.memory.domain.read_receipts import DOCUMENT, Item, Noted
+from server.settings import settings
 
 ORG, NS = "acme", "team"
 MIRROR = "acl-" + "2" * 24
@@ -132,6 +133,8 @@ class _Evidence:
     read_at: datetime = AT - timedelta(minutes=5)
     conversation: tuple[frozenset[str], datetime] | None = (frozenset({BO, CY}), AT)
     inactive: frozenset[str] = frozenset()
+    # The person each address resolves to, when not its own; None: no person.
+    resolves: dict[str, str | None] = dataclasses.field(default_factory=dict)
     # Each conversation and each set of people read, in order.
     asked: list[Any] = dataclasses.field(default_factory=list)
 
@@ -156,9 +159,14 @@ def evidence(monkeypatch: pytest.MonkeyPatch) -> _Evidence:
             for h in handles
         }
 
+    async def resolve_readers(org: str, subjects: Any, **_: Any) -> dict[str, Any]:
+        people = {s: held.resolves.get(s, s) for s in subjects}
+        return {s: p and ReaderIdentity(p, frozenset({s}), frozenset()) for s, p in people.items()}
+
     monkeypatch.setattr(app, "_groups", groups)
     monkeypatch.setattr(app, "conversation_members", conversation_members)
     monkeypatch.setattr(app, "active_people", active_people)
+    monkeypatch.setattr(reader_identity, "resolve_readers", resolve_readers)
     monkeypatch.setattr(source_access, "now", lambda: AT)
     return held
 
@@ -192,6 +200,22 @@ async def test_a_binding_that_fails_admits_nothing_with_its_code(
         setattr(evidence, name, value)
     bound = await app.bind(_source(), MIRROR, READ)
     assert bound.code == code and bound.people == () and not bound.current(AT)
+
+
+async def test_a_conversation_member_is_in_the_group_by_the_person_an_address_names(
+    evidence: _Evidence,
+) -> None:
+    """Fails when a conversation member whose chat address is another address of a group
+    member is read as outside the group, which every copy's check admits as that member;
+    or when an address that names someone else, or no one, is read as inside it."""
+    alias = "b.o@example.com"
+    evidence.conversation = (frozenset({alias, CY}), AT)
+    evidence.resolves = {alias: BO}
+    assert (await app.bind(_source(), MIRROR, READ)).code is None
+    evidence.resolves = {alias: DEE}
+    assert (await app.bind(_source(), MIRROR, READ)).code == "conversation_member_outside_group"
+    evidence.resolves = {alias: None}
+    assert (await app.bind(_source(), MIRROR, READ)).code == "conversation_member_outside_group"
 
 
 async def test_a_bot_or_group_no_binding_names_is_unbound(evidence: _Evidence) -> None:
@@ -353,12 +377,44 @@ async def test_a_conversation_whose_members_are_not_known_reads_as_none(
     assert await app.conversation_members(_source(), "C0ENG") is None
 
 
+async def test_a_process_reads_a_conversations_copies_once_a_members_read(
+    chat: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when every answer reads the conversation's copies again while its entry names
+    the same members read, or when a later members read, or one past the bound, is
+    answered from the lists read under an earlier one."""
+    reads: list[str] = []
+    conversation_lists = app.access_store.conversation_lists
+
+    async def counted(org: str, mirror: str, source_id: str, prefix: str) -> Any:
+        reads.append(prefix)
+        return await conversation_lists(org, mirror, source_id, prefix)
+
+    monkeypatch.setattr(app.access_store, "conversation_lists", counted)
+    for _ in range(3):
+        found = await app.conversation_members(_source(), "C0ENG")
+        assert found is not None and found[0] == frozenset({BO, CY})
+    assert len(reads) == 1
+    # The next read finds a guest, its list on every copy before it is stamped.
+    chat["lists"] = [to_json(AccessList(emails=(BO, CY, DEE)))]
+    read_at = AT.isoformat()
+    chat["entry"] = chat["entry"] | {"members_read_at": read_at, "members_identified_at": read_at}
+    found = await app.conversation_members(_source(), "C0ENG")
+    assert found is not None and found[0] == frozenset({BO, CY, DEE}) and len(reads) == 2
+    # Past the bound the read is not taken at all.
+    stale = settings.knowledge_source_acl_stale_seconds
+    monkeypatch.setattr(source_access, "now", lambda: AT + timedelta(seconds=stale + 1))
+    assert await app.conversation_members(_source(), "C0ENG") is None
+    assert len(reads) == 2
+
+
 async def test_under_the_postgres_authority_a_conversations_lists_are_its_heads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the conversation's lists are read from ClickHouse under the Postgres
     authority, whose rows lag the committed lists until they are published, or when a
-    key range past its bound or lists past theirs read as known."""
+    key range past its bound or lists past theirs read as known. The statement runs on
+    Postgres in tests/integration/test_conversation_lists_pg.py."""
     asked: list[tuple[Any, ...]] = []
     answer: list[dict[str, Any]] = []
 

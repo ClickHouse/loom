@@ -7,9 +7,10 @@ built from the migration guide's example (`sdk/python/examples/migrate_agent_fra
 does the same. The chat route answers with the stream fixtures: once citing a drive file
 that Loom admits under the team's group, since every member and the accountable person of
 the app's binding read it, and once with the text of an answer read without the audience,
-which names the document only the asker reads. Every other Loom answer is a journey fixture
-`{op, answer}`, which `tests/unit/test_assistant_journey_fixtures.py` holds to its op's
-output model.
+which names the document only the asker reads. Loom leaves out a file one member cannot
+read, which `tests/integration/test_audience_admission.py` covers; the stream here carries
+only its count. Every other Loom answer is a journey fixture `{op, answer}`, which
+`tests/unit/test_assistant_journey_fixtures.py` holds to its op's output model.
 """
 
 from __future__ import annotations
@@ -58,8 +59,7 @@ UNSCOPED = f"The renewal plan is due Friday, as the {RESTRICTED[0]} ({RESTRICTED
 # Neither a citation number nor a part of a source's date in the answer posted.
 WITHHELD = 4
 # A drive source's file Loom admits under the team's group: every member of the team and
-# the binding's accountable person read it. The file one member cannot read is
-# `WITHHELD_FILE`, which Loom leaves out of the team's answer.
+# the binding's accountable person read it.
 ADMITTED: dict[str, Any] = {
     "anchor": "",
     "authority": "",
@@ -94,7 +94,6 @@ ADMITTED: dict[str, Any] = {
     "topic": "",
     "verified": True,
 }
-WITHHELD_FILE = ("Compensation review", "drive/compensation-review")
 
 
 def journey(name: str) -> dict[str, Any]:
@@ -238,8 +237,8 @@ async def test_a_team_channel_answer_never_shows_what_only_the_member_reads(
 
         # 4b. A drive source of the namespace enrols the app under the team's group: Loom
         # serves under the group the file every member and the binding's accountable person
-        # read, and withholds the one a member cannot read. The thread gets the first; the
-        # second is in no post, and only the asker hears that something was left out.
+        # read, and counts the one a member cannot read as withheld. The thread gets the
+        # first, and only the asker hears that something was left out.
         fake_loom.echo = {"citations": [ADMITTED]}
         fake_loom.answers[QUESTION] = f"The release plan is due Friday {ADMITTED['text']}."
         start = len(platform.posts)
@@ -345,7 +344,7 @@ async def test_a_team_channel_answer_never_shows_what_only_the_member_reads(
     summaries = {stream_coverage(fake_loom, {})["summary"], search["summary"]}
     for texts, count in surfaces:
         for text in texts:
-            assert not any(held in text for held in (*RESTRICTED, *WITHHELD_FILE, *summaries)), text
+            assert not any(held in text for held in (*RESTRICTED, *summaries)), text
             for request_id in request_ids:
                 text = text.replace(request_id, "")
             assert count not in digit_runs(text), text

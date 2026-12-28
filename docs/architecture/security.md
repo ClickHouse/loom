@@ -4489,8 +4489,10 @@ its answers to the group, and the person accountable for it.
   conversation's member list, as the collection's chat source last synced it into the
   mirror within the bound, identifies every member and lies within the group, unless the
   binding is host-enforced (`conversation_unverified`,
-  `conversation_member_outside_group`); and each binding's accountable person is an
-  active person of the org (`accountable_person_inactive`). A request reads each
+  `conversation_member_outside_group`). A member is in the group when an address of theirs
+  is one of the group's or resolves to the person a member's address resolves to, as a
+  copy's check matches a member by every verified address. Each binding's accountable
+  person is an active person of the org (`accountable_person_inactive`). A request reads each
   conversation and each accountable person once, whatever the number of sources it
   binds. A source whose bindings fail reads no copy. A copy is then served only when its
   own list, current as for any read, admits every member, every accountable person and
@@ -4505,8 +4507,11 @@ its answers to the group, and the person accountable for it.
   addresses the lists of the conversation's private-channel copies hold, as the storage
   authority holds them (under the Postgres authority the committed heads, which
   ClickHouse's rows lag until they are published), read in one statement bounded to a
-  number of rows, past which it reads as no list. A member whose identity the chat sync
-  could not read is not on it, so the sync stamps beside the time it read the members
+  number of rows, past which it reads as no list. Each process keeps the list it read
+  under a members read until that read leaves the bound, so the copies are read once a
+  members read, not once an answer, and the list is always one a members read within the
+  bound wrote. A member whose identity the chat sync could not read is not on it, so the
+  sync stamps beside the time it read the members
   (`members_read_at`) whether that read identified every human member
   (`members_identified_at`, that same time when it did), and only once every copy holds
   that read's list: a turn that left a list unwritten, stopped before it rewrote them,

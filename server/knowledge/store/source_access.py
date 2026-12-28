@@ -341,22 +341,25 @@ async def group_member_lists(
     """The membership rows of the (mirror, source id, group) `groups`: each with how many
     distinct members it holds (`n`, each compared with its spaces trimmed and lower-cased)
     and, only when that is at most `most`, those members (`members`; [] past it), so a
-    group larger than a binding admits never leaves the store. For a binding's dry run;
-    the groups are bound a part at a time, each fitting one form field
-    (`ch_params.chunks`)."""
+    group larger than a binding admits never leaves the store. Decision statements, for a
+    binding's dry run and the read-time check of a group audience
+    (`audience_admission.bind`), whose members decide what it reads; the groups are bound
+    a part at a time, each fitting one form field (`ch_params.chunks`)."""
     rows: list[dict[str, Any]] = []
-    for part in ch_params.chunks(sorted(set(groups))):
-        rows += await (ch or _default_client()).query_all(
-            "SELECT namespace, source_id, `group`, read_at, deleted, length(listed) AS n, "
-            "if(n <= {most:UInt32}, listed, []) AS members FROM ("
-            "SELECT namespace, source_id, `group`, read_at, deleted, "
-            "arrayDistinct(arrayFilter(m -> m != '', "
-            "arrayMap(m -> lowerUTF8(trimBoth(m)), members))) AS listed "
-            f"FROM {GROUPS} FINAL WHERE org = {{org:String}} "
-            "AND (namespace, source_id, `group`) IN {groups:Array(Tuple(String, String, String))}"
-            ") LIMIT {limit:UInt32}",
-            params={"org": org, "groups": part, "most": most, "limit": len(part)},
-        )
+    with decision_reads():
+        for part in ch_params.chunks(sorted(set(groups))):
+            rows += await (ch or _default_client()).query_all(
+                "SELECT namespace, source_id, `group`, read_at, deleted, length(listed) AS n, "
+                "if(n <= {most:UInt32}, listed, []) AS members FROM ("
+                "SELECT namespace, source_id, `group`, read_at, deleted, "
+                "arrayDistinct(arrayFilter(m -> m != '', "
+                "arrayMap(m -> lowerUTF8(trimBoth(m)), members))) AS listed "
+                f"FROM {GROUPS} FINAL WHERE org = {{org:String}} "
+                "AND (namespace, source_id, `group`) IN "
+                "{groups:Array(Tuple(String, String, String))}"
+                ") LIMIT {limit:UInt32}",
+                params={"org": org, "groups": part, "most": most, "limit": len(part)},
+            )
     return rows
 
 

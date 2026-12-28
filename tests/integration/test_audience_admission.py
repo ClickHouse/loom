@@ -434,14 +434,16 @@ async def _chat_source(w: World) -> str:
     return chat
 
 
-async def _chat_state(w: World, chat: str, *, identified: bool) -> None:
-    """The chat source's sync state, as a turn that read the conversation's members now
-    writes it: private, its member list read, every member identified unless
-    `identified` is False."""
+async def _chat_state(w: World, chat: str, *, identified: bool, ago_s: int = 0) -> None:
+    """The chat source's sync state, as a turn that read the conversation's members
+    `ago_s` seconds ago writes it: private, its member list read, every member identified
+    unless `identified` is False. Each members read of a test is stamped with a time of
+    its own, as the sync stamps it: the server keeps the copies' lists it read under a
+    stamp."""
     from server.knowledge.domain import slack
     from server.knowledge.store import sources
 
-    at = slack.iso_second(datetime.now(UTC))
+    at = slack.iso_second(datetime.now(UTC) - timedelta(seconds=ago_s))
     entry = {
         "name": "team-room",
         "status": "ok",
@@ -481,8 +483,8 @@ async def test_a_conversation_binding_admits_while_its_members_are_identified_an
     unidentified, or once the conversation's list names someone outside the group."""
     w = world
     chat = await _chat_source(w)
-    await _chat_state(w, chat, identified=True)
     await _thread(w, chat, "1700000000.000100", w.members)
+    await _chat_state(w, chat, identified=True, ago_s=60)
     binding = {"group": w.group, "conversation": CONVERSATION, "accountable": w.lead}
     await w.enrol([{"bot": w.bot, "bindings": [binding]}])
     assert await w.reads(w.bot, "all")
@@ -493,9 +495,11 @@ async def test_a_conversation_binding_admits_while_its_members_are_identified_an
     unverified = {"reads": False, "codes": ["namespace_grant", "conversation_unverified"]}
     assert await w.explain(w.bot, "all") == unverified
 
-    await _chat_state(w, chat, identified=True)
+    # The next read finds a guest in the conversation, and the sync writes its list to the
+    # copies before it stamps the read.
     guest = f"guest{uuid.uuid4().hex[:6]}@example.com"
     await _thread(w, chat, "1700000000.000200", (*w.members, guest))
+    await _chat_state(w, chat, identified=True)
     assert not await w.reads(w.bot, "all")
     outside = {"reads": False, "codes": ["namespace_grant", "conversation_member_outside_group"]}
     assert await w.explain(w.bot, "all") == outside
