@@ -2973,11 +2973,12 @@ async def table_residue(
     contact_keys: Sequence[str] | None = None,
 ) -> dict[str, int]:
     """Rows still in scope per ClickHouse table, one count() per table, or per branch of
-    its user predicate (`Substrate.counted`): every row, a tombstoned one too, since an
-    erasure deletes them all. A user scope needs the user's `spellings` and `contact_keys`
-    (`saga_steps.census_spellings`, `saga_steps.census_contact_keys`): a count without
-    either passes with rows left. It counts the writer and the resolver on the memories
-    `named`, read here unless the caller read them (`_user_named`)."""
+    its user predicate (`Substrate.counted`): a tombstoned row too, since an erasure
+    deletes them all, and in the tables bounded in time only up to `recorded_at`. A user
+    scope needs the user's `spellings` and `contact_keys` (`saga_steps.census_spellings`,
+    `saga_steps.census_contact_keys`): a count without either passes with rows left. It
+    counts the writer and the resolver on the memories `named`, read here unless
+    the caller read them (`_user_named`)."""
     if scope_type == "speaker":
         raise TypeError("a speaker census is speaker_saga.speaker_residue")
     ch = ch or _default_client()

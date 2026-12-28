@@ -147,7 +147,7 @@ from server.erasure.domain.scopes import (
 )
 from server.erasure.domain.speaker_match import run_read_is_persons
 from server.erasure.store import memory_names, pg_spellings
-from server.erasure.store.mutations import current_doc_filter, doc_filter_sql, recorded
+from server.erasure.store.mutations import current_doc_filter, doc_filter_sql, recorded_before
 from server.erasure.store.predicates import (
     ERASED_ANSWER,
     ERASED_RELEASED,
@@ -1836,7 +1836,7 @@ async def _session_run_reads(org: str, scope_value: str, table: str = _RUN_READS
         org,
         session.namespace,
         session.session_id,
-        recorded() + timedelta(seconds=1),
+        recorded_before(),
     )
     return int(n or 0)
 
@@ -4501,15 +4501,13 @@ async def _count_kept_tasks(
     updated up to the second the erasure was recorded in
     (`predicates.TASK_KEPT_LINE_UP_TO`), and the events kept for one of them that the outbox
     has not sent yet."""
-    from server.erasure.store import mutations
-
     names = [s for s in spellings if not pg.unstorable(s)]
     tasks = await conn.fetchval(
         f"SELECT count(*) FROM loom.tasks WHERE {_KEPT_TASK} AND updated_at < $3 "
         "AND task_id <> ALL($4::uuid[])",
         org,
         names,
-        mutations.recorded() + timedelta(seconds=1),
+        recorded_before(),
         list(besides),
     )
     unsent = await conn.fetchval(_KEPT_UNSENT, org, _kept_needles(names))
@@ -6252,12 +6250,10 @@ async def _scope_tasks(
     `spellings` or hold a line kept for one of them, with the events kept for one of them
     that the outbox has not sent."""
     if scope_type != "namespace":
-        from server.erasure.store import mutations
-
         named, answered = await _person_tasks(conn, org, spellings)
         # An answer kept for them counts up to the second the erasure was recorded in, as a
         # kept line does (`_count_kept_tasks`).
-        before = mutations.recorded() + timedelta(seconds=1)
+        before = recorded_before()
         blanks = sum(r["updated_at"] < before for r in answered)
         # A question kept for them is one of `named`, which the step deletes whole.
         kept = await _count_kept_tasks(conn, org, spellings, named)
@@ -6290,7 +6286,7 @@ async def _scope_run_reads(
     args: list[Any] = [org, value]
     if scope_type != "namespace" or table != _RUN_READ_ITEMS:
         pred += " AND first_read_at < $3"
-        args.append(recorded() + timedelta(seconds=1))
+        args.append(recorded_before())
     n = await conn.fetchval(f"SELECT count(*) FROM {table} WHERE org = $1 AND {pred}", *args)
     return int(n or 0)
 

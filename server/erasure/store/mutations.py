@@ -15,7 +15,7 @@ import logging
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Collection, Iterator, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 from server.core.ch import class_timeout_s, mutate_org, statement_timeout, write_limit_s
@@ -146,6 +146,12 @@ def recorded() -> datetime:
     holds it, so its first run and a resume read one value (the current second outside
     one)."""
     return (_RECORDED.get() or _now_naive().replace(tzinfo=UTC)).replace(microsecond=0)
+
+
+def recorded_before() -> datetime:
+    """The end of the second `recorded()` names: a Postgres count of the rows stamped up to
+    that second takes those before it."""
+    return recorded() + timedelta(seconds=1)
 
 
 def recorded_at() -> datetime:

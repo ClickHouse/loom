@@ -226,7 +226,8 @@ every listed namespace, its restorable memories and graph history included.
 
 The saga checkpoints each step in `loom.erasure_requests` (`ReplacingMergeTree`, rows read
 for 89 days, dropped at 90). After its steps it runs a residue census over every table the
-read paths touch; any row still in scope fails the saga, and the final row carries
+read paths touch; any row it counts fails the saga (in the tables read traffic keeps
+writing it counts up to the request's second), and the final row carries
 `residue_count`, `residue`, `verified_at` and `census`. A backend that cannot confirm
 deletion fails the saga closed; the `erasure_recovery` worker retries it idempotently until
 `max_attempts`, then leaves it `failed`. Every saga deletes the rows in scope, a tombstoned
