@@ -288,6 +288,7 @@ export function SettingsTab({
         })
         .catch((e: unknown) => {
           if (!live()) return;
+          setSettings(undefined);
           setRefreshing(false);
           setError(e);
         });

@@ -302,6 +302,30 @@ export function CodeView() {
     [repos, selected],
   );
 
+  // Keep deadlines on the list page. Returning to the list and opening the
+  // entry again must not leave a stale status in Health or Access.
+  const [deadlines, setDeadlines] = useState<Record<string, number | null>>({});
+  const statusKey = current ? indexStatusKey(current) : "";
+  const refreshAt = deadlines[statusKey] ?? null;
+  const settingsSaved = (deadline: number) => {
+    forgetShared(statusKey);
+    setDeadlines((all) => ({ ...all, [statusKey]: deadline }));
+    load();
+  };
+  useEffect(() => {
+    if (refreshAt === null) return;
+    const timer = window.setTimeout(
+      () => {
+        forgetShared(statusKey);
+        setDeadlines((all) => ({ ...all, [statusKey]: null }));
+      },
+      Math.max(0, refreshAt - Date.now()),
+    );
+    return () => {
+      window.clearTimeout(timer);
+      forgetShared(statusKey);
+    };
+  }, [refreshAt, statusKey]);
   const siblings = useMemo(
     () => (current ? (repos ?? []).filter((r) => r.repo === current.repo) : []),
     [repos, current],
@@ -327,6 +351,8 @@ export function CodeView() {
   if (selected && current) {
     return (
       <RepoDetail
+        refreshAt={refreshAt}
+        onSettingsSaved={settingsSaved}
         repo={current}
         siblings={siblings}
         selfService={selfService}
@@ -2269,6 +2295,8 @@ const CODE_TABS = ["health", "explore", "packs", "catch-up", "settings", "access
 type CodeTab = (typeof CODE_TABS)[number];
 
 function RepoDetail({
+  refreshAt,
+  onSettingsSaved,
   repo,
   siblings,
   selfService = true,
@@ -2276,6 +2304,8 @@ function RepoDetail({
   onSwitch,
   onJoined,
 }: {
+  refreshAt: number | null;
+  onSettingsSaved: (deadline: number) => void;
   repo: CodeRepoSummary;
   siblings: CodeRepoSummary[];
   selfService?: boolean;
@@ -2284,28 +2314,7 @@ function RepoDetail({
   onJoined: () => void;
 }) {
   const id: CodeId = { org: repo.org, namespace: repo.namespace };
-  // A replica can answer with the old entry even after a successful save. Keep
-  // the refresh deadline here so switching tabs cannot cancel it.
   const entryKey = JSON.stringify([repo.org, repo.namespace, repo.repo, repo.repo_key, repo.branch]);
-  const [deadlines, setDeadlines] = useState<Record<string, number | null>>({});
-  const refreshAt = deadlines[entryKey] ?? null;
-  const statusKey = indexStatusKey(id);
-  const settingsSaved = (deadline: number) => {
-    forgetShared(statusKey);
-    setDeadlines((all) => ({ ...all, [entryKey]: deadline }));
-    onJoined();
-  };
-  useEffect(() => {
-    if (refreshAt === null) return;
-    const timer = window.setTimeout(
-      () => {
-        forgetShared(statusKey);
-        setDeadlines((all) => ({ ...all, [entryKey]: null }));
-      },
-      Math.max(0, refreshAt - Date.now()),
-    );
-    return () => window.clearTimeout(timer);
-  }, [entryKey, refreshAt, statusKey]);
   const f = freshness(repo, stageLabel(repo)?.title);
   const actions = useJoinActions(onJoined);
   const [joinTarget, setJoinTarget] = useState<{ repo: CodeRepoSummary; role: RepoRole } | null>(null);
@@ -2451,7 +2460,7 @@ function RepoDetail({
             repo={repo}
             selfService={selfService}
             initialRefreshAt={refreshAt}
-            onChanged={settingsSaved}
+            onChanged={onSettingsSaved}
           />
         </Tabs.Content>
         <Tabs.Content value="access">
@@ -3924,7 +3933,9 @@ export function AccessTab({
   onChanged?: () => void;
 }) {
   const whoami = useStore((s) => s.whoami);
-  const [orgReadable, setOrgReadable] = useState<boolean>(false);
+  const [orgReadable, setOrgReadable] = useState<boolean | null>(null);
+  const [readError, setReadError] = useState<unknown>(null);
+  const [readAttempt, retryRead] = useReducer((n) => n + 1, 0);
   const [ns, setNs] = useState<NamespaceInfo | null | undefined>(undefined);
   const [grants, setGrants] = useState<GrantEntry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -3942,14 +3953,18 @@ export function AccessTab({
 
   useAbortableEffect(
     (_, live) => {
+      setOrgReadable(null);
+      setReadError(null);
       sharedIndexStatus(id)
         .then((s) => {
           // The status summary can predate the edit. Settings come from this read.
           if (live()) setOrgReadable(s.settings?.org_readable ?? !!s.org_readable);
         })
-        .catch(() => {});
+        .catch((e: unknown) => {
+          if (live()) setReadError(e);
+        });
     },
-    [id.org, id.namespace, settling],
+    [id.org, id.namespace, settling, readAttempt],
   );
 
   const load = useCallback(
@@ -4276,12 +4291,26 @@ export function AccessTab({
                 The join rule may still show the previous read access while replicas refresh.
               </p>
             )}
-            {orgReadable && (
-              <Alert
-                className="mt-3"
-                state="warning"
-                text="Every member of the org can read this branch regardless of the join rule. On the trunk this also applies to branches that inherit its readers."
+            {readError ? (
+              <ListState
+                kind="error"
+                things="org-wide read access"
+                error={readError}
+                onRetry={() => {
+                  forgetShared(indexStatusKey(id));
+                  retryRead();
+                }}
               />
+            ) : orgReadable === null ? (
+              <Loading layout="inline" label="Checking org-wide read access" />
+            ) : (
+              orgReadable && (
+                <Alert
+                  className="mt-3"
+                  state="warning"
+                  text="Every member of the org can read this branch regardless of the join rule. On the trunk this also applies to branches that inherit its readers."
+                />
+              )
             )}
           </>
         )}

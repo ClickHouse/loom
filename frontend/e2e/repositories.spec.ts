@@ -913,12 +913,27 @@ test("Access reads the branch setting again after a maintainer changes org-wide 
     }),
   );
   await page.route("**/v1/grants.list", (route) => route.fulfill({ json: { rows: [] } }));
-  // The server can still have the old top-level flag cached when the entry has changed.
-  await page.route("**/v1/code.index_status", (route) =>
+  // Reopening the branch from the list lands on Health first.
+  await page.route("**/v1/code.coverage", (route) =>
     route.fulfill({
-      json: { ...row, org_readable: false, settings: { ...repoSettings(row), org_readable: refreshed && readable } },
+      json: {
+        languages: [],
+        text_languages: [],
+        tiers: [],
+        pr_history_enabled: false,
+        pr_history_from: "",
+        pr_history_to: "",
+      },
     }),
   );
+  await page.route("**/v1/code.index_errors", (route) => route.fulfill({ json: { rows: [], total: 0 } }));
+  // The server can still have the old top-level flag cached when the entry has changed.
+  await page.route("**/v1/code.index_status", (route) => {
+    if (!refreshed) return route.fallback();
+    return route.fulfill({
+      json: { ...row, org_readable: false, settings: { ...repoSettings(row), org_readable: readable } },
+    });
+  });
   await page.route("**/v1/code.repo.update", (route) => {
     readable = route.request().postDataJSON().org_readable;
     return route.fulfill({ json: { effective_within_s: 30, refresh_pending: true, changed: ["org_readable"] } });
@@ -934,8 +949,19 @@ test("Access reads the branch setting again after a maintainer changes org-wide 
   await expect(dialog).toBeHidden();
   await page.getByRole("tab", { name: "Access" }).click();
   await expect(rule.getByText(/while replicas refresh/)).toBeVisible();
+  await page.getByRole("button", { name: "Repositories", exact: true }).click();
+  await card(page).getByRole("button", { name: "Open", exact: true }).click();
+  await page.getByRole("tab", { name: "Access" }).click();
+  await expect(rule.getByText(/while replicas refresh/)).toBeVisible();
   refreshed = true;
+  await page.route(
+    "**/v1/code.index_status",
+    (route) => route.fulfill({ status: 403, json: { detail: "Cannot read the registry" } }),
+    { times: 1 },
+  );
   await page.clock.fastForward(31_000);
+  await expect(rule.getByText("Couldn't load org-wide read access")).toBeVisible();
+  await rule.getByRole("button", { name: "Retry" }).click();
   await expect(rule.getByText(/Every member of the org can read this branch/)).toBeVisible();
 });
 

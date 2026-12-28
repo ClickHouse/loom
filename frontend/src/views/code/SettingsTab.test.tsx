@@ -229,6 +229,28 @@ describe("a branch's settings", () => {
     expect(row("This branch settings", "Readable by the whole org")).toHaveTextContent("Yes");
   });
 
+  it("keeps old settings out of the editor while retrying a failed refresh", async () => {
+    render(<SettingsTab id={id} canEdit operator />);
+    const editor = await change("Readable by the whole org");
+    type Status = Awaited<ReturnType<typeof codeIndexStatus>>;
+    let finish!: (status: Status) => void;
+    const retried = new Promise<Status>((resolve) => {
+      finish = resolve;
+    });
+    vi.mocked(updateCodeRepo).mockResolvedValueOnce({ refresh_pending: true, effective_within_s: 0.1 });
+    vi.mocked(codeIndexStatus)
+      .mockResolvedValueOnce({ settings: SETTINGS } as Status)
+      .mockRejectedValueOnce(new Error("read failed"))
+      .mockReturnValueOnce(retried);
+    fireEvent.click(editor.getByRole("checkbox"));
+    fireEvent.click(editor.getByRole("button", { name: "Save" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(codeIndexStatus).toHaveBeenCalledTimes(4));
+    expect(screen.queryByRole("button", { name: "Change Depends on" })).toBeNull();
+    finish({ settings: { ...SETTINGS, depends_on: ["code-other"] } } as Status);
+    expect((await change("Depends on")).getByRole("textbox")).toHaveValue("code-other");
+  });
+
   it("does not suggest repeating a token rotation after an unreadable success", async () => {
     vi.mocked(updateCodeRepo).mockRejectedValueOnce(
       new ApiError({ status: 200, code: "ANSWER_UNREADABLE", message: "sensitive detail" }),
