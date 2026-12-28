@@ -635,6 +635,7 @@ def test_every_identifier_key_is_kept_or_left_out_of_a_row_no_check_placed() -> 
         "read_user_id",
         "run_id_created",
         "trace_run_id",
+        "removal_id",
         # Paths, prefixes, patterns and sources.
         "path",
         "prefix",
