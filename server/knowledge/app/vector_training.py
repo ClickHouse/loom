@@ -7,10 +7,10 @@ writer of the namespace's lowest writer bucket on the shard checks the slice aft
 once `content_training_check_seconds` have passed since its last check, one check of the
 slice at a time (`content_writer`). A check (`check`) trains each space that is due: one
 with no complete generation once its code rows pass `content_exhaustive_rows`, a trained one
-once they reach `content_retrain_growth` times the rows its generation was trained on, and
-a trained one once the recall check raised the space's probes, a mark a model, after its
-newest complete row. It deletes what a training that stopped or failed left of a space that
-is not due. It trains generation g+1 under that bucket's lease (`train`):
+once they reach `content_retrain_growth` times the rows its generation was trained on, and a
+trained one once the recall check raised its model's probes mark after its newest complete
+row. It deletes what a training that stopped or failed left of a space that is not due. It
+trains generation g+1 under that bucket's lease (`train`):
 
 1. It writes the slice's `training` mark with the lease's nonce, records the masking pass's
    watermark in it, and stops if the namespace's directory row, read from Postgres, is not
@@ -155,9 +155,7 @@ async def check(t: Trainer) -> None:
 def _raise_open(probes: store.Mark | None, done: vector_lists.Generation | None) -> bool:
     """Whether the recall check raised a space's probes (`probes`, its mark) after the
     complete row of its newest complete generation `done`, so no training has answered the
-    raise yet. A space with none is read whole, which no raise changes. A raise written
-    while a training ran is before that training's complete row: one only a raise made due
-    keeps it, as it keeps the raise it answered, and one growth made due clears it."""
+    raise yet. A space with no complete generation is read whole, which no raise changes."""
     if done is None or probes is None or probes.cleared:
         return False
     return probes.ins_time > done.completed
@@ -259,8 +257,8 @@ async def _build(
     if clear_probes:
         # Read after the complete row, so a raise written while this training ran, which
         # measured the old lists, goes too; one written later is after the complete row.
-        probes = store.probes_pass(model)
-        mark = (await store.marks(t.shard, org_id, ns_id, [probes])).get(probes)
+        pass_ = store.probes_pass(model)
+        mark = (await store.marks(t.shard, org_id, ns_id, [pass_])).get(pass_)
         if mark is not None and not mark.cleared:
             await _clear(t, mark)
     await _keep_only(t, model, target, centres=done is not None, codes=True)

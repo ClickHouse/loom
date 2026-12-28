@@ -855,13 +855,13 @@ A training builds generation g+1 after g, the newest complete one:
    landed during the first. The centre recompute sets g+1's centres, the complete row
    records its lists and the rows trained on, and the space's probes mark, read after that
    row, is cleared if the space's growth made the training due, so a raise written while it
-   ran, measured on g's lists, goes too. A training only a raise made due keeps the mark,
-   and a raise written while it ran: a slice that misses at the probe table's probes would
-   miss again at them with new centres. Then g's centres are deleted, the send bound waited,
-   and g's code rows deleted: a batch that read the generations before the complete row or
-   the centres' delete may still code into g, and lands within the bound, so none codes into
-   g after its rows' delete. The mark is cleared once those deletes applied: a lightweight
-   delete waits for its mutation.
+   ran, measured on g's lists, goes too. A training only a raise made due keeps the raise it
+   answered: a slice that misses at the probe table's probes would miss again at them with
+   new centres. It also keeps a raise written while it ran, as it keeps the one it answered.
+   Then g's centres are deleted, the send bound waited, and g's code rows deleted: a batch
+   that read the generations before the complete row or the centres' delete may still code
+   into g, and lands within the bound, so none codes into g after its rows' delete. The mark
+   is cleared once those deletes applied: a lightweight delete waits for its mutation.
 
 A search reads g until g+1's complete row lands and g+1 after it, one consistent set of
 centres and lists. A mark is live while its nonce still holds the bucket's lease
