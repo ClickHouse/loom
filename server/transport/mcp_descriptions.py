@@ -186,12 +186,12 @@ CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
         "for cut.next_live; default false."
     ),
     ("loom_search", "linked_to"): (
-        "Only documents linked to an item: address, namespace, relations (a list), direction "
-        "(read from the address)."
+        "Only documents linked to an item or board: address, namespace, relations (a list), "
+        "direction (from it), attributes."
     ),
     ("loom_search", "not_linked"): (
-        "Only documents with no link of relations (a list) in direction (read from the "
-        "document), both required."
+        "Only documents with no link of relations (a list) in direction (from the document), "
+        "both required."
     ),
     ("loom_search", "facets"): (
         "Only knowledge items whose facets match, by field: a value, a list (any) or "
@@ -1682,8 +1682,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "items. When the answer has `next`, call it to read on."
     ),
     "knowledge.query": (
-        "Calculate over the live snapshots of ingested datasets, or over the namespace's "
-        "documents by their facets, with a typed plan and no SQL: `datasets` (a facets "
+        "Count readable documents, group by facets or calculate over ingested datasets. "
+        'For a count use datasets:[{kind:"documents"}], aggregates:[{fn:"count",name:"n"}]. '
+        'Optional where filters use column:{column:"text"}, op:"contains" and a string value, '
+        "or source_uri with starts_with. Other plans take `datasets` (a facets "
         'dataset is {kind: "facets", fields}), then `where`, `joins`, `group_by` and '
         "`aggregates`, or `select` for the rows themselves. Every row is read, never a "
         "sample. The result's `receipt.sql` is the statement it ran: show it in the answer "
@@ -1732,8 +1734,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "every chunk in order (windows by section), noting each window, and "
         "folding the notes into one cited answer. Not a search: use it when "
         "loom_search returns slices and the task needs the whole.\n"
-        "With `datasets` (up to 4, as knowledge.query names them; a facets dataset "
-        "is refused) it also "
+        "With up to 4 ingested `datasets`, as knowledge.query names them, it also "
         "calculates over every row, cited as [knowledge.query#1], or abstains "
         "`ambiguous`, `needs_clarification` or `invalid_plan`, with `clarification` "
         "saying what to ask, which dataset to approve, or why no plan held.\n"
@@ -3338,7 +3339,7 @@ CONTEXT_TOOL_DESCRIPTIONS: dict[str, str] = {
         f"catalogue in one call. {EMPTY_RESULT_RULE}\n"
         "WHEN: Before answering what the team knows, decided or wrote about a topic.\n"
         "WHEN NOT: Read a document by address with knowledge.get. "
-        "{text_count}A catalogue hit's live operation runs "
+        "Count text matches with knowledge.query. A catalogue hit's live operation runs "
         "with live.query.\n"
         "RETURNS: Each section's hits with ref, evidence, text_range and next; coverage "
         f"names what was and was not searched. {READ_BY_ADDRESS} {UNCONFIRMED_LEADS}\n"
@@ -3377,19 +3378,19 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
     # The answer's citation check matches the statement itself, not a digest the answer
     # writes (`_sql_match` in server/assistant/app/evidence.py).
     "insights.query": (
-        "Run one read-only SQL SELECT (or WITH) over the tables insights.catalog lists, "
-        "for questions no other read answers: counts, rankings and trends over memories, "
-        "conflicts, usage, documents and the request ledger. It reads only this namespace's "
-        "rows, deleted and replaced versions excluded (FINAL is applied for you), and "
-        "returns at most `limit` rows: aggregate rather than page. A statement over a cap "
-        "fails with the cap it hit; add a time or key filter. Show the statement its "
+        "Run a report SELECT over one insights.catalog table or docs_<name>. Use "
+        "catalog fields, count(), sum, avg, min, max, uniqExact and toStartOfMonth. "
+        "Use AND between WHERE comparisons. GROUP BY and ORDER BY selected names or "
+        "AS aliases. No arbitrary SQL. Compare sets with SELECT (SELECT count() FROM "
+        "docs_a), (SELECT count() FROM docs_b). Show the statement its "
         "result returns, comment lines included, else the SQL as sent, in a fenced sql "
         "block: that block is its citation."
     ),
     # Cited as insights.query is: the statement the plan ran, matched as written.
     "knowledge.query": (
-        "Count or summarise documents by their facets with a typed plan, no SQL: "
-        "`datasets` with a facets dataset, then `group_by` and `aggregates`. The result's "
+        'Count readable documents with datasets:[{kind:"documents"}] and '
+        'aggregates:[{fn:"count",name:"n"}]. In where use text contains or source_uri '
+        "starts_with. Group declared facets with a facets dataset. The result's "
         "`receipt.sql` is the statement it ran: show it in the answer in a fenced sql "
         "block, which is its citation. `truncated` true means more groups matched than "
         "were returned."
@@ -3593,16 +3594,11 @@ TOOL_DESCRIPTIONS["insights.sql_access"] = (
     "never lists a SQL user's other namespaces, and grants nothing."
 )
 TOOL_DESCRIPTIONS["insights.query"] = (
-    "Run one read-only SQL SELECT (or WITH) over the tables `insights.catalog` "
-    "lists when the server sets `LOOM_CH_ANALYSIS_ENABLED=true`. Use for "
-    "counts, rankings and trends over memories, conflicts, usage, documents "
-    "and the request ledger. It reads only this namespace's rows, deleted "
-    "and replaced versions excluded "
-    "(FINAL is applied for you), and returns at most `limit` rows: aggregate "
-    "rather than page. A statement over a cap fails with the cap it hit; add "
-    "a time or key filter. Cite the answer's `sql_digest` with the statement. "
-    "Name document sets in `doc_sets` and read each as `docs_<name>` (source_uri, "
-    "title, tags, source_link, dated_at, created_at); join with `source_uri IN "
-    "(SELECT source_uri FROM docs_<name>)`, and count mirrored documents from the "
-    "set's own columns, since `documents` holds only this namespace's."
+    "Run a scoped report SELECT over one insights.catalog table or docs_<name>. "
+    "Use columns, count(), sum, avg, min, max, uniqExact and toStartOfMonth. "
+    "Use AND between WHERE comparisons. GROUP BY and ORDER BY selected names or "
+    "AS aliases. No arbitrary SQL, joins, WITH or SETTINGS. Set limit to cap rows. "
+    "Name document sets in doc_sets (source_uri, title, tags, source_link, dated_at, "
+    "created_at). Compare them with SELECT (SELECT count() FROM docs_a), "
+    "(SELECT count() FROM docs_b). Cite sql_digest with the statement."
 )

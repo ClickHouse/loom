@@ -582,7 +582,9 @@ async def rotate_credential(
     async def change(conn: Any, row: Cell) -> dict[str, Any]:
         if step == "next":
             if row.credential_next_sha256 == sha256:
-                raise OperatorRefused(f"that hash is already cell {cell_name!r}'s next credential")
+                raise OperatorRefused(
+                    f"that hash is already the next credential of cell {cell_name!r}"
+                )
             if row.credential_next_sha256:
                 raise OperatorRefused(f"cell {cell_name!r} has another next credential pending")
             taken = await conn.fetchval(
@@ -798,7 +800,10 @@ def _rerun_refusal(held: Mapping[str, Any], reg: Registration) -> str:
     if not holds(
         reg.credential_sha256, (held["credential_sha256"], held["credential_next_sha256"])
     ):
-        return f"that credential hash is not cell {cell!r}'s: rotate it with `loom cell credential`"
+        return (
+            f"that credential hash does not belong to cell {cell!r}: "
+            "rotate it with `loom cell credential`"
+        )
     if (held["bucket"], held["bucket_prefix"]) != (reg.bucket, reg.bucket_prefix):
         return (
             f"cell {cell!r} is registered with another bucket or prefix, which never change "
@@ -955,7 +960,7 @@ async def _refuse_registration(conn: Any, reg: Registration) -> None:
                 suffixes = f"{', '.join(rest)} and {last}"
                 raise OperatorRefused(
                     f"bucket {reg.bucket!r} prefix {reg.bucket_prefix!r} shares objects "
-                    f"with cell {other['cell']!r}'s ({other['bucket_prefix']!r}), each "
+                    f"with the prefix of cell {other['cell']!r} ({other['bucket_prefix']!r}), each "
                     f"counted with its {suffixes} roots"
                 )
     if not reg.is_first:

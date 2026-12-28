@@ -1277,7 +1277,9 @@ class _LinkRun:
     was said, or an error the read raises; None: every edge's key, said at `SAID`); the
     link scopes (None: unread); each comparison asked, as (key, outcome compared, said
     time), answered from `answers` in turn (a deferral's reason, or a match), then with
-    no match; and each scope link and set sent."""
+    no match, with the decisions of `unseen` as those it could not be shown; and each
+    scope link, set and ask sent, with the keys asked to compare again (`also`) each read
+    of the unlinked decisions was given."""
 
     def __init__(self, mp: pytest.MonkeyPatch) -> None:
         from server.memory.app import decision_lineage_links as lineage_links
@@ -1288,12 +1290,16 @@ class _LinkRun:
         self.compared: list[tuple[str, str, datetime | None]] = []
         self.links: list[tuple[str, str, ScopeLink]] = []
         self.sets: list[str] = []
+        self.unseen: list[Any] = []
+        self.also: list[set[str]] = []
+        self.asked: list[dict[str, Any]] = []
         run = self
 
         async def ready() -> bool:
             return True
 
-        async def unlinked(org: str, ns: str, edges: Any) -> dict[str, datetime]:
+        async def unlinked(org: str, ns: str, edges: Any, *, also: Any = ()) -> Any:
+            run.also.append(set(also))
             if isinstance(run.unlinked, Exception):
                 raise run.unlinked
             return dict.fromkeys(edges, SAID) if run.unlinked is None else run.unlinked
@@ -1305,7 +1311,11 @@ class _LinkRun:
             ctx: Any, key: str, inp: Any, quotes: Any, scopes: Any, reads: Any, **kw: Any
         ):
             run.compared.append((key, inp.outcome, kw.get("said_at")))
-            return run.answers.pop(0) if run.answers else None
+            answer = run.answers.pop(0) if run.answers else None
+            return placing.ScopeCompared(answer, tuple(run.unseen))
+
+        async def ask_compare(org: str, ns: str, asks: Any) -> None:
+            run.asked.append(dict(asks))
 
         async def link_scope(org: str, ns: str, key: str, link: ScopeLink) -> bool:
             run.links.append((ns, key, link))
@@ -1323,6 +1333,7 @@ class _LinkRun:
         mp.setattr(placing, "compares_scopes", lambda ctx: compares(replace(ctx, widened=True)))
         mp.setattr(placing, "link_scopes", link_scopes)
         mp.setattr(placing, "scope_match", scope_match)
+        mp.setattr(placing, "ask_compare", ask_compare)
 
 
 SAID = datetime(2026, 3, 2, 9, tzinfo=UTC)
@@ -1357,6 +1368,54 @@ async def test_a_decision_with_no_link_from_its_document_is_compared_with_link_s
     assert report.records[0].action == "unchanged"
     assert links.compared == ([] if linked else [(_key(c), c["outcome"], SAID)])
     assert links.sets == ([] if linked else [_key(c)])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asked", [False, True], ids=["first comparison", "asked again"])
+async def test_a_decision_another_scope_asked_for_is_compared_again_and_asks_nothing(
+    monkeypatch, asked: bool
+) -> None:
+    """Fails when a candidate whose comparison could not be shown a link scope's closest
+    decisions asks nothing of their mining once written, so a decision there mined first
+    stays unlinked; when the keys another scope asked to compare again do not reach the
+    read of the decisions to compare, so a decision linked from its document is never
+    compared again; or when such a comparison asks the other scope in turn, which would
+    mine each side again and again."""
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.record(_key(c), _same_fields(c), files=[HEADER])
+    links = _LinkRun(monkeypatch)
+    unseen = SimpleNamespace(namespace="payments", memory_key=OTHER_DECISION)
+    links.unseen = [unseen]
+
+    report = await _run(compare_again=[_key(c)] if asked else [])
+
+    assert report.records[0].action == "unchanged" and report.refused == []
+    assert links.also == [{_key(c)} if asked else set()]
+    assert links.compared == [(_key(c), c["outcome"], SAID)]
+    assert links.asked == ([] if asked else [{_key(c): (unseen,)}])
+    assert links.sets == [_key(c)] and report.asked_left == []
+
+
+@pytest.mark.asyncio
+async def test_an_asked_decision_the_run_does_not_compare_stays_asked(monkeypatch) -> None:
+    """Fails when a decision another scope asked to compare again is reported answered
+    though the run never compared it, as the model did not state it again and the retire
+    step kept it: the worker would clear its key, and the restatement the other scope
+    wrote would never be linked to it. A decision the run compared, or one gone from the
+    document, is not left asked."""
+    kept, gone = _candidate(), _candidate(scenario="how the merge reads its runs")
+    world = _World(monkeypatch, [_candidate(scenario="spilling the final DISTINCT")])
+    for c in (kept, gone):
+        world.record(_key(c), _same_fields(c), files=[HEADER])
+    world.gone_keys = {_key(gone)}
+    links = _LinkRun(monkeypatch)
+
+    report = await _run(compare_again=[_key(kept), _key(gone), "decision:elsewhere"])
+
+    assert _key(kept) not in {k for k, _o, _s in links.compared}
+    assert report.retired == [_key(gone)] and report.refused == []
+    assert report.asked_left == [_key(kept)]
 
 
 @pytest.mark.asyncio
@@ -1568,7 +1627,7 @@ def _links_kept(monkeypatch, scope_match: Callable[..., Awaitable[Any]]) -> list
     async def ready() -> bool:
         return True
 
-    async def unlinked(org: str, ns: str, edges: Any) -> dict[str, datetime]:
+    async def unlinked(org: str, ns: str, edges: Any, **kw: Any) -> dict[str, datetime]:
         return dict.fromkeys(edges, SAID)
 
     async def link_scopes(org: str, scope: Any) -> list[str]:
@@ -1590,8 +1649,12 @@ def _links_kept(monkeypatch, scope_match: Callable[..., Awaitable[Any]]) -> list
     monkeypatch.setattr(
         placing, "compares_scopes", lambda ctx: compares(replace(ctx, widened=True))
     )
+
+    async def compared(*args: Any, **kw: Any) -> placing.ScopeCompared:
+        return placing.ScopeCompared(await scope_match(*args, **kw))
+
     monkeypatch.setattr(placing, "link_scopes", link_scopes)
-    monkeypatch.setattr(placing, "scope_match", scope_match)
+    monkeypatch.setattr(placing, "scope_match", compared)
     return sent
 
 

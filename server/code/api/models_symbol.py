@@ -39,7 +39,7 @@ from server.code.api.models_grep import GrepText
 from server.code.api.models_repo_groups import CrossRepoBlock
 from server.code.domain.units import CodeUnit
 from server.core.content_tag import CONTENT
-from server.core.read_envelope import AudienceEcho, AudienceInput
+from server.core.read_envelope import AudienceEcho, AudienceInput, PerItemEcho
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
 from server.operations.reply_shape import ReplyResume
@@ -353,7 +353,7 @@ class CodeEditReadSource(BaseModel):
     sites: list[CodeEditReadSite]
 
 
-class CodeSymbolOutput(_WorkingTreeOut, AudienceEcho):
+class CodeSymbolOutput(_WorkingTreeOut, AudienceEcho, PerItemEcho):
     @model_serializer(mode="wrap")
     def _drop_empty_presence(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # presence / summary (and the other optional blocks) ride only when
@@ -674,7 +674,7 @@ class CodeCandidateSitesWire(BaseModel):
     note: str = ""
 
 
-class CodeCallersOutput(_LessonsOut, _WorkingTreeOut, AudienceEcho):
+class CodeCallersOutput(_LessonsOut, _WorkingTreeOut, AudienceEcho, PerItemEcho):
     @model_serializer(mode="wrap")
     def _drop_unrequested_candidates(
         self, handler: SerializerFunctionWrapHandler
@@ -872,7 +872,7 @@ class CodeImpactInput(
     repo_group: str = ""
 
 
-class CodeImpactOutput(_LessonsOut, _WorkingTreeOut, AudienceEcho):
+class CodeImpactOutput(_LessonsOut, _WorkingTreeOut, AudienceEcho, PerItemEcho):
     @model_serializer(mode="wrap")
     def _drop_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)

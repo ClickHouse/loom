@@ -2222,7 +2222,8 @@
                 "declared": true,
                 "proven": true,
                 "proven_at": "2001-02-03T04:05:06Z",
-                "reason": "x"
+                "reason": "x",
+                "enumeration_complete": true
               }
             },
             "clocks": {
@@ -2286,7 +2287,8 @@
                   "declared": true,
                   "proven": true,
                   "proven_at": "2001-02-03T04:05:06Z",
-                  "reason": "x"
+                  "reason": "x",
+                  "enumeration_complete": true
                 }
               },
               "lag_bounds": {
@@ -2353,7 +2355,8 @@
                     "declared": true,
                     "proven": true,
                     "proven_at": "2001-02-03T04:05:06Z",
-                    "reason": "x"
+                    "reason": "x",
+                    "enumeration_complete": true
                   }
                 },
                 "link_pattern": {
@@ -2621,7 +2624,8 @@
                 "declared": true,
                 "proven": true,
                 "proven_at": "2001-02-03T04:05:06Z",
-                "reason": "x"
+                "reason": "x",
+                "enumeration_complete": true
               }
             },
             "clocks": {
@@ -2685,7 +2689,8 @@
                   "declared": true,
                   "proven": true,
                   "proven_at": "2001-02-03T04:05:06Z",
-                  "reason": "x"
+                  "reason": "x",
+                  "enumeration_complete": true
                 }
               },
               "lag_bounds": {
@@ -2752,7 +2757,8 @@
                     "declared": true,
                     "proven": true,
                     "proven_at": "2001-02-03T04:05:06Z",
-                    "reason": "x"
+                    "reason": "x",
+                    "enumeration_complete": true
                   }
                 },
                 "link_pattern": {
@@ -7678,7 +7684,10 @@
                 "x"
               ],
               "direction": "out",
-              "authority": "strong"
+              "authority": "strong",
+              "attributes": {
+                "x": "x"
+              }
             }
           }
         },

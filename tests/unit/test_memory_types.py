@@ -71,28 +71,29 @@ def test_is_searchable_type_handles_empty_string() -> None:
     assert is_searchable_type("") is True
 
 
-def test_callers_in_sync() -> None:
-    """The two consumers of this module must both stay tracked. If a
-    third caller is added that doesn't import from here, this test
-    won't catch it — but at minimum the existing two should keep
-    referencing the canonical source.
+def test_callers_in_sync(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A type added to the shared exclusions leaves both embedding and default search."""
+    from server.memory.app import handlers, write
+    from server.memory.domain import memory_types
+    from server.memory.domain.search_sql import _build_where
+    from server.memory.domain.search_types import SearchQuery
 
-    This is a structural sanity check, not a behavior test. Refactors
-    that move the import (e.g. via `from server import memory_types`
-    style) need to keep the source under server.memory.domain.memory_types.
-    """
-    import server.memory.app.handlers as h
-    import server.memory.domain.search_sql as sql
+    excluded = NON_SEARCHABLE_TYPES | {"example"}
+    monkeypatch.setattr(memory_types, "NON_SEARCHABLE_TYPES", excluded)
+    assert handlers.is_searchable_type is is_searchable_type
+    assert not handlers.is_searchable_type("example")
+    assert not write.is_embedded("example")
+    assert write.is_embedded("semantic")
 
-    # handler imports is_searchable_type at module level
-    assert hasattr(h, "is_searchable_type")
-    # the search WHERE-clause builder references NON_SEARCHABLE_TYPES so the
-    # default query excludes non-searchable types.
-    import inspect
-
-    src = inspect.getsource(sql)
-    assert "NON_SEARCHABLE_TYPES" in src, (
-        "search_sql.py no longer references the shared constant — "
-        "verify the search WHERE clause still excludes non-searchable "
-        "types by default"
+    query = SearchQuery(
+        org="o",
+        namespace="n",
+        scope="private",
+        agent="a",
+        embedding_model="fake",
+        query_vec=[0.1],
+        top_k=5,
     )
+    where, params = _build_where(query)
+    assert "e.memory_type NOT IN {non_searchable:Array(String)}" in where
+    assert set(params["non_searchable"]) == excluded | memory_types.HIDDEN_FROM_UNFILTERED_SEARCH

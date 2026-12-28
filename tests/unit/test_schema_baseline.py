@@ -18,6 +18,7 @@ from server.identity.domain.ontology_layers import ONTOLOGY_LAYER_MIGRATION, ONT
 from server.identity.domain.type_tree import ONTOLOGY_TYPES_MIGRATION
 from server.identity.domain.vocabulary import CODE_REFS_MIGRATION, VOCABULARY_MIGRATION
 from server.insights.domain.audit_chain import AUDIT_CHAIN_MIGRATION
+from server.knowledge.app.conformance import PERSON_LISTING_MIGRATION
 from server.knowledge.domain.derived_rules import DERIVED_RULES_MIGRATION
 from server.knowledge.domain.entity_catalog import ENTITY_CATALOG_MIGRATION
 from server.knowledge.domain.item_links import SERVED_TEXT_MIGRATION
@@ -25,6 +26,7 @@ from server.knowledge.domain.link_checks import LINK_CHECK_LABELS_MIGRATION, LIN
 from server.knowledge.domain.mail_guard import MAIL_SOURCES_MIGRATION
 from server.knowledge.domain.media import SOURCE_MEDIA_MIGRATION
 from server.knowledge.domain.mining import (
+    COMPARE_ASKS_MIGRATION,
     DECISION_MINING_MIGRATION,
     MINE_UPLOADS_MIGRATION,
     MINING_SPEND_MIGRATION,
@@ -621,14 +623,17 @@ def test_the_journal_files() -> None:
         "500_tracker_link_tables_gate.sql",
         "501_decision_proposal_class.sql",
         "502_org_move_readers.sql",
+        "503_person_listing_gate.sql",
+        "504_decision_mining_compare_keys.sql",
+        "505_webhook_source_events.sql",
     ]
 
 
 def test_the_gate_constants_name_their_files() -> None:
     """A write of a vocabulary or provenance field, a derived rule or a tracker spec with a
-    link table, and the usage fold's one pass over every total, wait for the fleet at the
-    constant's migration, so a renumber that misses the constant would wait on another
-    file."""
+    link table, the usage fold's one pass over every total, and a claim that lists
+    `person_listing`, wait for the fleet at the constant's migration, so a renumber that
+    misses the constant would wait on another file."""
     assert (MIGRATIONS / f"{VOCABULARY_MIGRATION}_ontology_vocabulary.sql").is_file()
     assert (MIGRATIONS / f"{CHANGE_REQUESTS_MIGRATION}_memory_change_requests.sql").is_file()
     assert (MIGRATIONS / f"{CODE_REFS_MIGRATION}_ontology_code_refs.sql").is_file()
@@ -661,9 +666,11 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{DECISION_MINING_MIGRATION}_decision_mining.sql").is_file()
     assert (MIGRATIONS / f"{MINING_SPEND_MIGRATION}_decision_mining_spend.sql").is_file()
     assert (MIGRATIONS / f"{MINE_UPLOADS_MIGRATION}_namespace_mine_uploads.sql").is_file()
+    assert (MIGRATIONS / f"{COMPARE_ASKS_MIGRATION}_decision_mining_compare_keys.sql").is_file()
     assert (MIGRATIONS / f"{SCOPE_BUILD_MIGRATION}_memory_scope_builds.sql").is_file()
     assert (MIGRATIONS / f"{DECISION_REDERIVE_MIGRATION}_decision_rederivations.sql").is_file()
     assert (MIGRATIONS / f"{LINK_TABLES_MIGRATION}_tracker_link_tables_gate.sql").is_file()
+    assert (MIGRATIONS / f"{PERSON_LISTING_MIGRATION}_person_listing_gate.sql").is_file()
 
 
 def test_the_catalogue_index_constant_names_its_file() -> None:

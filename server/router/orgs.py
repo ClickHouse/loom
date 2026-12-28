@@ -143,7 +143,7 @@ def claim_values(row: dict[str, Any]) -> list[Any]:
 
 def _spent(name: str) -> OrgRefused:
     return OrgRefused(
-        f"org {quoted_name(name)}'s owner claim is spent, expired or reissued",
+        f"the owner claim of org {quoted_name(name)} is spent, expired or reissued",
         status=409,
         code="OWNER_CLAIM_SPENT",
     )

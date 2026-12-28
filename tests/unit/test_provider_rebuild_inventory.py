@@ -185,6 +185,22 @@ async def test_a_same_width_model_change_empties_the_tables_and_keeps_the_index(
 
 
 @pytest.mark.asyncio
+async def test_a_class_quantization_redeclares_that_class_alone_at_the_same_width(monkeypatch):
+    """A class whose `vector_hnsw_quantization_<class>` differs from what its tables
+    declare takes it at the rebuild; the other tables keep their index."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "vector_hnsw_quantization_memory", "i8")
+    ch = _IndexCH(rows=0, declared=vector_index_ddl.index_type(3072))
+    await reset_derived_index(3072, ch=ch)
+    added = [sql for sql in ch.executed if "ADD INDEX" in sql]
+    assert [sql.split()[2] for sql in added] == [
+        f"loom.{t}" for t in vector_index_ddl.class_tables("memory")
+    ]
+    assert all("'cosineDistance', 3072, 'i8'," in sql for sql in added)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("declared", [None, "vector_similarity('hnsw', 'cosineDistance', 8)"])
 async def test_an_empty_table_still_takes_the_new_width(declared):
     """An index missing or left at another width would refuse the first insert."""

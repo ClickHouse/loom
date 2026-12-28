@@ -672,9 +672,9 @@
           "description": "The router's base URL a cell calls to place a new org, and the `loom cell` commands' default router; \"\" = none: in `enforced`, a new org answers 503. With LOOM_CELL set, a value other than an http(s) URL with a host, a port at most 65535 and no '?' or '#' refuses the boot."
         },
         "ch_analysis_enabled": {
-          "default": false,
+          "default": true,
           "type": "boolean",
-          "description": "Allow viewers to submit SQL through insights.query. Off by default. When off, Loom skips analyst setup and probes and the op returns ANALYSIS_UNAVAILABLE."
+          "description": "Allow scoped insights.query reports on a full server. When off, Loom skips analyst setup and probes and the op returns ANALYSIS_UNAVAILABLE."
         },
         "ch_analysis_max_concurrent": {
           "default": 8,
@@ -3241,10 +3241,40 @@
           "type": "integer",
           "description": "Clusters merged concurrently by memory.consolidate; 1 = sequential."
         },
+        "content_embedding_base_url": {
+          "default": "",
+          "type": "string",
+          "description": "API root of the content embedding endpoint, e.g. http://loom-content-embedder:8080/v1, with the key LOOM_CONTENT_EMBEDDING_API_KEY: needed by provider compatible, refused by \"\"."
+        },
+        "content_embedding_max_input_tokens": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Tokens one input to the content embedding endpoint may hold, as its model states its context; content windows and queries are fitted within 80% of it by Loom's cl100k count. 0 = unknown, and no input is checked or cut; otherwise at least 64."
+        },
         "content_embedding_model": {
           "default": "",
           "type": "string",
-          "description": "Content namespaces' embedding model under the Postgres authority (docs/architecture/content-shards.md#vectors-of-record): \"\" is `prefix:1024:<served>`, the served embedder's vectors cut to 1,024 dims and renormalised, or its own width when narrower, where `<served>` is the label it stores vectors under (`embedding_model` for a provider's model); `prefix:<dims>:<served>` names another width, at most the model's. A change switches each content namespace to it from the next boot."
+          "description": "Content namespaces' embedding model under the Postgres authority (docs/architecture/content-shards.md#vectors-of-record). With content_embedding_provider \"\": \"\" is `prefix:1024:<served>`, the served embedder's vectors cut to 1,024 dims and renormalised, or its own width when narrower, where `<served>` is the label it stores vectors under (`embedding_model` for a provider's model); `prefix:<dims>:<served>` names another width, at most the model's. With it \"compatible\": the model the endpoint serves, never a prefix label. A change switches each content namespace to it from the next boot."
+        },
+        "content_embedding_previous_base_url": {
+          "default": "",
+          "type": "string",
+          "description": "API root of the endpoint serving content_embedding_previous_model, needed with it: it takes queries alone, with LOOM_CONTENT_EMBEDDING_API_KEY, and cuts a long one itself."
+        },
+        "content_embedding_previous_model": {
+          "default": "",
+          "type": "string",
+          "description": "An endpoint model content namespaces may still serve after a change of content model: their queries, and only theirs, embed with it at content_embedding_previous_base_url until each has switched (docs/architecture/content-shards.md#a-change-of-model). \"\": none, and such a namespace searches without its vector leg until then."
+        },
+        "content_embedding_provider": {
+          "default": "",
+          "enum": [
+            "",
+            "compatible"
+          ],
+          "type": "string",
+          "description": "Content namespaces' embedding provider under the Postgres authority (docs/architecture/content-shards.md#the-content-embedder): \"\" is the embedding provider, cut to content_embedding_model's prefix; \"compatible\" is the OpenAI-compatible endpoint at content_embedding_base_url serving that model."
         },
         "content_model_switches": {
           "default": 4,
@@ -5119,7 +5149,7 @@
           "maximum": 64,
           "minimum": 1,
           "type": "integer",
-          "description": "The most typed attributes one relation declares, 1 to 64; more is refused with 422 `relation_attributes_max`. Also the most a link of a relation with an attribute family (`member_of`'s `field.*`) carries; a board's fields past it are left off."
+          "description": "The most typed attributes one relation declares, 1 to 64; more is refused with 422 `relation_attributes_max`. Also the most a link of a relation with an attribute family (`member_of`'s `field.*`) carries; a board's fields past it are left off; and the most a search's `linked_to.attributes` names, more refused with `limit_exceeded`."
         },
         "knowledge_relations_max": {
           "default": 256,
@@ -9780,7 +9810,7 @@
           "maximum": 86400,
           "minimum": 60,
           "type": "integer",
-          "description": "Seconds between two scheduled probes: of one approved operation of a ready live source (the live_registration_check worker), and of one document source whose last turn failed or whose upstream API is turned off (knowledge_source_probes). Both workers pass every 60 s and probe what this spacing makes due."
+          "description": "Seconds between two scheduled probes: of one approved operation of a ready live source (the live_registration_check worker), and of one document source whose last turn failed or whose upstream API is turned off (knowledge_source_probes). Both workers pass every 60 s and probe what this spacing makes due. A source's state notice (source.state_changed) of one transition is not sent again within it, save a worker source's move into a status that waits for a person."
         },
         "source_probe_timeout_s": {
           "default": 120.0,
@@ -10820,6 +10850,76 @@
           "minimum": 16,
           "type": "integer",
           "description": "Candidates an HNSW graph keeps while a search walks it, 16 to 10,000; a read that asks for more candidates keeps that many."
+        },
+        "vector_hnsw_quantization_code": {
+          "default": "",
+          "enum": [
+            "",
+            "b1",
+            "i8"
+          ],
+          "type": "string",
+          "description": "The quantization of the HNSW graphs of a code branch's chunks and file cards, read as the documents' is."
+        },
+        "vector_hnsw_quantization_conversations": {
+          "default": "",
+          "enum": [
+            "",
+            "b1",
+            "i8"
+          ],
+          "type": "string",
+          "description": "The quantization of the HNSW graphs of conversation turns and session summaries, read as the documents' is."
+        },
+        "vector_hnsw_quantization_documents": {
+          "default": "",
+          "enum": [
+            "",
+            "b1",
+            "i8"
+          ],
+          "type": "string",
+          "description": "The documents' HNSW graph quantization: `b1` (a width that is a multiple of 8) or `i8`; '' takes the width's. Declared at the class's first table and at the embedding rebuild."
+        },
+        "vector_hnsw_quantization_entities": {
+          "default": "",
+          "enum": [
+            "",
+            "b1",
+            "i8"
+          ],
+          "type": "string",
+          "description": "The quantization of the HNSW graphs of entity vectors, read as the documents' is."
+        },
+        "vector_hnsw_quantization_memory": {
+          "default": "",
+          "enum": [
+            "",
+            "b1",
+            "i8"
+          ],
+          "type": "string",
+          "description": "The quantization of the HNSW graphs of memories and memory chunks, read as the documents' is."
+        },
+        "vector_hnsw_quantization_other": {
+          "default": "",
+          "enum": [
+            "",
+            "b1",
+            "i8"
+          ],
+          "type": "string",
+          "description": "The quantization of the HNSW graphs of categories, read as the documents' is."
+        },
+        "vector_hnsw_quantization_tracker": {
+          "default": "",
+          "enum": [
+            "",
+            "b1",
+            "i8"
+          ],
+          "type": "string",
+          "description": "The quantization of the HNSW graphs of tracker items, read as the documents' is."
         },
         "vector_hnsw_rescore_multiplier": {
           "default": 8.0,

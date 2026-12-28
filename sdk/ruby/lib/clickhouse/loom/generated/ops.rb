@@ -2865,7 +2865,7 @@ module ClickHouse
         end
 
         # `knowledge.query` (viewer, read-only).
-        # Calculate over the live snapshots of ingested datasets with a typed
+        # Use a typed plan to count indexed documents, group items by facet or
         # Required: org, namespace, datasets.
         def query(body = nil, request_options: nil, **fields)
           call_op("knowledge.query", body, fields, request_options)
@@ -5507,21 +5507,21 @@ module ClickHouse
         end
 
         # `webhook.list` (admin, Idempotency-Key, experimental).
-        # The namespace's memory webhooks.
+        # The namespace's webhooks.
         # Required: org, namespace.
         def list(body = nil, request_options: nil, **fields)
           call_op("webhook.list", body, fields, request_options)
         end
 
         # `webhook.register` (admin, Idempotency-Key, experimental).
-        # Register a URL that is told when memory in the namespace changes.
+        # Register a URL that is told of the namespace's memory changes and source state changes.
         # Required: org, namespace, url, secret_ref.
         def register(body = nil, request_options: nil, **fields)
           call_op("webhook.register", body, fields, request_options)
         end
 
         # `webhook.remove` (admin, Idempotency-Key, experimental).
-        # Remove one memory webhook; none of its events is sent after the call, save a
+        # Remove one webhook; none of its events is sent after the call, save a POST in flight.
         # Required: org, namespace, webhook_id.
         def remove(body = nil, request_options: nil, **fields)
           call_op("webhook.remove", body, fields, request_options)

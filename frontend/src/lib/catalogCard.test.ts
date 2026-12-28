@@ -19,12 +19,14 @@ import {
   tagProblem,
   taggable,
   TIER_WORDS,
+  wordItems,
   wordLabels,
   wordLines,
   wordRows,
   wordsOf,
 } from "./catalogCard";
 import { listTimeTitle } from "./format";
+import { ENUMERATION_WORDS } from "./sourceContract";
 
 const ADMIN: KnowledgeCatalogOutput = fixture.admin;
 const VIEWER: KnowledgeCatalogOutput = fixture.viewer;
@@ -187,6 +189,19 @@ describe("the admin lines", () => {
     expect(unclaimed).toEqual([{ word: "search", label: "Search", view: { ...declared, declared: false } }]);
     expect(wordLabels(["tickets", "facets", "listing"])).toEqual(["Listing", "Facets", "tickets"]);
     expect(wordLabels([])).toEqual([]);
+  });
+
+  // Fails when a proven person listing's line on the card leaves out its flag, or its
+  // title is not what the flag means.
+  it("titles a proven person listing's line with what its flag means", () => {
+    const view = { declared: true, proven: true, proven_at: null, reason: "", enumeration_complete: false };
+    expect(wordItems({ person_listing: view, listing: { ...view, enumeration_complete: null } })).toEqual([
+      { word: "Listing: proven", title: "" },
+      {
+        word: "Lists only what each person may open: proven · enumeration incomplete",
+        title: ENUMERATION_WORDS.incomplete.title,
+      },
+    ]);
   });
 });
 

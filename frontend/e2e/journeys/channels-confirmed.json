@@ -1,0 +1,18 @@
+{
+  "op": "knowledge.source.update",
+  "answer": {
+    "name": "acme-chat",
+    "confirmed": ["C0123DSGN"],
+    "channels": [
+      {
+        "id": "C0123DSGN",
+        "name": "design",
+        "status": "ok",
+        "follow": "reading",
+        "pending_since": "2026-12-01T08:00:00Z",
+        "confirmed_at": "2026-12-02T09:00:00Z",
+        "origin": "follow"
+      }
+    ]
+  }
+}

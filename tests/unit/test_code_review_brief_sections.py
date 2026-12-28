@@ -4568,6 +4568,8 @@ async def _ingest_one_commit(
         edges_new=0,
         described=0,
         symbol_summaries=[],
+        caller_moves=[],
+        call_sources=[],
     )
 
     async def ingest_file(*a: Any, **k: Any) -> Any:

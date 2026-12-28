@@ -168,8 +168,8 @@ async def handle_delete(inp: OrgDeleteInput) -> Org:
     # refuses.
     if not org_admins.local() and (await org_replica.registry_state()).required_at is None:
         raise OrgRegistryRequiredError(
-            f"cell {settings.cell!r}'s org registry is not required yet, so it would serve a "
-            "deleted org: make it required first"
+            f"the org registry of cell {settings.cell!r} is not required yet, so the cell would "
+            "serve a deleted org: make it required first"
         )
     grace_s = settings.org_delete_grace_days * 86400
     # The directory writes the audit row with the state, so a resend writes none.

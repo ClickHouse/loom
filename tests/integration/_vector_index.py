@@ -148,10 +148,12 @@ async def turn(
     (`engine.read_tables_ready`); what it left the build as."""
     spec = plane.spec
     state = await index_state.build_state(spec, org, namespace, scope)
+    width, quantization = await index_state.declared_index(spec)
     env = engine.Pass(
         plane=plane,
         model=model,
-        width=await index_state.declared_width(spec),
+        width=width,
+        quantization=quantization,
         fleet=await engine.read_fleet(spec),
         limit=await budget.limit_bytes(),
         tables={(org, namespace): state.placed} if state.placed else {},

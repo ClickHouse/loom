@@ -12,8 +12,10 @@ The `clickhouse-loom` plugin for Claude Code does three things in one install:
   grep for a symbol with its definition. An edit gets the file's rules before it, and its
   blast radius and the tests linked to the file after it.
 
-Installed for one of the two, memory or the code index, it does only that one's part
-([Modes](#modes)).
+**Default setup.** The plugin uses `toolset=coding` and runs both memory and code
+hooks. Leave these settings alone for normal coding. For [memory or code alone](#modes),
+set the mode in the endpoint. See the [setup guide](mcp-clients.md#which-settings-do-i-need)
+for read-only access and [automatic case lookup](#one-case-per-session).
 
 Source: `integrations/claude-code-plugin/`, Node ESM scripts with no dependencies. The
 Codex build runs the same scripts; see [codex.md](codex.md).
@@ -1640,6 +1642,46 @@ even when the hooks use one plane. The Claude Code plugin follows its endpoint, 
 `LOOM_MODE`; where `LOOM_MODE` names another mode, the session's primer says so. Codex
 and hand-wired clients use `LOOM_MODE` for their hooks; it does not change their MCP
 listings.
+
+### One case per session
+
+A launcher that already has the case ID can supply its full memory key. In memory
+mode the plugin then skips broad startup recall. On the first qualifying prompt
+that names just that case, it reads the key once with `memory.get`. The lookup sends
+the configured key and scope. The symptom stays out of the lookup. A miss or an
+unusable answer adds no lead and triggers no search. A prompt that names another
+case leaves the read available.
+
+Save the lead under a key such as `cases/OPS-42` in the session's namespace. For an
+episodic or semantic memory, give `memory.set` a value like `{"topic":"OPS-42","lead":"Check the storage queue."}`.
+Use a slash-separated prefix of letters, digits, underscores or hyphens, then an
+ID of letters and digits starting with a letter, a hyphen and digits. The full key
+can have up to 160 characters. The ID in the prompt and the topic must match it
+exactly. The plugin quotes only the lead (up to 320 characters) with the key and
+agent name. It skips private, highly sensitive, scoped, undecided, expired and
+inactive rows. A known checkout excludes leads tagged only for other repositories.
+The stored confidence must reach `LOOM_PROMPT_RECALL_MIN_CONF`. Verify the lead
+against current evidence.
+
+For the Claude Code plugin, set `server_url` to
+`https://loom.example.com/mcp?toolset=coding&schema_profile=plugin&mode=memory`
+on your server. Keep `coding` to let the agent save a finding with a writer token.
+For a reader that needs only two MCP tools, change just `toolset=coding` to
+`toolset=recall` and use a viewer token. The hook reads the key in either setup.
+
+For the [Codex plugin](codex.md#one-case-per-session), the command below sets
+memory mode for the hooks. Start one client per investigation with the same
+team namespace as the writer.
+
+```bash
+LOOM_CASE_KEY=cases/OPS-42 claude "Investigate OPS-42. Writes have stopped."
+LOOM_MODE=memory LOOM_CASE_KEY=cases/OPS-42 codex "Investigate OPS-42. Writes have stopped."
+```
+
+Pass the key only to that process. Omit it for normal memory recall.
+The `code` and `both` modes ignore it. `loom: no-recall` skips a prompt and
+`LOOM_PROMPT_RECALL=off` disables the read. Other hooks and explicit tool calls
+keep their own settings. The MCP toolset alone runs no hooks.
 
 ### The read surface (opt-in)
 

@@ -168,6 +168,7 @@ class _Namespace:
             plane=MEMORY,
             model=MODEL,
             width=await self.width(),
+            quantization=(await index_state.declared_index(MEMORY_INDEX))[1],
             fleet=await engine.read_fleet(MEMORY_INDEX),
             limit=await budget.limit_bytes(),
         )

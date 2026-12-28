@@ -120,10 +120,7 @@ async def lessons_for_symbol(
     trunk = code.trunk_namespace(org, code_namespace) or code_namespace
     on_trunk = code_namespace == trunk
     stored, head = await asyncio.gather(
-        links_store.for_paths(
-            org, [trunk], list(paths), include_former=True, namespaces=list(namespaces)
-        ),
-        code.indexed_head(org, code_namespace),
+        _lesson_links(org, trunk, paths, namespaces), code.indexed_head(org, code_namespace)
     )
     if fresh_at_commit and head != fresh_at_commit:
         return []
@@ -153,20 +150,18 @@ async def lessons_for_symbol(
         matched = _verified_matches(matched)
         if not matched:
             return []
-    # a memory's state is that of its first matched link, as the ranking below reads it
-    states: dict[str, str] = {}
-    for a, state, _ in matched:
-        states.setdefault(a["memory_id"], state)
     served = await reads.served_excerpts(
         org,
         namespaces,
         [links_store.linked_memory(a) for a, _, _ in matched],
         limit=limit,
-        changed=[mid for mid, state in states.items() if state == "changed"],
+        changed=_changed_memories(matched),
     )
     served, _dropped = await current_file_rows(org, served)
     _note_lessons(served)
     rows = {str(r["mid"]): r for r in served}
+    # a link of a row the read left out (another writer's in a shadow) names nothing
+    matched = [(a, state, hint) for a, state, hint in matched if a["memory_id"] in rows]
     # a place in the trunk repository is named only to a caller who may read it
     names_trunk = any(
         (on_trunk and a["deps_changed"]) or relocation(_on_branch(a, state))
@@ -175,8 +170,8 @@ async def lessons_for_symbol(
     out: dict[str, tuple[tuple[Any, ...], dict[str, Any], dict[str, Any]]] = {}
     local_code_changes: set[str] = set()
     for a, state, suggestion in matched:
-        row = rows.get(a["memory_id"])
-        if row is None or row["mid"] in out:
+        row = rows[a["memory_id"]]
+        if row["mid"] in out:
             continue
         if inputs_now(org, row | {"sha": hash_text(row["content_sha256"])}) != a["inputs_hash"]:
             continue
@@ -213,6 +208,29 @@ async def lessons_for_symbol(
     return [
         lesson | {"use_guidance": row["use_guidance"].model_dump()} for _, row, lesson in ranked
     ]
+
+
+async def lesson_names(org: str, namespaces: Sequence[str]) -> list[str]:
+    """The names a lesson read of `namespaces` may serve a row under (`served_excerpts`):
+    the namespaces and each shadow of them the request reads on loom.memory, with no
+    version an open publication request lets in. A shadow row's links carry the shadow's
+    name, so the links of the lessons are read under these."""
+    label = label_scope.without_requested(await label_scope.scope(org, namespaces))
+    return label_scope.read_names(label, table="loom.memory")
+
+
+async def _lesson_links(
+    org: str, trunk: str, paths: Sequence[str], namespaces: Sequence[str]
+) -> list[LinkRow]:
+    """The live links of `trunk` on `paths`, those there before a move or made there
+    included, of the memories the lesson read may serve (`lesson_names`)."""
+    return await links_store.for_paths(
+        org,
+        [trunk],
+        list(paths),
+        include_former=True,
+        namespaces=await lesson_names(org, namespaces),
+    )
 
 
 def _note_lessons(served: Sequence[Mapping[str, Any]]) -> None:
@@ -524,6 +542,15 @@ async def _parse_link_source[T](read: Awaitable[T]) -> T:
     if lock_wait.gave_up:
         raise TimeoutError
     return result
+
+
+def _changed_memories(matched: list[tuple[LinkRow, str, str]]) -> list[str]:
+    """The memories whose code changed: a memory's state is that of its first matched
+    link, as the ranking of `lessons_for_symbol` reads it."""
+    states: dict[str, str] = {}
+    for a, state, _ in matched:
+        states.setdefault(a["memory_id"], state)
+    return [mid for mid, state in states.items() if state == "changed"]
 
 
 def _verified_matches(

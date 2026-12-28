@@ -760,7 +760,6 @@ function RevisionRows({
             {open && (
               <div id={details} className="space-y-2 pt-1">
                 {elsewhere && (
-                  // A div: Click UI's link draws its icon in one, which a paragraph cannot hold.
                   <div>
                     The runs of this revision are stored where this read did not look.{" "}
                     <ExternalLink

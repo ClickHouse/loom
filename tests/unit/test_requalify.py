@@ -275,6 +275,26 @@ def test_a_run_that_could_not_judge_a_word_owes_nothing_and_keeps_its_proof(
     assert conformance.requalify_of(still, DIGEST)["words"] == ["listing"]  # type: ignore[index]
 
 
+def test_a_report_that_holds_no_result_for_a_word_owes_nothing_and_keeps_its_proof() -> None:
+    """Fails when a report that leaves out a word an earlier run proved, as a worker
+    leaves out `person_listing` for a claim that did not list the word, owes the word or
+    erases its proof, so a later verdict that fails the word owes nothing."""
+    proven = _run({}, _report(**_BOTH, person_listing=("proven", "")), NOW)
+    raw = _report(**_BOTH).model_dump(mode="json")
+    raw["results"] = [r for r in raw["results"] if r["word"] != "person_listing"]
+    left_out = _run(proven, KnowledgeSourceWorkerQualification.model_validate(raw), NOW + DAY)
+    assert "person_listing" not in _words(left_out)
+    assert conformance.REQUALIFY_KEY not in left_out
+    assert left_out[conformance.PROVEN_KEY]["words"] == [
+        "listing",
+        "person_listing",
+        "removal_evidence",
+    ]
+    exposed = ("failed", "soundness:listed_exposed")
+    failed = _run(left_out, _report(**_BOTH, person_listing=exposed), NOW + 2 * DAY)
+    assert conformance.requalify_of(failed, DIGEST)["words"] == ["person_listing"]  # type: ignore[index]
+
+
 @pytest.mark.parametrize(
     "verdict",
     [
@@ -308,7 +328,7 @@ def test_a_lost_word_drops_the_computed_rung_at_once() -> None:
     def rung(detail: dict[str, Any]) -> str:
         caps, _ = conformance.qualified(src, detail)
         computed = modes.mode(
-            caps, data_set, Terms("allowed"), None, team_namespace=False, permissioned=False
+            caps, data_set, Terms("allowed"), None, team_namespace=False, access="namespace"
         ).computed
         return computed.name
 

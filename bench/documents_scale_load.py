@@ -51,16 +51,18 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import bisect
 import json
 import math
 import os
 import random
 import shlex
 import signal
+import statistics
 import sys
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from contextlib import nullcontext, suppress
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -111,6 +113,13 @@ LINK_SEEDS: Final = 200  # the documents of `a` a link walk starts from
 LIVE_SOURCE: Final = "bench-live"
 FACET_TEAMS: Final = 50  # values of the facet a count filters on
 BACKFILL_BATCH: Final = 50
+# The mix's design rates and in-flight cap: searches a second sustained and in a burst,
+# on the peak namespace, back-filled documents an hour, and requests in flight a stream.
+SEARCH_RATE: Final = 3.0
+BURST_RATE: Final = 10.0
+PEAK_RATE: Final = 3.0
+BACKFILL_DOCS_PER_HOUR: Final = 100_000
+MAX_IN_FLIGHT: Final = 512
 ERROR_SHARE: Final = 0.01  # a row whose non-429 errors pass this share of its calls fails
 SPEND_POLL_S: Final = 30.0
 REQUEST_TIMEOUT_S: Final = 130.0
@@ -1335,13 +1344,16 @@ def limits_record(applied: Sequence[LimitRow]) -> Any:
     }
 
 
-def mirror_reader(run: LoadRun, mirror_rows: int) -> tuple[Any, cf.Reader] | str:
+def mirror_reader(
+    run: LoadRun, mirror_rows: int, spec: cf.CorpusSpec | None = None
+) -> tuple[Any, cf.Reader] | str:
     """The grouped mirror the permissioned search reads, installed unless an earlier run
     left it, and its reader of a tenth, whose directory row and the mirror's listing are
-    written: or why the mirror cannot be served. The listing is written here, before the
-    probe, since `Listing` refreshes it in a thread of its own that the probe would race:
-    a mirror with no listing, or one older than the server's stale bound, admits no
-    reader."""
+    written: or why the mirror cannot be served. The mirror holds the rows of `spec`, a
+    staged corpus of the server's model, or by default the permissioned leg's generated
+    corpus. The listing is written here, before the probe, since `Listing` refreshes it
+    in a thread of its own that the probe would race: a mirror with no listing, or one
+    older than the server's stale bound, admits no reader."""
     from bench.documents_scale_remedy import (
         install_mirror,
         refresh_listing,
@@ -1352,9 +1364,10 @@ def mirror_reader(run: LoadRun, mirror_rows: int) -> tuple[Any, cf.Reader] | str
 
     if refused := served_store(run.docs):
         return refused
-    # The permissioned leg's own generated corpus, so a mirror it left is read as it is.
-    spec = cf.random_corpus(EMBED_MODEL, EMBED_DIM, mirror_rows, ds.Permissioned().queries)
-    cf.stage(run.docs.ch, spec)
+    if spec is None:
+        # The permissioned leg's own generated corpus, so a mirror it left is read as it is.
+        spec = cf.random_corpus(EMBED_MODEL, EMBED_DIM, mirror_rows, ds.Permissioned().queries)
+        cf.stage(run.docs.ch, spec)
     mirror = install_mirror(run.docs.ch, MIRROR_KIND, mirror_rows, spec)
     reader = next(r for r in cf.layout(MIRROR_KIND)[1] if r.name == MIRROR_READER)
     write_principals(run.docs.ch, mirror, [reader])
@@ -1391,11 +1404,7 @@ def run_load(args: argparse.Namespace) -> int:
     result["host"] = {"cores": os.cpu_count(), "load_1m": round(os.getloadavg()[0], 1)}
 
     def keep(path: str, value: Any) -> None:
-        section, _, name = path.partition(".")
-        if name:
-            result.setdefault(section, {})[name] = value
-        else:
-            result[section] = value
+        place(result, path, value)
         _save(out, result)
         if isinstance(value, dict) and "verdict" in value and "reason" in value:
             _print_row(path, value)
@@ -1441,13 +1450,57 @@ def run_load(args: argparse.Namespace) -> int:
     return {"pass": 0, "withheld": 3}.get(verdict, 1)
 
 
+def place(result: dict[str, Any], path: str, value: Any) -> None:
+    """`value` at `path` of the report: `section.name`, or a section of its own."""
+    section, _, name = path.partition(".")
+    if name:
+        result.setdefault(section, {})[name] = value
+    else:
+        result[section] = value
+
+
+def in_flight_median(calls: Sequence[Call], span_s: float) -> int:
+    """The median, over each second of the main schedule's `span_s`, of its calls in
+    flight then: each from its due time for as long as it took."""
+    main = [c for c in calls if c.segment not in ("peak", "backfill")]
+    starts = sorted(c.due for c in main)
+    ends = sorted(c.due + c.ms / 1000 for c in main)
+    counts = [
+        bisect.bisect_right(starts, t) - bisect.bisect_right(ends, t)
+        for t in range(math.ceil(span_s))
+    ]
+    return statistics.median_low(counts) if counts else 0
+
+
+async def run_mix[T](
+    run: LoadRun,
+    plan: Plan,
+    mirrored: tuple[Any, cf.Reader] | str,
+    extra: Callable[[], Awaitable[T]],
+) -> tuple[dict[str, Any], T]:
+    """The mix at `plan`, probed, driven and judged as `run_load` does, with `extra` (a
+    leg's own stream) started beside its schedule: the mix's report and what `extra`
+    returned. The leg sizes `plan`'s schedule to its stream, so the stream runs under
+    the mix from start to end."""
+    report: dict[str, Any] = {}
+    got: list[T] = []
+
+    async def beside() -> None:
+        got.append(await extra())
+
+    await _measure(run, plan, mirrored, lambda path, value: place(report, path, value), beside)
+    return report, got[0]
+
+
 async def _measure(
     run: LoadRun,
     plan: Plan,
     mirrored: tuple[Any, cf.Reader] | str,
     keep: Callable[[str, Any], None],
+    extra: Callable[[], Awaitable[None]] | None = None,
 ) -> Verdict:
-    """Probe, drive and judge, with the mirror's listing kept fresh throughout."""
+    """Probe, drive and judge, with the mirror's listing kept fresh throughout and
+    `extra` running beside the schedule."""
     from bench.documents_scale_remedy import Listing
 
     listing = nullcontext() if isinstance(mirrored, str) else Listing(mirrored[0], [mirrored[1]])
@@ -1459,7 +1512,11 @@ async def _measure(
                 unbuilt["search.permissioned"] = mirrored
             keep("not_built", unbuilt)
             built = tuple(e for e in MIX if e.name not in unbuilt)
-            driven = await drive(run, replace(plan, entries=built), consumers, run.docs.rng)
+            mix = drive(run, replace(plan, entries=built), consumers, run.docs.rng)
+            if extra is None:
+                driven = await mix
+            else:
+                driven, _ = await asyncio.gather(mix, extra())
     ch = run.docs.ch
     flush_logs(ch, log="query_log")
     calls_by_op = Counter(
@@ -1474,6 +1531,7 @@ async def _measure(
         },
     )
     keep("spend", {"usd": round(driven.spent_usd, 2), "cap_usd": plan.spend_cap_usd})
+    keep("in_flight_median", in_flight_median(driven.calls, plan.parts[-1].end))
     tokens, logged = answer_tokens(ch, [c.run_id for c in driven.calls if c.run_id])
     return judge(plan, driven, unbuilt, tokens, logged, keep)
 
@@ -1519,8 +1577,12 @@ def parser() -> argparse.ArgumentParser:
         required=True,
         help="the provider spend at which no further request starts",
     )
-    p.add_argument("--search-rate", type=float, default=3.0, help="searches a second, sustained")
-    p.add_argument("--burst-rate", type=float, default=10.0, help="searches a second in a burst")
+    p.add_argument(
+        "--search-rate", type=float, default=SEARCH_RATE, help="searches a second, sustained"
+    )
+    p.add_argument(
+        "--burst-rate", type=float, default=BURST_RATE, help="searches a second in a burst"
+    )
     p.add_argument(
         "--sustain-s",
         type=float,
@@ -1533,10 +1595,16 @@ def parser() -> argparse.ArgumentParser:
         "--bursts", type=_offsets, default=[600.0, 1200.0], help="each burst's start offset (s)"
     )
     p.add_argument(
-        "--peak-rate", type=float, default=3.0, help="searches a second on the peak namespace"
+        "--peak-rate",
+        type=float,
+        default=PEAK_RATE,
+        help="searches a second on the peak namespace",
     )
     p.add_argument(
-        "--backfill-docs-per-hour", type=float, default=100_000, help="the back-fill's rate"
+        "--backfill-docs-per-hour",
+        type=float,
+        default=BACKFILL_DOCS_PER_HOUR,
+        help="the back-fill's rate",
     )
     p.add_argument("--questions", type=Path, help="JSONL of {question, history?} to replay")
     p.add_argument(
@@ -1548,7 +1616,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--max-in-flight",
         type=int,
-        default=512,
+        default=MAX_IN_FLIGHT,
         help="requests in flight in each stream: the main schedule, the peak searches and "
         "the back-fill; a send due while that many run is skipped and counted",
     )

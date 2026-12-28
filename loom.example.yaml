@@ -210,9 +210,9 @@ settings:
   # environment with LOOM_CH_USER and LOOM_CH_PASSWORD set to a user with access
   # management: no finding says the profile differs.
 
-  # Allow viewers to submit SQL through insights.query. Off by default. When off, Loom
-  # skips analyst setup and probes and the op returns ANALYSIS_UNAVAILABLE. [restart]
-  # ch_analysis_enabled: false
+  # Allow scoped insights.query reports on a full server. When off, Loom skips analyst
+  # setup and probes and the op returns ANALYSIS_UNAVAILABLE. [restart]
+  # ch_analysis_enabled: true
 
   # Seconds one insights.query statement may run. [restart]
   # ch_analysis_max_execution_s: 10.0
@@ -418,13 +418,21 @@ settings:
   # embedding_model: "fake-ngram-3072"
 
   # Content namespaces' embedding model under the Postgres authority
-  # (docs/architecture/content-shards.md#vectors-of-record): "" is
-  # `prefix:1024:<served>`, the served embedder's vectors cut to 1,024 dims and
-  # renormalised, or its own width when narrower, where `<served>` is the label it
-  # stores vectors under (`embedding_model` for a provider's model);
-  # `prefix:<dims>:<served>` names another width, at most the model's. A change switches
+  # (docs/architecture/content-shards.md#vectors-of-record). With
+  # content_embedding_provider "": "" is `prefix:1024:<served>`, the served embedder's
+  # vectors cut to 1,024 dims and renormalised, or its own width when narrower, where
+  # `<served>` is the label it stores vectors under (`embedding_model` for a provider's
+  # model); `prefix:<dims>:<served>` names another width, at most the model's. With it
+  # "compatible": the model the endpoint serves, never a prefix label. A change switches
   # each content namespace to it from the next boot. [restart]
   # content_embedding_model: ""
+
+  # An endpoint model content namespaces may still serve after a change of content
+  # model: their queries, and only theirs, embed with it at
+  # content_embedding_previous_base_url until each has switched
+  # (docs/architecture/content-shards.md#a-change-of-model). "": none, and such a
+  # namespace searches without its vector leg until then. [restart]
+  # content_embedding_previous_model: ""
 
   # Where `local` embedding models and `builtin:local` rerankers (under `rerank/`) live
   # (relative: under the working directory), one directory per alias and revision; a
@@ -583,6 +591,28 @@ settings:
   # Tokens one input to a compatible endpoint may hold, as its model states its context:
   # 0 = unknown, and no input is checked or cut; otherwise at least 64. [restart]
   # embedding_max_input_tokens: 0
+
+  # Content namespaces' embedding provider under the Postgres authority
+  # (docs/architecture/content-shards.md#the-content-embedder): "" is the embedding
+  # provider, cut to content_embedding_model's prefix; "compatible" is the
+  # OpenAI-compatible endpoint at content_embedding_base_url serving that model.
+  # [restart]
+  # content_embedding_provider: ""
+
+  # API root of the content embedding endpoint, e.g.
+  # http://loom-content-embedder:8080/v1, with the key LOOM_CONTENT_EMBEDDING_API_KEY:
+  # needed by provider compatible, refused by "". [restart]
+  # content_embedding_base_url: ""
+
+  # API root of the endpoint serving content_embedding_previous_model, needed with it:
+  # it takes queries alone, with LOOM_CONTENT_EMBEDDING_API_KEY, and cuts a long one
+  # itself. [restart]
+  # content_embedding_previous_base_url: ""
+
+  # Tokens one input to the content embedding endpoint may hold, as its model states its
+  # context; content windows and queries are fitted within 80% of it by Loom's cl100k
+  # count. 0 = unknown, and no input is checked or cut; otherwise at least 64. [restart]
+  # content_embedding_max_input_tokens: 0
 
   # Seconds an embedding call and its retries may take before it fails
   # PROVIDER_UNAVAILABLE; an attempt in flight keeps the embedder's own request timeout
@@ -4193,6 +4223,35 @@ settings:
   # asks for more candidates keeps that many. [live]
   # vector_hnsw_ef_search: 256
 
+  # The documents' HNSW graph quantization: `b1` (a width that is a multiple of 8) or
+  # `i8`; '' takes the width's. Declared at the class's first table and at the embedding
+  # rebuild. [restart]
+  # vector_hnsw_quantization_documents: ""
+
+  # The quantization of the HNSW graphs of memories and memory chunks, read as the
+  # documents' is. [restart]
+  # vector_hnsw_quantization_memory: ""
+
+  # The quantization of the HNSW graphs of a code branch's chunks and file cards, read
+  # as the documents' is. [restart]
+  # vector_hnsw_quantization_code: ""
+
+  # The quantization of the HNSW graphs of conversation turns and session summaries,
+  # read as the documents' is. [restart]
+  # vector_hnsw_quantization_conversations: ""
+
+  # The quantization of the HNSW graphs of entity vectors, read as the documents' is.
+  # [restart]
+  # vector_hnsw_quantization_entities: ""
+
+  # The quantization of the HNSW graphs of tracker items, read as the documents' is.
+  # [restart]
+  # vector_hnsw_quantization_tracker: ""
+
+  # The quantization of the HNSW graphs of categories, read as the documents' is.
+  # [restart]
+  # vector_hnsw_quantization_other: ""
+
   # Candidates a search through an HNSW graph, or through an `ivf` namespace's clusters,
   # asks for per row it serves, 1 to 100, and at least 60, each rescored at full
   # precision. [live]
@@ -4756,7 +4815,9 @@ settings:
   # Seconds between two scheduled probes: of one approved operation of a ready live
   # source (the live_registration_check worker), and of one document source whose last
   # turn failed or whose upstream API is turned off (knowledge_source_probes). Both
-  # workers pass every 60 s and probe what this spacing makes due. [live]
+  # workers pass every 60 s and probe what this spacing makes due. A source's state
+  # notice (source.state_changed) of one transition is not sent again within it, save a
+  # worker source's move into a status that waits for a person. [live]
   # source_probe_interval_seconds: 300
 
   # Seconds one scheduled probe of a document source may take in all; past it the
@@ -5141,8 +5202,9 @@ settings:
 
   # The most typed attributes one relation declares, 1 to 64; more is refused with 422
   # `relation_attributes_max`. Also the most a link of a relation with an attribute
-  # family (`member_of`'s `field.*`) carries; a board's fields past it are left off.
-  # [live]
+  # family (`member_of`'s `field.*`) carries; a board's fields past it are left off; and
+  # the most a search's `linked_to.attributes` names, more refused with
+  # `limit_exceeded`. [live]
   # knowledge_relation_attributes_max: 16
 
   # The link rows one item may own over all its asserters, 100 to 20,000. Past it a

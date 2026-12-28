@@ -477,6 +477,18 @@ async def test_a_listed_restricted_repository_brings_its_tracker_too(
 
 
 @pytest.mark.asyncio
+async def test_a_project_connection_can_omit_its_bound_tracker(
+    monkeypatch: pytest.MonkeyPatch, restricted: list
+) -> None:
+    out = await _setup(
+        monkeypatch, _caller(), {"namespaces": ["a", "secret"], "include_bound_trackers": False}
+    )
+    token = verify_token(out["token"])
+    assert token.namespaces == ("a", "secret")
+    assert restricted == [(out["sa_subject"], {"secret": "viewer"})]
+
+
+@pytest.mark.asyncio
 async def test_a_restricted_grant_is_no_wider_than_the_role_the_list_asks_for(
     monkeypatch: pytest.MonkeyPatch, restricted: list
 ) -> None:

@@ -54,11 +54,20 @@ async def _heads(world: Writes, case: StoreCase) -> list[dict[str, Any]]:
     return [dict(r) for r in rows]
 
 
+def _sent(case: StoreCase, body: dict[str, Any]) -> dict[str, Any]:
+    """`body` as x sends it into `eng`. A block names x as its user: one kept for a person
+    is refused 422 `person_entry_user` under any other user."""
+    user = {"user_id": "x"} if case.table == "loom.working_memory" else {}
+    return {"namespace": ENG, **user, **body}
+
+
 async def _served(world: Writes, who: str, case: StoreCase) -> bool:
     """Whether `who`'s read of `eng` serves x's row `case` stores."""
     w = world.w
     if case.table == "loom.documents":
-        listed = await w.ok(who, "knowledge.list", {"namespace": ENG})
+        # Asked for every row the caller's check admits: a list that names no client build
+        # serves the caller's own per-item rows alone, and a document names no writer.
+        listed = await w.ok(who, "knowledge.list", {"namespace": ENG, "include_per_item": True})
         return case.value in {d["source_uri"] for d in listed["rows"]}
     op = "memory.get" if case.table == "loom.memory" else "working_memory.get"
     body = {"namespace": ENG, "agent": AGENT, "user_id": "x", case.column: case.value}
@@ -86,11 +95,11 @@ async def test_a_persons_write_after_a_per_item_read_is_kept_for_the_person(
     w, case = writes.w, PER_ITEM_CASES[op]
     await writes.read(w.item_p)
     for before, body in case.before:
-        await w.ok("xw", before, {"namespace": ENG, **body})
-    answer = case.answer(await w.ok("xw", op, {"namespace": ENG, **case.body}))
-    held = answer["withheld"]
-    assert held is not None and held["reason"] == "derived_from_mirror", answer
-    assert held["kept_in"]["namespace"] == ENG, answer
+        await w.ok("xw", before, _sent(case, body))
+    reply = await w.ok("xw", op, _sent(case, case.body))
+    held = case.stored(reply)["withheld"]
+    assert held is not None and held["reason"] == "derived_from_mirror", reply
+    assert held["kept_in"]["namespace"] == ENG, reply
     (head,) = await _heads(writes, case)
     assert (head["namespace"], kept_entries(head["entries"])) == (SHADOW, KEPT), head
     assert await writes.items_of(int(head["item_set_id"])) == {w.item_p}

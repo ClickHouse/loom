@@ -1,0 +1,15 @@
+{
+  "op": "knowledge.source.update",
+  "answer": {
+    "name": "acme-issues",
+    "items": [
+      { "type": "repository", "id": "acme/api", "owner": "acme", "name": "api" },
+      { "type": "repository", "id": "acme/web", "owner": "acme", "name": "web" }
+    ],
+    "include": [],
+    "config": {},
+    "added": [{ "type": "repository", "id": "acme/web", "owner": "acme", "name": "web" }],
+    "removed": [],
+    "probe": { "documents": 3, "more": false, "sample": [] }
+  }
+}

@@ -2665,6 +2665,7 @@ CREATE TABLE IF NOT EXISTS loom.decision_mining
     `mined_at` Nullable(DateTime64(3, 'UTC')) DEFAULT NULL,
     `spent_usd` Float64 DEFAULT 0,
     `version` UInt64,
+    `compare_keys` Array(String) DEFAULT [],
     INDEX source_uri_bloom_idx source_uri TYPE bloom_filter(0.01) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree(version)
@@ -7019,7 +7020,10 @@ CREATE TABLE IF NOT EXISTS loom.memory_webhook_outbox
     `actor` String,
     `request_id` String,
     `erasure_id` String DEFAULT '',
-    `occurred_at` DateTime64(3)
+    `occurred_at` DateTime64(3),
+    `source_id` String DEFAULT '',
+    `source_state` LowCardinality(String) DEFAULT '',
+    `previous_state` LowCardinality(String) DEFAULT ''
 )
 ENGINE = MergeTree
 PARTITION BY toDate(occurred_at)

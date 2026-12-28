@@ -7,8 +7,10 @@ import {
   STUCK_HINT,
   type AccessRule,
   type HeldDocument,
+  type KnowledgeSourceContainer,
   type KnowledgeSourceDetail,
   type KnowledgeSourceExclusion,
+  type KnowledgeSourceSyncNowResult,
   type RuleOut,
   type SourceCaller,
 } from "../lib/knowledgeSources";
@@ -22,7 +24,7 @@ import { getSuiteAt, readSuiteResults } from "../api/suiteResults";
 import { ConfirmViewport } from "../components/ConfirmDialog";
 import { ListTime } from "../components/ui/ListTime";
 import { ToastViewport } from "../components/Toast";
-import { SourceDetailsDialog } from "./SourceDetailsDialog";
+import { SourceDetailsDialog, type SourceRowActions } from "./SourceDetailsDialog";
 import { ADVICE_UNREAD, CONTRACT_ABSENT } from "./sourceDetail/Contract";
 import { FIRST_COMPLETE, LAST_COMPLETE, PRIVATE_TEAM_LABEL } from "./sourceDetail/Coverage";
 import ARCHIVE_FIXTURE from "./archiveImport.fixture.json";
@@ -63,6 +65,7 @@ vi.mock("../api/knowledgeSources", async (importOriginal) => ({
   inspectKnowledgeSource: vi.fn(),
   excludeFromSource: vi.fn(),
   updateKnowledgeSource: vi.fn(),
+  syncKnowledgeSourceNow: vi.fn(),
 }));
 
 // The cases of a held file are read only when its administrator opens them.
@@ -2664,5 +2667,201 @@ describe("the Jobs section's history import", () => {
     await act(async () => void vi.advanceTimersByTime(POLL_MS));
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
     expect(api.inspectKnowledgeSource).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("the row's Edit items and Sync now in the details", () => {
+  const LISTED = { ...DETAIL, items: [{ type: "folder", id: "abc" }] };
+  const actions = (over: Partial<SourceRowActions> = {}): SourceRowActions => ({
+    edit: { reason: null, disabled: false, source: LISTED, canManage: true },
+    sync: { reason: null, disabled: false, worker: null },
+    onEditClosed: vi.fn(),
+    onUpdated: vi.fn(),
+    onSynced: vi.fn(),
+    ...over,
+  });
+  const open = (given: SourceRowActions | undefined, onChanged = vi.fn()) =>
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="team"
+        name="design-docs"
+        noun="namespace"
+        caller={ADMIN}
+        actions={given}
+        onChanged={onChanged}
+        onClose={() => {}}
+      />,
+    );
+
+  // Fails when Edit items is not offered in the details, does not open over them with the
+  // source as the list answered it, or its close does not read the details and the list
+  // again.
+  it("opens Edit items over the details, and its close reads both again", async () => {
+    const given = actions();
+    open(given);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Edit items and options" }));
+    const edit = await screen.findByRole("dialog", { name: "Edit items · design-docs" });
+    expect(within(edit).getByRole("checkbox", { name: /abc/ })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "design-docs", hidden: true })).toBeInTheDocument();
+    const reads = vi.mocked(api.inspectKnowledgeSource).mock.calls.length;
+    await user.click(within(edit).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Edit items · design-docs" })).toBeNull());
+    expect(given.onEditClosed).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(vi.mocked(api.inspectKnowledgeSource).mock.calls.length).toBe(reads + 1));
+  });
+
+  // Fails when a list read while Edit items is open, which moves the row or fails, remounts
+  // the dialog and drops what the person changed, or closes it.
+  it("keeps Edit items and its input over a list read that changes the row or fails", async () => {
+    const view = open(actions());
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Edit items and options" }));
+    const edit = await screen.findByRole("dialog", { name: "Edit items · design-docs" });
+    // Checked marks the item for removal.
+    await user.click(within(edit).getByRole("checkbox", { name: /abc/ }));
+    const moved = { ...LISTED, sync: { ...LISTED.sync, last_synced_at: "2026-12-01T09:00:00Z" } };
+    const rerender = (given: SourceRowActions | undefined) =>
+      view.rerender(
+        <SourceDetailsDialog
+          org="acme"
+          namespace="team"
+          name="design-docs"
+          noun="namespace"
+          caller={ADMIN}
+          actions={given}
+          onChanged={() => {}}
+          onClose={() => {}}
+        />,
+      );
+    rerender(actions({ edit: { reason: null, disabled: false, source: moved, canManage: true } }));
+    expect(
+      within(screen.getByRole("dialog", { name: "Edit items · design-docs" })).getByRole("checkbox", { name: /abc/ }),
+    ).toBeChecked();
+    rerender(undefined);
+    expect(
+      within(screen.getByRole("dialog", { name: "Edit items · design-docs" })).getByRole("checkbox", { name: /abc/ }),
+    ).toBeChecked();
+  });
+
+  // Fails when Sync now is not offered in the details, sends another request than the
+  // row menu's, or has the page read its documents again, which a sync request leaves as
+  // they were.
+  it("requests a sync from Overview, over the details", async () => {
+    const answer: KnowledgeSourceSyncNowResult = { name: "design-docs", enabled: true, starts_after: "" };
+    vi.mocked(api.syncKnowledgeSourceNow).mockResolvedValue(answer);
+    const given = actions();
+    const onChanged = vi.fn();
+    open(given, onChanged);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Sync now" }));
+    const sync = await screen.findByRole("dialog", { name: "Sync design-docs now" });
+    await user.click(within(sync).getByRole("button", { name: "Request sync" }));
+    await waitFor(() =>
+      expect(api.syncKnowledgeSourceNow).toHaveBeenCalledWith({ org: "acme", namespace: "team" }, "design-docs", false),
+    );
+    await waitFor(() => expect(given.onSynced).toHaveBeenCalledTimes(1));
+    expect(onChanged).not.toHaveBeenCalled();
+  });
+
+  // Fails when a control the row menu gives a reason, or does not offer, is offered as
+  // usable in the details.
+  it("offers neither where the row menu offers neither, and says why where it gives a reason", async () => {
+    open(undefined);
+    await screen.findByText("Last sync");
+    expect(screen.queryByRole("button", { name: "Edit items and options" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Sync now" })).toBeNull();
+    cleanup();
+    const stale = "Refresh sources to load the current items.";
+    open(actions({ edit: { reason: stale, disabled: false, source: LISTED, canManage: true }, sync: null }));
+    const edit = await screen.findByRole("button", { name: "Edit items and options" });
+    expect(edit).toHaveAttribute("aria-disabled", "true");
+    expect(edit).toHaveAccessibleDescription(stale);
+    await userEvent.click(edit);
+    expect(screen.queryByRole("dialog", { name: "Edit items · design-docs" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Sync now" })).toBeNull();
+  });
+});
+
+describe("a source's containers", () => {
+  const entry = (i: number): KnowledgeSourceContainer => ({
+    id: `p${i}`,
+    name: `p${i}`,
+    health: "ok",
+    error: "",
+    synced_through: "2026-03-01T12:00:00+00:00",
+    health_since: "2026-03-01T11:00:00+00:00",
+    first_seen: "2026-03-01T10:00:00+00:00",
+    failures: 0,
+    failing_items: 0,
+    failing_item_ids: [],
+  });
+  const open = (containers: KnowledgeSourceContainer[], total: number, kind = "linear") => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      name: "tracker",
+      kind,
+      config: kind === "linear" ? { project_ids: containers.map((c) => c.id) } : {},
+      sync: { ...DETAIL.sync, status: "ok", error: "", containers, containers_total: total },
+    });
+    return render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="docs"
+        name="tracker"
+        noun="namespace"
+        caller={READER}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+  };
+
+  // Fails when a failing project shows no health, code or given-up documents, when the
+  // table hides that the server left containers out, or when it names a Linear project by
+  // a bare id.
+  it("lists each project's health and says how many the server left out", async () => {
+    const failing = {
+      ...entry(0),
+      health: "failing",
+      error: "not_found",
+      synced_through: "",
+      failures: 3,
+      failing_items: 1,
+      failing_item_ids: ["doc-1"],
+    };
+    const { baseElement } = open([failing, ...Array.from({ length: 49 }, (_, i) => entry(i + 1))], 73);
+    const table = await screen.findByRole("table", { name: "Projects of tracker" });
+    expect(within(table).getAllByRole("row")).toHaveLength(51);
+    const row = within(table).getByText("project p0").closest("tr")!;
+    expect(row).toHaveTextContent("Failing");
+    expect(row).toHaveTextContent("not_found");
+    expect(row).toHaveTextContent("Not yet");
+    expect(row).toHaveTextContent("1 given up: doc-1");
+    expect(screen.getByText("Showing 50 of 73 containers; failing and behind first")).toBeInTheDocument();
+    expect(await axeViolations(baseElement)).toEqual([]);
+  });
+
+  // Fails when a GitHub source's repositories are headed and captioned as channels, or
+  // when a repository's owner/name gains a prefix.
+  it("heads a GitHub source's table as its repositories", async () => {
+    open([{ ...entry(0), id: "acme/api", name: "acme/api" }], 1, "github");
+    const table = await screen.findByRole("table", { name: "Repositories of tracker" });
+    expect(within(table).getByText("acme/api")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Repository health" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Channel health" })).toBeNull();
+  });
+
+  // Fails when a table that lists every container still says some are left out, or when
+  // a source without containers shows an empty table.
+  it("says nothing of the rest when it lists them all, and nothing without containers", async () => {
+    open([entry(0), entry(1)], 2);
+    await screen.findByRole("table", { name: "Projects of tracker" });
+    expect(screen.queryByText(/^Showing /)).toBeNull();
+    cleanup();
+    open([], 0);
+    await screen.findByText("Last sync");
+    expect(screen.queryByRole("table", { name: /of tracker/ })).toBeNull();
   });
 });
