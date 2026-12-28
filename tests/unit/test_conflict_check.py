@@ -1105,6 +1105,18 @@ async def test_a_current_restatement_below_the_duplicate_threshold_is_no_dispute
             "The delay is 2ms. The limit is 1/2 second.",
             "The delay is 2ms. The limit changed from 1/3 second to 1/2 second.",
         ),
+        (
+            "The meeting is on Tuesday at 8 a.m.",
+            "The meeting is at 8 a.m. on Tuesday.",
+        ),
+        (
+            "The meeting is on March 12 at 9:00 p.m.",
+            "The meeting is at 9:00 p.m. on March 12.",
+        ),
+        (
+            "The meeting is on Tuesday at 8 a.m.",
+            "The meeting is at 8 am on Tuesday.",
+        ),
         ("The latency went from 800 ms to 1100 ms.", "The latency went from 900 ms to 1100 ms."),
     ],
 )

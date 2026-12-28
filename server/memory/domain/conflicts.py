@@ -1290,12 +1290,13 @@ def _current_readings(text: str, peer: str) -> str:
 
 def current_claims(a: str, b: str) -> tuple[str, str]:
     """Compare the stated values of a change for duplicate and review decisions."""
+    original = a, b
     a, b = _meeting_text(a), _meeting_text(b)
     if _ambiguous_change(a, b) or _ambiguous_change(b, a):
         return a, b
     left = _without_repeated_limit(_current_readings(a, b))
     right = _without_repeated_limit(_current_readings(b, a))
-    if (left, right) == (a, b):
+    if (left, right) == original:
         return a, b
 
     def present(value: str) -> str:
@@ -1953,8 +1954,10 @@ def _review_times(text: str) -> str:
 # The stop in “8 a.m.” can end the first statement or the clock alone.
 # Compare the same local time in both spellings, including a following stop.
 _EVENT_CLOCK = re.compile(_REVIEW_TIME.pattern + r"(?:\.(?=\s|$))?", re.I)
-# A deadline can omit “on” or “at”. Require a cue for short numeric
-# dates that could also be decimals, fractions or ranges.
+# A short date can look like a decimal, fraction or range. Keep the
+# label in “Date: 3/12” as the subject even when no other words follow.
+_DATE_LABEL = re.compile(r"\b(?:date|deadline)\b", re.I)
+_DATE_NUMBER = re.compile(rf"\b{_NUMERIC_DAY}\b")
 _EVENT_TIME = re.compile(
     rf"{_REVIEW_TIME.pattern}|{_SERVICE_DAY.pattern}|"
     rf"\b(?:(?:due|by|before|after|until)\s+(?:{_NUMERIC_DAY}|{_MONTH}|{_ORDINAL}|\d{{4}})|"
@@ -2004,8 +2007,7 @@ def _scheduled_event(text: str) -> str | None:
         and not _EVENT_TIME.match(text, gap.start())
         and (following := _EVENT_GAP.search(text, gap.end()))
     ):
-        end = following.start() if following["joined"] else following.start() - 1
-        site = text[gap.start() : end]
+        site = text[gap.start() : following.start()].rstrip(".,;!?")
         if _LEADING_SITE.fullmatch(site.strip()) or _FOR_TARGET.fullmatch(site):
             gap = following
     # The current amount in “It is now 40ms until midnight” finishes
@@ -2026,6 +2028,8 @@ def _scheduled_event(text: str) -> str | None:
     # counting the conjunction as part of the event.
     event = _clock_text(text[gap.end() - 1 :])
     body, count = _EVENT_TIME.subn("", event)
+    if not count and _DATE_LABEL.search(event):
+        body, count = _DATE_NUMBER.subn("", event)
     if not count or not _UNIT_WORD.search(body):
         return None
     return _symbol_case(event).rstrip(".!?")

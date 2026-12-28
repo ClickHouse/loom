@@ -3864,12 +3864,13 @@ async def test_a_shared_reading_cannot_decide_when_the_next_event_starts(
 
 
 @pytest.mark.parametrize("service", ["A", "API"])
+@pytest.mark.parametrize("join", [" and ", ", and ", ", but ", "; "])
 @pytest.mark.parametrize("reverse", [False, True])
 async def test_a_service_before_a_conjunction_keeps_its_last_letter(
-    row_env: NS, service: str, reverse: bool
+    row_env: NS, service: str, reverse: bool, join: str
 ) -> None:
-    a = f"The limit changed from 20 to 40 at 8 a.m. for {service} and on Tuesday we stop."
-    b = f"The limit is 40 at 08:00 for {service} and on Tuesday we stop."
+    a = f"The limit changed from 20 to 40 at 8 a.m. for {service}{join}on Tuesday we stop."
+    b = f"The limit is 40 at 08:00 for {service}{join}on Tuesday we stop."
     _pair_values(row_env, *((a, b) if reverse else (b, a)))
     row_env.mem.conflict_with = ["m2"]
     row_env.answer = _answer(_entry("p1", "unrelated", 1.0))
@@ -3929,6 +3930,22 @@ def test_a_clock_in_a_qualifier_does_not_start_an_event() -> None:
                 ("tomorrow", "today"),
             ]
         ],
+        (
+            "The delay is 2ms. The shutdown date is 3/12.",
+            "The delay is 2ms. The shutdown date is 3/18.",
+        ),
+        (
+            "The delay is 2ms for billing. The shutdown date is 3/12.",
+            "The delay is 2 ms for billing. The shutdown date is 3/18.",
+        ),
+        (
+            "The delay is 2ms. The deadline changed from 3/8 to 3/12.",
+            "The delay is 2ms. The deadline changed from 3/8 to 3/18.",
+        ),
+        (
+            "The delay is 2ms. Date: 3/12.",
+            "The delay is 2ms. Date: 3/18.",
+        ),
         *[
             (f"{claim}{gap}on Tuesday we stop.", f"{claim}{gap}on Friday we stop.")
             for claim in ["The limit changed from 20 to 40", "The retry delay is 2ms for billing"]
