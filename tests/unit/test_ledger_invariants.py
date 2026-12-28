@@ -279,6 +279,83 @@ def test_error_message_is_first_line_redacted_and_bounded() -> None:
     assert bounded_error("plain text") == ("str", "plain text")
 
 
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        ("duplicate node id " + repr("x' secret\""), "duplicate node id '…'"),
+        ("names " + repr("x'y'z\" secret") + " twice", "names '…' twice"),
+        ('bad value "a \\"quoted\\" secret" here', "bad value '…' here"),
+        ("refuses 'it's the secret of users' here", "refuses '…' here"),
+        ("the holders' bound refuses 'secret' here", "the holders'…' here"),
+        ("cannot open 'secret' or 'other", "cannot open '…'"),
+        ("refuses 'the first line of a secret", "refuses '…'"),
+        ("a 5\" disk named 'secret'", "a 5'…'"),
+        ("kind'secret's row is unread", "kind'…'s row is unread"),
+        ("header b'secret' is refused", "header b'…' is refused"),
+    ],
+    ids=[
+        "escaped_single",
+        "escaped_twice",
+        "escaped_double",
+        "apostrophe_in_the_value",
+        "plural_before",
+        "unclosed_after_a_pair",
+        "unclosed",
+        "odd_double",
+        "no_space_before",
+        "bytes",
+    ],
+)
+def test_error_message_keeps_no_value_between_marks_it_cannot_pair(text: str, kept: str) -> None:
+    """A mark that is escaped, or one the pairing leaves over, means a span may have ended
+    inside a value: one `'…'` stands from the first mark to the last, and to the end of
+    the line where the last mark may open a span the line does not close. Fails when the
+    row keeps a part of a value the message quoted, which a pairing that ends a span at
+    such a mark leaves after it."""
+    from server.observability.event_args import bounded_error
+
+    assert bounded_error(ValueError(text)) == ("ValueError", kept)
+
+
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        (
+            "the namespace's policy refuses 'secret-value' for this caller",
+            "the namespace's policy refuses '…' for this caller",
+        ),
+        ("caller's 'secret-value' isn't valid", "caller's '…' isn't valid"),
+        ("can't open 'secret'; they've moved 'other'", "can't open '…'; they've moved '…'"),
+        ("principal 'secret's grants don't cover it", "principal '…'s grants don't cover it"),
+    ],
+    ids=["before", "around", "two_values", "possessive_of_a_value"],
+)
+def test_error_message_reads_a_words_apostrophe_as_part_of_the_word(text: str, kept: str) -> None:
+    """The apostrophe of a contraction or possessive quotes nothing. Fails when it is
+    paired with the mark that opens a value, which keeps the value and replaces the
+    words before it, or when a line that holds one loses the words between its spans."""
+    from server.observability.event_args import bounded_error
+
+    assert bounded_error(ValueError(text)) == ("ValueError", kept)
+
+
+def test_error_message_with_marks_it_can_pair_keeps_the_words_between_them() -> None:
+    """Spans whose marks pair are replaced one by one, and one mark quotes nothing."""
+    from server.observability.event_args import bounded_error
+
+    paired = bounded_error(ValueError("edge 'a' -> 'b' names no node"))[1]
+    assert paired == "edge '…' -> '…' names no node"
+    assert bounded_error(ValueError("the row can't be read"))[1] == "the row can't be read"
+    plural = "the repositories' grants could not be read"
+    assert bounded_error(ValueError(plural))[1] == plural
+    # An identifier error keeps its identifiers beside a word's apostrophe, and none
+    # where its marks cannot be paired.
+    paired_names = AttributeError("'Lisbon' object's attribute 'foo' is unset")
+    assert bounded_error(paired_names)[1] == "'Lisbon' object's attribute 'foo' is unset"
+    unpaired_names = AttributeError("'Lisbon' object has no attribute 'it's'")
+    assert bounded_error(unpaired_names)[1] == "'…'"
+
+
 def test_identifier_errors_keep_their_identifiers_and_nothing_else() -> None:
     """The quoted span of a NameError / UnboundLocalError /
     ImportError is a Python name, not caller text; redacting it would make the

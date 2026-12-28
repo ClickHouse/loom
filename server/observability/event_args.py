@@ -1045,7 +1045,23 @@ def project_args(raw: Any, model: type[BaseModel] | None) -> dict[str, str]:
 RESULT_PREFIX = "out_"
 
 _MAX_ERROR_CHARS = 200
-_QUOTED_RE = re.compile(r"'[^']*'|\"[^\"]*\"")
+# The apostrophe of a word's contraction or possessive ("can't", "namespace's"): part of
+# the word, and no quote mark.
+_WORD_APOSTROPHE = r"(?<=[A-Za-z])'(?=(?:s|t|d|m|re|ve|ll)\b)"
+# A quoted span: two marks of one kind, read left to right. A single mark opens a span
+# only where no word character stands before it, so neither a word's apostrophe nor the
+# mark that ends "holders'" opens one.
+_QUOTED_RE = re.compile(r"(?<!\w)'[^']*'|\"[^\"]*\"")
+# A mark that is not a word's apostrophe.
+_MARK = rf"(?!{_WORD_APOSTROPHE})['\"]"
+_MARK_RE = re.compile(_MARK)
+# A mark a backslash escapes, as `repr` writes a value that holds both kinds of mark:
+# the pairing ends a span at it, inside the value.
+_ESCAPED_QUOTE_RE = re.compile(r"\\['\"]")
+# From the first mark to the last, and on to the end of the line where no word character
+# stands before that last mark: it may open a span the line does not close, as the first
+# line of a quoted value of several lines does.
+_UNPAIRED_RE = re.compile(rf"{_MARK}(?:.*['\"])?(?:(?<!\w['\"]).*)?")
 # Exceptions whose quoted span is a Python identifier or dotted module path,
 # never caller text: NameError("name 'x' is not defined"),
 # UnboundLocalError("cannot access local variable 'x' …"),
@@ -1058,26 +1074,33 @@ _IDENTIFIER_ERRORS = frozenset(
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
 
 
+def _without_quoted(line: str, *, identifiers: bool) -> str:
+    """`line` with each quoted span (`_QUOTED_RE`) replaced by `'…'`, a span shaped like an
+    identifier kept when `identifiers`. Where a mark stands outside the spans, or a mark
+    is escaped, a span may have ended inside a value: there one `'…'` replaces everything
+    `_UNPAIRED_RE` matches, kept by no rule, and a single mark left over with a word
+    character before it ("holders'") stays as it is."""
+    if _MARK_RE.search(_QUOTED_RE.sub(" ", line)) or _ESCAPED_QUOTE_RE.search(line):
+        return _UNPAIRED_RE.sub(lambda m: m[0] if len(m[0]) == 1 else "'…'", line, count=1)
+    if identifiers:
+        return _QUOTED_RE.sub(lambda m: m[0] if _IDENT_RE.match(m[0][1:-1] or "-") else "'…'", line)
+    return _QUOTED_RE.sub("'…'", line)
+
+
 def bounded_error(error: BaseException | str) -> tuple[str, str]:
     """`(error_class, message)` for a failed request's ledger row.
 
     The class is the exception type's name (`str` for a plain
     message). The message is the FIRST line only, quoted spans replaced by
-    `'…'` so a value the caller sent never lands on the row through an
-    exception that echoed it, whitespace collapsed, cut at 200 characters.
+    `'…'` (`_without_quoted`) so a value the caller sent never lands on the row
+    through an exception that echoed it, whitespace collapsed, cut at 200 characters.
     Never raises.
     """
     try:
         cls = type(error).__name__ if isinstance(error, BaseException) else "str"
         text = str(error) if isinstance(error, BaseException) else error
         first = (text or "").strip().splitlines()[0] if (text or "").strip() else ""
-        if cls in _IDENTIFIER_ERRORS:
-            first = _QUOTED_RE.sub(
-                lambda m: m.group(0) if _IDENT_RE.match(m.group(0)[1:-1] or "-") else "'…'",
-                first,
-            )
-        else:
-            first = _QUOTED_RE.sub("'…'", first)
+        first = _without_quoted(first, identifiers=cls in _IDENTIFIER_ERRORS)
         first = " ".join(first.split())
         if len(first) > _MAX_ERROR_CHARS:
             first = first[: _MAX_ERROR_CHARS - 1] + "…"

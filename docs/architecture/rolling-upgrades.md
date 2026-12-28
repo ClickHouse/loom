@@ -24666,6 +24666,30 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `tests/unit/test_correction_plan.py` check N's side; the mixed-version gate does
      not check this rule.
 
+994. **A failed call's `error` text reads a word's apostrophe as part of the word and
+     holds one `'…'` over the quote marks it cannot pair** (no migration, no statement;
+     the stored forms are `error` in the `args` map of a failed call's row and of a
+     worker pass's row of `loom.agent_events`, the error of a worker's status row and
+     `error_text` of a code trace row). The bounded text of an error (`bounded_error`)
+     replaces each quoted span of the error's first line with `'…'`. N-1 pairs the
+     line's marks of one kind in order and keeps a mark left over with what follows it.
+     N reads the apostrophe of a contraction or possessive (`can't`, `namespace's`) as
+     part of its word, and opens a span at a single mark only where no word character
+     stands before it. Where that leaves a mark over, or a backslash escapes a mark, N
+     writes one `'…'` from the first mark that is not a word's apostrophe to the last
+     mark, and to the end of the line where no word character stands before that last
+     mark; a single mark left over after a word character stays as it is. For a line
+     whose marks pair in order with none left over, none escaped and no single mark
+     opening a span after a word character, both builds write the same text; for any
+     other line the two texts can differ. `error_class`, `error_code` and the row's
+     `status_class` are the same on both builds. Each build writes the rows of the calls
+     and passes it serves and no build rewrites one, so the rows of a rollout hold both
+     texts for one error. No server, dashboard, CLI or SDK reader parses the text; a
+     history rule whose leaf names `error` in `args_equal` compares the text of the
+     build that wrote the row. No operator step is needed and a rollback needs no step.
+     `tests/unit/test_ledger_invariants.py` checks N's side; the mixed-version gate does
+     not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
