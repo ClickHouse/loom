@@ -669,10 +669,10 @@ the endpoint model the namespaces served, embedded by the endpoint at
 still serving it embeds there (`query_vectors`). The namespace's chunks queued under the old
 model wait until its flip deletes them, so the old endpoint takes no backfill. Every boot
 under the Postgres authority, with or without content namespaces, refuses the setting
-without its URL, with a URL the content endpoint's would be refused for, as a prefix label,
-or naming the content model, since every content query reads it. Once no namespace serves
-the old model, the setting can go, and only then can the model change again, since only one
-previous model is kept:
+without its URL, with a URL that is not an HTTP(S) API root without credentials, query or
+fragment, as a prefix label, or naming the content model. Once no namespace serves the old
+model, the setting can go, and only then can the model change again, since only one previous
+model is kept:
 
 ```sql
 SELECT count(*) FROM loom.content_namespaces WHERE models[1] = '<the previous model>';

@@ -7429,7 +7429,10 @@ def is_http_url(url: str) -> bool:
 
 def is_api_root(url: str) -> bool:
     """Whether `url` is an operator's model API root a client can append a path to: http(s)
-    with a host and a valid port, and no credentials, query or fragment."""
+    with a host and a valid port, and no credentials, query or fragment. It is not
+    `is_http_url` because it is `endpoint_url`'s rule, which the embedding provider's root
+    is held to as well: it reads the stripped URL with urlsplit, as `endpoint_url` rebuilds
+    it, so a bare `?` or `#`, which the rebuilt URL drops, passes."""
     try:
         parts = urlsplit(url.strip())
         parts.port  # noqa: B018 — a port that is no number, or over 65535, raises
@@ -8271,8 +8274,7 @@ class ProviderSettings(ModelSettings):
         namespaces still serving it embed with, at `content_embedding_previous_base_url`;
         "" for none. Read only under the Postgres authority. ValueError refuses either
         setting without the other, a base URL `is_api_root` refuses, a prefix label and
-        `content_embedding_model` itself. It resolves no content model, so a boot checks it
-        in a cell with no content namespace too."""
+        `content_embedding_model` itself."""
         label = self.content_embedding_previous_model.strip()
         url = self.content_embedding_previous_base_url
         if bool(label) != bool(url.strip()):

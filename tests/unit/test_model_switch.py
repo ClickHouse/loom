@@ -775,9 +775,8 @@ async def test_a_namespace_serving_the_previous_model_switches_and_logs_nothing(
 async def test_a_previous_model_without_a_valid_endpoint_stops_the_boot(
     directory: _Directory, configured: pytest.MonkeyPatch, placed: bool, url: str, refusal: str
 ) -> None:
-    """Every content query reads the previous model, so the boot refuses it before reading
-    whether the cell has content namespaces: a cell whose first namespace is placed later
-    would fail each of its searches otherwise."""
+    """The boot refuses the previous model before it reads whether the cell has content
+    namespaces."""
     if placed:
         directory.place("team", 1, OLD)
     configured.setattr(settings, "content_embedding_previous_model", "org/embed-1024@rev1")
