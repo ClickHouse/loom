@@ -25935,20 +25935,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       1000, and records a subject revocation (`/v1/admin/revoke_subject`, a
       session-revoked security event) under each spelling, in one order: the subject, its
       lower case, the tied spellings sorted. A user erasure and the other callers of
-      `aliases.spellings` select by the same list. A subject that more than 1000 pairs
-      name raises `aliases.TooManySpellings` on N: a subject revocation records the
-      subject as written, an email under its lower case too, and then fails (409
-      `PRECONDITION_FAILED` on the route), and every other caller of `aliases.spellings`
-      changes nothing. N-1 reads eight of the accounts that name the subject, in no
-      order, and its change reaches the spellings of those eight. Both builds store a
-      revocation as one row a spelling, and the token check of either build reads it by
-      the exact subject, so the rows of one build hold on the other. A revocation an N-1
-      replica recorded for a subject that more than eight accounts name holds under the
-      spellings that replica read: send it again once every replica runs N, which records
-      the remaining spellings and keeps the rows already there. A user erasure an N-1
-      replica ran for such a user id selected by the spellings that replica read: request
-      it again once N serves alone. A rollback restores N-1's read, and the rows N wrote
-      stay in force. `tests/unit/test_auth_aliases.py` and
+      `aliases.spellings` take their spellings from the same list. A subject that more
+      than 1000 pairs name raises `aliases.TooManySpellings` on N: a subject revocation
+      records the subject as written, an email under its lower case too, and then fails
+      (409 `PRECONDITION_FAILED` on the route), and every other caller of
+      `aliases.spellings` changes nothing. N-1 reads eight of the accounts that name the
+      subject, in no order, and its change reaches the spellings of those eight. Both
+      builds store a revocation as one row a spelling, and the token check of either
+      build reads it by the exact subject, so the rows of one build hold on the other. A
+      revocation an N-1 replica recorded for a subject that more than eight accounts name
+      holds under the spellings that replica read: send it again once every replica runs
+      N, which records the remaining spellings and keeps the rows already there. A user
+      erasure an N-1 replica ran for such a user id selected among the spellings that
+      replica read: request it again once N serves alone. A rollback restores N-1's read,
+      and the rows N wrote stay in force. `tests/unit/test_auth_aliases.py` and
       `tests/unit/test_admin_revoke_subject.py` check N's side; the mixed-version gate
       does not check this rule.
 
