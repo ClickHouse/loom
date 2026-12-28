@@ -249,12 +249,18 @@ def _get(expr: ast.expr, row: str) -> str:
 
 
 def replacements(tree: ast.Module) -> set[tuple[str, str]]:
-    """Class bodies can replace a property when the module loads."""
-    return {
-        (_name(n.value), n.attr)
-        for n in ast.walk(tree)
-        if isinstance(n, ast.Attribute) and isinstance(n.ctx, (ast.Store, ast.Del))
-    }
+    """Direct assignments and calls can replace a class attribute."""
+    changed = set()
+    for node in ast.walk(tree):
+        match node:
+            case ast.Attribute(value, name, ast.Store() | ast.Del()):
+                changed.add((_name(value), name))
+            case ast.Call(
+                ast.Name("setattr" | "delattr") | ast.Attribute(_, "setattr" | "delattr"),
+                [ast.Name(owner), ast.Constant(str() as field), *_],
+            ):
+                changed.add((owner, field))
+    return changed
 
 
 def private(name: str) -> bool:

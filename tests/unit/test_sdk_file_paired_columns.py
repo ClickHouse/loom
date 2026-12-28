@@ -194,6 +194,9 @@ def test_the_method_and_formatter_must_remain_callable(old: str, new: str) -> No
     [
         "class Other:\n    global RowSet\n    RowSet = None",
         "RowSet.contents = lambda self: zip(self.items, self.names)",
+        'setattr(RowSet, "contents", lambda self: zip(self.items, self.names))',
+        'delattr(RowSet, "contents")',
+        'import builtins\nbuiltins.delattr(RowSet, "contents")',
     ],
 )
 def test_replaced_owners_or_methods_do_not_supply_evidence(override: str) -> None:
@@ -219,3 +222,15 @@ def test_a_formatter_can_be_selected_before_the_tuple_conversions() -> None:
         "self):", "self, fmt=str):\n        fmt = fmt if callable(fmt) else lookup(fmt)"
     ).replace("str(item)", "fmt(item)")
     _check(_QUERY, setup, (_PAIR[0],))
+
+
+def test_a_class_without_an_indexed_method_never_loads_the_checkout() -> None:
+    sources = dict(zip(_PAIR, (_DATA, _CONTEXT), strict=True))
+    rows = _listing(sources)
+    rows[0]["declarations"].pop()
+    catalog = _catalog(rows)
+    assert not catalog.source_paths_for(_QUERY, expected_commit=_COMMIT)
+    reader = Mock(side_effect=AssertionError)
+    lazy = catalog.defer_sources(reader, expected_commit=_COMMIT)
+    assert lazy and not lazy.shortlist(_QUERY, expected_commit=_COMMIT)
+    reader.assert_not_called()

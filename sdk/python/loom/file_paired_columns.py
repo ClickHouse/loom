@@ -12,6 +12,7 @@ from loom.file_lookups import _assigned, _body
 from loom.file_scoped_pairs import (
     directories_agree,
     indexed_class,
+    indexed_method,
     restricted_location,
     supports_class_operands,
 )
@@ -90,6 +91,7 @@ def paths(
         or subject == field
         or not (owner := indexed_class(catalog, name))
         or not directories_agree(catalog, query, owner.path)
+        or not any(indexed_method(owner, label, rows) for label, rows in catalog._owners.items())
     ):
         return ()
     key = _key(subject + "s", field + "s")
@@ -181,7 +183,7 @@ BUILTINS = frozenset({"max", "tuple", "zip", "len", "callable", "str"})
 
 def padding(fn: ast.FunctionDef) -> bytes | None:
     steps = _body(fn)
-    if len(steps) < 4 or not isinstance(steps[-1], ast.Return):
+    if len(steps) not in (4, 5):
         return None
     formatters = {arg.arg for arg in (*fn.args.args[1:], *fn.args.kwonlyargs)}
     left, a = _assigned(steps[-4])
@@ -198,9 +200,7 @@ def padding(fn: ast.FunctionDef) -> bytes | None:
     ):
         return None
     # The optional setup selects a formatter without changing either field.
-    if len(steps) > 4:
-        if len(steps) != 5:
-            return None
+    if len(steps) == 5:
         target, expr = _assigned(steps[0])
         match expr:
             case ast.IfExp(
