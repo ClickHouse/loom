@@ -7,7 +7,8 @@
 // private teams is offered where the pick's source list offers it, a statement given for one
 // pick is given again for the next, and one that names the readers is given again after Add
 // could not confirm the readers. After such an Add the focus moves to that statement, else to
-// Check, else to the destination's Retry, else to the select.
+// Check, else to the destination's Retry, else to the select. New collection is drawn above
+// an add raised over another dialog.
 import { useMemo, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
@@ -183,12 +184,14 @@ function Harness({
   opened,
   own,
   admin,
+  layer,
 }: {
   list: ListState;
   /** Null from a person's own place, named by `own`. */
   opened: { namespace: string; label: string; noun: "collection" | "namespace"; switches?: SourceSwitches } | null;
   own?: string;
   admin: boolean;
+  layer?: "dialog" | "confirm";
 }) {
   const [state, set] = useState(list);
   setList = set;
@@ -221,6 +224,7 @@ function Harness({
       }}
       onAdded={onAdded}
       onAssigned={onAssigned}
+      layer={layer}
     />
   );
 }
@@ -1720,5 +1724,22 @@ describe("a chat source's private channels on the place picked", () => {
     expect(await screen.findByText(SLACK_PRIVATE_WORDS.restrict)).toBeInTheDocument();
     expect(classified("col-support")).toBe(1);
     expect(privateChannels()).toBeNull();
+  });
+});
+
+describe("New collection from an add raised over another dialog", () => {
+  // Fails when the create dialog opens a layer below the add it was opened from, under that
+  // add's overlay, where nobody sees it while it holds the focus.
+  it("is drawn above the add", async () => {
+    // As Route customer requests raises the second add: no opening place, one layer up.
+    render(<Harness list={{ rows: ROWS }} opened={null} admin={false} layer="confirm" />);
+    const add = screen.getByRole("dialog", { name: /^Add a document source/ });
+    await userEvent.click(newCollection());
+    const create = await screen.findByRole("dialog", { name: "New collection" });
+    expect(add).toHaveClass("z-[60]");
+    expect(create).toHaveClass("z-[60]");
+    // On one layer, the one later in the document is drawn on top.
+    expect(add.compareDocumentPosition(create) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(create).toContainElement(document.activeElement as HTMLElement);
   });
 });

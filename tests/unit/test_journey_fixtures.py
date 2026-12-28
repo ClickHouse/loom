@@ -4,6 +4,7 @@ or retyped field fails here before a spec passes on an answer no server sends.""
 
 from __future__ import annotations
 
+import functools
 import json
 import types
 import typing
@@ -13,6 +14,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
+from server.knowledge.api.models_sources import KnowledgeSourceEntry
 from server.operations.registry import OPERATIONS_BY_NAME
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -20,10 +22,20 @@ JOURNEYS = ROOT / "frontend/e2e/journeys"
 FIXTURES = sorted(JOURNEYS.glob("*.json"))
 
 
+@functools.cache
+def _adapter(annotation: Any) -> TypeAdapter[Any]:
+    """`annotation`'s adapter, built once."""
+    return TypeAdapter(annotation)
+
+
 def _takes(annotation: Any, value: Any) -> bool:
     """Whether `annotation` validates `value`."""
     try:
-        TypeAdapter(annotation).validate_python(value)
+        adapter = _adapter(annotation)
+    except TypeError:  # an unhashable annotation is not cached
+        adapter = TypeAdapter(annotation)
+    try:
+        adapter.validate_python(value)
     except ValidationError:
         return False
     return True
@@ -31,8 +43,9 @@ def _takes(annotation: Any, value: Any) -> bool:
 
 def _unknown(annotation: Any, value: Any, at: str) -> list[str]:
     """The keys of `value`, at any depth, that the model fields reached through `annotation`
-    do not name. For a union, the arms that validate `value` are tried, and the one with the
-    fewest unknown keys answers."""
+    do not name; `value` is one `annotation` validates. Of a union's arms other than None,
+    one alone holds `value` unchecked; of several, those that validate it are tried, and the
+    one with the fewest unknown keys answers."""
     if isinstance(annotation, type) and issubclass(annotation, BaseModel):
         return _unknown_keys(annotation, value, at)
     origin = typing.get_origin(annotation)
@@ -40,9 +53,11 @@ def _unknown(annotation: Any, value: Any, at: str) -> list[str]:
     if origin is typing.Annotated:
         return _unknown(args[0], value, at)
     if origin in (typing.Union, types.UnionType):
-        return min(
-            (_unknown(arm, value, at) for arm in args if _takes(arm, value)), key=len, default=[]
-        )
+        # A nested optional model is not validated again at each depth.
+        arms = [arm for arm in args if arm is not type(None)]
+        if len(arms) > 1:
+            arms = [arm for arm in arms if _takes(arm, value)]
+        return min((_unknown(arm, value, at) for arm in arms), key=len, default=[])
     if origin in (list, tuple, set, frozenset) and isinstance(value, list) and args:
         return [k for i, item in enumerate(value) for k in _unknown(args[0], item, f"{at}[{i}]")]
     if origin is dict and isinstance(value, dict) and len(args) == 2:
@@ -75,6 +90,33 @@ def test_each_journey_answer_is_one_its_op_serves(path: Path) -> None:
     assert op is not None, f"{path.name} names {fixture['op']!r}, which no operation is"
     op.output_model.model_validate(fixture["answer"])
     assert _unknown_keys(op.output_model, fixture["answer"], "answer") == [], path.name
+
+
+def test_a_source_reads_alike_as_listed_and_inspected() -> None:
+    """The setup steps (`frontend/e2e/sourceSetupSteps.ts`) keep each source as its
+    knowledge.source.list row: a step gives the row a field of a journeys answer (a confirm's
+    `channels`, an approval's `contract`), and knowledge.source.inspect answers the row laid
+    over an inspect answer. So every field of a journeys list row is an inspect field, and
+    every source field a knowledge.source answer holds takes its value both in a list row and
+    in an inspect answer."""
+    inspect = OPERATIONS_BY_NAME["knowledge.source.inspect"].output_model.model_fields
+    shapes = {"a list row": KnowledgeSourceEntry.model_fields, "an inspect answer": inspect}
+    wrong: list[str] = []
+    for path in FIXTURES:
+        fixture = json.loads(path.read_text())
+        op, answer = fixture["op"], fixture["answer"]
+        if not op.startswith("knowledge.source."):
+            continue
+        listed = op == "knowledge.source.list"
+        for source in answer["sources"] if listed else [answer]:
+            for key, value in source.items():
+                at = f"{path.name}: {source.get('name')}.{key}"
+                if listed and key not in inspect:
+                    wrong.append(f"{at} is no inspect field")
+                for shape, fields in shapes.items():
+                    if key in fields and not _takes(fields[key].annotation, value):
+                        wrong.append(f"{at} does not fit {shape}")
+    assert wrong == []
 
 
 class _Leaf(BaseModel):

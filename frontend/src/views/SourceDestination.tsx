@@ -602,11 +602,13 @@ export function AddSourceToDestination({
           onAssigned?.(name, to, answered);
         }}
       />
-      {/* Mounted per open, at the top level: its own Create is the only thing that makes one. */}
+      {/* Mounted per open, at the top level: its own Create is the only thing that makes one.
+          On the add's layer, so it is drawn above the add. */}
       {creating && (
         <CreateCollectionDialog
           open
           onOpenChange={setCreating}
+          layer={layer}
           org={org}
           parents={parents}
           claimCreateVersion={() => {

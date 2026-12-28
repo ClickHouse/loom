@@ -195,17 +195,17 @@ export async function installSourceSetup(page: Page, opts: SourceSetupOptions = 
       case "knowledge.source.inspect": {
         if (!row)
           return route.fulfill({ status: 404, json: { detail: { code: "NOT_FOUND", message: "No such source." } } });
+        // What inspect answers besides the list row, with the row laid over it:
+        // `test_journey_fixtures.py` holds every field a row holds to the inspect model.
         const extras = journeyAnswer(row.credential_mode === "worker" ? "worker-inspect.json" : "source-inspect.json");
         return route.fulfill({ json: { ...extras, ...row } });
       }
       case "knowledge.source.update": {
+        // The confirm answers the source's channels as stored after it: the list lists those.
         if (Array.isArray(body.confirm_channels)) {
-          const confirmed = body.confirm_channels.map(String);
-          if (row)
-            row.channels = records(row.channels).map((c) =>
-              confirmed.includes(String(c.id)) ? { ...c, follow: "reading", confirmed_at: "2026-12-02T09:00:00Z" } : c,
-            );
-          return route.fulfill({ json: { ...journeyAnswer("channels-confirmed.json"), name, confirmed } });
+          const confirmed: Json = { ...journeyAnswer("channels-confirmed.json"), name };
+          if (row) row.channels = confirmed.channels;
+          return route.fulfill({ json: confirmed });
         }
         // The card lint refuses a description that instructs agents, as the server does.
         if (typeof body.description === "string") {
@@ -229,11 +229,12 @@ export async function installSourceSetup(page: Page, opts: SourceSetupOptions = 
         return route.fulfill({ json: { ...journeyAnswer("sync-now.json"), name } });
       }
       case "knowledge.source.set_rules": {
-        const removing = Array.isArray(body.remove) ? body.remove.map(String) : [];
         if (body.dry_run === true)
           return route.fulfill({ json: { ...journeyAnswer("rules-remove-preview.json"), name } });
-        if (row) row.rules = records(row.rules).filter((r) => !removing.includes(String(r.rule_id)));
-        return route.fulfill({ json: { ...journeyAnswer("rules-removed.json"), name, rules: row?.rules ?? [] } });
+        // The removal answers the rules the source keeps.
+        const removed: Json = { ...journeyAnswer("rules-removed.json"), name };
+        if (row) row.rules = removed.rules;
+        return route.fulfill({ json: removed });
       }
       case "knowledge.source.locate": {
         // Every link a step sends has its answer in a journeys file: one that has none
@@ -246,18 +247,15 @@ export async function installSourceSetup(page: Page, opts: SourceSetupOptions = 
       case "knowledge.source.worker_assign_preview":
         return route.fulfill({ json: { ...journeyAnswer("worker-assign-preview.json"), name } });
       case "knowledge.source.worker_assign": {
-        if (!row) listed(ns).push(listedRow("mcp", name, records(body.items)));
-        else if (body.profile_digest === REVISION_DIGEST) {
-          // The approved revision is the source's spec now: its link pattern reads the page.
-          const revised = journeyAnswer("worker-revision.json").contract as Json;
-          row.contract = {
-            ...revised,
-            spec_digest: REVISION_DIGEST,
-            link_pattern: (revised.revision as Json).link_pattern,
-            revision: null,
-          };
+        if (row && body.profile_digest === REVISION_DIGEST) {
+          // The approval answers the source's contract: the revision's, whose link pattern
+          // reads the page.
+          const approved: Json = { ...journeyAnswer("worker-assign-approved.json"), name };
+          row.contract = approved.contract;
           locateFrom("check-a-link-approved.json");
+          return route.fulfill({ json: approved });
         }
+        if (!row) listed(ns).push(listedRow("mcp", name, records(body.items)));
         return route.fulfill({ json: { ...journeyAnswer("worker-assign.json"), name, created: !row } });
       }
       default:
