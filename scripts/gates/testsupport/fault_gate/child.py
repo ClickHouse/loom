@@ -9,7 +9,8 @@ meetings  write the planned meeting transcripts as a recording source's sync pas
 snapshot  read the stores for the gate's orgs (oracle.Snapshot as JSON): Postgres and
           ClickHouse under the Postgres authority, ClickHouse alone otherwise; at a hosted
           rung the stores are compared by partition sums, the Postgres heads of the keys in
-          `keys` are read by key, and the scan reads only the erasures' scopes
+          `keys` are read by key, and the scan reads only the erasures' scopes; the version
+          history (loom.memory_versions) is read for the keys in `rewritten` alone
 plant     the self-check's defects planted in the stores
 directory a content directory case on the run's shards (directory_cases.py)
 access    an access groups case on the run's shards (access_cases.py)
@@ -135,9 +136,7 @@ class Scan:
 
     def scoped(self, table: str) -> list[dict[str, Any]]:
         """At a rung, the erasures whose scope type's census names `table`."""
-        from server.erasure.store.census import census_tables
-
-        return [e for e in self.scopes if table in census_tables(e["scope_type"])]
+        return [e for e in self.scopes if table in _census(e["scope_type"])]
 
     def row(self, store: str, table: str, data: Mapping[str, Any]) -> None:
         text = json.dumps(data, default=str)
@@ -797,6 +796,14 @@ def _keyed(rows: Iterable[Mapping[str, Any]], names: list[str]) -> dict[tuple[st
     return {k: sorted(v) for k, v in out.items()}
 
 
+def _census(scope_type: str) -> list[str]:
+    """The tables the census reads for a scope type. It takes a namespace list as a namespace
+    scope of several names; given its own type it would leave out the namespace-only tables."""
+    from server.erasure.store.census import census_tables
+
+    return census_tables("namespace" if scope_type == "namespace_list" else scope_type)
+
+
 def _plain(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return sorted(str(v) for v in value)
@@ -806,8 +813,10 @@ def _plain(value: Any) -> Any:
 
 
 async def _residue(scan: Scan) -> None:
-    """The census of each quiet scope, as a saga's verify counts it: the readers go on
-    asking for an erased name, so what they record after the request is not residue."""
+    """The census of each quiet scope, as a saga's verify counts it. Where a table's predicate
+    has a time bound, it counts up to the second the request was sent, the saga's own or just
+    before it: the readers go on asking for an erased name, so what they record after the
+    request is not residue."""
     from server.erasure.app.saga_steps import census_contact_keys, census_spellings
     from server.erasure.store import census
     from server.erasure.store.mutations import recorded_scope
@@ -817,8 +826,7 @@ async def _residue(scan: Scan) -> None:
         for e in scan.scopes:
             if e.get("contended") or e["scope_type"] == "speaker":
                 continue
-            # The census takes a namespace list as a namespace scope of several names; given its
-            # own type it would count a user of that name.
+            # As `_census` takes it: given its own type it would count a user of that name.
             scope: tuple[str, str, Any] = (e["org"], e["scope_type"], e["value"])
             if e["scope_type"] == "namespace_list":
                 scope = (e["org"], "namespace", json.loads(e["value"]))
@@ -833,7 +841,6 @@ async def _residue(scan: Scan) -> None:
 
 
 async def snapshot(payload: Mapping[str, Any]) -> dict[str, Any]:
-    from server.erasure.store.census import census_tables
     from server.settings import settings
 
     scan = Scan(payload)
@@ -865,8 +872,7 @@ async def snapshot(payload: Mapping[str, Any]) -> dict[str, Any]:
         _ch_scan(port, replica, scan)
     await _residue(scan)
     scan.snap.census = {
-        s: census_tables(s)
-        for s in ("user_id", "namespace", "namespace_list", "session", "speaker")
+        s: _census(s) for s in ("user_id", "namespace", "namespace_list", "session", "speaker")
     }
     return dump(scan.snap)
 
