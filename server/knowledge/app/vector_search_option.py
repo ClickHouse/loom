@@ -196,7 +196,7 @@ from server.memory.domain import vector_index as memory_index
 from server.memory.domain.vector_index import INDEX_SPECS, MEMORY_CHUNK_INDEX, state_spec
 from server.observability import degradations
 from server.operations.base import Role
-from server.settings import settings
+from server.settings import VECTOR_PART_BUDGET_SETTING, settings
 
 log = logging.getLogger(__name__)
 
@@ -291,11 +291,13 @@ async def _facts(org: str, namespace: str, *, budget_read: bool) -> rules.Facts:
 def _placed_facts(facts: rules.Facts, chosen: placement.Placement | None) -> rules.Facts:
     """`facts` for the documents class: the part refusal of `chosen`, where the
     namespace's index is or a new placement of it would go, None when it could not be
-    read, and the part budget of the tables it read."""
+    read, the part budget of the tables it read and whether half their
+    max_parts_in_total bounds it (`rules.half_limit_binds`)."""
     if chosen is None:
         return facts._replace(part_refusal=None)
     limit = max(chosen.budgets.values(), default=facts.part_budget)
-    return facts._replace(part_refusal=chosen.limit, part_budget=limit)
+    half = rules.half_limit_binds(chosen.budgets.values(), settings.vector_index_part_budget)
+    return facts._replace(part_refusal=chosen.limit, part_budget=limit, half_limit=half)
 
 
 def _placed(index: vi.IndexState) -> str | None:
@@ -347,11 +349,28 @@ async def _choose(org: str) -> placement.Placement | None:
 
 def _budget_table(placed: str | None, chosen: placement.Placement | None) -> str | None:
     """The index table the namespace's index is in, or the one a new placement would
-    take, the one with the most room when none has; None when neither could be read."""
+    take, the one with the fewest active parts when none has room; None when neither
+    could be read."""
     table = placed or (chosen.table if chosen is not None else None)
     if table is None and chosen is not None and chosen.parts:
         table = min(chosen.parts, key=chosen.parts.__getitem__)
     return table
+
+
+async def _held_at_half_limit(limit: str) -> bool:
+    """Whether a build held behind `limit`, vector_index_part_budget, is held by half the
+    max_parts_in_total of every table a placement offers now, under the setting
+    (`rules.half_limit_binds`); False for another limit, or when a table's part budget
+    could not be read."""
+    if limit != VECTOR_PART_BUDGET_SETTING:
+        return False
+    budgets = []
+    for table in placement.offered(DOCUMENT_INDEX):
+        read = await _read("vector index part budget", budget.table_budget(DOCUMENT_INDEX, table))
+        if read is None:
+            return False
+        budgets.append(read)
+    return rules.half_limit_binds(budgets, settings.vector_index_part_budget)
 
 
 async def _part_budget(
@@ -575,6 +594,7 @@ async def _graph(
         "detail_facts": {
             "limit": limit,
             "recall": built.get("checked_recall"),
+            "half_limit": reason == vi.HELD and await _held_at_half_limit(limit),
         },
         "progress": progress,
         "recall": _recall(built.get("checked_recall")),
@@ -808,6 +828,7 @@ async def _scope(
         serving=serving,
         configured=state.configured,
         limit=facts.get("limit", ""),
+        half_limit=facts.get("half_limit", False),
         recall=_figure(facts.get("recall")),
         floor=facts.get("floor", vi.RECALL_FLOOR),
         rows=f"{thresholds.scan_rows(cls):,}",

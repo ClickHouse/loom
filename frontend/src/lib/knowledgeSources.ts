@@ -23,6 +23,7 @@ import type { KnowledgeSourceArchiveImport } from "./archiveImport";
 import type { KnowledgeSourceBoard, KnowledgeSourceProposedBoard } from "./sourceBoards";
 import type { KnowledgeSourceUnread } from "./sourceUnread";
 import type { MiningChoice, MiningView } from "./decisionMining";
+import type { KnowledgeSourceOverlap, KnowledgeSourceWarning } from "./sourceCovering";
 
 /** A file whose write a required regression suite holds, as a source's status lists it. */
 export interface HeldDocument {
@@ -1452,6 +1453,20 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
    *  server. A later server may send a code this dashboard does not know; `evidenceWords`
    *  words each. */
   permission_evidence?: string;
+  /** Of a connected page store or tracker source, to its owner: the items its last complete
+   *  pass did not store because a shared source of the same upstream holds them and admits
+   *  the owner, who reads them there. Null or absent before such a pass counted them, to
+   *  anyone else, for any other source and from an older server; the Coverage section shows
+   *  it above 0 only. */
+  covered?: number | null;
+  /** To a caller shown the source's details: the items it and each other registration of
+   *  its upstream both hold, the most first; a count of copies read per item, a shared
+   *  source's own or the other registration's, goes to a platform admin alone. Null or
+   *  absent before a pass counted them, to anyone else and from an older server. */
+  overlaps?: KnowledgeSourceOverlap[] | null;
+  /** To a caller shown the source's details: why an administrator keeps it beside another
+   *  registration of its upstream; "" for none, absent from an older server. */
+  duplicate_reason?: string;
   /** The documents the source's exclusion list keeps out of it, in the order they were
    *  excluded; [] for a source with no list and for a list the server cannot read.
    *  Absent from an older server. */
@@ -1897,6 +1912,9 @@ export interface KnowledgeSourceAddResult {
    *  the source's origin (`mining_origin`). Absent from an older server. */
   applied?: AppliedOption[];
   mining_origin?: string;
+  /** What the add stored the source despite, a dry run's included; absent from an older
+   *  server. */
+  warnings?: KnowledgeSourceWarning[];
 }
 
 export interface KnowledgeSourceCheckResult extends KnowledgeSourceProbe {
@@ -4003,6 +4021,9 @@ export interface SourceForm {
    *  namespace admin's override reason, sent with a tier only. */
   tier: string;
   tierReason: string;
+  /** Shared: why the source is kept beside another registration of its upstream, which a
+   *  check's `already_registered` warning asks for; sent when it holds text. */
+  duplicateReason: string;
 }
 
 /** Whether the form adds a tracker source of team or workspace items: a shared one. */
@@ -4196,6 +4217,7 @@ export function emptySourceForm(): SourceForm {
     followStore: false,
     tier: INHERIT,
     tierReason: "",
+    duplicateReason: "",
   };
 }
 
@@ -5350,6 +5372,7 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
       ...(f.repo ? { repo: f.repo } : {}),
       ...slackKindOptions(f),
       ...tierFields(f),
+      ...duplicateReason(f),
       dry_run: dryRun,
     };
   return {
@@ -5378,6 +5401,7 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
           ...(f.repo ? { repo: f.repo } : {}),
           ...addKindOptions(f),
           ...(retention ? { retention } : {}),
+          ...duplicateReason(f),
         }),
     ...(f.kind === "recording" && !attendeesOnly(f) ? { recording_links: f.recordingLinks } : {}),
     ...tierFields(f),
@@ -5394,6 +5418,13 @@ function sentConfig(f: SourceForm): Record<string, unknown> {
     : config;
 }
 
+/** The reason a shared add sends for keeping the source beside another registration of
+ *  its upstream: none while the field is empty. */
+function duplicateReason(f: Pick<SourceForm, "duplicateReason">): { duplicate_reason?: string } {
+  const reason = f.duplicateReason.trim();
+  return reason ? { duplicate_reason: reason } : {};
+}
+
 /** The tier an add sends: none for the deployment's, and the reason only with a tier. */
 function tierFields(f: Pick<SourceForm, "tier" | "tierReason">): { tier?: string; tier_override_reason?: string } {
   if (!sentTier(f.tier)) return {};
@@ -5404,14 +5435,16 @@ function tierFields(f: Pick<SourceForm, "tier" | "tierReason">): { tier?: string
 /** A fingerprint of everything the check read: Add stays off until the form it would
  *  send is the one that passed. */
 export function sourceFormFingerprint(f: SourceForm): string {
-  // Neither the statement, the links switch nor the source's options are what was checked:
-  // changing them keeps the check. A slack source's private access is: the check reads
-  // other scopes and channels for it, and its notice names who finds the copies. So is a
-  // tracker source's: who reads the copies, which the check answers, follows from it.
+  // Neither the statement, the links switch, the source's options nor the reason for
+  // keeping it beside another registration are what was checked: changing them keeps the
+  // check. A slack source's private access is: the check reads other scopes and channels
+  // for it, and its notice names who finds the copies. So is a tracker source's: who reads
+  // the copies, which the check answers, follows from it.
   const {
     members_notified: _,
     recording_links: __,
     kind_options: ___,
+    duplicate_reason: _____,
     ...checked
   } = sourceAddBody("", "", f, true) as Record<string, unknown>;
   if (checked.config && typeof checked.config === "object") {
@@ -5906,6 +5939,7 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   tier_override_reason: "the tier override reason",
   unfurl: "the unfurl setting",
   disclosure: "the disclosure setting",
+  duplicate_reason: "the reason for keeping both",
 };
 
 /** The `exclude_authors` entry that leaves posts whose metadata event type is `loom_answer`

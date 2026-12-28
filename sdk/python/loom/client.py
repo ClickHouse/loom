@@ -3490,6 +3490,15 @@ class MemoryOps:
             "_ops.MemoryDeleteOutput", await self._agent.call("memory.delete", body, **options)
         )
 
+    async def delete_unreadable(
+        self, body: _ops.MemoryDeleteUnreadableBody | None = None, /, **options: Any
+    ) -> _ops.MemoryDeleteUnreadableOutput:
+        """`memory.delete_unreadable`."""
+        return cast(
+            "_ops.MemoryDeleteUnreadableOutput",
+            await self._agent.call("memory.delete_unreadable", body, **options),
+        )
+
     async def delete_version(
         self, body: _ops.MemoryDeleteVersionBody | None = None, /, **options: Any
     ) -> _ops.MemoryDeleteVersionOutput:

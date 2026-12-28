@@ -4034,8 +4034,8 @@ settings:
   # the class's first tables. A namespace placed in a table stays there. [live]
   # vector_index_tables_per_class: 4
 
-  # Share, 0.01 to 1.0, of vector_index_part_budget one org's graph partitions may hold
-  # in a documents graph table before its new documents builds are held; 1.0 = no share.
+  # Share, 0.01 to 1.0, of a documents graph table's part budget one org's graph
+  # partitions may hold in it before its new documents builds are held; 1.0 = no share.
   # [live]
   # vector_index_parts_per_org_max: 1.0
 

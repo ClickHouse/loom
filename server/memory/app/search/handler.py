@@ -9,7 +9,7 @@ from typing import Any
 
 from server.auth import audience_label, reach
 from server.auth.context import current_auth
-from server.core import naming, scan_slots, tenant_slots
+from server.core import naming, per_item_scope, scan_slots, tenant_slots
 from server.core.ch import sequential_reads
 from server.core.read_envelope import (
     Coverage,
@@ -227,16 +227,25 @@ async def _run_retrieval_stages(
 
 
 async def handle_memory_search_op(input: MemorySearchInput) -> MemorySearchOutput:
-    """The memory.search op: a search that reads the whole namespace past
-    `search_scope_ceiling_rows` is refused before any slot or model call. Only the op is
-    bounded; the ops that search inside call `handle_memory_search`. A parked page serves
-    kept hits and reads no vectors. The filters are judged as the read settles them: a
-    `-` or empty user or session names none. A session or branch hit off the request's
-    line is labelled ended when it has (`scope_ended.mark_ended`), in `reader_block` too.
-    The caller's own private notes about the namespace come beside its hits (`private`), and
-    an answer that found nothing says where it looked (`_where`). Each hit names its
-    audience label (`hit_labels`), a parked page's too; the addressed namespace's and its
-    shadow's labels are looked up as its search starts (`audience_label.looking_up`)."""
+    """The memory.search op: `_search_op`, whose answer counts what the request's per-item
+    scope leaves out when the scope counts (`per_item_scope.counting`), the per-item rows
+    its label scopes leave out among it (`per_item_scope.counting_rows`), so a query whose
+    only match is such a row answers as one that matches nothing."""
+    with per_item_scope.counting_rows(), per_item_scope.counting():
+        return await _search_op(input)
+
+
+async def _search_op(input: MemorySearchInput) -> MemorySearchOutput:
+    """A search that reads the whole namespace past `search_scope_ceiling_rows` is refused
+    before any slot or model call. Only the op is bounded; the ops that search inside call
+    `handle_memory_search`. A parked page serves kept hits and reads no vectors. The
+    filters are judged as the read settles them: a `-` or empty user or session names none.
+    A session or branch hit off the request's line is labelled ended when it has
+    (`scope_ended.mark_ended`), in `reader_block` too. The caller's own private notes about
+    the namespace come beside its hits (`private`), and an answer that found nothing says
+    where it looked (`_where`). Each hit names its audience label (`hit_labels`), a parked
+    page's too; the addressed namespace's and its shadow's labels are looked up as its
+    search starts (`audience_label.looking_up`)."""
     if not input.page:
         settled, _ = pin_read_filters(input, current_auth())
         if reads_whole_namespace(settled):
@@ -562,10 +571,9 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
             ctx, run, final_hits, evidence_support_count
         )
 
-        # Auto-touch: recall-usage events, if this reader is credited, for the rows the verdict
-        # step serves, once (a pass merged into its parent leaves it to the parent).
-        if not getattr(input, "_merged_into_parent", False):
-            await _schedule_auto_touch(ctx)
+        # Recall credit for the rows the verdict step serves; a pass merged into its parent
+        # started no recall-credit decision, so its parent credits them.
+        await _schedule_auto_touch(ctx, run.recall_decision_task)
 
         _unit_bodies, _namespaces_searched = await _shape_final_hits(ctx, final_hits)
         _output = _build_search_output(

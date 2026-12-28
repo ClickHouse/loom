@@ -10855,7 +10855,7 @@
           "maximum": 1.0,
           "minimum": 0.01,
           "type": "number",
-          "description": "Share, 0.01 to 1.0, of vector_index_part_budget one org's graph partitions may hold in a documents graph table before its new documents builds are held; 1.0 = no share."
+          "description": "Share, 0.01 to 1.0, of a documents graph table's part budget one org's graph partitions may hold in it before its new documents builds are held; 1.0 = no share."
         },
         "vector_index_read_timeout_ms": {
           "default": 1000,

@@ -423,6 +423,7 @@ OpName = Literal[
     "memory.definitions.disputes",
     "memory.definitions.list",
     "memory.delete",
+    "memory.delete_unreadable",
     "memory.delete_version",
     "memory.demonstrate",
     "memory.demote",
@@ -1062,6 +1063,7 @@ OP_NAMES: tuple[str, ...] = (
     "memory.definitions.disputes",
     "memory.definitions.list",
     "memory.delete",
+    "memory.delete_unreadable",
     "memory.delete_version",
     "memory.demonstrate",
     "memory.demote",
@@ -5762,6 +5764,18 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "memory.delete_unreadable": OpSpec(
+        "memory.delete_unreadable",
+        "MemoryDeleteUnreadableInput",
+        "MemoryDeleteUnreadableBody",
+        "MemoryDeleteUnreadableOutput",
+        True,
+        "viewer",
+        "experimental",
+        800,
+        True,
+        False,
+    ),
     "memory.delete_version": OpSpec(
         "memory.delete_version",
         "MemoryDeleteVersionInput",
@@ -9218,6 +9232,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "recall_per_item": "recall_per_item",
         "working_for": "",
     },
+    "conversation.append": {"per_item_outcome": ""},
+    "conversation.import": {"per_item_outcome": ""},
+    "conversation.save_message": {"per_item_outcome": ""},
     "conversation.search": {"page": "", "audience": "audience"},
     "cost.summary": {"measures": "", "reply_offset": ""},
     "decision.precedents": {
@@ -17918,6 +17935,7 @@ class ConnectionEntry(TypedDict, total=False):
     account_email: NotRequired[Optional[str]]
     scopes: NotRequired[list[str]]
     connect_url: Required[str]
+    covered: NotRequired[Optional[int]]
 
 
 class ConsolidationsListInput(TypedDict, total=False):
@@ -18506,6 +18524,7 @@ class VocabularyKey(TypedDict, total=False):
 
 
 class ConversationAppendInput(TypedDict, total=False):
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -18521,6 +18540,7 @@ class ConversationAppendInput(TypedDict, total=False):
 
 
 class ConversationAppendBody(TypedDict, total=False):
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -18536,12 +18556,56 @@ class ConversationAppendBody(TypedDict, total=False):
 
 
 class ConversationAppendOutput(TypedDict, total=False):
+    applied: NotRequired[Optional[list["Applied"]]]
+    withheld: NotRequired[Optional["Withheld"]]
+    withheld_from_readers: NotRequired[Optional[int]]
     msg_id: Required[str]
     ts: Required[str]  # date-time as ISO-8601 text
     stored: NotRequired[bool]
     reason: NotRequired[Literal["", "duplicate", "logging_disabled", "deleted"]]
     indexed: NotRequired[bool]
     not_indexed: NotRequired[Literal["", "pending", "embed_failed", "high_sensitivity", "role"]]
+
+
+class Withheld(TypedDict, total=False):
+    "Why a stored row is not served to every reader of its target."
+
+    reason: Required[Literal["derived_from_mirror", "per_item_label_too_wide"]]
+    message: Required[str]
+    kept_in: NotRequired[Optional["KeptIn"]]
+    ways_forward: NotRequired[list["WayForward"]]
+    items: NotRequired[Optional[list[str]]]
+    items_total: NotRequired[Optional[int]]
+    shared_unchanged: NotRequired[Optional["SharedUnchanged"]]
+
+
+class KeptIn(TypedDict, total=False):
+    "Where a kept or withheld row is stored."
+
+    namespace: Required[str]
+    user_id: Required[str]
+
+
+class WayForward(TypedDict, total=False):
+    "One thing the writer, or an admin, can do about a row not stored for every reader."
+
+    route: Required[
+        Literal[
+            "isolates_contexts",
+            "label_person_writes",
+            "publish_in_dashboard",
+            "request_publication",
+        ]
+    ]
+    change: NotRequired[Optional[str]]
+    link: NotRequired[Optional[str]]
+
+
+class SharedUnchanged(TypedDict, total=False):
+    "The shared version of a memory key a kept write left as it was."
+
+    memory_id: Required[str]
+    key: Required[str]
 
 
 class ConversationCompactInput(TypedDict, total=False):
@@ -18727,6 +18791,7 @@ class SessionTurn(TypedDict, total=False):
 class ConversationImportInput(TypedDict, total=False):
     "Historical turn import payload (keeps `conversation.append` wire-unchanged)."
 
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -18746,6 +18811,7 @@ class ConversationImportInput(TypedDict, total=False):
 class ConversationImportBody(TypedDict, total=False):
     "Historical turn import payload (keeps `conversation.append` wire-unchanged)."
 
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -18855,6 +18921,7 @@ class SavedMessageHit(TypedDict, total=False):
 class ConversationSaveMessageInput(TypedDict, total=False):
     "Save one chat message a user picked for search, whether or not the"
 
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -18868,6 +18935,7 @@ class ConversationSaveMessageInput(TypedDict, total=False):
 class ConversationSaveMessageBody(TypedDict, total=False):
     "Save one chat message a user picked for search, whether or not the"
 
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -18879,6 +18947,9 @@ class ConversationSaveMessageBody(TypedDict, total=False):
 
 
 class ConversationSaveMessageOutput(TypedDict, total=False):
+    applied: NotRequired[Optional[list["Applied"]]]
+    withheld: NotRequired[Optional["Withheld"]]
+    withheld_from_readers: NotRequired[Optional[int]]
     conversation_id: Required[str]
     message_id: Required[str]
     indexed: Required[bool]
@@ -24164,47 +24235,6 @@ class KnowledgeBulkEntryResult(TypedDict, total=False):
     chunks_created: Required[int]
 
 
-class Withheld(TypedDict, total=False):
-    "Why a stored row is not served to every reader of its target."
-
-    reason: Required[Literal["derived_from_mirror", "per_item_label_too_wide"]]
-    message: Required[str]
-    kept_in: NotRequired[Optional["KeptIn"]]
-    ways_forward: NotRequired[list["WayForward"]]
-    items: NotRequired[Optional[list[str]]]
-    items_total: NotRequired[Optional[int]]
-    shared_unchanged: NotRequired[Optional["SharedUnchanged"]]
-
-
-class KeptIn(TypedDict, total=False):
-    "Where a kept or withheld row is stored."
-
-    namespace: Required[str]
-    user_id: Required[str]
-
-
-class WayForward(TypedDict, total=False):
-    "One thing the writer, or an admin, can do about a row not stored for every reader."
-
-    route: Required[
-        Literal[
-            "isolates_contexts",
-            "label_person_writes",
-            "publish_in_dashboard",
-            "request_publication",
-        ]
-    ]
-    change: NotRequired[Optional[str]]
-    link: NotRequired[Optional[str]]
-
-
-class SharedUnchanged(TypedDict, total=False):
-    "The shared version of a memory key a kept write left as it was."
-
-    memory_id: Required[str]
-    key: Required[str]
-
-
 class DocumentChecksHeld(TypedDict, total=False):
     "A document text a required regression suite holds."
 
@@ -29481,6 +29511,7 @@ class KnowledgeSourceAddInput(TypedDict, total=False):
     profile: NotRequired[Optional["SourceProfile"]]
     tier: NotRequired[Optional[Literal["production", "staging", "development"]]]
     tier_override_reason: NotRequired[Optional[str]]
+    duplicate_reason: NotRequired[Optional[str]]
     dry_run: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
@@ -29975,6 +30006,7 @@ class KnowledgeSourceAddBody(TypedDict, total=False):
     profile: NotRequired[Optional["SourceProfile"]]
     tier: NotRequired[Optional[Literal["production", "staging", "development"]]]
     tier_override_reason: NotRequired[Optional[str]]
+    duplicate_reason: NotRequired[Optional[str]]
     dry_run: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
@@ -30005,6 +30037,7 @@ class KnowledgeSourceAddOutput(TypedDict, total=False):
     tier_check: NotRequired[Optional["TierCheckView"]]
     applied: NotRequired[list["Applied"]]
     mining_origin: NotRequired[str]
+    warnings: NotRequired[list["KnowledgeSourceWarning"]]
 
 
 class KnowledgeSourceCrawlProof(TypedDict, total=False):
@@ -30137,6 +30170,22 @@ class TierOverrideView(TypedDict, total=False):
     by: Required[str]
     at: Required[str]  # date-time as ISO-8601 text
     reason: NotRequired[Optional[str]]
+
+
+class KnowledgeSourceWarning(TypedDict, total=False):
+    "Something the add stored the source despite."
+
+    code: Required[Literal["already_registered"]]
+    message: Required[str]
+    registrations: NotRequired[list["KnowledgeSourceRegistration"]]
+    hidden: NotRequired[int]
+
+
+class KnowledgeSourceRegistration(TypedDict, total=False):
+    "Another active registration of a source's upstream tenant, in a namespace the"
+
+    namespace: Required[str]
+    name: Required[str]
 
 
 class KnowledgeSourceCheckInput(TypedDict, total=False):
@@ -30411,6 +30460,9 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     sync: NotRequired["KnowledgeSourceSync"]
     documents: NotRequired[list["KnowledgeSourceDocument"]]
     access_rule: NotRequired[Optional["KnowledgeSourceAccessRule"]]
+    covered: NotRequired[Optional[int]]
+    overlaps: NotRequired[Optional[list["KnowledgeSourceOverlap"]]]
+    duplicate_reason: NotRequired[str]
     permission_evidence: NotRequired[str]
     worker_subject: NotRequired[str]
     reader: NotRequired[str]
@@ -30751,6 +30803,14 @@ class KnowledgeSourceDocument(TypedDict, total=False):
     hold_ids: NotRequired[Optional[list[str]]]
     item_time: NotRequired[str]
     time_precision: NotRequired[str]
+
+
+class KnowledgeSourceOverlap(TypedDict, total=False):
+    "The items a source and another registration of its upstream tenant both hold, as"
+
+    namespace: NotRequired[str]
+    name: NotRequired[str]
+    items: NotRequired[int]
 
 
 class KnowledgeSourceMiningView(TypedDict, total=False):
@@ -31946,6 +32006,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     group_evidence: NotRequired[Optional["KnowledgeSourceGroupEvidence"]]
     preview_sha256: NotRequired[str]
     recheck_after_s: NotRequired[Optional[int]]
+    duplicate_reason: NotRequired[Optional[str]]
     mailboxes: NotRequired[Optional[list[str]]]
     mailbox_attestations: NotRequired[Optional[list["KnowledgeSourceMailboxAttestation"]]]
     mailbox_credential_ack: NotRequired[Optional[bool]]
@@ -32061,6 +32122,7 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     group_evidence: NotRequired[Optional["KnowledgeSourceGroupEvidence"]]
     preview_sha256: NotRequired[str]
     recheck_after_s: NotRequired[Optional[int]]
+    duplicate_reason: NotRequired[Optional[str]]
     mailboxes: NotRequired[Optional[list[str]]]
     mailbox_attestations: NotRequired[Optional[list["KnowledgeSourceMailboxAttestation"]]]
     mailbox_credential_ack: NotRequired[Optional[bool]]
@@ -36471,6 +36533,7 @@ class MemoryBulkGetOutput(TypedDict, total=False):
     results: NotRequired[dict[str, "MemoryGetOutput"]]
     missing: NotRequired[list[str]]
     coverage: NotRequired[Optional["Coverage"]]
+    applied: NotRequired[list["Applied"]]
 
 
 class MemoryGetOutput(TypedDict, total=False):
@@ -36527,6 +36590,7 @@ class MemoryGetOutput(TypedDict, total=False):
     searched: NotRequired[str]
     namespace: NotRequired[str]
     coverage: NotRequired[Optional["Coverage"]]
+    applied: NotRequired[list["Applied"]]
     unchanged: NotRequired[bool]
     memory_id: NotRequired[str]
     value: NotRequired[Union[dict[str, Any], list[Any], str, int, float, bool, None]]
@@ -37836,6 +37900,26 @@ class MemoryDeleteOutput(TypedDict, total=False):
     dependents_downgraded: NotRequired[int]
 
 
+class MemoryDeleteUnreadableInput(TypedDict, total=False):
+    "Delete a memory that reads for nobody, by its id, without reading its content."
+
+    org: Required[str]
+    namespace: Required[str]
+    memory_id: Required[str]
+
+
+class MemoryDeleteUnreadableBody(TypedDict, total=False):
+    "Delete a memory that reads for nobody, by its id, without reading its content."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    memory_id: Required[str]
+
+
+class MemoryDeleteUnreadableOutput(TypedDict, total=False):
+    deleted: Required[bool]
+
+
 class MemoryDeleteVersionInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
@@ -38124,6 +38208,7 @@ class MemoryExportEvidenceOutput(TypedDict, total=False):
     next_cursor: NotRequired[str]
     held_high: NotRequired[int]
     own: NotRequired[bool]
+    applied: NotRequired[list["Applied"]]
 
 
 class EvidenceChunk(TypedDict, total=False):
@@ -39066,6 +39151,8 @@ class MemoryImportOutput(TypedDict, total=False):
     valid_to_written: NotRequired[Optional[int]]
     skipped_protected: NotRequired[list[str]]
     labels_applied: NotRequired[int]
+    chunked: NotRequired[int]
+    clipped: NotRequired[int]
 
 
 class MemoryImportTotals(TypedDict, total=False):
@@ -39589,6 +39676,7 @@ class MemoryKeysBody(TypedDict, total=False):
 class MemoryKeysOutput(TypedDict, total=False):
     keys: Required[list["MemoryKeyRef"]]
     truncated: NotRequired[bool]
+    applied: NotRequired[list["Applied"]]
 
 
 class MemoryKeyRef(TypedDict, total=False):
@@ -41589,6 +41677,7 @@ class MemorySearchOutput(TypedDict, total=False):
     private_results: NotRequired[list["MemorySearchHit"]]
     searched: NotRequired[str]
     coverage: NotRequired[Optional["Coverage"]]
+    applied: NotRequired[list["Applied"]]
     code_note: NotRequired[str]
     reader_block: NotRequired[str]
     reader_instructions: NotRequired[str]

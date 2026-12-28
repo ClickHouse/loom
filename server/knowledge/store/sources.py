@@ -103,6 +103,7 @@ from server.knowledge.domain.source_links import MAX_SLACK_TEAMS
 from server.knowledge.domain.sources import (
     DISCOVER_ORG_WIDE,
     DOCUMENT_MAPS,
+    DUPLICATE_REASON,
     GROUP_EVIDENCE,
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
@@ -119,6 +120,7 @@ from server.knowledge.domain.sources import (
     SYNC_STATE_CONSUMER,
     SYNC_STATE_COPY,
     SYNC_WORKER_ACTOR,
+    TENANT_KEY,
     KnowledgeSource,
     MappedSource,
     WorkerSourceHistory,
@@ -138,6 +140,7 @@ from server.knowledge.domain.sources import (
     stored_config,
     stored_items,
     stored_reads_as,
+    text_option,
     worker_source_marker,
 )
 from server.knowledge.domain.unfurl import Sections
@@ -485,6 +488,8 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         reads_as=mapping or {},
         reads_as_unread=mapping is None,
         recheck_after_s=recheck_after(native),
+        tenant_key=text_option(native, TENANT_KEY),
+        duplicate_reason=text_option(native, DUPLICATE_REASON),
         # A native row's alone: a worker row keeps its pause in its registration bytes.
         paused=paused_option(native),
         # Only a source assigned to a worker runs identity turns, so only its row sets them.
@@ -888,6 +893,31 @@ async def active_sources_of(
     return [_source(r) for r in rows]
 
 
+async def shared_sources_of(
+    org: str, kinds: Sequence[str], *, ch: _CHClient | None = None
+) -> list[KnowledgeSource]:
+    """The org's active sources of a kind in `kinds` (by `_source`'s merged kind) that hold
+    their own credential, by namespace and name: the registrations an upstream tenant may
+    hold (`source_covering.central`). One statement over the table key's `org` prefix."""
+    if not kinds:
+        return []
+    if pg.enabled():
+        found = await pg_sources.rows(
+            "org = $1 AND active AND credential_mode = 'shared' "
+            f"AND {MERGED_KIND} = ANY($2::text[])",
+            org,
+            list(kinds),
+        )
+    else:
+        found = await (ch or _default_client()).query_all(
+            f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE org = {{org:String}} AND active "
+            f"AND credential_mode = 'shared' AND {MERGED_KIND} IN {{kinds:Array(String)}} "
+            "ORDER BY namespace, name",
+            params={"org": org, "kinds": list(kinds)},
+        )
+    return [src for r in found if (src := _source(r)).kind in kinds]
+
+
 async def pending_delete_sources(*, ch: _CHClient | None = None) -> list[KnowledgeSource]:
     """Removed sources whose documents an admin asked to retire."""
     if pg.enabled():
@@ -1269,6 +1299,8 @@ def _raw_columns(src: KnowledgeSource) -> dict[str, str]:
             **({"rate_budget": src.rate_budget} if src.rate_budget else {}),
             **({READS_AS: src.reads_as} if src.reads_as else {}),
             **({RECHECK_AFTER_S: src.recheck_after_s} if src.recheck_after_s else {}),
+            **({TENANT_KEY: src.tenant_key} if src.tenant_key else {}),
+            **({DUPLICATE_REASON: src.duplicate_reason} if src.duplicate_reason else {}),
         }
     if src.discover_org_wide:
         stored[DISCOVER_ORG_WIDE] = True

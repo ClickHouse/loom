@@ -12,11 +12,12 @@ Readiness is green while every required prerequisite holds:
 - `sinks_checked`: each store of the sink census checks a request's mirror mark before it
   writes (`per_item_sinks.SINKS`). The census test holds that each does; at run time the
   check finds each listed function in this build.
-- `sessions_checked`: each assistant store of the session census checks the mark
-  (`per_item_sinks.SESSIONS`), held and found the same way, and each op that stores a
-  conversation's turns is session content (`per_item_sinks.SESSION_OPS`), which a client
-  stops sending once it saw a mirrored answer: a turn carries no write label yet, so the
-  client's session rule alone keeps it from the conversation's other readers.
+- `sessions_checked`: each store of the session census checks the mark
+  (`per_item_sinks.SESSIONS`), held and found the same way: an assistant's stores, and a
+  conversation's turns, each stored with the per-item outcome of its reads, so a turn drawn
+  from a per-item read reaches none of the conversation's other readers. Each other op that
+  stores a session's content is session content (`per_item_sinks.SESSION_OPS`), which a
+  client stops sending once it saw a mirrored answer.
 - `write_attribution`: every live replica records per-item reads and attributes the writes
   drawn from them (`labels.per_item_ready`).
 - `fleet_mark`: every live replica runs the per-item migration
@@ -340,9 +341,9 @@ register(
 )
 register(
     "sessions_checked",
-    "each assistant store in this build's session census checks the mirror mark, and each "
-    "op that stores a conversation's turns is session content, which a client stops "
-    "sending once it saw a mirrored answer",
+    "each store in this build's session census checks the mirror mark, a conversation's "
+    "turns among them, and each other op that stores a session's content is session "
+    "content, which a client stops sending once it saw a mirrored answer",
     _sessions_checked,
 )
 register(

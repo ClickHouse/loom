@@ -1203,7 +1203,8 @@ describe("TermDialog", () => {
     });
 
     // Fails if the org's follow, which reaches every namespace following the term, is sent
-    // without its dry run's reach confirmed, or after a Cancel; if nothing says "Checking
+    // without its dry run's reach confirmed, or after a Cancel; if its one confirm leaves out
+    // what the follow clears, which the namespace's confirm says; if nothing says "Checking
     // reach…" while the dry run runs; or if Follow the seed is disabled meanwhile, which
     // drops the focus from it in a browser.
     it("follows the seed at the org scope once the dry run's reach is confirmed", async () => {
@@ -1226,8 +1227,12 @@ describe("TermDialog", () => {
       await act(async () => dryRun(answer));
       await waitFor(() => expect(confirmAction).toHaveBeenCalledTimes(1));
       expect(screen.getByRole("status")).toBeEmptyDOMElement();
-      expect(vi.mocked(confirmAction).mock.calls[0][0]).toMatchObject({
+      expect(vi.mocked(confirmAction).mock.calls[0][0]).toEqual({
         title: "Follow the seed's fixes for 14 namespaces?",
+        message:
+          "The inverse, direction, authority, endpoint types, attributes and aliases set for fixes here are " +
+          "cleared, and the seed relation's fields apply again. Memory-facts use does not change.\n" +
+          "No namespace keeps a copy of it, hides it or holds one of its spellings.",
         confirmLabel: "Follow the seed",
       });
       expect(vi.mocked(setInherited).mock.calls.map((c) => c[3])).toEqual([{ dryRun: true }]);
@@ -1319,6 +1324,28 @@ describe("TermDialog", () => {
       const saveButton = screen.getByRole("button", { name: "Save" });
       if (said) expect(saveButton).toHaveAttribute("aria-disabled", "true");
       else expect(saveButton).not.toHaveAttribute("aria-disabled");
+    });
+
+    // Fails if the name check tells its two holders apart by object identity: a relation the
+    // spelling check finds, which only an edit of it frees, is offered a hide when the folded
+    // check answers the same object.
+    it("names no hide for a relation's spelling that the folded check also finds", async () => {
+      const seedReferences = term("relation_verb", "references", {
+        ...RELATION_DEFAULTS,
+        origin: "seed",
+        inverse: "referenced_by",
+        aliases: ["related_to"],
+      });
+      vi.mocked(listOntologyNames).mockResolvedValue([seedReferences]);
+      open(null, [seedReferences]);
+      await choose("Kind", "Relation");
+      await userEvent.type(screen.getByLabelText("Name"), "related_to");
+      await userEvent.type(screen.getByLabelText("Inverse"), "relates_from");
+      await waitFor(() => expect(listOntologyNames).toHaveBeenCalledWith(scope, ["related_to"], expect.anything()));
+      await act(() => new Promise((r) => setTimeout(r, 50)));
+      expect(screen.getByRole("button", { name: "Save" })).toHaveAccessibleDescription(
+        "Change the name, or open references.",
+      );
     });
 
     // Fails if a new relation may take the spelling of a seed relation hidden here or at the
@@ -1721,7 +1748,7 @@ describe("TermDialog", () => {
 
     // Fails if the refusal of a save that drops a copy of a seed relation the org hides, which
     // the line asks too, is said in the server's words, which name wire ops a dashboard user
-    // cannot act on, or not said before Save.
+    // cannot act on, or as a line that failed to render, or not said before Save.
     it("says in its own words that the line and a save drop the copy the org's hide leaves applying", async () => {
       const dropped = refused({ reason: "not_inherited", field: "name" });
       const words =
@@ -1742,7 +1769,8 @@ describe("TermDialog", () => {
       });
       const inverse = screen.getByLabelText("Inverse");
       fireEvent.change(inverse, { target: { value: "blocked_by" } });
-      expect(await screen.findByText(`Couldn't render the preview: ${words}`, {}, PAST_WAIT)).toBeInTheDocument();
+      expect(await screen.findByText(words, {}, PAST_WAIT)).toBeInTheDocument();
+      expect(screen.queryByText(/^Couldn't render the preview/)).toBeNull();
       expect(screen.getByRole("button", { name: "Save" })).toHaveAccessibleDescription("");
       await save();
       expect(await screen.findByRole("alert")).toHaveTextContent(words);

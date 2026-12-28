@@ -245,7 +245,7 @@ class _Parts:
         if self.fail:
             raise RuntimeError("system.parts unread")
         if sql == budget.MAX_PARTS:
-            return {"own": self.limit, "server": 100_000}
+            return {"engine": "MergeTree", "own": self.limit, "plain": 100_000}
         return {"parts": sum(self.parts.values())}
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:

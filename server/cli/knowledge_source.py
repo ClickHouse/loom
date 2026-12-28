@@ -490,7 +490,22 @@ def _register_add(ssub: Any) -> None:
     _kind_option(p_add)
     _rating(p_add)
     _tiering(p_add)
+    _duplicate_reason(p_add, "; a source with a shared credential only")
     p_add.set_defaults(func=_cmd_add)
+
+
+def _duplicate_reason(p: argparse.ArgumentParser, tail: str) -> None:
+    """`--duplicate-reason` of `add` and `update`, its help ending with `tail`."""
+    # Loaded with the parser tree already: no start of `loom` loads more for it.
+    from server.knowledge.domain.sources import DUPLICATE_REASON_CHARS
+
+    p.add_argument(
+        "--duplicate-reason",
+        default=None,
+        metavar="TEXT",
+        help="Why the source is kept beside another registration of the same upstream, at "
+        f"most {DUPLICATE_REASON_CHARS} characters, shown by inspect{tail}",
+    )
 
 
 # The tiers `--tier` takes; `update` takes `inherit` too, which sends ''.
@@ -803,6 +818,7 @@ def _register_update(ssub: Any) -> None:
     )
     _tiering(p_update, update=True)
     _unfurling(p_update)
+    _duplicate_reason(p_update, "; '' clears it. A namespace admin's, given alone.")
     p_update.set_defaults(func=_cmd_update)
 
 
@@ -3071,6 +3087,8 @@ def _add_body(args: argparse.Namespace) -> dict[str, Any] | None:
         if profile is None:
             return None
         body["profile"] = profile
+    if args.duplicate_reason is not None:
+        body["duplicate_reason"] = args.duplicate_reason
     return body | _tier_body(args)
 
 
@@ -3357,6 +3375,8 @@ def _replayed_flags(
     for rule in args.rule_json:
         flags += option("--rule-json", rule)
     flags += _rate_flags(args) + _tier_flags(args)
+    if args.duplicate_reason is not None:
+        flags += option("--duplicate-reason", args.duplicate_reason)
     if args.profile_file is not None:
         flags += option("--profile-file", _replayed_path(args.profile_file))
     days = out.get("backfill_days")
@@ -3514,7 +3534,7 @@ class _AppliedCheck:
         # Flushed: a script reads standard output whole before the line on standard error.
         print(json.dumps(out, indent=2, sort_keys=True), flush=True)
         self.missed = unapplied(out, _asked(self.body))
-        for line in [*self._unapplied_lines(), *_projection_lines(out)]:
+        for line in [*self._unapplied_lines(), *_warning_lines(out), *_projection_lines(out)]:
             print(line, file=sys.stderr)
 
     def _unapplied_lines(self) -> list[str]:
@@ -3530,6 +3550,25 @@ class _AppliedCheck:
     def exit_code(self, code: int) -> int:
         """1 for an answer that left a sent field unapplied, else `code`."""
         return 1 if code == 0 and self.missed else code
+
+
+_DUPLICATE_HINT = (
+    'Give --duplicate-reason "<why>" with the add, or with update (a namespace admin), to '
+    "record why both registrations are kept."
+)
+
+
+def _warning_lines(out: Mapping[str, Any]) -> list[str]:
+    """An add's warnings, a `WARNING <code>:` line each, then `_DUPLICATE_HINT` after an
+    `already_registered` one; none from an answer without them, an older server's."""
+    warnings = [w for w in out.get("warnings") or () if isinstance(w, dict)]
+    lines = [
+        f"WARNING {_one_line(str(w.get('code') or ''))}: {_one_line(str(w.get('message') or ''))}"
+        for w in warnings
+    ]
+    if any(w.get("code") == "already_registered" for w in warnings):
+        lines.append(_DUPLICATE_HINT)
+    return lines
 
 
 # What an answer's `copies` word says of a source's stored copies: a worker source's
@@ -3945,6 +3984,7 @@ _UPDATE_CHANGES = (
     "config",
     "participants_notified",
     "recheck_after_s",
+    "duplicate_reason",
     "tier",
     "tier_override_reason",
     *_RATE_OPTIONS,
@@ -4287,13 +4327,15 @@ def _unfurl_update(args: argparse.Namespace) -> int:
     return check.exit_code(_call(args, "knowledge.source.update", body, show=check, whole=True))
 
 
-def _recheck_update(args: argparse.Namespace) -> int:
-    """`update --recheck-after-s`: the flag alone, as the server takes it."""
-    others = [d for d in _UPDATE_CHANGES if d != "recheck_after_s"]
+def _alone_update(args: argparse.Namespace, field: str) -> int:
+    """`update --<field>` (`--recheck-after-s`, `--duplicate-reason`): the flag alone, as
+    the server takes it."""
+    others = [d for d in _UPDATE_CHANGES if d != field]
     if args.paused is not None or any(getattr(args, d) not in (None, []) for d in others):
-        print("--recheck-after-s is given alone, with no other change", file=sys.stderr)
+        flag = "--" + field.replace("_", "-")
+        print(f"{flag} is given alone, with no other change", file=sys.stderr)
         return 2
-    body: dict[str, Any] = {"name": args.name, "recheck_after_s": args.recheck_after_s}
+    body: dict[str, Any] = {"name": args.name, field: getattr(args, field)}
     check = _AppliedCheck(body)
     return check.exit_code(_call(args, "knowledge.source.update", body, show=check, whole=True))
 
@@ -4329,7 +4371,9 @@ def _cmd_update(args: argparse.Namespace) -> int:
     if args.tier is not None or args.tier_override_reason is not None:
         return _tier_update(args)
     if args.recheck_after_s is not None:
-        return _recheck_update(args)
+        return _alone_update(args, "recheck_after_s")
+    if args.duplicate_reason is not None:
+        return _alone_update(args, "duplicate_reason")
     if any(getattr(args, d) not in (None, []) for d in _UNFURL_OPTIONS):
         return _unfurl_update(args)
     if any(getattr(args, d) not in (None, []) for d in _RATE_OPTIONS):

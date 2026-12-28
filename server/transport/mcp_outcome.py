@@ -424,20 +424,19 @@ def reply_adds(call: _AdmittedCall) -> Callable[[dict[str, Any]], dict[str, Any]
     """What an MCP reply to `call` adds to an answer from the request before it sends it,
     for a handler that fits its own answer (`ReplyBudget.sent_adds`), as `gates.handled`
     and `_success_response` add it: the `include_per_item` entry of a read the request
-    counted by then (`gates._with_per_item_entry`), the audience echoed (`gates.echoed`),
-    the keys the op does not read (`ignored_block`), the request's `degraded` notes taken
-    by then, each continuation as the connection's listing names it (`render_nexts`) and
-    the notes on the request (`_with_request_notes`). Not the mentor's hint, which follows
-    from the answer: the room such a handler leaves holds it. The unknown keys are worked
-    out once, on the first answer measured."""
+    counted by then, for an op whose answer carries it (`gates._with_per_item_entry`), the
+    audience echoed (`gates.echoed`), the keys the op does not read (`ignored_block`), the
+    request's `degraded` notes taken by then, each continuation as the connection's
+    listing names it (`render_nexts`) and the notes on the request (`_with_request_notes`).
+    Not the mentor's hint, which follows from the answer: the room such a handler leaves
+    holds it. The unknown keys are worked out once, on the first answer measured."""
     from server.transport import gates
 
     unknown = cache(lambda: ignored_block(call.op, call.arguments))
     places = continuation_places(call.op.name)
-    applies = "applied" in call.op.output_model.model_fields
 
     def added(answer: dict[str, Any]) -> dict[str, Any]:
-        out = gates._with_per_item_entry(answer) if applies else answer
+        out = gates._with_per_item_entry(answer)
         out = degradations.on_response(attach(gates.echoed(call.op, out), unknown()))
         noted = _with_request_notes(render_nexts(out, places, call.listing), call)
         return cast("dict[str, Any]", noted)  # each step keeps a dict a dict

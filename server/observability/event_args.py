@@ -658,6 +658,13 @@ def _clip(text: str, limit: int = _MAX_IDENT_CHARS) -> str:
     return text[: limit - 1] + "…"
 
 
+def stored_identifier(text: str) -> str:
+    """`text` as a row's `args` keep an identifier: whole up to `_MAX_IDENT_CHARS`
+    characters, cut there with an ellipsis past them. An org's name can be longer, so a
+    reader that looks for a name it holds in a stored identifier looks for this form."""
+    return _clip(text)
+
+
 def _identifier(value: Any) -> str | None:
     """Render an identifier-class value. Scalars verbatim, short lists joined,
     anything else is not an identifier and is skipped."""
@@ -1741,6 +1748,7 @@ _PRIVATE = "the caller's private notes, which a row the team reads never counts"
 # The lists of a memory search's and of a knowledge search's answer beside their hits,
 # which a sectioned search's memory and knowledge sections hold too.
 _MEMORY_SEARCH_NOTES = {
+    "applied": _APPLIED,
     "namespaces_searched": "the namespaces in the search's scope",
     "namespaces_skipped": "the namespaces the search left unread",
     "degraded": _DEGRADED,
@@ -2192,5 +2200,6 @@ __all__ = [
     "read_args",
     "request_work_columns",
     "request_work_stage_columns",
+    "stored_identifier",
     "withholds_text",
 ]

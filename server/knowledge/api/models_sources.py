@@ -4,7 +4,7 @@ output carries a credential."""
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Final, Literal
 from uuid import UUID
 
 from pydantic import (
@@ -92,6 +92,7 @@ from server.knowledge.domain.source_profile import RuleChanges, SourceProfile
 from server.knowledge.domain.source_rules import MAX_RULE_CHANGES, NOTE_CHARS
 from server.knowledge.domain.source_worker_schedule import FAILED_REASONS
 from server.knowledge.domain.sources import (
+    DUPLICATE_REASON_CHARS,
     IDENTITY_KIND_PATTERN,
     LINEAR_DATA_SETS,
     LINEAR_DEFAULT_INCLUDE,
@@ -3574,6 +3575,17 @@ class KnowledgeSourceMiningOptions(ClosedModel):
         return self.model_dump(exclude={"reset"}, exclude_none=True)
 
 
+_DUPLICATE_REASON = (
+    "Why the source is kept beside another registration of the same upstream (a second "
+    f"permission path, a segment of its readers), at most {DUPLICATE_REASON_CHARS} "
+    "characters, shown by inspect"
+)
+# A reason as sent, stripped before its length is checked, so blanks are never stored.
+_Reason = Annotated[
+    str, StringConstraints(strip_whitespace=True, max_length=DUPLICATE_REASON_CHARS)
+]
+
+
 class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
     """Register a document source on a namespace, read with a shared credential, the
     caller's connected account, or a delegated Workspace crawl. It names a kind and what
@@ -3774,7 +3786,58 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
     tier_override_reason: str | None = Field(
         None, min_length=1, max_length=REASON_CHARS, description=_TIER_OVERRIDE_REASON
     )
+    duplicate_reason: _Reason | None = Field(
+        None,
+        min_length=1,
+        description=_DUPLICATE_REASON + ". Shared credential only; default none.",
+    )
     dry_run: bool = Field(False, description="Probe and write nothing.")
+
+
+# The code of the warning an add answers when an active registration of its source's
+# upstream tenant exists anywhere in the org.
+ALREADY_REGISTERED: Final = "already_registered"
+
+
+class KnowledgeSourceRegistration(BaseModel):
+    """Another active registration of a source's upstream tenant, in a namespace the
+    caller reads."""
+
+    namespace: str
+    name: str
+
+
+class KnowledgeSourceWarning(BaseModel):
+    """Something the add stored the source despite."""
+
+    code: Literal["already_registered"] = Field(
+        description="already_registered: an active registration of the same upstream "
+        "tenant exists in the org, under this credential or another."
+    )
+    message: str = Field(
+        description="What the warning says, naming no namespace the caller does not read."
+    )
+    registrations: list[KnowledgeSourceRegistration] = Field(
+        default_factory=list,
+        description="The other registrations in namespaces the caller reads.",
+    )
+    hidden: int = Field(
+        0,
+        description="The other registrations in namespaces the caller does not read, "
+        "counted and never named.",
+    )
+
+
+class KnowledgeSourceOverlap(BaseModel):
+    """The items a source and another registration of its upstream tenant both hold, as
+    the source's last pass counted them."""
+
+    # The other registration's namespace and name; both '' for one in a namespace the
+    # caller does not read, shown as "another registration (an org admin can see where)".
+    namespace: str = ""
+    name: str = ""
+    # The item addresses both hold copies of.
+    items: int = 0
 
 
 class KnowledgeSourceAddOutput(AudienceEcho):
@@ -3846,6 +3909,12 @@ class KnowledgeSourceAddOutput(AudienceEcho):
         default="",
         description="What the source's documents are mined as (meeting, chat, email, issue or "
         "document); '' for a source whose documents are never mined.",
+    )
+    warnings: list[KnowledgeSourceWarning] = Field(
+        default_factory=list,
+        description="What the add stored the source despite, a dry run's included: "
+        "already_registered when an active registration of the same upstream tenant "
+        "exists in the org. [] for none.",
     )
 
 
@@ -4278,6 +4347,12 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
         "list was read past which it is rechecked live before it is served, and withheld "
         "when the source gives no answer; at most LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS. "
         "0 turns it off; null leaves it as stored.",
+    )
+    duplicate_reason: _Reason | None = Field(
+        None,
+        description="Namespace admins only, sent with no other change, on a source holding "
+        f"its own credential: {_DUPLICATE_REASON[0].lower()}{_DUPLICATE_REASON[1:]}. '' clears "
+        "it; null leaves it as stored.",
     )
     mailboxes: list[str] | None = Field(
         None,
@@ -4788,6 +4863,21 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     documents: list[KnowledgeSourceDocument] = Field(default_factory=list)
     # Who reads the source's copies; None from a build that does not state it.
     access_rule: KnowledgeSourceAccessRule | None = None
+    # Of a connected page store or tracker source, to its owner whose standing holds: the
+    # items its last complete pass did not store because a central copy of the same
+    # upstream holds them and admits the owner, who reads them there. None before such a
+    # pass counted them, to anyone else and for any other source.
+    covered: int | None = None
+    # To a caller shown the source's details: the items it and each other registration of
+    # its upstream tenant both hold, as its last pass counted them, the most first; a
+    # registration in a namespace the caller does not read is shown unnamed. A count of
+    # copies read per item, a shared source's own or the other registration's, goes only
+    # to a platform admin. None before a pass counted them, to anyone else, and for a
+    # source whose tenant is unknown.
+    overlaps: list[KnowledgeSourceOverlap] | None = None
+    # To a caller shown the source's details: why an administrator keeps it beside another
+    # registration of its upstream; '' none.
+    duplicate_reason: str = ""
     # Whether the read check holds a current listing of the provider's permissions
     # (`fresh`, `stale` or `unknown`), to a connected source's owner and, for a source no
     # person owns, the namespace's administrators; '' to anyone else. `stale`: it holds

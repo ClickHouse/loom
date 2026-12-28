@@ -34,7 +34,9 @@ rows of the revisions only they hold (`taken_revisions`), and last their rows of
 
 A publication request (`loom.publication_requests`) names the shadow of the row it asks
 about, its person and the people it asks: it goes with the shadow's namespace, and with any
-of the people it names, through the same steps.
+of the people it names, through the same steps. The record of a shadow's label sets whose
+items left Loom (`loom.label_items_gone`) holds ids alone and goes with the shadow's
+namespace.
 """
 
 from __future__ import annotations
@@ -61,6 +63,7 @@ LABEL_REMOVALS: Final = "loom.label_removals"
 LABEL_ITEM_SETS: Final = "loom.label_item_sets"
 LABEL_SETTINGS: Final = "loom.namespace_label_settings"
 PUBLICATION_REQUESTS: Final = "loom.publication_requests"
+LABEL_ITEMS_GONE: Final = "loom.label_items_gone"
 # A publication request naming one of the user's lower-cased spellings as a holder, or as
 # its person: one statement per column, each through its own index (`holders_bloom`, the
 # org's rows for the requester), since a skip index prunes no OR across columns.
@@ -86,12 +89,14 @@ async def delete_label_state_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
     """The namespaces' removal entries, their label sets, the publication requests of
-    their shadows' rows, then the items of their mirrors. The rows deleted."""
+    their shadows' rows and the record of their shadows' sets whose items left, then the
+    items of their mirrors. The rows deleted."""
     n = 0
     for table, where in (
         (LABEL_REMOVALS, NS_EQ),
         (LABEL_SETS, NS_EQ),
         (PUBLICATION_REQUESTS, NS_EQ),
+        (LABEL_ITEMS_GONE, NS_EQ),
         (LABEL_ITEM_SETS, MIRROR_NS_EQ),
     ):
         n += await delete_scoped(table, org=org, scope_where=where, params={"ns": namespace}, ch=ch)
