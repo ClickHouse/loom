@@ -209,6 +209,7 @@ async def test_an_erasure_no_server_took_ends_refused(
 
     monkeypatch.setattr(load.client, "call", call)
     monkeypatch.setattr(workload, "RESEND_S", 0.0)
+    monkeypatch.setattr(workload, "TAKEN_S", 0.0)
     with idle_time(asyncio.get_running_loop(), ManualClock()):
         e = await load.erase("user_id", "fg-a", "u-1")
         with pytest.raises(RuntimeError, match=answer.code):
@@ -221,70 +222,42 @@ async def test_an_erasure_no_server_took_ends_refused(
 
 
 @pytest.mark.parametrize(
-    ("unsent", "row", "sends", "state"),
-    [(True, False, 2, "completed"), (False, True, 1, "completed"), (False, False, 1, "refused")],
+    ("unsent", "row_after", "lists", "sends"),
+    # Never sent; the saga's row late; and none, as for a server killed before it wrote one.
+    [(True, math.inf, 1, 2), (False, 6.0, 3, 1), (False, math.inf, 5, 2)],
 )
 async def test_an_erasure_request_with_no_answer(
     unsent: bool,
-    row: bool,
+    row_after: float,
+    lists: int,
     sends: int,
-    state: str,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """A request no connection carried is sent again. One that may have arrived is not: its
-    saga is followed once erasure.list names it, and one it never names is refused, so
-    nothing waits for its end."""
+    """A request no connection carried is sent again at once. One that may have arrived has
+    LOST_S to show its saga's row, and is followed if it does."""
     load = Workload(7, {"A": "http://a"}, tmp_path)
+    clock = ManualClock()
+    monkeypatch.setattr(time, "monotonic", clock.monotonic)
+    started = clock.monotonic()
     asked: list[str] = []
 
     async def call(_url: str, op: str, _body: Any, **_: Any) -> Answer:
         asked.append(op)
         done = {"erasure_id": "e-1", "status": "completed"}
         if op == "erasure.list":
+            row = clock.monotonic() >= started + row_after
             return Answer(200, {"results": [{**done, "reference": "fg-1"}] if row else []})
         if op == "erasure.request" and asked.count(op) == 1:
             return Answer(0, None, "CONNECTION", unknown=True, error="gone", unsent=unsent)
         return Answer(200, done)
 
     monkeypatch.setattr(load.client, "call", call)
-    monkeypatch.setattr(workload, "RESEND_S", 10.0)
-    with idle_time(asyncio.get_running_loop(), ManualClock()):
-        e = await load.erase("user_id", "fg-a", "u-1")
-    await load.client.close()
-    assert (asked.count("erasure.request"), e.state) == (sends, state)
-    assert ("gone" in e.failure_reason) == (state == "refused")
-
-
-async def test_an_answer_lost_after_refusals_waits_its_own_time_for_the_row(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """The list missed the row while the server refused the request, which says nothing of
-    the send that may have reached it."""
-    load = Workload(7, {"A": "http://a"}, tmp_path)
-    clock = ManualClock()
-    monkeypatch.setattr(time, "monotonic", clock.monotonic)
-    lost_at = 0.0
-
-    async def call(_url: str, op: str, _body: Any, **_: Any) -> Answer:
-        nonlocal lost_at
-        done = {"erasure_id": "e-1", "status": "completed"}
-        if op == "erasure.list":
-            late = lost_at and clock.monotonic() > lost_at + workload.RESEND_S / 2
-            return Answer(200, {"results": [{**done, "reference": "fg-1"}] if late else []})
-        if op == "erasure.request":
-            if clock.monotonic() < started + workload.RESEND_S - 3:
-                return Answer(503, None, "OVERLOADED")
-            lost_at = clock.monotonic()
-            return Answer(0, None, "CONNECTION", unknown=True)
-        return Answer(200, done)
-
-    monkeypatch.setattr(load.client, "call", call)
-    started = clock.monotonic()
     with idle_time(asyncio.get_running_loop(), clock):
         e = await load.erase("user_id", "fg-a", "u-1")
     await load.client.close()
-    assert lost_at and e.state == "completed"
+    assert (asked.count("erasure.list"), asked.count("erasure.request")) == (lists, sends)
+    assert e.state == "completed"
 
 
 async def test_the_orgs_send_their_requests_in_turn(

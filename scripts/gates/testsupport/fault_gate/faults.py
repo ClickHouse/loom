@@ -151,7 +151,7 @@ class Runner:
 
     async def until_sagas_registered(self) -> None:
         """Each erasure this phase sent has its saga row, so a kill now cuts a saga, not a
-        request the client never sends again; the oracle reports one refused. Their
+        request that no server registered; the oracle reports one refused. Their
         states at the kill go in the report."""
         end = time.monotonic() + 180
         while True:

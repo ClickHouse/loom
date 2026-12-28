@@ -160,8 +160,9 @@ class Phase:
 
 
 def _burst(at_s: float, server: str = "A") -> Step:
-    # Writes in flight for the kill in the next step to cut: the writers' own rate leaves
-    # about none. `server` reaches the store the step kills.
+    # Writes in flight for the kill in the next step: the writers' own rate leaves about
+    # none. It cuts them where `server` writes to the store it kills; on ClickHouse-only no
+    # server writes to replica 2, and they leave parts it has yet to copy.
     return Step("bulk_burst", at_s, args={"calls": 4, "entries": 10, "server": server})
 
 
