@@ -1741,12 +1741,14 @@ async def test_a_forward_reads_a_holders_unexpected_failure_as_an_outcome_unknow
     _through(monkeypatch, _as_holder(holder))
     with pytest.raises(cw.OutcomeUnknown):
         await writer_client.forward(HOLDER_ADDRESS, "acme", "team", 0, [_write()], sync=True)
-    line = "the writer listener could not answer a forward: KeyError: 'a driver failed'"
-    assert line in caplog.text
-    # With its traceback: no other log of either process has one.
+    # At ERROR with its traceback, as the transport logs a local write's bug: no other log
+    # of either process has one.
     [record] = _listener_records(caplog)
+    line = "the writer listener could not answer a forward: org=acme ns=team bucket=0"
+    assert record.levelno == logging.ERROR and record.getMessage() == line
     assert record.exc_info is not None and record.exc_info[1] is error
     assert "Traceback (most recent call last)" in caplog.text and ", in broken" in caplog.text
+    assert "KeyError: 'a driver failed'" in caplog.text
     # A plain-text server error, which no listener answer is, reads the same.
     _through(monkeypatch, handler=lambda _r: httpx.Response(500, text="Internal Server Error"))
     with pytest.raises(cw.OutcomeUnknown):
@@ -2726,7 +2728,9 @@ def _no_model(_m: pytest.MonkeyPatch, _f: _Fakes, b: cw.Bucket) -> list[Entry]:
     return [_write()]
 
 
-# A failure before the batch's log that a retry would meet again: a refusal, or a bug.
+# A failure before the batch's log that is neither a store failure nor one of the writer's
+# own answers, which a retry would meet again: new groups past the bucket's indexes, a
+# stored key that does not open, a missing directory row or model, or another bug.
 _NOT_A_STORE = pytest.mark.parametrize(
     ("cause", "error"),
     [
@@ -2766,9 +2770,9 @@ async def test_a_store_failure_before_the_batch_log_on_the_holder_answers_its_se
 ) -> None:
     """Through the listener, a start or a batch whose store fails before the batch's log
     answers 503 writer_starting, never a server error the sender would read as an outcome
-    it cannot know: nothing of the write was sent. A refusal or a bug there answers
-    outcome_unknown
-    (test_a_refusal_or_bug_before_the_batch_log_on_the_holder_answers_outcome_unknown)."""
+    it cannot know: nothing of the write was sent. An unexpected failure there answers
+    outcome_unknown:
+    test_an_unexpected_failure_before_the_batch_log_on_the_holder_answers_outcome_unknown."""
     monkeypatch.setattr(settings, "content_writer_secret", "s3cret")
     _starts(monkeypatch, fakes)
     _fail_once(monkeypatch, shard_writes, step, BackendTimeoutError("the read timed out"))
@@ -2785,17 +2789,18 @@ async def test_a_store_failure_before_the_batch_log_on_the_holder_answers_its_se
 
 
 @_NOT_A_STORE
-async def test_a_refusal_or_bug_before_the_batch_log_on_the_holder_answers_outcome_unknown(
+async def test_an_unexpected_failure_before_the_batch_log_on_the_holder_answers_outcome_unknown(
     fakes: _Fakes,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     cause: Callable[[pytest.MonkeyPatch, _Fakes, cw.Bucket], list[Entry]],
     error: type[Exception],
 ) -> None:
-    """Through the listener, a refusal or a bug before the batch's log answers a server
-    error, which the sender reads as outcome_unknown though nothing was sent: the answer
-    does not say how far the holder's writer got, and a retry would meet the same failure.
-    The holder logs the error with its traceback."""
+    """Through the listener, a failure before the batch's log that is neither a store
+    failure nor one of the writer's own answers (`_NOT_A_STORE`) answers a server error,
+    which the sender reads as outcome_unknown though nothing was sent: the answer does not
+    say how far the holder's writer got, and a retry would meet the same failure. The
+    holder logs the error at ERROR with its traceback."""
     monkeypatch.setattr(settings, "content_writer_secret", "s3cret")
     holder = cw._Writers(pod_address=HOLDER_ADDRESS)
     cw._writers, sender = holder, cw._writers
@@ -2808,6 +2813,7 @@ async def test_a_refusal_or_bug_before_the_batch_log_on_the_holder_answers_outco
     assert "batch" not in [log.kind for log in _logs(fakes)] and "segments" not in _tables(fakes)
     assert not any(" failed: " in r.getMessage() for r in caplog.records) and b.batch == 0
     [record] = _listener_records(caplog)
+    assert record.levelno == logging.ERROR
     assert record.exc_info is not None and record.exc_info[0] is error
 
 
