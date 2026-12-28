@@ -1,9 +1,9 @@
 """A commit the walk reaches late leaves the files a newer commit already wrote.
 
 The heal and the re-chunk write files at the head while the commit walk can be far behind
-it, so a walked commit writes only the files no descendant of it wrote. The history here:
-B adds f.py, g.py and h.py; C edits f.py and deletes g.py; D edits f.py again and adds
-g.py back; U is an unrelated root commit.
+it, so a walked commit writes only the files no descendant of it wrote. The history here: B
+adds f.py, g.py and h.py; C edits f.py and deletes g.py; D edits f.py again and adds g.py
+back; U is an unrelated root commit.
 """
 
 from __future__ import annotations
@@ -58,8 +58,8 @@ def _history(tmp_path: Path) -> tuple[str, dict[str, str]]:
 
 
 class _Index:
-    """The live file rows, as the commit each was written at; the writers below are the
-    only way a path's rows change, in every table."""
+    """The live file rows, as the commit each was written at; the writers below are the only
+    way a path's rows change, in every table."""
 
     def __init__(self, rows: dict[str, str]) -> None:
         self.rows = dict(rows)
@@ -197,10 +197,10 @@ def test_each_stored_commit_is_asked_of_the_mirror_once(
     assert index.writes == [("ingest", "h.py")]
 
 
-def test_a_round_it_leaves_whole_moves_the_cursor_and_is_not_timed(
+def test_a_round_it_keeps_whole_moves_the_cursor_and_is_not_timed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A left round takes a read and no write; timing it by its files would teach the pass
+    """A kept round takes a read and no write; timing it by its files would teach the pass
     clock a near-zero cost per file, and a round of real files could then start too late."""
     git_dir, c = _history(tmp_path)
     monkeypatch.setattr(settings, "code_ingest_round_files", 1)
@@ -213,4 +213,30 @@ def test_a_round_it_leaves_whole_moves_the_cursor_and_is_not_timed(
     entries = {"f.py": "M", "g.py": "D", "h.py": "M"}
     _walk(index, git_dir, c["C"], entries, on_round=on_round, clock=pace)
     assert saved == [1, 2] and pace.timed == [0, 0, 1]
+    assert index.writes == [("ingest", "h.py")]
+
+
+def test_a_mixed_round_reads_ahead_and_is_timed_by_the_files_it_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With batched reads on, a round that keeps some of its files prefetches the rows and
+    the models of the others alone, and the pass clock times it by them."""
+    from server.code.app.index.round_reads import RoundReads
+
+    git_dir, c = _history(tmp_path)
+    monkeypatch.setattr(settings, "code_ingest_round_files", 3)  # one round of all three
+    prefetched: list[list[str]] = []
+    modelled: list[list[str]] = []
+
+    async def prefetch(self: Any, sources: dict[str, bytes], denylist: Any = None) -> None:
+        prefetched.append(sorted(sources))
+
+    async def models(reads: Any, org: str, ns: str, sources: dict[str, bytes], **kw: Any) -> None:
+        modelled.append(sorted(sources))
+
+    monkeypatch.setattr(RoundReads, "prefetch", prefetch)
+    monkeypatch.setattr(pass_commit, "_prefetch_round_models", models)
+    index, pace = _Index({"f.py": c["D"], "g.py": c["D"], "h.py": c["B"]}), _Pace()
+    _walk(index, git_dir, c["C"], {"f.py": "M", "g.py": "D", "h.py": "M"}, clock=pace)
+    assert prefetched == modelled == [["h.py"]] and pace.timed == [1]
     assert index.writes == [("ingest", "h.py")]

@@ -11,6 +11,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
+from server.code.app.index.newer_content import newer_paths
 from server.code.app.index.pr_overlay import (
     HEAD_MOVED,
     NO_GIT_MIRROR,
@@ -1769,7 +1770,8 @@ class MergedDiff:
     diff_failed: str
     # the namespace's indexed head (`git_head`); '' when unread
     head: str
-    # the changed source files that differ between the merge and the rows' commit
+    # the changed source files that differ between the merge and the rows' commit, or whose
+    # rows a later commit wrote
     drifted: tuple[str, ...]
     # the `-U0` hunks since the merge of those of them whose lines can be placed
     since: dict[str, list[lines_since.Hunk]]
@@ -1791,30 +1793,38 @@ async def merged_diff(
     rows_at: str = "",
     tests: bool = False,
 ) -> MergedDiff:
-    """The merge's diff from its parent (`_merge_diff`), the indexed head, the changed
-    files that drifted between the merge and `rows_at`, the commit the index rows are at
-    (else the head), and the hunks since the merge of those it can place (`_hunks_since`).
-    The drift of a test file is read only with `tests`: the brief reads none as a subject.
-    Every read that fails or is not made on a host without the mirror (`git_dir` empty,
-    `gap` why) is noted, so what it built is not kept."""
+    """The merge's diff from its parent (`_merge_diff`), the indexed head, the changed files
+    that drifted between the merge and `rows_at`, the commit the index rows are at (else the
+    head), or whose rows a later commit wrote (`_rows_ahead`), and the hunks since the merge
+    of those it can place (`_hunks_since`). The drift of a test file is read only with
+    `tests`: the brief reads none as a subject. Every read that fails or is not made on a
+    host without the mirror (`git_dir` empty, `gap` why) is noted, so what it built is not
+    kept."""
     parent, diff, diff_failed = await _merge_diff(
         git_dir, merge_sha, parent_sha, changed=bool(changed_paths), gap=gap
     )
     head = await _indexed_head(repo, org, ns)
+    paths = [*changed_paths, *parse_diff(diff).paths]
     drifted, drift_failed = await _drift(
-        git_dir,
-        merge_sha,
-        rows_at or head,
-        [*changed_paths, *parse_diff(diff).paths],
-        path_prefixes,
-        gap,
-        tests=tests,
+        git_dir, merge_sha, rows_at or head, paths, path_prefixes, gap, tests=tests
     )
+    ahead, ahead_failed = await _rows_ahead(
+        repo, org, ns, git_dir, rows_at or head, paths, path_prefixes, tests=tests
+    )
+    placeable = tuple(p for p in drifted if p not in ahead)
     # an unread diff has no line to place
     since, since_failed = (
-        await _hunks_since(git_dir, merge_sha, rows_at or head, drifted) if diff else ({}, "")
+        await _hunks_since(git_dir, merge_sha, rows_at or head, placeable) if diff else ({}, "")
     )
-    return MergedDiff(parent, diff, diff_failed, head, drifted, since, drift_failed or since_failed)
+    return MergedDiff(
+        parent,
+        diff,
+        diff_failed,
+        head,
+        tuple(sorted({*drifted, *ahead})),
+        since,
+        drift_failed or ahead_failed or since_failed,
+    )
 
 
 async def _merge_diff(
@@ -1863,6 +1873,43 @@ def _drift_paths(paths: list[str], prefixes: tuple[str, ...], *, tests: bool = F
         for p in paths
         if p and (not prefixes or p.startswith(prefixes)) and (tests or not is_test_path(p))
     }
+
+
+async def _rows_ahead(
+    repo: Any,
+    org: str,
+    ns: str,
+    git_dir: str,
+    rows_at: str,
+    paths: list[str],
+    prefixes: tuple[str, ...],
+    *,
+    tests: bool = False,
+) -> tuple[set[str], str]:
+    """(the changed paths a drift read checks whose live file row a commit after `rows_at`
+    wrote, `newer_content.newer_paths`; the read's failure, `failure_cause`). The heal and
+    the re-chunk write a file at the branch head before the walk reaches the commits
+    between, so the rows of such a file hold lines of neither commit: it is drifted, and
+    noted so the brief built over it is not kept, and a read after the walk passes that
+    commit builds it again."""
+    from server.code.app.index import gitrepo
+
+    src = sorted(_drift_paths(paths, prefixes, tests=tests))
+    if not (src and git_dir and rows_at):
+        return set(), ""
+    try:
+        ahead = await newer_paths(
+            repo, org, ns, git_dir, rows_at, src, is_ancestor=gitrepo.is_ancestor, missing=True
+        )
+    except Exception as e:  # noqa: BLE001 — the symbols section names it; the brief is not stored
+        degradations.partial("code_index", "file_rows_unread", e)
+        logger.info("review_brief: file rows at %s not read: %s", rows_at[:12], e)
+        return set(), failure_cause("file_rows_for_paths", e)
+    if ahead:
+        degradations.partial(
+            "code_index", "file_rows_ahead", f"{len(ahead)} indexed after {rows_at[:12]}"
+        )
+    return ahead, ""
 
 
 def _no_mirror(op: str, effect: str, gap: str) -> str:

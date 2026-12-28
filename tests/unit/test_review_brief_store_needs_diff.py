@@ -19,9 +19,16 @@ from server.observability import degradations
 class _Repo:
     def __init__(self) -> None:
         self.inserted: list[tuple[str, list[Any]]] = []
+        self.rows: dict[str, str] = {}  # path -> the commit its live file row is at
+        self.rows_error: Exception | None = None
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return "head"
+
+    async def file_rows_for_paths(self, org: str, ns: str, paths: list[str]) -> Any:
+        if self.rows_error is not None:
+            raise self.rows_error
+        return {p: {"indexed_commit": self.rows[p]} for p in paths if p in self.rows}
 
     async def insert_rows(self, table: str, rows: list[Any]) -> None:
         self.inserted.append((table, rows))
@@ -37,9 +44,12 @@ def _build(
     provenance: dict[str, Any] | None = None,
     diff: str = "diff --git a/x b/x\n",
     paths_section: bool = False,
+    rows: dict[str, str] | None = None,
+    rows_error: Exception | None = None,
 ) -> tuple[_Repo, dict[str, Any], list[str]]:
-    """The repo it stored into, the payload served and the request's notes; with
-    `paths_section`, the brief's paths section is built for real."""
+    """The repo it stored into, the payload served (with the inputs' drift) and the
+    request's notes; with `paths_section`, the brief's paths section is built for real.
+    `rows` and `rows_error` are what the repo answers for the changed files' rows."""
 
     async def run(git_dir: str, *args: str) -> str:
         if not git_ok:
@@ -50,7 +60,8 @@ def _build(
         built = dict(sections or {})
         if paths_section:
             built["paths"] = rbb._paths_section(None, inp.changed_paths, inp, inp.diff, {})
-        return {"pr_number": inp.pr_number, "merge_sha": inp.merge_sha, "sections": built}
+        drift = {"drifted": list(inp.drifted), "drift_failed": inp.drift_failed}
+        return {"pr_number": inp.pr_number, "merge_sha": inp.merge_sha, "sections": built, **drift}
 
     async def author(*a: Any) -> str:
         return ""
@@ -60,6 +71,7 @@ def _build(
     monkeypatch.setattr(rbb, "_ledger_author", author)
     monkeypatch.setattr(rbb, "brief_row", lambda org, ns, payload: payload)
     repo = _Repo()
+    repo.rows, repo.rows_error = rows or {}, rows_error
 
     async def call(*a: Any, **kw: Any) -> Any:
         return None
@@ -98,6 +110,107 @@ def test_a_brief_with_its_diff_is_stored(monkeypatch: pytest.MonkeyPatch) -> Non
     [(table, _)] = repo.inserted
     assert table == "code_review_briefs" and "stored" not in payload and notes == []
     assert rb.HELD_BACK not in payload
+
+
+_LATER = "9" * 40
+
+
+@pytest.mark.parametrize(("answer", "ahead"), [(True, True), (None, True), (False, False)])
+def test_a_brief_whose_file_a_later_commit_wrote_is_served_unstored(
+    monkeypatch: pytest.MonkeyPatch, answer: bool | None, ahead: bool
+) -> None:
+    """The heal wrote the file at a commit past the one the rows are read at (`git_head`
+    here), so the merge's lines would land on code that commit does not hold: the file is
+    drifted, and the brief is noted and not kept. A commit the mirror does not hold counts
+    as later, since this host may not have fetched it yet; an earlier one does not."""
+    asked: list[tuple[str, str]] = []
+
+    async def is_ancestor(git_dir: str, ancestor: str, descendant: str) -> bool | None:
+        asked.append((ancestor, descendant))
+        return answer
+
+    monkeypatch.setattr(gitrepo, "is_ancestor", is_ancestor)
+    repo, payload, notes = _build(
+        monkeypatch, git_ok=True, changed=["src/a.cpp"], rows={"src/a.cpp": _LATER}
+    )
+    assert asked == [("head", _LATER)]
+    assert payload["drifted"] == (["src/a.cpp"] if ahead else [])
+    assert (repo.inserted == []) is ahead and (payload.get("stored") is False) is ahead
+    assert notes == (["code_index: file_rows_ahead (1 indexed after head)"] if ahead else [])
+
+
+@pytest.mark.parametrize("stored", ["head", ""], ids=["the rows' commit", "no commit"])
+def test_a_row_at_the_commit_the_rows_are_read_at_asks_the_mirror_nothing(
+    monkeypatch: pytest.MonkeyPatch, stored: str
+) -> None:
+    """The ingest's own brief reads the rows it just wrote at the merge: git counts a commit
+    as its own ancestor, so asking would hold back every brief the ingest builds. A row that
+    names no commit dates nothing, where the mirror's answer for it would count as a commit
+    it does not hold."""
+
+    async def is_ancestor(*a: Any) -> bool:
+        raise AssertionError("asked")
+
+    monkeypatch.setattr(gitrepo, "is_ancestor", is_ancestor)
+    repo, payload, notes = _build(
+        monkeypatch, git_ok=True, changed=["src/a.cpp"], rows={"src/a.cpp": stored}
+    )
+    assert [table for table, _ in repo.inserted] == ["code_review_briefs"] and notes == []
+
+
+def test_a_brief_whose_file_rows_were_not_read_names_it_and_is_served_unstored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, payload, notes = _build(
+        monkeypatch, git_ok=True, changed=["src/a.cpp"], rows_error=TimeoutError()
+    )
+    assert repo.inserted == [] and payload["stored"] is False and payload[rb.HELD_BACK]
+    assert payload["drift_failed"] == "file_rows_for_paths:TimeoutError"
+    assert notes == ["code_index: file_rows_unread (TimeoutError)"]
+
+
+def test_a_file_a_later_commit_wrote_has_no_line_placed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its change since the merge is not read: its rows hold the later commit's lines, so
+    the hunks up to the rows' commit would place the merge's lines wrongly. Another drifted
+    file is still placed."""
+    read: list[list[str]] = []
+
+    async def run(git_dir: str, *args: str) -> str:
+        if args[0] == "rev-parse":
+            return "parent\n"
+        if "--name-only" in args:
+            return "src/a.cpp\0src/b.cpp\0"
+        return "diff --git a/src/a.cpp b/src/a.cpp\n"
+
+    async def is_ancestor(git_dir: str, ancestor: str, descendant: str) -> bool:
+        return True
+
+    async def blob_ids_at(git_dir: str, commits: list[str], paths: set[str]) -> Any:
+        read.append(sorted(paths))
+        return {}
+
+    monkeypatch.setattr(gitrepo, "run", run)
+    monkeypatch.setattr(gitrepo, "is_ancestor", is_ancestor)
+    monkeypatch.setattr(gitrepo, "blob_ids_at", blob_ids_at)
+    repo = _Repo()
+    repo.rows = {"src/a.cpp": _LATER}
+
+    async def merged() -> rbb.MergedDiff:
+        degradations.begin()
+        return await rbb.merged_diff(
+            repo,
+            "acme",
+            "code-widgets",
+            git_dir="/x",
+            gap="",
+            merge_sha="m" * 40,
+            parent_sha="",
+            changed_paths=["src/a.cpp", "src/b.cpp"],
+            path_prefixes=(),
+        )
+
+    m = asyncio.run(merged())
+    assert m.drifted == ("src/a.cpp", "src/b.cpp") and read == [["src/b.cpp"]]
 
 
 _FAILED = {"symbols": {"causes": ["new_side_failed"], "failed": ["code.impact:new_side_failed"]}}

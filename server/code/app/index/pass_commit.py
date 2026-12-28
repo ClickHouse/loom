@@ -179,26 +179,20 @@ async def _ingest_commit(
             ],
         )
         result.packs_built += 1
-        # The brief reads the PR's files at the merge, so one with a file a newer commit
-        # wrote is built on its first read
-        newer = await newer_paths(
-            repo, org, ns, git_dir, sha, changed_paths, descends={}, gitrepo=gitrepo
+        await _brief_after_pack(
+            build_brief,
+            repo,
+            org,
+            ns,
+            git_dir=git_dir,
+            pr_number=pr_number,
+            title=subject,
+            merge_sha=sha,
+            parent_sha=base_sha,
+            changed_paths=changed_paths,
+            result=result,
+            clock=clock,
         )
-        if not newer:
-            await _brief_after_pack(
-                build_brief,
-                repo,
-                org,
-                ns,
-                git_dir=git_dir,
-                pr_number=pr_number,
-                title=subject,
-                merge_sha=sha,
-                parent_sha=base_sha,
-                changed_paths=changed_paths,
-                result=result,
-                clock=clock,
-            )
     return None
 
 
@@ -245,7 +239,7 @@ async def _ingest_commit_files(
     result.files_planned += len(entries) - done
     size = round_size()
     descends: dict[str, bool] = {}
-    left: list[Any] = []
+    kept: list[Any] = []
     for planned in rounds(entries[done:], size):
         if clock is not None and not clock.can_start(len(planned)):
             break
@@ -257,11 +251,11 @@ async def _ingest_commit_files(
             git_dir,
             sha,
             [e.path for e in planned],
+            is_ancestor=gitrepo.is_ancestor,
             descends=descends,
-            gitrepo=gitrepo,
         )
         round_entries = [e for e in planned if e.path not in newer]
-        left += [e for e in planned if e.path in newer]
+        kept += [e for e in planned if e.path in newer]
         sources: dict[str, bytes] = {}
         oversize: dict[str, BlobTooLarge] = {}
         for entry in round_entries:
@@ -321,27 +315,27 @@ async def _ingest_commit_files(
         result.read_misses += reads.misses
         done += len(planned)
         if clock is not None:
-            # the time of the files it wrote: a left file costs no read and no write
+            # the time of the files it wrote: a kept file costs no blob read and no write
             clock.observe(len(round_entries), time.monotonic() - round_started)
         if on_round is not None and done < len(entries):
             await on_round(done)  # the round is flushed: a kill now loses nothing
-    changed_paths += [e.path for e in left]  # the risk refresh reads their live rows
-    _count_left(result, ns, sha, left)
+    changed_paths += [e.path for e in kept]  # the risk refresh reads their live rows
+    _count_kept(result, ns, sha, kept)
     return changed_paths, changed_symbols, file_stats, done
 
 
-def _count_left(result: CodeIngestResult, ns: str, sha: str, left: list[Any]) -> None:
-    if not left:
+def _count_kept(result: CodeIngestResult, ns: str, sha: str, kept: list[Any]) -> None:
+    if not kept:
         return
-    deletes = sum(1 for e in left if e.status == "D")
-    result.files_done += len(left)
-    result.kept_newer_files += len(left) - deletes
+    deletes = sum(1 for e in kept if e.status == "D")
+    result.files_done += len(kept)
+    result.kept_newer_files += len(kept) - deletes
     result.kept_newer_deletes += deletes
     logger.info(
-        "code_ingest: %s commit %s left %d files (%d deletes) a newer commit wrote",
+        "code_ingest: %s commit %s kept %d files (%d deletes) a newer commit wrote",
         ns,
         sha[:12],
-        len(left),
+        len(kept),
         deletes,
     )
 
@@ -543,8 +537,8 @@ async def _brief_after_pack(
                     merge_sha=merge_sha,
                     parent_sha=parent_sha,
                     changed_paths=changed_paths,
-                    # the rows of the PR's files are at the merge this step wrote (the caller
-                    # checked no newer commit wrote one); `git_head` moves after it
+                    # the rows of the PR's files are at the merge this step wrote; `git_head`
+                    # moves after it
                     rows_at=merge_sha,
                 )
         result.briefs_built += 1
@@ -643,6 +637,7 @@ async def resolve_dependents(
             commit_sha=sha,
             git_dir=git_dir,
             show_file=gitrepo.show_file,
+            is_ancestor=gitrepo.is_ancestor,
             ingest_file=ingest_file,
             embedding_model=embedding_model,
             dependents_enabled=settings.code_ingest_dependents_enabled,

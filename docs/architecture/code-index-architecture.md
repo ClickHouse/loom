@@ -476,12 +476,13 @@ head while the walk can be behind it, so a walked commit leaves each file whose 
 descendant of that commit wrote, by ancestry in the mirror (`newer_content.newer_paths`).
 Such a file counts as done and gets the commit's risk refresh. A dependent of the commit
 that a newer commit wrote is queued for the drain, which re-resolves it at the head. The
-merged PR's review brief is then built on its first read, and its context pack lists none of
-the file's symbols (`loom code repack` rebuilds packs from the index). A tombstone keeps the
-commit that wrote the file, so a walked commit that changed a file a later commit deleted
-writes it live again, until the walk reaches the delete or the reconcile retires it. The
-pass counts what it left as `kept_newer_files`, `kept_newer_deletes` and
-`kept_newer_dependents`.
+commit's context pack lists none of the file's symbols (`loom code repack` rebuilds packs
+from the index). A review brief or a change diagram whose changed file has rows past the
+commit it reads them at counts the file as drifted and is not kept, so a read after the walk
+passes that commit builds it again. A tombstone keeps the commit that wrote the file, so a
+walked commit that changed a file a later commit deleted writes it live again, until the
+walk reaches the delete or the reconcile retires it. The pass counts what it left as
+`kept_newer_files`, `kept_newer_deletes` and `kept_newer_dependents`.
 
 **Admission.** A file is refused before parsing when it matches the denylist
 (`code/app/index/denylist.py`, `LOOM_CODE_INGEST_EXCLUDE`,

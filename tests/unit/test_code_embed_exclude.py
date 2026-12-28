@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from server.code.app.index import denylist as dl
-from server.code.app.index import ingest
+from server.code.app.index import gitrepo, ingest
 from server.code.domain.extract import lang_reference as lr
 from server.code.domain.index import repos
 from server.settings import settings
@@ -208,7 +208,7 @@ def test_the_round_prefetch_is_not_given_an_embed_excluded_file(
             embed_reuse_from="",
             denylist=RULES,
             result=CodeIngestResult(),
-            gitrepo=SimpleNamespace(show_file=show_file),
+            gitrepo=SimpleNamespace(show_file=show_file, is_ancestor=gitrepo.is_ancestor),
             ingest_file=nothing,
             tombstone_file=nothing,
         )

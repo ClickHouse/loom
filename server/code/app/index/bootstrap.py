@@ -900,6 +900,7 @@ async def _repair_slice_bindings(
             commit_sha=head,
             git_dir=cfg.git_dir,
             show_file=gitrepo.show_file,
+            is_ancestor=gitrepo.is_ancestor,
             ingest_file=ingest_file,
             embedding_model=embedding_model,
             dependents_enabled=True,

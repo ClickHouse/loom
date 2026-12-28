@@ -53,7 +53,6 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 from uuid import uuid4
 
-from server.code.app.index import gitrepo
 from server.code.app.index.dependent_pages import PAGE_PATHS, PYTHON_EXTS, Page, Scan, first_pages
 from server.code.app.index.newer_content import newer_paths
 from server.code.domain.extract.edges_treesitter import (
@@ -739,6 +738,7 @@ async def run_for_commit(
     commit_sha: str,
     git_dir: str,
     show_file: Any,
+    is_ancestor: Any,
     ingest_file: Any,
     embedding_model: str,
     dependents_enabled: bool,
@@ -866,9 +866,9 @@ async def run_for_commit(
         ambiguous_edge_paths=source("ambiguous"),
     )
     now, overflow = split_by_cap(paths, max_files)
-    # A path a newer commit wrote is re-resolved at the head by the drain: its rows are
-    # past `commit_sha`, so this commit's bytes are not the ones they were built from.
-    newer = await newer_paths(repo, org, ns, git_dir, commit_sha, now, descends={}, gitrepo=gitrepo)
+    # A path a newer commit wrote is re-resolved at the head by the drain: its rows are past
+    # `commit_sha`, so this commit's bytes are not the ones they were built from.
+    newer = await newer_paths(repo, org, ns, git_dir, commit_sha, now, is_ancestor=is_ancestor)
     now = [p for p in now if p not in newer]
     overflow.extend(sorted(newer))
     deps = await reextract_paths(

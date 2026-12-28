@@ -425,6 +425,10 @@ class _Index:
     async def get_state(self, org, ns, key):
         return self.head if key == "git_head" else None
 
+    async def file_rows_for_paths(self, org, ns, paths):
+        held = {r["path"] for r in self.rows}
+        return {p: {"indexed_commit": self.head} for p in paths if p in held}
+
 
 @pytest.fixture
 def real_touch(monkeypatch):
