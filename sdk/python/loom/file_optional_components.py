@@ -123,6 +123,24 @@ def _rejects(steps: list[ast.stmt], *names: str) -> bool:
     return False
 
 
+def _shadows_builtin(
+    fn: ast.FunctionDef, module: Mapping[str, int], redirected: frozenset[str]
+) -> bool:
+    """The parser and its caller both rely on built-in conversions and type checks."""
+    used = {
+        node.id
+        for node in ast.walk(fn)
+        if isinstance(node, ast.Name)
+        and isinstance(node.ctx, ast.Load)
+        and node.id in {"dict", "str", "bytes", "isinstance"}
+    }
+    if not used:
+        return False
+    # A bare local annotation can also hide a built-in throughout a function.
+    local = _bindings(fn)
+    return any(local[name] or module[name] or name in redirected for name in used)
+
+
 def _stored(fn: ast.FunctionDef, parser: ast.FunctionDef) -> str:
     """Require the direct result of the imported parser in the constructor."""
     args = [a.arg for a in fn.args.args]
@@ -139,7 +157,7 @@ def _stored(fn: ast.FunctionDef, parser: ast.FunctionDef) -> str:
         or any(
             isinstance(node, ast.Return)
             or isinstance(node, ast.AnnAssign)
-            and _name(node.target) in {parser.name, "str", "isinstance", "bytes"}
+            and _name(node.target) == parser.name
             for node in ast.walk(fn)
         )
     ):
@@ -149,7 +167,7 @@ def _stored(fn: ast.FunctionDef, parser: ast.FunctionDef) -> str:
         match step.test, step.body:
             case ast.Call(ast.Name("isinstance"), [ast.Name(param), ast.Name("str")], []), [
                 choice
-            ] if param == args[1] and not names["str"] and not names["isinstance"]:
+            ] if param == args[1]:
                 step = choice
             case _:
                 return ""
@@ -638,7 +656,7 @@ def _preserved(fn: ast.FunctionDef, field: str, module: _Module, caller: ast.Fun
         or any(
             isinstance(n, (ast.Yield, ast.YieldFrom))
             or isinstance(n, ast.AnnAssign)
-            and _name(n.target) in {constructor, "dict"}
+            and _name(n.target) == constructor
             or isinstance(n, ast.Return)
             and n is not body[-1]
             for n in ast.walk(fn)
@@ -647,13 +665,7 @@ def _preserved(fn: ast.FunctionDef, field: str, module: _Module, caller: ast.Fun
     ):
         return False
     names = _bindings(fn, namespace_only=True)
-    if (
-        names[field] != 1
-        or names[constructor]
-        or names["dict"]
-        or module.names["dict"]
-        or "dict" in module.redirected
-    ):
+    if names[field] != 1 or names[constructor]:
         return False
     slot = _slot(module, constructor, result, field)
     if not slot or names[slot] != 1 or _rejects(body[:-1], field, slot):
@@ -705,14 +717,14 @@ def sites(
         or start["*"]
         or module.names["*"]
         or start["property"]
-        or start["str"]
-        or start["isinstance"]
         or not _direct_import(origin, link, sources)
         or not (member := _member(origin, owner, a, bindings=bindings))
         or not (parser := _function(catalog, target, b.path, b.name))
         or any(getattr(node, "type_params", ()) for node in (*member, parser))
-        or not redirected.isdisjoint((owner.name, a.name, b.name, "property", "isinstance", "str"))
+        or not redirected.isdisjoint((owner.name, a.name, b.name, "property"))
         or b.name in module.redirected
+        or _shadows_builtin(member[1], start, redirected)
+        or _shadows_builtin(parser, module.names, module.redirected)
         or not (receiver := _stored(member[1], parser))
         # A property setter can discard the parsed component during assignment.
         or _bindings(member[0], namespace_only=True)[receiver]

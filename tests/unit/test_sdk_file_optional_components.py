@@ -726,3 +726,32 @@ def test_a_shadowed_dict_call_cannot_confirm_a_default(binding: str) -> None:
         "defaults = {'fragment': None}", f"{binding}\n    defaults = dict(fragment=None)"
     )
     _check({_WRITER: _FORWARD, _LOADER: read}, _QUERY, (), links=_LINKS)
+
+
+@pytest.mark.parametrize("caller", [False, True])
+@pytest.mark.parametrize(
+    "binding", ["bytes: object", "isinstance: object", "bytes = str", "isinstance = other"]
+)
+def test_check_the_builtins_before_treating_byte_decoding_as_a_conversion(
+    caller: bool, binding: str
+) -> None:
+    lines = [
+        "for key, value in options.items():",
+        "    if isinstance(value, bytes):",
+        "        options[key] = value.decode('ascii')",
+    ]
+    target, anchor, space = (
+        (_WRITER, "self.parts =", "\n        ") if caller else (_LOADER, "defaults =", "\n    ")
+    )
+    files = {_WRITER: _FORWARD, _LOADER: _FROM_OPTIONS}
+    loop = space.join(lines + [anchor])
+    if not caller:
+        loop = loop.replace("options", "opts")
+    source = files[target]
+    files[target] = source.replace(anchor, loop)
+    _check(files, _QUERY, _EXPECT, links=_LINKS)
+    files[target] = source.replace(anchor, binding + space + loop)
+    _check(files, _QUERY, (), links=_LINKS)
+    if " = " in binding:
+        files[target] = binding + "\n" + source.replace(anchor, loop)
+        _check(files, _QUERY, (), links=_LINKS)
