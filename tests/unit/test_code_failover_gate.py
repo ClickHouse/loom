@@ -139,9 +139,10 @@ def test_explicit_node_name_overrides_an_inherited_container_name(monkeypatch):
     monkeypatch.setattr(mixed_version, "wait_clickhouse", Mock())
     with mixed_version.clickhouse(False, name="drill-primary"):
         pass
-    start, remove = (call.args[0] for call in run.call_args_list)
-    assert start[start.index("--name") + 1] == "drill-primary"
-    assert "unrelated" not in start and remove == ["docker", "rm", "-f", "-v", "drill-primary"]
+    create, start, remove = (call.args[0] for call in run.call_args_list)
+    assert create[create.index("--name") + 1] == "drill-primary" and "unrelated" not in create
+    assert start == ["docker", "start", "drill-primary"]
+    assert remove == ["docker", "rm", "-f", "-v", "drill-primary"]
 
 
 def test_timings_keep_outage_samples_separate_from_the_failed_connection():

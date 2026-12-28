@@ -1142,8 +1142,8 @@ class _Turn(_Paced):
         # the mark of a changed field profile. One resumed from a checkpoint runs none.
         self._absence_checked = False
         # Whether the bound reader's answers prove a removal only once its word is proven
-        # (`RemovalNeedsProof`): the claim names it, and the turn's own qualification, if
-        # it runs one, does not fail it (`_proven`).
+        # (`RemovalNeedsProof`): the claim names it, and the qualification the turn ran, if
+        # any, proves it (`_proven`).
         self._needs_proof = False
         # Whether the turn retires a copy the bound reader's listing does not name: not
         # for a reader whose absence retires nothing, nor for one that needs a proof of

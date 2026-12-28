@@ -3775,8 +3775,10 @@ states it in `access_rule`, as codes:
 
 - `reason`, on an `unavailable` source: `auth_off` (the deployment requires no sign-in,
   so no reader can be checked) or `mirrored_sources_off`
-  (`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is off, which stops every connected and
-  crawl source and every live read of a source worker's registration). A source
+  (`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is off, or on while [mirror
+  readiness](../architecture/document-sources.md#mirror-readiness) is not green on the
+  answering replica, as during a rolling upgrade; either stops every connected and crawl
+  source and every live read of a source worker's registration). A source
   worker's registration has two more: `worker_copies_off` (a `snapshot` or
   `selected_refresh` registration while `LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED`
   is off, so no copy is written or served; one written earlier stays stored until the
@@ -5838,22 +5840,22 @@ reads its copies in `config.audience`, or the add answers `BAD_CONFIG` reason
   participant the store gives an email for. Any scope takes an audience, `namespace` by
   default; only an account scope must name one. A participants audience needs the
   `meeting:read:list_past_participants:admin` scope (`participants_scope_required`
-  otherwise, at add, at an update of its config and at a rotation of its credential)
-  and mirrored sources on with sign-in required (`mirrored_sources_off` otherwise). Its
-  copies live in the namespace's [mirror](../architecture/document-sources.md#the-mirror),
-  each stored at its address followed by `#<source id>`, so two such sources keep their
-  own copy of a meeting, each read by its own audience. A meeting whose participants the
-  store does not answer, such as one past the store's report window, gets a list of its
-  host and the source's groups alone: the host is the user a scope found the meeting
-  for, while an `ids` scope looks up no host, so its copy is read by nobody. The turn
-  counts such copies in `participants_unknown`, kept with its other counts under the
-  mirror, since a namespace reader is shown no count of copies they may not read. An
-  `ids` scope lists the instances started since its last complete listing, as a
-  namespace-audience one does. A person the attribution opt-out covers leaves the
-  transcript's turn map, while their email stays on the copy's access list: the list
-  says who may read the copy, not who is named in it. A meeting's summary
-  (`summaries: true`) takes its transcript's list, at its summary address followed by
-  the same suffix.
+  otherwise, at add, at an update of its config and at a rotation of its credential) and
+  mirrored sources on and ready with sign-in required (`mirrored_sources_off`
+  otherwise). Its copies live in the namespace's
+  [mirror](../architecture/document-sources.md#the-mirror), each stored at its address
+  followed by `#<source id>`, so two such sources keep their own copy of a meeting, each
+  read by its own audience. A meeting whose participants the store does not answer, such
+  as one past the store's report window, gets a list of its host and the source's groups
+  alone: the host is the user a scope found the meeting for, while an `ids` scope looks
+  up no host, so its copy is read by nobody. The turn counts such copies in
+  `participants_unknown`, kept with its other counts under the mirror, since a namespace
+  reader is shown no count of copies they may not read. An `ids` scope lists the
+  instances started since its last complete listing, as a namespace-audience one does. A
+  person the attribution opt-out covers leaves the transcript's turn map, while their
+  email stays on the copy's access list: the list says who may read the copy, not who is
+  named in it. A meeting's summary (`summaries: true`) takes its transcript's list, at
+  its summary address followed by the same suffix.
 - **Groups.** A participants audience takes up to 20 `audience_groups`, given as group
   emails, which go on each copy's list; a change to them reaches every stored copy at
   the next turn that opens the meeting store. Loom cannot tell a group's email from a

@@ -30,12 +30,12 @@ from server.identity.domain import ontology_notes
 from server.identity.domain.ontology_notes import SnapshotView
 from server.memory.api.models_bulk import (
     FORGOTTEN,
-    REFUSED,
     REJECTED_BEFORE,
     MemoryBulkSetInput,
     _BulkSetEntry,
     _BulkSetResult,
     _RefusedFact,
+    is_refused,
     refused_facts,
 )
 from server.memory.api.models_crud import MemoryDeleteInput
@@ -1511,16 +1511,14 @@ async def _review_rule_holds(state: WorkflowState) -> bool:
     from server.memory.domain import review_policy
     from server.memory.store import review_gate
 
-    writer = review_gate.writer()
-    if not review_policy.applies(state.user_id, state.session_id):
-        return False
     try:
-        scope = state.org, state.namespace
-        rules = await review_gate.rule_of(get_client(), *scope)
-        return bool(await review_gate.rule_for(*scope, writer, rules[scope]))
+        rule = await review_gate.writer_rule(
+            get_client(), state.org, state.namespace, state.user_id, state.session_id
+        )
     except Exception as e:  # noqa: BLE001 — an unread rule refuses the adoption, not the capture
         log.warning("adoption: review rule read failed, no adoption: %s", type(e).__name__)
         return True
+    return review_policy.rule_on(rule)
 
 
 async def _adopt_one(
@@ -1627,8 +1625,16 @@ async def _adopt(
     (`proposed`) adopts nothing, so each decision is written as a waiting fact: an
     adoption would serve the decision as a new version of the stored row. Nor does one
     that declares a class (`imported`): the revision would keep the stored row's class
-    and tags, so text from the imported turns would be stored as the row's own."""
-    if not pairs or state.propose or state.declared or await _review_rule_holds(state):
+    and tags, so text from the imported turns would be stored as the row's own. Nor does
+    one that per-item reads attribute: the revision would serve the decision to every
+    reader of the stored row, where its new fact is settled by the per-item step."""
+    if (
+        not pairs
+        or state.propose
+        or state.declared
+        or state.attributed
+        or await _review_rule_holds(state)
+    ):
         return [f for f, _ in pairs]  # no adoption: each decision is written as a new fact
     mine = await _writer_actors(state)
     unadopted: list[dict[str, Any]] = []
@@ -1886,9 +1892,12 @@ async def drop_deleted_values(
 async def _write_entries(state: WorkflowState, entries: list[_BulkSetEntry]) -> None:
     """Write the batch through memory.bulk_set, less the facts whose value its writer
     deleted; `state.refused` lists those first, then the entries bulk_set refused. Each
-    entry carries the types its fact gave its entities (`_BulkSetEntry._types`)."""
+    entry carries the types its fact gave its entities (`_BulkSetEntry._types`). A call
+    that per-item reads attribute settles each entry by the per-item step, which stores
+    it labelled with its items, kept in its person's own scope or withheld
+    (`bulk_labels.write_extracted`); `state.apart` names the rows stored apart."""
     from server.core.ch import get_client
-    from server.memory.app.bulk_set import handle_memory_bulk_set
+    from server.memory.app.bulk_labels import write_extracted
 
     scope: dict[str, Any] = {
         "org": state.org,
@@ -1904,11 +1913,13 @@ async def _write_entries(state: WorkflowState, entries: list[_BulkSetEntry]) -> 
         # holds a fact waits beside it, under a sibling key, naming the rows it replaces.
         entries, replaces = await capture_review.rekey_held(state, entries)
     if entries:
-        bulk_input = MemoryBulkSetInput(**scope, run_id=state.run_id, entries=entries)
+        bulk_input = MemoryBulkSetInput(
+            **scope, run_id=state.run_id, per_item_outcome=state.per_item_outcome, entries=entries
+        )
         bulk_input._propose = state.propose
         bulk_input._replaces = replaces
         bulk_input._states_scope = bulk_input._extracted = True
-        bulk_out = await handle_memory_bulk_set(bulk_input)
+        bulk_out, state.apart = await write_extracted(bulk_input, attributed=state.attributed)
         _record_bulk_out(state, bulk_out)
         _note_stored(state, entries, bulk_out.written)
         _note_rejected_before(state)
@@ -1928,10 +1939,12 @@ def _note_rejected_before(state: WorkflowState) -> None:
 
 def _record_bulk_out(state: WorkflowState, bulk_out: Any) -> None:
     """The whole per-entry result, so set_from_messages answers what bulk_set did, but
-    for a refused entry (blacklisted, pinned or locked key): it produced no row, and
-    neither evidence nor chunks may attach to the stored one through it."""
-    state.written = [r.model_dump() for r in bulk_out.written if r.conflict_verdict not in REFUSED]
+    for a refused entry (blacklisted, pinned or locked key, or one its label refused): it
+    produced no row, and neither evidence nor chunks may attach to the stored one through
+    it."""
+    state.written = [r.model_dump() for r in bulk_out.written if not is_refused(r)]
     state.refused = [f.model_dump() for f in refused_facts(bulk_out.written)]
+    state.applied = getattr(bulk_out, "applied", None)
     state.proposed = list(getattr(bulk_out, "proposed", None) or [])
     state.skipped_protected += list(getattr(bulk_out, "skipped_protected", None) or [])
     for phase, ms in (getattr(bulk_out, "stage_ms", None) or {}).items():

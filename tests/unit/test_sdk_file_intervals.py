@@ -140,6 +140,14 @@ _BOUND = (
     "Show me the comparison in Band that rules out a measurement "
     "right on the upper boundary when high_inclusive is false."
 )
+_REPORT = (
+    "A measurement equal to the upper limit fails a Band check when I set high_inclusive to false. "
+    "Where is the comparison that rejects equality?"
+)
+_REFERENCE = (
+    "With low_inclusive set to true, Band accepts a sample right at the minimum. "
+    "Which guard allows a sample equal to that limit?"
+)
 _BOUNDS = "lib/limits.py"
 
 
@@ -183,6 +191,12 @@ def _boundary(expected=(), *, query=_BOUND, text=_BAND, rival="", stale="", read
         "Which check in Band rejects a reading at the lower bound if low_inclusive is False?",
         "What comparison in Band allows a value equal to the upper limit with high_inclusive=True?",
         "Please find the guard in Band that accepts a value on the lower boundary when low_inclusive is true.",
+        _REPORT,
+        _REFERENCE,
+        "An input on the lower endpoint passes the Band validator if low_inclusive=True. "
+        "Please show the condition that includes equality.",
+        "Band excludes a reading exactly at the maximum with high_inclusive set to false. "
+        "What comparison rules out a reading at that boundary?",
     ],
 )
 def test_equality_at_either_end_depends_on_the_named_option(query):
@@ -202,6 +216,50 @@ def test_an_exclusive_flag_reverses_the_two_arms_of_the_comparison():
     query = "Which condition in LevelCheck excludes a sample at the upper bound if maximum_exclusive is true?"
     _boundary((_BOUNDS,), text=text, query=query, reads=1)
     _boundary(text=text, query=query.replace("true", "false"), reads=0)
+    report = (
+        "If maximum_exclusive is False, LevelCheck allows a value on the upper bound. "
+        "Find the check that accepts equality."
+    )
+    _boundary((_BOUNDS,), text=text, query=report, reads=1)
+    _boundary(text=text, query=report.replace("False", "True"), reads=0)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _REPORT.replace("fails", "passes"),
+        _REPORT.replace("rejects", "allows"),
+        _REPORT.replace("false", "true").replace("rejects", "accepts"),
+        _REPORT.replace("upper", "lower"),
+        _REPORT.replace("equal to", "above"),
+        _REPORT.replace("high_inclusive", "low_inclusive"),
+        _REPORT.replace("Band", "Missing"),
+        _REPORT.replace("comparison", "test"),
+        _REPORT.replace("fails", "never fails"),
+        _REPORT.replace("equality", "inequality"),
+        _REPORT.replace("equality", "equality and where is it called"),
+        _REPORT.replace("false.", "false?"),
+        _REPORT + " Which file calls it?",
+        _REFERENCE.replace("accepts", "rejects"),
+        _REFERENCE.replace("a sample equal", "a reading equal"),
+        _REFERENCE.replace("minimum", "maximum"),
+        _REFERENCE.replace("that limit", "the upper limit"),
+        _REFERENCE.replace("allows", "never allows"),
+        _REFERENCE.replace("true,", "true and high_inclusive set to false,"),
+    ],
+)
+def test_boundary_reports_need_one_consistent_request_before_reading(query):
+    _boundary(query=query, reads=0)
+
+
+def test_a_report_still_needs_a_unique_validator_and_the_actual_comparison():
+    _boundary(query=_REPORT, rival=_BAND, reads=0)
+    _boundary(query=_REPORT, stale="__call__", reads=1)
+    _boundary(
+        query=_REPORT,
+        text=_BAND.replace("reading >= self.high", "reading >= self.low") + "# " + _REPORT,
+        reads=1,
+    )
 
 
 @pytest.mark.parametrize(
@@ -313,3 +371,31 @@ class Base(ABC):
     def __call__(self, reading): ...
 """
     _boundary((_BOUNDS,), text=text + _DERIVED, reads=1)
+
+
+def test_an_exclusive_method_name_does_not_imply_a_boundary_flag() -> None:
+    text = """class Options:
+    def check_mutually_exclusive(self, minimum, maximum):
+        if minimum and maximum: raise ValueError('minimum and maximum are mutually exclusive')
+"""
+    _boundary(
+        (_BOUNDS,),
+        query="Which check rejects minimum and maximum in check_mutually_exclusive?",
+        text=text,
+        rival="class Other:\n    pass\n",
+        reads=1,
+    )
+
+
+def test_a_method_named_like_a_flag_does_not_state_a_setting() -> None:
+    text = """class Options:
+    def max_exclusive(self, value, maximum):
+        if value >= maximum: raise ValueError('value must be less than the maximum')
+"""
+    _boundary(
+        (_BOUNDS,),
+        query="Which check in max_exclusive rejects a value equal to the maximum?",
+        text=text,
+        rival="class Other:\n    pass\n",
+        reads=1,
+    )

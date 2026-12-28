@@ -843,9 +843,10 @@ def _skip(why: str, *, required: bool) -> int:
     return 0
 
 
-def clickhouse_run_args(name: str, port: int) -> list[str]:
-    """`docker run` for a throwaway ClickHouse named `name` on host port `port`, up to
-    the image: the caller appends its own options, then the image."""
+def clickhouse_options(name: str, port: int) -> list[str]:
+    """`docker create` or `docker run` options for a throwaway ClickHouse named `name` on
+    host port `port`: the caller puts its verb first, then these, its own options and the
+    image."""
     cfg = ROOT / "deploy" / "clickhouse-config"
     mounts = [
         (ROOT / "deploy" / "lemmagen3", "/var/lib/clickhouse/lemmagen3"),
@@ -853,18 +854,18 @@ def clickhouse_run_args(name: str, port: int) -> list[str]:
         (cfg / "nlp_user_settings.xml", "/etc/clickhouse-server/users.d/nlp_user_settings.xml"),
         (cfg / "keeper.xml", "/etc/clickhouse-server/config.d/keeper.xml"),
     ]
-    cmd = ["docker", "run", "-d", "--name", name, "-p", f"127.0.0.1:{port}:8123"]
-    cmd += ["-e", "CLICKHOUSE_DB=loom", "-e", "CLICKHOUSE_USER=loom"]
-    cmd += [
+    options = ["--name", name, "-p", f"127.0.0.1:{port}:8123"]
+    options += ["-e", "CLICKHOUSE_DB=loom", "-e", "CLICKHOUSE_USER=loom"]
+    options += [
         "-e",
         f"CLICKHOUSE_PASSWORD={CH_PASSWORD}",
         "-e",
         "CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1",
     ]
-    cmd += ["--ulimit", "nofile=262144:262144"]
+    options += ["--ulimit", "nofile=262144:262144"]
     for src, dst in mounts:
-        cmd += ["-v", f"{src}:{dst}:ro"]
-    return cmd
+        options += ["-v", f"{src}:{dst}:ro"]
+    return options
 
 
 def wait_clickhouse(port: int) -> None:
@@ -881,9 +882,13 @@ def wait_clickhouse(port: int) -> None:
 def clickhouse(keep: bool, *, run_options: tuple[str, ...] = (), name: str = "") -> Iterator[int]:
     port = _free_port()
     name = name or os.environ.get("LOOM_CH_CONTAINER") or f"loom-mixed-{os.getpid()}"
-    cmd = clickhouse_run_args(name, port)
-    subprocess.run([*cmd, *run_options, CH_IMAGE], check=True, capture_output=True)
+    cmd = ["docker", "create", *clickhouse_options(name, port), *run_options, CH_IMAGE]
+    # Created, then started: a name another container holds fails the create and leaves that
+    # container alone, and a failed start (a port taken since `_free_port`) leaves this one
+    # for the `finally` to remove.
+    subprocess.run(cmd, check=True, capture_output=True)
     try:
+        subprocess.run(["docker", "start", name], check=True, capture_output=True)
         wait_clickhouse(port)
         yield port
     finally:
@@ -1081,7 +1086,12 @@ class Server:
         return text[start : after.start() if after else len(text)][-LOGGED_MAX:]
 
     def call(
-        self, token: str, op: str, body: dict[str, Any], headers: dict[str, str] | None = None
+        self,
+        token: str,
+        op: str,
+        body: dict[str, Any],
+        headers: dict[str, str] | None = None,
+        timeout_s: float = CALL_TIMEOUT_S,
     ) -> dict[str, Any]:
         """The op's answer; `headers` are sent beside the token (`X-Loom-Run-Id`). A
         build that answers 5xx or not at all fails the call with what it logged for the
@@ -1089,10 +1099,10 @@ class Server:
         request_id = uuid.uuid4().hex
         sent = {**(headers or {}), "Authorization": f"Bearer {token}", "X-Request-Id": request_id}
         try:
-            r = httpx.post(f"{self.url}/v1/{op}", json=body, headers=sent, timeout=CALL_TIMEOUT_S)
+            r = httpx.post(f"{self.url}/v1/{op}", json=body, headers=sent, timeout=timeout_s)
         except httpx.TimeoutException as e:
             raise AssertionError(
-                f"{self.name} {op}: no answer in {CALL_TIMEOUT_S:.0f} s\n{self.logged(request_id)}"
+                f"{self.name} {op}: no answer in {timeout_s:.0f} s\n{self.logged(request_id)}"
             ) from e
         if r.status_code >= 500:
             raise AssertionError(
@@ -11023,12 +11033,14 @@ class Scenario:
         """While N-1 serves, a document N adds stores each chunk's vector in
         `loom.chunks` as well as in its copy row in `loom.chunk_ivf`: N-1 reads the
         chunks' vectors (rule 881). Once N-1 stops, a document N adds stores none there
-        beside each chunk's width, its copy row holding it, and N-1 starts again. N, having
-        seen every replica at the migration, then stores no such vector while N-1 serves:
-        the check runs after every other that writes a document through N, and
-        `one_leader` restarts every process after it. A base build that carries the
-        migration is no such replica. A vector is a non-zero one: a coded column holds a
-        zero placeholder of the vector's width where a write stores none."""
+        beside each chunk's width, its copy row holding it, and N-1 starts again. N reads
+        the fleet through its cache at every write (`chunk_writes.vectors_dropped`), so it
+        stores the vector again once N-1's heartbeat is live and the cached answer has aged
+        out (`instances.FLEET_CACHE_S`). A document N writes in that window holds no vector
+        in `loom.chunks`, so the check runs after every other that writes a document
+        through N. A base build that carries the migration is no such replica. A vector is
+        a non-zero one: a coded column holds a zero placeholder of the vector's width where
+        a write stores none."""
         migrations = self.builds["N-1"].tree / "schemas" / "migrations"
         if any(migrations.glob("*_chunk_vectors_in_copy.sql")):
             print("  skip  chunk vectors wait for the fleet: N-1 carries the migration")

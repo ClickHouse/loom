@@ -714,14 +714,19 @@ class _Passage(NamedTuple):
     text: str
     span: tuple[int, int]  # of the fact in the text, (0, 0) when its link carries none
     source_class: str  # the class its evidence row stores, '' for none
+    memory_held: bool  # its memory's newest version is an `external` row nobody attested
 
 
 def _source_links_sql(terms: Sequence[MemoryTerm], in_scope: str) -> str:
     """The live links of the memories `terms` read, oldest first, each with the `name` a hit
     has for its memory: the condition selects them by the primary key, which a join does not
-    use, and the join names them, since a link holds its memory's id and no identity."""
+    use, and the join names them, since a link holds its memory's id and no identity. The
+    join also says whether the newest version of that memory is an `external` row no
+    attestation covers (`memory_held`): a record's class is its own, not that of the memory
+    it cites or of the writer's row it stands for."""
     return f"""
-        SELECT named.name AS name, toString(link.evidence_id) AS evidence_id,
+        SELECT named.name AS name, named.held AS memory_held,
+               toString(link.evidence_id) AS evidence_id,
                link.char_start AS char_start, link.char_end AS char_end
         FROM (
             SELECT namespace, memory_key, memory_id, evidence_id,
@@ -735,7 +740,7 @@ def _source_links_sql(terms: Sequence[MemoryTerm], in_scope: str) -> str:
             GROUP BY namespace, memory_key, memory_id, evidence_id
             HAVING tomb_latest IS NULL
         ) AS link
-        INNER JOIN ({memories_sql(terms, in_scope, named=True)}
+        INNER JOIN ({memories_sql(terms, in_scope, named=True, held=True)}
         ) AS named
           ON named.name[1] = link.namespace AND named.memory_key = link.memory_key
          AND named.mid = link.memory_id
@@ -746,9 +751,9 @@ def _source_links_sql(terms: Sequence[MemoryTerm], in_scope: str) -> str:
 async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...], _Passage]:
     """The passage of each memory `hits` name, by that name (`memory_name`): the text of its
     oldest link whose evidence row the request's scope admits, with the class that row
-    stores. Two keyed reads. A labelled row is named by the shadow it is stored in, and
-    read under its target's scope, which admits only the label sets the request holds
-    there."""
+    stores and whether probation holds the memory. Two keyed reads. A labelled row is named
+    by the shadow it is stored in, and read under its target's scope, which admits only the
+    label sets the request holds there."""
     ch = get_client()
     namespaces = sorted({memory_name(h, input.namespace)[0] for h in hits})
     params: dict[str, Any] = {"org": input.org, "nss": namespaces}
@@ -810,7 +815,8 @@ async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...],
         text, stored = bodies.get(eid, ("", ""))
         if text:
             span = (int(r.get("char_start") or 0), int(r.get("char_end") or 0))
-            passages.setdefault(tuple(r["name"]), _Passage(eid, text, span, stored))
+            held_memory = bool(r.get("memory_held"))
+            passages.setdefault(tuple(r["name"]), _Passage(eid, text, span, stored, held_memory))
     return passages
 
 
@@ -830,7 +836,8 @@ async def _expand_source_bodies(
     now shows is that row's. No attestation binds a passage, so the hit names none
     (`verified`), and probation holds it (`is_probationary`) when it held the hit before,
     when the evidence row stores `external`, or when that row stores no class Loom knows
-    under an `external` fact.
+    under an `external` fact or under a memory that is an `external` row nobody attested,
+    which a record of another class can cite.
     Returns (passages_served, hits_linked_but_over_budget)."""
     if (
         (getattr(input, "bodies", "full") or "full") != "source"
@@ -890,10 +897,10 @@ async def _expand_source_bodies(
         h.content_excerpt = text
         # The hold is read before the class changes. No attestation binds a passage, so
         # the hit names none, and it is held too when the passage's row stores `external`,
-        # or no class Loom knows under an `external` fact.
+        # or no class Loom knows under an `external` fact or a memory probation holds.
         own = str(getattr(h, "source_class", "") or "")
         h._repeats_unattested_external = is_probationary(h) or turn_is_probationary(
-            passage.source_class, behind_external=own == "external"
+            passage.source_class, behind_external=own == "external" or passage.memory_held
         )
         if getattr(h, "_row_fact", None) is None:
             h._row_fact = (

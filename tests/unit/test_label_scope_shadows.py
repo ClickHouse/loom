@@ -152,6 +152,45 @@ def test_a_capped_shadow_is_read_by_any_statement_that_judges_sets_in_sql() -> N
     assert label_scope.reads_shadows(replace(capped, admit=None), ["c"]) == []
 
 
+def test_the_withheld_scope_reads_the_withheld_sets_alone_under_the_same_removals() -> None:
+    """The scope a count reads what the audience withheld for their label under: the rows
+    of the withheld sets, under the removals the request leaves out. Fails when it reads a
+    target's own row, a readable, capped, per-item or requested set, or no removal term,
+    or when it shares a cache key with a scope that reads the target too."""
+    scope = _scope(
+        (R1,),
+        unheld={"c": ("e1#0:everyone",)},
+        withhold={"c~derived": (R12,)},
+        capped=frozenset({"c~derived"}),
+        per_item={"c~derived": frozenset({R1})},
+        own_only={"c~derived": frozenset({R1})},
+    )
+    withheld = label_scope.withheld_scope(scope)
+    params: dict[str, Any] = {}
+    assert label_scope.namespaces_sql(withheld, params) == (
+        "((((namespace = {ls_s0:String} AND label_set_id IN {ls_l0:Array(UInt64)}))"
+        " AND NOT hasAny(reach_removed, {ls_u0:Array(String)})))"
+    )
+    assert (params["ls_s0"], params["ls_l0"]) == ("c~derived", [R12])
+    assert params["ls_u0"] == ["e1#0:everyone"]
+    keys: dict[str, Any] = {}
+    label_scope.key_sql(withheld, keys)
+    assert keys["lk_n"] == ["c~derived"] == label_scope.read_names(withheld)
+    assert withheld.narrows and not withheld.plain and withheld.leaves_out("c")
+    assert not label_scope.admits({"namespace": "c"}, withheld)
+    assert label_scope.admits({"namespace": "c~derived", "label_set_id": R12}, withheld)
+    assert not label_scope.admits({"namespace": "c~derived", "label_set_id": R1}, withheld)
+    args: list[Any] = []
+    label_scope.pg_namespaces(withheld, label_scope.binder(args), row="")
+    assert "c" not in args and "c~derived" in args
+    same_sets = LabelScope(targets=("c",), shadows={"c~derived": (R12,)}, org=ORG)
+    assert withheld.cache_key != replace(same_sets, unheld=scope.unheld).cache_key
+    # Nothing withheld: a statement over it reads no row.
+    assert label_scope.namespaces_sql(label_scope.withheld_scope(_scope((R1,))), {}) == "(0)"
+    empty = label_scope.withheld_scope(_scope((R1,)))
+    assert label_scope.pg_namespaces(empty, label_scope.binder([]), row="") == "(FALSE)"
+
+
 def test_the_served_shadows_include_the_capped_ones() -> None:
     from server.core import request_work
 
@@ -400,14 +439,68 @@ async def test_under_an_audience_a_set_needs_every_entry_the_audience_reads(
     assert scope.shadows == {"c~derived": (R1,)} and scope.admit == _ctx("r1#0")
 
 
+async def test_the_sets_the_caller_reads_and_the_audience_does_not_are_withheld(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A set whose every entry the caller reads and one of which the audience does not is
+    withheld (`withhold`), and a count reads its rows. Fails when such a set is left out,
+    when a set the caller cannot read itself is counted (a count would reveal its rows),
+    or when the cut alone marks the scope uncounted: only a capped shadow, whose unread
+    sets no count reads, does."""
+
+    async def row_reach(org: str, name: str, role: Any = None) -> bool:
+        # The gate notes a namespace the caller reads and the audience does not as cut.
+        if name in world.reads and name not in world.audience_reads:
+            reach.note_withheld(name)
+        return name in world.reads and name in world.audience_reads
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    world.reads, world.audience_reads = {"r1", "r2"}, {"r1"}
+    r13 = 13  # {r1, r3}: the caller does not read r3
+    held = (
+        ShadowSet(R1, ("r1#0",)),
+        ShadowSet(R12, ("r1#0", "r2#0")),
+        ShadowSet(r13, ("r1#0", "r3#0")),
+    )
+    world.sets.held["c~derived"] = ShadowSets(held)
+    group = reach.Audience("group", name="g", sent="group:g")
+    with reach.bound(reach.Reach(org=ORG, audience=group)):
+        scope = await namespace_labels._with_shadows(ORG, LabelScope(targets=("c",)))
+        assert scope.shadows == {"c~derived": (R1,)}
+        assert scope.withhold == {"c~derived": (R12,)} and not scope.uncounted
+        world.sets.held["c~derived"] = ShadowSets(held, capped=True)
+        scope = await namespace_labels._with_shadows(ORG, LabelScope(targets=("c",)))
+        assert scope.withhold == {"c~derived": (R12,)} and scope.uncounted
+    # No audience: nothing is withheld.
+    world.audience_reads = {"r1", "r2", "r3"}
+    world.sets.held["c~derived"] = ShadowSets(held)
+    scope = await namespace_labels._with_shadows(ORG, LabelScope(targets=("c",)))
+    assert scope.withhold == {} and not scope.uncounted
+
+
+async def test_a_person_entry_the_audience_hides_is_withheld_for_its_person() -> None:
+    """A person reading for a group holds their own entry under no audience and not under
+    the group's: a set of it is withheld and counted. A person reading for themself holds
+    it either way. Fails when the person's own rows go uncounted, or another person's are
+    counted."""
+    group = AdmitContext(reader="ana", audience="group:g")
+    caller = await namespace_labels._caller_admit(ORG, group, set())
+    sets = {"c~derived": ShadowSets((ShadowSet(21, ("user:ana",)), ShadowSet(22, ("user:bo",))))}
+    assert namespace_labels._audience_withheld(sets, group, caller) == ({"c~derived": (21,)}, False)
+    own = AdmitContext(reader="ana", audience="user:ana")
+    assert await namespace_labels._caller_admit(ORG, own, set()) is own
+    assert namespace_labels._audience_withheld(sets, own, own) == ({}, False)
+
+
 async def test_a_label_namespace_the_audience_cuts_marks_the_answer_partial(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Admission asks the gate itself: a namespace the caller reads and the audience does
-    not is held by no request, and is noted as the audience's cut, which the coverage of
-    a search reads as partial for the audience. No read counts the labelled rows it costs,
-    so a scope whose sets name it says so (`uncounted`), and a leg that counts what the
-    audience cost it reads partial too."""
+    not is held by no request, and is noted as the audience's cut. A set naming it whose
+    other entries the request holds is one the audience withheld (`withhold`), whose rows a
+    search counts; one that carries items is checked for no one, so its rows go uncounted
+    (`uncounted`). Fails when a withheld set is left out of `withhold`, or a countable one
+    still marks the scope uncounted."""
     import server.code.domain.index.repos as repos
     from server.auth.jwt import AuthInfo
     from server.identity.app import namespace_classification
@@ -459,7 +552,12 @@ async def test_a_label_namespace_the_audience_cuts_marks_the_answer_partial(
         assert reach.audience_cut() and reach.withheld_namespaces() == {"r2"}
         sets.held["c~derived"] = ShadowSets((ShadowSet(R12, ("r1#0", "r2#0")),))
         scope = await namespace_labels._with_shadows(ORG, LabelScope(targets=("c",)))
-        assert scope.shadows == {} and scope.uncounted and not scope.shadows_unread
+        assert scope.shadows == {} and scope.withhold == {"c~derived": (R12,)}
+        assert not scope.uncounted and not scope.shadows_unread
+        items = ShadowSet(13, ("r1#0", "r2#0"), item_set_id=7, item_count=1)
+        sets.held["c~derived"] = ShadowSets((ShadowSet(R12, ("r1#0", "r2#0")), items))
+        scope = await namespace_labels._with_shadows(ORG, LabelScope(targets=("c",)))
+        assert scope.withhold == {"c~derived": (R12,)} and scope.uncounted
 
 
 async def test_each_read_that_takes_a_scope_the_audience_cut_marks_its_own_count(
@@ -497,6 +595,41 @@ async def test_each_read_that_takes_a_scope_the_audience_cut_marks_its_own_count
     assert built == [("c",), ("d",)]
     assert first.audience_uncounted and again.audience_uncounted
     assert not other.audience_uncounted and not answer.audience_uncounted
+
+
+async def test_a_read_of_withheld_sets_reads_uncounted_until_a_count_reads_their_shadow(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a scope whose sets the audience withheld marks no count, so a leg that
+    never counts their rows reads whole, or when the count stays marked once a count read
+    their shadow, so a search that counted them still reads partial. A count of the
+    shadow settles no mark of rows no read counts."""
+
+    async def plain(auth: Any, org: str, targets: Any, removals: Any) -> LabelScope:
+        return LabelScope(targets=targets)
+
+    async def no_removals(org: str) -> tuple[()]:
+        return ()
+
+    async def with_shadows(org: str, scope: LabelScope) -> LabelScope:
+        return replace(scope, withhold={"c~derived": (R12,)})
+
+    auth = SimpleNamespace()
+    monkeypatch.setattr(namespace_labels, "_scope", plain)
+    monkeypatch.setattr(namespace_labels, "_removals", no_removals)
+    monkeypatch.setattr(namespace_labels, "_with_shadows", with_shadows)
+    monkeypatch.setattr("server.auth.context.current_auth", lambda: auth)
+    namespace_labels.scope_memo.set(None)
+    with coverage_tally.collect() as tally:
+        await namespace_labels.request_scope(ORG, ("c",))
+        assert tally.audience_uncounted and tally.labels_taken == {"c~derived"}
+        coverage_tally.labels_counted(["c~derived"])
+        await namespace_labels.request_scope(ORG, ("c",))
+    assert not tally.audience_uncounted
+    with coverage_tally.collect() as marked:
+        reach.note_uncounted()
+        coverage_tally.labels_counted(["c~derived"])
+    assert marked.audience_uncounted
 
 
 async def test_admission_keeps_no_handler_check_and_asks_a_bounded_few_at_once(

@@ -181,6 +181,7 @@ from server.knowledge.app import (
     link_checks,
     mail_guard,
     mining_view,
+    mirror_readiness,
     mode_advice,
     screening,
     source_access,
@@ -1056,18 +1057,20 @@ def mirror_refusal(what: str, *, without_sign_in: str = "") -> BadConfigError | 
     """Why this deployment refuses `what`, a source or an assignment whose copies live in
     its namespace's mirror, or None where it takes it: with mirrored sources off it is
     refused (`mirrored_sources_off`), and without sign-in too where `without_sign_in` names
-    the reason, since a mirror's copies are read only by a reader who signed in. A kept
-    source's copies are read while sign-in is on, whatever the setting says. Each add,
-    update and assignment that needs a mirror reads it, and so do the list's
-    `linear_private_team_members` and `slack_private_channel_members`."""
+    the reason, since a mirror's copies are read only by a reader who signed in. Mirrored
+    sources are off while the switch is off or mirror readiness is not green
+    (`mirror_readiness.serving_now`). A kept source's copies are read while sign-in is on,
+    whatever the setting says. Each add, update and assignment that needs a mirror reads
+    it, and so do the list's `linear_private_team_members` and
+    `slack_private_channel_members`."""
     if without_sign_in and not settings.auth_actually_required():
         return BadConfigError(
             f"{what} needs sign-in; this deployment runs without auth", reason=without_sign_in
         )
-    if not settings.knowledge_mirrored_sources_enabled:
+    if not mirror_readiness.serving_now():
         return BadConfigError(
             f"{what} needs the namespace's mirror, and mirrored sources are off on this "
-            "deployment (knowledge_mirrored_sources_enabled)",
+            f"deployment ({mirror_readiness.why_off()})",
             reason=domain.REASON_MIRRORED_SOURCES_OFF,
         )
     return None
@@ -1250,7 +1253,7 @@ def _access_rule(
     rule = domain.access_rule(
         src,
         auth_on=settings.auth_actually_required(),
-        mirrors_on=bool(settings.knowledge_mirrored_sources_enabled),
+        mirrors_on=mirror_readiness.serving_now(),
         team_reads_on=bool(settings.knowledge_source_worker_team_reads_enabled),
         copies_on=bool(settings.knowledge_source_worker_copies_enabled),
     )

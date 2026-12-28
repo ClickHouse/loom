@@ -274,6 +274,36 @@ async def test_a_row_that_names_no_class_is_named_imported(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("found_by", ["key", "open user"])
+async def test_a_row_in_the_derived_shadow_reads_its_links_where_it_is_stored(
+    monkeypatch: pytest.MonkeyPatch, found_by: str
+) -> None:
+    """Fails when the links of a row stored in its target's derived shadow are read under
+    the target alone: an extraction links a fact it stores apart under the namespace the
+    fact is in, so its evidence would read as none. The target is read too, where a
+    consolidation links a summary's sources; by `memory_id` alone either way."""
+
+    class _Apart(_Row):
+        namespace = "ns~derived"
+
+    head = {"mid": "mem-1", "stored_in": "ns~derived", "value": _Row.value, "source_class": ""}
+    ch = _FakeCH(links=[], evidence=[], heads=[head])
+
+    async def fake_get_by_key(identity: Any, key: str, **kw: Any) -> Any:
+        return _Apart() if found_by == "key" else None
+
+    monkeypatch.setattr(memory_repo, "get_by_key", fake_get_by_key)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    user = "x" if found_by == "key" else "*"
+    out = await handle_memory_evidence(
+        MemoryEvidenceInput(org="o", namespace="ns", agent="a", user_id=user, memory_key="k")
+    )
+    assert out.found and out.memory_id == "mem-1"
+    (links,) = [c for c in ch.calls if "mid" in c]
+    assert (links["ns"], links["mid"]) == (["ns", "ns~derived"], "mem-1")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("user_id", "session_id"), [("*", "-"), ("u", "*")])
 @pytest.mark.parametrize(
     ("stored", "named"), [("imported", "imported"), ("asserted", ""), ("", "imported")]

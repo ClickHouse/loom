@@ -59,7 +59,10 @@ async function main() {
   // the fifth: five bounds, plus slack. No host waits on this process, and
   // the first failed append ends the batch, so a dead server still costs one
   // bound. Appends left unsent keep the cursor where it was for a later Stop,
-  // and a session's last batch has none. A save's job has one post, answered
+  // and a session's last batch has none. A job with no cursor (a session's
+  // last window) sends a post the server refused for now again after the
+  // wait it names, while that wait ends within a bound of the start, so its
+  // posts end by the second bound. A save's job has one post, answered
   // within a bound, and then polls for SAVE_POLL_MS from that answer, so the
   // exit waits for those and the last poll's request.
   const bound = requestTimeoutMs();
@@ -75,6 +78,7 @@ async function main() {
       post,
       cursor,
       appendsStartBy,
+      resendBy: start + bound,
       // Keep what the server said about the Record conversations switch, so
       // the next Stop does not send turns it will not keep.
       noteRecording: (appends, replies) => {

@@ -1695,9 +1695,12 @@ that finds nothing missing issues no insert.
 `brute_force`, once the method row is 90 s old and no fill statement can still commit,
 the pass drops the namespace's partitions and writes `off`. The 90 s are the state
 cache period and a write's time limit, and never less than the 35.25 s a search that
-read the method as `hnsw` may still read the index. A move of a document namespace to
-a scan or to clusters keeps the graph serving until its recall check passes, and its
-partitions are dropped only from that `ready` row
+read the method as `hnsw` may still read the index. That write, as the one that turns
+the index off for the deployment below, reads the `build` row again first and leaves a
+row a set or another process wrote since the pass read it (`domain.same_row`): a move a
+set queued meanwhile stands, and is checked in a later pass. A move of a document
+namespace to a scan or to clusters keeps the graph serving until its recall check
+passes, and its partitions are dropped only from that `ready` row
 ([moves](vector-index-methods.md#moves-to-a-scan-or-to-clusters)); the memory index
 checks no move. Once an hour one read of the index table's namespaces finds those that
 hold index rows, each with whether it holds a `method` row. The pass drops the
@@ -1805,9 +1808,9 @@ those whose graph does not fit (`over_budget`). The cached state reads those lis
 status or a search of a namespace that follows the default costs no count: one the
 lists name reads phase `queued`, reason `backfill_pending` or `over_budget`, and every
 other one with no graph asked for reads `below_minimum`, reason `below_min_size`, which
-a search names in `vector_index_skipped`. An access mirror, a code store or a derived
-shadow gets no such graph and reads `queued`, reason `default_not_built`, which no
-search names.
+a search names in `vector_index_skipped`. A code store or a derived shadow gets no such
+graph and reads `queued`, reason `default_not_built`, which no search names; an access
+mirror reads `codes_first`, its one method, `ready`.
 
 The discovery waits until every live server runs `domain.DEFAULT_GRAPH_MIGRATION`
 (`461_vector_default_graph_gate.sql`, which has no statement) and for the org's upgrade
@@ -2522,9 +2525,9 @@ vector from the arrays' sizes alone (`chunk_vector_clear.PENDING`), and sends th
 `ALTER TABLE loom.chunks UPDATE embedding = []` of the oldest one, not waited for, only
 while the table has no other unfinished mutation, so an erasure's delete waits behind at
 most one partition, and only once the last clear has been finished for longer than the
-document purge's and the retired-version purge's intervals, so each of them, which ends
-a pass that meets a mutation of the table, runs a pass between two clears. A pass that
-finds none left reads again an hour later.
+intervals of the document purge, the retired-version purge and the source governance
+worker, each of which stops its purge at a mutation of the table, so each runs a pass
+between two clears. A pass that finds none left reads again an hour later.
 
 **Removal.** Rows leave by lightweight deletes, never by a partition drop, since a
 partition holds other namespaces' rows. `chunks.delete_versions` deletes a version's
@@ -2762,9 +2765,9 @@ read in them.
 (`vector_ivf:<org>:<namespace>`, `server/knowledge/app/vector_ivf_maintenance.py`): an
 erasure's re-centre, a split, an assignment, and the build's training, rewrite and
 serve, so none of them writes a row or a centroid back across another's delete. The
-same worker pass, after the builds and the copy count, which leave it the last 20 s of
-the pass's budget, counts each namespace whose clusters are settled (an `ivf` build
-`ready` or `failed`, or an `hnsw` namespace, with a serving generation) once an hour into its `maintenance` state row (`fresh_rows`, `oversized`),
+same worker pass, after the builds, which leave it the last 20 s of the pass's budget,
+and before the daily copy count, counts each namespace whose clusters are settled (an
+`ivf` build `ready` or `failed`, or an `hnsw` namespace, with a serving generation) once an hour into its `maintenance` state row (`fresh_rows`, `oversized`),
 which the status reads. It reads the namespace's state rows and its build again under
 the lease, so a build begun earlier in the same pass is left alone, and first re-centres
 the clusters a purge recorded (below);
@@ -4009,19 +4012,19 @@ adapter, with their memory links, that `facts.expire_by_adapter` expires.
   older one reads them, nor while the column carries a `Quantized` codec, which refuses
   an empty array. Every 300 s it sends one partition's statement, oldest first, with
   `mutations_sync = 0`, and none while the table has an unfinished mutation, so an
-  erasure's delete, which queues, waits behind at most one partition. The document purge
-  and the retired-version purge do not queue: a pass of theirs that meets an unfinished
-  mutation of the table ends, and the next runs a whole interval later. So the next
-  clear waits the longer of those intervals (`chunk_vector_clear.yield_seconds`, an
-  hour) from the first pass that finds the last one finished, and a purge whose pass met
-  a clear runs its next pass before the next clear. Another writer's mutation in that
-  hour does not start the wait again, so a busy purge or erasure does not hold the clear
-  back, and a purge whose pass met that mutation may meet the next clear too. A
-  statement ClickHouse cannot answer is sent again within half the pass deadline; the
-  mutation empties only the vectors left, so a second one changes nothing. The partition
-  id, `toYYYYMM(created_at)`, is checked to be six digits before it is written into the
-  statement. The mutation rewrites only the `embedding` files of the parts it touches:
-  no skip index names the column.
+  erasure's delete, which queues, waits behind at most one partition. The document purge,
+  the retired-version purge and the source governance worker's revocation purge do not
+  queue: a pass of theirs that meets an unfinished mutation of the table stops its purge,
+  and the next runs a whole interval later. So the next clear waits the longest of those
+  intervals (`chunk_vector_clear.yield_seconds`, an hour) from the first pass that finds
+  the last one finished, and a purge whose pass met a clear runs its next pass before
+  the next clear. Another writer's mutation in that hour does not start the wait again,
+  so a busy purge or erasure does not hold the clear back, and a purge whose pass met
+  that mutation may meet the next clear too. A statement ClickHouse cannot answer is
+  sent again within half the pass deadline; the mutation empties only the vectors left,
+  so a second one changes nothing. The partition id, `toYYYYMM(created_at)`, is checked
+  to be six digits before it is written into the statement. The mutation rewrites only
+  the `embedding` files of the parts it touches: no skip index names the column.
 
 - **Centroids** (`vector_centroids`) leave by lightweight deletes: the `ivf` build
   and a split delete the generations below the one they serve once no search routes by
@@ -4031,6 +4034,16 @@ adapter, with their memory links, that `facts.expire_by_adapter` expires.
   no row), and every one of the namespaces whose
   unserved clusters of an earlier release's copy back-fill it reaches
   ([clusters of the coded copy](#clusters-of-the-coded-copy)).
+
+- **Access sets** (`vector_access_sets`) and an access mirror's copy rows leave by
+  lightweight deletes, each its writer's own request
+  ([access mirrors](vector-index-methods.md#access-mirrors)): a re-stamp deletes a
+  document's copy rows from the sets its old list named once it has written them under
+  the new one, those up to the document's version bound with its address, so a row a
+  write stored since, of a newer version, stays; a sync turn's upkeep deletes the sets
+  no copy row holds once their newest row is an hour old, by the ids and the server time
+  its count read, so the delete takes no subquery and no clock of its own; a namespace
+  erasure deletes the namespace's sets. Neither table carries a projection.
 
 - **Erasure of `chunk_vectors`** drops partitions and deletes no row one by one. The
   `chunk_vectors.drop` step reads the `_partition_id` of the rows in scope in each

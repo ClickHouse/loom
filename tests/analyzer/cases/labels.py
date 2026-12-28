@@ -8,7 +8,8 @@ versions. These cases drive the cases that read memory rows again under each for
 the loader answering `label_scope.scope` and a leg driven alone reading the same scope
 (`_common.NARROWING`), so the analyzer resolves the label columns in every place a
 statement puts them. A read under a scope an open publication request widens renders the
-requested version's term (`label.requested`).
+requested version's term (`label.requested`), and the counts of what an audience withheld
+for their label read those rows alone (`label.withheld_count`).
 """
 
 from __future__ import annotations
@@ -22,7 +23,15 @@ from server.core import label_scope, naming, per_item_scope
 from server.core.label_scope import LabelScope
 from server.core.per_item_scope import Items, PerItemScope, Rows
 from tests.analyzer.cases import legs, planes, search
-from tests.analyzer.cases._common import NARROWING, NS, ORG, label_for, rows_by_substring
+from tests.analyzer.cases._common import (
+    MODEL,
+    NARROWING,
+    NS,
+    ORG,
+    SMALL_VEC,
+    label_for,
+    rows_by_substring,
+)
 from tests.analyzer.corpus import Case, Drive, RecordingCH
 
 FORMS = ("unheld", "unread")
@@ -229,6 +238,38 @@ async def _requested(ch: RecordingCH, c: dict[str, Any]) -> None:
         label_scope._loader = previous
 
 
+async def _withheld_count(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The counts of the rows an audience withheld for their label: a knowledge
+    namespace's scan of those shadow chunks (`search._label_nearest`) and a memory
+    namespace's fact leg, with the lexical recall beside it, over those rows alone
+    (`label_scope.withheld_scope`)."""
+    from server.knowledge.app import search as knowledge_search
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        key = None if targets is None else tuple(sorted(set(targets)))
+        return LabelScope(targets=key, withhold={naming.shadow_of(t): (11,) for t in key or (NS,)})
+
+    query = knowledge_search.HybridSearchQuery(
+        org=ORG,
+        namespaces=(NS,),
+        embedding_model=MODEL,
+        query_vec=SMALL_VEC,
+        top_k=4,
+        counts_labels=True,
+    )
+    previous = label_scope._loader
+    label_scope.install(load)
+    try:
+        await knowledge_search._label_nearest(query, ch)
+        withheld = label_scope.withheld_scope(await load(ORG, (NS,)))
+    finally:
+        label_scope._loader = previous
+    await search._vector_search(
+        ch,
+        search._q(search_mode="hybrid", execution_planes=["fact", "lexical"], label=withheld),
+    )
+
+
 def cases() -> list[Case]:
     by_name = {c.name: c for c in [*search.cases(), *legs.cases(), *planes.cases()]}
     out = []
@@ -272,4 +313,5 @@ def cases() -> list[Case]:
         )
     )
     out.append(Case("label.requested", "server.memory.store.reads", _requested, {}, _REQUEST_ROWS))
+    out.append(Case("label.withheld_count", "server.knowledge.app.search", _withheld_count, {}))
     return out

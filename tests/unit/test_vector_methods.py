@@ -217,26 +217,39 @@ async def test_a_set_on_an_ivf_class_default_moves_from_the_scan(
 
 
 @pytest.mark.parametrize(
-    ("override", "move"), [(vi.CODES_FIRST, None), (vi.EXACT, vi.Move(vi.IVF, vi.EXACT))]
+    ("override", "build", "move"),
+    [
+        (vi.CODES_FIRST, vi.OFF, None),
+        (vi.EXACT, vi.OFF, vi.Move(vi.IVF, vi.EXACT)),
+        (vi.IVF, vi.READY, None),
+        (vi.IVF, vi.CLUSTERING, None),
+        (vi.IVF, vi.FAILED, None),
+    ],
 )
 async def test_clearing_an_override_to_an_ivf_class_default_moves_only_off_its_scan(
-    monkeypatch: pytest.MonkeyPatch, override: str, move: vi.Move | None
+    monkeypatch: pytest.MonkeyPatch, override: str, build: str, move: vi.Move | None
 ) -> None:
     """A cleared override whose class default is `ivf` serves the scan once ready:
     clearing an override that serves that scan changes nothing searches read, so its
     queued row holds no move for the build to check, and clearing one that serves
     `exact` is a move from it. Clearing an `ivf` override that its clusters serve is no
-    checked move either: the scan serves at once."""
+    checked move either: the scan serves at once. One that has not failed queues no
+    build and writes its `method` row alone; a failed one's queued row names `ivf` under
+    both keys, what serves now being the target itself, and stamps no move's start.
+    Fails when a failed one is planned as a move (`Switch.moves`), which the queued row
+    it writes does not hold (`domain.move_of`)."""
     monkeypatch.setattr(settings, "vector_method_default_documents", vi.IVF)
     written: list[tuple[str, object]] = []
+    stamps: list[list[str]] = []
 
     async def fresh(spec: vi.IndexSpec, org: str) -> state.SlotValues:
-        return state.SlotValues({(NS, vi.METHOD): override, (NS, vi.BUILD): vi.OFF})
+        return state.SlotValues({(NS, vi.METHOD): override, (NS, vi.BUILD): build})
 
     async def write_build(
-        spec: Any, org: str, ns: str, value: str, *, detail: str, **_: Any
+        spec: Any, org: str, ns: str, value: str, *, detail: str, stamp: Any, **_: Any
     ) -> None:
         written.append((value, json.loads(detail)))
+        stamps.append(list(stamp))
 
     async def write_method(spec: Any, org: str, ns: str, value: str, **_: Any) -> None:
         written.append((vi.METHOD, value))
@@ -246,13 +259,20 @@ async def test_clearing_an_override_to_an_ivf_class_default_moves_only_off_its_s
     monkeypatch.setattr(state, "write_method", write_method)
     monkeypatch.setattr(state, "forget", lambda spec, org: None)
     change = await methods.plan(ORG, NS, "documents", "", vi.IVF, clear=True, spec=DOCUMENT_INDEX)
-    assert (change.builds, change.serves, change.moves) == (True, "codes_first", bool(move))
+    builds = override != vi.IVF or build == vi.FAILED
+    assert (change.builds, change.serves, change.moves) == (builds, "codes_first", bool(move))
 
     await methods.switch(ORG, NS, change, spec=DOCUMENT_INDEX, actor="admin")
 
+    if not builds:
+        assert written == [(vi.METHOD, vi.DEFAULT)]
+        return
     (value, detail), method_row = written
     assert isinstance(detail, dict) and method_row == (vi.METHOD, vi.DEFAULT)
     assert (value, vi.move_of(value, detail)) == (vi.QUEUED, move)
+    if override == vi.IVF:
+        assert detail == {"method": vi.IVF, vi.SERVING: vi.IVF}
+        assert stamps == [[vi.QUEUED_AT]]
 
 
 async def test_a_method_another_class_does_not_serve_reads_as_the_scan(
@@ -478,13 +498,11 @@ def test_a_graph_of_the_class_default_serves_once_it_is_asked_for() -> None:
     }
 
 
-@pytest.mark.parametrize(
-    "ns", ["acl-" + "0" * 24, "crs-" + "0" * 24, "docs~derived"], ids=["mirror", "store", "shadow"]
-)
+@pytest.mark.parametrize("ns", ["crs-" + "0" * 24, "docs~derived"], ids=["store", "shadow"])
 async def test_a_reserved_namespace_reads_no_graph_minimum(
     monkeypatch: pytest.MonkeyPatch, ns: str
 ) -> None:
-    """A mirror, a code store or a derived shadow that follows the documents default,
+    """A code store or a derived shadow that follows the documents default,
     `hnsw`, gets no graph from the discovery whatever its size: it reads
     `default_not_built`, which promises no build and which no search names, the
     discovery's row listing it or not, and a clear of the default queues nothing."""

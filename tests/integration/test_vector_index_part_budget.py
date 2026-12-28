@@ -346,7 +346,7 @@ async def test_a_graph_read_of_a_table_at_the_default_budget_plans_within_the_es
                     )
     finally:
         await _drop_org(LAST, org)
-    await get_client().execute("SYSTEM FLUSH LOGS")
+    await get_client().execute("SYSTEM FLUSH LOGS query_log")
     planned: list[int] = []
     for _ in range(20):
         planned = [int(r["us"]) for r in await get_client().query_all(_PLANNED, {"tag": tag})]

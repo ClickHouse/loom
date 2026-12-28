@@ -693,6 +693,7 @@ _NOT_A_FILTER = {
     "rows_after_fusion",  # when the lexical leg's rows are read; the vector leg reads its own
     "include_hidden",  # widens the scope past what an index holds: scanned, as a filter is
     "audience_withheld",  # namespaces an audience cut: ranked in a read of their own, unserved
+    "counts_labels",  # rows withheld for their label: ranked in a scan of their own, unserved
     "literals",  # the literal leg's terms: that leg is a scan of its own, the others read none
     "literal_leg",  # marks the literal leg's scan, which reads no vector index
     "rewrite_vec",  # the rewrite leg's vector: its statement ranks by it, as by `query_vec`

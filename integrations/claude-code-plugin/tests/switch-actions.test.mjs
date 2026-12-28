@@ -26,7 +26,6 @@ import {
   BRIEF_NOTICE_MAX,
   SAVE_HEADERS,
   SAVE_LEASE_WAIT_MS,
-  SAVE_TIMEOUT_MS,
   briefNotice,
   runSwitchAction,
   verbatimKey,
@@ -95,7 +94,6 @@ test("a sent save answers the turn count and tags the window save:<id>", async (
     id: opts.id,
     extraTags: [`save:${opts.id}`],
     defer: false,
-    timeoutMs: SAVE_TIMEOUT_MS,
     headers: { "x-loom-hook-name": "loom-save" },
     leaseWaitMs: SAVE_LEASE_WAIT_MS,
   });

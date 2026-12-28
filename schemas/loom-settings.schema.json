@@ -187,7 +187,7 @@
           "maximum": 32000,
           "minimum": 0,
           "type": "integer",
-          "description": "Characters of the namespace guide in a corpus answer's system block, its heading and fence included, cut at a line break with a note when longer; 0, or a bound too small to hold the heading and the fence, leaves the guide out."
+          "description": "Characters of the guides of a corpus answer's namespaces in its system block, headings and fences included: guides over it share it, each cut at a line break with a note; 0, or a bound too small to hold the heading and a fence, leaves the guides out."
         },
         "assistant_history_share": {
           "default": 0.3,
@@ -4436,7 +4436,7 @@
           "maximum": 1000000,
           "minimum": 1,
           "type": "integer",
-          "description": "Postings the lexical leg on a content shard reads of a query term in a namespace: down to the impact bucket where the namespace's posting counts reach this many, and in that bucket up to a document-key cut-off (docs/architecture/content-shards.md#the-lexical-leg)."
+          "description": "Postings the lexical leg on a content shard reads of a query term in a namespace, heaviest first: about this many, up to twice as many (docs/architecture/content-shards.md#the-lexical-leg)."
         },
         "knowledge_content_lexical_widen_below_share": {
           "default": 0.3,
@@ -4942,7 +4942,7 @@
         "knowledge_mirrored_sources_enabled": {
           "default": false,
           "type": "boolean",
-          "description": "Require protected automatic session capture and persist deployment privacy state. Off does not lift protection while the deployment latch remains set."
+          "description": "Require protected automatic session capture and persist deployment privacy state. Off does not lift protection while the deployment latch remains set. Mirrored sources serve while it is on and mirror readiness is green (`loom doctor`)."
         },
         "knowledge_mode_advice_cache_repeat_share": {
           "default": 0.3,
@@ -6402,7 +6402,7 @@
         "memory_ask_exclude_unverified_external": {
           "default": true,
           "type": "boolean",
-          "description": "memory.ask keeps declared-external, unattested rows out of the synthesis pool and the derived aggregate its searches compute (they still surface as hits), the chunks, session digests, observations and shared-scope lifted facts that repeat one out of the pool, and the raw conversation turns stored or queued as external out of synthesis. Off = they are synthesized and counted like any other row."
+          "description": "memory.ask keeps declared-external, unattested rows out of the synthesis pool and the derived aggregate its searches compute (they still surface as hits), the chunks, session digests, observations and shared-scope lifted facts that repeat one out of the pool, and the raw conversation turns stored or queued as external, with the chunks of no live memory row that copy one, out of synthesis. Off = they are synthesized and counted like any other row."
         },
         "memory_ask_facet_completion_max": {
           "default": 60,
@@ -10684,6 +10684,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "Rows of loom.memory_usage_totals' sort key one step of the usage reconcile walk reads."
+        },
+        "vector_access_set_fallback_share": {
+          "default": 0.25,
+          "maximum": 1.0,
+          "minimum": 0.01,
+          "type": "number",
+          "description": "Share of an access mirror's coded copy, 0.01 to 1, past which a search reads the whole mirror instead of the key ranges of the reader's access sets."
         },
         "vector_codec_required": {
           "default": false,

@@ -2952,7 +2952,7 @@ jobs:
         run: >-
           uv pip install --python "$PWD/.venv/bin/python"
           --target "$RUNNER_TEMP/loom-openai-agents" './sdk/python[openai-agents]'
-      - name: pytest the OpenAI Agents session's kept reads (Postgres authority, auth on)
+      - name: pytest the OpenAI Agents session's per-item append (Postgres authority, auth on)
         if: >-
           matrix.profile == 'isolation' && !cancelled()
           && steps.openai_agents_extra.outcome == 'success'
@@ -2963,7 +2963,7 @@ jobs:
         run: |
           python -c 'import agents'
           pytest -q \
-            tests/integration/test_framework_stores_per_item.py::test_the_openai_agents_session_reads_back_an_item_kept_for_its_person
+            tests/integration/test_framework_stores_per_item.py::test_the_openai_agents_session_appends_nothing_drawn_from_per_item_content
       # Last in each storage part: `loom reconcile` acts on the whole database, the
       # part's storage tests' rows included, so it runs after them in its files' order.
       # Every part runs it, so it reconciles what each storage file leaves behind.
@@ -3198,6 +3198,36 @@ jobs:
       # on an empty ClickHouse or that head migrates a schema the published build created.
       - name: Published build event-view compatibility
         run: python scripts/gates/mixed_version.py --require --base v1.5.0 --schema-from-head
+
+  mixed-version-pg:
+    needs: [validate-ref, clickhouse]
+    name: builds N-1 and N on one Postgres
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      LOOM_CLICKHOUSE_IMAGE: ${{ needs.clickhouse.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+      - name: Install Loom from uv.lock
+        env:
+          PYTHON_PATH: ${{ steps.python.outputs.python-path }}
+        run: |
+          uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      # The base is HEAD~1, as in the mixed-version job.
+      - name: Mixed-version gate under the Postgres authority
+        run: python scripts/gates/mixed_version_pg.py --require --base HEAD~1
 
   # The upgrade from the newest release, every move up the deployment ladder, and team
   # deployments absorbed into a central one of each shape, the same data read back after each

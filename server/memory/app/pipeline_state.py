@@ -8,7 +8,9 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from server.core.read_envelope import Applied
 from server.identity.domain.ontology_notes import Note
+from server.memory.domain.labels import Outcome
 
 if TYPE_CHECKING:
     from server.identity.domain.ontology_layers import OntologySnapshot
@@ -99,6 +101,12 @@ class WorkflowState:
     # before writing, the writer's waiting captures offered before it are expired as the
     # rule says (`capture_review.expire`), also when the batch is served.
     expire_before: datetime | None = None
+    # What the request asks for content drawn from per-item reads (`per_item_outcome`).
+    per_item_outcome: Outcome = "auto"
+    # Whether per-item reads attribute the call (`labels.attribution_of`), read by the
+    # handler: its facts are written through the per-item step, and none adopts a stored
+    # memory, whose revision would store them for every reader of that memory.
+    attributed: bool = False
     # Rules that wrote a new candidate or this session's support of one.
     learning_candidates: int = 0
     segments: int = 1
@@ -151,6 +159,12 @@ class WorkflowState:
     refused: list[dict[str, str]] = field(default_factory=list)
     # The keys among `written` that bulk_set stored as a proposal.
     proposed: list[str] = field(default_factory=list)
+    # The keys among `written` stored apart from the target, in its derived shadow, for the
+    # per-item reads that attribute the call: no projection keyed by the call's identity
+    # (chunk parents, the session digest) names them.
+    apart: frozenset[str] = frozenset()
+    # The per-item outcome the request asked for, when it was served otherwise.
+    applied: list[Applied] | None = None
 
     # Pipeline metadata
     # Wall time per step (`step.<step_id>`) and, carried up from the bulk

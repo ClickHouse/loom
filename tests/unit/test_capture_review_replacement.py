@@ -279,6 +279,7 @@ async def test_rekey_moves_a_key_whose_kept_sibling_holds_the_fact(
     assert replaces == {SIBLING: ["s1"]}
 
 
+@pytest.mark.usefixtures("no_key_versions")
 async def test_the_extraction_writes_the_moved_entries_with_what_they_replace(
     monkeypatch: pytest.MonkeyPatch, held: tuple[dict[str, list[str]], Reads]
 ) -> None:

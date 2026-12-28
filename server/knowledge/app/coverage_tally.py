@@ -14,8 +14,12 @@ the read served, is named in the answer's `degraded` and marks the tally
 (`audience_count_failed`, `count_beside`); cut namespaces past the search's cap, which are
 not read, mark it too (`note_audience_uncounted`), and so does what else the audience cost
 a read that no count covers, such as the mirrored copies of the namespaces it reads.
-Label admission, which runs outside the planes, marks it through the request's reach
-(`reach.note_uncounted`) for the labelled rows a cut namespace costs a read under it. The
+
+Label admission, which runs outside the planes, notes through the request's reach
+(`reach.note_uncounted`) the labelled rows the audience cost a read under it: the shadows
+whose label sets the caller reads and the audience does not, which a search counts under
+`label` and settles (`labels_counted`), and rows no read counts, which mark the tally. A
+shadow a read left out and no count settled marks it too (`Tally.audience_uncounted`). The
 leg then reports that it lost part of its scope to the audience. A leg that ranks those
 candidates beside its page hands them over with the page (`rank_withheld`); a search of
 several passes counts them once, after its last pass, against the page its passes serve
@@ -25,6 +29,7 @@ together (`passes`).
 from __future__ import annotations
 
 import asyncio
+import functools
 from collections.abc import Awaitable, Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -40,9 +45,9 @@ Address = tuple[str, str]
 # not a setting: how long a read waits, once its page is read, for the count of what the
 # request's audience cut that runs beside it; a count still running then is stopped.
 COUNT_WAIT_S = 0.25
-# A leg's ranking of what an audience withheld (`rank_withheld`), by the leg and the
-# namespaces its page served.
-_Leg = tuple[str, tuple[str, ...]]
+# A leg's ranking of what an audience withheld (`rank_withheld`), by the leg, the reason
+# it counts under and the namespaces its page served.
+_Leg = tuple[str, WithheldReason, tuple[str, ...]]
 
 
 @dataclass
@@ -50,11 +55,22 @@ class Tally:
     """The addresses an answer's reads withheld, by reason."""
 
     withheld: dict[WithheldReason, set[Address]] = field(default_factory=dict)
-    # Part of what the request's audience withheld went uncounted: how many is unknown.
-    audience_uncounted: bool = False
+    # A read marked part of what the request's audience withheld uncounted: how many is
+    # unknown.
+    uncounted: bool = False
+    # The shadows whose rows a read left out for their label (`reach.note_uncounted`), and
+    # those a count read (`labels_counted`).
+    labels_taken: set[str] = field(default_factory=set)
+    labels_counted: set[str] = field(default_factory=set)
     # The namespaces whose mirrored sources a read for the audience asked about
     # (`mirrors_unasked`): an answer of several searches asks about each once.
     mirrors_asked: set[str] = field(default_factory=set)
+
+    @property
+    def audience_uncounted(self) -> bool:
+        """Whether part of what the request's audience withheld went uncounted: a read
+        marked it, or left out rows of a shadow for their label that no count read."""
+        return self.uncounted or not self.labels_taken <= self.labels_counted
 
     def counts(self) -> dict[WithheldReason, int]:
         """How many distinct addresses were withheld, by reason; a reason with none is
@@ -70,19 +86,24 @@ def collect(tally: Tally | None = None) -> Iterator[Tally]:
     """Count what the reads inside the block withhold into `tally`, a new one when None,
     and yield it: an answer whose reads run apart counts them into one tally. A task
     started inside shares it: a task copies the context, and the tally is one object. The
-    labelled rows the audience cost a read inside mark it too (`reach.counting_uncounted`);
-    a block opened inside counts its own reads alone."""
+    labelled rows the audience cost a read inside are noted on it too
+    (`reach.counting_uncounted`); a block opened inside counts its own reads alone."""
     tally = Tally() if tally is None else tally
     token = _tally.set(tally)
     try:
-        with reach.counting_uncounted(lambda: _mark(tally)):
+        with reach.counting_uncounted(functools.partial(_mark, tally)):
             yield tally
     finally:
         _tally.reset(token)
 
 
-def _mark(tally: Tally) -> None:
-    tally.audience_uncounted = True
+def _mark(tally: Tally, shadows: frozenset[str] = frozenset()) -> None:
+    """Mark `tally` uncounted, or with `shadows`, note those shadows' rows withheld for
+    their label, uncounted until a count reads them (`labels_counted`)."""
+    if shadows:
+        tally.labels_taken.update(shadows)
+    else:
+        tally.uncounted = True
 
 
 def counting() -> bool:
@@ -95,6 +116,15 @@ def add_withheld(reason: WithheldReason, addresses: Iterable[Address]) -> None:
     tally = _tally.get()
     if tally is not None:
         tally.withheld.setdefault(reason, set()).update(addresses)
+
+
+def labels_counted(shadows: Iterable[str]) -> None:
+    """Note that a count read the rows the request's audience withheld for their label
+    in `shadows` (`label_scope.withheld_scope`), each added under `label`, so a read that
+    left them out leaves the answer counted; nothing without an open tally."""
+    tally = _tally.get()
+    if tally is not None:
+        tally.labels_counted.update(shadows)
 
 
 def withheld() -> dict[WithheldReason, int]:
@@ -112,6 +142,7 @@ class _Ranking:
     # The rank keys of the page the leg served.
     page: tuple[float, ...]
     top_k: int
+    reason: WithheldReason = "audience"
 
 
 _passes: ContextVar[dict[_Leg, _Ranking] | None] = ContextVar(
@@ -125,49 +156,52 @@ def rank_withheld(
     held: Iterable[tuple[Address, float]],
     page: Iterable[float],
     top_k: int,
+    *,
+    reason: WithheldReason = "audience",
 ) -> None:
-    """Count under `audience` each of the `held` candidates the request's audience
+    """Count under `reason` each of the `held` candidates the request's audience
     withheld, each given with its rank key (the higher ranked first), that ranks at or
     above the `top_k`-th of the `page` keys the leg served over `namespaces`, or every one
     when the page holds fewer. Inside `passes()` the count waits for the block's end, and
-    a later ranking of the same leg over the same namespaces, a deeper page, replaces this
-    one."""
-    ranking = _Ranking(tuple(held), tuple(page), top_k)
+    a later ranking of the same leg for the same reason over the same namespaces, a deeper
+    page, replaces this one."""
+    ranking = _Ranking(tuple(held), tuple(page), top_k, reason)
     pending = _passes.get()
     if pending is None:
         _count_ranked([ranking])
     else:
-        pending[(leg, tuple(namespaces))] = ranking
+        pending[(leg, reason, tuple(namespaces))] = ranking
 
 
 @contextmanager
 def passes() -> Iterator[None]:
     """Count what the audience withheld from the legs run inside the block once, when it
     ends: the passes of one search, whose pages are served together. Each leg's candidates
-    of every pass are counted against its pages merged, at or above their `top_k`-th key
-    for the smallest `top_k` of its passes, so a pass whose own page is short counts
-    nothing the merged page outranks. Nothing is counted when the block raises."""
+    of every pass for one reason are counted against its pages merged, at or above their
+    `top_k`-th key for the smallest `top_k` of its passes, so a pass whose own page is
+    short counts nothing the merged page outranks. Nothing is counted when the block
+    raises."""
     pending: dict[_Leg, _Ranking] = {}
     token = _passes.set(pending)
     try:
         yield
     finally:
         _passes.reset(token)
-    by_leg: dict[str, list[_Ranking]] = {}
-    for (leg, _namespaces), ranking in pending.items():
-        by_leg.setdefault(leg, []).append(ranking)
+    by_leg: dict[tuple[str, WithheldReason], list[_Ranking]] = {}
+    for (leg, reason, _namespaces), ranking in pending.items():
+        by_leg.setdefault((leg, reason), []).append(ranking)
     for rankings in by_leg.values():
         _count_ranked(rankings)
 
 
 def _count_ranked(rankings: list[_Ranking]) -> None:
-    """Count the held candidates of one leg's `rankings` that rank at or above the
-    `top_k`-th key of their pages merged, every one when those hold fewer."""
+    """Count the held candidates of one leg's `rankings` for one reason that rank at or
+    above the `top_k`-th key of their pages merged, every one when those hold fewer."""
     top_k = min(ranking.top_k for ranking in rankings)
     page = sorted((key for ranking in rankings for key in ranking.page), reverse=True)
     floor = page[top_k - 1] if 0 < top_k <= len(page) else float("-inf")
     add_withheld(
-        "audience",
+        rankings[0].reason,
         {address for ranking in rankings for address, key in ranking.held if key >= floor},
     )
 

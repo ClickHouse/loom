@@ -254,7 +254,7 @@ async def test_a_typed_record_holding_a_deleted_value_is_listed_and_not_written(
         pytest.fail("a refused record reached the write")
 
     monkeypatch.setattr("server.memory.app.extract.extract_typed_record_iterative", _typed)
-    monkeypatch.setattr(mx, "handle_memory_bulk_set", _unreached)
+    monkeypatch.setattr(mx, "write_extracted", _unreached)
     monkeypatch.setattr(mx, "_write_inline_record_projection", _unreached)
     out = await mx.handle_memory_set_from_messages(
         MemorySetFromMessagesInput(

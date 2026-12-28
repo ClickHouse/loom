@@ -55,7 +55,7 @@ async def test_later_pattern_withholds_digest_without_tombstoning_sources(
                 )
             )
         inp = SimpleNamespace(**identity, user_id="-", run_id="-")
-        state = SimpleNamespace(written=written, observation_date=None)
+        state = SimpleNamespace(written=written, apart=frozenset(), observation_date=None)
         blacklist_guard.invalidate_cache(org)
         await session_summary._write_session_summary(inp, state)
         before = await call(client, "memory.digests", identity)
