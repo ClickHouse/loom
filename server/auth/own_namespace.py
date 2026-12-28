@@ -44,6 +44,15 @@ def person_behind(auth: AuthInfo | None) -> str:
     return "" if acts_for_someone else str(auth.subject or "")
 
 
+def person_in(auth: AuthInfo | None, org: str) -> str:
+    """`person_behind` as the token acts in `org`: an operator in another org is
+    `platform:<subject>` there (`subject_in`), never the member who shares its handle."""
+    person = person_behind(auth)
+    if person and auth is not None and is_platform(acting := subject_in(auth, org)):
+        return acting
+    return person
+
+
 async def caller_owns(org: str, namespace: str, owner_email: str, auth: AuthInfo | None) -> bool:
     """Whether `namespace` is the caller's own:
 

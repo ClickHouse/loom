@@ -289,13 +289,14 @@ def writer_key(p: Principal | None, auth: AuthInfo | None) -> str:
 def person_read_as(auth: AuthInfo) -> str:
     """The person a request's item reads are made as: the person a delegated or strict
     acting-for read reads as, '' for a bot reading under its own roles, else the person
-    of the caller's own credential (`reader_subject`)."""
+    of the caller's own credential as it reads in the org of the request's reach
+    (`reader_in`: an operator in another org is `platform:<subject>` there)."""
     bound = reach.current()
     if bound is not None and bound.mode in ("delegated", "strict"):
         return bound.person
     if bound is not None and bound.mode == "attribution":
         return ""
-    return reader_identity.reader_subject(auth)
+    return reader_identity.reader_in(auth, bound.org if bound is not None else auth.org)
 
 
 def item_reader(auth: AuthInfo) -> str:

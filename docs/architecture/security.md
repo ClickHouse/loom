@@ -663,7 +663,9 @@ gave it, audited in the org.
   `actor_in`). Its grants and aliases are read under that subject, so a member of the org
   who shares the operator's handle lends it no grant, standing or inherited role
   (`code.repos`, `grants.pending_for_me`, the collection reads), no verified identity to
-  read mirrored lists as (`reader_identity.reader_in`) and no namespace to own
+  read mirrored lists as (`reader_identity.reader_in`), no row kept for or labelled to the
+  member and no publication request naming it (`own_namespace.person_in`,
+  `run_reads.person_read_as`, `namespace_labels.requested`), and no namespace to own
   (`own_namespace.caller_owns`). The rows it writes, the sources it registers, its
   attestations and locks, its read receipts and exposure ledger and its audit rows name it
   as their actor or person. The self-service ops act as it (`namespace.resolve_subject`),
