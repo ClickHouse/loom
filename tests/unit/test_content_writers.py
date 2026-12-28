@@ -1642,23 +1642,33 @@ async def test_a_take_refuses_a_bucket_past_the_count_before_it_takes_the_row(
 
 
 @pytest.mark.parametrize("released", [True, False])
-async def test_a_take_that_held_the_row_after_a_change_of_count_lets_it_go(
-    monkeypatch: pytest.MonkeyPatch, released: bool
+@pytest.mark.parametrize(
+    "second_read",
+    [DIRECTORY, ErasureRunningError("dropping"), ConnectionResetError()],
+    ids=["count_changed", "drop_started", "failover"],
+)
+async def test_a_take_whose_read_while_holding_the_row_refuses_or_fails_lets_it_go(
+    monkeypatch: pytest.MonkeyPatch, released: bool, second_read: Directory | Exception
 ) -> None:
-    """A change from two buckets to one commits and hands bucket 1's row back between the
-    take's directory read and its take of the row: the take reads the count again, lets
-    the row go and refuses, so no holder keeps bucket 1 under the old count. A row taken
-    from a holder that stopped unheard is left to expire, keeping the next take's wait."""
+    """Once a take holds the row it reads the directory again. That read finds another count
+    when a change from two buckets to one committed and handed bucket 1's row back since the
+    take's first read, or it fails, as a drop that started or a Postgres failover leaves it.
+    The take lets the row go, then refuses or raises the read's error, so no holder keeps
+    bucket 1 under the old count. A row taken from a holder that stopped unheard is left to
+    expire, keeping the next take's wait."""
     found = (
         leases.WriterRow("", uuid.uuid4(), None, True)
         if released
         else leases.WriterRow("h:1:x", uuid.uuid4(), "10.0.0.9:7001", True)
     )
     sent = _rows(monkeypatch, found)
-    reads = iter([TWO, DIRECTORY])
+    reads = iter([TWO, second_read])
 
     async def read_for_write(_org: str, _ns: str) -> Directory:
-        return next(reads)
+        read = next(reads)
+        if isinstance(read, Exception):
+            raise read
+        return read
 
     async def release(lease: leases.RowLease) -> bool:
         sent.append(f"release:{lease.name}")
@@ -1666,45 +1676,13 @@ async def test_a_take_that_held_the_row_after_a_change_of_count_lets_it_go(
 
     monkeypatch.setattr(cw.content_directory, "read_for_write", read_for_write)
     monkeypatch.setattr(leases, "release_writer_row", release)
-    with pytest.raises(writer_client.NamespaceMoved) as e:
+    refused = isinstance(second_read, Directory)
+    with pytest.raises(writer_client.NamespaceMoved if refused else type(second_read)) as e:
         await cw.take("acme", "team", 1)
-    assert e.value.extra["reason"] == "namespace_moved"
-    let_go = [f"release:{cw.lease_name(7, NS_ID, 1)}"] if released else []
-    assert sent == ["state", "take:10.0.0.1:7001", *let_go]
-    assert cw._writers.buckets == {}
-
-
-@pytest.mark.parametrize("released", [True, False])
-@pytest.mark.parametrize("failure", [ErasureRunningError("dropping"), ConnectionResetError()])
-async def test_a_take_whose_read_fails_while_holding_the_row_lets_it_go(
-    monkeypatch: pytest.MonkeyPatch, released: bool, failure: Exception
-) -> None:
-    """The directory read a take makes once it holds the row fails, as a drop that started
-    or a Postgres failover leaves it: the row goes as for a changed count, or is left to
-    expire when taken from a holder that stopped unheard, and the read's error is raised."""
-    found = (
-        leases.WriterRow("", uuid.uuid4(), None, True)
-        if released
-        else leases.WriterRow("h:1:x", uuid.uuid4(), "10.0.0.9:7001", True)
-    )
-    sent = _rows(monkeypatch, found)
-    reads = 0
-
-    async def read_for_write(_org: str, _ns: str) -> Directory:
-        nonlocal reads
-        reads += 1
-        if reads == 2:
-            raise failure
-        return TWO
-
-    async def release(lease: leases.RowLease) -> bool:
-        sent.append(f"release:{lease.name}")
-        return True
-
-    monkeypatch.setattr(cw.content_directory, "read_for_write", read_for_write)
-    monkeypatch.setattr(leases, "release_writer_row", release)
-    with pytest.raises(type(failure)):
-        await cw.take("acme", "team", 1)
+    if isinstance(e.value, writer_client.NamespaceMoved):
+        assert e.value.extra["reason"] == "namespace_moved"
+    else:
+        assert e.value is second_read
     let_go = [f"release:{cw.lease_name(7, NS_ID, 1)}"] if released else []
     assert sent == ["state", "take:10.0.0.1:7001", *let_go]
     assert cw._writers.buckets == {}

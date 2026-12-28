@@ -221,11 +221,11 @@ bucket's. A process that still holds the old count sends a change to the wrong b
 holder refuses it with `reason: "namespace_moved"`, and the caller retries once its
 directory cache has the new count. A take refuses a bucket past the count the same way,
 before it takes the row. Once it holds the row, which a change must take first, it reads the
-count again, and refuses when the count changed between the two reads. Then, as when that
-read fails, it releases the row, or leaves one it took from a holder that stopped unheard to
-expire, so the next take still waits. A bucket left over after a smaller count keeps its row
-until the namespace's deletion deletes it, and a larger count that makes the bucket again
-takes that row as any other.
+count again. When the count changed between the two reads, or that read fails, it releases
+the row, or leaves one it took from a holder that stopped unheard to expire so the next take
+still waits; then it refuses, or raises the read's error. A bucket left over after a smaller
+count keeps its row until the namespace's deletion deletes it, and a larger count that makes
+the bucket again takes that row as any other.
 
 ## Unanswered sends
 
