@@ -40,7 +40,7 @@ from server.memory.domain.memory_kinds import served_by_its_head
 from server.memory.domain.probation import is_probationary, turn_is_probationary
 from server.memory.domain.provenance import strictest_of
 from server.memory.domain.redaction_lineage import is_content_hash
-from server.memory.domain.search_types import is_shared_row
+from server.memory.domain.search_types import hit_row, is_shared_row
 from server.memory.domain.sensitivity import reads_high, value_reads_high
 from server.memory.domain.trust import live_sha256, row_content_sha256
 from server.memory.store import pg_memory
@@ -116,7 +116,7 @@ async def _usage_rows(
 ) -> list[dict[str, Any]]:
     """`_usage_rows_sql`'s rows of `keys` in the namespaces `nss`."""
     params: dict[str, Any] = {"org": org, "keys": keys, **scope_params}
-    names = await label_scope.where(params, org=org, targets=nss)
+    names = await label_scope.where(params, org=org, targets=nss, table="loom.memory")
     return await ch.query_all(_usage_rows_sql(scope_params, names), params)
 
 
@@ -162,9 +162,11 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
     `greatest(folded, write-time base)` like the leg), `used_count` (an agent's label),
     `used_cited_count` (memory.ask's own credit), `harm_count`, `evidence_count`,
     `acted_count` and `pinned`. Three keyed statements over the served fact keys only; chunk /
-    digest / derived hits read 0 / false. Off (the default) this touches nothing, so a client
-    that never asked sees its payload unchanged. Fail-open: a failed read leaves zeros rather
-    than failing the search."""
+    digest / derived hits read 0 / false. A hit's row is the one in the namespace it is stored
+    in (`hit_row`), a labelled row's shadow, where the hit names its target; the ledger holds
+    such a row's credits under either name, so they are matched by target and row id. Off
+    (the default) this touches nothing, so a client that never asked sees its payload
+    unchanged. Fail-open: a failed read leaves zeros rather than failing the search."""
     if not bool(getattr(input, "include_usage", False)) or not hits:
         return 0
     for h in hits:
@@ -179,10 +181,9 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
     ]
     if not facts:
         return 0
-    nss = sorted(
-        {str(getattr(h, "namespace", "") or input.namespace) for h in facts} | set(namespaces or [])
-    )
-    keys = sorted({str(h.memory_key) for h in facts})
+    idents = [(hit_row(h, input.namespace)[0], str(h.memory_key)) for h in facts]
+    nss = sorted({target_of(ns) for ns, _k in idents} | set(namespaces or []))
+    keys = sorted({key for _ns, key in idents})
     rows_by_key: dict[tuple[str, str], dict[str, Any]] = {}
     counts_by_key: dict[tuple[str, str], dict[str, int]] = {}
     folded_by_key: dict[tuple[str, str], int] = {}
@@ -204,19 +205,19 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
             ns, key = str(r["namespace"]), str(r["memory_key"])
             rows_by_key[(ns, key)] = r
             for mid in r.get("mids") or []:
-                key_of_mid[(ns, str(mid))] = (ns, key)
+                key_of_mid[(target_of(ns), str(mid))] = (ns, key)
         if key_of_mid:
             counts = await ch.query_all(
                 _USAGE_COUNTS_SQL,
                 {
                     "org": input.org,
-                    "nss": nss,
+                    "nss": sorted(set(nss) | {ns for ns, _k in rows_by_key}),
                     "ids": [m for _ns, m in key_of_mid],
                     **usage_window_params(),
                 },
             )
             for c in counts:
-                owner = key_of_mid.get((str(c["namespace"]), str(c["mid"])))
+                owner = key_of_mid.get((target_of(str(c["namespace"])), str(c["mid"])))
                 if owner is None:
                     continue
                 acc = counts_by_key.setdefault(owner, dict.fromkeys(_USAGE_COUNTERS, 0))
@@ -241,8 +242,7 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
         log.warning("memory.search: include_usage read failed: %s", e)
         return 0
     filled = 0
-    for h in facts:
-        ident = (str(getattr(h, "namespace", "") or input.namespace), str(h.memory_key))
+    for h, ident in zip(facts, idents, strict=True):
         row = rows_by_key.get(ident)
         if row is None:
             continue
@@ -399,7 +399,11 @@ _Bodied = list[tuple[Any, str | None, int, Any]]
 
 
 async def _expand_unit_bodies(
-    hits: list[Any], input: Any, prefer_entities: list[str] | None = None
+    hits: list[Any],
+    input: Any,
+    prefer_entities: list[str] | None = None,
+    *,
+    checked_page: bool = False,
 ) -> tuple[int, int, int]:
     """bodies="unit", and "source" before its passages: replace each hit's clip with the
     STORED VALUE, in the order the hits are served (`kinds_first` included), until
@@ -538,7 +542,7 @@ async def _expand_unit_bodies(
         if id(h) in row_ids:
             text, read = _whole(h)
             if (
-                (getattr(h, "score_components", None) or {}).get("named_match")
+                (checked_page or (getattr(h, "score_components", None) or {}).get("named_match"))
                 and not getattr(h, "governed", None)
                 and not _matched_body(h, read)
             ):
@@ -710,14 +714,19 @@ class _Passage(NamedTuple):
     text: str
     span: tuple[int, int]  # of the fact in the text, (0, 0) when its link carries none
     source_class: str  # the class its evidence row stores, '' for none
+    memory_held: bool  # its memory's newest version is an `external` row nobody attested
 
 
 def _source_links_sql(terms: Sequence[MemoryTerm], in_scope: str) -> str:
     """The live links of the memories `terms` read, oldest first, each with the `name` a hit
     has for its memory: the condition selects them by the primary key, which a join does not
-    use, and the join names them, since a link holds its memory's id and no identity."""
+    use, and the join names them, since a link holds its memory's id and no identity. The
+    join also says whether the newest version of that memory is an `external` row no
+    attestation covers (`memory_held`): a record's class is its own, not that of the memory
+    it cites or of the writer's row it stands for."""
     return f"""
-        SELECT named.name AS name, toString(link.evidence_id) AS evidence_id,
+        SELECT named.name AS name, named.held AS memory_held,
+               toString(link.evidence_id) AS evidence_id,
                link.char_start AS char_start, link.char_end AS char_end
         FROM (
             SELECT namespace, memory_key, memory_id, evidence_id,
@@ -731,7 +740,7 @@ def _source_links_sql(terms: Sequence[MemoryTerm], in_scope: str) -> str:
             GROUP BY namespace, memory_key, memory_id, evidence_id
             HAVING tomb_latest IS NULL
         ) AS link
-        INNER JOIN ({memories_sql(terms, in_scope, named=True)}
+        INNER JOIN ({memories_sql(terms, in_scope, named=True, held=True)}
         ) AS named
           ON named.name[1] = link.namespace AND named.memory_key = link.memory_key
          AND named.mid = link.memory_id
@@ -742,9 +751,9 @@ def _source_links_sql(terms: Sequence[MemoryTerm], in_scope: str) -> str:
 async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...], _Passage]:
     """The passage of each memory `hits` name, by that name (`memory_name`): the text of its
     oldest link whose evidence row the request's scope admits, with the class that row
-    stores. Two keyed reads. A labelled row is named by the shadow it is stored in, and
-    read under its target's scope, which admits only the label sets the request holds
-    there."""
+    stores and whether probation holds the memory. Two keyed reads. A labelled row is named
+    by the shadow it is stored in, and read under its target's scope, which admits only the
+    label sets the request holds there."""
     ch = get_client()
     namespaces = sorted({memory_name(h, input.namespace)[0] for h in hits})
     params: dict[str, Any] = {"org": input.org, "nss": namespaces}
@@ -777,6 +786,9 @@ async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...],
     if getattr(input, "session_id", None) is not None:
         scope_sql += " AND session_id = {sid:String}"
         params["sid"] = str(input.session_id)
+    if sessions := getattr(input, "session_ids", None):
+        scope_sql += " AND session_id IN {sessions:Array(String)}"
+        params["sessions"] = list(sessions)
     rows = await ch.query_all(
         f"""
         SELECT toString(evidence_id) AS eid,
@@ -803,7 +815,8 @@ async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...],
         text, stored = bodies.get(eid, ("", ""))
         if text:
             span = (int(r.get("char_start") or 0), int(r.get("char_end") or 0))
-            passages.setdefault(tuple(r["name"]), _Passage(eid, text, span, stored))
+            held_memory = bool(r.get("memory_held"))
+            passages.setdefault(tuple(r["name"]), _Passage(eid, text, span, stored, held_memory))
     return passages
 
 
@@ -823,7 +836,8 @@ async def _expand_source_bodies(
     now shows is that row's. No attestation binds a passage, so the hit names none
     (`verified`), and probation holds it (`is_probationary`) when it held the hit before,
     when the evidence row stores `external`, or when that row stores no class Loom knows
-    under an `external` fact.
+    under an `external` fact or under a memory that is an `external` row nobody attested,
+    which a record of another class can cite.
     Returns (passages_served, hits_linked_but_over_budget)."""
     if (
         (getattr(input, "bodies", "full") or "full") != "source"
@@ -883,11 +897,18 @@ async def _expand_source_bodies(
         h.content_excerpt = text
         # The hold is read before the class changes. No attestation binds a passage, so
         # the hit names none, and it is held too when the passage's row stores `external`,
-        # or no class Loom knows under an `external` fact.
+        # or no class Loom knows under an `external` fact or a memory probation holds.
         own = str(getattr(h, "source_class", "") or "")
         h._repeats_unattested_external = is_probationary(h) or turn_is_probationary(
-            passage.source_class, behind_external=own == "external"
+            passage.source_class, behind_external=own == "external" or passage.memory_held
         )
+        if getattr(h, "_row_fact", None) is None:
+            h._row_fact = (
+                getattr(h, "memory_type", ""),
+                getattr(h, "status", ""),
+                own,
+                bool(getattr(h, "verified", False)),
+            )
         h.verified = False
         h.source_class = strictest_of(own, passage.source_class)
         # served its passage: the `next` the unit step left names nothing to read

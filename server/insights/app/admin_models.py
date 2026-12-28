@@ -512,12 +512,35 @@ class ClickHouseFloor(BaseModel):
     admitted: bool | None
 
 
+# `mirror_readiness.State`'s values.
+MirrorState = Literal["green", "red", "unknown"]
+
+
+class MirrorPrerequisite(BaseModel):
+    name: str
+    state: MirrorState
+    # What holds while it is green.
+    means: str
+
+
+class MirrorReadiness(BaseModel):
+    # Green once every prerequisite holds; unknown while one could not be read.
+    state: MirrorState
+    # Whether LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED is on in the answering process.
+    switch: bool
+    prerequisites: list[MirrorPrerequisite]
+    # The line `loom doctor` prints for it, in the same words.
+    summary: str
+
+
 class SettingsListOutput(BaseModel):
     settings: list[SettingRow]
     # The ClickHouse version this deployment runs against Loom's floor.
     clickhouse: ClickHouseFloor | None = None
     # What holds while a setting's value is in force, each beside its setting.
     notices: list[SettingWarning] = []
+    # Whether per-item paths may serve once the mirrored sources switch is on.
+    mirror_readiness: MirrorReadiness | None = None
 
 
 class CellSettingRow(SettingRow):

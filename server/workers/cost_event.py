@@ -148,6 +148,8 @@ def _worker_event(
     args = dict(args or {})
     if source_turn is not None:
         args.setdefault("source_id", source_turn.source_id)
+        if source_turn.removal_id:
+            args.setdefault("removal_id", source_turn.removal_id)
     if getattr(snap, "cost_estimated", False):
         args["out_cost_estimated"] = "true"
     cost = float(getattr(snap, "cost_usd", 0.0) or 0.0)

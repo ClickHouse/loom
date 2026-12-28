@@ -236,24 +236,17 @@ def test_a_retrain_sums_its_sample_a_chunk_at_a_time(monkeypatch: pytest.MonkeyP
 
 class _Parts:
     """`system.parts` of the copy table, the partitions that hold an active part, and the
-    migrations ledger's engine: a managed service's is Shared, and its service total."""
+    table's max_parts_in_total (`limit`, the server's 100,000 when '')."""
 
-    def __init__(
-        self,
-        parts: dict[int, int],
-        *,
-        fail: bool = False,
-        engine: str = "MergeTree",
-        service: int = 0,
-    ) -> None:
-        self.parts, self.fail, self.engine, self.service = parts, fail, engine, service
+    def __init__(self, parts: dict[int, int], *, fail: bool = False, limit: str = "") -> None:
+        self.parts, self.fail, self.limit = parts, fail, limit
 
     async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any]:
         if self.fail:
             raise RuntimeError("system.parts unread")
-        if sql == budget.SERVICE_PARTS:
-            return {"parts": self.service}
-        return {"parts": sum(self.parts.values()), "engine": self.engine}
+        if sql == budget.MAX_PARTS:
+            return {"engine": "MergeTree", "own": self.limit, "plain": 100_000}
+        return {"parts": sum(self.parts.values())}
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
         if self.fail:
@@ -263,8 +256,10 @@ class _Parts:
 
 
 @pytest.fixture(autouse=True)
-def _unread_engine(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(budget, "_managed", None)
+def _unread_limits() -> Any:
+    budget.reset_levels()
+    yield
+    budget.reset_levels()
 
 
 async def test_the_first_band_is_64(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -296,11 +291,17 @@ async def test_no_band_past_the_part_budget(monkeypatch: pytest.MonkeyPatch) -> 
     assert found == (0, "vector_index_part_budget")
 
 
-async def test_a_managed_service_at_its_part_budget_refuses(
+async def test_no_band_past_half_the_copy_tables_part_limit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A copy table ClickHouse holds to fewer than twice the setting's parts gives bands
+    only within half its limit; the parts of other tables never refuse one."""
     monkeypatch.setattr(settings, "vector_index_part_budget", 2_500)
-    full = _Parts({3: 1}, engine="SharedMergeTree", service=budget.service_part_budget())
+    fits = 1_000 - ivf.BAND_PARTITIONS
+    found = await budget.allocate_band("chunk_ivf", held=set(), ch=_Parts({0: fits}, limit="2000"))
+    assert found == (64, None)
+    budget.reset_levels()
+    full = _Parts({0: fits + 1}, limit="2000")
     assert await budget.allocate_band("chunk_ivf", held=set(), ch=full) == (
         0,
         "vector_index_part_budget",

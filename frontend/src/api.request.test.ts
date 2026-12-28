@@ -13,6 +13,7 @@ import {
   subscribeInflight,
   whoami,
 } from "./api";
+import { version } from "../package.json";
 import { ApiError } from "./lib/errors";
 
 // The GET reads ride the same request path as post(): a failure is an ApiError with the
@@ -409,5 +410,15 @@ describe("a person's per-item reads", () => {
       { consumer: "loom-ui", org: "o" },
       { consumer: "loom-ui", org: "o" },
     ]);
+  });
+});
+
+describe("the dashboard's build", () => {
+  it("names the dashboard and the server version it carries on every request, a read and a post alike", async () => {
+    const fetchMock = stubFetch(200, "{}");
+    await post("/v1/memory.get", { org: "o" });
+    await getMySharingSummary();
+    const builds = fetchMock.mock.calls.map(([, init]) => new Headers(init?.headers).get("X-Loom-SDK"));
+    expect(builds).toEqual([`loom-dashboard/${version}`, `loom-dashboard/${version}`]);
   });
 });

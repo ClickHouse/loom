@@ -31,6 +31,32 @@ def read_one(value, field, alt):
     except KeyError:
         return getattr(value, field, alt)
 """
+_EXPORT = (
+    _WRAPPER
+    + """
+    def export(self, record):
+        return self.read_field(record, record.field, None)
+"""
+)
+_DELEGATE = (
+    _WRAPPER
+    + """
+    def export(self, record):
+        result = self.entries(record)
+        return result
+
+    def entries(self, record):
+        output = {}
+        for column in self.columns:
+            value = column.render(record, fetch=self.read_field)
+            output[column.name] = value
+        return output
+"""
+)
+_EXAMPLE = (
+    'When I export a record with field="team.rank", both team["rank"] and team.rank work. '
+    "Which method decides how to look up each segment of the nested path?"
+)
 _MULTI = '''\
 def read_one(obj, path, fallback):
     """Follow a path through several entries."""
@@ -59,15 +85,23 @@ def _check(
     wrapper: str = _WRAPPER,
     link: bool = True,
     stale: str = "",
+    other: str = "",
     reads: int | None = None,
 ) -> None:
-    texts = {_MAIN: wrapper, _HELP: source, "lib/guide.py": "def help_page(): pass\n"}
+    texts = {_MAIN: wrapper, _HELP: source, "lib/guide.py": "def help_page(): pass\n" + other}
     files: list[dict[str, Any]] = []
     for path, text in texts.items():
         rows = []
-        for node in ast.walk(ast.parse(text)):
+        tree = ast.parse(text)
+        owners = {
+            child: cls.name + "::"
+            for cls in tree.body
+            if isinstance(cls, ast.ClassDef)
+            for child in cls.body
+        }
+        for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
-                name = ("Archive::" if node.name == "read_field" else "") + node.name
+                name = owners.get(node, "") + node.name
                 rows.append(
                     dict(
                         name=node.name,
@@ -124,6 +158,179 @@ def test_lookup_can_be_direct_or_delegated_per_component():
     )
     _check((_HELP,), query=_PATH.replace("decide when to fall back", "determine the order"))
     _check((), source=_DIRECT)
+
+
+def test_lookup_examples_bind_both_reads_to_the_assigned_path():
+    _check((_HELP,), query=_EXAMPLE, wrapper=_EXPORT, reads=1)
+    _check(
+        (_HELP,),
+        query="I export records with field = 'row.x'. Both row.x and row['x'] work. "
+        "Where does it resolve every component of this dotted key?",
+        wrapper=_EXPORT,
+        reads=1,
+    )
+    _check((), query=_EXAMPLE, wrapper=_EXPORT, source=_DIRECT)
+    _check((), query=_EXAMPLE, wrapper=_EXPORT, link=False, reads=0)
+    _check((), query=_EXAMPLE, wrapper=_EXPORT, stale="fetch")
+    _check((), query=_EXAMPLE, wrapper=_WRAPPER, reads=0)
+    _check((), query=_EXAMPLE, wrapper=_EXPORT.replace("record.field", '"constant"'))
+    _check(
+        (_HELP,),
+        query=_EXAMPLE.split("Which")[0] + "Where does it choose between an item and an attribute?",
+        wrapper=_EXPORT,
+    )
+
+
+def test_a_reported_method_can_delegate_one_step_to_a_callback():
+    _check((_HELP,), query=_EXAMPLE, wrapper=_DELEGATE, reads=1)
+    for name in ("export", "entries"):
+        _check((), query=_EXAMPLE, wrapper=_DELEGATE, stale=name)
+    _check(
+        (),
+        query=_EXAMPLE,
+        wrapper=_DELEGATE,
+        other="class Other:\n    def export(self): pass\n",
+        reads=0,
+    )
+    _check((), query=_EXAMPLE, wrapper=_DELEGATE + "\n    def entries(self): pass\n")
+
+
+def test_guarded_transforms_keep_the_input_and_the_result():
+    wrapper = _DELEGATE.replace(
+        "result = self.entries(record)",
+        """if self.filters[BEFORE]:
+            item = self.apply(BEFORE, record)
+        else:
+            item = record
+        result = self.entries(item)
+        if self.filters[AFTER]:
+            result = self.apply(AFTER, result)""",
+    )
+    _check((_HELP,), query=_EXAMPLE, wrapper=wrapper)
+    for before, after in [
+        ("BEFORE, record", "BEFORE, other"),
+        ("item = record", "item = None"),
+        ("AFTER, result", "AFTER, record"),
+        ("AFTER, result", "BEFORE, result"),
+    ]:
+        _check((), query=_EXAMPLE, wrapper=wrapper.replace(before, after))
+
+
+def test_only_recursive_per_item_dispatch_can_precede_the_lookup():
+    wrapper = _DELEGATE.replace(
+        "def entries(self, record):",
+        """def entries(self, record, *, batch=False):
+        if batch and record is not None:
+            return [self.entries(row, batch=False) for row in record]""",
+    )
+    _check((_HELP,), query=_EXAMPLE, wrapper=wrapper)
+    for before, after in [
+        ("self.entries(row", "self.unrelated(row"),
+        ("self.entries(row", "other.entries(row"),
+        ("for row in record", "for row in other"),
+        ("row, batch=False", "row, batch=True"),
+        ("if batch and", 'if "." in record.field and'),
+    ]:
+        _check((), query=_EXAMPLE, wrapper=wrapper.replace(before, after))
+
+
+@pytest.mark.parametrize(
+    "wrapper,before",
+    [
+        (_EXPORT, "return self.read_field"),
+        (_DELEGATE, "result = self.entries"),
+        (_DELEGATE, "output = {}"),
+    ],
+)
+def test_an_earlier_exit_can_divert_the_dotted_path(wrapper, before):
+    for exit_step in ("return record.nested()", "raise ValueError()"):
+        _check(
+            (),
+            query=_EXAMPLE,
+            wrapper=wrapper.replace(
+                before, f'if "." in record.field: {exit_step}\n        {before}'
+            ),
+        )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        ("record.field", "record.unrelated"),
+        ("record.field", "other.field"),
+        ("record, record.field", "other, record.field"),
+        (
+            "return self.read_field(record, record.field",
+            'label = "constant"\n        return self.read_field(record, label',
+        ),
+        ("return self.read_field", 'record.field = "fixed"\n        return self.read_field'),
+    ],
+)
+def test_the_accessor_must_read_the_reported_field_on_the_input(change):
+    _check((), query=_EXAMPLE, wrapper=_EXPORT.replace(*change))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        ("self.entries(record)", "other.entries(record)"),
+        ("self.entries(record)", "self.entries(None)"),
+        ("result = self.entries", "self.read_field = record.fetch\n        result = self.entries"),
+        ("return result", "return record"),
+        ("return result", "result: dict = {}\n        return result"),
+        ("return result", "result.clear()\n        return result"),
+        ("return result", "if record:\n            result = {}\n        return result"),
+        ("self.entries(record)", "self.unrelated(record)"),
+        ("def entries", "@staticmethod\n    def entries"),
+        ("output = {}", "self = other\n        output = {}"),
+        ("output = {}", "self.read_field = other\n        output = {}"),
+        ("self.columns", "()"),
+        ("column.render", "logger.render"),
+        ("column.render(record", "column.render(None"),
+        ("fetch=self.read_field", "fetch=other.read_field"),
+        ("fetch=self.read_field", "fetch=self.no_such_field"),
+        ("fetch=self.read_field", "fetch=lambda: self.read_field"),
+        ("output[column.name]", "value = None\n            output[column.name]"),
+        ("output[column.name]", "continue\n            output[column.name]"),
+        ("output[column.name] = value", "output[column.name] = 1"),
+        ("return output", "return {}"),
+        ("return output", "output.clear()\n        return output"),
+        ("return output", "output: dict = {}\n        return output"),
+    ],
+)
+def test_an_unrelated_sibling_or_unused_callback_is_not_an_accessor(change):
+    _check((), query=_EXAMPLE, wrapper=_DELEGATE.replace(*change))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        ('"team.rank"', '"team.level"'),
+        ('"team.rank"', '"team"'),
+        ('team["rank"]', 'team["level"]'),
+        ('team["rank"]', 'other["rank"]'),
+        ('team["rank"]', 'team["Rank"]'),
+        ("and team.rank", "and team.level"),
+        ("and team.rank", "and Team.rank"),
+        ("and team.rank", "and other.rank"),
+        ("and team.rank", "and team.rank and team.level"),
+        ("and team.rank", "and team.rank and team.rank"),
+        ("field=", "label="),
+        ("field=", 'other="team.rank", field='),
+        ("export", "import"),
+        ("export", "ignore export"),
+        ("export", "never export"),
+        ("export", "export or import"),
+        ("both", "neither"),
+        ("work.", "do not work."),
+        ("Which method", "Which test"),
+        ("look up", "write"),
+        ("look up", "not look up"),
+        ("nested path?", "nested path and log a warning?"),
+    ],
+)
+def test_lookup_examples_require_agreement_on_owner_input_and_operation(change):
+    _check((), query=_EXAMPLE.replace(*change), wrapper=_EXPORT, reads=0)
 
 
 @pytest.mark.parametrize(

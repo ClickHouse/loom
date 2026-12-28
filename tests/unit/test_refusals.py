@@ -5,12 +5,11 @@ SDK, and the next step it names reaches every coded body that sets none."""
 from __future__ import annotations
 
 import ast
-import functools
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, get_args
 
 import pytest
 
@@ -19,7 +18,10 @@ from server.auth.bearer import unavailable_reason
 from server.auth.jwt import BotFlagsPending
 from server.core.errors import (
     CLASS_BY_CODE,
+    DisclosureIncompleteError,
     LoomServerError,
+    OverLimitCause,
+    PerItemLabelOverLimitError,
     ReplyBudgetTooSmallError,
     classified,
     error_class,
@@ -32,6 +34,7 @@ from server.core.refusals import (
     Refusal,
     next_step_for,
 )
+from server.memory.api.models_labels import Withheld
 from server.transport.mcp_refusals import refusal_text
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -46,6 +49,8 @@ GENERATED = {
     "rust": ROOT / "sdk" / "rust" / "src" / "wire_models.rs",
     "go": ROOT / "sdk" / "go" / "client.gen.go",
 }
+# What a module's expression names as a string (`_resolver`).
+Resolve = Callable[[ast.expr], str | None]
 # The status family of each code a row may carry with no error class of its own.
 _FAMILY = {"AUTH_INVALID": 401, "AUTH_UNAVAILABLE": 503}
 
@@ -59,6 +64,15 @@ class Site(NamedTuple):
     code: str
     cls: str
     retryable: bool | None
+
+
+class Walk(NamedTuple):
+    """What the walk of `server/` finds (`walk_server`): each reason an error class raises,
+    with what each of its sites answers, and each reason a dict names in a `"reason"`
+    entry."""
+
+    sites: dict[str, set[Site]]
+    oauth: set[str]
 
 
 def _body(row: Refusal, **extra: Any) -> dict[str, Any]:
@@ -96,8 +110,50 @@ def _literal(node: ast.AST | None) -> str | None:
     return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
 
 
-def _keyword(call: ast.Call, name: str) -> str | None:
-    return next((_literal(k.value) for k in call.keywords if k.arg == name), None)
+def _module(path: Path) -> str:
+    """The dotted name `path` is imported by."""
+    return ".".join(path.relative_to(ROOT).with_suffix("").parts).removesuffix(".__init__")
+
+
+def _strings(tree: ast.Module) -> dict[str, str]:
+    """Each name a module binds to a string at its top level, alone or in a tuple
+    (`TAKEN, LIMIT = "alias_taken", "limit_reached"`)."""
+    out: dict[str, str] = {}
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign):
+            targets, value = stmt.targets, stmt.value
+        elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+            targets, value = [stmt.target], stmt.value
+        else:
+            continue
+        for target in targets:
+            pairs = (
+                zip(target.elts, value.elts, strict=False)
+                if isinstance(target, ast.Tuple) and isinstance(value, ast.Tuple)
+                else [(target, value)]
+            )
+            for name, bound in pairs:
+                if isinstance(name, ast.Name) and (text := _literal(bound)) is not None:
+                    out[name.id] = text
+    return out
+
+
+def _keyword(call: ast.Call, name: str, resolve: Resolve) -> str | None:
+    return next((resolve(k.value) for k in call.keywords if k.arg == name), None)
+
+
+def _computed_reasons() -> dict[tuple[str, str], frozenset[str]]:
+    """The reasons each raise site computes, under its module and the source of its
+    `reason=`, which names no string: a mailbox the mail guard refuses raises with its
+    verdict's reason (`server.knowledge.app.mail_guard.require_none_refused`), each of the
+    guard's `REASONS` but the 503 of a person store it could not read, which `require_facts`
+    raises before any verdict. The walk gives each reason the class and code of that call;
+    a site whose `reason=` no longer reads as its key leaves its rows raised by no error
+    class."""
+    from server.knowledge.domain import mail_guard
+
+    refused = frozenset(mail_guard.REASONS.values()) - {"person_stores_unread"}
+    return {("server.knowledge.app.mail_guard", "verdict.reason"): refused}
 
 
 def _class_reasons() -> dict[str, str]:
@@ -116,84 +172,93 @@ def _class_reasons() -> dict[str, str]:
     return out
 
 
-class _Call(NamedTuple):
-    """A call under `server/` outside the table with a literal `reason=`, under the name it
-    calls, or for a `super().__init__`, the class whose body holds it."""
+class _Module(NamedTuple):
+    """What the walk keeps of one module under `server/` from its one parse (`_read`):
+    parsing them all takes tens of seconds, and a tree is dropped once read."""
 
     name: str
-    call: ast.Call
+    # Each name it binds to a string at its top level (`_strings`).
+    strings: dict[str, str]
+    # Each `(local name, module, name)` it imports; the name is None for `import a.b as c`.
+    imports: tuple[tuple[str, str, str | None], ...]
+    # Each call with `reason=` of an error class, under the class's name (`_reason_calls`).
+    calls: tuple[tuple[str, ast.Call], ...]
+    # The value of each `"reason"` entry of a dict, the form of the fields an OAuth error
+    # body carries (`OAuthError.extra`).
+    entries: tuple[ast.expr, ...]
 
 
-class _Scan(NamedTuple):
-    calls: tuple[_Call, ...]
-    # Each reason a dict under `server/` names in a `"reason"` entry.
-    dict_reasons: frozenset[str]
-
-
-def _reason_calls(tree: ast.Module) -> Iterator[_Call]:
-    for cls in [n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)]:
-        for call in [n for n in ast.walk(cls) if isinstance(n, ast.Call)]:
+def _reason_calls(tree: ast.Module, classes: Collection[str]) -> Iterator[tuple[str, ast.Call]]:
+    """Each call of an error class with `reason=` in a module, under the class's name: a
+    `super().__init__(..., reason=)` in a class's body, or a call of the class."""
+    for cls in (n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)):
+        for call in (n for n in ast.walk(cls) if isinstance(n, ast.Call)):
             func = call.func
             if (
-                isinstance(func, ast.Attribute)
+                cls.name in classes
+                and isinstance(func, ast.Attribute)
                 and func.attr == "__init__"
                 and isinstance(func.value, ast.Call)
                 and isinstance(func.value.func, ast.Name)
                 and func.value.func.id == "super"
-                and _keyword(call, "reason")
+                and any(k.arg == "reason" for k in call.keywords)
             ):
-                yield _Call(cls.name, call)
-    for call in [n for n in ast.walk(tree) if isinstance(n, ast.Call)]:
+                yield cls.name, call
+    for call in (n for n in ast.walk(tree) if isinstance(n, ast.Call)):
         func = call.func
         name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
-        if _keyword(call, "reason"):
-            yield _Call(name, call)
+        if name in classes and any(k.arg == "reason" for k in call.keywords):
+            yield name, call
 
 
-def _dict_reasons(tree: ast.Module) -> set[str]:
-    """Each reason a dict of `tree` names in a `"reason"` entry: a string, or a name the
-    module binds to one at its top level."""
-    out: set[str] = set()
-    bound = {
-        t.id: text
-        for stmt in tree.body
-        if isinstance(stmt, ast.Assign | ast.AnnAssign)
-        and (text := _literal(stmt.value)) is not None
-        for t in (stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target])
-        if isinstance(t, ast.Name)
-    }
+def _read(path: Path, classes: Collection[str]) -> _Module:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    imports: list[tuple[str, str, str | None]] = []
+    entries: list[ast.expr] = []
     for node in ast.walk(tree):
-        if not isinstance(node, ast.Dict):
-            continue
-        for key, value in zip(node.keys, node.values, strict=True):
-            if _literal(key) != "reason":
-                continue
-            if (text := _literal(value)) is not None:
-                out.add(text)
-            elif isinstance(value, ast.Name) and value.id in bound:
-                out.add(bound[value.id])
-    return out
+        if isinstance(node, ast.ImportFrom) and node.module:
+            imports += [(a.asname or a.name, node.module, a.name) for a in node.names]
+        elif isinstance(node, ast.Import):
+            imports += [(a.asname, a.name, None) for a in node.names if a.asname]
+        elif isinstance(node, ast.Dict):
+            pairs = zip(node.keys, node.values, strict=True)
+            entries += [value for key, value in pairs if _literal(key) == "reason"]
+    calls = tuple(_reason_calls(tree, classes))
+    return _Module(_module(path), _strings(tree), tuple(imports), calls, tuple(entries))
 
 
-@functools.cache
-def _scan() -> _Scan:
-    """What `raise_sites` and `oauth_reasons` read of `server/`, from one parse of each
-    module: parsing them all takes tens of seconds."""
-    calls: list[_Call] = []
-    reasons: set[str] = set()
-    for path in SERVER.rglob("*.py"):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        reasons |= _dict_reasons(tree)
-        if path != TABLE:
-            calls += _reason_calls(tree)
-    return _Scan(tuple(calls), frozenset(reasons))
+def _resolver(module: _Module, strings: dict[str, dict[str, str]]) -> Resolve:
+    """The string an expression of `module` names: a literal, a name the module binds or
+    imports, or a name of a module it imports (`alias_rows.TAKEN`); `strings` holds each
+    module's names by its dotted name."""
+    names: dict[str, str] = dict(module.strings)
+    modules: dict[str, str] = {}
+    for local, source, name in module.imports:
+        if name is None:
+            modules[local] = source
+        elif (dotted := f"{source}.{name}") in strings:
+            modules[local] = dotted
+        elif (text := strings.get(source, {}).get(name)) is not None:
+            names[local] = text
+
+    def resolve(node: ast.expr) -> str | None:
+        if isinstance(node, ast.Name):
+            return names.get(node.id)
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            return strings.get(modules.get(node.value.id, ""), {}).get(node.attr)
+        return _literal(node)
+
+    return resolve
 
 
-def raise_sites(classes: dict[str, set[tuple[int, str, str]]]) -> dict[str, set[Site]]:
-    """Each literal reason raised by an error class under `server/` outside the table, with
-    what each site answers: a call of the class with `reason="..."`, a
-    `super().__init__(..., reason="...")` in the class's body, or a token error's
-    class-level reason. A literal `code=` at the site overrides the class's code."""
+def walk_server(classes: dict[str, set[tuple[int, str, str]]]) -> Walk:
+    """Each reason raised by an error class under `server/` outside the table, with what
+    each site answers: a call or a class's own `super().__init__` (`_reason_calls`), each
+    reason such a call computes (`_computed_reasons`), or a token error's class-level
+    reason; and each reason a dict names in a `"reason"` entry. A `reason=`, `code=` or
+    entry is read when it is a string or a name bound to one (`_resolver`); a `code=` at
+    the site overrides the class's code. Each module is parsed once (`_read`), and its
+    names resolve once every module's strings are known."""
     sites: dict[str, set[Site]] = {}
 
     def add(reason: str, name: str, code: str | None, call: ast.Call | None = None) -> None:
@@ -209,19 +274,25 @@ def raise_sites(classes: dict[str, set[tuple[int, str, str]]]) -> dict[str, set[
                 retryable = value if isinstance(value, bool) else None
             sites.setdefault(reason, set()).add(Site(status, answered, cls, retryable))
 
-    for reason_holder, reason in _class_reasons().items():
-        add(reason, reason_holder, None)
-    for name, call in _scan().calls:
-        if name in classes and (reason := _keyword(call, "reason")):
-            add(reason, name, _keyword(call, "code"), call)
-    return sites
-
-
-def oauth_reasons() -> set[str]:
-    """Each reason a dict under `server/` names in a `"reason"` entry, the form of the fields
-    an OAuth error body carries (`OAuthError.extra`): a string, or a name its module binds
-    to one at its top level."""
-    return set(_scan().dict_reasons)
+    for holder, held in _class_reasons().items():
+        add(held, holder, None)
+    computed = _computed_reasons()
+    modules = [_read(path, classes) for path in sorted(SERVER.rglob("*.py"))]
+    strings = {m.name: m.strings for m in modules}
+    table = _module(TABLE)
+    oauth: set[str] = set()
+    for module in modules:
+        resolve = _resolver(module, strings)
+        oauth |= {text for value in module.entries if (text := resolve(value)) is not None}
+        if module.name == table:
+            continue
+        for name, call in module.calls:
+            said = next(k.value for k in call.keywords if k.arg == "reason")
+            named = resolve(said)
+            key = (module.name, ast.unparse(said))
+            for reason in {named} if named else computed.get(key, frozenset()):
+                add(reason, name, _keyword(call, "code", resolve), call)
+    return Walk(sites, oauth)
 
 
 def _answer(site: Site) -> tuple[int, str, str]:
@@ -262,6 +333,20 @@ def row_mismatches(rows: tuple[Refusal, ...], sites: dict[str, set[Site]]) -> li
     return out
 
 
+def withheld_mismatches(rows: tuple[Refusal, ...], sites: dict[str, set[Site]]) -> list[str]:
+    """The reasons a stored write names in `withheld` whose row disagrees with their raise
+    sites: a 200 answers them, so one has a row only while an error class still refuses
+    another call with it."""
+    listed = {row.reason for row in rows}
+    out = []
+    for reason in get_args(Withheld.model_fields["reason"].annotation):
+        if reason in listed and reason not in sites:
+            out.append(f"{reason}: a 200 withheld reason has a refusal row")
+        elif reason in sites and reason not in listed:
+            out.append(f"{reason}: refused with no refusal row")
+    return out
+
+
 def unmapped(rows: tuple[Refusal, ...]) -> list[str]:
     """The rows whose code no SDK maps to a class: a code neither `CLASS_BY_CODE` nor the
     errors reference names, or one Ruby's generated class table lacks (the SDKs generate
@@ -278,8 +363,13 @@ def unmapped(rows: tuple[Refusal, ...]) -> list[str]:
 
 
 @pytest.fixture(scope="module")
-def sites() -> dict[str, set[Site]]:
-    return raise_sites(_error_classes())
+def walked() -> Walk:
+    return walk_server(_error_classes())
+
+
+@pytest.fixture(scope="module")
+def sites(walked: Walk) -> dict[str, set[Site]]:
+    return walked.sites
 
 
 def test_every_row_has_a_known_code() -> None:
@@ -311,8 +401,8 @@ def test_every_row_maps_in_every_sdk() -> None:
             )
 
 
-def test_a_reason_only_the_token_route_answers_is_in_an_oauth_error_body() -> None:
-    answered = oauth_reasons()
+def test_a_reason_only_the_token_route_answers_is_in_an_oauth_error_body(walked: Walk) -> None:
+    answered = walked.oauth
     oauth = [row for row in REFUSALS if row.oauth]
     assert [row.reason for row in oauth] == ["delegation_required"]
     for row in oauth:
@@ -333,6 +423,13 @@ def test_row_status_is_its_raise_sites(sites: dict[str, set[Site]]) -> None:
         s.retryable for s in sites["derivation_pending"] if s.cls == "DerivationPendingError"
     }
     assert pending == {True, False}
+    # A reason a module binds to a name (`alias_rows.TAKEN`), one it imports
+    # (`source_reads_as.READS_AS_PERSON`), and one the mail guard computes, under the class
+    # of the call that raises it.
+    taken = Site(409, "PRECONDITION_FAILED", "PreconditionFailedError", False)
+    refused = Site(422, "VALIDATION_FAILED", "ValidationError", False)
+    assert taken in sites["alias_taken"]
+    assert refused in sites["reads_as_person"] and refused in sites["personal_mailbox"]
 
 
 def test_a_seeded_row_at_another_status_or_retry_flag_fails(sites: dict[str, set[Site]]) -> None:
@@ -360,6 +457,23 @@ def test_a_row_no_error_class_raises_fails(sites: dict[str, set[Site]]) -> None:
         "seeded: row 403 AUTH_INSUFFICIENT, raised by no error class"
     ]
     assert row_mismatches((replace(seeded, oauth="invalid_target"),), sites) == []
+
+
+def test_a_withheld_reason_has_a_row_only_while_a_call_is_refused_with_it(
+    sites: dict[str, set[Site]],
+) -> None:
+    """A copy of a row that carries items is still refused `derived_from_mirror`, the word
+    a stored write names in `withheld`; nothing is refused `per_item_label_too_wide`."""
+    assert withheld_mismatches(REFUSALS, sites) == []
+    assert any(s.cls == "DerivedFromMirrorError" for s in sites["derived_from_mirror"])
+    seeded = replace(REFUSALS_BY_REASON["derived_from_mirror"], reason="per_item_label_too_wide")
+    assert withheld_mismatches((*REFUSALS, seeded), sites) == [
+        "per_item_label_too_wide: a 200 withheld reason has a refusal row"
+    ]
+    dropped = tuple(r for r in REFUSALS if r.reason != "derived_from_mirror")
+    assert withheld_mismatches(dropped, sites) == [
+        "derived_from_mirror: refused with no refusal row"
+    ]
 
 
 def test_an_unmapped_row_fails() -> None:
@@ -399,6 +513,38 @@ def test_each_derivation_reason_has_its_own_step() -> None:
     assert "mirror" not in steps["derivation_unknown"] + steps["label_too_wide"]
     assert "run" not in steps["derived_from_mirror"] + steps["label_too_wide"]
     assert "declassify" not in steps["derivation_unknown"] + steps["derived_from_mirror"]
+
+
+@pytest.mark.parametrize("cause", get_args(OverLimitCause))
+def test_an_over_limit_body_keeps_the_step_of_its_cause(cause: OverLimitCause) -> None:
+    """The row is keyed by code and reason, never `cause`: the error's own step reaches the
+    HTTP body and the MCP text once, and the row's never does."""
+    row = REFUSALS_BY_REASON["per_item_label_over_limit"]
+    err = PerItemLabelOverLimitError(cause=cause)
+    detail = err.to_detail()
+    body = classified(detail, err.status_code)
+    step = detail["next_step"]
+    assert body["next_step"] == step != row.next_step
+    assert refusal_text(body) == (
+        f"VALIDATION_FAILED (per_item_label_over_limit): {detail['message']} Next: {step}"
+    )
+    assert not re.search(r"\d", step), cause
+
+
+def test_an_over_limit_body_without_a_step_gets_the_rows_step_for_a_write_and_a_share() -> None:
+    row = REFUSALS_BY_REASON["per_item_label_over_limit"]
+    body = classified(_body(row, cause="kept_limit"), row.status)
+    assert body["next_step"] == row.next_step
+    assert "For a write" in row.next_step and "for a share" in row.next_step
+
+
+def test_a_step_the_message_already_says_is_said_once() -> None:
+    err = DisclosureIncompleteError(2)
+    body = classified(err.to_detail(), err.status_code)
+    assert body["next_step"] == REFUSALS_BY_REASON["disclosure_incomplete"].next_step
+    text = refusal_text(body)
+    assert text == f"VALIDATION_FAILED (disclosure_incomplete): {body['message']}"
+    assert text.endswith(body["next_step"])
 
 
 def test_retry_step_reads_the_wait() -> None:

@@ -479,6 +479,19 @@ _INSTEAD: dict[str, str] = {
         "run first",
         "`loom compliance declassify` with --dry-run, then --confirm with the preview's hash",
     ),
+    "memory.publish_request": person_decision(
+        "in the dashboard's memory drawer, Request publication…",
+        "the CLI's `loom call` with this operation",
+    ),
+    "memory.publish_decline": person_decision(
+        "in the dashboard's Review queue → Labelled outputs → Requests, Decline",
+        "the CLI's `loom call` with this operation",
+    ),
+    "memory.delete_unreadable": person_decision(
+        "from the command each `label_item_gone` or `kept_person_inactive` entry of "
+        "`loom worklist` prints",
+        "the CLI's `loom call` with this operation",
+    ),
     "governance.labelled_list": operator_read(
         "on the dashboard's Review queue → Labelled outputs",
         "the CLI's `loom call` with this operation",
@@ -765,6 +778,10 @@ _INSTEAD: dict[str, str] = {
         "on the session timeline a run opens on the dashboard's Runs page, where a person reads "
         "their own coding sessions too",
         "the CLI's `loom call` with this operation",
+    ),
+    "knowledge.vector_search_report": operator_read(
+        "on the Index methods tab of the dashboard's Health page",
+        "`loom knowledge vector-search report`",
     ),
     "session.brief_close": (
         f"{OPERATIONS_BY_NAME['session.brief_close'].refused_instead} Nothing to call."

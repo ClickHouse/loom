@@ -990,7 +990,7 @@ module ClickHouse
       CODE = "ORG_DELETE_GRACE"
     end
 
-    # `ORG_EXISTS`: HTTP 409. 409 — `org.create` names an org the org directory holds from another create request, an org placed before the directory registered it, or another spelling of a placed org's name; with no router, a…
+    # `ORG_EXISTS`: HTTP 409. 409 — `org.create` or a sign-up names an org that already exists here (docs/architecture/cells.md, "The org directory").
     class OrgExists < Error
       CODE = "ORG_EXISTS"
     end
@@ -2047,10 +2047,12 @@ module ClickHouse
     # answer whose code is the class's code and whose reason is listed raises that
     # class (refusals.rb).
     REASON_CLASSES = {
+      "audience_person_entry" => "LabelRefused",
       "delegation_required" => "DelegationRequired",
       "derivation_required" => "LabelRefused",
       "derivation_unknown" => "LabelRefused",
       "derived_from_mirror" => "LabelRefused",
+      "disclosure_incomplete" => "LabelRefused",
       "label_too_wide" => "LabelRefused",
       "per_item_label_over_limit" => "LabelRefused",
     }.freeze

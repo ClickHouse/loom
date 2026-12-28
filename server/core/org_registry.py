@@ -71,6 +71,7 @@ _ROW = (
 )
 _REFUSED = "SELECT org FROM loom.orgs WHERE state <> 'deleted' AND state <> 'active' ORDER BY org"
 _CHANGED = "SELECT org FROM loom.orgs WHERE change_seq > $1"
+_RETIRED_OF = "SELECT org FROM loom.orgs WHERE org = ANY($1::text[]) AND state = ANY($2::text[])"
 _LOCAL_STATES = "SELECT org, state FROM loom.org_directory FINAL WHERE state != 'active'"
 _LOCAL_CHANGED = (
     "SELECT DISTINCT org FROM loom.org_directory WHERE updated_at >= {at:DateTime64(3)}"
@@ -353,6 +354,16 @@ def retired(org: str) -> bool:
         return False
     state = _orgs.get(org)
     return state == org_names.DELETING or (state is None and _required)
+
+
+async def retired_of(orgs: Collection[str]) -> set[str]:
+    """Of `orgs`, those deleting or deleted: on a cell by their rows in `loom.orgs`, where a
+    deleted org keeps its row while it leaves this process's map, so an org with no row is
+    neither; elsewhere as `retired` judges each."""
+    if not settings.cell:
+        return {org for org in orgs if retired(org)}
+    rows = await pg.fetch(_RETIRED_OF, sorted(orgs), list(org_names.RETIRED))
+    return {r["org"] for r in rows}
 
 
 def takes_work(org: str, refused: Collection[str] | None) -> bool:

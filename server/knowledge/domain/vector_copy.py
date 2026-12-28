@@ -157,14 +157,17 @@ def cluster_key(row: Mapping[str, Any]) -> tuple[str, str, str]:
 def copy_rows(
     rows: Iterable[Mapping[str, Any]],
     clusters: Mapping[tuple[str, str, str], Assigned] | None = None,
+    sets: Mapping[tuple[str, str, str], int] | None = None,
 ) -> list[dict[str, Any]]:
     """One copy row per chunk row that carries a vector, whatever its namespace's search
     method. The org, namespace, key, identity, label columns and hidden flag are the
-    chunk row's own and `set_id` is 0. A row whose (org, namespace, model) is in
-    `clusters` takes the next of its cluster ids, in the order of those rows that carry
-    a vector, and its band; any other row `cid` and `band` 0, the fresh tier in its
-    namespace's shared partition."""
+    chunk row's own. `set_id` is the access set `sets` gives the row's document, by
+    (org, namespace, source_uri), in an access mirror; 0 for any other row. A row whose
+    (org, namespace, model) is in `clusters` takes the next of its cluster ids, in the
+    order of those rows that carry a vector, and its band; any other row `cid` and
+    `band` 0, the fresh tier in its namespace's shared partition."""
     clusters = clusters or {}
+    sets = sets or {}
     taken: Counter[tuple[str, str, str]] = Counter()
     out = []
     for r in rows:
@@ -176,7 +179,8 @@ def copy_rows(
         if assigned is not None:
             cid, band = int(assigned.cids[taken[key]]), assigned.band
             taken[key] += 1
-        out.append(_copy_row(r, cid, band))
+        set_id = sets.get((str(r["org"]), str(r["namespace"]), str(r["source_uri"])), 0)
+        out.append(_copy_row(r, cid, band, set_id))
     return out
 
 
@@ -186,13 +190,14 @@ def rewritten(row: Mapping[str, Any], cid: int, band: int) -> dict[str, Any]:
     return {c: row[c] for c in COPY_COLUMNS if c not in _PLACED} | {"cid": cid, "band": band}
 
 
-def _copy_row(r: Mapping[str, Any], cid: int, band: int) -> dict[str, Any]:
-    """The copy row of the chunk row `r` under the cluster `cid` and `band`."""
+def _copy_row(r: Mapping[str, Any], cid: int, band: int, set_id: int) -> dict[str, Any]:
+    """The copy row of the chunk row `r` in the access set `set_id`, under the cluster
+    `cid` and `band`."""
     return {
         "org": r["org"],
         "namespace": r["namespace"],
         "embedding_model": r["embedding_model"],
-        "set_id": 0,
+        "set_id": set_id,
         "cid": cid,
         "band": band,
         "source_uri": r["source_uri"],

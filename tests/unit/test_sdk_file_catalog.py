@@ -176,6 +176,8 @@ def test_unstructured_text_does_not_gain_a_package_match(name):
     "question",
     [
         "Where is read_frame defined?",
+        "`read_frame`",
+        "`ReadFrame`",
         "Where is read_frame() declared?",
         "Which file defines read_frame?",
         "What file implements ReadFrame?",

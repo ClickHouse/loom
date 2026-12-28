@@ -19,7 +19,13 @@ from pydantic import (
 
 from server.core.content_tag import CONTENT
 from server.core.ifc import UNKNOWN
-from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage, CoverageView
+from server.core.read_envelope import (
+    Applied,
+    AudienceEcho,
+    AudienceInput,
+    Coverage,
+    CoverageView,
+)
 from server.core.tag_sql import BlankFreeTags
 from server.knowledge.api.models_docset import EXCLUDE_WIRE_MAX
 from server.memory.api.models_common import (
@@ -838,6 +844,9 @@ class _MemorySearchHit(
     _kept_warning: bool = False
     # A chunk made into its row's hit shows the chunk's type, not the row's.
     _chunk_typed: bool = False
+    # A chunk shows its own type. A source passage can carry a stricter class
+    # and never carries the fact's attestation. A later page checks the fact.
+    _row_fact: tuple[str, str, str, bool] | None = None
     # Private: for a hit whose text repeats other rows, whether one of them is an `external`
     # row no attestation covers (`SearchHit.repeats_unattested_external`), which probation
     # reads in place of the hit's class and `verified`; set, true or false, on every hit
@@ -1245,6 +1254,10 @@ class MemorySearchOutput(AudienceEcho, HoldsPrivateNotes):
     # before at a tier, and one sentence. An answer to a request that sent a time field
     # carries the past-time block instead.
     coverage: Coverage | None = None
+    # The `include_per_item` entry when the request counts what it leaves out: `left_out`
+    # counts the documents of the rows carrying per-item entries that its label scopes
+    # leave out and the caller's per-item check admits, 0 when none. Left out otherwise.
+    applied: list[Applied] = Field(default_factory=list, exclude_if=operator.not_)
     # What the search compared, of the `results` this output was built with: no code
     # for an `unlinked` hit, and for any other `code_state` the repository as indexed,
     # not the caller's checkout. '' when no hit names code.

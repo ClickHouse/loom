@@ -18,6 +18,7 @@ from pydantic import BaseModel
 
 import server.auth.bearer as bearer
 import server.transport._common as transport_common
+from server.auth import revocation
 from server.core import label_scope, pg
 from server.core.datetimes import as_aware_utc
 from server.core.errors import NotFoundError, OverloadedError, ValidationError
@@ -48,6 +49,8 @@ SHA = "a" * 64
 STAMP = {"assigned_at"}
 # The store's insert, kept before a fixture puts the in-memory table in its place.
 INSERT_EVENT = store.insert_event
+# The revocation check, kept before the `world` fixture puts its set in its place.
+REVOKED_ANY_CASE = revocation.revoked_outright_any_case
 
 
 def _identity_key(row: dict[str, Any]) -> tuple[str, ...]:
@@ -506,6 +509,27 @@ async def test_assign_refuses_a_revoked_steward(world: _World) -> None:
     with pytest.raises(ValidationError) as refused:
         await _assign(steward=ANA, review_every_days=90)
     assert refused.value.message == f"{ANA} cannot sign in; name another steward"
+
+
+async def test_a_steward_scim_revoked_with_a_capital_sigma_is_refused_until_released(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SCIM's revocation of `Σ-team` in this process's snapshot refuses the steward, stored
+    lower-cased as `σ-team`, and reports it revoked; SCIM's release admits it again."""
+    monkeypatch.setattr(revocation, "revoked_outright_any_case", REVOKED_ANY_CASE)
+    monkeypatch.setattr(revocation, "_revoked_jtis", frozenset())
+    monkeypatch.setattr(revocation, "_revoked_folded", frozenset())
+    monkeypatch.setattr(revocation, "_revoked_before", {})
+    monkeypatch.setattr(revocation, "_recent", [])
+    world.roles["σ-team"] = Role.WRITER
+    standing = app._Standing(ORG, {"σ-team": Role.WRITER}, frozenset())
+    revocation._apply_locally(revocation.SCIM_PREFIX + "Σ-team", None)
+    with pytest.raises(ValidationError, match="σ-team cannot sign in"):
+        await _assign(steward="Σ-team", review_every_days=90)
+    assert standing.problem("σ-team") == "steward_revoked"
+    revocation._apply_locally(revocation.SCIM_PREFIX + "Σ-team", 2_000_000_000)  # released
+    assert standing.problem("σ-team") is None
+    assert (await _assign(steward="Σ-team", review_every_days=90)).changed
 
 
 async def test_assign_names_a_live_group_and_refuses_an_empty_or_unknown_one(world: _World) -> None:

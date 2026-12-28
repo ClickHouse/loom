@@ -1566,6 +1566,46 @@ async def test_a_copied_decision_names_its_class_so_its_outcome_is_fenced(world:
     assert written == answer["decisions_quoting"][1] and count == 2
 
 
+async def test_the_preview_asks_for_the_class_of_the_decisions_it_finds(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the preview's read of a page's decisions leaves out `with_class`, by
+    which `find_decisions` names the class each found decision's text is read by."""
+    asked: list[dict[str, Any]] = []
+
+    async def find_decisions(org: str, ns: str, runs: Any, **kw: Any) -> list[FoundDecision]:
+        asked.append(kw)
+        return list(world.decisions)
+
+    monkeypatch.setattr(speaker_decisions, "find_decisions", find_decisions)
+    world.docs = [_ana()]
+    world.decisions = [_decision("m1", "eng", quoting=True)]
+    block = (await _preview(world)).namespaces[0]
+    assert [d.memory_id for d in block.decisions_quoting] == ["m1"]
+    assert asked and all(kw.get("with_class") is True for kw in asked)
+
+
+@pytest.mark.parametrize("read", ["find_decisions", "served_outcomes"])
+async def test_a_class_read_that_fails_fails_the_preview(
+    world: World, monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    """A read of a decision's class that raises fails the preview with its error, a page's
+    `find_decisions` and `served_outcomes` of a decision found by its people fields alike:
+    no answer is served, and the record marks no namespace answered."""
+
+    async def failing(*_a: Any, **_kw: Any) -> Any:
+        raise RuntimeError("the record read failed")
+
+    monkeypatch.setattr(speaker_decisions, read, failing)
+    monkeypatch.setattr(speaker_items, "WRITE_PAGE", 1)  # each row is written as it is added
+    world.docs = [_ana()]
+    world.decisions = [_decision("m1", "eng", quoting=True)]
+    world.holding["eng"] = [("eng", "agent", "-", "-", "decision.m5")]
+    with pytest.raises(RuntimeError, match="the record read failed"):
+        await _preview(world)
+    assert world.record and _rows(world, speaker_items.PREVIEW_NAMESPACE) == {}
+
+
 async def test_each_decision_is_listed_once_by_its_judgement_over_its_versions(
     world: World,
 ) -> None:

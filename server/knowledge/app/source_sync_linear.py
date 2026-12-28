@@ -35,9 +35,8 @@ from server.clients import linear
 from server.clients._checked_access import Credential
 from server.core.ch import sequential_reads
 from server.core.errors import ChecksRequiredError, ValidationError
+from server.knowledge.app import mirror_readiness, source_covering, source_sync_linear_teams
 from server.knowledge.app import source_sync as sync
-from server.knowledge.app import source_sync_linear_teams
-from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import access_list, failures
 from server.knowledge.domain.source_passes import LISTED_ITEMS
 from server.knowledge.domain.sources import (
@@ -90,17 +89,7 @@ async def _project_turn(
     # one) only grants the given-up documents their retry.
     result.full = bool(detail.get("full")) or not state.get("state_value") or sync.full_due(detail)
     sync.start_waits(result, detail)
-    try:
-        key = await source_ops.credential_for(
-            src,
-            deadline=run.budget.stop_after,
-        )
-    except (ValidationError, TimeoutError):
-        result.fail("credential_invalid", "the source connection is unavailable")
-        return result
-    if not key:
-        # Fail closed: a credential that no longer opens is never read as "no auth".
-        result.fail("credential_invalid", "the stored credential no longer opens; rotate it")
+    if (key := await sync.open_credential(src, result, run)) is None:
         return result
     projects = item_ids(src.items, "project")
     listed_at = datetime.now(UTC)
@@ -138,6 +127,8 @@ async def _project_turn(
     if trusted:
         result.waits = {k: v for k, v in result.waits.items() if k in files}
     stored = await _stored_copies(src, files, result, whole=trusted)
+    # A connected turn decides which listed documents a central copy covers, a page at a time.
+    await source_covering.prefetch((f["uri"] for f in files.values()), credential=key)
     for f in sync.newest_first(files.values()):
         fetch_and_write = functools.partial(_fetch_and_write, src, key, f, result)
         prior = stored.get(f["id"])
@@ -202,6 +193,8 @@ async def _fetch_and_write(
         )
     except ChecksRequiredError as e:
         return sync.hold_for_checks(f, result, e)
+    except mirror_readiness.NotServing:
+        raise  # a wait for mirror readiness, which the commit guard read (`sync._sync_turn`)
     except ValidationError as e:
         # The write refuses this document whatever the pass: it will not go through.
         code = e.to_detail().get("code") or "invalid"

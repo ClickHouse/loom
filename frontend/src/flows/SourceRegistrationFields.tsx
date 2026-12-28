@@ -18,6 +18,7 @@ import { docsText } from "../lib/docsText";
 import { DEFAULT_EVENT_FIELDS } from "../lib/discussion";
 import {
   accessRuleWords,
+  addedNotMined,
   addFileType,
   ATTENDEES_NO_RETENTION,
   ATTENDEES_ONLY_TEXT,
@@ -36,7 +37,6 @@ import {
   fileTypesProblem,
   GITHUB_INSTALLATION_HELP,
   historyKind,
-  isRolling,
   keptWithoutRetention,
   KIND_OPTIONS,
   LINEAR_CREDENTIAL_OPTIONS,
@@ -49,7 +49,6 @@ import {
   MAX_GDRIVE_ITEMS,
   MAX_RECORDING_PEOPLE,
   mediaKindsNotice,
-  MINE_DECISIONS_HELP,
   MINE_DECISIONS_LABEL,
   NO_FILE_TYPE,
   NOTION_WORKSPACE_WORDS,
@@ -61,7 +60,6 @@ import {
   RECORDING_LINKS_LABEL,
   RECORDING_SCOPE_OPTIONS,
   retentionNotReady,
-  ROLLING_NOT_MINED,
   sharedOnlyKind,
   slackChannelCap,
   STORE_WORDS,
@@ -77,6 +75,7 @@ import {
   type RecordingTranscripts,
   type SourceForm,
 } from "../lib/knowledgeSources";
+import { MINING_CHOICE_HELP, MINING_CHOICES, type MiningChoice } from "../lib/decisionMining";
 import { needsRole } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
 import { NO_REPO, repoValue } from "../lib/readableRepos";
@@ -893,8 +892,8 @@ export function SourceRegistrationFields({
   const whoami = useStore((s) => s.whoami);
   const connected = form.credentialMode === "connected";
   const worker = form.credentialMode === "worker";
-  // A new shared source is no worker's: rolling whenever its kind is.
-  const rolling = isRolling({ kind: form.kind });
+  // Why the new shared source is never mined: rolling, or kept in the namespace's mirror.
+  const notMined = addedNotMined(form);
   // The tracker kind whose issue history the source reads; null for any other source.
   const history = historyKind(form);
   // Where the place is picked, a shared credential, a recording and a slack source, which its admins alone
@@ -1086,20 +1085,30 @@ export function SourceRegistrationFields({
               <SourceFields form={form} set={set} restricted={restricted} teamMembers={teamMembers} />
             )}
             {form.kind === "slack" && form.credentialMode === "shared" && slackPrivate}
-            {/* A connected account's copies are mirrored, which are never mined: no switch.
-                A rolling source is never mined either: the switch stays off. */}
+            {/* A connected account's copies are mirrored, which are never mined: no control.
+                A shared source never mined, rolling or mirrored by its audience, shows the
+                reason alone. The default sends nothing, as the form cannot know the origin's
+                default before the answer. */}
             {form.credentialMode === "shared" && (
               <div>
-                <Switch
-                  label={MINE_DECISIONS_LABEL}
-                  checked={!rolling && form.mineDecisions}
-                  disabled={rolling}
-                  onCheckedChange={(on) => set("mineDecisions", on === true)}
-                  aria-describedby="ksrc-mining-help"
-                />
-                <p id="ksrc-mining-help" className="mt-1 text-xs text-text-muted">
-                  {rolling ? ROLLING_NOT_MINED : MINE_DECISIONS_HELP}
-                </p>
+                {notMined ? (
+                  <p className="text-sm">
+                    {MINE_DECISIONS_LABEL}: {notMined}
+                  </p>
+                ) : (
+                  <>
+                    <Select
+                      label={MINE_DECISIONS_LABEL}
+                      value={form.mineDecisions}
+                      onSelect={(v) => set("mineDecisions", v as MiningChoice)}
+                      options={[...MINING_CHOICES]}
+                      aria-describedby="ksrc-mining-help"
+                    />
+                    <p id="ksrc-mining-help" className="mt-1 text-xs text-text-muted">
+                      {MINING_CHOICE_HELP}
+                    </p>
+                  </>
+                )}
               </div>
             )}
             {/* Only a source whose copies live here takes retention. */}

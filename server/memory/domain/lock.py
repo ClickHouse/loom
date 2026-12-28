@@ -8,10 +8,12 @@ Two modes, each naming the write classes it refuses:
 
 Every write handler fetches the head row before it writes; `assert_unlocked`
 reads the lock columns off that same row, so the check costs no extra
-round trip. A lapsed lock (`lock_until` in the past) is no lock. Refusals
-are a structured 423 naming the mode, the reason, who locked it and how it
-comes off — the same shape as the policy gate's 403 — so an agent can
-report the refusal instead of retrying it.
+round trip. `memory.delete_unreadable` deletes without the check: it takes
+only a row that reads for nobody, which no caller can read to unlock
+(`handlers.delete_unread_row`). A lapsed lock (`lock_until` in the past)
+is no lock. Refusals are a structured 423 naming the mode, the reason, who
+locked it and how it comes off — the same shape as the policy gate's 403 —
+so an agent can report the refusal instead of retrying it.
 
 There is deliberately no `append_only` mode: a loom row has no append surface
 of its own (tags, links, outcomes and attestations are metadata ops that no

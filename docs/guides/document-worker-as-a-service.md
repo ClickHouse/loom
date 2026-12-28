@@ -171,7 +171,16 @@ most.
   one interval for each of its own requests since its listing's first already reaches
   the turn's end at the request it cut. The `pacing` then leaves a turn too few
   requests to read on. A wait for a qualification, the share or another turn's
-  requests, or a slow answer, does not count.
+  requests, or a slow answer, does not count toward the `pacing`.
+- A turn that moved nothing on ends `timeout` too when its share ran out inside a step
+  it had started, as between the parts of a listing page asked again smaller, and one
+  interval of the share's rate for each step since its listing's first already reaches
+  the turn's end: the next turn would stop at the same part. A pause or a share of 0
+  that Loom answered, or a qualification before the listing, does not count. A smaller
+  `list.pagination.page_size` in the mapping reads such a page in fewer parts, and a
+  longer turn (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`) or a faster rate declared
+  for the source ([`rate_budget`](../features/knowledge.md#a-sources-upstream-rate))
+  leaves it more steps.
 - A turn uploads `documents_per_turn` documents at most and ends `importing` when more
   are left; the next turn goes on from the checkpoint.
 - A turn sends its uploads in batches of `batch_entries` documents at most, one write
@@ -992,17 +1001,17 @@ itself. The profile names a `credential` block in place of a `credential_file`:
 
 The mapping is shortened as in the profile above.
 
-| Key           | Meaning                                                                                                                                                    |
-| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `kind`        | `client_secret`: the secret is sent as the client's Basic authorization. `private_key_jwt`: the client signs an assertion with its private key (RFC 7523). |
-| `token_url`   | The token endpoint, an `https` URL with no user name.                                                                                                      |
-| `client_id`   | The client's id.                                                                                                                                           |
-| `secret_file` | `client_secret` only: the absolute path of the file that holds the secret.                                                                                 |
-| `key_file`    | `private_key_jwt` only: the absolute path of the PEM file that holds the private key.                                                                      |
-| `key_id`      | `private_key_jwt` only: the key's id, sent as the assertion's `kid`. Optional.                                                                             |
-| `alg`         | `private_key_jwt` only: `RS256` (the default), `ES256` or `EdDSA`.                                                                                         |
-| `audience`    | `private_key_jwt` only: the assertion's audience; the token URL when left out.                                                                             |
-| `scope`       | The scope asked for. Optional.                                                                                                                             |
+| Key           | Meaning                                                                                                                                                  |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kind`        | `client_secret`: the secret as Basic authorization. `private_key_jwt`: an assertion signed with its key (RFC 7523). `github_app`: an installation token. |
+| `token_url`   | The token endpoint, an `https` URL with no user name. For `github_app`, the installation's token URL.                                                    |
+| `client_id`   | The client's id. For `github_app`, the app's client ID or app ID.                                                                                        |
+| `secret_file` | `client_secret` only: the absolute path of the file that holds the secret.                                                                               |
+| `key_file`    | `private_key_jwt` and `github_app` only: the absolute path of the PEM file that holds the private key.                                                   |
+| `key_id`      | `private_key_jwt` only: the key's id, sent as the assertion's `kid`. Optional.                                                                           |
+| `alg`         | `private_key_jwt` only: `RS256` (the default), `ES256` or `EdDSA`.                                                                                       |
+| `audience`    | `private_key_jwt` only: the assertion's audience; the token URL when left out.                                                                           |
+| `scope`       | The scope asked for. Optional, and not for `github_app`.                                                                                                 |
 
 - The block names files and identifiers only. A secret, a password, a token or a key
   written in it is refused when the profile loads, so the profile's digest, which
@@ -1022,6 +1031,16 @@ The mapping is shortened as in the profile above.
   `upstream_unavailable`, and any other answer that grants no bearer token `protocol`;
   a wait or an outage while a token that has not expired is held ends nothing. No
   answer body, form field or token reaches a log line, an error or Loom.
+- A `github_app` block mints a GitHub App's installation token. Its `token_url` is
+  `https://api.github.com/app/installations/<id>/access_tokens`, or the same path after
+  a server's own API prefix. The mint is a `POST` with no body whose bearer token is an
+  `RS256` assertion the app's key signs, issued a minute back and living nine minutes.
+  GitHub answers `201` with the `token`, which lives to its `expires_at`, and the
+  `permissions` it grants: a grant that holds any level but `read` ends the turn
+  `reconnect_required`, so a reader holds no token that could write. So do a `401` (an
+  assertion GitHub does not take), a `403` that is no rate limit (a suspended
+  installation) and a `404` (an installation that is gone); a `403` that names a wait or
+  no request left is `rate_limited`.
 - An origin that answers `401` is asked once more with a token minted again; a second
   `401` ends the turn `reconnect_required`. The same holds for a `credential_file` whose
   token changed in between.

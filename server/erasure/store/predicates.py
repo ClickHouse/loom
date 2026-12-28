@@ -20,6 +20,7 @@ import sys
 from collections.abc import Iterable, Sequence
 from typing import Any
 
+from server.core.naming import SHADOW_SUFFIX
 from server.core.pg_registry import folded
 from server.core.principals import SERVICE_ACCOUNT, UNMAPPED, USER
 from server.erasure.domain.scopes import ERASED, MEMORY_ACTS, PERSON_COLUMNS
@@ -57,6 +58,15 @@ def session_pred(*columns: str, namespace_column: str = "namespace") -> str:
     match = named if len(columns) == 1 else f"({named})"
     return f"{namespace_column} = {{ns:String}} AND {match}"
 
+
+# One session's rows of a conversation table: its thread's in its namespace and in that
+# namespace's derived shadow, which holds the thread's turns drawn from per-item reads and
+# their vectors and saved states.
+SESSION_THREAD = (
+    "namespace IN ({ns:String}, concat({ns:String}, '"
+    + SHADOW_SUFFIX
+    + "')) AND thread_id = {sid:String}"
+)
 
 # One session's turns in a conversation graph table or its staging table: an index row of
 # a turn holds no session column, and its key leads with the turn's thread id, the
@@ -368,9 +378,12 @@ CORRECTION_PERSON = f"({CORRECTION_PEOPLE} OR {CORRECTION_DECIDED})"
 # scope's rewrite (`ns_list_predicate`) applies to it too.
 CONSENT_NS = f"arrayExists(namespace -> {NS_EQ}, arrayMap(pair -> pair.1, ns_roles))"
 
-# A version of a shared proven-query record (`server.live.domain.proven`) the live plane
-# wrote for the user, under one of their spellings: its reserved trace, which no caller's
-# write carries and a revision drops. `IN`, the form the bloom index serves.
+# A version of a shared proven-query record (`server.live.domain.proven`) that carries the
+# live plane's reserved trace and names the user as its writer, under one of their
+# spellings: the version the live plane wrote for the user, and a version of the user's
+# that keeps the record's text and trace, as a `memory.update` that keeps the text and a
+# pin that restates the record do. No request may name the trace, and a version that
+# holds another text drops it. `IN`, the form the bloom index serves.
 PROVEN_QUERY_ACTOR = (
     f"(memory_type = '{PROVEN_QUERY}' AND agent = '-' AND user_id = '-' AND session_id = '-'"
     f" AND startsWith(source_trace, '{PROVEN_TRACE}')"
@@ -597,6 +610,22 @@ EVENT_AUDIENCE_USER = f"has({_USER_AUDIENCES}, lowerUTF8(audience))"
 EVENT_USER_FORMS = (
     "arrayConcat({naming:Array(String)}, "
     f"arrayMap(s -> concat('{USER}', s), {{naming:Array(String)}}))"
+)
+# A ledger row of a call made with a token whose `subject` is one of `naming`, or carried
+# for them: its `subject` is a spelling that names the user and nobody else (`naming`),
+# in any letter case. An end user's subject, `user:<id>`, is matched apart, by the id:
+# no subject that starts with `user:` is matched by the list.
+EVENT_SUBJECT_USER = (
+    f"(NOT startsWith(subject, '{USER}') AND has({{naming:Array(String)}}, lowerUTF8(subject)))"
+)
+# A ledger row of a call a token of the user's carried for another subject:
+# `impersonated_by` is such a spelling. The row of another end user (`user:<id>`)
+# holds the issuer of its token there, which is no principal: that row is not
+# matched. The user's own end-user row is selected by its `subject`, and loses an
+# `impersonated_by` that is such a spelling with what else it loses.
+EVENT_CARRIED_BY_USER = (
+    f"((subject = {{p:String}} OR NOT startsWith(subject, '{USER}')) "
+    "AND has({naming:Array(String)}, lowerUTF8(impersonated_by)))"
 )
 
 

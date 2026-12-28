@@ -35,6 +35,9 @@ export interface ModalProps {
   /** "dialog" starts on the dialog itself — for a read-only view whose first focusable is
    *  deep in the content. Default: the first field or action. */
   initialFocus?: "first" | "dialog";
+  /** The close button is disabled, and Escape and an overlay press close nothing, for a
+   *  dialog that must stay open until its write answers. */
+  closeDisabled?: boolean;
   onOpenAutoFocus?: ContentProps["onOpenAutoFocus"];
   onCloseAutoFocus?: ContentProps["onCloseAutoFocus"];
   onEscapeKeyDown?: ContentProps["onEscapeKeyDown"];
@@ -110,6 +113,7 @@ export function Modal({
   className = "",
   layer = "dialog",
   initialFocus = "first",
+  closeDisabled = false,
   onCloseAutoFocus,
   onPointerDownOutside,
   ...handlers
@@ -129,6 +133,10 @@ export function Modal({
     opener.current = (from && menuButton(from)) ?? from;
     under.current = opener.current?.closest(DIALOG) ?? null;
   }, [open]);
+  // A dialog waiting on its write stays open: its caller keeps no close guard of its own.
+  const openChange = (next: boolean) => {
+    if (next || !closeDisabled) onOpenChange(next);
+  };
   const pointerDownOutside: ContentProps["onPointerDownOutside"] = (e) => {
     if (!keepOpenOnToasts(e)) onPointerDownOutside?.(e);
   };
@@ -145,7 +153,7 @@ export function Modal({
     else focusWithoutOpener();
   };
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={openChange}>
       <RadixDialog.Portal>
         <RadixDialog.Overlay className={`fixed inset-0 bg-overlay ${LAYER[layer]}`} />
       </RadixDialog.Portal>
@@ -168,6 +176,7 @@ export function Modal({
           aria-label="Close"
           className="dialog-close absolute top-[var(--click-dialog-space-y)] right-[var(--click-dialog-space-x)]"
           data-modal-close=""
+          disabled={closeDisabled}
         >
           <Icon name="cross" size="lg" aria-hidden="true" />
         </RadixDialog.Close>

@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from server.knowledge.domain.sources import LIVE_CARDS_ACTOR, REPO_DOCUMENTS_ACTOR, SOURCE_ACTORS
 from server.knowledge.store import decision_mining as store
 from server.knowledge.store import discussion_turns, documents
 from server.knowledge.store.decision_mining import MiningRow
@@ -186,9 +187,9 @@ def _doc(ns: str, uri: str, version: int, *, author: str = "", gone: bool = Fals
     meta = json.dumps({"source_revision": f"r{version}", "text_sha256": "ab"})
     return (
         "INSERT INTO loom.documents (org, namespace, source_uri, content, tags, metadata,"
-        f" version, revision, actor, author_kind, superseded_at) VALUES ('{ORG}', '{ns}',"
-        f" '{uri}', 'x', ['source:drive'], '{meta}', {version}, {version}, 'worker:a',"
-        f" '{author}', {'now()' if gone else 'NULL'})"
+        f" version, revision, actor, author_kind, content_sha256, superseded_at) VALUES"
+        f" ('{ORG}', '{ns}', '{uri}', 'x', ['source:drive'], '{meta}', {version}, {version},"
+        f" 'worker:a', '{author}', 'h{version}', {'now()' if gone else 'NULL'})"
     )
 
 
@@ -228,6 +229,7 @@ def test_the_scan_and_the_heads_read_what_mining_needs() -> None:
     one = by_uri["u1"]
     assert (one["author_kind"], one["source_revision"], one["text_sha256"]) == ("bot", "r1", "ab")
     assert (one["revision"], one["tags"], one["actor"]) == (1, ["source:drive"], "worker:a")
+    assert one["content_sha256"] == "h1"
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
@@ -253,3 +255,55 @@ def test_a_thread_was_last_said_at_its_last_timed_turn(tmp_path: Path) -> None:
     assert asyncio.run(discussion_turns.last_said(ORG, keys, ch=ch)) == {
         ("docs", "t1", 1): T0 + timedelta(hours=2)
     }
+
+
+def test_the_homes_of_uploads_ids_are_one_keyed_statement() -> None:
+    ch = RecordingCH().on("FROM loom.decision_mining", [{"sid": A, "ns": "docs"}])
+    assert asyncio.run(store.namespaces_of(ORG, [B, A, B], ch=ch)) == {A: "docs"}
+    [sent] = ch.statements()
+    assert "source_id IN {ids:Array(UUID)}" in sent.sql and "FINAL" not in sent.sql
+    assert sent.params == {"org": ORG, "ids": [A, B]}
+    assert asyncio.run(store.namespaces_of(ORG, [], ch=RecordingCH())) == {}
+
+
+def _upload(
+    uri: str, tags: str, *, ns: str = "docs", gone: bool = False, actor: str = "human:ana"
+) -> str:
+    return (
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, tags, actor, version,"
+        f" superseded_at) VALUES ('{ORG}', '{ns}', '{uri}', 'x', {tags}, '{actor}', 1,"
+        f" {'now()' if gone else 'NULL'})"
+    )
+
+
+def test_the_uploads_backfill_leaves_out_the_writers_of_their_own_documents() -> None:
+    """Fails when a page of uploads may hold a repository's Markdown file or a live
+    source's schema card, which carry no `source:` tag."""
+    from server.knowledge.store import sources
+
+    ch = RecordingCH().on("FROM loom.documents", [{"source_uri": "b.pdf"}])
+    assert asyncio.run(sources.upload_addresses(ORG, "docs", "a.vtt", 2, ch=ch)) == ["b.pdf"]
+    [sent] = ch.statements()
+    assert "actor NOT IN {owners:Array(String)}" in sent.sql
+    assert sent.params["owners"] == list(SOURCE_ACTORS)
+    assert REPO_DOCUMENTS_ACTOR in SOURCE_ACTORS and LIVE_CARDS_ACTOR in SOURCE_ACTORS
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_the_uploads_backfill_pages_the_live_documents_no_source_wrote() -> None:
+    from server.knowledge.store import sources
+
+    ch = LocalCH(
+        ddl("documents"),
+        _upload("a.vtt", "[]"),
+        _upload("b.pdf", "['meeting', 'q3']"),
+        _upload("c.vtt", "['meeting']"),
+        _upload("copy", "['source:drive']"),
+        _upload("card", "[]", actor=LIVE_CARDS_ACTOR),
+        _upload("readme.md", "['source-kind:repo_file', 'repo:r1']", actor=REPO_DOCUMENTS_ACTOR),
+        _upload("gone.vtt", "[]", gone=True),
+        _upload("theirs.vtt", "[]", ns="elsewhere"),
+    )
+    first = asyncio.run(sources.upload_addresses(ORG, "docs", "", 2, ch=ch))
+    assert first == ["a.vtt", "b.pdf"]
+    assert asyncio.run(sources.upload_addresses(ORG, "docs", first[-1], 2, ch=ch)) == ["c.vtt"]

@@ -194,18 +194,21 @@ An older writer can still reproduce the unchecked expiry race during that transi
 ## Atomic episodic appends
 
 `memory.append_batch` appends 1–1,000 episodic occurrences under one identity tuple.
-Every key must be distinct and absent, including from tombstoned heads. Equal values
-remain separate rows. The handler requires the Postgres authority before memory or
-provider mutation, then reuses bulk row preparation, blacklist checks, sensitivity,
-provenance and policy admission. It runs no embedding, identity deduplication, entity
-resolution or semantic supersession. Any refused entry aborts the entire batch.
+Every key must be distinct and absent under the target and its derived shadow,
+including from tombstoned heads. Equal values remain separate rows. A batch drawn from
+per-item reads takes one outcome and is stored whole in the derived shadow, kept or
+labelled ([outcomes](labels.md#outcomes)). The handler requires the Postgres authority
+before memory or provider mutation, then reuses bulk row preparation, blacklist checks,
+sensitivity, provenance and policy admission. It runs no embedding, identity
+deduplication, entity resolution or semantic supersession. Any refused entry aborts the
+entire batch.
 
-The commit checks absence again under the authority's head locks, and again whenever
-another commit lands in the namespace before its write. Heads, revision rows, hash-only
-audit rows, delivery obligations and the bound idempotency result commit together. A
-competing writer that creates one key refuses the complete append. Ordinary
-`memory.bulk_set` keeps its per-entry verdicts and identity deduplication; its partial
-selection is unsuitable for native history.
+The commit checks absence again, under both names, under the authority's head locks,
+and again whenever another commit lands in either namespace before its write. Heads,
+revision rows, hash-only audit rows, delivery obligations and the bound idempotency
+result commit together. A competing writer that creates one key refuses the complete
+append. Ordinary `memory.bulk_set` keeps its per-entry verdicts and identity
+deduplication; its partial selection is unsuitable for native history.
 
 Publication follows the commit. `PUBLICATION_PENDING` means the batch is committed and its
 remaining delivery belongs to the publication lanes. A replay of that request's idempotency
@@ -1266,12 +1269,12 @@ session starts with `jit` off, so neither changes it.
 
 Since a release sends nothing, a checkout costs no round trip, and the cost of a request's
 Postgres work is its statements. A request's `Server-Timing` `pg` metric, sent when the
-request reads the whole namespace, and its ledger row's `out_pg_statements` and
-`out_pg_elapsed_ms` give the statements it ran on pooled connections and their time, each
-from send to answer as the driver measures it. The ledger
-row's `out_pg_wait_ms` is the request's time getting a pooled connection: the wait when the
-pool runs out, and opening a connection when the pool replaces one that idled out or
-expired; a wait that got none counts too. A cursor's statements and those on a connection
+request reads the whole namespace and is not [marked](live-broker.md#marked-requests), and
+its ledger row's `out_pg_statements` and `out_pg_elapsed_ms` give the statements it ran on
+pooled connections and their time, each from send to answer as the driver measures it. The
+ledger row's `out_pg_wait_ms` is the request's time getting a pooled connection: the wait
+when the pool runs out, and opening a connection when the pool replaces one that idled out
+or expired; a wait that got none counts too. A cursor's statements and those on a connection
 outside the pool are not counted. The figures cover the request up to its answer, while
 `app` is the handler alone; storing the answer under an `Idempotency-Key` for a replay comes
 after and is in neither. `pg` can exceed `app`: it counts the key's claim before the
@@ -2845,9 +2848,9 @@ terminal state, or abandoned since the point, that were requested in the last 88
 last five for a session erasure (a day inside the days the recovery worker resumes), and an
 older one of either kind is printed for a new request, its ledger row left as it is and,
 unless the run also holds it back for a legal hold, its restored ClickHouse row too. The
-reconcile writes nothing to Postgres for an erasure of an org whose legal hold the
-journal's replay did not make again, which it holds back and lists `re-issue`: it writes
-the restored ClickHouse row, a session erasure's apart, as waiting for a reconcile where
+reconcile holds back and lists `re-issue` an erasure of an org whose legal hold the
+journal's replay did not make again, unless it is a session erasure, and writes nothing to
+Postgres for it: it writes the restored ClickHouse row as waiting for a reconcile where
 that row would still run. While the erasure waits, the policy read of a memory write
 refuses the intake it may reach, of its org for a user erasure and of its namespace for a
 namespace erasure, where it lists a row of the erasure with no terminal state: the ledger

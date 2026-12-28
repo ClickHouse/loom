@@ -817,3 +817,49 @@ func change(s string,r *Reader) error {r.options=readerOptions{}; return nil}
 """
     )
     _pick(_ASK, middle=body, last=last, expected=_PATHS if controls else ())
+
+
+_CONFIGURED = (
+    "To retain an escaped dot within one name, we enable UseEscapedName on the admin. "
+    "Trace that setting via the options given to the name picker and explain how "
+    "the picker selects a message name when picking."
+)
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("we enable", "I set"),
+        ("To retain an escaped dot within one name, we enable", "I set"),
+        ("that setting", "this setting"),
+        ("the picker selects", "it chooses"),
+        ("a message name", "the message name"),
+    ],
+)
+def test_a_setting_reference_carries_the_owner_and_purpose_into_the_trace(old, new):
+    query = _CONFIGURED.replace(old, new)
+    _pick(query, expected=_PATHS)
+    _pick(query, missing="calls")
+    _pick(query, missing="inherits")
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("retain", "discard"),
+        ("an escaped dot", "a raw dot"),
+        ("one name", "one folder"),
+        ("we enable", "we never enable"),
+        ("on the admin", "on the client"),
+        ("that setting", "another setting"),
+        ("given to", "received from"),
+        ("name picker", "name writer"),
+        ("picker selects", "picker never selects"),
+        ("picker selects", "writer selects"),
+        ("a message name", "a client name"),
+        ("when picking", "when writing"),
+    ],
+)
+def test_a_reference_cannot_replace_any_stage_of_the_setting_trace(old, new):
+    assert old in _CONFIGURED
+    _pick(_CONFIGURED.replace(old, new))

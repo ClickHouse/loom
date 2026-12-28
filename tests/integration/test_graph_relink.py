@@ -789,9 +789,12 @@ def _at_value(links: list[tuple], value: str) -> list[tuple]:
     return [(*link[:4], sha256_value(value), *link[5:]) for link in links]
 
 
-# A page of the rows a later sweep reads, the sort keys with a version written since, and
-# what tells it from a page of the rows retired behind another.
-_WRITTEN_PAGE, _RETIRED = "LIMIT 1 BY agent, user_id, session_id, memory_key", "superseded"
+# A page of the rows a later sweep reads, the sort keys with a version written since, as
+# sent and as the query log holds it, which the server formats, and what tells it from a
+# page of the rows retired behind another.
+_WRITTEN_PAGE = "ORDER BY agent, user_id, session_id, memory_key"
+_LOGGED_PAGE = "ORDER BY agent ASC, user_id ASC, session_id ASC, memory_key ASC"
+_RETIRED = "superseded"
 
 
 async def test_a_later_sweep_reads_only_what_was_written_since_the_one_before_began(
@@ -830,7 +833,7 @@ async def test_a_later_sweep_reads_only_what_was_written_since_the_one_before_be
     assert second.swept and second.found == 1
     assert await _triple_links(ch, org) == sorted([*linked, *_at_value(linked, SAID_AGAIN)])
     assert reads.naming("AS slice_end") == 0, "a later sweep keys no link"
-    assert reads.naming("LIMIT 1 BY memory_id") == 0, "a later sweep pages no row link"
+    assert reads.naming("LIMIT {links:UInt32}") == 0, "a later sweep pages no row link"
     window = first.cursor.written_since(timedelta(seconds=rmt_carry.send_bound_s()))
     pages = [
         params
@@ -857,7 +860,7 @@ async def _written_page_reads(ch: Any, tag: str, expected: int) -> list[int]:
             "SELECT read_rows FROM system.query_log"
             " WHERE type = 'QueryFinish' AND log_comment = {tag:String}"
             " AND position(query, {page:String}) > 0 AND position(query, {retired:String}) = 0",
-            params={"tag": tag, "page": _WRITTEN_PAGE, "retired": _RETIRED},
+            params={"tag": tag, "page": _LOGGED_PAGE, "retired": _RETIRED},
         )
         read = [int(r["read_rows"]) for r in rows]
         return len(read) >= expected

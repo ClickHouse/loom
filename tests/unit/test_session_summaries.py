@@ -107,6 +107,7 @@ def writer(monkeypatch: Any, no_blacklisted_values: Any) -> Any:
         extracted_facts=[{"memory_key": "uncommitted", "value": "retired transcript fact"}],
         messages=[{"role": "user", "content": "retired transcript fact"}],
         observation_date=None,
+        apart=frozenset(),
     )
     ch = SimpleNamespace(insert=AsyncMock(), query_all=AsyncMock(return_value=[]))
     from server.memory.store.rows import identity_key

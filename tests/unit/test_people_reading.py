@@ -1,7 +1,8 @@
 """The people who read a namespace, as a write drawn from per-item reads counts them
 (`server.identity.app.readers.people_reading`): grants on the namespace and the collections
 above it, groups expanded one level, and the grants whose people no list names left
-uncounted, a public grant on the namespace alone."""
+uncounted, a public grant on the namespace alone. Which of some people hold a role
+(`readers.holding`) asks each group granted it once, whatever the number of people."""
 
 from __future__ import annotations
 
@@ -23,6 +24,7 @@ class Grants:
         self.grants: dict[str, dict[str, int]] = {}
         self.members: dict[str, list[str]] = {}
         self.lineages: list[list[str]] = []
+        self.listed: list[tuple[str, list[str]]] = []
 
 
 @pytest.fixture
@@ -39,9 +41,19 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Grants:
     async def members_by_group(org: str, groups: Iterable[str]) -> dict[str, list[str]]:
         return {g: w.members.get(g, []) for g in groups}
 
+    async def listed_in(org: str, group: str, spellings: Iterable[str]) -> frozenset[str]:
+        asked = list(spellings)
+        w.listed.append((group, asked))
+        return frozenset(p for p in asked if p in w.members.get(group, []))
+
+    async def groups_of(org: str, principal: str) -> list[str]:
+        raise AssertionError("a person's groups are read one person at a time")
+
     monkeypatch.setattr(sharing, "tree", tree)
     monkeypatch.setattr(grants_repo, "lineage_grants", lineage_grants)
     monkeypatch.setattr(sharing, "members_by_group", members_by_group)
+    monkeypatch.setattr(sharing, "listed_in", listed_in)
+    monkeypatch.setattr(sharing, "groups_of", groups_of)
     return w
 
 
@@ -95,3 +107,30 @@ async def test_past_the_bound_the_readers_are_uncounted(
     assert await readers.people_reading(ORG, "team") is None
     world.grants = {"team": {f"p{i}@example.com": 1 for i in range(2)}}
     assert await readers.people_reading(ORG, "team") == {"p0@example.com", "p1@example.com"}
+
+
+# Fails when a person whose group holds the role is left out, one granted a lower role is
+# counted, or the groups are read once per person instead of once per group granted.
+async def test_holding_asks_each_group_granted_the_role_once(world: Grants) -> None:
+    world.grants = {
+        "team": {"ada@example.com": 3, "group:eng": 2, "group:ops": 1},
+        "dept": {"group:infra": 3},
+    }
+    world.members = {
+        "group:eng": ["bo@example.com"],
+        "group:infra": ["cy@example.com"],
+        "group:ops": ["di@example.com"],
+    }
+    people = [f"{p}@example.com" for p in ("ada", "bo", "cy", "di", "ed")] + ["sa:helper"]
+    held = await readers.holding(ORG, "team", "writer", people)
+    assert held == {"ada@example.com", "bo@example.com", "cy@example.com"}
+    rest = ["bo@example.com", "cy@example.com", "di@example.com", "ed@example.com"]
+    assert world.listed == [("group:eng", rest), ("group:infra", [rest[1], *rest[2:]])]
+
+
+# Fails when a grant to everyone that reaches the role leaves a person out, or reads a group.
+async def test_holding_counts_every_person_under_a_grant_to_everyone(world: Grants) -> None:
+    world.grants = {"dept": {"everyone": 2, "group:eng": 2}}
+    held = await readers.holding(ORG, "team", "writer", ["ada@example.com", "group:eng"])
+    assert held == {"ada@example.com"} and world.listed == []
+    assert await readers.holding(ORG, "team", "admin", ["ada@example.com"]) == frozenset()

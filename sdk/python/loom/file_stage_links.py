@@ -18,7 +18,8 @@ if TYPE_CHECKING:
 _LIB = "src/lib.rs"
 _BUDGET = 128 * 1024
 _ROLE = r"(?:(?:the|an?) )?(?P<role>[a-z]{4,}er)"
-_DETAIL = r"(?:(?:an?|the|that|its) )?(?P<detail>[a-z]{4,})(?: (?:number|value|field|flag))?"
+_SUBJECT = r"(?:(?:an?|the|that|its) )?(?P<detail>[a-z]{4,})"
+_DETAIL = rf"{_SUBJECT}(?: (?:number|value|field|flag))?"
 _ACTION = r"(?:check|get|handle|hold|load|pass|read|record|represent|save|set|store|use|write)"
 _NOUN = r"(?:check|handling|recording|representation|storage|use)"
 _PASSIVE = (
@@ -38,7 +39,7 @@ _CLAUSES = (
     ),
 )
 _FROM = re.compile(rf"(?:{_DETAIL} )?from ")
-_REFERENCE = re.compile(rf"its {_NOUN} (?:in|by) {_ROLE}")
+_REFERENCE = re.compile(rf"its (?P<noun>{_NOUN}) (?:in|by) {_ROLE}")
 _THROUGH = re.compile(r" (?:to|through) ")
 _JOIN = re.compile(r",? (?:and(?: then)?|then) |\? (?=how )")
 _OTHER = re.compile(
@@ -63,11 +64,15 @@ _INPUTS = re.compile(
 _PATTERN_FIRST = re.compile(rf"why (?:does|can|would) {_PATTERN} (?P<verb>[a-z]+) {_OPERANDS}")
 _OBSERVED = re.compile(
     rf"{_OPERANDS} (?:match|satisfy) (?:(?:my|our|the|an?) )?"
-    rf"(?P<pattern>{_NUMBER}\.[x*]) {_KIND}\. "
+    rf"(?P<pattern>{_NUMBER}\.[x*])(?: {_KIND})?\. "
 )
 _REPRESENT = re.compile(rf"how does {_ROLE} (?:encode|represent|store|record) {_DETAIL}")
 _DECIDE = re.compile(
     rf"what does {_ROLE} use to (?:decide|determine) whether to (?:compare|check) {_DETAIL}"
+)
+_DECISION = re.compile(
+    rf"{_ROLE}'s (?:decision|choice) (?:to (?:compare|check)|about (?:comparing|checking)) "
+    rf"{_SUBJECT}(?: (?:numbers?|values?|fields?|versions?))?"
 )
 _Key = tuple[str, str]
 _Variant = tuple[bytes, bytes, bytes]
@@ -140,12 +145,15 @@ def _request(query: str) -> _Request | None:
         text = text[observed.end() :]
     elif text.startswith(("why ", "what ")):
         preface, _, text = text.partition("? ")
-    command = re.match(r"(?:please )?(?:trace|follow|explain) ", text)
+    command = observed and re.match(r"(?:please )?explain why by (?:tracing|following) ", text)
+    command = command or re.match(r"(?:please )?(?:trace|follow|explain) ", text)
     if not command and not text.startswith("how "):
         return None
     if command:
         text = text[command.end() :]
     start = _FROM.match(text) if command else None
+    if observed and command and not (start and start["detail"]):
+        return None
     if start:
         text = text[start.end() :]
     for split in (_THROUGH if start else _JOIN).finditer(text):
@@ -154,10 +162,13 @@ def _request(query: str) -> _Request | None:
             a = _bind(left, start["detail"] if start else None)
             b = _bind(right)
         else:
-            origin, decision = _REPRESENT.fullmatch(left), _DECIDE.fullmatch(right)
-            if not origin or not decision or decision["role"] != "matcher" or command:
+            origin = (_REFERENCE if start else _REPRESENT).fullmatch(left)
+            decision = (_DECISION if start else _DECIDE).fullmatch(right)
+            if not origin or not decision or decision["role"] != "matcher":
                 continue
-            a = origin["role"], _root(origin["detail"])
+            if start and origin["noun"] not in ("representation", "storage", "recording"):
+                continue
+            a = origin["role"], _root(start["detail"] if start else origin["detail"])
             b = decision["role"], _root(decision["detail"])
         if not a or not b or a[0] == b[0] or a[1] == b[1]:
             continue
@@ -271,14 +282,16 @@ class _Module(NamedTuple):
     facts: dict[str, tuple[set[tuple[str, str]], set[str]]]
 
 
-def _items(parent: Node) -> Iterator[Node]:
+def _items(
+    parent: Node, *, trusted: tuple[str, ...] = ("#[derive(", "#[non_exhaustive]")
+) -> Iterator[Node]:
     """A conditional declaration or a redirected module cannot bind a call."""
     marked = False
     for item in parent.named_children:
         if item.is_extra:
             continue
         if item.type == "attribute_item":
-            marked |= not _text(item).startswith(("#[derive(", "#[non_exhaustive]"))
+            marked |= not _text(item).startswith(trusted)
             continue
         if not marked:
             yield item
@@ -297,10 +310,12 @@ def _conditional(root: Node) -> bool:
     return False
 
 
+def _available(root: Node) -> bool:
+    return not root.has_error and root.descendant_count <= 20_000 and not _conditional(root)
+
+
 def _module(path: str, root: Node, rows: Mapping[str, _Declaration]) -> _Module | None:
-    if root.has_error or root.descendant_count > 20_000:
-        return None
-    if _conditional(root):
+    if not _available(root):
         return None
     scope = "crate::" if path == _LIB else f"crate::{path[4:-3]}::"
     result = _Module(path, root, {}, set(), {}, {}, {}, {})
@@ -802,7 +817,9 @@ def _evidence(
 ModuleLoader = Callable[[str], _Module | None]
 
 
-def rust_loader(catalog: FileCatalog, sources: Mapping[str, str]) -> ModuleLoader | None:
+def rust_loader(
+    catalog: FileCatalog, sources: Mapping[str, str], library: Node | None
+) -> ModuleLoader | None:
     """Share verified syntax trees during construction. Never keep the loader in the catalog."""
     if not rust_package(catalog) or _LIB not in sources or not (parser := _parser()):
         return None
@@ -816,7 +833,8 @@ def rust_loader(catalog: FileCatalog, sources: Mapping[str, str]) -> ModuleLoade
         if "src/" + name + "/mod.rs" in sources:
             return None
         if path not in modules and (text := sources.get(path)):
-            modules[path] = _module(path, parser.parse(text.encode()).root_node, rows)
+            root = library if path == _LIB else parser.parse(text.encode()).root_node
+            modules[path] = _module(path, root, rows) if root else None
         return modules.get(path)
 
     return load

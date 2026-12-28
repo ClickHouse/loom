@@ -273,6 +273,287 @@ def queue_page(page):
     return units, run
 
 
+_FILES = "Which file handles dispatch and which file saves the receipt?"
+
+
+@pytest.fixture
+def dispatch_page(queue_page):
+    units, run = queue_page
+    for u, path, symbol in zip(
+        units,
+        ["dispatch.go", "jobs_test.go", "about.go", "save.go", "check.go"],
+        ["jobs::Dispatch", "jobs::TestDispatch", "", "jobs::saveReceipt", "jobs::checkQueue"],
+        strict=True,
+    ):
+        u.path, u.symbol = "src/" + path, symbol
+    units[2].kind = "other"
+    return units, run
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _FILES,
+        "Trace the dispatch process. Which file schedules a job and which saves its receipt?",
+        "Which file handles dispatch and which implements the save of its receipt?",
+    ],
+)
+async def test_preview_can_use_a_duplicate_test_slot_for_the_second_file(dispatch_page, query):
+    units, run = dispatch_page
+    result = await run(query=query)
+    assert [u.path for u in result.units] == [units[i].path for i in (0, 2, 3)]
+    assert [u.score for u in result.units] == [units[i].score for i in (0, 2, 3)]
+    assert result.preview_pair is None
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Which file handles dispatch?",
+        "Which file handles dispatch and which tests the receipt?",
+        "Which file exercises dispatch with a fake queue and which file saves the receipt?",
+        "Which file checks dispatch against expected output and which file saves the receipt?",
+        "Which file exercises dispatch and which file saves the receipt?",
+        "Which file checks dispatch and which file saves the receipt?",
+        "Which file stubs dispatch and which file saves the receipt?",
+        "Which file prevents dispatch and which file saves the receipt?",
+        "Which file handles dispatch under load and which file saves the receipt?",
+        "Which file handles dispatch and which documents the receipt?",
+        "Which file handles dispatch or which saves the receipt?",
+        "Which file handles dispatch and which saves the receipt instead of saving it?",
+        "Which file handles dispatch and which file skips the receipt?",
+        "Which file handles dispatch and which file omits the receipt?",
+        "Which file handles dispatch and which file cannot save the receipt?",
+        "Which file handles dispatch and which file deletes the receipt?",
+        "Which file handles dispatch and which field contains the receipt?",
+        "Which file handles dispatch and which file asserts the receipt was saved?",
+        "Which file handles dispatch and which file asserts the receipt?",
+        "Which file handles dispatch and which saves the invoice?",
+        "Which file handles dispatch and which implements the save of its invoice?",
+        "Which file handles dispatch and which implements the save?",
+        "Which file handles dispatch and which implements the save of its receipt or invoice?",
+        "Which file accepts the message and which saves the receipt?",
+        "Which file handles dispatch and which saves the receipt and sends a message?",
+        "Which file handles dispatch and which saves the receipt in src/save.go?",
+        "Which file handles dispatch and which saves the receipt in jobs_test.go?",
+    ],
+)
+async def test_a_test_keeps_its_slot_for_other_intents(dispatch_page, query):
+    units, run = dispatch_page
+    result = await run(query=query)
+    assert [u.path for u in result.units] == [u.path for u in units[:3]]
+
+
+@pytest.mark.parametrize(
+    ("slot", "field", "value"),
+    [
+        (0, "via", "vector"),
+        (0, "kind", "other"),
+        (1, "symbol", "jobs::TestDispatchError"),
+        (1, "via", "lexical"),
+        (1, "path", "src/other/job_test.go"),
+        (1, "kind", "other"),
+        (2, "kind", "function"),
+        (3, "symbol", "jobs::deleteReceipt"),
+        (3, "symbol", "jobs::loadReceipt"),
+        (3, "symbol", "jobs::receiptExists"),
+        (3, "symbol", "jobs::canSaveReceipt"),
+        (3, "symbol", "jobs::isSaveReceiptEnabled"),
+        (3, "path", "src/nested/save.go"),
+        (3, "path", "src/save_test.go"),
+        (3, "path", "src/save.ts"),
+        (3, "via", "vector"),
+        (3, "kind", "class"),
+        (4, "symbol", "jobs::Other::dispatch"),
+    ],
+)
+async def test_a_mirror_requires_both_rankings_and_the_same_package(
+    dispatch_page, slot, field, value
+):
+    units, run = dispatch_page
+    setattr(units[slot], field, value)
+    result = await run(query=_FILES)
+    assert [u.path for u in result.units] == [u.path for u in units[:3]]
+
+
+@pytest.mark.parametrize(
+    ("symbol", "chosen"),
+    [
+        ("saveOrderAddr", True),
+        ("saveAd", False),
+        ("saveOrderTotal", False),
+        ("loadOrderAddr", False),
+    ],
+)
+async def test_a_compound_name_needs_the_action_and_object(dispatch_page, symbol, chosen):
+    units, run = dispatch_page
+    units[3].symbol = "jobs::" + symbol
+    units[0].body = "func Dispatch(order Order) { saveOrderAddr(order.address) }"
+    units[3].body = "func saveOrderAddr(addr Address) { store.Write(addr) }"
+    result = await run(
+        query="Which file handles dispatch and which implements the save of the order address?"
+    )
+    assert [u.path for u in result.units] == [
+        units[i].path for i in ((0, 2, 3) if chosen else (0, 1, 2))
+    ]
+
+
+@pytest.mark.parametrize(
+    ("symbol", "question"),
+    [
+        ("saveBillingAddress", "implements the save of the shipping address"),
+        ("saveFile", "saves the filename"),
+        ("saveOrderAddr", "implements the save of the order address"),
+        ("saveOrderAddress", "implements the save of the order address, including contacts"),
+    ],
+)
+async def test_a_compound_object_needs_evidence_beyond_a_prefix(dispatch_page, symbol, question):
+    units, run = dispatch_page
+    units[3].symbol = "jobs::" + symbol
+    units[0].body = "func Dispatch(order Order) { saveOrderAddr(order.shipping) }"
+    units[3].body = "func saveOrderAddr(addr Address) { store.Write(addr) }"
+    result = await run(query="Which file handles dispatch and which " + question + "?")
+    assert [u.path for u in result.units] == [u.path for u in units[:3]]
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "// TODO: saveOrderAddr(order.address)\n send(order)",
+        "/* saveOrderAddr(order.address) */ send(order)",
+        'log("saveOrderAddr(order.address)")',
+        "log(`example\nsaveOrderAddr(order.address)\n`)",
+        "other.saveOrderAddr(order.address)",
+        "other. saveOrderAddr(order.address)",
+        "saveOrderAddr(order.address.postcode)",
+        "saveOrderAddr(order.address.X)",
+        "saveOrderAddr(order.address.Address)",
+        "saveOrderAddr(order.billing) // address\n",
+    ],
+)
+async def test_an_example_cannot_substitute_for_an_actual_call(dispatch_page, statement):
+    units, run = dispatch_page
+    units[3].symbol = "jobs::saveOrderAddr"
+    units[0].body = f"func Dispatch(order Order) {{ {statement} }}"
+    units[3].body = "func saveOrderAddr(addr Address) { store.Write(addr) }"
+    result = await run(
+        query="Which file handles dispatch and which implements the save of the order address?"
+    )
+    assert [u.path for u in result.units] == [u.path for u in units[:3]]
+
+
+@pytest.mark.parametrize("kind", ["method", "parameter", "local", "package"])
+async def test_the_call_must_reach_a_package_function(dispatch_page, kind):
+    units, run = dispatch_page
+    units[3].symbol = "jobs::saveOrderAddr"
+    units[0].body = "func Dispatch(order Order) { saveOrderAddr(order.address) }"
+    units[3].body = "func saveOrderAddr(addr Address) { store.Write(addr) }"
+    if kind == "package":
+        units[3].symbol = "main::saveOrderAddr"
+    elif kind == "method":
+        units[3].symbol = "jobs::Store::saveOrderAddr"
+        units[3].body = "func (s Store) saveOrderAddr(addr Address) { s.write(addr) }"
+    elif kind == "parameter":
+        units[
+            0
+        ].body = "func Dispatch(order Order, saveOrderAddr func(Address)) { saveOrderAddr(order.address) }"
+    else:
+        units[
+            0
+        ].body = "func Dispatch(order Order) { saveOrderAddr := other.save; saveOrderAddr(order.address) }"
+    result = await run(
+        query="Which file handles dispatch and which implements the save of the order address?"
+    )
+    assert [u.path for u in result.units] == [u.path for u in units[:3]]
+
+
+@pytest.mark.parametrize(
+    ("argument", "chosen"),
+    [("billingAddress", False), ("invoiceAddr", False), ("shippingAddress", True)],
+)
+async def test_the_qualifier_belongs_to_the_argument(dispatch_page, argument, chosen):
+    units, run = dispatch_page
+    units[0].symbol = "jobs::Order::Dispatch"
+    units[
+        0
+    ].body = (
+        f"func (o Order) Dispatch() {{ validate(o.shippingAddress); saveOrderAddr(o.{argument}) }}"
+    )
+    units[3].symbol = "jobs::saveOrderAddr"
+    units[3].body = "func saveOrderAddr(addr Address) { store.Write(addr) }"
+    result = await run(
+        query="Which file handles dispatch and which implements the save of the shipping address?"
+    )
+    assert [u.path for u in result.units] == [
+        units[i].path for i in ((0, 2, 3) if chosen else (0, 1, 2))
+    ]
+
+
+@pytest.mark.parametrize(
+    ("note", "chosen"),
+    [
+        ("// Save the active order address.", True),
+        ("// Check the active order address.", False),
+        ("// Do not save the active order address.", False),
+        ("// Save the archived address before setting the active flag.", False),
+        ("// This skips the save of the active order address.", False),
+        ("// Process the dispatch with a save of the active order's address.", True),
+        ("// Save the archived order address.", False),
+        ("// Save the active order address.\n    check(old)", False),
+    ],
+)
+async def test_a_short_argument_needs_an_adjacent_explanation(dispatch_page, note, chosen):
+    units, run = dispatch_page
+    units[0].symbol = "jobs::Order::Dispatch"
+    units[0].body = f"func (o Order) Dispatch() {{\n    {note}\n    saveOrderAddr(o.orderAddr)\n}}"
+    units[0].end_line = units[0].start_line + units[0].body.count("\n")
+    units[3].symbol = "jobs::saveOrderAddr"
+    units[3].body = "func saveOrderAddr(addr Address) { store.Write(addr) }"
+    result = await run(
+        query="Which file handles dispatch and which implements the save of the active address?"
+    )
+    assert [u.path for u in result.units] == [
+        units[i].path for i in ((0, 2, 3) if chosen else (0, 1, 2))
+    ]
+
+
+@pytest.mark.parametrize("valid", [True, False])
+async def test_abbreviated_helper_rechecks_only_the_two_indexed_locations(dispatch_page, valid):
+    from server.code.app.search.state import CodeSearchResult
+
+    units, _ = dispatch_page
+    units[3].symbol = "jobs::saveOrderAddr"
+    rows = [_indexed(units[i]) for i in (0, 3)]
+    rows[0]["content"] = "func Dispatch(order Order) { saveOrderAddr(order.address) }"
+    rows[1]["content"] = "func saveOrderAddr(addr Address) { store.Write(addr) }"
+    if not valid:
+        rows[1]["start_line"] += 1
+    lookup = AsyncMock(return_value=rows)
+    repo = SimpleNamespace(chunks_by_keys=lookup)
+    pair = preview._file_pair(
+        "Which file handles dispatch and which implements the save of the order address?", "local"
+    )
+    assert pair
+    result = CodeSearchResult(preview_pair=pair)
+    await preview.serve_preview(repo, "org", "ns", result, units, 0, paths_only=False)
+    lookup.assert_awaited_once_with(
+        "org", "ns", "local", [(units[i].path, units[i].unit_id) for i in (0, 3)]
+    )
+    assert [u.path for u in result.units] == [
+        units[i].path for i in ((0, 2, 3) if valid else (0, 1, 2))
+    ]
+    assert all(not u.body for u in units + result.units)
+
+
+async def test_a_mirror_cannot_move_a_file_across_the_page_or_budget(dispatch_page):
+    units, run = dispatch_page
+    page = await run(query=_FILES, top_k=3)
+    assert [u.path for u in page.units] == [u.path for u in units[:3]]
+    units[3].path = "src/" + "x" * 250 + ".go"
+    result = await run(query=_FILES, token_budget=page.tokens_returned)
+    assert [u.path for u in result.units] == [u.path for u in units[:3]]
+
+
 _TRACE = "A job needs a receipt. Trace QueueBatch from intake through dispatch to storage."
 
 

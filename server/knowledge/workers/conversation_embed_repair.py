@@ -9,9 +9,10 @@ each through the replayed-import path (`conversations.finish_turn_embedding`), w
 a turn deleted, expired, never embedded or embedded meanwhile as it is, at no try of the
 pass. A turn whose embed fails on the walk for its text (too long for the model, or refused
 or not answered while the provider embeds a probe) is not read again. It reads only
-namespaces that record conversations. A suspended or deleting org's turns, and those of an
-org whose model calls are switched off, are passed over. Each embed is for the turn's org,
-namespace, writer and user.
+namespaces that record conversations, and their derived shadows, which hold the turns drawn
+from per-item reads. A suspended or deleting org's turns, and those of an org whose model
+calls are switched off, are passed over. Each embed is for the turn's org, namespace,
+writer and user.
 
 The cursor, on the pass's loom.worker_status row, is the last turn walked, or the last
 before the first turn the walk left for a later pass, which the next pass reads again: a
@@ -37,7 +38,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from server.clients._http_errors import CredentialsRefused
-from server.core import org_registry
+from server.core import naming, org_registry
 from server.core.ch_errors import retry_may_pass
 from server.core.datetimes import naive_utc_now
 from server.embedding.embedder import provider_for
@@ -104,20 +105,26 @@ def _resumed() -> WalkedTurn | None:
 
 
 def _set_cursor(turn: WalkedTurn) -> None:
-    ts, org, namespace, thread_id, agent, msg_id, _, _ = turn
+    ts, org, namespace, thread_id, agent, msg_id = turn[:6]
     pass_context.set_cursor(json.dumps([ts.isoformat(), org, namespace, thread_id, agent, msg_id]))
 
 
 def _attribution(turn: WalkedTurn) -> customer.Attribution:
-    """Whom `turn`'s embed is for: its org and namespace, its writer and its user."""
-    return customer.Attribution(turn.org, turn.namespace, subject_of(turn.writer), turn.user_id)
+    """Whom `turn`'s embed is for: its org and its thread's namespace (a turn its derived
+    shadow holds is that namespace's, as its append was), its writer and its user."""
+    namespace = naming.target_of(turn.namespace)
+    return customer.Attribution(turn.org, namespace, subject_of(turn.writer), turn.user_id)
 
 
 async def _repair(turn: WalkedTurn) -> conversations.TurnEmbedding:
     """Embed `turn` for whom it is for: `embedded`, `failed` when its embed brought no
     vector, or `left` for a turn that gets none (deleted, expired, never embedded or
-    embedded meanwhile)."""
-    key = conversations.TurnKey(turn.org, turn.namespace, turn.agent, turn.thread_id, turn.msg_id)
+    embedded meanwhile). In a derived shadow only the copy walked is read and embedded, not
+    another reader's copy under the same msg_id."""
+    sets = (turn.label_set_id,) if naming.is_shadow(turn.namespace) else None
+    key = conversations.TurnKey(
+        turn.org, turn.namespace, turn.agent, turn.thread_id, turn.msg_id, sets
+    )
     with customer.attributed(_attribution(turn)):
         return await conversations.finish_turn_embedding(key)
 
@@ -126,9 +133,10 @@ async def _repair(turn: WalkedTurn) -> conversations.TurnEmbedding:
 class _Pass:
     """What one pass counts and passes over: the orgs that refuse work (`refused`), the orgs
     whose model calls are off (`held_orgs`), the threads whose lock stayed held once (a busy
-    lock is waited for once per thread in a pass), and the first turn it left for a later
-    pass (`deferred`); whether a call's identity keeps its namespace (`apart`, read once a
-    pass, so a hold's key has one shape in it)."""
+    lock is waited for once per thread in a pass, the thread named as its lock names it,
+    `_thread`), and the first turn it left for a later pass (`deferred`); whether a call's
+    identity keeps its namespace (`apart`, read once a pass, so a hold's key has one shape
+    in it)."""
 
     refused: Collection[str] = ()
     held_orgs: set[str] = field(default_factory=set)
@@ -160,6 +168,12 @@ def _takes(run: _Pass, turn: WalkedTurn) -> bool:
     return turn.org not in run.held_orgs and org_registry.takes_work(turn.org, run.refused)
 
 
+def _thread(turn: WalkedTurn) -> tuple[str, str, str]:
+    """The thread of `turn` as its lock names it (`saved_message_write_lock`): its
+    namespace's, for a turn its derived shadow holds too."""
+    return turn.org, naming.target_of(turn.namespace), turn.thread_id
+
+
 async def _walk(page: list[WalkedTurn], run: _Pass) -> int:
     """Embed the turns of `page`, in order, while the pass's tries and time last, the cell
     gate stays open, the pass is not stopped and `_embed_once` does not stop the walk; how
@@ -176,7 +190,7 @@ async def _walk(page: list[WalkedTurn], run: _Pass) -> int:
             return walked
         if not _takes(run, turn):
             pass
-        elif (turn.org, turn.namespace, turn.thread_id) in run.busy_threads:
+        elif _thread(turn) in run.busy_threads:
             counts["busy"] += 1
             run.defer(turn)
         elif _REFUSED_KEYS.left(turn.org) or _HELD_WHO.left(_held_as(run, turn)):
@@ -198,7 +212,7 @@ async def _embed_once(turn: WalkedTurn, run: _Pass) -> bool:
     try:
         outcome = await _repair(turn)
     except ThreadLockBusy:
-        run.busy_threads.add((turn.org, turn.namespace, turn.thread_id))
+        run.busy_threads.add(_thread(turn))
         counts["busy"] += 1
         run.defer(turn)
     except customer.ModelCallsDisabled:

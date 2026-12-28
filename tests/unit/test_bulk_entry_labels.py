@@ -9,6 +9,7 @@ place, carries its label, and is listed where the batch lists its verdict."""
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -23,21 +24,32 @@ from server.core.errors import (
     PerItemLabelOverLimitError,
     QuotaExceededError,
 )
-from server.memory.api.models_bulk import MemoryBulkSetInput, MemoryBulkSetOutput, _BulkSetResult
+from server.core.label_scope import ItemRef
+from server.memory.api.models_bulk import (
+    MemoryBulkSetInput,
+    MemoryBulkSetOutput,
+    _BulkSetEntry,
+    _BulkSetResult,
+)
 from server.memory.api.models_common import ChecksHeld
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput, OntologyNote
-from server.memory.app import bulk_labels, labels, write
+from server.memory.app import bulk_labels, bulk_set, labels, write
 from server.memory.app.write_notes import Noted
 from server.memory.domain.labels import (
     Claims,
     Evidence,
+    ItemEntry,
     ItemEvidence,
     LabelSet,
     Pair,
+    Resolved,
+    Settled,
     TargetFacts,
     principal_of,
 )
+from server.memory.domain.set_chunk_session import SetChunks
 from server.memory.domain.suite_gate import Held
+from server.settings import settings
 
 PLAIN = LabelSet((), (), "bot", "service_account")
 R1 = LabelSet(("r1#0",), (), "bot", "service_account")
@@ -58,6 +70,8 @@ class Calls:
         # memory key -> its live versions under the target and the shadow.
         self.heads: dict[str, list[Any]] = {}
         self.replaced: dict[str, Any] = {}
+        # How the per-item reads of an extraction settle its facts (`item_read`).
+        self.outcome: Settled = "labelled"
 
 
 @pytest.fixture
@@ -104,6 +118,7 @@ def computed(monkeypatch: pytest.MonkeyPatch) -> Calls:
             "ontology_notes": [],
             "_label": None,
             "_refusal": None,
+            "_set_chunks": SetChunks(),  # each value here is short
         }
         if refusal is not None:
             rejected = {"conflict_verdict": "rejected", "next": "verdict=rejected"}
@@ -115,7 +130,7 @@ def computed(monkeypatch: pytest.MonkeyPatch) -> Calls:
 
     monkeypatch.setattr(labels, "key_pairs", key_pairs)
     monkeypatch.setattr(labels, "person_user", person_user)
-    monkeypatch.setattr(bulk_labels, "handle_memory_bulk_set", batch)
+    monkeypatch.setattr(bulk_set, "handle_memory_bulk_set", batch)
     monkeypatch.setattr(write, "handle_memory_set", memory_set)
     return c
 
@@ -513,7 +528,7 @@ async def test_the_lists_name_the_batchs_and_the_alone_entries_in_request_order(
         )
 
     held = Held("c", "s", 1, "unchecked", 0, 0, 0, "sha-c", high=False, identity=())
-    monkeypatch.setattr(bulk_labels, "handle_memory_bulk_set", batch)
+    monkeypatch.setattr(bulk_set, "handle_memory_bulk_set", batch)
     calls.answers = {"a": {"status": "proposed", "conflict_verdict": "conflict"}}
     calls.raises = {"c": ChecksRequiredError([held])}
     # `a` and `c` are written alone, `b` and `d` by the batch.
@@ -779,12 +794,25 @@ async def test_a_refused_entry_names_only_mcp_fields_over_mcp(
     assert out.written[0].next == "no derivation"
 
 
-async def test_a_field_the_write_alone_drops_is_named(calls: Calls) -> None:
+async def test_a_field_the_write_alone_drops_is_named_only_when_set(calls: Calls) -> None:
+    """Fails when an entry written alone leaves out a field it set that the write alone
+    drops, or names one sent at its default, as an extraction sends every such field."""
+    unset = {
+        "concepts": [],
+        "derived": [],
+        "question_topic": "",
+        "temporal_anchor": None,
+        "temporal_confidence": 0.0,
+        "topics": [],
+    }
     out, _ = await bulk_labels.write_labelled(
-        _input({"memory_key": "labelled", "value": "two", "labels": ["r1"], "topics": ["x"]}),
+        _input(
+            {"memory_key": "set", "value": "two", "labels": ["r1"], **unset, "topics": ["x"]},
+            {"memory_key": "unset", "value": "three", "labels": ["r1"], **unset},
+        ),
         op="memory.bulk_set",
     )
-    assert out.written[0].next == "stored alone for its label, without topics"
+    assert [r.next for r in out.written] == ["stored alone for its label, without topics", ""]
 
 
 @pytest.mark.parametrize(
@@ -805,8 +833,6 @@ async def test_a_call_option_the_write_alone_skips_is_named(
 ) -> None:
     """Fails when an entry written alone drops the call's context line or value-update
     detection, which the batch would run, without saying so."""
-    from server.settings import settings
-
     monkeypatch.setattr(settings, "memory_extract_value_updates", setting)
     entry = {"memory_key": "labelled", "value": "two", "labels": ["r1"], "topics": ["x"]}
     body = MemoryBulkSetInput(org="acme", namespace="c", agent="a", entries=[entry], **call)
@@ -896,3 +922,203 @@ async def test_each_write_alone_settles_inside_the_calls_one_read(
         op="memory.bulk_set",
     )
     assert [b.memory_key for b in calls.alone] == ["a", "b"] and reads == ["readers"]
+
+
+# A restricted item a bot read for the request, under its token run's key.
+ITEM = ItemRef("acl-" + "ab" * 12, "https://docs.example.com/1")
+ITEM_READ = ItemEntry(ITEM, "", "", "", datetime(2026, 1, 1), "tok:jti-x::")
+
+
+@pytest.fixture
+def item_read(computed: Calls, monkeypatch: pytest.MonkeyPatch) -> Calls:
+    """`computed` for a bot whose request read `ITEM`: each fact of an extraction
+    (`memory.set_from_messages`, `per_item_only`) takes its label from that read alone, as
+    the server computes it, settled as `calls.outcome` says (`labels._settle`)."""
+
+    async def item_reads(ctx: Any, p: Any) -> ItemEvidence:
+        return ItemEvidence(entries=(ITEM_READ,))
+
+    async def settle(ctx: Any, items: Any, person: str, *_: Any) -> Resolved:
+        return Resolved(computed.outcome, items, person, "derived_from_mirror")
+
+    async def item_set_for(org: str, items: Any) -> int:
+        return 7
+
+    monkeypatch.setattr(labels.run_reads, "principal", lambda auth: BOT)
+    monkeypatch.setattr(labels, "_item_reads", item_reads)
+    monkeypatch.setattr(labels, "_settle", settle)
+    monkeypatch.setattr(labels, "item_set_for", item_set_for)
+    return computed
+
+
+async def test_an_extractions_fact_written_alone_keeps_the_batchs_marks(item_read: Calls) -> None:
+    """Fails when an extracted fact written alone for its label drops the marks the batch
+    path reads: that its tags say in full where it applies, and that a model wrote its
+    text, which a person's own call would otherwise store as verified by that person."""
+    bulk = _input({"memory_key": "fact", "value": "one"})
+    bulk._states_scope = bulk._extracted = True
+    out, apart = await bulk_labels.write_extracted(bulk, attributed=True)
+    (body,) = item_read.alone
+    assert (body._states_scope, body._extracted) == (True, True)
+    assert body._audited_as == "memory.set_from_messages"
+    assert apart == {"fact"} and [r.version for r in out.written] == [2]
+
+
+async def test_every_fact_of_an_attributed_extraction_is_stored_apart(item_read: Calls) -> None:
+    """Fails when a fact of an extraction that per-item reads attribute goes to the batch
+    path, which stores it for every reader of the target, or `write_extracted` leaves a row
+    it stores apart unnamed: every fact carries the request's items, so each is written
+    alone, with the item set its label stores."""
+    out, apart = await bulk_labels.write_extracted(
+        _input({"memory_key": "one", "value": "one"}, {"memory_key": "two", "value": "two"}),
+        attributed=True,
+    )
+    assert item_read.batched == [] and apart == {"one", "two"}
+    assert [(b.memory_key, b._label.item_set_id) for b in item_read.alone] == [
+        ("one", 7),
+        ("two", 7),
+    ]
+    assert [(r.memory_key, r.version) for r in out.written] == [("one", 2), ("two", 2)]
+
+
+async def test_an_extraction_its_items_refuse_writes_no_fact(item_read: Calls) -> None:
+    """Fails when a fact whose items its label refuses (past `kept_label_max_items`) is
+    written, or is answered as anything but that refusal: every fact carries the same
+    items, so every one is refused and nothing is stored apart."""
+    item_read.outcome = "refused"
+    out, apart = await bulk_labels.write_extracted(
+        _input({"memory_key": "one", "value": "one"}, {"memory_key": "two", "value": "two"}),
+        attributed=True,
+    )
+    assert item_read.batched == [] and item_read.alone == [] and apart == frozenset()
+    assert [(r.version, r.conflict_verdict) for r in out.written] == [
+        (0, "per_item_label_over_limit")
+    ] * 2
+
+
+def _extraction_batch(calls: Calls, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The extraction's own reads and its batch path faked: no fact's value was deleted,
+    and the batch writes each entry at version 1."""
+    from server.memory.app import pipeline
+
+    async def keep_all(_ch: Any, _scope: Any, entries: list[Any]) -> tuple[list[Any], list[Any]]:
+        return entries, []
+
+    async def batch(input: MemoryBulkSetInput) -> MemoryBulkSetOutput:
+        calls.batched.append([e.memory_key for e in input.entries])
+        return MemoryBulkSetOutput(
+            written=[_BulkSetResult(memory_key=e.memory_key, version=1) for e in input.entries]
+        )
+
+    monkeypatch.setattr(pipeline, "drop_deleted_values", keep_all)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: None)
+    monkeypatch.setattr(bulk_set, "handle_memory_bulk_set", batch)
+
+
+def _extraction_state(**kw: Any) -> Any:
+    from server.memory.app import pipeline
+
+    return pipeline.WorkflowState(
+        org="acme",
+        namespace="c",
+        agent="a",
+        user_id="u",
+        session_id="s",
+        messages=[],
+        per_item_outcome="kept",
+        **kw,
+    )
+
+
+@pytest.mark.parametrize("attributed", [False, True])
+async def test_an_extraction_per_item_reads_attribute_is_settled_entry_by_entry(
+    item_read: Calls, monkeypatch: pytest.MonkeyPatch, attributed: bool
+) -> None:
+    """Fails when an extraction that per-item reads attribute goes to the batch path, which
+    would store every fact for every reader of the target, or when one they do not goes
+    anywhere else: each fact of an attributed one is written alone, stored apart, with the
+    request's outcome and the extraction's marks."""
+    from server.memory.app import pipeline
+
+    _extraction_batch(item_read, monkeypatch)
+    state = _extraction_state(attributed=attributed)
+    entries = [_BulkSetEntry(memory_key=k, value=k) for k in ("one", "two")]
+    await pipeline._write_entries(state, entries)
+    written = [w["memory_key"] for w in state.written]
+    assert written == ["one", "two"] and state.refused == []
+    if not attributed:
+        assert item_read.batched == [["one", "two"]] and not item_read.alone
+        assert state.apart == frozenset()
+        return
+    assert item_read.batched == [] and state.apart == {"one", "two"}
+    for body in item_read.alone:
+        assert (body.per_item_outcome, body._extracted, body._states_scope) == ("kept", True, True)
+
+
+async def test_an_unattributed_extraction_writes_a_fact_over_a_shadow_version_alone(
+    item_read: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a fact of an extraction no per-item read attributes goes to the batch path
+    over a key whose version an earlier capture stored in the derived shadow: the batch
+    would store a second live version in the target and leave that one live beside it.
+    Written alone, the fact supersedes it; the other facts still go to the batch."""
+
+    async def no_item_reads(ctx: Any, p: Any) -> ItemEvidence:
+        return ItemEvidence()
+
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(labels, "_item_reads", no_item_reads)
+    item_read.heads = {"one": [_head("c~derived", 3, ("r1#0",))]}
+    out, apart = await bulk_labels.write_extracted(
+        _input({"memory_key": "one", "value": "one"}, {"memory_key": "two", "value": "two"}),
+        attributed=False,
+    )
+    assert item_read.batched == [["two"]] and [b.memory_key for b in item_read.alone] == ["one"]
+    assert item_read.alone[0]._audited_as == "memory.set_from_messages"
+    assert apart == {"one"} and [(r.memory_key, r.version) for r in out.written] == [
+        ("one", 2),
+        ("two", 1),
+    ]
+
+
+@pytest.mark.parametrize(("held", "auth"), [(True, True), (False, False)], ids=["held", "auth_off"])
+async def test_an_unattributed_extraction_held_for_review_or_with_auth_off_reads_no_key(
+    item_read: Calls, monkeypatch: pytest.MonkeyPatch, held: bool, auth: bool
+) -> None:
+    """Fails when an unattributed capture held for review, whose facts wait beside their
+    keys' versions, or one with auth off, when no read is served the derived shadow, reads
+    its keys or writes a fact alone: each goes to the batch path whole."""
+
+    async def unread(*_: Any) -> Any:
+        raise AssertionError("no key is read")
+
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: auth)
+    monkeypatch.setattr(labels, "key_pairs", unread)
+    bulk = _input({"memory_key": "one", "value": "one"}, {"memory_key": "two", "value": "two"})
+    bulk._propose = held
+    out, apart = await bulk_labels.write_extracted(bulk, attributed=False)
+    assert item_read.batched == [["one", "two"]] and item_read.alone == []
+    assert apart == frozenset() and [r.version for r in out.written] == [1, 1]
+
+
+async def test_a_replayed_extraction_writes_a_fact_over_a_shadow_version_alone_unlabelled(
+    computed: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a queued capture's replay, which binds no token and so is served no
+    shadow version, sends a fact over a key that holds one to the batch path, which would
+    leave that version live beside a second one, or labels the fact or stores it apart:
+    written alone into the target with no label, its write supersedes that version, and
+    the other facts still go to the batch."""
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    computed.heads = {"one": [_head("c~derived", 3, ("r1#0",), hidden=True)]}
+    out, apart = await bulk_labels.write_extracted(
+        _input({"memory_key": "one", "value": "one"}, {"memory_key": "two", "value": "two"}),
+        attributed=False,
+    )
+    assert computed.batched == [["two"]]
+    ((body,),) = [computed.alone]
+    assert (body.memory_key, body.namespace, body._label.entries) == ("one", "c", ())
+    assert apart == frozenset() and [(r.memory_key, r.version) for r in out.written] == [
+        ("one", 2),
+        ("two", 1),
+    ]

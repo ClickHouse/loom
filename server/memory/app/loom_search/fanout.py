@@ -1541,7 +1541,6 @@ async def cut_memory(
         at: (hit.model_dump(), hit._code_settled)
         for at, hit in served
         if hit.score_components.get("named_match")
-        and not (asked.explain and hit.status == "active")
     }
     if not marked:
         return served
@@ -1550,11 +1549,20 @@ async def cut_memory(
     named = named_facts(section, matches, frozenset(), asked.query.strip(), home)
     apply_precision_floor({"memory": section}, home, named=named)
     kept = {id(row) for row in section["results"]}
+    # A weak match can stand alone as a warning. Beside a stronger
+    # answer it must still qualify by name, as on the first page.
+    mixed = bool(named) or any(not hit.below_threshold for _, hit in served)
     return [
         (at, hit)
         for at, hit in served
         if at not in marked
-        or (id(marked[at][0]) in kept and (hit.status == "active" or not hit.below_threshold))
+        or (
+            (id(marked[at][0]) in kept or (asked.explain and hit.status == "active"))
+            and (
+                not hit.below_threshold
+                or (hit.status == "active" and (not mixed or id(marked[at][0]) in named))
+            )
+        )
     ]
 
 

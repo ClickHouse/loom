@@ -68,8 +68,9 @@ RUNNER_SYSTEM_TABLES = (
     "settings",
     "tables",
 )
-# The ones Loom's telemetry and health views read; those fail soft, so a
-# refused one is a warning. clusterAllReplicas also needs REMOTE.
+# The ones Loom's telemetry and health views read, and the vector index part budget
+# (`parts`, `replicated_merge_tree_settings`); those fail soft, so a refused one is a
+# warning. clusterAllReplicas also needs REMOTE.
 TELEMETRY_SYSTEM_TABLES = (
     "asynchronous_inserts",
     "data_skipping_indices",
@@ -79,6 +80,7 @@ TELEMETRY_SYSTEM_TABLES = (
     "parts",
     "processes",
     "query_log",
+    "replicated_merge_tree_settings",
     "view_refreshes",
     "zookeeper_connection",
 )
@@ -149,7 +151,7 @@ class Server:
     lightweight_updates: bool
     # False only when a check that may not create it found no `loom` database.
     database: bool = True
-    # Telemetry tables this user may not read: their views stay empty.
+    # TELEMETRY_SYSTEM_TABLES this user may not read: what reads them fails.
     unreadable: tuple[str, ...] = ()
     # A server that does not migrate and may not read loom_telemetry.*: the
     # schema status and the refresh gauges cannot see the SLI rollup.
@@ -620,15 +622,18 @@ def check(
 
 def warnings(server: Server) -> str:
     """What a passing check still warns of, as one line ('' for nothing): the
-    refusals the next migration will hit and the telemetry tables this user
-    may not read. Boot and `loom migrate` log it; the doctor shows it."""
+    refusals the next migration will hit and the fail-soft system tables this
+    user may not read. Boot and `loom migrate` log it; the doctor shows it."""
     parts = []
     if server.next_migration:
         reasons = " | ".join(gap.reason for gap in server.next_migration)
         parts.append(f"the next migration will refuse: {reasons}")
     if server.unreadable:
         tables = ", ".join(f"system.{t}" for t in server.unreadable)
-        parts.append(f"may not read {tables}, so the telemetry from these tables stays empty")
+        parts.append(
+            f"may not read {tables}, so the telemetry and the vector index part budget "
+            "that read them fail"
+        )
     if server.no_telemetry_read:
         parts.append(
             f"may not SELECT on {quote(telemetry_database())}.*, so /v1/admin/schema.status "

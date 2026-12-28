@@ -20,6 +20,8 @@ from server.memory.domain.review_state import (
     NOT_PARTICIPANT,
     PERSON_REQUIRED,
     PROPOSED_REVISION_STALE,
+    REDERIVING,
+    REVIEW_ACTIONS,
     WRITER_REQUIRED,
 )
 
@@ -108,6 +110,11 @@ EVERY_ORIGIN = {
         "it is. Decline it, or make the change by correcting the decision."
     ),
 }
+# Every action waits while a decision's remaining sources state its version again.
+EVERY_ORIGIN |= dict.fromkeys(
+    ((action, REDERIVING) for action in REVIEW_ACTIONS),
+    "Being updated from its remaining sources; review it after the update finishes.",
+)
 EMAILS = ["ana", "ana@acme.com", "ana.ruiz@acme.com"]
 
 

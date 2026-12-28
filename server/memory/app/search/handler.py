@@ -7,11 +7,18 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from server.auth import reach
+from server.auth import audience_label, reach
 from server.auth.context import current_auth
-from server.core import scan_slots, tenant_slots
+from server.core import naming, per_item_scope, scan_slots, tenant_slots
 from server.core.ch import sequential_reads
-from server.core.read_envelope import Coverage, audience_marked, fanout_leg, present_coverage
+from server.core.read_envelope import (
+    Coverage,
+    LegCoverage,
+    audience_marked,
+    coverage_add_leg,
+    fanout_leg,
+    present_coverage,
+)
 from server.embedding import get_embedder
 from server.identity.domain.read_scope import pin_read_filters
 from server.knowledge.app import coverage_tally, vector_index_read
@@ -76,7 +83,11 @@ from server.memory.app.search.ranking import (
     _pin_identifiers,
     _run_external_rerank,
 )
-from server.memory.app.search.request import _resolve_search_input, _settle_scope
+from server.memory.app.search.request import (
+    _resolve_search_input,
+    _settle_scope,
+    pin_search_filters,
+)
 from server.memory.app.search.scope import (
     _launch_scope_reads,
     _prelaunch_canonical_lookup,
@@ -216,15 +227,25 @@ async def _run_retrieval_stages(
 
 
 async def handle_memory_search_op(input: MemorySearchInput) -> MemorySearchOutput:
-    """The memory.search op: a search that reads the whole namespace past
-    `search_scope_ceiling_rows` is refused before any slot or model call. Only the op is
-    bounded; the ops that search inside call `handle_memory_search`. A parked page serves
-    kept hits and reads no vectors. The filters are judged as the read settles them: a
-    `-` or empty user or session names none. A session or branch hit off the request's
-    line is labelled ended when it has (`scope_ended.mark_ended`), in `reader_block` too.
-    The caller's own private notes about the namespace come beside its hits (`private`), and
-    an answer that found nothing says where it looked (`_where`). Each hit names its
-    audience label (`hit_labels`), a parked page's too."""
+    """The memory.search op: `_search_op`, whose answer counts what the request's per-item
+    scope leaves out when the scope counts (`per_item_scope.counting`), the per-item rows
+    its label scopes leave out among it (`per_item_scope.counting_rows`), so a query whose
+    only match is such a row answers as one that matches nothing."""
+    with per_item_scope.counting_rows(), per_item_scope.counting():
+        return await _search_op(input)
+
+
+async def _search_op(input: MemorySearchInput) -> MemorySearchOutput:
+    """A search that reads the whole namespace past `search_scope_ceiling_rows` is refused
+    before any slot or model call. Only the op is bounded; the ops that search inside call
+    `handle_memory_search`. A parked page serves kept hits and reads no vectors. The
+    filters are judged as the read settles them: a `-` or empty user or session names none.
+    A session or branch hit off the request's line is labelled ended when it has
+    (`scope_ended.mark_ended`), in `reader_block` too. The caller's own private notes about
+    the namespace come beside its hits (`private`), and an answer that found nothing says
+    where it looked (`_where`). Each hit names its audience label (`hit_labels`), a parked
+    page's too; the addressed namespace's and its shadow's labels are looked up as its
+    search starts (`audience_label.looking_up`)."""
     if not input.page:
         settled, _ = pin_read_filters(input, current_auth())
         if reads_whole_namespace(settled):
@@ -235,7 +256,12 @@ async def handle_memory_search_op(input: MemorySearchInput) -> MemorySearchOutpu
     # The memories the search withheld for the audience (`audience_count`), the label scope
     # its hits are labelled from included, and how its fact statement ranked each
     # namespace (`memory_vector_leg.record`).
-    with coverage_tally.collect() as tally, vector_index_read.reporting() as vectors:
+    with (
+        coverage_tally.collect() as tally,
+        vector_index_read.reporting() as vectors,
+        # Also warms the org's label caches for hits stored in other namespaces.
+        audience_label.looking_up(input.org, [input.namespace, naming.shadow_of(input.namespace)]),
+    ):
         out = await handle_memory_search(input)
         hits = served_hits(out)
         await hit_labels.label_memory_hits(input.org, input.namespace, hits)
@@ -244,6 +270,9 @@ async def handle_memory_search_op(input: MemorySearchInput) -> MemorySearchOutpu
     if out.coverage is None:  # an answer for another time carries its own
         out.coverage = _coverage(input, out, tally, vectors)
         metrics.record_coverage("memory.search", out.coverage)
+    elif vector := vectors.vector_legs():
+        # Its vector leg, which reads no graph (`memory_vector_leg.past_leg`).
+        coverage_add_leg(out.coverage, LegCoverage(leg="memory", state="searched", vector=vector))
     where = await _where(input, out)
     out.searched = where.own
     out._team_part = _without_notes(out, input.namespace, where.team)
@@ -361,7 +390,7 @@ async def _memory_search(input: MemorySearchInput) -> MemorySearchOutput:
         with degradations.unit():
             return await past_time.search_at(input, instants)
     if getattr(input, "page", ""):
-        return await _serve_parked_page(input)
+        return await _serve_parked_page(pin_search_filters(input))
     # Inside the unit `current()` reads this pass's notes alone, which its parked pages
     # keep; a reread re-enters in a unit of its own.
     with degradations.unit():
@@ -542,10 +571,9 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
             ctx, run, final_hits, evidence_support_count
         )
 
-        # Auto-touch: recall-usage events, if this reader is credited, for the rows the verdict
-        # step serves, once (a pass merged into its parent leaves it to the parent).
-        if not getattr(input, "_merged_into_parent", False):
-            await _schedule_auto_touch(ctx)
+        # Recall credit for the rows the verdict step serves; a pass merged into its parent
+        # started no recall-credit decision, so its parent credits them.
+        await _schedule_auto_touch(ctx, run.recall_decision_task)
 
         _unit_bodies, _namespaces_searched = await _shape_final_hits(ctx, final_hits)
         _output = _build_search_output(

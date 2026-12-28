@@ -3,7 +3,8 @@
 scope, model, row value) and kept in this process, in one cache every class shares, so a
 replica's centroid memory has one bound. The documents' serving rule and load are
 `server/knowledge/app/ivf_routers.py`'s; those of a class whose copy holds the rows of
-`ivf` scopes alone (memory's `loom.memory_ivf` and `loom.memory_chunk_ivf`) are here.
+the namespaces with an `ivf` scope alone (memory's `loom.memory_ivf` and
+`loom.memory_chunk_ivf`) are here.
 
 A generation is written whole and never changed, so a loaded one stays right for as long
 as the row names it; the row is read from the org's cached state. Its value carries a
@@ -28,7 +29,7 @@ from server.core.ttl_cache import MISS, TtlCache
 from server.core.vectors.index import budget, ivf, methods, vector_centroids
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import VectorClass
-from server.core.vectors.index.domain import IndexSpec
+from server.core.vectors.index.domain import IVF, IndexSpec
 
 log = logging.getLogger(__name__)
 
@@ -104,7 +105,7 @@ async def serving_value(
     held = methods.method_from(values, namespace, cls, scope)
     if held.serving != "ivf":
         return ""
-    slot = methods.slot("generation", cls, methods.build_scope(cls, scope))
+    slot = methods.slot("generation", cls, methods.build_scope(cls, scope, IVF))
     return values.get((namespace, slot), "")
 
 
@@ -118,7 +119,7 @@ async def centroids(
     value = await serving_value(spec, org, namespace, cls, scope)
     if not methods.generation_of(value):
         return None
-    of = methods.build_scope(cls, scope)
+    of = methods.build_scope(cls, scope, IVF)
     return await routed(
         (cls, org, namespace, of, model, value),
         lambda: load_generation(spec, org, namespace, cls, of, model=model, value=value),

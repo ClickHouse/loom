@@ -5,10 +5,13 @@ from __future__ import annotations
 import posixpath
 import re
 from collections.abc import Callable, Iterator, Mapping
+from hashlib import sha256
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_behaviors import _parser
-from loom.file_intent import _COMMAND, sentences
+from loom.file_callbacks import _binding, _compact, _expr, _steps, _untouched
+from loom.file_endpoints import _walk
+from loom.file_intent import _COMMAND, paired_locations, sentences
 from loom.file_selection import _OTHER_INTENT, _OTHER_OWNER, _locations, _ordered_anchors
 
 if TYPE_CHECKING:
@@ -45,6 +48,11 @@ class ScriptError(NamedTuple):
     message: _Words
     operation: _Words
     field: _Words
+    entry: bytes = b""
+    suggestion: _Words = frozenset()
+    unary: bool = False
+    probe_entries: _Words = frozenset()
+    receivers: tuple[tuple[bytes, ...], ...] = ()
 
 
 class _Request(NamedTuple):
@@ -54,11 +62,145 @@ class _Request(NamedTuple):
     caller: _Words
     generated: _Words
     field: _Words = frozenset()
+    entry: str = ""
+    unary: bool = False
 
 
-def _request(query: str, terms: _Terms) -> _Request | None:
-    if len(query) > 256 or not _ERROR.search(query.lower()):
+_CALL = re.compile(
+    r"(?:When (?:I|we) (?:pass|supply|give) null to ([a-zA-Z_$][\w$]*), "
+    r"(?:the )?(?:reported |displayed )?type (?:changes|differs)|"
+    r"(?:Calling )?([a-zA-Z_$][\w$]*)\(null\) (?:reports|shows) a different type) "
+    r"(?:between|in) (development|production) and (development|production)"
+)
+_FAILURE = re.compile(
+    r"where (?:is )?(?:the )?(?:error|exception)(?: message)? with (?:the |an? )?([a-z]+) "
+    r"(?:hint|suggestion|tip) (?:is )?(?:built|created|constructed|formatted|thrown)"
+)
+_CHOICE = re.compile(
+    r"where (?:is )?(?:(?:that|the) )?(?:reported |displayed )?type (?:is )?"
+    r"(?:chosen|selected|determined|computed|formatted)"
+)
+
+
+def _argument(query: str, terms: _Terms) -> _Request | None:
+    """A named call pins the entry. Its hint must occur in the thrown error."""
+    if not (pair := paired_locations(query)) or not (call := _CALL.fullmatch(pair.report)):
         return None
+    if call[3] == call[4] or _OTHER_INTENT.search(query):
+        return None
+    for reverse in (False, True):
+        error, helper = pair[1:][::-1] if reverse else pair[1:]
+        failure = _FAILURE.fullmatch(error.lower())
+        if failure and _CHOICE.fullmatch(helper.lower()) and (hint := frozenset(terms(failure[1]))):
+            return _Request(
+                reverse,
+                "null",
+                hint,
+                frozenset(),
+                frozenset(),
+                entry=call[1] or call[2],
+                unary=bool(call[2]),
+            )
+    return None
+
+
+class _Probe(NamedTuple):
+    reverse: bool
+    entry: str
+    receiver: tuple[bytes, ...]
+    operation: _Words
+    field: _Words
+
+
+_ENTRY = re.compile(
+    r"(?:^|,? )(?:(?:when |while )?(?:(?:i|we) (?:use|call|run)|using|calling|running)|with|in) "
+    r"([a-z_$][\w$]*)(?:,? |$)",
+    re.I,
+)
+_OBSERVATION = re.compile(
+    r"(?:(?:an?|each|every|the|my|our) )?"
+    r"(?P<receiver>[a-z]+(?: [a-z]+)?) (?:gets?|sees?|receives?|(?:is|are) (?:given|passed)) "
+    r"(?:an? )?(?P<input>[a-z]+(?: [a-z]+){1,4}?)"
+    r"(?: (?:at|on|during) (?:start[ -]?up|initiali[sz]ation|setup))?",
+    re.I,
+)
+_VARIES = re.compile(rf"(?:{_RANDOM.pattern}|\b(?:different|distinct)\b) ")
+_UNKNOWN = re.compile(r"\b(?:unknown|unfamiliar|unrecogni[zs]ed)\b")
+_RESULT = re.compile(
+    r"(?:(?:(?:its|their|the|that|this|each) )?(?:([a-z]+(?: [a-z]+)?)'s )?"
+    r"(?:return(?:ed)? values?|results?|responses?)"
+    r"|what (?:the |each )?([a-z]+(?: [a-z]+)?) returns?)"
+    r"(?: (?:for|from|of|on) (?:this|that|the|each) (?:call|invocation|probe))?"
+)
+
+
+def _object(step: str, active: str, passive: str) -> str:
+    """Preserve the complete object of a location request in either voice."""
+    match = re.fullmatch(
+        rf"(?:what|which (?:function|method|code|helper|file|module)) (?:{active}) (.+)"
+        rf"|where (?:is|are) (.+) (?:{passive})",
+        step,
+    )
+    return (match[1] or match[2]) if match else ""
+
+
+def _input_field(text: str, terms: _Terms) -> tuple[_Words, _Words]:
+    """The last noun names the field. Keep each modifier attached to its generator."""
+    text = re.sub(r"^(?:an?|this|that|these|those|the|each) ", "", text)
+    text = _UNKNOWN.sub("unknown", _VARIES.sub("", text, count=1))
+    words = tuple(terms(text))
+    if not re.fullmatch(r"[a-z]+(?: [a-z]+){0,3}", text) or len(words) != len(text.split()):
+        return frozenset(), frozenset()
+    return frozenset(words[:-1]), frozenset(words[-1:])
+
+
+def _probe(query: str, terms: _Terms) -> _Probe | None:
+    """Bind the observed input to its generator and the receiver to its checked result."""
+    if (
+        not (pair := paired_locations(query))
+        or len(scope := _ENTRY.split(pair.report)) != 3
+        or (scope[0] and scope[2])
+        or not (report := _OBSERVATION.fullmatch(scope[0] or scope[2]))
+        or _OTHER.search(query.lower())
+        or _OTHER_INTENT.search(query)
+        or _OTHER_OWNER.search(query)
+        or _ordered_anchors(query) not in ((), (scope[1],))
+    ):
+        return None
+    description = report["input"].lower()
+    if not (_VARIES.match(description) or _UNKNOWN.match(description)):
+        return None
+    operation, field = _input_field(description, terms)
+    receiver = tuple(terms(report["receiver"]))
+    if not operation or not field or len(receiver) != len(report["receiver"].split()):
+        return None
+    for reverse in (False, True):
+        check, generator = pair[1:][::-1] if reverse else pair[1:]
+        result = _object(check.lower(), "checks|validates|verifies", "checked|validated|verified")
+        if not (value := _RESULT.fullmatch(result)):
+            continue
+        if subject := value[1] or value[2]:
+            owner = tuple(terms(subject))
+            if len(owner) != len(subject.split()) or owner != receiver[-len(owner) :]:
+                continue
+        target = _object(generator.lower(), _GENERATION.pattern, _GENERATION.pattern)
+        if not target and (
+            origin := re.fullmatch(r"where (?:do|does) (.+) come from", generator.lower())
+        ):
+            target = origin[1]
+        purpose, key = _input_field(target, terms)
+        if key == field and purpose <= operation:
+            return _Probe(reverse, scope[1], receiver, operation, field)
+    return None
+
+
+def _request(query: str, terms: _Terms) -> _Request | _Probe | None:
+    if len(query) > 256:
+        return None
+    if not _ERROR.search(query.lower()):
+        return _probe(query, terms)
+    if ask := _argument(query, terms):
+        return ask
     parts = sentences(query)
     if (
         len(parts) not in (1, 2)
@@ -135,9 +277,21 @@ def _links(catalog: FileCatalog) -> Iterator[Link]:
 def can_trace_error(catalog: FileCatalog, query: str, terms: _Terms) -> bool:
     if not catalog._links or not (request := _request(query, terms)):
         return False
+    if isinstance(request, _Probe):
+        owners = catalog._owners.get(request.entry, ())
+        return len(owners) == 1 and any(
+            link.caller.path == owners[0].path
+            and request.operation <= set(terms(link.target.name))
+            and _locations(query, (link.caller.path, link.target.path))
+            for link in _links(catalog)
+        )
     words = request.caller | request.generated | request.report
     return any(
-        not words.isdisjoint(terms(link.caller.name + " " + link.target.name))
+        (
+            link.caller.name == request.entry
+            if request.entry
+            else not words.isdisjoint(terms(link.caller.name + " " + link.target.name))
+        )
         and _locations(query, (link.caller.path, link.target.path))
         for link in _links(catalog)
     )
@@ -150,6 +304,15 @@ def script_error_paths(
         return ()
     choices = set()
     for site in sites:
+        if isinstance(request, _Probe):
+            if (
+                sha256(request.entry.encode()).digest() in site.probe_entries
+                and request.field == site.field
+                and request.operation <= site.operation
+                and request.receiver in site.receivers
+            ):
+                choices.add(site.paths[::-1] if request.reverse else site.paths)
+            continue
         if (
             site.rejects_null != (request.rejected == "null")
             or not request.field <= site.field
@@ -162,7 +325,14 @@ def script_error_paths(
             )
         ):
             continue
-        if request.report:
+        if request.entry:
+            if (
+                sha256(request.entry.encode()).digest() != site.entry
+                or (request.unary and not site.unary)
+                or not request.report <= site.suggestion
+            ):
+                continue
+        elif request.report:
             support = request.report & (site.caller | site.message | site.operation)
             if (
                 len(support) < 2
@@ -310,11 +480,8 @@ def _function(functions: dict[str, Node], row: _Declaration) -> Node | None:
     return None
 
 
-def _guards(fn: Node, local: str) -> Iterator[Node]:
-    """Consider direct checks and inline iteration, never a nested declaration."""
-    pending = [fn]
-    while pending:
-        node = pending.pop()
+def _unshadowed(fn: Node, local: str) -> bool:
+    for node in _walk(fn):
         if node.type in (
             "required_parameter",
             "optional_parameter",
@@ -332,19 +499,33 @@ def _guards(fn: Node, local: str) -> Iterator[Node]:
                 binding.type not in ("identifier", "type_identifier")
                 or _text(binding) in {local, "undefined", "Error", "TypeError", "RangeError"}
             ):
-                return
+                return False
         if node.type == "assignment_expression" and _field(node, "left").split(".")[0] == local:
-            return
-        pending.extend(node.named_children)
-    statements = _children(fn.child_by_field_name("body"))
-    for step in statements:
-        if step.type == "if_statement":
-            yield step
-        elif step.type == "expression_statement" and (call := _one(step)):
-            if call.type == "call_expression" and _field(call, "function").endswith(".forEach"):
-                args = _args(call)
-                if args and args[0].type == "arrow_function":
-                    statements.extend(_children(args[0].child_by_field_name("body")))
+            return False
+    return True
+
+
+def _guards(fn: Node, local: str) -> Iterator[tuple[Node, Node]]:
+    """Consider direct checks and inline iteration, never a nested declaration."""
+    if not _unshadowed(fn, local):
+        return
+    pending = [fn]
+    while pending:
+        block = pending.pop()
+        for step in _steps(block):
+            if step.type in ("return_statement", "throw_statement"):
+                break
+            if step.type == "if_statement":
+                yield step, block
+            elif (
+                step.type == "expression_statement"
+                and (call := _one(step))
+                and call.type == "call_expression"
+                and _field(call, "function").endswith(".forEach")
+                and (args := _args(call))
+                and args[0].type == "arrow_function"
+            ):
+                pending.append(args[0])
 
 
 def _condition(guard: Node) -> tuple[str, Node] | None:
@@ -374,6 +555,19 @@ def _condition(guard: Node) -> tuple[str, Node] | None:
     return (rejected, value) if value and rejected in ("null", "undefined") else None
 
 
+def _escaped(fragment: str) -> str:
+    """Keep word breaks and negations when decoding a static error string."""
+    code = fragment[1:]
+    if code in {"\r", "\n", "\r\n", "\u2028", "\u2029"}:
+        return ""
+    if code in {"n", "t", "r", "f", "b", "v", "0"}:
+        return " "
+    if re.fullmatch(r"(?:x[\da-fA-F]{2}|u(?:[\da-fA-F]{4}|\{[\da-fA-F]{1,6}\}))", code):
+        value = int(code[1:].strip("{}"), 16)
+        return chr(value) if value <= 0x10FFFF else " "
+    return code if len(code) == 1 else " "
+
+
 def _message(guard: Node) -> tuple[str, list[Node]] | None:
     statement = _statement(guard.child_by_field_name("consequence"))
     if not statement or statement.type != "throw_statement":
@@ -391,18 +585,22 @@ def _message(guard: Node) -> tuple[str, list[Node]] | None:
     while pending:
         node = pending.pop()
         if node.type == "binary_expression" and _field(node, "operator") == "+":
-            pending.extend(_children(node))
+            pending.extend(reversed(_children(node)))
         elif node.type in ("template_string", "string"):
             for child in _children(node):
                 if child.type == "string_fragment":
                     text.append(_text(child))
+                elif child.type == "escape_sequence":
+                    text.append(_escaped(_text(child)))
                 elif child.type == "template_substitution" and (value := _one(child)):
+                    text.append(" ")
                     values.append(value)
         elif node.type == "call_expression":
+            text.append(" ")
             values.append(node)
         else:
             return None
-    return " ".join(text), values
+    return "".join(text).replace("’", "'"), values
 
 
 def _returned(fn: Node) -> Node | None:
@@ -449,23 +647,73 @@ def _fresh(fn: Node, functions: dict[str, Node]) -> bool:
     return False
 
 
-def _mode(check: Node | None) -> bool:
+def _first_argument(caller: Node, guard: Node, name: str) -> bool:
+    """The rejection must still be reachable with null in the first parameter."""
+    params = _children(caller.child_by_field_name("parameters"))
+    if (
+        not params
+        or _field(params[0], "pattern") != name
+        or any(p.child_by_field_name("value") for p in params)
+    ):
+        return False
+    for step in _children(caller.child_by_field_name("body")):
+        if step == guard:
+            return True
+        if not _other_type(step, name):
+            return False
+    return False
+
+
+def _other_type(step: Node, name: str) -> bool:
+    if step.type != "if_statement" or step.child_by_field_name("alternative"):
+        return False
+    check = _one(step.child_by_field_name("condition"))
+    ret = _statement(step.child_by_field_name("consequence"))
+    return bool(
+        check
+        and ret
+        and ret.type == "return_statement"
+        and re.fullmatch(
+            rf"""(?:typeof\s+{re.escape(name)}\s*===\s*['"](?:function|string|number|boolean|undefined)['"]|"""
+            rf"""{re.escape(name)}\s*===\s*(?:void\s+0|undefined))""",
+            _text(check),
+        )
+    )
+
+
+def _suggestion(text: str, terms: _Terms) -> _Words:
+    words: set[bytes] = set()
+    for sentence in re.split(r"[.!?;]", " ".join(text.split())):
+        sentence = re.split(r"\b(?:instead of|rather than)\b", sentence, maxsplit=1, flags=re.I)[0]
+        if re.search(r"\b(?:not|never|without|no|avoid)\b|n't\b", sentence, re.I):
+            continue
+        if match := re.search(
+            r"\b(?:try|did you|consider|maybe|use|perhaps)\s+(.+)", sentence, re.I
+        ):
+            words.update(terms(match[1]))
+    return frozenset(words)
+
+
+def _mode(check: Node | None, named: bool) -> bool:
     return bool(
         check
         and check.type == "binary_expression"
         and _field(check, "operator") in ("===", "!==")
         and re.fullmatch(r"(?:process\.env\.\w+|import\.meta\.env\.MODE)", _field(check, "left"))
-        and _field(check, "right")[1:-1] in ("development", "production", "test")
+        and (label := check.child_by_field_name("right"))
+        and label.type in ("string", "template_string")
+        and _text(label)[1:-1]
+        in (("development", "production") if named else ("development", "production", "test"))
     )
 
 
-def _alternate(fn: Node, arg: str) -> Node | None:
+def _alternate(fn: Node, arg: str, named: bool) -> Node | None:
     """Follow the mode choice through either a conditional return or one reassignment."""
     choice = _returned(fn)
     if (
         choice
         and choice.type == "ternary_expression"
-        and _mode(choice.child_by_field_name("condition"))
+        and _mode(choice.child_by_field_name("condition"), named)
     ):
         for base, alt in (("consequence", "alternative"), ("alternative", "consequence")):
             if _field(choice, base).split() == ["typeof", arg]:
@@ -486,7 +734,7 @@ def _alternate(fn: Node, arg: str) -> Node | None:
         or _text(_one(ret)) != key
         or guard.type != "if_statement"
         or guard.child_by_field_name("alternative")
-        or not _mode(_one(guard.child_by_field_name("condition")))
+        or not _mode(_one(guard.child_by_field_name("condition")), named)
     ):
         return None
     change = _one(_statement(guard.child_by_field_name("consequence")))
@@ -500,7 +748,7 @@ def _parameter(fn: Node) -> str:
     return _field(param, "pattern") if param else _field(fn, "parameter")
 
 
-def _describes(fn: Node, rejected: str) -> bool:
+def _describes(fn: Node, rejected: str, named: bool) -> bool:
     """The detailed formatter must return a label for the rejected input."""
     param = _parameter(fn)
     if not param:
@@ -519,6 +767,8 @@ def _describes(fn: Node, rejected: str) -> bool:
                 return _text(_one(ret)) in (f"'{rejected}'", f'"{rejected}"')
         if step.type == "return_statement":
             break
+        if named and not _other_type(step, param):
+            return False
     choice = _returned(fn)
     return bool(
         choice
@@ -528,16 +778,19 @@ def _describes(fn: Node, rejected: str) -> bool:
     )
 
 
-def _formatter(fn: Node, functions: dict[str, Node], rejected: str) -> bool:
+def _formatter(fn: Node, functions: dict[str, Node], rejected: str, *, named: bool = False) -> bool:
     arg = _parameter(fn)
-    call = _alternate(fn, arg)
+    if named and arg in _GLOBALS:
+        return False
+    call = _alternate(fn, arg, named)
     return bool(
         arg
         and call
         and call.type == "call_expression"
         and [_text(value) for value in _args(call)] == [arg]
+        and (not named or _field(call, "function") != arg)
         and (detail := functions.get(_field(call, "function")))
-        and _describes(detail, rejected)
+        and _describes(detail, rejected, named)
     )
 
 
@@ -558,16 +811,217 @@ def _field_call(value: Node, callee: str) -> Iterator[str]:
                 yield _field(pair, "key")
 
 
+def _writes(node: Node) -> bool:
+    return node.type in {
+        "assignment_expression",
+        "augmented_assignment_expression",
+        "update_expression",
+    } or (node.type == "unary_expression" and _field(node, "operator") == "delete")
+
+
+def _copies_entries(loop: Node, source: str, keys: str, target: str) -> bool:
+    """Follow the loop index through the key array to a same-key assignment."""
+    init = loop.child_by_field_name("initializer")
+    body = _steps(loop)
+    if not init or len(body) < 2:
+        return False
+    index, start = _binding(init)
+    key, item = _binding(body[0])
+    if (
+        not index
+        or not key
+        or len({index, key, source, keys, target}) != 5
+        or start != "0"
+        or _compact(loop.child_by_field_name("condition")) != f"{index}<{keys}.length"
+        or _compact(loop.child_by_field_name("increment")) not in (f"{index}++", f"++{index}")
+        or item != f"{keys}[{index}]"
+    ):
+        return False
+    # An earlier diagnostic may read the item but must not change the copy or skip it.
+    stops = {"break_statement", "continue_statement", "return_statement", "throw_statement"}
+    for step in body[1:-1]:
+        for node in _walk(step):
+            if _writes(node) or node.type in stops:
+                return False
+            if node.type != "identifier":
+                continue
+            if _text(node) in (keys, target):
+                return False
+            if _text(node) == source and not (
+                (lookup := node.parent)
+                and _compact(lookup) == f"{source}[{key}]"
+                and (test := lookup.parent)
+                and _field(test, "operator") == "typeof"
+            ):
+                return False
+    copy = body[-1]
+    if copy.type == "if_statement":
+        condition = _field(copy, "condition").replace('"', "'")
+        if (
+            copy.child_by_field_name("alternative")
+            or condition.split() != ["(typeof", f"{source}[{key}]", "===", "'function')"]
+            or not (assignment := _statement(copy.child_by_field_name("consequence")))
+        ):
+            return False
+        copy = assignment
+    return _expr(copy) == f"{target}[{key}]={source}[{key}]"
+
+
+def _forwarded(steps: list[Node], source: str, target: str) -> bool:
+    """Accept the original collection or a local map populated from that collection."""
+    if not source:
+        return False
+    if source == target:
+        return _untouched(steps, {source})
+    keys = ""
+    allocated = copied = False
+    for step in steps:
+        if step.type == "lexical_declaration" and step.children[0].type == "const":
+            name, value = _binding(step)
+            if value == f"Object.keys({source})" and name.isidentifier() and not keys:
+                keys = name
+                continue
+            if name == target and value == "{}" and not allocated:
+                allocated = True
+                continue
+            if copied and value == f"Object.keys({target})":
+                continue
+        if allocated and keys and not copied and step.type == "for_statement":
+            if _copies_entries(step, source, keys, target):
+                copied = True
+                continue
+        if not _untouched([step], {source, keys, target}):
+            return False
+    return copied
+
+
+def _invokes(fn: Node, name: str) -> bool:
+    """An exported entry can delegate the check to a local function."""
+    steps = _steps(fn)
+    for i, step in enumerate(steps):
+        if step.type == "throw_statement":
+            break
+        if step.type == "try_statement":
+            body = _steps(step)
+            if len(body) != 1:
+                continue
+            step = body[0]
+        if (
+            step.type in ("expression_statement", "return_statement")
+            and (call := _one(step))
+            and call.type == "call_expression"
+            and _field(call, "function") == name
+            and (argument := _one(call.child_by_field_name("arguments")))
+            and argument.type == "identifier"
+            and _forwarded(steps[:i], _parameter(fn), _text(argument))
+        ):
+            return _unshadowed(fn, name)
+        if step.type == "return_statement":
+            break
+    return False
+
+
+def _entries(
+    catalog: FileCatalog, root: Node, callers: dict[str, Node], guard: _Declaration
+) -> _Words:
+    prefix = guard.path[:-3].replace("/", ".") + "::"
+    if guard.qualified != prefix + guard.name or any(
+        _writes(n) for n in _walk(callers[guard.name])
+    ):
+        return frozenset()
+    return frozenset(
+        sha256(name.encode()).digest()
+        for name, fn in callers.items()
+        if len(rows := catalog._owners.get(name, ())) == 1
+        and rows[0].kind == "function"
+        and rows[0].path == guard.path
+        and rows[0].qualified == prefix + name
+        and _function(callers, rows[0]) == fn
+        and (name == guard.name or _invokes(fn, guard.name))
+        and _export(root, name)
+    )
+
+
+def _collection_read(step: Node, source: str) -> bool:
+    """An earlier iteration must not expose the collection to its callback."""
+    if _untouched([step], {source}) or _binding(step)[1] == f"Object.keys({source})":
+        return True
+    return bool(
+        step.type == "expression_statement"
+        and (call := _one(step))
+        and call.type == "call_expression"
+        and _field(call, "function") == f"{source}.forEach"
+        and (callback := _one(call.child_by_field_name("arguments")))
+        and callback.type == "arrow_function"
+        and _parameter(callback)
+        and _untouched([callback], {source})
+    )
+
+
+def _receivers(
+    caller: Node,
+    block: Node,
+    value: Node,
+    message: str,
+    inserts: list[Node],
+    terms: _Terms,
+) -> tuple[tuple[bytes, ...], ...]:
+    """Keep a qualified receiver intact. Only a keyed lookup can name an item of its own."""
+    name = _field(value, "function")
+    source, key = _parameter(caller), _parameter(block)
+    if not name.isidentifier() or not source:
+        return ()
+    keyed = False
+    if caller != block:
+        args = block.parent
+        steps = _steps(caller)
+        if (
+            not args
+            or not (iteration := args.parent)
+            or not (statement := iteration.parent)
+            or statement not in steps
+            or not all(_collection_read(s, source) for s in steps[: steps.index(statement)])
+        ):
+            return ()
+        callee = _compact(iteration.child_by_field_name("function"))
+        if callee == f"Object.keys({source}).forEach":
+            body = _steps(block)
+            if not key or not body or _binding(body[0]) != (name, f"{source}[{key}]"):
+                return ()
+            keyed = True
+        elif callee != f"{source}.forEach":
+            return ()
+    if not keyed and name != key:
+        return ()
+    names = [tuple(terms(name))]
+    subject = re.match(
+        r"""(?:the |an? )?([a-z]+(?: [a-z]+){0,2}?) (for key ["']? ["']? )?returned\b""",
+        message,
+        re.I,
+    )
+    if not subject or subject[1].split()[-1].lower() != name.lower():
+        return tuple(names)
+    label = tuple(terms(subject[1]))
+    names.append(label)
+    if keyed and subject[2] and len(label) == 2 and inserts and _text(inserts[0]) == key:
+        names.append(label[:1])
+    return tuple(names)
+
+
 def _sites(
     link: Link,
-    caller: Node,
     root: Node,
-    target: Node,
-    functions: dict[str, Node],
+    callers: dict[str, Node],
     module: Node,
+    functions: dict[str, Node],
+    catalog: FileCatalog,
     terms: _Terms,
 ) -> Iterator[ScriptError]:
     a, b = link.caller, link.target
+    caller = _function(callers, a)
+    target = _function(functions, b)
+    if not caller or not target:
+        return
     owner, *member = b.qualified.split("::")[1:]
     exported = _export(module, owner)
     if not exported or not (local := _local_import(root, a.path, b.path, exported)):
@@ -578,8 +1032,16 @@ def _sites(
     labels = {value for value in ("null", "undefined") if _formatter(target, functions, value)}
     if not fresh and not labels:
         return
+    # A detailed label for null differs from typeof null. For undefined the
+    # two labels agree, so a change between builds would be unsupported.
+    named = (
+        "null" in labels
+        and _export(root, a.name)
+        and _formatter(target, functions, "null", named=True)
+    )
     operation = frozenset(terms(b.name))
-    for guard in _guards(caller, local):
+    entries = _entries(catalog, root, callers, a) if fresh else frozenset()
+    for guard, block in _guards(caller, local):
         if not (check := _condition(guard)) or not (message := _message(guard)):
             continue
         rejected, value = check
@@ -597,8 +1059,24 @@ def _sites(
             and rejected in labels
         ):
             names = frozenset(terms(a.name + " " + _text(value)))
+            entry = b""
+            if (
+                named
+                and len(inserts) == 1
+                and rejected == "null"
+                and _first_argument(caller, guard, _text(value))
+            ):
+                entry = sha256(a.name.encode()).digest()
             yield ScriptError(
-                paths, rejected == "null", names, message_words, frozenset(), frozenset()
+                paths,
+                rejected == "null",
+                names,
+                message_words,
+                frozenset(),
+                frozenset(),
+                entry,
+                _suggestion(text, terms) if entry else frozenset(),
+                bool(entry and _one(caller.child_by_field_name("parameters"))),
             )
         if fresh:
             names = frozenset(terms(a.name + " " + _field(value, "function")))
@@ -613,6 +1091,8 @@ def _sites(
                     message_words,
                     operation,
                     key,
+                    probe_entries=entries,
+                    receivers=_receivers(caller, block, value, text, inserts, terms),
                 )
 
 
@@ -637,8 +1117,5 @@ def script_errors(
             continue
         root, callers = parsed[link.caller.path]
         module, functions = parsed[link.target.path]
-        caller = _function(callers, link.caller)
-        target = _function(functions, link.target)
-        if caller and target:
-            result.extend(_sites(link, caller, root, target, functions, module, terms))
+        result.extend(_sites(link, root, callers, module, functions, catalog, terms))
     return tuple(result)

@@ -7,7 +7,8 @@ also changes what the row says, a row of a personal collection, one past
 `write_label_max_items` and one that carries a person entry from an audience read are
 refused, with nothing stored, and so is one that would replace a shared version a person
 stands behind. A share sent again over a row it shared and stopped before replacing the
-other name's versions replaces them."""
+other name's versions replaces them. A share's dry run runs the same checks and answers as
+the share would, storing nothing: the dashboard's confirm states its count from it."""
 
 from __future__ import annotations
 
@@ -127,13 +128,15 @@ async def refuse_unwritten(org: str, memory_id: str) -> None:
 async def prepare(input: MemoryUpdateByIdInput, existing: MemoryRow) -> Share:
     """The share of `existing`, fetched for a caller with write access on its target
     whatever its label, as the revision `input` asks it, checked, with the label set its
-    next version carries stored. A row that is neither kept nor carries an item, which
-    holds nothing to share, and a row the request is not served (`labels.serves`) are
-    answered as missing (`NotShared`), never revised with no change. Its checks over a
-    kept row, in order: the row is kept for the caller's person (`NotShared` otherwise);
-    its target is no personal collection (403 `personal_collection`); its items are within
-    `write_label_max_items` (422 `per_item_label_over_limit`, cause `share_width`); its
-    label carries no person entry from an audience read (422 `audience_person_entry`).
+    next version carries stored, unless `input` is a dry run, which stores nothing and is
+    answered from the share returned (`answer`). A row that is neither kept nor carries
+    an item, which holds nothing to share, and a row the request is not served
+    (`labels.serves`) are answered as missing (`NotShared`), never revised with no
+    change. Its checks over a kept row, in order: the row is kept for the caller's person
+    (`NotShared` otherwise); its target is no personal collection (403
+    `personal_collection`); its items are within `write_label_max_items` (422
+    `per_item_label_over_limit`, cause `share_width`); its label carries no person entry
+    from an audience read (422 `audience_person_entry`).
     Then, over any row, no version it replaces is one a person stands behind, as
     memory.set refuses (`protection_gate`). The label set the next version of a kept row
     carries is stored last, before the row. A row that carries items and no kept entry is
@@ -166,7 +169,8 @@ async def prepare(input: MemoryUpdateByIdInput, existing: MemoryRow) -> Share:
     cap = existing.char_limit if input.char_limit is None else input.char_limit
     if not revised.kept:
         return Share(label, resolved, replaced, None, cap)
-    await labels.record_write(input.org, revised.home, label, actor=own)
+    if not input.dry_run:
+        await labels.record_write(input.org, revised.home, label, actor=own)
     columns = {"input_namespaces": list(label.entries), "label_set_id": label.label_set_id}
     return Share(label, resolved, replaced, columns, cap)
 
@@ -186,9 +190,14 @@ def _refuse_unshareable(revised: RevisedRow, existing: MemoryRow) -> None:
 
 async def finished(share: Share, op: str) -> dict[str, Any]:
     """Once the shared version is stored: the key's versions under the other name retired
-    (`labels.supersede_other_name`), and the answer's per-item parts (`withheld`,
-    `withheld_from_readers`)."""
+    (`labels.supersede_other_name`), and the answer's per-item parts (`answer`)."""
     await labels.supersede_other_name(share.replaced, op)
+    return answer(share)
+
+
+def answer(share: Share) -> dict[str, Any]:
+    """The per-item parts of a share's answer (`withheld`, `withheld_from_readers`), its
+    dry run's included."""
     return labels.per_item_fields(replace(share.label, resolved=share.resolved))
 
 

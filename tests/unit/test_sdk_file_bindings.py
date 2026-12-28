@@ -31,6 +31,36 @@ _QUESTION = (
     "A callback slot points to a string attribute on the worker. "
     "Where does binding look up the named packer, and which helper rejects that value before it runs?"
 )
+_CODEC = """from . import rules
+
+class Codec(Channel):
+    def __init__(self, encode=None, *, decode=None, **options):
+        options["enabled"] = bool(encode) and not bool(decode)
+        super().__init__(**options)
+        self.encode_method_name = encode
+        self.decode_method_name = decode
+        self._encode_method = None
+        self._decode_method = None
+
+    def _bind_to_queue(self, name, parent):
+        if self.encode_method_name:
+            self._encode_method = rules.check(getattr(parent, self.encode_method_name))
+        if self.decode_method_name:
+            self._decode_method = rules.check(getattr(parent, self.decode_method_name))
+        super()._bind_to_queue(name, parent)
+
+    def _encode(self, item):
+        if self._encode_method is not None:
+            return self._encode_method(item)
+
+    def _decode(self, item):
+        return self._decode_method(item)
+"""
+_EXAMPLE = (
+    "A queue has a string named label and a Codec channel with encode='label'. "
+    "Which module resolves that attribute during binding, and which one raises TypeError "
+    "if it is not callable?"
+)
 
 
 def _query(
@@ -78,7 +108,12 @@ def _query(
             )
         )
     if linked:
-        files[0]["links"] = [[1, 1, 0, "calls"]]
+        index = next(
+            i
+            for i, row in enumerate(files[0]["declarations"])
+            if row["name"].lstrip("_").startswith("bind_to_")
+        )
+        files[0]["links"] = [[index, 1, 0, "calls"]]
     catalog = from_files(
         "main",
         "code-shipping",
@@ -115,6 +150,102 @@ def test_lookup_and_rejection_must_apply_to_the_same_argument():
     _query(linked=False, reads=0)
     for name in ("Callback", "bind_to_worker", "check"):
         _query(stale=name)
+
+
+def test_keyword_example_connects_the_named_value_to_the_reported_exception():
+    _query(_PATHS, q=_EXAMPLE, binder=_CODEC, reads=1)
+    _query(q=_EXAMPLE, binder=_CODEC, linked=False, reads=0)
+    _query(q=_EXAMPLE, binder=_CODEC, rule=_RULE.replace("TypeError", "ValueError"))
+    for name in ("Codec", "__init__", "_bind_to_queue", "_encode", "check"):
+        _query(q=_EXAMPLE, binder=_CODEC, stale=name)
+
+
+def test_a_keyword_only_argument_can_feed_a_different_error():
+    _query(
+        _PATHS,
+        q=(
+            'My queue has a numeric property called code and a Codec channel using decode="code". '
+            "Which file looks up that name during binding and which helper raises ValueError "
+            "because the result isn't callable?"
+        ),
+        binder=_CODEC,
+        rule=_RULE.replace("TypeError", "ValueError"),
+        reads=1,
+    )
+
+
+@pytest.mark.parametrize("keyword", ["writer", "encode_method_name"])
+def test_constructor_parameters_and_instance_attributes_have_separate_namespaces(keyword):
+    binder = _CODEC.replace("encode=None", f"{keyword}=None").replace(
+        "bool(encode)", f"bool({keyword})"
+    )
+    binder = binder.replace(
+        "self.encode_method_name = encode", f"self.encode_method_name = {keyword}"
+    )
+    query = _EXAMPLE.replace("encode=", f"{keyword}=")
+    _query(_PATHS, q=query, binder=binder)
+    _query(q=_EXAMPLE, binder=binder)
+    _query(q=query, binder=binder.replace(f"bool({keyword})", f"bool({keyword} := other)"))
+
+
+@pytest.mark.parametrize("method", ["_bind_to_queue", "_encode"])
+def test_instance_attributes_can_shadow_the_binding_or_consuming_method(method):
+    marker = "self._decode_method = None"
+    binder = _CODEC.replace(marker, f"{marker}\n        self.{method} = None")
+    _query(q=_EXAMPLE, binder=binder)
+
+
+def test_another_owner_write_or_use_makes_the_callback_ambiguous():
+    _query(q=_EXAMPLE, binder=_CODEC, extra={"lib/other.py": "class Codec(Channel): pass\n"})
+    _query(q=_EXAMPLE, binder=_CODEC + "\n    def reset(self): self._encode_method = other\n")
+    _query(q=_EXAMPLE, binder=_CODEC + "\n    def run(self): return self._encode_method(1)\n")
+    _query(q=_EXAMPLE, binder=_CODEC + "\n    def redo(self): self.encode_method_name = other\n")
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("queue", "worker"),
+        ("Codec", "Format"),
+        ("channel", "slot"),
+        ("string", "callable"),
+        ("'label'", "'Label'"),
+        ("encode=", "Encode="),
+        ("encode=", "format="),
+        ("resolves", "overwrites"),
+        ("during binding", "after binding"),
+        ("raises", "catches"),
+        ("TypeError", "ValueError"),
+        ("is not callable", "is callable"),
+        ("is not callable", "is not numeric"),
+    ],
+)
+def test_keyword_examples_keep_the_receiver_argument_and_error_distinct(old, new):
+    assert old in _EXAMPLE
+    _query(q=_EXAMPLE.replace(old, new), binder=_CODEC)
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("encode=None,", "encode=None, /,"),
+        ("encode=None,", ""),
+        ("def __init__", "@rewrite\n    def __init__"),
+        ("self.encode_method_name =", "encode = other\n        self.encode_method_name ="),
+        ("self.encode_method_name =", "if encode: self.encode_method_name ="),
+        ("self.encode_method_name = encode", "self.encode_method_name = encode.lower()"),
+        ("self.encode_method_name = encode", "self.encode_method_name = decode"),
+        ("self.decode_method_name = decode", "self.decode_method_name = encode"),
+        ("self._encode_method = None", "self.encode_method_name = other"),
+        ("self._encode_method = None", "setattr(self, name, other)"),
+        ("super().__init__(**options)", "super().__init__(self.rewrite())"),
+        ("bool(encode)", "self.redirect(encode)"),
+        ("self._encode_method(item)", "self._decode_method(item)"),
+    ],
+)
+def test_a_keyword_must_reach_one_lookup_unchanged(old, new):
+    assert old in _CODEC
+    _query(q=_EXAMPLE, binder=_CODEC.replace(old, new))
 
 
 @pytest.mark.parametrize(

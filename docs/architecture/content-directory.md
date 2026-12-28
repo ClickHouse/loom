@@ -18,14 +18,15 @@ content shards registers the hook below.
 | `loom.content_namespaces` | `(org, namespace)` | the namespace's numeric `ns_id`, its shard entries, its state, its generation, its writer-bucket count and a version raised by every write |
 | `loom.content_orgs`       | `(org)`            | the org's numeric `org_id`, which every shard key leads with                                                                               |
 | `loom.content_shards`     | `(org, shard)`     | a shard's kind, warehouse, database, state and target size; a dedicated shard's one org, `''` for a pooled one                             |
-| `loom.content_warehouses` | `(warehouse)`      | the warehouse's members: each one's endpoint, whether it takes the inserts, whether it is the spare, and its warm start time               |
+| `loom.content_warehouses` | `(warehouse)`      | the endpoints of the warehouse's writer service and its search service, one endpoint twice for a single-service warehouse                  |
 
 A content shard is a database in a warehouse. A warehouse holds pooled shards or one org's
 dedicated shards, never both, and each of its shards has a database of its own.
-`register_warehouse` registers a warehouse with one member, which takes the inserts;
-`register_shard` registers a shard and refuses a dedicated shard without its org, a pooled
-shard with one, an unregistered warehouse, a warehouse whose shards are of the other kind or
-of another org, and a database the warehouse already holds.
+`register_warehouse` registers a warehouse with its writer service and its search service
+([warehouse services](#warehouse-services)); `register_shard` registers a shard and refuses
+a dedicated shard without its org, a pooled shard with one, an unregistered warehouse, a
+warehouse whose shards are of the other kind or of another org, and a database the warehouse
+already holds.
 
 A directory row's `shard` is a list of entries, each a range of writer buckets and the shard
 that holds them. A new namespace has one entry covering its one bucket. A document key's
@@ -158,16 +159,46 @@ as the grant cache keeps its rows ([storage authority](storage-authority.md)):
 - A name with no row is not cached: each call that names it reads Postgres, and finds a
   namespace created since at once.
 
-A shard's statements go to its database on the member its warehouse's row marks as
-inserting (`content_directory.route`), through a `ContentShardClient` that keeps Loom's
-statement settings, guards, query tags and quota key, and runs every statement with the
-query condition cache off and under sequential consistency. A change of the warehouse's row
-is heard within the same fence, and the next statement goes to the member it names.
+A shard's statements go to its database on the warehouse service of their role ([warehouse
+services](#warehouse-services)), through a `ContentShardClient` that keeps Loom's statement
+settings, guards, query tags and quota key, and runs every statement with the query
+condition cache off and under sequential consistency. A change of the warehouse's row is
+heard within the same fence, and the next statement goes to the service it names.
 
 The directory reads load the control cell's Postgres by the cache's misses: a read per org
 whose generation moved, per namespace a process has not found yet, per call that names a
 name with no row, per poll of a process with no listener, and per org in use every
 `acl_watermark_max_stale_seconds` in a process with one. A write batch adds none.
+
+## Warehouse services
+
+A warehouse serves its shards from two services over one storage, each of its own role:
+
+- Its writer service is read-write. It takes every insert, deletion, masking pass,
+  compaction, mutation and schema change of its shards, runs their background merges, and
+  answers the reads a write or a placement decides by: the held-id check of `place` and
+  `renumber`, and a move's or a restore's target check.
+- Its search service is read-only and takes every search statement, a read's `placement`
+  check included. It merges nothing and loads a new part when a query first reads it.
+
+A merge writes its output through the merging service's cache, and ClickHouse Cloud has no
+control that keeps it out, so a merge on the search service would evict the parts its
+searches keep warm. Each service scales by its replicas behind its one endpoint, so the loss
+of one replica stops neither role. No statement of one role goes to the other service: while
+the writer service is down, searches keep answering and writes fail until it returns; while
+the search service is down, searches fail and writes keep going, since the writer service is
+sized for the writes, not for the searches.
+
+`register_warehouse` takes the writer service's endpoint and the search service's. A
+single-service warehouse, such as a self-managed shard's one server, names its one endpoint
+in both roles, and that service takes every statement and runs the merges beside the
+searches. The registry row holds the writer service's endpoint, then the search service's.
+
+`writer_route` and `writer_client` resolve the writer service, `search_route` and
+`search_client` the search service. `tests/unit/test_content_directory.py` pins the role
+each server function that reaches a shard resolves, and fails on a new caller until it is
+pinned. Sizing the two roles is in [cell
+administration](../operations/cell-administration.md#size-a-content-warehouses-services).
 
 ## Org deletion and the census
 

@@ -498,6 +498,7 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
             "Defaults to auto, which also runs whole-identifier passes over the documents; "
             "knowledge.search defaults to off."
         ),
+        "lexical_weight": "Defaults to 1; knowledge.search defaults to 0.5.",
     }
 
     @field_validator("contains")

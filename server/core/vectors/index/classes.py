@@ -514,6 +514,19 @@ CLASS_TABLES: Final[Mapping[VectorClass, tuple[ClassTables, ...]]] = MappingProx
         "other": _shared("other", "categories", "query_nodes"),
     }
 )
+# The memory class's scopes. `private` and `shared` take a method each; their rows are
+# partitions of one graph table. `chunks`, the namespace's memory chunks, takes the
+# method they name (`chunks_method`), and no set writes it.
+MEMORY_SCOPES: Final = ("private", "shared")
+CHUNKS_SCOPE: Final = "chunks"
+# The order `chunks_method` picks in.
+CHUNKS_ORDER: Final[tuple[Method, ...]] = ("hnsw", "ivf", "codes_first", "exact")
+
+
+def chunks_method(private: Method, shared: Method) -> Method:
+    """The method of a namespace's memory chunks: the first of `CHUNKS_ORDER` that either
+    memory scope is configured with."""
+    return next(m for m in CHUNKS_ORDER if m in (private, shared))
 
 
 def class_of(table: str, column: str = "embedding") -> VectorClass:
@@ -612,7 +625,7 @@ def scanned_columns(cls: VectorClass) -> list[tuple[str, str]]:
     scan method: the copy of a class whose copy holds every namespace's vectors but those it
     leaves out (`WHOLE_COPY_CLASSES`: the documents' `chunk_ivf`), whose base table a scan
     reads only for the namespaces the copy leaves out; else every column of the class but its
-    copies, which hold the rows of `ivf` scopes alone."""
+    copies, which hold the rows of the namespaces with an `ivf` scope alone."""
     tables = CLASS_TABLES[cls]
     if cls in WHOLE_COPY_CLASSES:
         return [(t.copy.removeprefix("loom."), "embedding") for t in tables if t.copy]

@@ -20,14 +20,14 @@ stops the cascade at the next pass; the backfill goes on.
 Before the ring, the review leg (`decision_review.review_records_leg`) brings each
 org's decision attestations in line with their review records and stores an upgrade
 record for each attestation no record explains; it takes at most REVIEW_SHARE of the
-pass. Then the decision maker backfill (`decision_backfill.maker_leg`) empties the
-extractor from the decision maker of the records an older build mined, for at most
-MAKER_SHARE of the pass and never past REVIEW_SHARE + MAKER_SHARE of it. Once the ring's
-cursor and counts are stored, the pass counts the open decisions whose owner left past
-the alert days over every org of the namespace directory it may take, for their gauge and
-a log line that names where they wait (`decision_owners.aged_open`), round-robin from the
-cursor's `owners_after` until OWNERS_STOP_SHARE of the deadline, so a ring cut at
-STOP_SHARE still counts them."""
+pass. After the ring, the decision maker backfill (`decision_backfill.maker_leg`) empties
+the extractor from the decision maker of the records an older build mined, for at most
+MAKER_SHARE of the pass and never past STOP_SHARE of it, so it takes only the time the
+ring's retirements and purges leave. Once the ring's cursor and counts are stored, the pass
+counts the open decisions whose owner left past the alert days over every org of the
+namespace directory it may take, for their gauge and a log line that names where they wait
+(`decision_owners.aged_open`), round-robin from the cursor's `owners_after` until
+OWNERS_STOP_SHARE of the deadline, so a ring cut at STOP_SHARE still counts them."""
 
 from __future__ import annotations
 
@@ -69,6 +69,7 @@ from server.memory.app.decision_cascade_acts import (
     act_deletes,
     act_versions,
     by_version,
+    note_gone_whole,
     retire_for_privacy,
     verdict_of,
 )
@@ -134,6 +135,8 @@ PUBLIC: Final = frozenset(
         "versions_retired",
         "owners_capped_orgs",
         "owners_unread_orgs",
+        "makers_emptied",
+        "versions_rederiving",
     }
 )
 REVIEW_SHARE: Final = 0.3  # not a setting: the share of the pass the review leg may use
@@ -259,11 +262,6 @@ async def run(worker: str = WORKER) -> dict[str, Any]:
         namespaces = await _namespaces(refused, cursor)
         counts: Counter[str] = Counter()
         await _review_leg(refused, namespaces, cursor, counts, started + REVIEW_SHARE * deadline)
-        maker_stop = min(
-            started + (REVIEW_SHARE + MAKER_SHARE) * deadline,
-            time.monotonic() + MAKER_SHARE * deadline,
-        )
-        await decision_backfill.maker_leg(refused, cursor, counts, maker_stop)
         order = sorted(namespaces)
         after = _after(cursor)
         start = bisect.bisect_right(order, after) if after else 0
@@ -297,6 +295,9 @@ async def run(worker: str = WORKER) -> dict[str, Any]:
             pass_context.set_cursor(json.dumps(cursor))
         if finished:
             cursor.pop("after", None)
+        # The ring's retirements and purges come first: the backfill takes what it leaves.
+        maker_stop = min(started + STOP_SHARE * deadline, time.monotonic() + MAKER_SHARE * deadline)
+        await decision_backfill.maker_leg(refused, cursor, counts, maker_stop)
         if counts["page_cut"]:
             pass_context.mark_behind()
         _record_lags(lags, ring, reached)
@@ -901,12 +902,14 @@ async def _relink(batch: Batch, memory_keys: Sequence[str]) -> None:
 async def _delete_batch(
     batch: Batch, deletes: Sequence[tuple[Candidate, Verdict]], now: datetime, res: SweepResult
 ) -> None:
-    """The deletes of `_decide_batch`: out of every read at once, then purged."""
+    """The deletes of `_decide_batch`: out of every read at once, the versions their
+    remaining sources could have stated again noted purged, then purged."""
     done = await retire_for_privacy(batch, [(r.memory_key, v) for r, v in deletes])
     res.leave([r for r, _v in deletes if r.memory_key not in done])
     ready = [(r, v) for r, v in deletes if r.memory_key in done]
     if not ready:
         return
+    await note_gone_whole(batch, [(r.memory_key, v) for r, v in ready])
     if await decision_purge.mutations_behind():
         batch.counts["purge_deferred"] += len(ready)  # R2p next pass
         res.wait_purge([r for r, _v in ready], batch.heads)

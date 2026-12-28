@@ -148,6 +148,7 @@ SALARY = {"memory_key": "user_salary", "value": "User earns $120k a year."}
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_a_correct_replacement_under_the_forgotten_key_is_written(monkeypatch) -> None:
     """The extractor is right (one fact, the forgotten key, linked) and the
     request read from the sentence ("the dark roast thing — I drink light
@@ -170,6 +171,7 @@ async def test_a_correct_replacement_under_the_forgotten_key_is_written(monkeypa
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_a_forget_entry_carrying_the_replacement_is_split(monkeypatch) -> None:
     written, deleted = await _write(
         monkeypatch,
@@ -191,6 +193,7 @@ async def test_a_forget_entry_carrying_the_replacement_is_split(monkeypatch) -> 
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_a_linked_replacement_retires_the_row_the_request_names(monkeypatch) -> None:
     """No forget entry at all: one fact linked to the 30s row."""
     written, deleted = await _write(
@@ -248,6 +251,7 @@ SAID_SALARY = {
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_an_imported_request_to_forget_retires_what_its_session_stored(monkeypatch) -> None:
     """Fails when a request to forget in an imported window leaves live the fact an
     earlier window of the same session stored: the queue replays one session's windows
@@ -275,6 +279,7 @@ async def test_an_imported_request_to_forget_retires_what_its_session_stored(mon
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_an_imported_request_to_forget_leaves_a_row_revised_since_its_read(
     monkeypatch,
 ) -> None:
@@ -306,6 +311,7 @@ async def test_an_imported_request_to_forget_leaves_a_row_revised_since_its_read
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_an_imported_request_to_forget_leaves_other_sessions_rows(monkeypatch) -> None:
     """Fails when a request to forget in an imported window tombstones a row another
     session stored, or one its own session stored under another class: the import
@@ -341,6 +347,7 @@ async def test_an_imported_request_to_forget_leaves_other_sessions_rows(monkeypa
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_an_imported_request_to_forget_without_one_agent_retires_nothing(
     monkeypatch,
 ) -> None:
@@ -443,6 +450,7 @@ async def test_a_request_to_forget_leaves_an_audit_row_of_who_asked_and_the_key(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_an_imported_request_to_forget_is_audited_under_the_identity_it_deleted(
     monkeypatch,
 ) -> None:
@@ -797,6 +805,7 @@ async def test_a_cancel_during_the_audit_insert_keeps_the_rows(monkeypatch) -> N
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_restating_the_forgotten_value_in_the_same_turn_is_not_a_replacement(
     monkeypatch,
 ) -> None:
@@ -825,6 +834,7 @@ async def test_restating_the_forgotten_value_in_the_same_turn_is_not_a_replaceme
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_a_link_to_an_unrelated_row_retires_nothing(monkeypatch) -> None:
     """ "forget that, I prefer coffee" after "I prefer tea": the extractor
     folded the coffee into a forget entry linked to the dark-roast row."""
@@ -929,6 +939,7 @@ def test_a_message_with_two_forget_requests_keeps_its_other_sentences_once() -> 
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_a_request_that_names_the_replacement_keeps_the_users_words(monkeypatch) -> None:
     """Observed: one request-shaped entry holding the replacement and no
     other fact — the new truth is kept in the user's own words."""
@@ -953,6 +964,7 @@ async def test_a_request_that_names_the_replacement_keeps_the_users_words(monkey
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_no_verbatim_copy_when_a_fact_already_carries_the_replacement(monkeypatch) -> None:
     written, _ = await _write(
         monkeypatch,
@@ -978,6 +990,7 @@ async def test_no_verbatim_copy_when_a_fact_already_carries_the_replacement(monk
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_a_replacement_the_extractor_dropped_is_kept_in_the_users_words(monkeypatch) -> None:
     """Observed (1 run in 3): only a pure request came back — no Emacs anywhere."""
     written, deleted = await _write(
@@ -1028,6 +1041,7 @@ async def test_no_rescue_without_a_first_person_replacement_in_the_sentence(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_a_replacement_key_no_row_holds_is_not_reported_forgotten(monkeypatch) -> None:
     _, deleted = await _write(
         monkeypatch,
@@ -1047,6 +1061,7 @@ async def test_a_replacement_key_no_row_holds_is_not_reported_forgotten(monkeypa
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_key_versions")
 async def test_a_correction_past_the_forget_cap_keeps_its_replacement(monkeypatch) -> None:
     """Past the requests resolved by content, the extractor's own forget entry
     still retires the old row, and the message's replacement is still written."""
