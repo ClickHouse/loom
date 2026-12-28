@@ -341,6 +341,18 @@ must contain a condition, a matching operation and identifiers from its
 part of the question. A pair of file suggestions does not establish a
 call or verify an example input.
 
+A question can also name the class that creates an object and ask
+about the resulting class. For example, “Where does Shipment create
+a label from a decoded value and where does Label apply printer
+defaults when rendering a packing slip?” The first method must check
+the input before passing it to the constructor or using it to initialize
+an object allocated with `__new__`. The second method must update the
+same value it obtained from the named factory under the requested
+condition. For a question about caching the string representation,
+the SDK checks that `__str__` fills an empty field and returns it.
+The class names must identify separate files. Check the imports before
+inferring a call between them.
+
 A Python lookup can connect a report to a question about the same
 operation. For example, “A value equal to the lower bound fails a `Band`
 check when I set `min_inclusive` to false. Which condition rejects equality?”
@@ -400,6 +412,19 @@ return. The caller must assign the helper's error. The helper must check
 the named operation's error and return it directly. Inspect both files to
 confirm the behavior. A missing link or competing call leaves the choice
 to live search.
+
+For a Python helper that returns an argument to a second call, name
+the input and both operations. For example, “The thumbnail image looks
+small. Where does the thumbnail calculate the scale and where does it
+use that scale to resize the image?” The client checks the import and
+call link, the value returned by the helper and the next call on the
+same input. A matching pair lists the helper first.
+
+For a byte order question, include the encoding and endianness.
+A report with no encoding set and no byte order mark can match a
+detector that checks a byte prefix and returns an explicit UTF-16 or
+UTF-32 codec. The caller must pass that result to the same buffer’s
+decode method. Check the runtime bytes before assuming which branch ran.
 
 When the SDK has its `scip` extra, a Java source catalog can answer
 “Where does the encoder escape Unicode em dash and copyright sign?”

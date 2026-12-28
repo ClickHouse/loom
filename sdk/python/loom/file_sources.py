@@ -17,7 +17,13 @@ from threading import Lock
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from loom import file_rust_reports, file_scoped_pairs, file_subjects, file_writer_flags
+from loom import (
+    file_paired_inputs,
+    file_rust_reports,
+    file_scoped_pairs,
+    file_subjects,
+    file_writer_flags,
+)
 from loom.file_absence import absence_request
 from loom.file_annotations import bound_request, field_bounds
 from loom.file_behaviors import (
@@ -832,6 +838,7 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
             (
                 file_scoped_pairs.request(catalog, query, _terms) is not None
                 or file_scoped_pairs.reported_classes(catalog, query, _terms) is not None
+                or file_paired_inputs.request(catalog, query) is not None
             )
             and all(p.endswith(".py") for p in paths)
             and _available(catalog) is not None
@@ -2094,6 +2101,7 @@ class SourceCatalog:
             return pair
         if self._branches.scoped and (
             pair := file_scoped_pairs.paths(self.catalog, query, self._branches.scoped, _terms)
+            or file_paired_inputs.paths(self.catalog, query, self._branches.scoped)
         ):
             return pair
         if self._branches.direct and (

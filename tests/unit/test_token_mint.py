@@ -245,7 +245,7 @@ async def test_the_personal_route_takes_and_echoes_a_toolset(
     out = await me.me_personal_tokens_create(request, body)
     assert out["toolset"] == "coding+context" and saved[0]["kind"] == "personal_agent"
     command = out["clients"]["claude-code"]["command"]
-    assert '"https://loom.example/mcp?toolset=coding+context"' in command
+    assert '"https://loom.example/mcp?toolset=coding+context&schema_profile=compact"' in command
     with pytest.raises(HTTPException) as err:
         await me.me_personal_tokens_create(request, {"namespaces": ["a"], "toolset": "nope"})
     assert err.value.status_code == 422 and len(saved) == 1
