@@ -711,9 +711,9 @@ class MemorySearchHit:
     confirmation: dict[str, Any] | None = field(default=None, kw_only=True)
     check_flags: list[dict[str, Any]] | None = field(default=None, kw_only=True)
     # On a decision: who decided, who carries it out and by when (an ISO date), as stored,
-    # each with how it is known (`stated`, `field`, `asserted`, `reviewed`, `self`). None
-    # when no one or no date is known, on any other row, or from a server that predates
-    # them.
+    # each with how it is known (`stated`, `field`, `asserted`, `reviewed` or, for
+    # the decision maker only, `self`). None when no one or no date is known, on any other
+    # row, or from a server that predates them.
     decision_maker: str | None = field(default=None, kw_only=True)
     decision_maker_basis: str | None = field(default=None, kw_only=True)
     owner: str | None = field(default=None, kw_only=True)

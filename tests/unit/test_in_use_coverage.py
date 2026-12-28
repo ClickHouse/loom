@@ -72,9 +72,10 @@ EXEMPT: dict[str, str] = {
     "loom.document_rules": "the name's document rules (a repository id and a switch); no content, and the namespace erasure deletes them",
     "loom.content_batch_logs": (
         "a content writer's batches, kept 8 days to replay onto a restored shard: keyed by "
-        "the directory's ids and no name, and no op reads them. The erasure step that will "
-        "delete a namespace's rows and give the name a fresh `ns_id` (`content.drop`) is not "
-        "built yet, so until then they leave with the table's TTL"
+        "the directory's ids and no name. No read serves them: a writer that takes a bucket's "
+        "lease reads the newest one to close the batch it left open. The erasure step that "
+        "will delete a namespace's rows and give the name a fresh `ns_id` (`content.drop`) is "
+        "not built yet, so until then they leave with the table's TTL"
     ),
     "loom.document_removals": (
         "removal records: an address, its hash and a cause, no content; a record acts only "
@@ -368,10 +369,10 @@ PG_EXEMPT: dict[str, str] = {
     ),
     "loom.content_deliveries": "a content send in flight; a random token and a lease end",
     "loom.content_namespaces": (
-        "the content directory's row of a name: its numeric id and shards, no content; the "
-        "namespace erasure gives the name a fresh id (`content_directory.renumber`), so a "
-        "later owner reads none of the earlier id's documents, and the row outlives the "
-        "name's content, so reading it would keep every placed name in use"
+        "the content directory's row of a name: its numeric id and shards, no content. It "
+        "outlives the name's content, so reading it would keep every placed name in use. The "
+        "erasure step that will give the name a fresh id (`content_directory.renumber`) is "
+        "not built yet, so a later owner has the earlier id until then"
     ),
     "loom.suites_backfill": "the boot copy's one row: the last namespace its walk copied",
     "loom.chunk_vector_state": (

@@ -105,7 +105,7 @@ type SearchHit struct {
 	CheckFlags *[]CheckFlagOut `json:"check_flags,omitempty"`
 	// DecisionMaker is who decided, Owner who carries the decision out and Due the date
 	// the owner committed to (YYYY-MM-DD). Each Basis says how it is known: stated, field,
-	// asserted, reviewed or self. Empty when unknown and on any other row.
+	// asserted, reviewed or, for the decision maker only, self. Empty when unknown and on any other row.
 	DecisionMaker      string `json:"decision_maker,omitempty"`
 	DecisionMakerBasis string `json:"decision_maker_basis,omitempty"`
 	Owner              string `json:"owner,omitempty"`
