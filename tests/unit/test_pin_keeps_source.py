@@ -216,19 +216,23 @@ async def test_a_pin_that_names_a_trace_stores_the_class_a_set_with_it_stores(
     assert _source(_head(store)) == (named, decided, "")
 
 
+@pytest.mark.parametrize(
+    "sent", [{}, {"source_resource_id": "doc-1"}], ids=["unnamed", "sent-back"]
+)
 async def test_a_pin_keeps_the_grade_and_the_citations_with_the_resource_id(
-    store: MemoryStore,
+    store: MemoryStore, sent: dict[str, str]
 ) -> None:
+    """A caller that pins a row it read sends the row's resource id back: it names no other."""
     before = await _published(store)
     assert (before["grounding"], before["evidence"]) == (CITED, CITATIONS)
-    await handle_memory_pin(_input())
+    await handle_memory_pin(_input(**sent))
     after = _head(store)
     assert _source(after) == (PLAN, "derived", "doc-1")
     assert (after["grounding"], after["evidence"]) == (CITED, CITATIONS)
     assert _moved(before, after) == PIN_MOVES
 
 
-async def test_a_pin_that_names_a_resource_id_stores_no_grade_of_the_one_it_replaces(
+async def test_a_pin_that_names_another_resource_id_stores_no_grade_of_the_one_it_replaces(
     store: MemoryStore,
 ) -> None:
     await _published(store)

@@ -1281,16 +1281,20 @@ def _stored_support(w: _SetWrite) -> dict[str, str]:
     """The `grounding` and `evidence` columns the write sets. What the row rests on, when
     the server set it for the write (`MemorySetInput._grounding`): the document an
     accepted curator's draft cites, or the checked references of a proposal's citations.
-    Else, for a memory.pin that restates the live value and names no resource id, those
-    of the version the request is served: they are about the resource id the pin keeps
-    (`_stored_source`). Any other write sets neither, and a revision resets both
+    Else, for a memory.pin that restates the live value and names no other resource id
+    than the one the version the request is served holds, those of that version: they are
+    about the resource id the pin keeps (`_stored_source`), and a caller that pins a row
+    it read sends that id back. Any other write sets neither, and a revision resets both
     (`REVISION_RESETS`)."""
     input = w.input
     if input._grounding:
         return {"grounding": input._grounding, "evidence": input._evidence}
-    if not _restating_pin(w) or input.source_resource_id:
+    if not _restating_pin(w):
         return {}
-    return {"grounding": w.existing.grounding, "evidence": w.existing.evidence}
+    held = w.existing
+    if input.source_resource_id not in ("", held.source_resource_id):
+        return {}
+    return {"grounding": held.grounding, "evidence": held.evidence}
 
 
 def _restating_pin(w: _SetWrite) -> bool:
