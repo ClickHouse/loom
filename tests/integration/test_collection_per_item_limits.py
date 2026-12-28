@@ -31,8 +31,9 @@ from uuid import uuid4
 import httpx
 import pytest
 
+from tests.integration._per_item_entry import per_item_entry
 from tests.integration._resources import unique_org
-from tests.integration.per_item_entry import per_item_entry
+from tests.integration.fixtures.access import expected_per_item
 from tests.integration.per_item_world import ROWS as STORED
 from tests.integration.per_item_world import PerItemWorld, email
 from tests.integration.per_item_writes import AGENT as WRITER_AGENT
@@ -121,14 +122,7 @@ async def test_a_recall_limit_binds_agents_and_people_and_never_a_dashboard_sess
             await _mirrored_copy.install(
                 org, collection, secret, AccessList(owner=OWNER), embed=secret
             )
-            unclamped = {
-                "field": "include_per_item",
-                "requested": True,
-                "served": {"items": "admitted", "rows": "admitted"},
-                "setting": None,
-                "reason": "left_out",
-                "left_out": 0,
-            }
+            unclamped = expected_per_item(True, "admitted", "admitted", 0)
             clamped = {**unclamped, "setting": "recall_per_item", "reason": "clamped"}
 
             # `people` admits the person and refuses the agent, which may read nothing.
@@ -311,12 +305,9 @@ async def test_a_limit_leaves_out_the_rows_that_carry_its_items_except_their_wri
     # Each listing names the bulk limit and counts `P` once, whichever rows carry it and
     # whether or not one of them matched.
     clamped = {
-        "field": "include_per_item",
-        "requested": True,
-        "served": {"items": "admitted", "rows": "admitted"},
+        **expected_per_item(True, "admitted", "admitted", 1),
         "setting": "bulk_per_item",
         "reason": "clamped",
-        "left_out": 1,
     }
     for order in ("recency", "score"):
         assert "pricing" not in await listed("xw", order=order)

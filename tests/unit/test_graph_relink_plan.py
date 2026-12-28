@@ -1078,7 +1078,10 @@ async def test_a_suspended_org_holds_no_other_orgs_window_back_and_is_read_whole
     # every org, or when the sweep after the org's registry row changed reads it from
     # that window: what it wrote before it was suspended would then be read by no sweep.
     # Fails too when a sweep keeps the seq of its last pass: the first pass is cut after
-    # the suspended org and judges orgs by an older map than the pass after it.
+    # the suspended org and judges orgs by an older map than the pass after it. Fails
+    # when a sweep runs a key leg in an org it reads from a window, or none in the org it
+    # reads whole: a link written there without its row's key before the suspension
+    # would get it from no sweep.
     from server.core import org_registry
     from server.memory.app import graph_relink
     from server.memory.store import graph_relink as store
@@ -1106,7 +1109,7 @@ async def test_a_suspended_org_holds_no_other_orgs_window_back_and_is_read_whole
     async def sweep_start(refused: list[str]) -> str:
         return _LATER
 
-    _Store(monkeypatch, [])
+    stub = _Store(monkeypatch, [])
     monkeypatch.setattr(store, "namespaces_from", namespaces_from)
     monkeypatch.setattr(store, "unlinked_page", unlinked_page)
     monkeypatch.setattr(graph_relink, "_sweep_start", sweep_start)
@@ -1128,6 +1131,7 @@ async def test_a_suspended_org_holds_no_other_orgs_window_back_and_is_read_whole
     assert done.cursor == Cursor(2, since=_BEGAN, keyed=2, orgs_since=7, build=build)
     assert asked == [(3, window), (3, window)]
     assert reads == [("acme", window)] * 2 + [("zeta", window)] * 2
+    assert stub.slices == 0
 
     # Active again, its row changed past the seq the sweep before judged it by.
     asked.clear()
@@ -1139,6 +1143,7 @@ async def test_a_suspended_org_holds_no_other_orgs_window_back_and_is_read_whole
     window = _window(Cursor(since=_BEGAN))
     assert asked == [(7, window)]
     assert reads == [("acme", window)] * 2 + [("paused", None)] * 2 + [("zeta", window)] * 2
+    assert stub.slices == 2  # both key legs, in the org read whole only
 
 
 async def test_a_gate_that_shuts_mid_pass_holds_the_cursor_at_the_namespace(

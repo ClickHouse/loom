@@ -29,8 +29,8 @@ from uuid import uuid4
 import pytest
 
 from server.memory.app import run_reads
-from tests.integration.fixtures.access import previous_build, release_build
-from tests.integration.per_item_entry import left_out_entry, per_item_entry
+from tests.integration._per_item_entry import per_item_entry, without_unset
+from tests.integration.fixtures.access import expected_per_item, previous_build, release_build
 from tests.integration.per_item_questions import (  # noqa: F401 — fixture reuse
     AGENT,
     ENG,
@@ -62,7 +62,10 @@ QUESTION = "Do we hold the list price next quarter?"
 
 # The cases read over HTTP and as MCP tool calls, whose replies leave out unset values.
 _per_item = partial(per_item_entry, unset_dropped=True)
-_entry = partial(left_out_entry, unset_dropped=True)
+
+
+def _entry(requested: Any, items: str, rows: str, left_out: int) -> dict[str, Any]:
+    return without_unset(expected_per_item(requested, items, rows, left_out))
 
 
 class _Bulk:

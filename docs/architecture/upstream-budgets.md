@@ -294,12 +294,17 @@ slower of the two paces a turn.
 
 Most steps send one request. The mapped reader waits for the share before each call of a
 step after its first (`sync_types.CallsPerStep`): a page of a listing level above the
-documents', a restart after an expired cursor and a follow-up of a fetch. Its removal
-check is no step of the turn, so it waits before every call of the check, the first
-included, and a check that calls nothing spends none. The share then counts every call
-it sends. Any other reader's step that sends more sends the rest at the reader's own
-pace, which the share does not count, so the upstream may see a short run of requests
-faster than the share's rate, a declared one included:
+documents', a restart after an expired cursor, a listing page asked again smaller or
+read in parts, and a follow-up of a fetch. Its removal check is no step of the turn, so
+it waits before every call of the check, the first included, and a check that calls
+nothing spends none. The share then counts every call it sends. A turn whose share runs
+out at such a call, before the turn moved its source on, ends `timeout` when the share's
+rate alone, one interval for each step since the listing's first, reaches the turn's
+length: the next turn would start the step again and stop at the same call
+([source mapping](source-mapping.md#transports-and-deadlines)). Any other reader's step
+that sends more sends the rest at the reader's own pace, which the share does not count,
+so the upstream may see a short run of requests faster than the share's rate, a declared
+one included:
 
 - A reader's first step also reads what it checks once a turn: the sitemap reader's
   `robots.txt` and sitemap, the table reader's read-only setting and freshness, the

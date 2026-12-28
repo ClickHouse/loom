@@ -8823,10 +8823,10 @@ export interface GovernanceLabelledListInput {
   reply_set?: string | null;
   /** The org. */
   org: string;
-  /** rows, removal_lapsed: the label namespace; namespaces: the page's namespace; the others: the target. */
+  /** rows, removal_lapsed: the label namespace; namespaces, requests: the page's namespace; the others: the target. */
   namespace: string;
   /** What to list. */
-  view: "namespaces" | "rows" | "removal_lapsed" | "target_counts" | "declared_complete" | "external_content" | "disclosures";
+  view: "namespaces" | "rows" | "removal_lapsed" | "target_counts" | "declared_complete" | "external_content" | "disclosures" | "requests";
   /** external_content: one writer's rows. */
   writer?: string | null;
   /** external_content: one day's rows. */
@@ -8966,10 +8966,29 @@ export interface DisclosedSource {
   count: number;
 }
 
+export interface PublicationRequestRow {
+  /** The request, as memory.publish_decline takes it. */
+  request_id: string;
+  /** The kept row asked to be published. */
+  memory_id: string;
+  /** The row's key. */
+  title: string;
+  /** Where its person asks it to be published. */
+  target: string;
+  /** The row's person, who asked. */
+  requester: string;
+  /** When. */
+  opened_at: string; // date-time
+  /** The restricted items it draws on, as derived_from names them. */
+  items?: string[];
+  /** The namespaces its label also names, which publishing keeps. */
+  keeps?: string[];
+}
+
 export interface GovernanceLabelledListOutput {
   audience?: string | null;
   /** The view answered. */
-  view: "namespaces" | "rows" | "removal_lapsed" | "target_counts" | "declared_complete" | "external_content" | "disclosures";
+  view: "namespaces" | "rows" | "removal_lapsed" | "target_counts" | "declared_complete" | "external_content" | "disclosures" | "requests";
   /** namespaces. */
   namespaces?: LabelledNamespace[];
   /** rows, removal_lapsed. */
@@ -8982,6 +9001,8 @@ export interface GovernanceLabelledListOutput {
   external?: ExternalCount[];
   /** disclosures. */
   disclosures?: DisclosureRow[];
+  /** requests: the open requests naming you, newest first, each one you can still publish. */
+  requests?: PublicationRequestRow[];
   /** Send as cursor for the next page. */
   next_cursor?: string | null;
 }
@@ -10002,7 +10023,7 @@ export interface KeptIn {
 
 export interface WayForward {
   /** The way forward. */
-  route: "isolates_contexts" | "label_person_writes" | "publish_in_dashboard";
+  route: "isolates_contexts" | "label_person_writes" | "publish_in_dashboard" | "request_publication";
   /** The setting and value the route sends, as name=value; null for a link. */
   change?: string | null;
   /** The dashboard page the route opens; null for a change. */
@@ -11681,8 +11702,10 @@ export interface LabelView {
   can_disclose?: boolean;
   /** The namespace this row is published to, set exactly when `can_disclose` is true: where the row is written, never one a call picks. */
   disclosure_target?: string | null;
-  /** This row is kept for you and you may share it with the readers of its target whom its items' lists admit (`memory.update_by_id` with `per_item_outcome: labelled */
+  /** This row is kept for you and you may share it with the readers of its target whom its items' lists admit: `memory.update_by_id` with `per_item_outcome: labelled */
   can_share?: boolean;
+  /** This row is kept for you and you cannot publish it yourself: you may ask the people who could to publish it to a target (`memory.publish_request`). */
+  can_request_publication?: boolean;
 }
 
 export interface SyncedFrom {
@@ -14470,8 +14493,8 @@ export interface KnowledgeSourceAddInput {
   crawl_options?: KnowledgeSourceCrawlOptions | null;
   /** The source's read-only credential (gdrive: a service account's JSON key, with the folders shared to the account read-only; github: a GitHub App's {app_id, insta */
   credential?: string;
-  /** Shared credential only: whether decisions are mined from the source's documents; false writes the documents and mines none. Default true, and false for a gdrive */
-  mine_decisions?: boolean;
+  /** Shared credential only: whether decisions are mined from the source's documents; null takes the default for the source's origin, reported in `applied`. */
+  mine_decisions?: boolean | null;
   /** Shared credential only: the source's decision mining options, its daily budget, quiet period, the containers mined and the facet rules that exclude documents, s */
   mining?: KnowledgeSourceMiningOptions | null;
   /** Shared credential only: the repository the source's documents describe (a repository id, `owner/name` or a remote URL you read); each document is tagged with it */
@@ -14677,6 +14700,10 @@ export interface KnowledgeSourceAddOutput {
   transcription_unread?: boolean;
   /** The source's tier against this deployment's: unchecked, inherited, match or override. */
   tier_check?: TierCheckView | null;
+  /** The defaults the add took: a `mine_decisions` entry with the switch stored (`served`) and the setting that chose it. */
+  applied?: Applied[];
+  /** What the source's documents are mined as (meeting, chat, email, issue or document); '' for a source whose documents are never mined. */
+  mining_origin?: string;
 }
 
 export interface KnowledgeSourceCheckInput {
@@ -15317,6 +15344,39 @@ export interface KnowledgeSourceDocument {
   time_precision?: string;
 }
 
+export interface KnowledgeSourceMiningView {
+  mine_decisions?: boolean;
+  origin?: string;
+  default_reason?: string;
+  select?: KnowledgeSourceMiningSelected[];
+  exclude?: KnowledgeSourceMiningExcluded[];
+  daily_budget_usd?: number;
+  daily_budget_default?: boolean;
+  spent_today_usd?: number;
+  queued?: number;
+  pending?: number;
+  discovering?: boolean;
+  quiet_period_s?: number;
+  quiet_period_default?: boolean;
+  /** Why the source's documents are never mined; left out when they may be. */
+  not_mined?: string;
+}
+
+export interface KnowledgeSourceMiningSelected {
+  field: string;
+  values: KnowledgeSourceMiningValue[];
+}
+
+export interface KnowledgeSourceMiningValue {
+  id: string;
+  name?: string;
+}
+
+export interface KnowledgeSourceMiningExcluded {
+  facet: string;
+  values: string[];
+}
+
 export interface KnowledgeSourceGroupEvidenceShown {
   mode: "source" | "org";
   authoritative_directory?: boolean;
@@ -15695,6 +15755,8 @@ export interface KnowledgeSourceInspectOutput {
   max_documents?: number;
   uri_prefix?: string;
   mine_decisions?: boolean;
+  /** The source's decision mining state, as its card shows it, to a caller shown its sync block; null otherwise. */
+  mining?: KnowledgeSourceMiningView | null;
   discover_org_wide?: boolean;
   reads_as?: Record<string, string[]> | null;
   reads_as_person?: string[] | null;
@@ -15860,6 +15922,8 @@ export interface KnowledgeSourceEntry {
   max_documents?: number;
   uri_prefix?: string;
   mine_decisions?: boolean;
+  /** The source's decision mining state, as its card shows it, to a caller shown its sync block; null otherwise. */
+  mining?: KnowledgeSourceMiningView | null;
   discover_org_wide?: boolean;
   repo?: string;
   /** A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker */
@@ -17707,6 +17771,8 @@ export interface KnowledgeSourceWorkerAssignInput {
   mailbox_attestations?: KnowledgeSourceMailboxAttestation[] | null;
   /** A person admin's acknowledgement that the credential's reach cannot be checked (the provider cannot scope it, or the mapping reports no scope): the mailboxes ar */
   mailbox_credential_ack?: boolean | null;
+  /** Whether decisions are mined from the copies; null on the first assignment takes the default for the source's origin, reported in `applied`, and on a later chang */
+  mine_decisions?: boolean | null;
   /** Required when the call widens who reads the copies (mirrored to namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the switch, which h */
   preview_sha256?: string;
   /** Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice, a */
@@ -17732,6 +17798,10 @@ export interface KnowledgeSourceWorkerAssignOutput {
   switch?: "" | "narrow" | "widen";
   /** The source's contract after the call; null when the call set no contract field and approved no revision of the source's spec. */
   contract?: ContractView | null;
+  /** The defaults the call that made the source took: a `mine_decisions` entry with the switch stored (`served`) and the setting that chose it. */
+  applied?: Applied[];
+  /** What the documents of the source this call made are mined as (email or document); '' on a later call and for a source whose documents are never mined. */
+  mining_origin?: string;
 }
 
 export interface KnowledgeSourceWorkerAssignPreviewInput {
@@ -17783,6 +17853,8 @@ export interface KnowledgeSourceWorkerAssignPreviewInput {
   mailbox_attestations?: KnowledgeSourceMailboxAttestation[] | null;
   /** A person admin's acknowledgement that the credential's reach cannot be checked (the provider cannot scope it, or the mapping reports no scope): the mailboxes ar */
   mailbox_credential_ack?: boolean | null;
+  /** Whether decisions are mined from the copies; null on the first assignment takes the default for the source's origin, reported in `applied`, and on a later chang */
+  mine_decisions?: boolean | null;
   /** Required when the call widens who reads the copies (mirrored to namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the switch, which h */
   preview_sha256?: string;
   /** Namespace admins only: the rung each named data set is read at, at most the rung its proven words and its terms allow; null for a data set removes its choice, a */
@@ -23371,6 +23443,57 @@ export interface MemoryProvenanceOutput {
   copied_from_namespace?: string;
   copied_from_memory_id?: string;
   copied_from_key?: string;
+}
+
+export interface MemoryPublishDeclineInput {
+  /** The org. */
+  org: string;
+  /** The open request. */
+  request_id: string;
+}
+
+export interface MemoryPublishDeclineOutput {
+  /** True when the request was open and names you; false, with nothing changed, for one that does not, is closed, or is not there. */
+  declined: boolean;
+}
+
+export interface MemoryPublishRequestInput {
+  /** The org. */
+  org: string;
+  /** The kept row. */
+  memory_id: string;
+  /** The namespace to publish it to; only a dry run may leave it out, to read the row's last request. */
+  target?: string | null;
+  /** Store nothing: answer who could publish the row to `target` and the row's request, refusing as the call would. */
+  dry_run?: boolean;
+}
+
+export interface PublicationRequestView {
+  /** The request. */
+  request_id: string;
+  /** open; declined by a holder; published to its target; withdrawn, as the memory changed after it; or gone, as the memory was deleted, moved or erased. */
+  state: "open" | "declined" | "published" | "withdrawn" | "gone";
+  /** The namespace the row is asked to be published to. */
+  target: string;
+  /** When it was opened. */
+  opened_at: string; // date-time
+  /** When it closed; null while open. */
+  closed_at?: string | null;
+  /** The people it asked, who could publish the row. */
+  holders?: string[];
+}
+
+export interface MemoryPublishRequestOutput {
+  /** False when no row kept for you has this id; nothing else set. */
+  found?: boolean;
+  /** True when nothing was stored. */
+  dry_run?: boolean;
+  /** True when this call opened the request; false for a dry run, and when an open request of the row to the target naming the same people was there already. */
+  requested?: boolean;
+  /** Who could publish the row to `target`: the declassify role on each item's collection, a place on every item's list, writer on the target and a place on the row' */
+  holders?: string[];
+  /** The row's open or last request to `target`, or to any target when the dry run names none; null for none. */
+  request?: PublicationRequestView | null;
 }
 
 export interface MemoryRecallInput {
@@ -32592,6 +32715,8 @@ export type OpName =
   | "memory.proposal_decide"
   | "memory.proposals"
   | "memory.provenance"
+  | "memory.publish_decline"
+  | "memory.publish_request"
   | "memory.recall"
   | "memory.record.conflicts"
   | "memory.record.history"
@@ -33229,6 +33354,8 @@ export interface OpMap {
   "memory.proposal_decide": { input: MemoryProposalDecideInput; output: MemoryProposalDecideOutput };
   "memory.proposals": { input: MemoryProposalsInput; output: MemoryProposalsOutput };
   "memory.provenance": { input: MemoryProvenanceInput; output: MemoryProvenanceOutput };
+  "memory.publish_decline": { input: MemoryPublishDeclineInput; output: MemoryPublishDeclineOutput };
+  "memory.publish_request": { input: MemoryPublishRequestInput; output: MemoryPublishRequestOutput };
   "memory.recall": { input: MemoryRecallInput; output: MemoryRecallOutput };
   "memory.record.conflicts": { input: MemoryRecordConflictsInput; output: MemoryRecordConflictsOutput };
   "memory.record.history": { input: MemoryRecordHistoryInput; output: MemoryRecordHistoryOutput };
@@ -33866,6 +33993,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.proposal_decide", group: "memory", method: "proposalDecide", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "memory.proposals", group: "memory", method: "proposals", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.provenance", group: "memory", method: "provenance", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 100, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
+  { name: "memory.publish_decline", group: "memory", method: "publishDecline", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
+  { name: "memory.publish_request", group: "memory", method: "publishRequest", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false },
   { name: "memory.recall", group: "memory", method: "recall", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.record.conflicts", group: "memory", method: "recordConflicts", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.record.history", group: "memory", method: "recordHistory", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },

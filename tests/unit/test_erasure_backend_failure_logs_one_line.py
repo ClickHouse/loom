@@ -87,6 +87,32 @@ async def test_a_document_bucket_outage_is_one_warning_line(monkeypatch, caplog)
     assert "documents.tombstone" in ours[0].getMessage()
 
 
+async def _statement_past_deadline(org, namespace, *, completed, row, verify=None):
+    from server.core.errors import BackendTimeoutError
+
+    async def _cut() -> int:
+        raise BackendTimeoutError(
+            "ClickHouse write statement exceeded 60 s", statement_class="write", timeout_s=60.0
+        )
+
+    return [
+        await h._do_step(step_name="memory.tombstone", step_fn=_cut, completed=completed, row=row)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_statement_past_its_deadline_is_one_warning_line(monkeypatch, caplog) -> None:
+    """A ClickHouse statement cut at its class deadline is a failure of the moment, as
+    for every other store that cannot answer now: the recovery worker runs the step
+    again."""
+    caplog.set_level(logging.WARNING, logger=h.log.name)
+    out, _, _ = await _run(monkeypatch, saga=_statement_past_deadline)
+    assert out.status == "failed"
+    ours = [r for r in caplog.records if "erasure e1 failed" in r.getMessage()]
+    assert len(ours) == 1 and ours[0].levelno == logging.WARNING and ours[0].exc_info is None
+    assert "memory.tombstone" in ours[0].getMessage()
+
+
 async def _pg_outage(org, namespace, *, completed, row, verify=None):
     async def _lost() -> int:
         raise ConnectionResetError("connection to Postgres lost")

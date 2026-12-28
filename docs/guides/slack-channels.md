@@ -80,7 +80,8 @@ template. The person adding a channel posts it in every channel, then confirms t
 did (`members_notified`). Loom records who confirmed and when, with the SHA-256 of the
 notice, not its text.
 
-For a source of the namespace titled Engineering, read back 30 days, the notice reads:
+For a source of the namespace titled Engineering, read back 30 days and mining decisions,
+the notice reads:
 
 ```text
 Loom now reads the public messages of this channel, including threads started in the
@@ -95,8 +96,11 @@ The notice follows the source's options:
 
 - With `backfill_days` 0, the first sentence reads "Loom now reads the public messages
   of this channel posted from now on, so that …".
-- With decision mining off (`mine_decisions: false`), the sentence about the language
-  model is left out.
+- Decision mining follows the switch the add stores: as sent (`mine_decisions`, or the
+  CLI's `--mining` and `--no-mining`), else the deployment's default for the `chat`
+  origin, off unless `knowledge_mine_decisions_default_origins` lists it
+  ([a new source's mining default](../features/knowledge.md#a-new-sources-mining-default)).
+  With mining off, the sentence about the language model is left out.
 - Without a retention period, Loom keeps the messages, as above. With one, the sentence
   reads "Loom keeps a thread for 90 days after its last message, and removes any message
   deleted here unless it is older than every message Slack still shows." That exception
@@ -133,17 +137,23 @@ as `{"bot_token": "xoxb-…"}`.
 **On the dashboard**, open the namespace's **Sources**, choose **Add a source**, then the
 kind **Slack channels**. Paste the channel links or ids, one per line, and the bot
 token, and choose **Check**. Once the check passes, post the notice it shows in each
-channel, tick the box, and choose **Add**.
+channel, tick the box, and choose **Add**. With **Default for this kind of source**, Add
+sends the mining switch the checked notice was written for, so the source mines only if
+the notice said so.
 
 **With the server CLI**, a dry run checks every channel and prints the notice and the
-command that adds the source:
+command that adds the source. `--mining` mines its decisions, as the notice above says;
+without it the source takes the deployment's default:
 
 ```bash
 loom knowledge source add --namespace eng --name eng-slack --kind slack \
-  --link https://acme.slack.com/archives/C0123ABCD --credential-file app-token.txt --dry-run
+  --link https://acme.slack.com/archives/C0123ABCD --credential-file app-token.txt --mining \
+  --dry-run
 ```
 
-Post the notice, then run the printed command, which ends in `--members-notified`.
+Post the notice, then run the printed command, which ends in `--members-notified`. Run
+without `--mining` or `--no-mining`, the printed command carries the one the dry run's
+default took, which the notice names, and the source card says the default chose it.
 
 **Over HTTP**, send `knowledge.source.add` with `dry_run: true` first, then with
 `members_notified: true`:
@@ -153,7 +163,8 @@ curl -s -X POST "$LOOM_BASE_URL/v1/knowledge.source.add" \
   -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
   -d '{"org": "acme", "namespace": "eng", "name": "eng-slack", "kind": "slack",
        "links": ["https://acme.slack.com/archives/C0123ABCD"],
-       "credential": "xoxb-…", "backfill_days": 30, "members_notified": true}'
+       "credential": "xoxb-…", "backfill_days": 30, "mine_decisions": true,
+       "members_notified": true}'
 ```
 
 **With the Python SDK**:
@@ -167,6 +178,7 @@ added = await agent.client.knowledge.source_add(
         "links": ["https://acme.slack.com/archives/C0123ABCD"],
         "credential": token,
         "backfill_days": 30,
+        "mine_decisions": True,
         "members_notified": True,
     }
 )
@@ -444,12 +456,12 @@ so; one confirmed while mining was off was not. Turning a source's mining on
 keeps being read, and none of its documents is mined, until an admin posts the new
 notice, which says a language model reads the channel, and confirms it.
 
-On the dashboard, the mining switch in **Edit items** saves at once, or with the channels
-the same save adds, then shows the new notice with "Post this notice in each listed
-channel, then confirm them; until then they sync without being mined." and a link,
-"N channels wait for the mining notice", that opens the source's **Channels waiting for
-their notice** at its **Waiting for the mining notice** group. Choose the channels there and confirm them with the notice, as for a
-followed channel. With the server CLI:
+On the dashboard, the switch under **Decision mining** in the source's details' **Content**
+saves at once, then shows the new notice with "Post this notice in each listed channel,
+then confirm them; until then they sync without being mined." and a link, "N channels
+wait for the mining notice", that opens the source's **Channels waiting for their
+notice** at its **Waiting for the mining notice** group. Choose the channels there and
+confirm them with the notice, as for a followed channel. With the server CLI:
 
 ```bash
 loom knowledge source update --namespace eng --name eng-slack --mining

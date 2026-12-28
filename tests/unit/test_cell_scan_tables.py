@@ -286,6 +286,7 @@ _DATA_TABLES = frozenset(
         "loom.principal_groups",
         "loom.procedure_runs",
         "loom.profile_schemas",
+        "loom.publication_requests",
         "loom.qa_fail_hours",
         "loom.qa_item_embeddings",
         "loom.qa_link_candidates",

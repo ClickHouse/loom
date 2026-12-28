@@ -460,6 +460,8 @@ OpName = Literal[
     "memory.proposal_decide",
     "memory.proposals",
     "memory.provenance",
+    "memory.publish_decline",
+    "memory.publish_request",
     "memory.recall",
     "memory.record.conflicts",
     "memory.record.history",
@@ -1097,6 +1099,8 @@ OP_NAMES: tuple[str, ...] = (
     "memory.proposal_decide",
     "memory.proposals",
     "memory.provenance",
+    "memory.publish_decline",
+    "memory.publish_request",
     "memory.recall",
     "memory.record.conflicts",
     "memory.record.history",
@@ -6204,6 +6208,30 @@ OPS: dict[str, OpSpec] = {
         100,
         False,
         True,
+    ),
+    "memory.publish_decline": OpSpec(
+        "memory.publish_decline",
+        "MemoryPublishDeclineInput",
+        "MemoryPublishDeclineBody",
+        "MemoryPublishDeclineOutput",
+        True,
+        "viewer",
+        "experimental",
+        300,
+        False,
+        False,
+    ),
+    "memory.publish_request": OpSpec(
+        "memory.publish_request",
+        "MemoryPublishRequestInput",
+        "MemoryPublishRequestBody",
+        "MemoryPublishRequestOutput",
+        True,
+        "viewer",
+        "experimental",
+        1000,
+        False,
+        False,
     ),
     "memory.recall": OpSpec(
         "memory.recall",
@@ -11509,7 +11537,7 @@ class AuditReadsOutput(TypedDict, total=False):
 
 
 class Applied(TypedDict, total=False):
-    "A request option the read served differently from how it was asked."
+    "A request option served otherwise than asked, or whose default a write took."
 
     field: Required[str]
     requested: Required[Any]
@@ -22536,6 +22564,7 @@ class GovernanceLabelledListInput(TypedDict, total=False):
             "declared_complete",
             "external_content",
             "disclosures",
+            "requests",
         ]
     ]
     writer: NotRequired[Optional[str]]
@@ -22565,6 +22594,7 @@ class GovernanceLabelledListBody(TypedDict, total=False):
             "declared_complete",
             "external_content",
             "disclosures",
+            "requests",
         ]
     ]
     writer: NotRequired[Optional[str]]
@@ -22586,6 +22616,7 @@ class GovernanceLabelledListOutput(TypedDict, total=False):
             "declared_complete",
             "external_content",
             "disclosures",
+            "requests",
         ]
     ]
     namespaces: NotRequired[list["LabelledNamespace"]]
@@ -22594,6 +22625,7 @@ class GovernanceLabelledListOutput(TypedDict, total=False):
     declared: NotRequired[list["DeclaredRow"]]
     external: NotRequired[list["ExternalCount"]]
     disclosures: NotRequired[list["DisclosureRow"]]
+    requests: NotRequired[list["PublicationRequestRow"]]
     next_cursor: NotRequired[Optional[str]]
 
 
@@ -22683,6 +22715,17 @@ class DisclosedItem(TypedDict, total=False):
 class DisclosedSource(TypedDict, total=False):
     source: Required[str]
     count: Required[int]
+
+
+class PublicationRequestRow(TypedDict, total=False):
+    request_id: Required[str]
+    memory_id: Required[str]
+    title: Required[str]
+    target: Required[str]
+    requester: Required[str]
+    opened_at: Required[str]  # date-time as ISO-8601 text
+    items: NotRequired[list[str]]
+    keeps: NotRequired[list[str]]
 
 
 class GrantsAcceptInviteInput(TypedDict, total=False):
@@ -24133,7 +24176,14 @@ class KeptIn(TypedDict, total=False):
 class WayForward(TypedDict, total=False):
     "One thing the writer, or an admin, can do about a row not stored for every reader."
 
-    route: Required[Literal["isolates_contexts", "label_person_writes", "publish_in_dashboard"]]
+    route: Required[
+        Literal[
+            "isolates_contexts",
+            "label_person_writes",
+            "publish_in_dashboard",
+            "request_publication",
+        ]
+    ]
     change: NotRequired[Optional[str]]
     link: NotRequired[Optional[str]]
 
@@ -26270,6 +26320,7 @@ class LabelView(TypedDict, total=False):
     can_disclose: NotRequired[bool]
     disclosure_target: NotRequired[Optional[str]]
     can_share: NotRequired[bool]
+    can_request_publication: NotRequired[bool]
 
 
 class SyncedFrom(TypedDict, total=False):
@@ -29396,7 +29447,7 @@ class KnowledgeSourceAddInput(TypedDict, total=False):
     credential_mode: NotRequired[Literal["shared", "connected", "crawl"]]
     crawl_options: NotRequired[Optional["KnowledgeSourceCrawlOptions"]]
     credential: NotRequired[str]
-    mine_decisions: NotRequired[bool]
+    mine_decisions: NotRequired[Optional[bool]]
     mining: NotRequired[Optional["KnowledgeSourceMiningOptions"]]
     repo: NotRequired[str]
     kind_options: NotRequired[Optional["KnowledgeSourceKindOptions"]]
@@ -29889,7 +29940,7 @@ class KnowledgeSourceAddBody(TypedDict, total=False):
     credential_mode: NotRequired[Literal["shared", "connected", "crawl"]]
     crawl_options: NotRequired[Optional["KnowledgeSourceCrawlOptions"]]
     credential: NotRequired[str]
-    mine_decisions: NotRequired[bool]
+    mine_decisions: NotRequired[Optional[bool]]
     mining: NotRequired[Optional["KnowledgeSourceMiningOptions"]]
     repo: NotRequired[str]
     kind_options: NotRequired[Optional["KnowledgeSourceKindOptions"]]
@@ -29940,6 +29991,8 @@ class KnowledgeSourceAddOutput(TypedDict, total=False):
     transcription: NotRequired[Optional["KnowledgeSourceTranscription"]]
     transcription_unread: NotRequired[bool]
     tier_check: NotRequired[Optional["TierCheckView"]]
+    applied: NotRequired[list["Applied"]]
+    mining_origin: NotRequired[str]
 
 
 class KnowledgeSourceCrawlProof(TypedDict, total=False):
@@ -30354,6 +30407,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     max_documents: NotRequired[int]
     uri_prefix: NotRequired[str]
     mine_decisions: NotRequired[bool]
+    mining: NotRequired[Optional["KnowledgeSourceMiningView"]]
     discover_org_wide: NotRequired[bool]
     reads_as: NotRequired[Optional[dict[str, list[str]]]]
     reads_as_person: NotRequired[Optional[list[str]]]
@@ -30684,6 +30738,46 @@ class KnowledgeSourceDocument(TypedDict, total=False):
     hold_ids: NotRequired[Optional[list[str]]]
     item_time: NotRequired[str]
     time_precision: NotRequired[str]
+
+
+class KnowledgeSourceMiningView(TypedDict, total=False):
+    "A source's decision mining: its switch and why it holds, what it mines, its budget"
+
+    mine_decisions: NotRequired[bool]
+    origin: NotRequired[str]
+    default_reason: NotRequired[str]
+    select: NotRequired[list["KnowledgeSourceMiningSelected"]]
+    exclude: NotRequired[list["KnowledgeSourceMiningExcluded"]]
+    daily_budget_usd: NotRequired[float]
+    daily_budget_default: NotRequired[bool]
+    spent_today_usd: NotRequired[float]
+    queued: NotRequired[int]
+    pending: NotRequired[int]
+    discovering: NotRequired[bool]
+    quiet_period_s: NotRequired[int]
+    quiet_period_default: NotRequired[bool]
+    not_mined: NotRequired[str]
+
+
+class KnowledgeSourceMiningSelected(TypedDict, total=False):
+    "The containers of one field a source mines."
+
+    field: Required[str]
+    values: Required[list["KnowledgeSourceMiningValue"]]
+
+
+class KnowledgeSourceMiningValue(TypedDict, total=False):
+    "One container a source's mining selection names."
+
+    id: Required[str]
+    name: NotRequired[str]
+
+
+class KnowledgeSourceMiningExcluded(TypedDict, total=False):
+    "A facet rule that keeps a source's documents from being mined."
+
+    facet: Required[str]
+    values: Required[list[str]]
 
 
 class KnowledgeSourceGroupEvidenceShown(TypedDict, total=False):
@@ -31087,6 +31181,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     max_documents: NotRequired[int]
     uri_prefix: NotRequired[str]
     mine_decisions: NotRequired[bool]
+    mining: NotRequired[Optional["KnowledgeSourceMiningView"]]
     discover_org_wide: NotRequired[bool]
     repo: NotRequired[str]
     kind_options: NotRequired[Optional["KnowledgeSourceKindOptions"]]
@@ -32911,6 +33006,7 @@ class KnowledgeSourceWorkerAssignInput(TypedDict, total=False):
     mailboxes: NotRequired[Optional[list[str]]]
     mailbox_attestations: NotRequired[Optional[list["KnowledgeSourceMailboxAttestation"]]]
     mailbox_credential_ack: NotRequired[Optional[bool]]
+    mine_decisions: NotRequired[Optional[bool]]
     preview_sha256: NotRequired[str]
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
@@ -32951,6 +33047,7 @@ class KnowledgeSourceWorkerAssignBody(TypedDict, total=False):
     mailboxes: NotRequired[Optional[list[str]]]
     mailbox_attestations: NotRequired[Optional[list["KnowledgeSourceMailboxAttestation"]]]
     mailbox_credential_ack: NotRequired[Optional[bool]]
+    mine_decisions: NotRequired[Optional[bool]]
     preview_sha256: NotRequired[str]
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
@@ -32968,6 +33065,8 @@ class KnowledgeSourceWorkerAssignOutput(TypedDict, total=False):
     mailboxes: NotRequired[Optional[list["KnowledgeSourceMailbox"]]]
     switch: NotRequired[Literal["", "narrow", "widen"]]
     contract: NotRequired[Optional["ContractView"]]
+    applied: NotRequired[list["Applied"]]
+    mining_origin: NotRequired[str]
 
 
 class KnowledgeSourceWorkerAssignPreviewInput(TypedDict, total=False):
@@ -32997,6 +33096,7 @@ class KnowledgeSourceWorkerAssignPreviewInput(TypedDict, total=False):
     mailboxes: NotRequired[Optional[list[str]]]
     mailbox_attestations: NotRequired[Optional[list["KnowledgeSourceMailboxAttestation"]]]
     mailbox_credential_ack: NotRequired[Optional[bool]]
+    mine_decisions: NotRequired[Optional[bool]]
     preview_sha256: NotRequired[str]
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
@@ -33031,6 +33131,7 @@ class KnowledgeSourceWorkerAssignPreviewBody(TypedDict, total=False):
     mailboxes: NotRequired[Optional[list[str]]]
     mailbox_attestations: NotRequired[Optional[list["KnowledgeSourceMailboxAttestation"]]]
     mailbox_credential_ack: NotRequired[Optional[bool]]
+    mine_decisions: NotRequired[Optional[bool]]
     preview_sha256: NotRequired[str]
     modes: NotRequired[Optional[dict[str, Optional["RungChoice"]]]]
     lag_bounds: NotRequired[Optional["LagBoundsInput"]]
@@ -40658,6 +40759,61 @@ class MemoryProvenanceLink(TypedDict, total=False):
     confidence: NotRequired[float]
     author: NotRequired[str]
     run_id: NotRequired[str]
+
+
+class MemoryPublishDeclineInput(TypedDict, total=False):
+    "Decline a publication request that names you; its person sees it declined."
+
+    org: Required[str]
+    request_id: Required[str]
+
+
+class MemoryPublishDeclineBody(TypedDict, total=False):
+    "Decline a publication request that names you; its person sees it declined."
+
+    org: NotRequired[str]
+    request_id: Required[str]
+
+
+class MemoryPublishDeclineOutput(TypedDict, total=False):
+    declined: Required[bool]
+
+
+class MemoryPublishRequestInput(TypedDict, total=False):
+    "Ask the people who could publish your kept memory to publish it to a namespace you name."
+
+    org: Required[str]
+    memory_id: Required[str]
+    target: NotRequired[Optional[str]]
+    dry_run: NotRequired[bool]
+
+
+class MemoryPublishRequestBody(TypedDict, total=False):
+    "Ask the people who could publish your kept memory to publish it to a namespace you name."
+
+    org: NotRequired[str]
+    memory_id: Required[str]
+    target: NotRequired[Optional[str]]
+    dry_run: NotRequired[bool]
+
+
+class MemoryPublishRequestOutput(TypedDict, total=False):
+    found: NotRequired[bool]
+    dry_run: NotRequired[bool]
+    requested: NotRequired[bool]
+    holders: NotRequired[list[str]]
+    request: NotRequired[Optional["PublicationRequestView"]]
+
+
+class PublicationRequestView(TypedDict, total=False):
+    "A publication request of a row as its person reads it."
+
+    request_id: Required[str]
+    state: Required[Literal["open", "declined", "published", "withdrawn", "gone"]]
+    target: Required[str]
+    opened_at: Required[str]  # date-time as ISO-8601 text
+    closed_at: NotRequired[Optional[str]]
+    holders: NotRequired[list[str]]
 
 
 class MemoryRecallInput(TypedDict, total=False):

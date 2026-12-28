@@ -25,6 +25,7 @@ from server.core.schema.vector_codec_ddl import CODED_BEFORE, CODED_TABLES
 from server.core.vectors import code_tables
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import methods
+from server.core.vectors.index.classes import CHUNKS_SCOPE
 from server.core.vectors.index.state import SlotValues
 from server.core.vectors.search_settings import shortlist_multiplier
 from server.insights.api.models_provider_setup import ProviderSetupInput
@@ -187,8 +188,8 @@ def _serving_rows(org: str, ns: str, *, generation: str) -> list[dict[str, Any]]
     """The state rows of a namespace whose memory method is `ivf`, both copies built,
     whose `generation` rows hold `generation`: '' for copies read as one cluster."""
     rows = [{"slot": methods.slot("method", "memory"), "value": vi.IVF, "detail": "{}"}]
-    for scope in ("private", methods.MEMORY_CHUNK_SCOPE):
-        of = methods.build_scope("memory", scope)
+    for scope in ("private", CHUNKS_SCOPE):
+        of = methods.build_scope("memory", scope, vi.IVF)
         built = json.dumps({"method": vi.IVF, "reset": 0})
         rows.append(
             {"slot": methods.slot("build", "memory", of), "value": vi.READY, "detail": built}
@@ -203,7 +204,7 @@ def _copy_serves(state: list[dict[str, Any]], table: str, sql: str, org: str, ns
     """Whether the server sends (org, ns) the copy read whose read sets `sql` counts, by its
     own reading of the namespace's state rows (`methods.method_from`, `copy_routers.centroids`)."""
     values = SlotValues.of_rows([r for r in state if (r["org"], r["namespace"]) == (org, ns)])
-    scope = methods.MEMORY_CHUNK_SCOPE if table == "loom.memory_chunk_ivf" else "private"
+    scope = CHUNKS_SCOPE if table == "loom.memory_chunk_ivf" else "private"
     held = methods.method_from(values, ns, "memory", scope)
     # the conflict read, of value rows, routes by the generation's centroids alone
     routed = "leg = 'value'" in sql

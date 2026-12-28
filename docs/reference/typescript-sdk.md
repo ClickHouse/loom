@@ -211,22 +211,25 @@ ones past it. Any other value throws a `LoomError` of category `input` when the 
 built. A knowledge reader whose answer left out per-item documents the caller may read
 emits one process warning of type `LoomPerItemWarning` (`PER_ITEM_WARNING`) per reader
 class, or logs a warning where there is no `process`. The LangGraph store and the OpenAI
-Agents session read back at `true` a row kept for the token's person under any user. A
-store or session emits a process warning of type `LoomKeptWriteWarning`
+Agents session read back at `"own"` and `true` a row kept for the token's person under any
+user. A store or session emits a process warning of type `LoomKeptWriteWarning`
 (`KEPT_WRITE_WARNING`) at each save the answer kept where it does not read it back, or
-logs one: in another namespace, or under another user than it reads under, below `true`
-for the LangGraph store and the OpenAI Agents session, and at every setting for the
-Strands store and `Session`'s `resume()`, which recall under a named user, and for
-Mastra, which reads only its resource's user
+logs one. A kept row carries the items it was drawn from, so at `false`, where no read
+serves one, that is every kept save. At `"own"` and `true` it is a save kept in another
+namespace, or under another user than it reads under: the Strands store and `Session`'s
+`resume()` recall under a named user, Mastra reads only its resource's user, and the
+LangGraph store and the OpenAI Agents session compare the namespace alone
 ([stores, sessions and chat memories](../features/integrations/frameworks.md#stores-sessions-and-chat-memories)).
-A store of your own makes the same check with `keptElsewhere(answer, namespace, userId?)`,
-the `withheld` of each row the answer kept outside that scope (typed `Kept`), and words
-it with `keptMessage(writer, kept)`. Pass `userId` for a store whose reads are scoped to
-that user, and for one that reads back through `memory.get`, `memory.list` or
-`memory.bulk_get` under that user below `true`. At `true` an automatic read of those ops
-reads the token's own kept rows whatever user it names, on a server of the SDK's release
-or later. An older server reads them only under the person's user, and against it such a
-store at `true` neither reads such a save back under another user nor warns of it.
+A store of your own makes the same check with
+`keptElsewhere(answer, namespace, setting, userId?)`, the `withheld` of each row the
+answer kept where it does not read it back (typed `Kept`), and words it with
+`keptMessage(writer, kept)`. Pass the `automaticPerItem` its reads send as `setting`,
+and `userId` for a store whose reads are scoped to that user. One that reads back through
+`memory.get`, `memory.list` or `memory.bulk_get` passes no user: at `"own"` and `true` an
+automatic read of those ops reads the token's own kept rows whatever user it names, on a
+server of the SDK's release or later. An older server reads them only under the person's
+user, and against it such a store at `"own"` or `true` neither reads such a save back
+under another user nor warns of it.
 
 `sessionProtection` binds an application-owned handle that observes every answer and
 stops automatic capture once an answer is marked
@@ -779,8 +782,8 @@ floor, unless `honourAbstain: false`. See
 
 Every failure is a `LoomError` with `status`, `code` (the server's `detail.code`), `reason`
 (its `detail.reason`, `""` when it names none),
-`message`, `requestId`, `detail` and `op`, plus `category` (an `ErrorCategory`) and
-`retryable` from the server's `detail`
+`message`, `requestId`, `detail` (less a `consent_link`) and `op`, plus `category` (an
+`ErrorCategory`) and `retryable` from the server's `detail`
 ([the error envelope](./errors.md#the-error-envelope-over-http)); an assistant error's
 `detail` carries `reason`, `next_step` and `outcome`
 ([failures and next steps](../architecture/assistant.md#failures-and-next-steps)). For an
@@ -892,23 +895,23 @@ own class answers (`detail` stays what the server sent):
 The subclass follows a `detail.reason` with a class of its own under its code, then the HTTP
 status (`errorFromResponse`); a 429 and a 5xx keep their own classes:
 
-| Class                  | When                                                                                                                                                                                                                    |
-| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ValidationError`      | 400, 422                                                                                                                                                                                                                |
-| `LabelRefused`         | 422 `VALIDATION_FAILED` with reason `derivation_required`, `derivation_unknown`, `derived_from_mirror` or `label_too_wide`: nothing was stored; `namespaces` names what the write read; a subclass of `ValidationError` |
-| `AuthError`            | 401, 403                                                                                                                                                                                                                |
-| `DelegationRequired`   | 401 `AUTH_INVALID` with reason `delegation_required`: `consentLink` is the page to show the person the call acts for, alone; no fresh token is asked and the call is not resent; a subclass of `AuthError`              |
-| `NotFound`             | 404                                                                                                                                                                                                                     |
-| `IdempotentConflict`   | 409 with code `IDEMPOTENT_CONFLICT`; a subclass of `PreconditionFailed`                                                                                                                                                 |
-| `WrongCell`            | 409 with code `WRONG_CELL`: the org lives in another cell and nothing was written; `org` and `cell` (or `""`) name them, and the router's `GET /cells/lookup` gives the cell's host; a subclass of `PreconditionFailed` |
-| `AnswerAlreadyStarted` | 409 with code `ANSWER_ALREADY_STARTED`: an answer with the request's turn key runs or completed; `reason` (`running` or `completed`) and `runId` name it; a subclass of `PreconditionFailed`                            |
-| `PreconditionFailed`   | any other 409 (including `PINNED_CONFLICT`: check `code`) but `OVERRIDE_NOT_STORED` (a `LoomError`), 412                                                                                                                |
-| `Locked`               | 423 (code `LOCKED`): nothing was stored; `reason`, `repo` and `repoPath` name a mirrored document's file to edit and commit, `refusedAction` a locked memory's act                                                      |
-| `RateLimited`          | 429 past the pacing budget; `retryAfterS` is the server's hint                                                                                                                                                          |
-| `IdempotentInProgress` | 503 with code `IDEMPOTENT_IN_PROGRESS` once the retries are spent: the first request with this `Idempotency-Key` still runs; a subclass of `BackendUnavailable` with `retryAfterS`                                      |
-| `BackendUnavailable`   | 5xx after the retries, or no complete response: the message reads `<op>: cannot reach <baseUrl>: …` (or `no response from <baseUrl>: …`, or `response from <baseUrl> cut off: …`) and `code` is `NETWORK_ERROR_CODE`    |
-| `TimeoutError`         | the per-call timeout elapsed                                                                                                                                                                                            |
-| `LoomError`            | any other status; a 2xx body that is not JSON has code `INVALID_RESPONSE_CODE`; a call whose `signal` aborted is a plain `LoomError`                                                                                    |
+| Class                  | When                                                                                                                                                                                                                                                                                                                          |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ValidationError`      | 400, 422                                                                                                                                                                                                                                                                                                                      |
+| `LabelRefused`         | 422 `VALIDATION_FAILED` with reason `derivation_required`, `derivation_unknown`, `derived_from_mirror` or `label_too_wide`: nothing was stored; `namespaces` names what the write read; a subclass of `ValidationError`                                                                                                       |
+| `AuthError`            | 401, 403                                                                                                                                                                                                                                                                                                                      |
+| `DelegationRequired`   | 401 `AUTH_INVALID` with reason `delegation_required`: `consentLink` is the page to show the person the call acts for, alone, and neither `detail`, `JSON.stringify` nor `util.inspect` of the error, short of `customInspect: false`, holds it; no fresh token is asked and the call is not resent; a subclass of `AuthError` |
+| `NotFound`             | 404                                                                                                                                                                                                                                                                                                                           |
+| `IdempotentConflict`   | 409 with code `IDEMPOTENT_CONFLICT`; a subclass of `PreconditionFailed`                                                                                                                                                                                                                                                       |
+| `WrongCell`            | 409 with code `WRONG_CELL`: the org lives in another cell and nothing was written; `org` and `cell` (or `""`) name them, and the router's `GET /cells/lookup` gives the cell's host; a subclass of `PreconditionFailed`                                                                                                       |
+| `AnswerAlreadyStarted` | 409 with code `ANSWER_ALREADY_STARTED`: an answer with the request's turn key runs or completed; `reason` (`running` or `completed`) and `runId` name it; a subclass of `PreconditionFailed`                                                                                                                                  |
+| `PreconditionFailed`   | any other 409 (including `PINNED_CONFLICT`: check `code`) but `OVERRIDE_NOT_STORED` (a `LoomError`), 412                                                                                                                                                                                                                      |
+| `Locked`               | 423 (code `LOCKED`): nothing was stored; `reason`, `repo` and `repoPath` name a mirrored document's file to edit and commit, `refusedAction` a locked memory's act                                                                                                                                                            |
+| `RateLimited`          | 429 past the pacing budget; `retryAfterS` is the server's hint                                                                                                                                                                                                                                                                |
+| `IdempotentInProgress` | 503 with code `IDEMPOTENT_IN_PROGRESS` once the retries are spent: the first request with this `Idempotency-Key` still runs; a subclass of `BackendUnavailable` with `retryAfterS`                                                                                                                                            |
+| `BackendUnavailable`   | 5xx after the retries, or no complete response: the message reads `<op>: cannot reach <baseUrl>: …` (or `no response from <baseUrl>: …`, or `response from <baseUrl> cut off: …`) and `code` is `NETWORK_ERROR_CODE`                                                                                                          |
+| `TimeoutError`         | the per-call timeout elapsed                                                                                                                                                                                                                                                                                                  |
+| `LoomError`            | any other status; a 2xx body that is not JSON has code `INVALID_RESPONSE_CODE`; a call whose `signal` aborted is a plain `LoomError`                                                                                                                                                                                          |
 
 Because the class follows the status, match on `e.code` to tell codes that
 share one (`PRECONDITION_FAILED` from `PINNED_CONFLICT`, `OVERLOADED` from

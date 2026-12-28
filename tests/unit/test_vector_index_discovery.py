@@ -105,8 +105,8 @@ def held(monkeypatch: pytest.MonkeyPatch) -> Any:
             return held.others.get(spec, [])
         return await BUILD_STATES(spec, org, **kw)
 
-    async def memory_rows(org: str, namespace: str) -> int:
-        assert org == ORG
+    async def memory_rows(org: str, namespace: str, scope: str, *, chunks: bool) -> int:
+        assert (org, scope, chunks) == (ORG, "private", False)
         return held.graph_rows[("memory", namespace)]
 
     async def class_rows(cls: str, org: str, namespace: str) -> int:
@@ -615,6 +615,8 @@ async def test_a_graph_of_another_index_still_to_load_weighs_beside_the_document
             build_age_ms=0,
             detail={"method": vi.HNSW},
             ages_ms=dict(ages),
+            # A memory graph is a scope's (`MEMORY_INDEX.scopes`).
+            scope="private" if cls == "memory" else "",
         )
 
     monkeypatch.setattr(repo, "namespace_sizes", sized)

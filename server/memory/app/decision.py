@@ -58,6 +58,7 @@ from server.memory.app import (
     decision_gates,
     decision_lineage_links,
     decision_people_resolve,
+    labels,
     upstream_settle,
 )
 from server.memory.app import decisions as svc
@@ -928,6 +929,16 @@ def _key_of(input: DecisionRecordInput) -> str:
     return svc.decision_key(input.category, input.scenario)
 
 
+async def handle_decision_record_op(input: DecisionRecordInput) -> DecisionRecordOutput:
+    """decision.record over the wire: refused 422 `derived_from_mirror` when per-item reads
+    attribute it (`labels.refuse_drawn_from_items`), since a decision is served to every
+    reader of its namespace and rendered into pull requests, and its record lives beside
+    its row in the namespace itself, where no item's list is checked; else recorded."""
+    ctx = labels.WriteContext.current(input.org, input.namespace, "decision.record")
+    await labels.refuse_drawn_from_items(ctx)
+    return await handle_decision_record(input)
+
+
 async def handle_decision_record(
     input: DecisionRecordInput,
     *,
@@ -1574,6 +1585,9 @@ async def handle_decision_outcome(input: DecisionOutcomeInput) -> DecisionOutcom
     row = await read_row()
     if row is None:
         raise _no_active_decision(input.org, input.namespace, input.memory_key)
+    # The outcome is served with its decision to every reader of the namespace.
+    ctx = labels.WriteContext.current(input.org, input.namespace, "decision.outcome")
+    await labels.refuse_drawn_from_items(ctx)
     # Conditional on the row read with the record, so a delete since then is not written back.
     try:
         written = await rewrite_decision(

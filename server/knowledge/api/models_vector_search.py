@@ -11,7 +11,9 @@ which clears the scope's override so it follows the class default.
 The classes are `documents`, `memory`, `code`, `conversations`, `entities`, `tracker`
 and `other`. Each has a default method, a platform setting, and each scope of it an
 override. The status lists a class's scopes only where the namespace holds its vectors
-or set its method.
+or set its method. Memory's scopes are `private` and `shared`, and `chunks`, the
+namespace's memory chunks, which takes the first of `hnsw`, `ivf`, `codes_first` and
+`exact` that either is configured with.
 
 A search ranks a document namespace with no `method` row by the documents default: `ivf`
 there by the scan, since a namespace that follows an `ivf` default gets no clusters
@@ -70,7 +72,8 @@ class VectorSearchSetInput(BaseModel):
     namespace: str
     # The class whose method is set.
     vector_class: VectorClass = "documents"
-    # '' for the whole namespace; agent:<agent> for one agent's conversations.
+    # '' for the whole namespace; private or shared for memory; agent:<agent> for one
+    # agent's conversations.
     scope: str = Field("", max_length=512)
     # exact, codes_first, hnsw or ivf; brute_force for the class's scan method; default
     # to clear the scope's override, so it follows the class default. Null leaves the
@@ -241,7 +244,9 @@ class ScopeStatus(BaseModel):
     """One scope's method and the state of its index. A viewer reads the sizes of the
     documents class's whole-namespace scope only."""
 
-    # '' for the whole namespace; agent:<agent>, read by a viewer as agent#<n>.
+    # '' for the whole namespace; private, shared or chunks for memory, where chunks
+    # follows the other two and no set writes it; agent:<agent>, read by a viewer as
+    # agent#<n>.
     scope: str
     # A display name where the scope id does not say it: `<repository>@<branch>` for the
     # code class's whole-namespace scope of a namespace that indexes a branch; ''
@@ -311,7 +316,8 @@ class ScopeStatus(BaseModel):
     table: str | None = None
     # The part figures of that table, or for a namespace not placed yet of the table it
     # would take, or of the one with the most room while its build is held; null for
-    # anyone but a platform admin, for a scope not configured hnsw, and when unread.
+    # anyone but a platform admin, for a scope not configured hnsw unless a move off it
+    # keeps its graph serving, and when unread.
     part_budget: VectorPartBudget | None = None
     # The clusters of a scope configured or serving ivf.
     ivf: VectorIvfStatus | None = None
@@ -348,7 +354,8 @@ class OrgBudget(BaseModel):
     memory_share: float | None = None
     # The org's active parts in the index table the namespace's document index is in,
     # over its allowance there (vector_index_parts_per_org_max times
-    # vector_index_part_budget); null before the index is placed, and when unread.
+    # vector_index_part_budget), or the one the graph a move off it keeps serving is in;
+    # null before the index is placed, and when unread.
     parts_share: float | None = None
 
 

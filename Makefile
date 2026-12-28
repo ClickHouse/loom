@@ -166,6 +166,7 @@ LITE_IT_ARGS = tests/integration -q -n auto \
 	--ignore=tests/integration/test_per_item_reads.py \
 	--ignore=tests/integration/test_collection_per_item_limits.py \
 	--ignore=tests/integration/test_sdk_per_item_recall.py \
+	--ignore=tests/integration/test_per_item_census.py \
 	--ignore=tests/integration/test_cross_principal_leakage.py \
 	--ignore=tests/integration/test_read_scope_isolation.py
 test-integration-lite:
