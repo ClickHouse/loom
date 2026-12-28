@@ -716,20 +716,23 @@ async def test_a_subject_that_starts_with_the_end_user_prefix_is_matched_by_the_
 ) -> None:
     """Fails when a user erasure whose user id starts with `user:` does not rewrite a row
     filed under that id as a row its `user_id` selects, or a row whose `subject` is
-    `user:` and that id as the user's own end-user row; when it counts or rewrites the
-    row of the end user whose `subject` is that id as given; or when a second run counts
-    or changes a row."""
+    `user:` and that id as the user's own end-user row; when a row its `user_id` selects
+    loses a `subject` that starts with `user:` and is not `user:` and that id; when it
+    counts or rewrites the row of the end user whose `subject` is that id as given; or
+    when a second run counts or changes a row."""
     get = {"memory_key": "notes/one"}
     rows = [
         # The end user `u1`: its `subject` is the id of the erasure as given.
         _call("end-user", "memory.get", get, user_id="u1", subject="user:u1"),
         _call("filed", "memory.get", get, user_id="user:u1"),
+        # A row filed under the id by the end user `u1`.
+        _call("filed-as", "memory.get", get, user_id="user:u1", subject="user:u1"),
         _call("own-end-user", "memory.get", get, user_id="user:u1", subject="user:user:u1"),
     ]
     kept = KeptCH(tmp_path, ddl("agent_events"), ddl("agent_events_private"))
     kept.create(insert_sql("loom.agent_events", rows))
     before = await _rows(kept)
-    assert len(before) == 3
+    assert len(before) == 4
 
     async def no_spend(ch: Any, where: str, params: dict[str, Any]) -> int:
         return 0
@@ -739,7 +742,7 @@ async def test_a_subject_that_starts_with_the_end_user_prefix_is_matched_by_the_
     # Both lists hold the id, which starts with `user:`.
     naming = spellings = ["user:u1"]
     scrub = memory_steps.scrub_events_by_user
-    assert await scrub("org-a", "user:u1", spellings, naming, ch=kept) == 2  # type: ignore[arg-type]
+    assert await scrub("org-a", "user:u1", spellings, naming, ch=kept) == 3  # type: ignore[arg-type]
     after = await _rows(kept)
 
     pointed_at = {"_sha256": ERASED, "memory_key": ERASED}
@@ -748,6 +751,11 @@ async def test_a_subject_that_starts_with_the_end_user_prefix_is_matched_by_the_
     # its caller's `subject`.
     row, written = after["filed"], before["filed"]
     assert (row["user_id"], row["subject"], row["memory_key"]) == (ERASED, "ci", ERASED)
+    assert row["args"] == pointed_at
+    assert _less(row, *columns) == _less(written, *columns)
+    # A row its `user_id` selects keeps a `subject` that starts with `user:` and is not its own.
+    row, written = after["filed-as"], before["filed-as"]
+    assert (row["user_id"], row["subject"], row["memory_key"]) == (ERASED, "user:u1", ERASED)
     assert row["args"] == pointed_at
     assert _less(row, *columns) == _less(written, *columns)
     # The user's own end-user row loses its `user_id`, its `subject` and what it pointed
