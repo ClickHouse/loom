@@ -25398,7 +25398,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       default; no wire change). N's `pg_memory.hold_back` records in `quiet_token` the
       claim that handed a delivery back with none of its inserts out, when no claim before
       it can have one out, and N's completion deletes a delivery whose claims before its
-      own were all such. N-1 neither reads nor writes the column: a claim it hands back
+      own were all such, unless a refused send of it was sent again. N-1 neither reads nor writes the column: a claim it hands back
       reads on N as one that may still send, so N keeps that delivery settled for the
       insert bound, and N-1 keeps every delivery claimed more than once. A row kept longer
       only makes an erasure wait longer, so no gate holds the rollout, and a rollback needs

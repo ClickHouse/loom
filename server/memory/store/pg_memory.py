@@ -151,6 +151,7 @@ UNSENT_TOKEN = 0
 FIRST_TOKEN = UNSENT_TOKEN + 1
 # No former holder of delivery `d` can still be sending: each up to `quiet_token` handed it
 # back with none of its inserts out (`hold_back`), and a commit's delivery starts with none.
+# False for good once `renew` set it to -1.
 _NO_FORMER_SENDER = "d.lease_token <= d.quiet_token + 1"
 # How long after the start of its commit's transaction a delivery is due, unless its writer
 # holds it for follow-ups (`commit_versions`): the publication lanes send it from then.
@@ -2178,9 +2179,6 @@ class Claimed:
     staged: Staged | None = None
     # Seconds since its revision's commit, at the claim.
     age_s: float = 0.0
-    # Sent before under this claim, by a send that was refused: the client may have sent
-    # that one twice, and the refusal says nothing of the first.
-    resent: bool = False
 
 
 async def claim_due(
@@ -2692,10 +2690,10 @@ async def hold_back(claims: Sequence[Claimed], *, started: bool = False) -> None
     settled or taken-over one is left alone, and with `started` one no longer held: its
     outcome recorded, or handed back after a silent send (`release_unanswered`).
 
-    One not `started` has no insert of this claim out. When no holder before it can have
-    one either, the next claim replaces no sender (`quiet_token`): its completion deletes
-    the delivery, so an erasure after it has nobody to wait out. An erasure before it still
-    waits, by the delivery's lease."""
+    One not `started` has no insert of this claim out, unless a send of it was refused
+    before (`renew`). When no holder before it can have one either, the next claim replaces
+    no sender (`quiet_token`): its completion deletes the delivery, so an erasure after it
+    has nobody to wait out. An erasure before it still waits, by the delivery's lease."""
     if not claims:
         return
     where = "d.held AND NOT d.settled" if started else "NOT d.settled"
@@ -2765,13 +2763,18 @@ async def renew(claims: Sequence[Claimed]) -> list[Claimed]:
     publish, and with what they still owe: the ones still owing a target (another holder
     may have taken one over, an erasure deleted it, or a redaction fenced it). Marks their
     publishes started (`held`) until an outcome is recorded or they are released. Locked
-    by seq, as a commit, a redaction and an erasure lock them."""
+    by seq, as a commit, a redaction and an erasure lock them.
+
+    One still `held` was sent under this claim and refused. The client may have sent that
+    insert twice, and the refusal says nothing of the first, so the delivery stays settled
+    once complete, for an erasure to wait out (`quiet_token` -1)."""
     if not claims:
         return []
     started = time.monotonic()
     rows = await pg.fetch(
         _MINE.format(where="NOT d.settled") + "UPDATE loom.memory_deliveries d "
-        "SET lease_until = now() + make_interval(secs => $5), held = true "
+        "SET lease_until = now() + make_interval(secs => $5), held = true, "
+        "quiet_token = CASE WHEN d.held THEN -1 ELSE d.quiet_token END "
         "FROM mine WHERE (d.org, d.namespace, d.seq) = (mine.org, mine.namespace, mine.seq) "
         "RETURNING d.org, d.namespace, d.seq, d.targets",
         [c.org for c in claims],

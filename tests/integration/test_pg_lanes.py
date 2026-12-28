@@ -188,12 +188,14 @@ async def test_a_young_revision_with_nothing_staged_is_held_back_not_sent_as_a_s
     assert await pg.fetchval("SELECT count(*) FROM loom.memory_deliveries WHERE org = $1", org) == 0
 
 
-async def test_a_claim_held_back_after_a_refused_send_is_still_waited_out(
-    stores: None, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("refused_in", ["first pass", "second pass"])
+async def test_a_claim_sent_again_after_a_refused_send_is_still_waited_out(
+    stores: None, monkeypatch: pytest.MonkeyPatch, refused_in: str
 ) -> None:
-    """A batch ClickHouse refuses goes again claim by claim. A claim held back after that,
-    for its late vectors, may still have an insert of the refused send out, so its
-    delivery stays settled once a later claim completes it."""
+    """A batch ClickHouse refuses goes again claim by claim, and an insert of the refused
+    send may still land. So the delivery stays settled once complete: when the claim sent
+    again is held back for its late vectors and a later one completes it, and when an
+    earlier claim was held back and the one sent again completes it."""
     monkeypatch.setattr(pg_memory, "STAGE_MISS_AFTER_S", MISS_AFTER_S)
     org = (await _stage(2))[0]["org"]
     publish, sizes = pg_delivery._publish, []
@@ -204,13 +206,16 @@ async def test_a_claim_held_back_after_a_refused_send_is_still_waited_out(
             raise RuntimeError("refused")
         return await publish(claims, **kw)
 
-    monkeypatch.setattr(pg_delivery, "_publish", refused_together)
-    assert (await pg_delivery.lane_pass()).claimed == 2
-    assert sizes == [2, 1, 1]
-    monkeypatch.setattr(pg_delivery, "_publish", publish)
+    async def one_pass(name: str) -> pg_delivery.LanePass:
+        send = refused_together if name == refused_in else publish
+        monkeypatch.setattr(pg_delivery, "_publish", send)
+        return await pg_delivery.lane_pass()
+
+    assert (await one_pass("first pass")).claimed == 2
     await asyncio.sleep(MISS_AFTER_S)
     await pg.execute("UPDATE loom.memory_deliveries SET lease_until = now() WHERE org = $1", org)
-    assert (await pg_delivery.lane_pass()).published == 2
+    assert (await one_pass("second pass")).published == 2
+    assert sizes == [2, 1, 1]
     kept = "SELECT count(*) FROM loom.memory_deliveries WHERE org = $1 AND settled"
     assert await pg.fetchval(kept, org) == 2
 
