@@ -88,8 +88,24 @@ vi.mock("../lib/sharedReads", () => ({
 vi.mock("../components/ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true) }));
 vi.mock("../components/Toast", () => ({ toast: vi.fn() }));
 vi.mock("../flows/NamespaceSettingsDialog", () => ({
-  NamespaceSettingsDialog: ({ open, namespace }: { open: boolean; namespace: string }) =>
-    open ? <div role="dialog" aria-label={`Settings for ${namespace}`} /> : null,
+  NamespaceSettingsDialog: ({
+    open,
+    namespace,
+    initialTab,
+    onOpenChange,
+  }: {
+    open: boolean;
+    namespace: string;
+    initialTab?: string;
+    onOpenChange: (open: boolean) => void;
+  }) =>
+    open ? (
+      <div role="dialog" aria-label={`Settings for ${namespace}`} data-initial-tab={initialTab ?? ""}>
+        <button type="button" onClick={() => onOpenChange(false)}>
+          Close
+        </button>
+      </div>
+    ) : null,
 }));
 vi.mock("../flows/MembersDialog", () => ({
   MembersDialog: ({ open, namespace, startAdding }: { open: boolean; namespace: string; startAdding?: boolean }) =>
@@ -160,6 +176,28 @@ describe("Namespaces in your org: the rows", () => {
     expect(screen.getByRole("dialog", { name: "Settings for team" })).toBeInTheDocument();
   });
 
+  // Fails when a link to a namespace's Vector search settings opens nothing, opens them on
+  // General, or reopens them after they were closed.
+  it("a link opens the page namespace's settings on the tab it names, and closing drops it", async () => {
+    const user = userEvent.setup();
+    window.history.replaceState(null, "", "/spaces?namespace=team&settings=open&settings_tab=vector_search");
+    try {
+      render(<Browse />);
+      const dialog = await screen.findByRole("dialog", { name: "Settings for team" });
+      expect(dialog).toHaveAttribute("data-initial-tab", "vector_search");
+      await user.click(within(dialog).getByRole("button", { name: "Close" }));
+      expect(screen.queryByRole("dialog", { name: "Settings for team" })).toBeNull();
+      expect(window.location.search).toBe("?namespace=team");
+      // A row's Settings opens on General.
+      await user.click(within(row("team")).getByRole("button", { name: "Actions for team" }));
+      const menu = await screen.findByRole("menu", { name: "Actions for team" });
+      await user.click(within(menu).getByRole("menuitem", { name: "Settings" }));
+      expect(screen.getByRole("dialog", { name: "Settings for team" })).toHaveAttribute("data-initial-tab", "");
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
   it("a public namespace: its members at the right; Join, or Request upgrade for a member; Leave only for a member", async () => {
     const user = userEvent.setup();
     render(<Browse />);
@@ -190,8 +228,13 @@ describe("Namespaces in your org: the rows", () => {
     expect(within(beta).getByRole("button", { name: "Request upgrade" })).toBeInTheDocument();
     await user.click(within(beta).getByRole("button", { name: "Actions for beta" }));
     menu = await screen.findByRole("menu", { name: "Actions for beta" });
-    // beta's guide opens from its summary link, so its menu does not offer it twice.
-    expect(within(menu).queryByRole("menuitem", { name: "Guide" })).toBeNull();
+    // beta's guide opens from its summary link, so its menu does not offer it twice. A
+    // member below admin reads its settings, read-only.
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((m) => m.textContent),
+    ).toEqual(["Settings", "SQL read access", "Copy name", "Leave"]);
     await user.click(within(menu).getByRole("menuitem", { name: "Leave" }));
     await waitFor(() => expect(leaveNamespace).toHaveBeenCalledWith("acme", "beta"));
   });

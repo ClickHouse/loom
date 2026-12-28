@@ -5,11 +5,12 @@ function or in a function that assigns a module global keeps the value it saw
 first. A field named by a string (the worker registry builds its specs once, at
 start) is read where the test cannot follow, except as the argument of
 `settings_overrides.row`, which reads the field's row when it is called, as the
-name `readiness.register` gives a check, as the `setting` an answer's `Applied`
-or a `ValidationError` names, as the model setting of a job in `job_models.JOBS`, which
-`job_problems` reads with `getattr` each time it runs, or as a key or a value of a
-module-level census in `_CENSUSES`, on the side where that census names settings, which
-read no setting. A field
+name `readiness.register` gives a check, an `OpsHealthCheck` or a `loom doctor` line
+carries, as the `setting` an answer's `Applied` or a `ValidationError` names, as the
+model setting of a job in `job_models.JOBS`, which `job_problems` reads with `getattr`
+each time it runs, or as a key or a value of a module-level census in `_CENSUSES`, on
+the side where that census names settings, which read no setting; nor does a string
+that `_HOMONYMS` says names another thing in its module. A field
 passed as the fallback of a calibration (`embedder_calibration.effective_*`) is
 replaced by the calibrated value whenever there is one. A field with any of these
 is not LIVE.
@@ -46,6 +47,13 @@ _CENSUSES: dict[tuple[str, str], Literal["keys", "values"]] = {
     ("server/llm/job_models.py", "NOT_JOBS"): "keys",
     ("server/knowledge/domain/archive_jobs.py", "ARCHIVE_SETTINGS"): "values",
     ("server/memory/app/ask/handler.py", "_PROBATION_HOLD"): "keys",
+}
+# The grades of a `loom doctor` line, `(name, grade, detail)`.
+GRADES = frozenset({"PASS", "WARN", "FAIL"})
+# Strings that name a setting but another thing in one module (`_reads`), by module and
+# string, with what they name there: no read of the setting.
+_HOMONYMS: dict[tuple[str, str], str] = {
+    ("server/cli/doctor.py", "capacity_class"): "the class in a restore drill's report",
 }
 
 
@@ -87,9 +95,11 @@ def _reads(tree: ast.Module, fields: frozenset[str], path: str) -> list[tuple[st
     five: the key of a dict whose value there is `settings.<the same field>` (an answer
     that names a setting by its own name, `/v1/health`, whose read the attribute is
     checked as), the name a readiness check is registered under
-    (`readiness.register("<name>", check)`), the setting an answer's `Applied` names as
-    the bound of an option (`Applied(..., setting="<name>")`) or a refusal names as the
-    bound it hit (`ValidationError(..., setting="<name>")`,
+    (`readiness.register("<name>", check)`), an ops.health check carries
+    (`OpsHealthCheck(name="<name>", ...)`) or a `loom doctor` line carries
+    (`("<name>", PASS, detail)`, a grade of `GRADES` in the middle), the setting an
+    answer's `Applied` names as the bound of an option (`Applied(..., setting="<name>")`)
+    or a refusal names as the bound it hit (`ValidationError(..., setting="<name>")`,
     `LimitExceededError(..., setting="<name>")`), the model setting of a job in
     `server/llm/job_models.py` (`Job("<name>", ...)`), which `job_problems` reads with
     `getattr` each time it runs, and a key or a value of a module-level
@@ -98,7 +108,8 @@ def _reads(tree: ast.Module, fields: frozenset[str], path: str) -> list[tuple[st
     which names a setting whose override it classifies, `job_models.NOT_JOBS`, which says
     why a model setting has no job, `archive_jobs.ARCHIVE_SETTINGS`, the setting behind an
     archive import's count, and the ask's `_PROBATION_HOLD`, the setting an ask reads once
-    and hashes as it read it): the second, the third and the last read no setting.
+    and hashes as it read it): the second, the third and the last read no setting. A
+    string `_HOMONYMS` names for `path` names another thing there, and is no read.
     `where` is "call" for a read in a plain function body."""
     out: list[tuple[str, int, str]] = []
     not_reads = (
@@ -133,6 +144,20 @@ def _reads(tree: ast.Module, fields: frozenset[str], path: str) -> list[tuple[st
             and isinstance(node, ast.Call)
             and ast.unparse(node.func) == "Job"
             and node.args
+        }
+        | {
+            id(keyword.value)
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and ast.unparse(node.func) == "OpsHealthCheck"
+            for keyword in node.keywords
+            if keyword.arg == "name"
+        }
+        | {
+            id(node.elts[0])
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Tuple)
+            and len(node.elts) == 3
+            and {n.id for n in ast.walk(node.elts[1]) if isinstance(n, ast.Name)} & GRADES
         }
         | {
             id(named)
@@ -176,7 +201,12 @@ def _reads(tree: ast.Module, fields: frozenset[str], path: str) -> list[tuple[st
     def note(node: ast.AST, where: str) -> None:
         if isinstance(node, ast.Attribute) and node.attr in fields:
             out.append((node.attr, node.lineno, where))
-        elif isinstance(node, ast.Constant) and node.value in fields and id(node) not in not_reads:
+        elif (
+            isinstance(node, ast.Constant)
+            and node.value in fields
+            and id(node) not in not_reads
+            and (path, node.value) not in _HOMONYMS
+        ):
             out.append((str(node.value), node.lineno, "a string"))
 
     visit(tree, "module level")
@@ -241,6 +271,15 @@ def test_a_jobs_model_setting_counts_as_no_read_only_in_job_models() -> None:
     assert [(f, w) for f, _, w in _reads(tree, fields, "server/llm/x.py")] == [("a", "a string")]
 
 
+def test_a_homonym_is_no_read_only_in_its_module() -> None:
+    """A string `_HOMONYMS` names for a module names another thing there; the same string
+    in another module, and another string, still count."""
+    tree = ast.parse('def f(d):\n    return d.get("capacity_class"), d.get("b")\n')
+    fields = frozenset({"capacity_class", "b"})
+    assert [f for f, _, _ in _reads(tree, fields, "server/cli/doctor.py")] == ["b"]
+    assert {f for f, _, _ in _reads(tree, fields, "server/cli/x.py")} == fields
+
+
 def test_no_secret_is_live() -> None:
     # An override is stored as plain JSON in loom.runtime_overrides.
     assert not [f for f in LIVE_FIELDS if is_secret_field(f)]
@@ -284,8 +323,12 @@ def v():
 GOVERNED_SETTINGS: Final = {"w": "an override it classifies"}
 NOT_JOBS: Final = {"z": "why no job reads it"}
 OTHER: Final = {"y": "a spec"}
+def ops():
+    return OpsHealthCheck(name="oa", status="ok", detail="x"), Check(name="ob")
+def doctor():
+    return ("da", FAIL if check else WARN, "past"), ("db", grade, "past")
 """
-    fields = frozenset("abcdefghijklmnopqrstuvwyz")
+    fields = frozenset([*"abcdefghijklmnopqrstuvwyz", "oa", "ob", "da", "db"])
     seen = {(f, w) for f, _, w in _reads(ast.parse(src), fields, "server/llm/job_models.py")}
     assert seen == {
         ("a", "module level"),
@@ -315,4 +358,8 @@ OTHER: Final = {"y": "a spec"}
         # dict, or of a census `_CENSUSES` names for another module, still counts.
         ("w", "a string"),
         ("y", "a string"),
+        # So does the name an ops.health check carries; another call's `name` still counts.
+        ("ob", "a string"),
+        # So does a doctor line's name; another triple's first string still counts.
+        ("db", "a string"),
     }

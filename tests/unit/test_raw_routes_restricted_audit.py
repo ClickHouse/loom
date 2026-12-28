@@ -580,7 +580,13 @@ async def test_the_mcp_primer_writes_the_audit_row_before_a_narrowed_tokens_rend
         rows_written_before.append(len(audit_rows))
         return []
 
-    ch = RecordingCH().on("FROM loom.memory", no_section).install(monkeypatch)
+    # The namespace's shadow holds no label set, so no statement asks which its sections carry.
+    ch = (
+        RecordingCH()
+        .on("FROM loom.memory", no_section)
+        .on("FROM loom.label_sets", [])
+        .install(monkeypatch)
+    )
     token = _alice(**claims)
     await _read_the_primer(monkeypatch, token)
     ((event, kw),) = audit_rows

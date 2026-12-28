@@ -653,7 +653,9 @@ deletes the cached `memory.ask` answers and precedents that quoted them too.
 ### One session
 
 A `session` erasure removes one session's raw turns from one namespace: its conversation
-turns, its thread rows and turn embeddings, its evidence rows, its queued extraction, the
+turns, its thread rows and turn embeddings, its evidence rows (with those a capture drawn
+from restricted items keeps in the derived namespace and that capture's raw-turn chunks
+there, [extraction](extraction.md#drawn-from-restricted-items)), its queued extraction, the
 user corrections read from it and the link and kind suggestions made from it. The memories
 extracted from the session stay and keep answering; erase them by key, user or namespace. A
 session erasure deletes no `memory.ask` precedent, since an ask that read a raw turn or
@@ -785,27 +787,27 @@ flowchart TD
   ends abandoned after 5 attempts ([abandoned sagas](#abandoned-sagas)); the server log
   names how many documents still name the user and their namespaces.
 - **The spellings a user erasure selects by.** A user erasure selects a row by the user
-  id and by each spelling the directory ties to the id that names no other account. The
-  directory ties to an id, through active accounts alone, the emails of the account whose
-  login handle it is and the login handle of each account that stores it as an email; it
-  ties nothing through a deactivated account, so an erasure named by a login handle or an
-  email that only a deactivated account has selects by the id alone. Where exactly one
-  account holds the id as its login handle or its verified email, or no account holds it
-  and exactly one active account stores it as its email, that account is the user's: of
-  the tied spellings, its login handle, where no other account holds it as a verified
-  email, is one of the user's, and so is each address that it alone holds, and each
-  address no account holds unless another person holds it as a verified alias. Where no
-  one account is the user's, the erasure selects by the id alone, as does one named by an
-  address no account holds that another person holds as a verified alias. A spelling left
-  out is selected by an `erasure.request` with that spelling as its `user_id`. Where one
-  account holds that spelling, the request is that account's erasure, and selects by the
-  spellings of that id, read as above. Each step that selects by a spelling, the census,
-  a replay, `loom erasure-re-verify` and the receipts of `erasure.export` read the
-  spellings when they run, in up to three directory reads; a read that fails stops the
-  step, and `erasure_recovery` runs it again. The entity step and the census find the
-  user's entity rows by the verified emails among the spellings, read once at the saga's
-  start: one directory read of the verified ties and, where it answers an email or the id
-  is itself an address, the reads of the spellings once more.
+  id and by each spelling the directory ties to the id that the user's account alone
+  holds. The directory ties to an id, through active accounts alone, the emails of the
+  account whose login handle it is and the login handle of each account that stores it as
+  an email; it ties nothing through a deactivated account, so an erasure named by a login
+  handle or an email that only a deactivated account has selects by the id alone. An
+  account holds its login handle, in any state, and its verified email; an email it
+  stores unverified it does not hold. Where exactly one account holds the id, that
+  account is the user's: of the tied spellings, its login handle and each verified email
+  of it are the user's where no other account holds them. Where no account holds the id,
+  or more than one does, the erasure selects by the id alone: one named by an address an
+  account stores unverified selects by that address and by nothing of the account. A
+  spelling left out, an email an account stores unverified among them, is selected by an
+  `erasure.request` with that spelling as its `user_id`. Where one account holds that
+  spelling, the request is that account's erasure, and selects by the spellings of that
+  id, read as above. Each step that selects by a spelling, the census, a replay,
+  `loom erasure-re-verify` and the receipts of `erasure.export` read the spellings when
+  they run, in at most two directory reads; a read that fails stops the step, and
+  `erasure_recovery` runs it again. The entity step and the census find the user's entity
+  rows by the verified emails among the spellings, read once at the saga's start: one
+  directory read of the verified ties and, where it answers an email or the id is itself
+  an address, the reads of the spellings once more.
 - **A person's name on memories other people wrote.** A user erasure writes
   `human:<erased>` where a memory of any writer, in any namespace of the org, names the
   user under any of their spellings (`process:<erased>` where it names a service-account
@@ -1011,16 +1013,16 @@ flowchart TD
   the first 199 characters and `…` of a value of more than 200, and the digest of that
   call's arguments (`_sha256`). Those spellings are the user's id and, where exactly one
   account holds the id as its login handle or a verified email, the login handle of that
-  account, each address the directory ties to the id that no other account holds, and,
-  while the account holds a verified email, each address it holds as a verified alias
-  that no other account holds. The account is read whether it is active or deactivated,
-  and an email it stores unverified is in the list only while it is active and no other
-  person holds the address as a verified alias. Such a row keeps its caller's `user_id`
-  and `subject`, its `memory_key`, every other entry and its cost. One mutation per
-  ledger table rewrites both kinds of row and reads the `args` and the identity columns
-  of every row of the org, and the step's `rows_affected` counts both. The count before
-  the mutation reads them too, so it runs under the DDL statement deadline,
-  `LOOM_CH_TIMEOUT_DDL_S`, and under the read deadline when that is 0.
+  account and, where the id is that handle, each verified email of the account, where no
+  other account holds them, and, while the account holds a verified email, each address
+  it holds as a verified alias that no other account holds. The account is read whether
+  it is active or deactivated, and an email it stores unverified is one of them only
+  where it is such an alias. Such a row keeps its caller's `user_id` and `subject`, its
+  `memory_key`, every other entry and its cost. One mutation per ledger table rewrites
+  both kinds of row and reads the `args` and the identity columns of every row of the
+  org, and the step's `rows_affected` counts both. The count before the mutation reads
+  them too, so it runs under the DDL statement deadline, `LOOM_CH_TIMEOUT_DDL_S`, and
+  under the read deadline when that is 0.
 - **Mentor profiles.** Each server process keeps an agent's
   [mentor](../namespaces-and-sharing.md#the-mentor) profile for at most
   `LOOM_MENTOR_TTL_SECONDS`, built from the deployment's read of the agent

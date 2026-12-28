@@ -7,6 +7,7 @@ are in memory; the leak probe's own reads are `test_leak_probe.py`'s."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -545,8 +546,20 @@ def test_a_probe_the_holds_keep_back_stays_named_and_skips_only_its_source(
         monkeypatch.setattr(legal_holds, "held_documents", unread)
     else:
         monkeypatch.setattr(ops.kh, "handle_knowledge_bulk_delete", refused)
+    # The last commit hands the turn's lease to the upkeep of the mirror's access sets,
+    # run beside the answer, which gives the lease up when it ends.
+    beside: list[Any] = []
+
+    async def upkeep(*_: Any, **__: Any) -> None:
+        assert world.leases
+
+    monkeypatch.setattr(turns.mirror_access_sets, "upkeep", upkeep)
+    monkeypatch.setattr(turns, "create_deferred_task", lambda work, **_: beside.append(work))
     done = ops._done(answer.claim, qualification=_passing(), canary_put=True)
-    assert done.qualification == "stored" and world.leases == {}
+    assert done.qualification == "stored"
+    [work] = beside
+    asyncio.run(work)
+    assert world.leases == {}
     named = {"canary": canary.model_dump()}
     assert world.detail()[conformance.TURN_KEY] == named and uri in library.docs
     # Another source of the worker, whose turn ends after the probe's.

@@ -316,21 +316,27 @@ async def test_the_evidence_reads_inside_the_reach_and_its_retention_window() ->
 async def test_session_writers_read_every_row_of_the_session() -> None:
     ch = Recorder(
         [
-            {"namespace": "ns", "session_id": "t", "writer": "human:a"},
-            {"namespace": "ns~derived", "session_id": "t", "writer": "human:b"},
+            {"namespace": "ns", "session_id": "t", "writer": "human:a", "apart": 0},
+            {"namespace": "ns~derived", "session_id": "t", "writer": "human:b", "apart": 0},
+            {"namespace": "ns~derived", "session_id": "t", "writer": "human:c", "apart": 1},
         ]
     )
-    assert await S.session_writers("o", [], ch=ch) == {} and ch.calls == []
+    assert await S.session_writers("o", [], ch=ch) == S.SessionWriters({}, {})
+    assert ch.calls == []
     got = await S.session_writers("o", [("ns", "t"), ("ns", "s"), ("ns", "t")], ch=ch)
-    # a shadow turn the statement admits counts its writer with the session's
-    assert got == {("ns", "t"): {"human:a", "human:b"}}
+    # a shadow turn the statement admits counts its writer with the session's, and the
+    # writer of an evidence turn there is answered apart
+    assert got.writers == {("ns", "t"): {"human:a", "human:b"}}
+    assert got.apart == {("ns", "t"): {"human:c"}}
     sql, params, _ = ch.calls[0]
     # deleted rows count too: a writer deletes only a session that was all theirs
     assert "tombstoned_at" not in sql and params["pairs"] == _BOTH_NAMES
     assert "FROM loom.conversations" in sql and "FROM loom.memory_evidence" in sql
     assert "FROM loom.conversation_embeddings" in sql
-    # a shadow row counts only where the request's label condition admits it
+    # a recorded shadow row counts only where the request's label condition admits it, and
+    # an evidence turn there, which carries no label, is marked apart
     assert sql.count(f"(NOT {shadow_name_sql()} OR (namespace = {{ls_t0:String}}))") == 2
+    assert sql.count("0 AS apart") == 2 and f"{shadow_name_sql()} AS apart" in sql
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse is not installed")
@@ -356,7 +362,9 @@ async def test_session_writers_against_the_schema() -> None:
         " ('o', 'ns', 't', ''), ('o', 'ns', 'v', 'human:a')",
     )
     asked = [("ns", "t"), ("ns", "u"), ("ns", "v"), ("ns", "w")]
-    got = await S.session_writers("o", asked, ch=ch)
+    found = await S.session_writers("o", asked, ch=ch)
+    assert found.apart == {}
+    got = found.writers
     # a deleted turn, an embedding whose turn expired and an unrecorded kept turn are
     # writers too; another org's are not
     assert got == {
@@ -436,11 +444,11 @@ async def test_session_writers_count_the_shadow_turns_the_reader_reads(
         " ('o', 'ns~derived', 'a', 't', 'm1', 'user', 'model', 'human:x', 9, [])",
     )
     _reads_sets(monkeypatch)
-    hidden = await S.session_writers("o", [("ns", "t")], ch=ch)
+    hidden = (await S.session_writers("o", [("ns", "t")], ch=ch)).writers
     assert hidden == {("ns", "t"): {"human:w"}}
     assert delete_verdict(hidden[("ns", "t")], ("human:w",), admin=False) == "allowed"
     _reads_sets(monkeypatch, 7, 9)
-    read = await S.session_writers("o", [("ns", "t")], ch=ch)
+    read = (await S.session_writers("o", [("ns", "t")], ch=ch)).writers
     assert read == {("ns", "t"): {"human:w", "human:x"}}
 
 
@@ -472,6 +480,53 @@ async def test_a_session_of_another_readers_shadow_turns_alone_has_no_conversati
         ("ns", "conversation"),
         ("ns", "evidence"),
     }
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse is not installed")
+@pytest.mark.parametrize(
+    ("session", "mine", "admin", "verdict"),
+    [
+        ("t", ("human:w",), False, "allowed"),
+        ("t", ("human:x",), False, "part"),
+        ("s", ("human:x",), False, "allowed"),
+        ("s", (), True, "allowed"),
+        ("s", ("human:w",), False, "none"),
+    ],
+)
+async def test_the_evidence_turns_a_capture_stored_apart_count_for_their_writer_and_an_admin(
+    monkeypatch: pytest.MonkeyPatch,
+    session: str,
+    mine: tuple[str, ...],
+    admin: bool,
+    verdict: str,
+) -> None:
+    """Fails when an evidence turn a capture drawn from per-item reads stored in the derived
+    shadow, which carries no label, counts toward who may delete the session for a caller
+    who did not write it, or tells a reader the session holds evidence turns: a caller who
+    wrote every turn they read would be refused for one they cannot read, and a reader of
+    any label set of the shadow would learn that it holds turns another label keeps. Fails
+    too when it counts for nobody: a session of such turns alone, `s`, would be missing for
+    its own writer and for an admin."""
+    ch = LocalCH(
+        ddl("conversations"),
+        ddl_less_vector_codec("conversation_embeddings"),
+        ddl("memory_evidence"),
+        "INSERT INTO loom.conversations (org, namespace, agent, thread_id, msg_id, role,"
+        " content, writer) VALUES ('o', 'ns', 'a', 't', 'm0', 'user', 'opening', 'human:w')",
+        "INSERT INTO loom.memory_evidence (org, namespace, agent, session_id, source_type,"
+        " role, content, writer) VALUES"
+        " ('o', 'ns~derived', 'a', 't', 'message', 'user', 'stored apart', 'human:x'),"
+        " ('o', 'ns~derived', 'a', 's', 'message', 'user', 'stored apart', 'human:x')",
+    )
+    _reads_sets(monkeypatch, 7)
+    found = await S.session_writers("o", [("ns", "t"), ("ns", "s")], ch=ch)
+    assert found.writers == {("ns", "t"): {"human:w"}}
+    assert found.apart == {("ns", "t"): {"human:x"}, ("ns", "s"): {"human:x"}}
+    key = ("ns", session)
+    got = delete_verdict(found.writers.get(key, set()), mine, admin=admin, apart=found.apart[key])
+    assert got == verdict
+    assert await S.session_source("o", ["ns"], "t", ch=ch) == {("ns", "conversation")}
+    assert await S.session_source("o", ["ns"], "s", ch=ch) == set()
 
 
 # Under the Postgres authority, one msg_id of thread `t` held twice in the shadow of `ns`: a

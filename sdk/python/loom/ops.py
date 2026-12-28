@@ -335,6 +335,7 @@ OpName = Literal[
     "knowledge.source.live",
     "knowledge.source.locate",
     "knowledge.source.parse_links",
+    "knowledge.source.presenter_set",
     "knowledge.source.push_configure",
     "knowledge.source.push_confirm",
     "knowledge.source.push_status",
@@ -977,6 +978,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.source.live",
     "knowledge.source.locate",
     "knowledge.source.parse_links",
+    "knowledge.source.presenter_set",
     "knowledge.source.push_configure",
     "knowledge.source.push_confirm",
     "knowledge.source.push_status",
@@ -4685,6 +4687,19 @@ OPS: dict[str, OpSpec] = {
         50,
         False,
         True,
+    ),
+    "knowledge.source.presenter_set": OpSpec(
+        "knowledge.source.presenter_set",
+        "KnowledgeSourcePresenterSetInput",
+        "KnowledgeSourcePresenterSetBody",
+        "KnowledgeSourcePresenterSetOutput",
+        False,
+        "viewer",
+        "experimental",
+        6000,
+        True,
+        False,
+        replays=False,
     ),
     "knowledge.source.push_configure": OpSpec(
         "knowledge.source.push_configure",
@@ -9649,6 +9664,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "derived_from_run": "label_checked",
         "labels": "label_checked",
         "if_record_version": "",
+        "ttl_seconds": "",
         "audience": "audience",
     },
     "memory.set": {
@@ -29252,13 +29268,14 @@ class KnowledgeSearchInput(TypedDict, total=False):
 
 
 class LinkedTo(TypedDict, total=False):
-    "Keep only documents with a link to the item at `address`."
+    "Keep only documents with a link to the item or board at `address`."
 
     address: Required[str]
     namespace: NotRequired[Optional[str]]
     relations: NotRequired[Optional[list[str]]]
     direction: NotRequired[Literal["out", "in", "both"]]
     authority: NotRequired[Literal["strong", "all"]]
+    attributes: NotRequired[Optional[dict[str, Union[str, list[str]]]]]
 
 
 class NotLinked(TypedDict, total=False):
@@ -29583,7 +29600,7 @@ class KnowledgeSourceAddInput(TypedDict, total=False):
     config: NotRequired[Optional[dict[str, Any]]]
     include: NotRequired[Optional[list[str]]]
     credential_mode: NotRequired[Literal["shared", "connected", "crawl"]]
-    access: NotRequired[Optional[Literal["namespace", "mirrored"]]]
+    access: NotRequired[Optional[Literal["namespace", "mirrored", "observed"]]]
     crawl_options: NotRequired[Optional["KnowledgeSourceCrawlOptions"]]
     credential: NotRequired[str]
     mine_decisions: NotRequired[Optional[bool]]
@@ -29660,6 +29677,7 @@ class KnowledgeSourceKindOptions(TypedDict, total=False):
     include_comments: NotRequired[Optional[bool]]
     rolling_days: NotRequired[Optional[int]]
     rolling_rederive: NotRequired[Optional[bool]]
+    terms_attestation: NotRequired[Optional["KnowledgeSourceTermsAttestation"]]
     private_channels: NotRequired[Optional["KnowledgeSourcePrivateAccess"]]
     audience_attested: NotRequired[Optional[bool]]
     private_repositories_attested: NotRequired[Optional[bool]]
@@ -29669,6 +29687,12 @@ class KnowledgeSourceKindOptions(TypedDict, total=False):
     private_teams: NotRequired[Optional["KnowledgeSourcePrivateAccess"]]
     private_teams_attested: NotRequired[Optional[bool]]
     issue_event_fields: NotRequired[Optional[list[str]]]
+
+
+class KnowledgeSourceTermsAttestation(TypedDict, total=False):
+    "The content owner's written permission to keep a Drive source's derived copies with"
+
+    reference: Required[str]
 
 
 class KnowledgeSourcePrivateAccess(TypedDict, total=False):
@@ -30078,7 +30102,7 @@ class KnowledgeSourceAddBody(TypedDict, total=False):
     config: NotRequired[Optional[dict[str, Any]]]
     include: NotRequired[Optional[list[str]]]
     credential_mode: NotRequired[Literal["shared", "connected", "crawl"]]
-    access: NotRequired[Optional[Literal["namespace", "mirrored"]]]
+    access: NotRequired[Optional[Literal["namespace", "mirrored", "observed"]]]
     crawl_options: NotRequired[Optional["KnowledgeSourceCrawlOptions"]]
     credential: NotRequired[str]
     mine_decisions: NotRequired[Optional[bool]]
@@ -30580,6 +30604,8 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     repo: NotRequired[str]
     kind_options: NotRequired[Optional["KnowledgeSourceKindOptions"]]
     author_tag_types: NotRequired[Optional[list[str]]]
+    terms_attested_at: NotRequired[str]
+    removal_purges: NotRequired[bool]
     worker: NotRequired[Optional["KnowledgeSourceWorker"]]
     assignment: NotRequired[Optional["KnowledgeSourceAssignment"]]
     exclusions: NotRequired[list["KnowledgeSourceExclusion"]]
@@ -30660,6 +30686,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     hint_share: NotRequired[Optional[float]]
     absent_held: NotRequired[int]
     copies: NotRequired[int]
+    held_partitions: NotRequired[list["KnowledgeSourceHeldPartition"]]
     silent: NotRequired[bool]
     copies_withheld_at: NotRequired[str]
     copies_delete_at: NotRequired[str]
@@ -30757,6 +30784,15 @@ class KnowledgeSourceSync(TypedDict, total=False):
     containers: NotRequired[list["KnowledgeSourceContainer"]]
     containers_total: NotRequired[int]
     lagging_container: NotRequired[str]
+    revalidated: NotRequired[Optional["KnowledgeSourceRevalidation"]]
+
+
+class KnowledgeSourceHeldPartition(TypedDict, total=False):
+    "A partition of a source assigned to a worker subject whose documents the last full"
+
+    partition: Required[str]
+    absent: Required[int]
+    copies: Required[int]
 
 
 class KnowledgeSourceApiVersionHeld(TypedDict, total=False):
@@ -30906,6 +30942,18 @@ class KnowledgeSourceContainer(TypedDict, total=False):
     failures: NotRequired[int]
     failing_items: NotRequired[int]
     failing_item_ids: NotRequired[list[str]]
+
+
+class KnowledgeSourceRevalidation(TypedDict, total=False):
+    "Where a source's revalidation stands: the pass at the end of each sync turn that"
+
+    rotation_started_at: NotRequired[str]
+    previous_rotation_ended_at: NotRequired[str]
+    last_pass: NotRequired[Literal["", "complete", "partial", "error"]]
+    last_checked: NotRequired[int]
+    last_retired: NotRequired[int]
+    last_moved: NotRequired[int]
+    last_held: NotRequired[int]
 
 
 class KnowledgeSourceDocument(TypedDict, total=False):
@@ -31322,6 +31370,7 @@ class KnowledgeSourceListInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     unresolved: NotRequired[bool]
+    presentable: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -31336,12 +31385,15 @@ class KnowledgeSourceListBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     unresolved: NotRequired[bool]
+    presentable: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class KnowledgeSourceListOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     sources: NotRequired[list["KnowledgeSourceEntry"]]
+    presentable: NotRequired[Optional[list["KnowledgeSourcePresentable"]]]
+    presenter_notice: NotRequired[Optional[str]]
     applied: NotRequired[list["Applied"]]
     copy_counts: NotRequired["KnowledgeSourceCopyCounts"]
     enabled: NotRequired[bool]
@@ -31385,6 +31437,8 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     repo: NotRequired[str]
     kind_options: NotRequired[Optional["KnowledgeSourceKindOptions"]]
     author_tag_types: NotRequired[Optional[list[str]]]
+    terms_attested_at: NotRequired[str]
+    removal_purges: NotRequired[bool]
     worker: NotRequired[Optional["KnowledgeSourceWorker"]]
     excluded: NotRequired[int]
     channels: NotRequired[list["KnowledgeSourceChannel"]]
@@ -31478,6 +31532,17 @@ class UnresolvedGroup(TypedDict, total=False):
     unresolved: Required[int]
     unresolvable: Required[int]
     samples: NotRequired[list[str]]
+
+
+class KnowledgeSourcePresentable(TypedDict, total=False):
+    "An observed source on a collection you read, which you may present to."
+
+    id: Required[str]
+    name: Required[str]
+    kind: Required[str]
+    namespace: Required[str]
+    presenter_state: Required[Literal["presenting", "waiting", "stopped", ""]]
+    notice_version: Required[int]
 
 
 class KnowledgeSourceCopyCounts(TypedDict, total=False):
@@ -31738,6 +31803,37 @@ class KnowledgeSourceParsedLink(TypedDict, total=False):
     kind: NotRequired[str]
     item: NotRequired[dict[str, Any]]
     unreadable: NotRequired[str]
+
+
+class KnowledgeSourcePresenterSetInput(TypedDict, total=False):
+    "Present your own connected account to an observed source, or stop presenting."
+
+    org: Required[str]
+    source_id: Required[str]
+    present: Required[bool]
+    notice_version: NotRequired[Optional[int]]
+    single_presenter_opt_in: NotRequired[bool]
+    opt_in_spaces: NotRequired[list[str]]
+
+
+class KnowledgeSourcePresenterSetBody(TypedDict, total=False):
+    "Present your own connected account to an observed source, or stop presenting."
+
+    org: NotRequired[str]
+    source_id: Required[str]
+    present: Required[bool]
+    notice_version: NotRequired[Optional[int]]
+    single_presenter_opt_in: NotRequired[bool]
+    opt_in_spaces: NotRequired[list[str]]
+
+
+class KnowledgeSourcePresenterSetOutput(TypedDict, total=False):
+    source_id: Required[str]
+    namespace: Required[str]
+    presenter_state: Required[Literal["presenting", "waiting", "stopped", ""]]
+    notice_version: Required[int]
+    consented_at: Required[str]  # date-time as ISO-8601 text
+    changed: Required[bool]
 
 
 class KnowledgeSourcePushConfigureInput(TypedDict, total=False):
@@ -32620,6 +32716,7 @@ class KnowledgeSourceWorkerCounts(TypedDict, total=False):
     over_cap_moved: NotRequired[int]
     over_budget: NotRequired[int]
     absent: NotRequired[int]
+    absent_by_partition: NotRequired[dict[str, int]]
     access_missing: NotRequired[int]
     acl_stale: NotRequired[int]
     withheld_n1: NotRequired[int]
@@ -32807,10 +32904,19 @@ class KnowledgeSourceWorkerCommitOutput(TypedDict, total=False):
     source_id: NotRequired[str]
     retired: NotRequired[int]
     absent_held: NotRequired[int]
+    held_partitions: NotRequired[list["KnowledgeSourceWorkerHeldPartition"]]
     qualification: NotRequired[
         Literal["", "stored", "stored_revision", "other_digest", "not_last_commit"]
     ]
     budget: NotRequired[Optional["KnowledgeSourceWorkerBudget"]]
+
+
+class KnowledgeSourceWorkerHeldPartition(TypedDict, total=False):
+    "A partition of a source whose absent documents are over its share of them."
+
+    partition: Required[str]
+    absent: Required[int]
+    copies: Required[int]
 
 
 class KnowledgeSourceWorkerPutInput(TypedDict, total=False):
@@ -32838,6 +32944,7 @@ class KnowledgeSourceWorkerPutInput(TypedDict, total=False):
     links: NotRequired[list[dict[str, Any]]]
     facets: NotRequired[dict[str, Any]]
     moved_from: NotRequired[str]
+    partition: NotRequired[str]
     payload_kind: NotRequired[Literal["text", "original", "transcript"]]
     upload_id: NotRequired[str]
     filename: NotRequired[str]
@@ -32876,6 +32983,7 @@ class KnowledgeSourceWorkerPutBody(TypedDict, total=False):
     links: NotRequired[list[dict[str, Any]]]
     facets: NotRequired[dict[str, Any]]
     moved_from: NotRequired[str]
+    partition: NotRequired[str]
     payload_kind: NotRequired[Literal["text", "original", "transcript"]]
     upload_id: NotRequired[str]
     filename: NotRequired[str]
@@ -32933,6 +33041,7 @@ class KnowledgeSourceWorkerBatchEntry(TypedDict, total=False):
     links: NotRequired[list[dict[str, Any]]]
     facets: NotRequired[dict[str, Any]]
     moved_from: NotRequired[str]
+    partition: NotRequired[str]
 
 
 class KnowledgeSourceWorkerPutBatchBody(TypedDict, total=False):
@@ -33100,6 +33209,7 @@ class KnowledgeSourceWorkerStoredItem(TypedDict, total=False):
     content_sha256: Required[str]
     searchable: Required[bool]
     access_checked_at: NotRequired[str]
+    partition: NotRequired[str]
 
 
 class KnowledgeSourceWorkerAccountsInput(TypedDict, total=False):
@@ -41445,6 +41555,7 @@ class MemoryRecordWriteInput(TypedDict, total=False):
     fields: Required[dict[str, "RecordFieldInput"]]
     valid_at: NotRequired[Optional[str]]
     valid_to: NotRequired[Optional[str]]
+    ttl_seconds: NotRequired[Optional[int]]
     if_record_version: NotRequired[Optional[str]]
     source_class: NotRequired[Optional[Literal["derived", "external", "imported"]]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
@@ -41472,6 +41583,7 @@ class MemoryRecordWriteBody(TypedDict, total=False):
     fields: Required[dict[str, "RecordFieldInput"]]
     valid_at: NotRequired[Optional[str]]
     valid_to: NotRequired[Optional[str]]
+    ttl_seconds: NotRequired[Optional[int]]
     if_record_version: NotRequired[Optional[str]]
     source_class: NotRequired[Optional[Literal["derived", "external", "imported"]]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
@@ -46625,6 +46737,8 @@ class OpsIncidentSources(TypedDict, total=False):
     notice_waiting_sample: NotRequired[list["OpsNoticeWaiting"]]
     catalogues_held: NotRequired[int]
     catalogues_held_sample: NotRequired[list["OpsHeldCatalogue"]]
+    partitions_held: NotRequired[int]
+    partitions_held_sample: NotRequired[list["OpsHeldPartition"]]
     read: NotRequired[Literal["read", "not_permitted", "unread"]]
 
 
@@ -46656,6 +46770,16 @@ class OpsHeldCatalogue(TypedDict, total=False):
     proposed_rows: Required[int]
     held_since: Required[str]
     status: NotRequired[Literal["catalogue_held"]]
+
+
+class OpsHeldPartition(TypedDict, total=False):
+    "A partition of a worker's source whose absent documents are over its share: they"
+
+    namespace: Required[str]
+    name: Required[str]
+    partition: Required[str]
+    absent: Required[int]
+    copies: Required[int]
 
 
 class OpsObjective(TypedDict, total=False):

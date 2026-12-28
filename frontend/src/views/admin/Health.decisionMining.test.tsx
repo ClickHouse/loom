@@ -174,7 +174,29 @@ describe("Health's decision mining spend section", () => {
     useStore.setState({ whoami: null, identity: null, myNamespaces: null });
   });
 
-  it("?tab=mining_spend opens Is it working scrolled to the section", () => {
+  // Fails when a page load reads the org's ledger for a section nobody opened, or when
+  // opening a section again reads it again.
+  it.each([
+    ["Decision mining spend", "No decision mining spend in the last 7 days."],
+    ["Re-derivation after removals", "No re-derivation spend in the last 7 days."],
+  ])("%s reads the ledger once, when it is opened", async (title, empty) => {
+    as(["ORG_ADMIN"]);
+    render(<Health />);
+    const toggle = screen.getByRole("button", { name: title });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(listCostRollup).not.toHaveBeenCalled();
+    await userEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(await screen.findByText(empty)).toBeVisible();
+    await userEvent.click(toggle);
+    expect(screen.getByText(empty)).not.toBeVisible();
+    await userEvent.click(toggle);
+    expect(screen.getByText(empty)).toBeVisible();
+    expect(listCostRollup).toHaveBeenCalledTimes(1);
+  });
+
+  it("?tab=mining_spend opens Is it working scrolled to the section", async () => {
     as(["ORG_ADMIN"]);
     window.history.replaceState(null, "", "/admin/health?tab=mining_spend");
     const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
@@ -183,6 +205,8 @@ describe("Health's decision mining spend section", () => {
     expect(scrolled.mock.contexts).toEqual([screen.getByRole("region", { name: "Decision mining spend" })]);
     expect(screen.getByText(/A source that spends its daily budget queues the rest for the next day/)).toBeVisible();
     expect(screen.getByText(/uploaded files spend the deployment's daily budget: raise it, or turn off/)).toBeVisible();
+    expect(await screen.findByText("No decision mining spend in the last 7 days.")).toBeVisible();
+    expect(listCostRollup).toHaveBeenCalledTimes(1);
   });
 
   // Fails when the org's spend shows to, or is read for, a role without the org admin claim.
@@ -291,7 +315,7 @@ describe("Health's re-derivation section", () => {
     useStore.setState({ whoami: null, identity: null, myNamespaces: null });
   });
 
-  it("?tab=rederive_spend opens Is it working scrolled to the section", () => {
+  it("?tab=rederive_spend opens Is it working scrolled to the section", async () => {
     as(["ORG_ADMIN"]);
     window.history.replaceState(null, "", "/admin/health?tab=rederive_spend");
     const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
@@ -299,6 +323,8 @@ describe("Health's re-derivation section", () => {
     expect(screen.getByRole("tab", { name: "Is it working" })).toHaveAttribute("aria-selected", "true");
     expect(scrolled.mock.contexts).toEqual([screen.getByRole("region", { name: "Re-derivation after removals" })]);
     expect(screen.getByText(/It is an erasure step, so it runs whatever a source's mining budget says/)).toBeVisible();
+    expect(await screen.findByText("No re-derivation spend in the last 7 days.")).toBeVisible();
+    expect(listCostRollup).toHaveBeenCalledTimes(1);
   });
 
   it.each([["ADMIN"], ["VIEWER"]])("is hidden from %s", async (role) => {

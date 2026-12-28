@@ -480,6 +480,12 @@ operation.
   and its details show the defaults it keeps; the governance pass's WARNING log line names
   any such source whose copies are overdue
   ([rolling Drive sources](#rolling-drive-sources)).
+- A Drive source's terms attestation (`kind_options.terms_attestation` on
+  `knowledge.source.update`, an org admin's own call): in the dashboard, Library →
+  Sources → the source's row menu → **Record terms attestation**, which an org admin sees;
+  `loom knowledge source update --terms-attestation <reference>`, and
+  `--terms-attestation ''` to withdraw it; `loom call knowledge.source.update`. Over MCP
+  it is refused ([rolling Drive sources](#rolling-drive-sources)).
 - A GitHub source of a repository's issues:
   `loom knowledge source add --kind github --item repository:<owner>/<name>`
   with `--app-id <id> --installation-id <n> --app-key-file <file>`, the three App flags
@@ -586,6 +592,10 @@ operation.
   the channels waiting for their notice; `loom worklist --kind channel_proposed` lists
   them too
   ([propose channels by name](../guides/slack-channels.md#propose-channels-by-name)).
+- `knowledge.source.presenter_set` ([reference](../reference/operations/knowledge.md#knowledgesourcepresenter_set)):
+  in the dashboard, Settings → Connected accounts → Present to, after the notice;
+  `loom call knowledge.source.presenter_set` after `loom login`; not over MCP. Only a
+  person's own sign-in session may call it ([observed sources](#observed-sources)).
 - `knowledge.source.set_retention` ([reference](../reference/operations/knowledge.md#knowledgesourceset_retention)):
   in the dashboard, a source's Privacy and retention… → Retention;
   `loom sources retention --name <source> --retention-days 365 --retention-scope all`,
@@ -749,7 +759,10 @@ check, sync and retire. A caller with it gets the verbs: Add a source, Edit item
 Sync now, Rotate credential and Retire. A writer gets them for the sources they added
 from their own connected account, without Rotate credential, and with Manage connection,
 which opens their connected account: reconnecting it retires the sources that use it. A
-namespace admin can also check, sync and retire those. Add a source takes a name, a kind
+namespace admin can also check, sync and retire those. An org admin's row menu of a shared
+Drive source adds Record terms attestation, or Withdraw terms attestation once one is
+recorded, and the source's details say its terms
+([rolling Drive sources](#rolling-drive-sources)). Add a source takes a name, a kind
 and the account: your connected account, where you can use one, a shared credential for
 an admin, or, for an admin, a worker subject's connection, which takes the assignment's
 fields in place of a kind and content
@@ -1206,9 +1219,12 @@ documents freely and sets any metadata on them.
 A name is free for `add` only while no document of an earlier source of that name is
 live, since a new source of the name would take them over. A removed source whose
 documents wait to be removed refuses its name with `SOURCE_DELETE_PENDING` until they
-are gone; one whose documents were kept refuses it with `SOURCE_DOCUMENTS_KEPT` until
-they are removed (`knowledge.source.remove` with `delete_documents=true`, which takes
-the removed source and removes them for good). A removed source with no documents frees its name at once.
+are gone, and so does one whose copies a revocation purge is deleting (a removed rolling
+source's) until the purge is done, live documents left or not, naming when it is due; one
+whose documents were kept refuses it with `SOURCE_DOCUMENTS_KEPT` until they are removed
+(`knowledge.source.remove` with `delete_documents=true`, which takes the removed source
+and removes them for good). Any other removed source with no documents frees its name at
+once.
 
 `update` takes `add_items` and `remove_items`, each also as links (`add_links`,
 `remove_links`), and a new `include`. An added item of the same type and id as a stored
@@ -1959,13 +1975,21 @@ number it held as `absent_held`. The turn still ends `ok` and renews
 applied and not counted in the share. A source of fewer than 20 copies is not held, and
 the setting at 1 holds nothing.
 
+A worker whose reader names each document's partition, such as a region or a container,
+puts it with the document, and the share is then judged per partition: each partition
+of 20 documents or more against its own documents, an email thread once, every other
+document pooled. A partition that vanished from the listing is held while the other
+partitions' losses within their share are retired, and the turn goes on reporting them.
+A source with no partition of 20 documents is judged whole, as above.
+
 `knowledge.source.list` and `inspect` show a held retirement in `sync`:
 
-| Field               | Meaning                                                                                                                       |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `sync.absent_held`  | The number of documents the last full listing no longer named and Loom did not retire.                                        |
-| `sync.copies`       | The number of documents the source held when that count was taken, an email thread once; 0 when nothing is held.              |
-| `sync.last_full_at` | When a full listing last completed. A listing that named no document leaves a held count, which is then older than this time. |
+| Field                  | Meaning                                                                                                                                                                  |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `sync.absent_held`     | The number of documents the last full listing no longer named and Loom did not retire.                                                                                   |
+| `sync.copies`          | The number of documents the source held when that count was taken, an email thread once; 0 when nothing is held.                                                         |
+| `sync.held_partitions` | Each held partition with its absent documents and its documents (`{partition, absent, copies}`, `partition` '' for the pooled documents); empty for a source held whole. |
+| `sync.last_full_at`    | When a full listing last completed. A listing that named no document leaves a held count, which is then older than this time.                                            |
 
 Every full turn whose listing completes, names at least one document and whose worker
 checked which copies it no longer names (`absence_checked` on its last commit) decides
@@ -2381,8 +2405,8 @@ a source's details → Coverage → **Unresolved references**, read when it open
 
 `loom knowledge source list --unresolved` prints the report in words: a line per source,
 then a line per group with its sample addresses beneath, as the server lists them.
-`--json` prints the answer instead. `--unresolved` goes without `--progress` or
-`--unread`.
+`--json` prints the answer instead. `--unresolved` goes without `--progress`, `--unread`
+or `--presentable`.
 
 ```console
 $ loom knowledge source list --namespace eng --unresolved
@@ -3434,8 +3458,10 @@ fetch's documents and their links, a query's or a live call's rows. `--json` pri
   rule and the history policy a direct call of the op passes, and leaves the
   `namespace.restricted_access` audit row a direct call leaves, under the part's op with
   transport `composite`. A part in a namespace the caller cannot read answers
-  `not_found`, as one in a namespace that does not exist; a read scope the op does not
-  keep refuses it `not_permitted`, and a policy rule that denies it `policy`.
+  `not_found`, as one in a namespace that does not exist; a `live` part in a namespace the
+  caller reads and the request's audience does not answers `skipped`/`audience`, as its
+  call sent alone does; a read scope the op does not keep refuses it `not_permitted`, and a
+  policy rule that denies it `policy`.
 - **A part that fails** answers its own status and reason, never a message, and the
   other parts still run. A part bound to one that did not answer is
   `skipped`/`input_unavailable`; one bound to a part that found nothing, or that was
@@ -3875,8 +3901,9 @@ the source never fetches an item it matches. A rule matches by kind:
   It records why (`reason`: `privacy`, the default, `legal`, `quality` or `other`) and who
   asked (`requester`: an email address or a principal, the caller by default, refused
   otherwise with `requester_invalid`); the preview hash binds both, and any other kind
-  refuses them (`field_not_for_kind`). On a mirrored source it deletes the copy in the
-  namespace's mirror; a mirrored source takes no other kind (`rule_kind`). The dashboard
+  refuses them (`field_not_for_kind`). On a mirrored or observed source it deletes the
+  copy in the namespace's mirror; such a source takes no other kind (`rule_kind`), and
+  its rules keep no note and answer no value or preview title. The dashboard
   adds one from the Documents page's **Exclude from its source…**, with the document's
   title as the note, the reason and the requester, and on a Zoom transcript offers a
   `meeting` rule for its series from the dry run's `meeting_id`.
@@ -3904,7 +3931,7 @@ has it. On a Slack source a preview counts the stored channel-days whose every m
 matches in `matches`, and those it would only shorten in `partial`.
 
 Rules apply to Zoom, Drive, Notion, Linear and Slack sources added with a shared
-credential, and a `document` rule to a mirrored source too. `knowledge.source.list` and `inspect` answer every reader
+credential, and a `document` rule to a mirrored or observed source too. `knowledge.source.list` and `inspect` answer every reader
 `rule_counts` and `excluded_items` (items kept out of the store's current listing, by
 rule kind), and a namespace admin `rules` with their values and notes. A rule is deleted
 with the namespace and never by a user erasure, since it is what keeps a person's
@@ -3939,6 +3966,7 @@ states it in `access_rule`, as codes:
 | `source_permission_checked` | At most the readers who meet all three: they read the namespace or collection; the provider's permissions, as the last complete listing read them, admit the person the token reads as (the source's owner, or one of that person's verified emails); and that listing is current. For a source assigned to a worker subject with `access: mirrored`, the permissions are the access list the worker sent with each copy, current while it is younger than the source's `permission_lag_bound_s` ([access lists on worker uploads](../architecture/access-lists.md)). |
 | `owner_only`                | At most the source's owner: a connected `notion` source, or a source worker's registration only its owner reads.                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `current_team_access`       | The source's owner, and each member of the collection who links their own account, through that account: a source worker's `live` registration shared with the team.                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `presenters_listed`         | The readers of the collection who presented their own connected account to an observed source and whose own last complete listing, within the source's bound, held the item ([observed sources](#observed-sources)).                                                                                                                                                                                                                                                                                                                                                  |
 | `unavailable`               | Nobody, for `reason`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `not_stated`                | The answer does not say. It never means nobody: a worker row this build cannot read as a registration, and a source another build wrote, may be served by that build.                                                                                                                                                                                                                                                                                                                                                                                                 |
 
@@ -4028,9 +4056,10 @@ HTTP only, and in the dashboard from the source's Access section; a namespace so
 whose items carry no list, refuses it 422. Turning it off is journalled as a restrictive
 change before it is stored, and a refused record refuses the change. Turning it back on is
 journalled as a widening one after, and a refused record leaves it on and is named in
-`degraded`. It is refused 503 `OVERLOADED` while a live process runs a build that does
-not read it.
-`knowledge.source.inspect` and `knowledge.source.list` answer it as `disclosure`.
+`degraded`. It is refused 503 `OVERLOADED` while a live process runs a build that does not
+read it. `knowledge.source.inspect` and `knowledge.source.list` answer it as `disclosure`,
+and as `off`, with `disclosure_unread` in `degraded`, when the source's controls cannot be
+read.
 
 ### A shared source read per item
 
@@ -4068,6 +4097,66 @@ documents and a new add.
 `loom knowledge source add --access mirrored` against a server that ignores the field
 says the source was not added that way, and prints the command that removes it with its
 documents.
+
+### Observed sources
+
+Some page stores give an account the items it can open but no item's permission list.
+A source added with `access: "observed"` (`loom knowledge source add --access observed`)
+stores one copy of each item in the namespace's mirror, and the readers of each copy are
+the people who presented their own account to the source and whose own complete listing
+held the item: the source answers `presenters_listed`. Only a kind whose release proves
+it lists per person takes it (its contract's `person_listing` word): another kind
+answers 422 `BAD_CONFIG`, `reason: capability_missing`, naming the word and the probe
+that did not pass. Until every Loom process runs the build that stores presenters, the
+add answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s` 30); a dry
+run is answered. It needs sign-in and mirrored sources on: 409 `PRECONDITION_FAILED`
+with `mirrored_sources_off` otherwise, and `mirror_readiness_red`, naming each red
+prerequisite in `red` and the setting in `setting`, while
+[mirror readiness](../architecture/document-sources.md#mirror-readiness) is not green.
+As for a mirrored source, the choice holds for the source's life. This build runs no
+listing pass with a presenter's account, so an observed source takes no sync turn and
+stores no copy: presenting records who presents, and nobody reads anything through it.
+Only its presenters' own accounts list it, never its credential, so `check`, `rotate`,
+`sync_now` and an `update` of its items, file kinds, kind options or config answer 422
+`SOURCE_NOT_SERVED`, whose message names the removal with its documents and the new add
+that change what it reads.
+
+A person presents to an observed source by their own act, in Settings → Connected
+accounts → **Present to**, after reading the notice, which says what Loom reads with
+their account and who reads what it stores. `knowledge.source.list` with
+`presentable: true` answers `presentable`, the active observed sources on every
+collection the caller reads, each with `id`, `name`, `kind`, `namespace`, the caller's
+`presenter_state` (`presenting`, `waiting`, `stopped`, or `''` when they never presented)
+and the current `notice_version`, and `presenter_notice`, the notice's text. A server
+that cannot answer it names `presentable` in `ignored_args`: the dashboard shows no
+**Present to** section, and `loom knowledge source list --presentable` reports the field
+as not applied and exits 1, never listing the namespace's sources. Against a server that
+answers it, the command prints the same rows and the notice.
+
+`knowledge.source.presenter_set {org, source_id, present, notice_version}` records the
+present. Only a person's own sign-in session over HTTP calls it: the dashboard, or
+`loom call` after `loom login`. MCP never offers it, and a bot, a service token, a minted
+token or a call acting for someone else is refused 403, `reason:
+sign_in_session_required`. With `present: true` it needs:
+
+| Condition                                                                                   | Refusal                                                                                 |
+| ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `notice_version`                                                                            | 422 naming `notice_version`                                                             |
+| the version the list names now                                                              | 409 `PRECONDITION_FAILED`, `reason: preview_changed`, with the current `notice_version` |
+| an active observed source on a collection the session and the person's own grants both read | 404 `SOURCE_NOT_FOUND`, as for a source that does not exist                             |
+| their own active connected account of the source's kind                                     | 409 `PRECONDITION_FAILED`, `reason: connection_missing`                                 |
+| fewer presenters than `LOOM_KNOWLEDGE_OBSERVED_PRESENTERS_MAX` (default 10,000)             | 422 `VALIDATION_FAILED`, `reason: limit_reached`, naming the setting                    |
+
+`single_presenter_opt_in` and `opt_in_spaces` say whether an item no other presenter
+can open is stored, read by them alone; by default it is not. A present answers the row's
+`presenter_state`, `notice_version`, `consented_at` and `changed`. With `present: false`
+the call reads no notice and no grant, and no history policy judges it, so a person with
+an old tab, or who lost the collection, can always stop; it answers 404 only when the
+caller never presented, or once the source is removed. A stop takes effect at once: a
+stopped presenter reads none of the source's copies through their presence, and no
+listing uses their account. The audit log records each call with the source, whether it
+presented or stopped, and a present's notice version and opt-ins. Removing the source
+deletes who presented to it.
 
 ### Items a shared source already gives you
 
@@ -5887,7 +5976,8 @@ pass bound is spent ([embedded parts](../architecture/document-sources.md#embedd
 
 A Drive source is rolling: the sync worker derives each copy of a file again before it
 is `rolling_days` days old, its window (28 by default, 2 to 30; a longer window is
-refused with `BAD_CONFIG` naming the 30-day limit). It fetches the file again, converts
+refused with `BAD_CONFIG` naming the 30-day limit, unless a terms attestation lifts it,
+below). It fetches the file again, converts
 and embeds it with no stored vector reused, writes it as a new version and purges the
 versions below it; an audio or video file's transcript is handed to transcription again
 instead ([transcribed audio and video](#transcribed-audio-and-video)).
@@ -5918,6 +6008,42 @@ rolling upgrade a call that sends either option answers 503 `OVERLOADED` until e
 process runs the build that keeps the window, and the clock and the removal start then
 (rules 610 and 616). How the clock works:
 [rolling sources](../architecture/source-governance.md#rolling-sources).
+
+**Terms attestation.** An org admin who holds the content owner's written permission
+records it on a shared Drive source:
+`knowledge.source.update` with `kind_options.terms_attestation: {"reference": "..."}`,
+the permission's reference in at most 500 characters. The source row keeps when it was
+recorded and the SHA-256 of the reference, never its text; the update's audit row is the
+one record of the reference. The attestation lifts the 30-day limit: `rolling_days` may
+then be up to 365, and a source that sets none keeps its copies as any source does (its
+card reads `index`), is no longer rolling and may be mined; its entry answers
+`kind_options.rolling_days` and `rolling_rederive` null. `terms_attested_at` on
+`knowledge.source.list` and `.inspect` says when; `kind_options.terms_attestation` is
+always null in an answer. `{"reference": ""}` withdraws it and brings the limit back; a
+withdrawal from a source whose `rolling_days` is above 30 is refused with `BAD_CONFIG`
+unless the same call sets `rolling_days` to 30 or less. Only a person records one: an
+org admin's own token (`org_admin_required` with `AUTH_INSUFFICIENT` for a namespace
+admin, or for an org admin's token scoped to namespaces) that also administers the
+namespace; over MCP the call is refused with `OP_NOT_ON_MCP`; an `add` that sends it is
+refused with `BAD_CONFIG` (record it once the source is added); and a source of another
+kind refuses the key as unknown. During a rolling upgrade the call answers 503
+`OVERLOADED` until every Loom process reads the attestation, since an older build's card
+keeps the 30-day limit over an attested source (rule 1034).
+
+**Removal and a revoked credential.** Removing a rolling source purges every copy it
+wrote within `LOOM_ROLLING_REVOCATION_PURGE_S` of the removal, its terms keeping none
+once it is removed: the answer's `copies` is `purging`, and `removal_purges` on
+`knowledge.source.list` and `.inspect` says beforehand whether a removal does. A shared
+source whose credential's token exchange the folder store refuses starts a clock
+(`sync.revoked_since`); a second refused turn 10 minutes later, or a quarter of
+`LOOM_ROLLING_REVOCATION_PURGE_S` when that is less, ends `credential_revoked` and queues
+the same purge, once per clock, from the first refusal. A token that opens again clears
+the clock. A listing's or a file's refusal is an item's access and starts no clock. Each
+purge files one `knowledge.source.copies_purged` audit row, with cause `source_removed`
+or `credential_revoked`
+([revocation of a rolling source](../architecture/source-governance.md#revocation-of-a-rolling-source)).
+A regression suite cannot pin a rolling source's document (`pin_rolling`,
+[regression suites](regression-suites.md)).
 
 ### Source failures and the worker's health
 
@@ -6987,9 +7113,13 @@ and removes only its own links: two sources of a namespace that select one board
 their own items, and neither's listing, deselection or removal removes the other's.
 
 A read of a board item serves its link with the board as a node of kind `board` and state
-`unresolved`, since no item is stored at the board's address. The link carries its item's
-labels ([derived rows](../architecture/labels.md#derived-rows)): a relabelled item's link
-is written again at the board's next listing, and an item that is a shadow or carries a
+`unresolved`, since no item is stored at the board's address. A search's `linked_to`
+takes the board's address, `member_of` and its `attributes`, so it keeps the board's
+items in one column or with one field's value ([link filters](#link-filters)):
+`{"status": "Blockers"}`, or `{"field.<id>": "3"}` for a field by its id as
+`knowledge.source.inspect` names it. The link carries its item's labels
+([derived rows](../architecture/labels.md#derived-rows)): a relabelled item's link is
+written again at the board's next listing, and an item that is a shadow or carries a
 label or removals gets no link until every process runs the build that copies them. A
 board selected since the last turn is listed only once the turn has stored its state, so
 its deselection always finds the links to remove. A board pass that fails keeps what the
@@ -7597,11 +7727,13 @@ sets the documents leg's `coverage.legs[].tier` to `cold` instead.
 [The search's read of the index](../architecture/clickhouse.md#a-search-through-the-index)
 has the statements and the rule for when an index is read.
 
-A scan ranks the copy rows of every namespace but a derived shadow and reads the chunk
-row of each hit. When the copy's nearest rows are of chunks the search no longer
-reads, such as those of an erasure stopped before it deleted their copy rows, the scan
-ranks the copy once more, 16 times as deep; a page still short then is served short,
-with `knowledge: copy_page_short` in `degraded`.
+A scan ranks the copy rows of its namespaces and reads the chunk row of each hit. A
+readable derived shadow is read beside them, from the copy by the label sets the caller
+holds there once its copy is filled, by a scan of its chunks before. When the copy's
+nearest rows are of chunks the search no longer reads, such as those of an erasure
+stopped before it deleted their copy rows, the scan ranks the copy once more, 16 times
+as deep; a page still short then is served short, with `knowledge: copy_page_short` in
+`degraded`.
 
 ### Searching named live sources
 
@@ -7952,13 +8084,24 @@ loom call knowledge.search query="rollback" \
 ```
 
 - `linked_to` keeps the documents a link reaches from the item at `address`, as a search
-  hit or a graph node names it. `namespace` names the namespace that holds the item
-  (`@me`: your personal collection), the one the search addresses when unset; an item
-  you cannot read reaches nothing, as one with no links. `direction` is read from the
-  item's side: `out` the links from it, `in` the links to it, `both` the default.
-  `relations` takes 1 to 16 names, as `links` on `knowledge.get` does; unset follows
-  every relation. The item's `namespace` widens the links `linked_to` reads, never those
-  `not_linked` counts.
+  hit or a graph node names it, or from a [board](#boards) at its address. `namespace`
+  names the namespace that holds the item (`@me`: your personal collection), the one the
+  search addresses when unset; an item you cannot read reaches nothing, as one with no
+  links. `direction` is read from the item's side: `out` the links from it, `in` the
+  links to it, `both` the default. `relations` takes 1 to 16 names, as `links` on
+  `knowledge.get` does; unset follows every relation. The item's `namespace` widens the
+  links `linked_to` reads, never those `not_linked` counts.
+- `linked_to.attributes` keeps only the links whose attributes, as a links read serves
+  them on each edge, hold every value it names: a text matches the attribute's text
+  exactly, and a list of up to 100 texts matches any one. It needs `relations`, and each
+  name must be an attribute one of them declares, such as `status` or a `field.<id>` of
+  `member_of`; another answers 422 `attribute_unknown`, and more than
+  `knowledge_relation_attributes_max` (16) names answer `limit_exceeded`, each with
+  `field` `linked_to.attributes`, before any link is read. A value of a
+  [field class](../architecture/sharing.md#field-classes) your access does not include
+  reads `masked` on the edge, and matches only as `masked`, so a filter never confirms
+  a value you are not shown; when the classes cannot be read the search answers 503
+  `field_classes_unavailable`.
 - `not_linked` leaves out each document that holds a link of `relations` in
   `direction`, both required, `direction` read from the document's side. The first
   example keeps the closed issues no change fixes: a fix is a `fixes` link to the issue.
@@ -7975,13 +8118,23 @@ an alias of a document's address counts for the document, and one at the address
 read. `linked_to` keeps live documents, each as the copy its link resolves to; an entity
 end, a deleted item and an address that names no stored document keep nothing.
 
+The open issues in the Blockers column of board 7 of `acme`, listed newest first:
+
+```bash
+loom call search.query query="" tags:='["state:open"]' \
+  linked_to:='{"address": "github://acme/projects/7", "relations": ["member_of"], "attributes": {"status": "Blockers"}}'
+```
+
 Each filter reads within bounds and, past a bound, refuses rather than filter part of
 what it names:
 
 - **Links of the item.** `linked_to` reads at most `knowledge_links_traverse_max_nodes`
-  (2,500) links of its item; an item with more answers 422 `VALIDATION_FAILED`,
-  `reason` `limit_exceeded`, with `field` `linked_to`, the `setting` and its `limit`.
-  Name relations or a direction, or ask a platform admin to raise the setting.
+  (2,500) links of its item or board, counted before `attributes` are matched; one with
+  more answers 422 `VALIDATION_FAILED`, `reason` `limit_exceeded`, with `field`
+  `linked_to`, the `setting` and its `limit`. Name relations or a direction, or ask a
+  platform admin to raise the setting. A board's items link to it by `member_of`, all
+  toward the board, so neither narrows them: for a board with more items the refusal
+  names the board and the setting alone, which a platform admin may raise to 20,000.
 - **Documents holding a link.** `not_linked` reads its candidates, the documents of the
   namespaces searched and the mirrored copies of the sources registered there that a
   search shows you, that pass the search's sources, kinds, tags, `uri_prefix` and dates,
@@ -8012,7 +8165,8 @@ filtered search records no [knowledge gap](#knowledge-gaps). A cursor holds to t
 filters it was cut for. Until every live replica reads the link tables, `linked_to`
 keeps no document and `not_linked` leaves none out. A server a release behind names the
 fields in `ignored_args` and searches unfiltered, and the SDKs raise their not-applied
-error ([how the filters read](../architecture/links.md#filters)).
+error ([how the filters read](../architecture/links.md#filters)); one that does not
+know `linked_to.attributes` refuses it with 422 as an unknown key.
 
 ### Copies, seen hits and one hit per document
 

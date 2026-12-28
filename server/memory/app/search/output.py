@@ -749,17 +749,18 @@ async def _parked_slice(
             stale = [
                 gone or not hit._reviewed for hit, gone in zip(window_hits, stale, strict=True)
             ]
-        # A parked page flags its rows as they are now and keeps their order.
-        await flag_upstream(input, [h for h in refreshed if h is not None], move=False)
-        current = await attach_search_guidance(
+        servable = [
+            h
+            for h, stale_hit, withheld_hit in zip(
+                refreshed, stale, definitions_withheld, strict=True
+            )
+            if h is not None and not stale_hit and not withheld_hit
+        ]
+        # A parked page reads the upstream notes and guidance of the rows it can serve, as
+        # they are now.
+        current = await _guided(
             input,
-            [
-                h
-                for h, stale_hit, withheld_hit in zip(
-                    refreshed, stale, definitions_withheld, strict=True
-                )
-                if h is not None and not stale_hit and not withheld_hit
-            ],
+            servable,
             parked=True,
             same_parked_scope=same_scope,
             reviewed_only=reviewed_only,
@@ -881,6 +882,35 @@ async def flag_upstream(
             h._code_settled = True
 
 
+async def _guided(
+    input: MemorySearchInput,
+    hits: list[_MemorySearchHit],
+    *,
+    parked: bool = False,
+    same_parked_scope: bool = False,
+    reviewed_only: bool = False,
+    replacing_name: bool = False,
+) -> list[_MemorySearchHit]:
+    """`attach_search_guidance` over `hits`, with `flag_upstream` running beside the
+    guidance's reads until the guidance awaits it before its per-row loop. The read is
+    cancelled when the guidance fails or the pass is cancelled. A parked page's flagged rows
+    keep their place (`move=False`)."""
+    upstream = asyncio.create_task(flag_upstream(input, hits, move=not parked))
+    try:
+        return await attach_search_guidance(
+            input,
+            hits,
+            parked=parked,
+            same_parked_scope=same_parked_scope,
+            reviewed_only=reviewed_only,
+            replacing_name=replacing_name,
+            upstream=upstream,
+        )
+    finally:
+        upstream.cancel()
+        await asyncio.gather(upstream, return_exceptions=True)
+
+
 def mark_not_current(hits: list[_MemorySearchHit], caller: settled_first.Caller | None) -> None:
     """Mark each refuted or set-aside row, and each that `caller` ranks lower
     (`settled_first.mark`), to move below current rows of equal relevance, as a row whose
@@ -933,8 +963,7 @@ async def _current_hits(
     replacing_name: bool = False,
 ) -> list[_MemorySearchHit]:
     input = ctx.input
-    await flag_upstream(input, hits, move=True)
-    checked = await attach_search_guidance(input, hits, replacing_name=replacing_name)
+    checked = await _guided(input, hits, replacing_name=replacing_name)
     checked, demoted = settled_first.demote_names(input, checked)
     if demoted:
         ctx.demoted_names.update(demoted)

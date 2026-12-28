@@ -154,10 +154,19 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    writes `worker:structured-profile`); other workers with no auth context write an empty
    actor.
    `source_class` is set by the server (`memory/domain/provenance.py`), and the body may
-   only request a downgrade. A `memory.pin` that restates the live value keeps, for each
-   of the row's source trace, class and resource id its request does not name, what the
-   version it is served holds (`_stored_source`): the trace as a new version of the row
-   carries it (`delete_marks.carried_trace`), and the class as stored.
+   only request a downgrade. A `memory.pin` that restates the live value, as it was
+   written or as a read serves it (`_restating_pin`), keeps each of the trace, the class
+   and the resource id its request does not change, as the version it is served holds
+   them (`_stored_source`): the trace as a new version of the row carries it
+   (`delete_marks.carried_trace`), and the class as stored. A trace or a resource id sent
+   back as that version holds it is kept, not named: a caller that pins a row it read
+   sends both back. Reinforce restates a belief; it is not evidence of a new origin. A
+   class the request names, or another trace, decides the class as on any write. The pin
+   keeps the version's `grounding` and `evidence` (`_stored_support`) when it names no
+   other trace and no other resource id; a pin that names one sets neither, and any other
+   revision resets them. For the rest of the write a value sent as a read serves it is a
+   changed value: a `read_only` lock refuses it, the reinforcement count restarts, and
+   the tags and `evidence_class` are the request's.
 8. **Non-embedded rows stop here.** A type in `NON_SEARCHABLE_TYPES` (`episodic`,
    `profile`) or a `high`-sensitivity row gets one insert and no embedding row
    (`server/memory/domain/memory_types.py`, `is_embedded`). No embedding row means no search leg sees
@@ -654,6 +663,61 @@ down.
 | `update` (0.95 to 0.98, or `manual_review`), `contradiction`     | 0.95 or more | flag both rows `conflicted` for review           |
 | `elaboration`, `restatement`, `related`, `unrelated`             | 0.90 or more | clear a flag between the pair                    |
 
+The table gives the first decision. Two [value checks](../features/memory/conflicts-and-refusal.md#the-conflict-resolver)
+can change it. A contradiction can still go to review when the judge
+disagrees on the entity or the attribute. The confidence must reach both
+the flag and clear thresholds. The rule for separate anonymous sessions
+still applies.
+
+- When the judge agrees on the entity, a change to one value can qualify
+  if the words up to the last word match.
+- Opposite decisions about the same named subject can qualify even when
+  the judge disagrees on both. The remaining words must agree, including
+  any later sentence. For example, “The plan was approved. Notify Finance.”
+  and “The plan was denied. Notify Finance.” qualify when the keys do not
+  distinguish the decisions. “Approved for import” and “denied import”
+  also refer to the same object.
+
+The write checks for an explicit change that leaves an identical current statement.
+This pair needs no conflict flag even below the duplicate threshold. The check
+does not relax the threshold for a duplicate or remove another disputed peer.
+A statement such as “The budget went from 1000 to 1700” gives the current
+amount. Without a subject that identifies a quantity, the first number
+can matter just as much. A workshop that went from 1000 to 1700 has a different
+start from one that went from 1100 to 1700. A train that moved from 14 Street
+to 34 Street keeps both stops. A distance unit does not settle this question.
+A road closure can have two kilometre markers. Two trails can rise to the same
+elevation from different starting points. A return to the original value
+still depends on the starting value. If two records give different starting
+amounts and both describe the same rollback, a proposed clear leaves the pair
+open for review. A previous decision about a report also
+matters when the current sentence only says it is ready.
+
+The resolver then reads the current statements. A change that restates the same
+current value, or a count compared with a duration, cancels a flag or retirement
+before it is written. A proposed clear leaves an existing dispute open if the
+values still disagree. When a change names the other value as the one it replaced,
+a proposed clear at the flag threshold can instead open a dispute for a person.
+Neither value check can retire a memory.
+
+The resolver takes both key locks in name order before it reads the current
+versions and the exception. **Allow both** holds the target key from settlement
+through the exception write. On ClickHouse the resolver renews
+the existing write lease. On Postgres the key lock still covers one commit.
+A separate review lease keeps other resolvers out between commits. An exception
+write that fails leaves the active rows available for another comparison.
+For two sessions of the same key, **Allow both** keeps the links and returns
+both rows to active status. If a third memory puts both back in conflict,
+the resolver checks their version histories. Active links in both directions
+within the current assertions preserve the decision about that pair. A
+change to either claim starts a new comparison.
+
+The resolver selects peers using the current memory type. If a change to the
+scope invalidates the selection, it tries again even when the search found no
+peers. Before retiring a memory, the resolver and bulk acceptance check both
+versions through the write. A date correction on either side can reverse the
+order without changing the text.
+
 The three thresholds are `LOOM_MEMORY_CONFLICT_RESOLVER_RETIRE_CONFIDENCE` (0.98),
 `LOOM_MEMORY_CONFLICT_RESOLVER_FLAG_CONFIDENCE` (0.95) and
 `LOOM_MEMORY_CONFLICT_RESOLVER_CLEAR_CONFIDENCE` (0.90), in that order (the settings
@@ -708,6 +772,12 @@ actions, verdicts and confidences, never the text.
 
 **Invariants.**
 
+- The resolver selects peers after it clears obsolete links. If the target
+  changes between selection and the prompt, the resolver leaves it for another pass.
+  A flag or clear checks the versions of both records in one write. A change to
+  the scope or the type can leave the text unchanged. A new version during the
+  comparison gets a fresh turn within the attempt limit. A review that settled
+  the pair leaves it settled.
 - Both rows are re-read read-your-writes before any action, and acted on only while both
   are live, unexpired, with `valid_to` open, and still hold the content judged; the queued
   row is held to the same rule before its call. A row revised meanwhile is left to its new
@@ -4450,8 +4520,9 @@ both tables (`server/memory/app/webhook_boot.py`).
   (`server/memory/app/provenance.py` `writer_actor`, `server/memory/domain/provenance.py`
   `source_class_for`). A request may only
   downgrade to `derived`, `external` or `imported`. A `memory.pin` that restates the
-  live value and names no class keeps the class the row stores. One write path sets an
-  actor that is not the caller's: a worker subject's upload inside a proved turn on an
+  live value and names no class and no other trace keeps the class the row stores:
+  Reinforce restates a belief; it is not evidence of a new origin. One write path sets
+  an actor that is not the caller's: a worker subject's upload inside a proved turn on an
   assigned source ([who a copy names](document-sources.md#a-worker-subjects-turn)).
 - A worker with no auth context writes as its pipeline actor (`pipeline_actor` in
   `server/memory/domain/provenance.py`). `worker:<name>` is a kind no token maps to:

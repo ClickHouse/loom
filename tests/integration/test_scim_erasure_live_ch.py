@@ -183,7 +183,13 @@ async def test_real_erasure_rewrite_rechecks_a_native_child_after_account_count_
     expected_keys = sorted(
         key
         for subject in (owner, parent.token_id)
-        for key in (subject, revocation.CUTOFF_PREFIX + subject, revocation.SCIM_PREFIX + subject)
+        for key in (
+            subject,
+            revocation.SCIM_PREFIX + subject,
+            revocation.in_org_key(org, subject),
+            revocation.CUTOFF_PREFIX + subject,
+            revocation.CUTOFF_PREFIX + revocation.in_org_key(org, subject),
+        )
     )
     assert revocation_reads == [({"keys": expected_keys}, [])]
     name = "erasure-child-" + people.run

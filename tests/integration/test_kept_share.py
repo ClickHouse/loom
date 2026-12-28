@@ -117,6 +117,7 @@ async def _lower_writer(ws: Writes) -> None:
 
 async def _value(ws: Writes, who: str) -> str | None:
     body = {"namespace": ENG, "agent": AGENT, "memory_key": "close", "user_id": "x"}
+    body["include_per_item"] = True  # another writer's row too
     got = await ws.w.ok(who, "memory.get", body)
     return str(got["value"]) if got["found"] else None
 
@@ -233,15 +234,18 @@ async def test_a_share_past_its_width_is_refused_and_stores_nothing(
 async def test_a_share_from_a_token_that_cannot_write_the_target_is_refused(
     writes: Writes,  # noqa: F811
 ) -> None:
-    """x's viewer token reads the kept row and cannot write `eng`: the share is refused 403,
-    names no item and stores nothing; r's is answered as for a missing row."""
+    """x's viewer token reads the kept row and cannot write `eng`: the op's role refuses the
+    share before any row is read, so it names no item, stores nothing and answers x as it
+    answers r, who may not read the row."""
     memory_id = await _kept(writes, beside=True)
     before = await _sides(writes)
     r = await _share(writes, memory_id, who="x")
-    assert (r.status_code, detail(r)["reason"]) == (403, "writer_required"), r.text
+    refused = detail(r)
+    assert (r.status_code, refused["code"]) == (403, "AUTH_INSUFFICIENT"), r.text
+    assert refused["message"].startswith("role WRITER required"), r.text
     assert writes.w.item_p.source_uri not in r.text
     r = await _share(writes, memory_id, who="r")
-    assert r.status_code == 200 and r.json()["updated"] is False, r.text
+    assert (r.status_code, detail(r)) == (403, refused), r.text
     assert await _sides(writes) == before
 
 

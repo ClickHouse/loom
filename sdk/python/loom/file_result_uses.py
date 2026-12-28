@@ -8,7 +8,14 @@ from collections.abc import Callable, Iterator, Mapping
 from functools import cache
 from typing import TYPE_CHECKING, NamedTuple
 
-from loom import file_keyed_records
+from loom import (
+    file_call_defaults,
+    file_encoded_fields,
+    file_flow_roles,
+    file_keyed_records,
+    file_stream_sizes,
+    file_version_aliases,
+)
 from loom.file_intent import paired_locations, simple_report
 from loom.file_lookups import _body
 from loom.file_selection import _EXCLUSION, _OTHER_INTENT, _OTHER_OWNER, _ordered_anchors
@@ -112,14 +119,37 @@ def _encoding(report: str, receiver: str, terms: _Terms) -> Encoding | None:
     return Encoding(frozenset(terms(text)), initials, codec, frozenset(terms(objects)))
 
 
-def request(query: str, terms: _Terms) -> Request | Encoding | file_keyed_records.Request | None:
+_Flow = (
+    Request
+    | Encoding
+    | file_keyed_records.Request
+    | file_flow_roles.Request
+    | file_encoded_fields.Field
+    | file_version_aliases.Request
+)
+Evidence = (
+    file_version_aliases.Aliases
+    | Use
+    | file_keyed_records.Records
+    | file_flow_roles.Use
+    | file_encoded_fields.Field
+)
+
+
+def request(query: str, terms: _Terms) -> _Flow | None:
     pair = paired_locations(query)
     if not pair or _OTHER_INTENT.search(query) or _OTHER_OWNER.search(query):
         return None
+    if versions := file_version_aliases.request(query, pair):
+        return None if _SCOPE.search(pair.report) else versions
     if keyed := file_keyed_records.request(query, pair):
         return None if _SCOPE.search(keyed.query) else keyed
     if _ordered_anchors(query):
         return None
+    if field := file_encoded_fields.request(pair):
+        return field
+    if flow := file_flow_roles.request(query, pair):
+        return flow
     if _ORDER.fullmatch(pair.first) and (decode := _DECODE.fullmatch(pair.second)):
         return _encoding(pair.report, decode[1], terms)
     if (
@@ -146,10 +176,16 @@ def request(query: str, terms: _Terms) -> Request | Encoding | file_keyed_record
     return Request(frozenset(terms(pair.report)), producer, use)
 
 
-def candidate(
-    link: Link, req: Request | Encoding | file_keyed_records.Request, terms: _Terms
-) -> bool:
-    if isinstance(req, file_keyed_records.Request):
+def candidate(link: Link, req: _Flow, terms: _Terms) -> bool:
+    if isinstance(
+        req,
+        (
+            file_keyed_records.Request,
+            file_flow_roles.Request,
+            file_encoded_fields.Field,
+            file_version_aliases.Request,
+        ),
+    ):
         return req.candidate(link)
     return (
         link.kind == "calls"
@@ -546,13 +582,20 @@ class ResultIndex:
         self._terms = terms
         # Several callers can share one helper or module.
         self._bindings = cache(_bindings)
+        self._defaults = cache(file_call_defaults.policy)
         self._returns = cache(_returning)
         self._generator = cache(_generator)
         self._formats = cache(_formats)
         self._fields = cache(file_keyed_records.fields)
+        self._references = cache(file_version_aliases.referenced_members)
+        self._versions: dict[ast.FunctionDef, file_version_aliases.Table | None] = {}
         self._replacements = cache(file_keyed_records.replacements)
+        self._conversion = cache(file_encoded_fields.producer)
+        self._encoder = cache(file_encoded_fields.consumer)
         self._zeros = cache(_zeros)
         self._scope = cache(_scope)
+        self._package_names = cache(file_flow_roles.package_names)
+        self._frame = cache(file_flow_roles.frame)
         self._functions: dict[_Declaration, _Function] = {}
 
     def record(
@@ -562,7 +605,114 @@ class ResultIndex:
         if row.qualified == row.path[:-3].replace("/", ".") + "::" + parent + node.name:
             self._functions[row] = node, owner, tree
 
-    def use(self, link: Link) -> Use | file_keyed_records.Records | None:
+    def default(self, link: Link) -> file_call_defaults.Default | None:
+        # The use must be a direct assignment in the indexed caller. A
+        # separate local function in another block need not invalidate it.
+        src = self._functions.get(link.caller)
+        dst = self._functions.get(link.target)
+        if not src or not dst or dst[1] or not (policy := self._defaults(dst[0])):
+            return None
+        fn, cls, _ = src
+        if (
+            link.target.path[:-3] + "/__init__.py" in self._sources
+            or any(getattr(decl, "type_params", ()) for decl in (cls, fn, dst[0]))
+            or self._generator(dst[0])
+            or self._catalog._owners[link.caller.name].count(link.caller) != 1
+            or not self._bound(link, src, dst)
+        ):
+            return None
+        if not policy.parameter:
+            names = self._bindings(dst[2])
+            if (
+                names["os"] != 1
+                or names["bool"]
+                or self._scope(dst[2]).redirected.intersection(("os", "bool"))
+                or not any(
+                    isinstance(step, ast.Import)
+                    and any(a.name == "os" and not a.asname for a in step.names)
+                    for step in dst[2].body
+                )
+            ):
+                return None
+        return file_call_defaults.consumption(link, fn, policy, self._bindings(fn))
+
+    def _measures(
+        self,
+        helper: ast.FunctionDef,
+        target: ast.Module,
+        tree: ast.Module,
+        owner: str,
+        method: str,
+        module: str,
+    ) -> bool:
+        # The class body can redirect the method or mangle the import.
+        if method in self._scope(tree).redirected or any(
+            map(file_keyed_records.private, (method, module, helper.name))
+        ):
+            return False
+        # Either file can replace shared dependencies through an alias.
+        replaced = {attr for scope in (target, tree) for _, attr in self._replacements(scope)}
+        if not replaced.isdisjoint((owner, method, module, helper.name)):
+            return False
+        return file_stream_sizes.producer(
+            helper,
+            target,
+            self._bindings(target),
+            self._scope(target).redirected,
+            self._bindings(helper),
+            replaced,
+        )
+
+    def _field_scope(self, fn: ast.FunctionDef, tree: ast.Module) -> file_encoded_fields.Scope:
+        return file_encoded_fields.Scope(
+            tree, fn, self._bindings(tree), self._bindings(fn), self._scope(tree).redirected
+        )
+
+    def _shadowed(self, link: Link, module: str) -> bool:
+        package = link.target.path.rpartition("/")[0] + "/__init__.py"
+        return not {module, "*", "__getattr__"}.isdisjoint(
+            self._package_names(self._sources.get(package, ""))
+        )
+
+    def _aliases(
+        self, link: Link, caller: _Function, target: _Function
+    ) -> file_version_aliases.Aliases | None:
+        fn, _, tree = caller
+        helper, _, source = target
+        module = file_flow_roles.module_import(tree, link, self._sources)
+        if not module:
+            return None
+        # Several modules can export the same generator. Only a direct,
+        # unshadowed import establishes which one supplies these values.
+        if self._shadowed(link, module):
+            return None
+        if not file_version_aliases.forwarded(fn, module, helper.name):
+            return None
+        for decl in (link.caller, link.target):
+            if sum(d.path == decl.path for d in self._catalog._owners[decl.name]) != 1:
+                return None
+        if not self._bound(link, caller, target, module):
+            return None
+        if helper not in self._versions:
+            self._versions[helper] = file_version_aliases.table(
+                helper, source, self._bindings(source), self._scope(source).redirected
+            )
+        table = self._versions[helper]
+        if (
+            not table
+            or table.name in self._references(tree)
+            or table.name in self._references(source)
+        ):
+            return None
+        if any(
+            name in (helper.name, table.constructor)
+            for scope in (tree, source)
+            for _, name in self._replacements(scope)
+        ):
+            return None
+        return table.aliases
+
+    def use(self, link: Link) -> Evidence | None:
         caller = self._functions.get(link.caller)
         target = self._functions.get(link.target)
         if (
@@ -570,15 +720,57 @@ class ResultIndex:
             or not target
             or target[1]
             or link.target.path[:-3] + "/__init__.py" in self._sources
-            or len(self._catalog._owners[link.target.name]) != 1
         ):
             return None
         fn, cls, tree = caller
         if any(getattr(decl, "type_params", ()) for decl in (cls, fn, target[0])):
             return None
+        if not cls and file_version_aliases.candidate(fn.name, target[0].name):
+            if aliases := self._aliases(link, caller, target):
+                return aliases
+        if len(self._catalog._owners[link.target.name]) != 1:
+            return None
         owner = cls.name if cls else ""
-        use: Use | file_keyed_records.Records | None
-        if fn.decorator_list:
+        use: Evidence | None
+        module = ""
+        if (
+            file_encoded_fields.Field.candidate(link)
+            and _one_argument(target[0])
+            and (field := self._conversion(target[0]))
+            and (encoder := self._encoder(fn, field))
+            and encoder.helper == link.target.name
+        ):
+            if fn.decorator_list and not cls:
+                return None
+            if cls and (
+                cls.decorator_list
+                or cls.keywords
+                or fn.decorator_list
+                and self._bindings(cls)["staticmethod"]
+            ):
+                return None
+            # An instance field such as self.path does not replace os.path.
+            # Keep writes through module aliases and nested attributes.
+            replaced = {
+                attr
+                for scope in (tree, target[2])
+                for receiver, attr in self._replacements(scope)
+                if receiver != "self" or self._bindings(scope)["self"]
+            }
+            if (
+                not replaced.isdisjoint((owner, fn.name))
+                or fn.name in self._scope(tree).redirected
+                or not file_encoded_fields.dependencies(
+                    field,
+                    encoder,
+                    self._field_scope(fn, tree),
+                    self._field_scope(target[0], target[2]),
+                    replaced,
+                )
+            ):
+                return None
+            use = field
+        elif fn.decorator_list:
             if (
                 not cls
                 or cls.decorator_list
@@ -620,21 +812,58 @@ class ResultIndex:
                     owner,
                     lambda: self._formats(target[0], target[2], self._zeros),
                 )
+            if (
+                not use
+                and cls
+                and file_flow_roles.candidate(fn, target[0], link)
+                and self._frame(target[0])
+            ):
+                module = file_flow_roles.module_import(tree, link, self._sources)
+                if module and self._shadowed(link, module):
+                    return None
+                use = file_flow_roles.inspect_call(
+                    fn,
+                    cls,
+                    target[0],
+                    module,
+                    tree,
+                    self._bindings(tree),
+                    self._scope(tree).redirected,
+                    self._bindings(fn),
+                    self._frame(fn),
+                    measures=lambda: self._measures(
+                        target[0], target[2], tree, cls.name, fn.name, module
+                    ),
+                    builtin_len=not self._bindings(target[2])["len"]
+                    and "len" not in self._scope(target[2]).redirected,
+                )
+                # An explicit replacement can use an alias for the class or module.
+                if use and any(
+                    attr == fn.name or (module and attr == link.target.name)
+                    for _, attr in self._replacements(tree)
+                ):
+                    return None
         if (
             not use
             or self._generator(fn)
             or self._generator(target[0])
-            or not _direct_import(tree, link, self._sources)
+            or not self._bound(link, caller, target, module)
         ):
             return None
+        return use
+
+    def _bound(self, link: Link, caller: _Function, target: _Function, module: str = "") -> bool:
+        fn, cls, tree = caller
+        if not (module or _direct_import(tree, link, self._sources)):
+            return False
         for scope, name in (
-            (tree, link.target.name),
+            (tree, module or link.target.name),
             (target[2], link.target.name),
             (tree, cls.name if cls else fn.name),
         ):
             writes = self._bindings(scope)
             if writes["*"] or writes[name] != 1 or name in self._scope(scope).redirected:
-                return None
+                return False
         if cls and self._bindings(cls)[fn.name] != 1:
-            return None
-        return use
+            return False
+        return True

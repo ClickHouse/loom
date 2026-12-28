@@ -911,7 +911,7 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
         cited = label_part(f"{layer}/{entry.memory_key}")
         # A pinned or recent row is decided, and neither is refuted nor set aside (the stack
         # leaves both out): only an event, an upstream change, its scope or an unconfirmed
-        # meeting or chat decision labels it.
+        # discussion decision labels it.
         event = getattr(entry, "event", None)
         label = served_label.line_label(
             "",

@@ -7,9 +7,8 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { type LabelView, type OutcomeAnswer, shareKept } from "../api/labels";
 import { humanizeError } from "../lib/errorWords";
 import { keptRowLine, SHARE_KEPT, shareCountLine } from "../lib/labelWords";
-import { Skeleton } from "./Skeleton";
 import { toast } from "./Toast";
-import { Alert } from "./ui";
+import { Alert, Loading } from "./ui";
 import { BusyButton } from "./ui/BusyButton";
 import { Modal, ModalFooter } from "./ui/Modal";
 
@@ -114,7 +113,7 @@ function ShareKeptDialog({
     >
       <div className="space-y-4">
         {error !== null && <Alert role="alert" state="danger" text={humanizeError(error, { read: count === null })} />}
-        {count === null && error === null && <Skeleton className="h-8 w-full" />}
+        {count === null && error === null && <Loading layout="inline" label="Loading reader count" />}
         {count !== null && <p className="m-0 text-sm">{shareCountLine(count, namespace)}</p>}
       </div>
       <ModalFooter>

@@ -833,6 +833,13 @@ bot's writes from them. For a bot:
   with a role on each label namespace too, and on the working namespace itself. Under a
   delegation the person must also approve every namespace of the default label in the
   consent; the working namespace itself needs no approval.
+- With its own token under an audience, as a scheduled run that answers a group sends, the
+  bot reads that working namespace at its own role there, at most writer, though the
+  audience holds no grant on it. Its rows are served when the audience reads every
+  namespace of its default label, and a labelled row when the audience also reads every
+  namespace of the row's label; otherwise the namespace is counted in the coverage's
+  `withheld.labelled_namespace` and serves nothing
+  ([labels](../architecture/labels.md#a-bots-own-reads-for-an-audience)).
 - While the record cannot be stored, a bot that can write gets 503 `BACKEND_UNAVAILABLE`
   with reason `run_label_unavailable` on each read, a write's dry run (`dry_run=true`)
   included, and nothing the read found. Retry after `Retry-After`; `loom doctor` names the

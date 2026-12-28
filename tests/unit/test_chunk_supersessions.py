@@ -44,6 +44,7 @@ def test_liveness_is_decided_in_one_place() -> None:
         "server/knowledge/domain/live_chunks.py",
         "server/knowledge/store/vector_index.py",
         "server/knowledge/store/vector_copy.py",
+        "server/core/vectors/index/copy_fill.py",
         "server/core/vectors/index/domain.py",
         "server/knowledge/store/past_time.py",
         "server/knowledge/domain/chunk_terms.py",

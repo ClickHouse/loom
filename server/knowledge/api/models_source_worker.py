@@ -26,6 +26,7 @@ from pydantic import (
     StringConstraints,
     model_validator,
 )
+from pydantic.config import JsonDict
 
 from server.core import gcra
 from server.core.input_bounds import ClosedModel
@@ -46,6 +47,7 @@ from server.knowledge.domain.source_worker_observations import (
     MAX_TAGS,
     MAX_TITLE_CHARS,
     MIME_TYPES,
+    PARTITIONS_MAX,
 )
 from server.knowledge.domain.source_worker_schedule import (
     CURSOR_HOLD_PASSES,
@@ -98,6 +100,28 @@ def _reader_key(key: str) -> str:
 
 
 _ReaderKey = Annotated[str, AfterValidator(_reader_key)]
+
+PARTITION_MAX_CHARS = 128  # not a setting: the put and commit ops' wire contract
+_CONTROL_CHARS = r"\x00-\x1f\x7f"
+_CONTROL = re.compile(f"[{_CONTROL_CHARS}]")
+# What `_partition` checks, as the put's JSON Schema names it.
+_PARTITION_SCHEMA: JsonDict = {
+    "maxLength": PARTITION_MAX_CHARS,
+    "pattern": f"^[^{_CONTROL_CHARS}]*$",
+}
+
+
+def _partition(partition: str) -> str:
+    # Checked here, as `_reader_key` is, so the JSON Schema of a map keyed by partition
+    # stays a map.
+    if len(partition) > PARTITION_MAX_CHARS or _CONTROL.search(partition):
+        raise ValueError(
+            f"a partition is at most {PARTITION_MAX_CHARS} characters, none a control character"
+        )
+    return partition
+
+
+_Partition = Annotated[str, AfterValidator(_partition)]
 _ReaderLeaf = (
     bool | Annotated[int, Field(ge=0, le=10_000_000)] | Annotated[str, Field(max_length=200)]
 )
@@ -427,7 +451,9 @@ class KnowledgeSourceWorkerClaimOutput(BaseModel):
     # and composes it. `email_thread_put`: a put takes an email thread's record and composes
     # it, refusing a thread from a mailbox the source's guard does not admit.
     # `person_listing`: a commit's `qualification` may name the word, its proven result
-    # with `enumeration_complete`.
+    # with `enumeration_complete`. `partitions`: a put and a put_batch entry take
+    # `partition` and store it, a stored copy answers it, a commit takes
+    # `counts.absent_by_partition`, and the absent share is judged per partition.
     server_features: list[str] = Field(default_factory=list, max_length=32)
     # With `claimed` and `budget_want_rps`: the turn's share of its source's upstream budget.
     budget: KnowledgeSourceWorkerBudget | None = _share()
@@ -469,6 +495,14 @@ class KnowledgeSourceWorkerCounts(BaseModel):
         description="Copies the turn's complete listing no longer names, all of them: the "
         "total its `absent` observations add up to over the turn's commits; 0 until the "
         "listing completed.",
+    )
+    absent_by_partition: dict[_Partition, Annotated[int, Field(ge=0)]] = Field(
+        default_factory=dict,
+        max_length=PARTITIONS_MAX,
+        fail_fast=True,
+        description=f"The `absent` count by the partition of each absent copy, at most "
+        f"{PARTITIONS_MAX} partitions; a copy of no partition, or of one left out, counts in "
+        "`absent` alone.",
     )
     access_missing: int = Field(
         default=0,
@@ -837,11 +871,15 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
     larger) is over the deployment's `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` of a source
     of 20 documents or more, the commit's `absent` observations retire nothing, the commit
     is recorded and the answer's `absent_held` is that total, until
-    `knowledge.source.sync_now` with `accept_absent` accepts the loss for one turn.
-    Legal holds that cannot be read, or a hold placed since its read, keep a reported
-    copy and refuse the commit with 503 HOLDS_UNREADABLE, and no checkpoint is stored,
-    except on a last commit with `error: access_revoked`, which retires every copy of
-    the source and is recorded while the holds are unread."""
+    `knowledge.source.sync_now` with `accept_absent` accepts the loss for one turn. The
+    share is judged per partition the copies were put with: each partition of 20
+    documents or more on its own, every other document pooled, a copy's partition read
+    from the copy and never from the commit. A partition over its share holds its
+    observations and is named in `held_partitions`, while the other partitions' are
+    retired. Legal holds that cannot be read, or a hold placed since its read, keep a
+    reported copy and refuse the commit with 503 HOLDS_UNREADABLE, and no checkpoint is
+    stored, except on a last commit with `error: access_revoked`, which retires every copy
+    of the source and is recorded while the holds are unread."""
 
     model_config = _PRIVATE
 
@@ -1017,6 +1055,18 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
     rate_limit_answers: list[KnowledgeSourceWorkerRateLimitAnswer] = _rate_limit_answers()
 
 
+class KnowledgeSourceWorkerHeldPartition(BaseModel):
+    """A partition of a source whose absent documents are over its share of them."""
+
+    # The partition's name, as puts sent it; '' for the pooled documents: those put with
+    # no partition, or with one of fewer than 20 documents or past the 256 largest.
+    partition: str
+    # The partition's absent total.
+    absent: int
+    # The documents, an email thread once, the partition held when its share was measured.
+    copies: int
+
+
 class KnowledgeSourceWorkerCommitOutput(BaseModel):
     # `ok`: recorded, or already recorded by an earlier commit of the turn.
     status: str
@@ -1028,10 +1078,16 @@ class KnowledgeSourceWorkerCommitOutput(BaseModel):
     # accepted observations the source held a copy of, and with `access_revoked` the
     # copies retired before the answer.
     retired: int = 0
-    # The turn's absent total while its `absent` observations are held, over the share
-    # of the source's documents, an email thread once, one turn may retire: none of them
-    # was retired, and the turn sends no further one. 0 when none is held.
+    # The absent total the turn holds, over the share of the documents, an email thread
+    # once, one turn may retire (the source's, or with partitions the held partitions'):
+    # none of those observations was retired, and the turn sends no further one of them.
+    # 0 when none is held.
     absent_held: int = 0
+    # The partitions whose absences are held, by name; empty when none is, and for a
+    # source of no partition of 20 documents or more, which `absent_held` names whole.
+    held_partitions: list[KnowledgeSourceWorkerHeldPartition] = Field(
+        default_factory=list, max_length=PARTITIONS_MAX + 1
+    )
     # For a commit that carried `qualification`: `stored`; `stored_revision` on a turn that
     # qualified a revision of the spec, stored beside the assigned spec's report;
     # `other_digest` when the report judged another spec than the turn's, which is not
@@ -1093,6 +1149,8 @@ class KnowledgeSourceWorkerStoredItem(BaseModel):
     # When the copy's access list was read upstream, ISO 8601; '' for a copy stored
     # without one.
     access_checked_at: str = ""
+    # The partition the copy was put with; '' for none.
+    partition: str = ""
 
 
 class KnowledgeSourceWorkerStoredOutput(BaseModel):
@@ -1234,6 +1292,12 @@ class KnowledgeSourceWorkerDocument(BaseModel):
         "('' for none): while the source holds a copy there, the source's first-run window "
         "does not keep the document out.",
     )
+    partition: _Partition = Field(
+        "",
+        description="The partition the document belongs to, a container or region the "
+        "upstream names; the absent share is judged per partition. '' for none.",
+        json_schema_extra=_PARTITION_SCHEMA,
+    )
 
 
 # The thread records' media types as one pattern. re.escape writes `-` as `\-`, which a
@@ -1263,12 +1327,13 @@ class KnowledgeSourceWorkerPutInput(KnowledgeSourceWorkerDocument, _TurnCall):
     store, is not stored and answers `access_missing` with its `reason`; at the same
     revision, text and tags, a changed list, or one older than half the turn's
     `permission_lag_bound_s`, rewrites the document row alone and answers `unchanged`. On
-    a namespace source `access` is refused as invalid input. A turn whose `qualify` names
-    `revision` puts the access probe alone: any other document is refused as invalid
-    input with `reason` `revision_turn`. The well-formed `links` and `facets` are kept
-    with the copy, and the answer counts the others (`links_invalid`, `facets_invalid`)
-    and what the copy's derive did not store (`links_invalid`, `links_refused`,
-    `links_capped`, `facets_dropped`).
+    a namespace source `access` is refused as invalid input. At the same revision and
+    text, another `partition` rewrites the document row alone and answers `unchanged`. A
+    turn whose `qualify` names `revision` puts the access probe alone: any other document
+    is refused as invalid input with `reason` `revision_turn`. The well-formed `links`
+    and `facets` are kept with the copy, and the answer counts the others
+    (`links_invalid`, `facets_invalid`) and what the copy's derive did not store
+    (`links_invalid`, `links_refused`, `links_capped`, `facets_dropped`).
 
     Once the claim's `server_features` lists `originals`, a put may carry a file instead
     of text (`payload_kind` `original`), uploaded first with POST /v1/knowledge.upload
@@ -1539,15 +1604,15 @@ class KnowledgeSourceWorkerPutBatchInput(_TurnCall):
     batches; and a dependency's code (the extractor, the embedder or a store) with
     `retry_after_s`) and, but for `BATCH_SPLIT`, the class of that failure in `category`
     and `retryable`, and `not_attempted` for every entry after it, which nothing wrote. A
-    copy that holds the entry's text under another revision, or a list due a refresh, is
-    written whole and answers `stored`, where a put rewrites its row alone and answers
-    `unchanged`; an issue or email thread's copy is written as its put writes it. A
-    document type whose stored copy holds the same bytes, revision and title answers
-    `unchanged` and is not extracted. Send each call with an Idempotency-Key
-    (`_idempotency_key` over MCP) that names this batch of this turn: a call sent again
-    with its key answers what the first answered and writes nothing. 409 CLAIM_LOST when
-    the claim is not current before any entry is answered, and for any caller but the
-    source's worker subject."""
+    copy that holds the entry's text under another revision or `partition`, or a list due
+    a refresh, is written whole and answers `stored`, where a put rewrites its row alone
+    and answers `unchanged`; an issue or email thread's copy is written as its put writes
+    it. A document type whose stored copy holds the same bytes, revision, partition and
+    title answers `unchanged` and is not extracted. Send each call with an
+    Idempotency-Key (`_idempotency_key` over MCP) that names this batch of this turn: a
+    call sent again with its key answers what the first answered and writes nothing. 409
+    CLAIM_LOST when the claim is not current before any entry is answered, and for any
+    caller but the source's worker subject."""
 
     model_config = _PRIVATE
 

@@ -20,6 +20,7 @@ from typing import Any
 from server.core.datetimes import as_aware_utc
 from server.knowledge.domain import source_worker_held as holds
 from server.knowledge.domain.mcp_worker_source import copied_at
+from server.knowledge.domain.source_worker_observations import PARTITIONS_MAX
 from server.knowledge.domain.sources import (
     CUT_ABSENCE_CHECK,
     CUT_RATE_LIMITED,
@@ -171,6 +172,53 @@ def _number(value: Any) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
+def _bounded(value: Any) -> dict[str, Any]:
+    """A map of the sync state keyed by partition group; {} for one that is no object or
+    holds more groups than a commit writes."""
+    if not isinstance(value, dict) or len(value) > PARTITIONS_MAX + 1:
+        return {}
+    return {k: v for k, v in value.items() if isinstance(k, str)}
+
+
+def group_counts(value: Any) -> dict[str, int]:
+    """A count by partition group as the sync state keeps it (`absent_groups`,
+    `absent_seen_by`); a count that is no whole number of 0 or more is left out."""
+    return {
+        k: v
+        for k, v in _bounded(value).items()
+        if isinstance(v, int) and not isinstance(v, bool) and v >= 0
+    }
+
+
+def held_partitions(value: Any) -> dict[str, tuple[int, int]]:
+    """The held groups as the sync state keeps them (`held_partitions`, each group's
+    `{absent, copies}`), as (absent, copies); an entry of another shape is left out."""
+    held: dict[str, tuple[int, int]] = {}
+    for group, entry in _bounded(value).items():
+        if isinstance(entry, dict):
+            absent, copies = _number(entry.get("absent")), _number(entry.get("copies"))
+            if absent > 0 and copies > 0:
+                held[group] = (absent, copies)
+    return held
+
+
+def held_shown(detail: dict[str, Any]) -> dict[str, tuple[int, int]]:
+    """The partition groups a source's sync state shows as held: those the share guard
+    holds while it holds a retirement (`absent_held`)."""
+    if _number(detail.get("absent_held")) <= 0:
+        return {}
+    return held_partitions(detail.get("held_partitions"))
+
+
+def held_records(held: dict[str, tuple[int, int]]) -> list[dict[str, Any]]:
+    """The held groups `held` ((absent, copies) by group) as the answers name them,
+    {partition, absent, copies} by partition name."""
+    return [
+        {"partition": group, "absent": absent, "copies": copies}
+        for group, (absent, copies) in sorted(held.items())
+    ]
+
+
 def parsed_time(value: object) -> datetime | None:
     """A time a sync state stores, as ISO 8601 text, in aware UTC; None for an empty or
     unreadable value, or one that is no text."""
@@ -238,6 +286,16 @@ class TurnState:
     # held, 0 when it was applied; and the copies that share was measured against.
     absent_held: int = 0
     copies: int = 0
+    # The copies of each partition group that turn measured, the `absent` observations
+    # of each group its commits carried, and those of a copy the partition read found
+    # none of, counted in no group; {} and 0 for counts stored for another turn
+    # (`absent_turn`, `absent_groups_turn`).
+    absent_groups: dict[str, int] = field(default_factory=dict)
+    absent_seen_by: dict[str, int] = field(default_factory=dict)
+    absent_unfound: int = 0
+    # The partition groups whose absences the last turn that measured its share holds,
+    # as (absent, copies); {} when none is.
+    held_partitions: dict[str, tuple[int, int]] = field(default_factory=dict)
 
 
 def turn_state(detail: dict[str, Any]) -> TurnState:
@@ -245,6 +303,12 @@ def turn_state(detail: dict[str, Any]) -> TurnState:
     requested_at = _text(detail.get("requested_at"))
     turn = _text(detail.get("turn"))
     turn_ended_at = _text(detail.get("turn_ended_at"))
+    # Whether the share guard's counts are of the turn that wrote last, and its partition
+    # groups too: a commit of a build without partitions writes the counts alone and
+    # leaves the groups as it read them, another turn's when it answered the turn's first
+    # `absent` commit and this turn's when it answered a later one.
+    this_turn = detail.get("absent_turn") == turn
+    groups = this_turn and detail.get("absent_groups_turn") == turn
     return TurnState(
         requested_at=requested_at,
         request_full=detail.get("full") is True,
@@ -269,9 +333,13 @@ def turn_state(detail: dict[str, Any]) -> TurnState:
         decided_version=_number(detail.get("decided_version")),
         counts={k: _number(v) for k, v in counts.items()} if isinstance(counts, dict) else {},
         retired=_number(detail.get("retired")),
-        absent_seen=_number(detail.get("absent_seen")) if detail.get("absent_turn") == turn else 0,
+        absent_seen=_number(detail.get("absent_seen")) if this_turn else 0,
         absent_held=_number(detail.get("absent_held")),
         copies=_number(detail.get("copies")),
+        absent_groups=group_counts(detail.get("absent_groups")) if groups else {},
+        absent_seen_by=group_counts(detail.get("absent_seen_by")) if groups else {},
+        absent_unfound=_number(detail.get("absent_unfound")) if groups else 0,
+        held_partitions=held_partitions(detail.get("held_partitions")),
     )
 
 
@@ -754,14 +822,14 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
     (`gap_seconds`) and when its next turn is due ('' while a person must act), when its
     copies were last retired for their age, when a full listing last and first completed, the
     retirement the share guard holds with the copies it was measured against (both 0
-    when none is held), the turn's counts and the copies it retired as the sync block
-    names them, why its failed documents failed, the counts its reader last reported, the
-    elements the HTML conversion of the turn's documents left out, whether a changed
-    profile is still to be rewritten, what the turn's field profile did (None for
-    nothing), the links and facet values of its uploads not kept or not stored, and with
-    `upstream_disabled` what an admin of the upstream does. A worker that puts originals
-    also reports the originals its turn handed to transcription (`pending_transcription`,
-    None for none) and the objects it handled by media type."""
+    when none is held) and the partitions it holds, the turn's counts and the copies it
+    retired as the sync block names them, why its failed documents failed, the counts its
+    reader last reported, the elements the HTML conversion of the turn's documents left
+    out, whether a changed profile is still to be rewritten, what the turn's field profile
+    did (None for nothing), the links and facet values of its uploads not kept or not
+    stored, and with `upstream_disabled` what an admin of the upstream does. A worker that
+    puts originals also reports the originals its turn handed to transcription
+    (`pending_transcription`, None for none) and the objects it handled by media type."""
     state = turn_state(detail)
     counts = state.counts
     refused = {k: counts[k] for k in _REFUSED_COUNTS if counts.get(k)}
@@ -779,6 +847,7 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
         FIRST_FULL_KEY: _text(detail.get(FIRST_FULL_KEY)),
         "absent_held": state.absent_held,
         "copies": state.copies if state.absent_held else 0,
+        "held_partitions": held_records(held_shown(detail)),
         "next_due_at": ""
         if waiting
         else due_at(state, version=version, interval=interval, now=now)
@@ -1210,6 +1279,10 @@ __all__ = [
     "fields_read",
     "full",
     "gap_seconds",
+    "group_counts",
+    "held_partitions",
+    "held_records",
+    "held_shown",
     "identities_claimed",
     "identities_due_at",
     "identities_ended",

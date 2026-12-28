@@ -55,14 +55,14 @@ def _checked(monkeypatch: pytest.MonkeyPatch) -> None:
     """From here on the reader's check runs: set 1's item is admitted, set 2's refused."""
     sets = {1: (ADMITTED,), 2: (REFUSED,)}
 
-    async def item_sets(org: str, ids: Any) -> dict[int, tuple[ItemRef, ...]]:
-        return {i: sets.get(i, ()) for i in ids}
+    async def whole_item_sets(org: str, ids: Any) -> dict[int, tuple[ItemRef, ...]]:
+        return {i: sets[i] for i in ids if i in sets}
 
     async def items_admitted(org: str, items: Any) -> frozenset[ItemRef]:
         return frozenset(i for i in items if i == ADMITTED)
 
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
-    monkeypatch.setattr(per_item.namespace_labels, "item_sets", item_sets)
+    monkeypatch.setattr(per_item.labels, "whole_item_sets", whole_item_sets)
     monkeypatch.setattr(per_item.namespace_labels, "items_admitted", items_admitted)
 
 

@@ -929,7 +929,7 @@ def test_listing_budget_chars_over_four():
     # one: "what did we decide last week" selects decisions by when they were said. `since`
     # names the offset a bare date lacks, which both fields refuse, and `until` refers to
     # it. The coding listing, at its end-state ceiling, leaves them out.
-    # The sentence that has an agent present an unconfirmed meeting or chat decision as a
+    # The sentence that has an agent present an unconfirmed discussion decision as a
     # lead and name where the person confirms it ends `loom_search` and
     # `loom_context_pack` (59 tokens each). Every listing here has both, except the
     # atomic one, which has `loom_search` but not `loom_context_pack`. No person stands
@@ -1047,7 +1047,11 @@ def test_listing_budget_chars_over_four():
     # `per_item_outcome` on run.complete (57 tokens): a final response or summary drawn
     # from restricted items is kept in the writer's own scope or stored for the items'
     # readers.
-    assert _tok({"tools": _listing("atomic", False)}) <= 6_421
+    # `on_overflow`, `compact_summary` and `ttl_seconds` on working_memory.append (56
+    # tokens): an append that would overflow its block archives the block's oldest prefix
+    # in place of failing, with a summary line for the archive and how long it stays
+    # fetchable.
+    assert _tok({"tools": _listing("atomic", False)}) <= 6_476
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.

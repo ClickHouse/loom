@@ -36,7 +36,7 @@ from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import BackendUnavailableError, caller_text
 from server.core.listed_names import quoted_scope
-from server.core.naming import is_mirror_name, is_reserved_name, shadow_of
+from server.core.naming import is_mirror_name, is_reserved_name, shadow_of, shadow_targets
 from server.core.principals import personal_name
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import methods, pg_state
@@ -275,88 +275,73 @@ async def folded_spellings(org: str, user_id: str) -> list[str]:
     spelling, the census, a replay and the export's receipts select a row by, and what the
     first boot's task copy leaves a task out by (`names_the_users`); the entity step keys
     the verified emails among them (`_verified_person_hashes`). The user id, and each
-    spelling the directory ties to it (`_tied_spellings`) that names no other account
-    (`_named_alone`). The id alone where the directory ties nothing to it, from at most
-    one registry read, and nothing for an empty id, with no read. A spelling left out is
-    selected by an erasure requested under that spelling. Read at each call: nothing is
-    kept between steps. A failed directory read raises: the step fails closed and the
-    saga retries it."""
+    spelling the directory ties to it (`_tied_spellings`) that the user's account alone
+    holds (`_held_alone`): its login handle, where no other account holds it as a
+    verified email, and each verified email of it that no other account holds, never an
+    email it stores unverified. The id alone where no account or more than one holds it.
+    Where the directory ties nothing to the id, the id alone from at most one registry
+    read, and nothing for an empty id, with no read. A spelling left out is selected by an
+    erasure requested under that spelling. Read at each call: nothing is kept between
+    steps. A failed directory read raises: the step fails closed and the saga retries it."""
     tied = await _tied_spellings(org, user_id)
     if len(tied) < 2:  # the id alone, or nothing for an empty id
         return tied
-    return await _named_alone(org, user_id.lower(), tied)
+    return sorted((await _held_alone(org, user_id.lower(), tied))[1])
 
 
-async def _named_alone(org: str, uid: str, tied: Sequence[str]) -> list[str]:
-    """Those of `tied`, the spellings the directory ties to the user id `uid` (both
-    lower-cased), that name no other account. The user's account is the one account that
-    holds the id as its login handle, in any state, or as its verified email
-    (`alias_rows.holders_of`); where no account holds the id, the one active account that
-    stores it as its email. Of that account: its login handle, where no other account
-    holds it as a verified email, and each tied address that it alone holds or that no
-    account holds, less an address no account holds that another person holds as a
-    verified alias (`alias_rows.verified_pairs`). The id alone where two accounts hold the
-    id, where none holds it and two store it, or where the id is itself such an alias
-    address. One decision read of the holders on the head of the memory authority, and one
-    of the alias rows only where a kept address has no holder, both past another replica's
-    write; a failed read raises."""
-    ch = _default_client()
-    holders = await alias_rows.holders_of(org, tied, ch)
-    # With no holder of the id, each tied row stores it as its email and adds its handle.
-    mine = holders.get(uid) or {s for s in tied if s != uid}
+async def _held_alone(org: str, uid: str, candidates: Collection[str]) -> tuple[set[str], set[str]]:
+    """The user's account and, of `candidates` (lower-cased, the user id `uid` among
+    them), the spellings that account alone holds: the one rule of both lists of a user
+    erasure. An account holds its login handle, in any state, and its verified email
+    (`alias_rows.holders_of`), not an email it stores unverified. The user's account is
+    the one account that holds the id, and the spellings are those whose holders are that
+    account and no other. No account and the id alone where no account holds the id or
+    more than one does. One decision read of the holders on the head of the memory
+    authority, past another replica's write; a failed read raises."""
+    holders = await alias_rows.holders_of(org, candidates, _default_client())
+    mine = holders.get(uid, set())
     if len(mine) != 1:
-        return [uid]
-    names = {s for s in tied if holders.get(s, set()) <= mine}
-    proved = await alias_rows.verified_pairs(org, (), names - holders.keys(), ch)
-    others = {address for person, address in proved if person not in mine}
-    return [uid] if uid in others else sorted(names - others)
+        return set(), {uid}
+    return mine, {s for s in candidates if holders.get(s) == mine}
 
 
 async def naming_spellings(org: str, user_id: str, spellings: Sequence[str]) -> list[str]:
     """The spellings that name the user and nobody else, lower-cased: what an entry another
     caller typed is matched by. The user id alone, unless exactly one account of the org
-    holds it as its login handle or its verified email (`alias_rows.holders_of`): that
-    account is the user's, in any state. Then also each of `spellings`
-    (`folded_spellings`), and the handle and each verified email of a deactivated account,
-    to which the directory ties nothing (`aliases.verified_tie`), that no other account
-    holds: the handle, and an address the directory ties to the user alone. Of the
-    verified aliases (`alias_rows.verified_pairs`), the user's own that key them in any
-    state of their account (`alias_rows.admitted`) add their address, and another
-    person's at an address no account holds takes it out, with no read of that person's
-    account: an email the user's account stores unverified names the person who proved
-    it. A spelling another account holds, or two accounts do, is left out: it names that
-    account, or nobody alone. The alias rows are still stored when the ledger step asks,
-    which runs ahead of the steps that delete them (`USER_STEPS`). Decision reads,
-    uncached and past another replica's write; a failed read raises: the step fails
-    closed and the saga retries it."""
+    holds it as its login handle or its verified email: that account is the user's, in
+    any state. Then also each of `spellings` (`folded_spellings`), and the handle and each
+    verified email of a deactivated account, to which the directory ties nothing
+    (`aliases.verified_tie`), that the user's account alone holds (`_held_alone`), and
+    the address of each verified alias of the user's own (`alias_rows.verified_pairs`)
+    that keys them in any state of their account (`alias_rows.admitted`). A spelling
+    another account holds, two accounts do or none does is left out, unless it is the id
+    or such an alias: it names that account, or nobody alone. The alias rows are still
+    stored when the ledger step asks, which runs ahead of the steps that delete them
+    (`USER_STEPS`). Decision reads, uncached and past another replica's write; a failed
+    read raises: the step fails closed and the saga retries it."""
     uid = user_id.lower()
     ch = _default_client()
     tied, _ = await aliases.verified_tie(
         org, user_id, ch=ch, with_aliases=False, include_inactive=True
     )
-    candidates = sorted({uid, *spellings, *(s.lower() for s in tied)})
-    holders = await alias_rows.holders_of(org, candidates, ch)
-    mine = holders.get(uid, set())
-    if len(mine) != 1:
+    mine, names = await _held_alone(org, uid, {uid, *spellings, *(s.lower() for s in tied)})
+    if not mine:
         return [uid]
-    names = {s for s in candidates if holders.get(s, set()) <= mine}
     with own_write_reads(), decision_reads():
-        verified = await alias_rows.verified_pairs(org, mine, names - {uid}, ch)
-        held = [pair for pair in verified if pair[0] in mine]
-        admitted = await alias_rows.admitted(org, held, ch, include_inactive=True)
-    own = {address for _, address in admitted}
-    others = {a for person, a in verified if person not in mine and a not in holders}
-    return sorted((names - others) | own)
+        own = await alias_rows.verified_pairs(org, mine, ch)
+        admitted = await alias_rows.admitted(org, own, ch, include_inactive=True)
+    return sorted(names | {address for _, address in admitted})
 
 
 async def names_the_users(org: str, user_ids: Sequence[str]) -> Callable[[Mapping[str, Any]], bool]:
     """Whether a reminder or question task names one of the users under one of their
     spellings (`folded_spellings`), the list their erasure's `pg_tasks.delete` selects by:
     what the first boot's task copy leaves out for them. Read from the heads of the
-    registry, the links and the aliases, whose copies run before the task copy: a read of
-    the links' or the aliases' head not copied yet raises `mode_steps.StepOpen`, the tie
-    read of the registry head has no guard, so the caller requires that copy passed, and a
-    failed read raises. With no user, no directory read and no task matches."""
+    registry and the links, whose copies and the aliases' run before the task copy: the
+    holders read raises `mode_steps.StepOpen` until the links' and the aliases' copies
+    have passed, the tie read of the registry head has no guard, so the caller requires
+    that copy passed, and a failed read raises. With no user, no directory read and no
+    task matches."""
     spellings = sorted({s for user_id in user_ids for s in await folded_spellings(org, user_id)})
     return pg_steps.names_the_user(spellings)
 
@@ -483,6 +468,12 @@ async def _step_delete_decision_strata_by_user(org: str, user_id: str) -> int:
     return await ledger_steps.delete_decision_strata_by_user(
         org, await folded_spellings(org, user_id)
     )
+
+
+async def _step_delete_presenters_by_user(org: str, user_id: str) -> int:
+    """The user's presenter rows on the org's observed sources, under any of the user's
+    spellings: a source lists no item for them after it."""
+    return await ledger_steps.delete_presenters_by_user(org, await folded_spellings(org, user_id))
 
 
 async def _step_delete_run_reads_by_user(org: str, user_id: str) -> int:
@@ -1972,13 +1963,17 @@ async def _forget_centroids(org: str, namespaces: Sequence[str]) -> None:
 
 async def wait_out_copy_fill(org: str, namespaces: Sequence[str] | None, sleep: _Sleep) -> None:
     """Wait until no batch or training of the copy back-fill of a build of the previous
-    release, which may still serve beside this one, in these namespaces, or in any of the
-    org for None, can still write: a batch that read a chunk row before `chunks.supersede`
-    ended would write its copy row back after the delete, and a training that sampled it
-    would write centroids the erasure did not see. The back-fill records each one's start
-    on the namespace's `copy/documents` row first."""
-    wait_s = await memory_steps.fill_wait_seconds(memory_steps.COPY_FILL, org, namespaces)
-    if wait_s > 0:
+    release, which may still serve beside this one, and no statement of the fill or
+    re-stamp of a derived shadow's copy (`shadow_copy`), in these namespaces, or in any of
+    the org for None, can still write: a batch or statement that read a chunk row before
+    `chunks.supersede` ended would write its copy row back after the delete, and a
+    training that sampled it would write centroids the erasure did not see. The back-fill
+    records each one's start on the namespace's `copy/documents` row first, and a shadow's
+    fill on its target's row of it."""
+    targets = None if namespaces is None else sorted(shadow_targets(namespaces).values())
+    copy_s = await memory_steps.fill_wait_seconds(memory_steps.COPY_FILL, org, namespaces)
+    shadow_s = await memory_steps.fill_wait_seconds(memory_steps.SHADOW_COPY_FILL, org, targets)
+    if (wait_s := max(copy_s, shadow_s)) > 0:
         await sleep(wait_s)
 
 
@@ -2965,6 +2960,8 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("grants.revoke", _step_revoke_grants_by_user),
     # The consents the user gave bots, approved or revoked: each revoked, then deleted.
     ("delegation_consents.delete", _step_delete_consents_by_user),
+    # The user's presents to observed sources: no pass lists with their account after it.
+    ("knowledge_source_presenters.delete", _step_delete_presenters_by_user),
     # An assignment made after the step can name the user again: the census counts that
     # row, and a resumed saga runs the step again.
     ("stewardship.scrub", _step_scrub_stewardship_by_user),
@@ -3165,6 +3162,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("knowledge_catalog_index.delete", _step_delete_catalog_index_by_ns),
     ("knowledge_source_passes.delete", ledger_steps.delete_source_passes_by_namespace),
     ("knowledge_group_members.delete", ledger_steps.delete_group_members_by_namespace),
+    ("knowledge_source_presenters.delete", ledger_steps.delete_presenters_by_namespace),
     ("knowledge_mirrors.forget", _step_forget_mirrors_by_ns),
     ("pg_knowledge_mirrors.forget", _step_forget_pg_knowledge_mirrors_by_ns),
     # Last: a rule saved while the saga ran is deleted by it.
@@ -3194,6 +3192,9 @@ SESSION_STEPS: tuple[SessionStep, ...] = (
     ("conversations.tombstone", ledger_steps.delete_conversations_by_session),
     # The namespace's conversation index, once the turns it copies are gone.
     ("class_vectors.drop_conversations", _step_drop_conversation_class_vectors_by_session),
+    # The chunks a capture stored in the derived shadow, before the evidence rows they copy,
+    # through which alone a person erasure finds them.
+    ("memory_chunks.tombstone", memory_steps.delete_memory_chunks_by_session),
     ("raw_evidence.delete", memory_steps.delete_raw_evidence_by_session),
     ("link_suggestions.delete", memory_steps.delete_link_suggestions_by_session),
     ("change_requests.delete", memory_steps.delete_change_requests_by_session),

@@ -432,7 +432,12 @@ def test_the_wire_takes_the_options_and_refuses_another_access() -> None:
     keys = {o.key for o in kinds.SPECS["slack"].options}
     assert {"private_channels", "audience_attested"} <= keys
     assert kinds.PERSON_ONLY == frozenset(
-        {"audience_attested", "private_repositories_attested", "private_teams_attested"}
+        {
+            "audience_attested",
+            "private_repositories_attested",
+            "private_teams_attested",
+            "terms_attestation",
+        }
     )
 
 

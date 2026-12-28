@@ -11,6 +11,7 @@ import {
 } from "../api/connections";
 import { aliasConfirmTicket, listMyAliases, type AliasOrigin, type PersonAlias } from "../api/aliases";
 import { listDelegations, revokeDelegation, type DelegationRow } from "../api/delegation";
+import { listPresentable, setPresenting, type PresentableSource, type PresenterState } from "../api/presenters";
 import { confirmAction } from "../components/ConfirmDialog";
 import { toast, toastError } from "../components/Toast";
 import { Loading, PageHeader } from "../components/ui";
@@ -21,6 +22,7 @@ import { Unavailable } from "../components/ui/Unavailable";
 import { PageContainer } from "../layout/PageContainer";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { goToAliasProof } from "../lib/aliasProof";
+import { NotAppliedError } from "../lib/notApplied";
 import { isOpAbsent } from "../lib/opAbsent";
 import { goToConnectionConsent } from "../lib/navigation";
 import { urlParam, useStore } from "../lib/state";
@@ -33,6 +35,7 @@ import { isAuthDisabled } from "../api";
 export function ConnectedAccounts() {
   const whoami = useStore((s) => s.whoami);
   const org = useStore((s) => s.identity?.org ?? "");
+  const namespace = useStore((s) => s.identity?.namespace ?? "");
   const authed = useStore((s) => s.authed);
   const expired = useStore((s) => s.sessionExpired);
   const setView = useStore((s) => s.setView);
@@ -55,6 +58,14 @@ export function ConnectedAccounts() {
       {available && whoami?.subject ? (
         <>
           <OwnConnections key={JSON.stringify([org, whoami.subject])} org={org} subject={whoami.subject} />
+          {!!namespace && (
+            <PresentToSources
+              key={JSON.stringify(["present", org, namespace, whoami.subject])}
+              org={org}
+              namespace={namespace}
+              subject={whoami.subject}
+            />
+          )}
           <BotsThatReadAsYou key={JSON.stringify(["bots", org, whoami.subject])} org={org} subject={whoami.subject} />
         </>
       ) : (
@@ -264,6 +275,126 @@ function OwnConnections({ org, subject }: { org: string; subject: string }) {
                     )}
                   </div>
                 )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+const PRESENTER_WORDS: Record<PresenterState, string> = {
+  presenting: "Presenting",
+  waiting: "Presented, waiting to be listed",
+  stopped: "Stopped",
+  "": "Not presenting",
+};
+
+/** The observed sources on the collections the person reads, and Present or Stop: an observed
+ *  source stores one copy of each item, read only by the people whose own account lists it,
+ *  so it lists an item for the person only once they present their own connected account to
+ *  it. A present confirms the notice the list answered; a stop needs no notice. The section
+ *  shows only once the list names a source: a server a release behind serves none. */
+function PresentToSources({ org, namespace, subject }: { org: string; namespace: string; subject: string }) {
+  const mounted = useMounted();
+  const actions = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    actions.current = controller;
+    return () => controller.abort();
+  }, []);
+  const [rows, setRows] = useState<PresentableSource[] | null>(null);
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState<unknown>(null);
+  const [reload, setReload] = useState(0);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  useAbortableEffect(
+    async (signal, live) => {
+      setError(null);
+      try {
+        const answer = await listPresentable(org, namespace, { signal });
+        if (!live()) return;
+        setRows(answer.presentable);
+        setNotice(answer.notice);
+      } catch (e) {
+        if (!live()) return;
+        // A server a release behind lists no observed source, and registers none.
+        if (e instanceof NotAppliedError || isOpAbsent(e)) setRows([]);
+        else setError(e);
+      }
+    },
+    [org, namespace, subject, reload],
+  );
+
+  const act = async (row: PresentableSource, present: boolean) => {
+    if (busy !== null) return;
+    setBusy(row.id);
+    try {
+      const confirmed = await confirmAction(
+        present
+          ? { title: `Present your account to ${row.name}?`, message: notice, confirmLabel: "Present" }
+          : {
+              title: `Stop presenting to ${row.name}?`,
+              message: "Its items stop being read for you now, and its next listing no longer uses your account.",
+              confirmLabel: "Stop presenting",
+              danger: true,
+            },
+      );
+      if (!confirmed || !mounted.current) return;
+      await setPresenting(org, row.id, present, row.notice_version, { signal: actions.current?.signal });
+      if (!mounted.current) return;
+      toast(present ? `You present to ${row.name}` : `You stopped presenting to ${row.name}`, "ok");
+      setReload((n) => n + 1);
+    } catch (e) {
+      if (!mounted.current) return;
+      toastError(present ? "Couldn't present" : "Couldn't stop presenting", e);
+      // A changed notice, a lost collection or a removed source: list again.
+      setReload((n) => n + 1);
+    } finally {
+      if (mounted.current) setBusy(null);
+    }
+  };
+
+  if (!error && !rows?.length) return null;
+  return (
+    <section aria-labelledby="present-to" className="mt-8">
+      <SectionHeading id="present-to" label="Present to" level={2} />
+      <p className="max-w-2xl text-sm text-text-muted mb-3">
+        Observed sources read each item for the people whose own account can open it. Present your connected account to
+        one so it reads its items for you.
+      </p>
+      {!!error && (
+        <ListState kind="error" things="observed sources" error={error} onRetry={() => setReload((n) => n + 1)} />
+      )}
+      {!error && !!rows?.length && (
+        <ul className="divide-y divide-border">
+          {rows.map((row) => {
+            const joined = row.presenter_state === "presenting" || row.presenter_state === "waiting";
+            return (
+              <li key={row.id} className="flex flex-wrap items-center gap-3 py-3">
+                <div className="min-w-0 flex-1 basis-40">
+                  <p className="m-0 break-all text-sm font-semibold">{row.name}</p>
+                  <p className="m-0 break-all text-sm text-text-muted">
+                    {PROVIDER_LABELS[row.kind as ConnectionKind] ?? row.kind} in {row.namespace}
+                  </p>
+                  <Badge
+                    text={PRESENTER_WORDS[row.presenter_state] ?? row.presenter_state}
+                    state={row.presenter_state === "presenting" ? "success" : "neutral"}
+                    size="sm"
+                  />
+                </div>
+                <BusyButton
+                  type={joined ? "danger" : "secondary"}
+                  htmlType="button"
+                  busy={busy === row.id}
+                  disabled={busy !== null}
+                  aria-label={`${joined ? "Stop presenting to" : "Present to"} ${row.name}`}
+                  onClick={() => void act(row, !joined)}
+                >
+                  {joined ? "Stop" : "Present"}
+                </BusyButton>
               </li>
             );
           })}

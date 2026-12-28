@@ -162,7 +162,9 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerClaimOutput,
     KnowledgeSourceWorkerCommitInput,
     KnowledgeSourceWorkerCommitOutput,
+    KnowledgeSourceWorkerCounts,
     KnowledgeSourceWorkerDocument,
+    KnowledgeSourceWorkerHeldPartition,
     KnowledgeSourceWorkerItem,
     KnowledgeSourceWorkerMailbox,
     KnowledgeSourceWorkerPutInput,
@@ -277,6 +279,7 @@ from server.knowledge.domain.source_fields import (
     DATE_KEY,
     DOCUMENT_ID_KEY,
     ITEM_TYPE_KEY,
+    PARTITION_KEY,
     stamped,
     stored_date,
     stored_link,
@@ -1679,15 +1682,15 @@ async def _commit(
         absent = await _absent_share(
             turn,
             input,
-            before=state.absent_seen if same_turn else 0,
-            measured=(state.absent_held, state.copies),
+            state=state,
+            same_turn=same_turn,
             accepted=schedule.accepts_absent(state, turn.claimed_at),
         )
-        answer.absent_held = absent.held
+        _answer_held(answer, turn, absent)
         # Before the checkpoint: a commit never moves the cursor past a removal it did
         # not apply.
         observed, answer.retired = await _retire_observed(
-            turn, input, absent_held=absent.held > 0, revoked=revoked
+            turn, input, held_uris=absent.held_uris, revoked=revoked
         )
         qualified, probe = await _canary_probed(turn, input, turn.config.profile_digest)
         # What the source's readers are shown as removed: the turn's total so far.
@@ -1727,7 +1730,7 @@ async def _commit(
             turn=turn_id,
             turn_seq=input.seq,
             turn_done=input.done,
-            counts=input.counts.model_dump(),
+            counts=_counts(input.counts),
             failed_reasons=input.failed_reasons,
             dropped_elements=input.dropped_elements,
             # With revoked access every copy the source holds goes: the entry is queued.
@@ -1777,6 +1780,24 @@ async def _commit(
         turn, input, recorded, held=held, revoked=revoked, whole=whole, observed=observed
     )
     return turn, answer
+
+
+def _answer_held(answer: KnowledgeSourceWorkerCommitOutput, turn: Turn, absent: _Absent) -> None:
+    """Name in `answer` what the share guard holds of the commit: the held total and
+    each held partition. A commit that measured the groups logs how many partitions it
+    holds, the count alone: a partition's name is the upstream's."""
+    answer.absent_held = absent.held
+    answer.held_partitions = [
+        KnowledgeSourceWorkerHeldPartition(**held)
+        for held in schedule.held_records(absent.partitions)
+    ]
+    if absent.copies is not None and answer.held_partitions:
+        log.info(
+            "knowledge_source_worker: %s/%s: holding %d partitions over the absent share",
+            turn.src.namespace,
+            turn.src.name,
+            len(answer.held_partitions),
+        )
 
 
 async def _write_commit_state(
@@ -2196,8 +2217,14 @@ def _profile_read(
     (`schedule.fields_read`) and carried the turn's counts so far
     (`schedule.profile_noted`)."""
     after = schedule.fields_read(detail, input.fields_digest, claimed_at=claimed_at)
-    counts = input.counts.model_dump()
-    return schedule.profile_noted(after, counts, full=full, claimed_at=claimed_at)
+    return schedule.profile_noted(after, _counts(input.counts), full=full, claimed_at=claimed_at)
+
+
+def _counts(counts: KnowledgeSourceWorkerCounts) -> dict[str, int]:
+    """A commit's counts as the sync state and the audit row keep them: each a number,
+    without the absent count by partition, whose partitions the share guard keeps in
+    its own keys."""
+    return counts.model_dump(exclude={"absent_by_partition"})
 
 
 def _count_field_profile(counts: dict[str, int], before: dict[str, int]) -> None:
@@ -2395,89 +2422,209 @@ class _Absent(NamedTuple):
 
     # `absent` observations the turn's commits carried so far, this commit's included.
     seen: int
-    # The turn's absent total while its `absent` observations are held; 0 when they
+    # The absent totals of the groups whose `absent` observations are held; 0 when all
     # are applied.
     held: int
     # The documents the share was measured against, an email thread once; None for a
     # commit that carries no `absent` observation, which measures nothing.
     copies: int | None
+    # The copies of each partition group, measured with `copies`.
+    groups: dict[str, int]
+    # The `absent` observations of each group the turn's commits carried so far.
+    seen_by: dict[str, int]
+    # Those of a copy the partition read found none of, counted in no group.
+    unfound: int
+    # The held groups, as (absent total, copies).
+    held_by: dict[str, tuple[int, int]]
+    # The addresses of this commit's `absent` observations that are held.
+    held_uris: frozenset[str]
+
+    @property
+    def partitions(self) -> dict[str, tuple[int, int]]:
+        """The held groups the source shows as held partitions: none for a source whose
+        copies all pool, judged whole, which `held` names."""
+        return {} if self.groups.keys() <= {observations.POOLED} else self.held_by
+
+
+# A turn that has carried no `absent` observation: nothing measured, nothing held.
+_NOTHING_ABSENT = _Absent(
+    seen=0,
+    held=0,
+    copies=None,
+    groups={},
+    seen_by={},
+    unfound=0,
+    held_by={},
+    held_uris=frozenset(),
+)
 
 
 async def _absent_share(
     turn: Turn,
     input: KnowledgeSourceWorkerCommitInput,
     *,
-    before: int,
-    measured: tuple[int, int],
+    state: schedule.TurnState,
+    same_turn: bool,
     accepted: bool,
 ) -> _Absent:
-    """Whether the commit's `absent` observations are held. `before` is how many the
-    turn's earlier commits carried, and `measured` what the last of those left: the
-    held total and the documents it was measured against. The turn's absent total is
-    what the engine declares (`counts.absent`), or the `absent` observations its commits
-    carried so far when that is more: an engine that declares none is held from the
-    commit that takes it over the share. The share is of the documents the source held
-    before the turn's first `absent` observation, as the observations count them: an
-    email thread once, whatever its parts (`store.count_assigned_documents`). They are
-    counted once a turn and without the turn's access probe, so every commit of a turn
-    is measured against the same source. A turn that started with an acceptance
+    """Which of the commit's `absent` observations are held. `state` is the sync state
+    the last commit left, read as what the turn's earlier commits left only when
+    `same_turn` says that commit was of this turn. The share is judged per partition
+    group (`observations.partition_groups`): each declared partition of 20 documents or
+    more on its own, every other one pooled, a source of no such partition as one group.
+    A group's absent total is what the engine declares for it (`counts.absent` and
+    `counts.absent_by_partition`), or the `absent` observations of its copies the turn's
+    commits carried so far when that is more: an engine that
+    declares none is held from the commit that takes a group over its share. Each
+    observation's group is that of the copy it names, never one the commit declares. On a
+    source of partition groups an observation of a copy the partition read finds none of
+    counts in no group and is held while any group is: a retry of a commit whose
+    retirement landed before its state write failed names copies already retired, and
+    under the Postgres authority an observation can name a copy whose commit has not
+    reached ClickHouse yet, which the retirement finds. A source judged whole counts every
+    observation in its one group. The groups are of the documents the source held before
+    the turn's first `absent` observation, as the observations count them: an email
+    thread once, whatever its parts (`store.count_assigned_documents_by_partition`). They
+    are counted once a turn and without the turn's access probe, so every commit of a
+    turn is measured against the same source. A turn that started with an acceptance
     (`accepted`) is never held. Nothing is written here."""
-    carried = sum(seen.kind == observations.ABSENT for seen in input.observations)
-    held_before, copies = measured
+    src = turn.src
+    carried = [
+        copy_uri(src, seen.document_id)
+        for seen in input.observations
+        if seen.kind == observations.ABSENT
+    ]
+    before = state.absent_seen if same_turn else 0
+    groups = state.absent_groups if same_turn else {}
+    seen_by = dict(state.absent_seen_by) if same_turn else {}
+    unfound = state.absent_unfound if same_turn else 0
     if not carried:
+        if not before:
+            return _NOTHING_ABSENT
         # A later commit of a turn that holds answers the held total again.
-        return _Absent(before, held_before if before else 0, None)
-    if not before:
-        src = turn.src
-        with sequential_reads():  # the turn's own uploads are counted
-            copies = (
-                await store.count_assigned_documents(
-                    src.org, turn.home, src.source_id, besides=probe_uri(turn)
+        return _Absent(
+            seen=before,
+            held=state.absent_held,
+            copies=None,
+            groups=groups,
+            seen_by=seen_by,
+            unfound=unfound,
+            held_by=state.held_partitions,
+            held_uris=frozenset(),
+        )
+    copies = state.copies
+    if not before or not groups:
+        # A turn whose earlier commits a build without partitions recorded is measured
+        # again.
+        by_partition: dict[str, int] = {}
+        copies = 0
+        if turn.home:
+            with sequential_reads():  # the turn's own uploads are counted
+                copies, by_partition = await store.count_assigned_documents_by_partition(
+                    src.org,
+                    turn.home,
+                    src.source_id,
+                    besides=probe_uri(turn),
+                    limit=observations.PARTITIONS_MAX + 1,
                 )
-                if turn.home
-                else 0
-            )
-    seen = before + carried
-    total = max(input.counts.absent, seen)
-    held = not accepted and observations.absent_over_share(
-        total, copies=copies, share_max=float(settings.knowledge_source_absent_share_max)
+        groups = observations.partition_groups(by_partition, copies)
+    # The earlier commits' observations no group counted and no partition read missed: a
+    # build without partitions counted them, and they pool.
+    if (pooled := before - sum(seen_by.values()) - unfound) > 0:
+        seen_by[observations.POOLED] = seen_by.get(observations.POOLED, 0) + pooled
+    if groups.keys() - {observations.POOLED}:
+        with sequential_reads():  # a replica behind an upload would find no copy
+            parts = await store.assigned_partitions(src.org, turn.home, src.source_id, carried)
+        group_at = {
+            uri: observations.group_of(parts[uri], groups) for uri in carried if uri in parts
+        }
+    else:
+        group_at = dict.fromkeys(carried, observations.POOLED)
+    for uri in carried:
+        if (group := group_at.get(uri)) is None:
+            unfound += 1
+        else:
+            seen_by[group] = seen_by.get(group, 0) + 1
+    counts = input.counts
+    held_by = observations.held_groups(
+        groups,
+        declared=observations.declared_groups(counts.absent, counts.absent_by_partition, groups),
+        seen=seen_by,
+        share_max=float(settings.knowledge_source_absent_share_max),
+        accepted=accepted,
     )
-    return _Absent(seen, total if held else 0, copies)
+    held_uris = frozenset(
+        uri for uri in carried if group_at.get(uri) in held_by or (held_by and uri not in group_at)
+    )
+    return _Absent(
+        seen=before + len(carried),
+        held=sum(a for a, _ in held_by.values()),
+        copies=copies,
+        groups=groups,
+        seen_by=seen_by,
+        unfound=unfound,
+        held_by=held_by,
+        held_uris=held_uris,
+    )
 
 
 def _absent_state(absent: _Absent, turn_id: str, *, clears: bool) -> dict[str, Any]:
-    """The state keys a commit of turn `turn_id` writes for the share guard. `clears`
-    says the commit ends a turn whose listing is evidence about every copy
-    (`_whole_listing`) and whose absence check ran to its end (`absence_checked`), or
-    whose reader retires no copy by absence (`absence_retires`), as a table that marks
-    each row it removes: no listing of that reader reports a held copy again. Any other
-    listing, one that could not report a copy absent, an empty one or one resumed from
-    a checkpoint included, clears no held count."""
+    """The state keys a commit of turn `turn_id` writes for the share guard, the groups'
+    at most PARTITIONS_MAX + 1 keys each. `clears` says the commit ends a turn whose
+    listing is evidence about every copy (`_whole_listing`) and whose absence check ran
+    to its end (`absence_checked`), or whose reader retires no copy by absence
+    (`absence_retires`), as a table that marks each row it removes: no listing of that
+    reader reports a held copy again. Any other listing, one that could not report a copy
+    absent, an empty one or one resumed from a checkpoint included, clears no held count."""
     # The turn the count is of: a commit a build without the guard recorded leaves the
     # count of an earlier turn, which this turn does not read.
     keys: dict[str, Any] = {"absent_seen": absent.seen, "absent_turn": turn_id}
     if absent.copies is not None:
-        keys.update(absent_held=absent.held, copies=absent.copies)
+        keys.update(
+            absent_held=absent.held,
+            copies=absent.copies,
+            # The turn the groups are of: a commit of a build without partitions writes
+            # the counts of its own turn alone (`schedule.turn_state`).
+            absent_groups_turn=turn_id,
+            absent_groups=absent.groups,
+            absent_seen_by=absent.seen_by,
+            absent_unfound=absent.unfound,
+            held_partitions={
+                group: {"absent": a, "copies": c} for group, (a, c) in absent.partitions.items()
+            },
+        )
     elif clears and not absent.seen:
         # A turn that reported no copy absent and leaves nothing to hold.
-        keys.update(absent_held=0, copies=0)
+        keys.update(
+            absent_held=0,
+            copies=0,
+            absent_groups_turn=turn_id,
+            absent_groups={},
+            absent_seen_by={},
+            absent_unfound=0,
+            held_partitions={},
+        )
     return keys
 
 
 async def _retire_observed(
-    turn: Turn, input: KnowledgeSourceWorkerCommitInput, *, absent_held: bool, revoked: bool
+    turn: Turn,
+    input: KnowledgeSourceWorkerCommitInput,
+    *,
+    held_uris: frozenset[str],
+    revoked: bool,
 ) -> tuple[list[str], int]:
     """The addresses of the copies `input.observations` report the upstream no longer
-    serves, less the `absent` ones with `absent_held` (over the share nothing a listing
-    lacks is retired), and how many of them the commit retired before its checkpoint
-    (`retire_uris`): a retirement that fails, or that unread holds keep back, refuses
-    the commit. A `revoked` last commit retires none here: they go past the lease with
-    every other copy (`_retire_revoked`), so unread holds do not refuse it. Either way
-    their open media jobs are asked to stop (`_cancel_media_jobs`)."""
+    serves, less the `absent` ones at `held_uris` (over a group's share nothing a listing
+    lacks of the group is retired), and how many of them the commit retired before its
+    checkpoint (`retire_uris`): a retirement that fails, or that unread holds keep back,
+    refuses the commit. A `revoked` last commit retires none here: they go past the lease
+    with every other copy (`_retire_revoked`), so unread holds do not refuse it. Either
+    way their open media jobs are asked to stop (`_cancel_media_jobs`)."""
+    src = turn.src
+    reported = [(seen.kind, copy_uri(src, seen.document_id)) for seen in input.observations]
     observed = [
-        copy_uri(turn.src, seen.document_id)
-        for seen in input.observations
-        if not (absent_held and seen.kind == observations.ABSENT)
+        uri for kind, uri in reported if kind != observations.ABSENT or uri not in held_uris
     ]
     retired = 0 if revoked else await retire_uris(turn, observed)
     await _cancel_media_jobs(turn, observed)
@@ -2729,6 +2876,7 @@ async def _stored(
                 content_sha256=row["content_sha256"],
                 searchable=searchable,
                 access_checked_at=row["access_checked_at"],
+                partition=row["source_partition"],
             )
             size += len(json.dumps(item.model_dump()).encode("utf-8")) + 1
             if answer.items and size > observations.MAX_STORED_PAGE_BYTES:
@@ -3380,8 +3528,8 @@ def upload_fields(
     """The tags and metadata the copy at `uri` of a checked upload stores: the three tags
     that mark it the source's, the upload's own, and those of the source's card the
     catalog wants (`wanted`, `catalog_tags.wanted_for`), which the upload's never lose;
-    where it came from, its revision, its dates, and the links and facets it declares
-    that the check kept."""
+    where it came from, its revision, its partition, its dates, and the links and facets
+    it declares that the check kept."""
     src = turn.src
     tags = [
         "source-kind:design_doc",
@@ -3401,6 +3549,9 @@ def upload_fields(
     }
     if checked.date:
         metadata[DATE_KEY] = checked.date
+    if upload.partition:
+        # The share guard judges the copy's absence in this partition.
+        metadata[PARTITION_KEY] = upload.partition
     # When the upstream created the document and who did, apart from the source date.
     metadata.update(stamped(checked.created, checked.author))
     if checked.links:
@@ -3500,15 +3651,18 @@ def same_copy(
     revision: str,
     permissions: access_list.AccessList | None,
     now: datetime,
+    *,
+    partition: str,
 ) -> bool:
-    """Whether the copy `held` holds an upload's `revision` and its list, and the list it
-    holds is not past half the source's bound on a list (`bound_s`): a copy that also
-    holds its text (`same_content`) is left as it is."""
+    """Whether the copy `held` holds an upload's `revision`, `partition` and list, and the
+    list it holds is not past half the source's bound on a list (`bound_s`): a copy that
+    also holds its text (`same_content`) is left as it is."""
     same_list = permissions is None or _entries(held["access"]) == _entries(permissions)
     refresh = permissions is not None and not access_list.fresh(
         held["access"], bound_s=bound_s // 2, now=now
     )
-    return held["source_revision"] == revision and same_list and not refresh
+    same = (held["source_revision"], held["source_partition"]) == (revision, partition)
+    return same and same_list and not refresh
 
 
 class CopyRoom:
@@ -3753,15 +3907,20 @@ async def write_copy(
     with sequential_reads():  # a replica behind the turn's own writes would say room
         # `unchanged` is the server's call: the hash the row builder would write equals
         # that of a copy that can be searched, read from the same bytes when it was read
-        # from a file, and either the revision and the list are the copy's too, and
-        # nothing is written, or the title, text and tags are, and the row alone is.
+        # from a file, and either the revision, the partition and the list are the copy's
+        # too, and nothing is written, or the title, text and tags are, and the row alone
+        # is.
         if (
             held is not None
             and same_content(held, seen)
             and (read_from is None or read_from == held["bytes_sha256"])
         ):
+            partition = copy.metadata.get(PARTITION_KEY, "")
             if (
-                not copy.row_stale and same_copy(w.bound_s, held, copy.revision, copy.access, w.now)
+                not copy.row_stale
+                and same_copy(
+                    w.bound_s, held, copy.revision, copy.access, w.now, partition=partition
+                )
             ) or (
                 await keeps_chunks(
                     src,
@@ -3978,7 +4137,7 @@ def worker_commit_audit_subject(
     input: KnowledgeSourceWorkerCommitInput, response: Any
 ) -> dict[str, Any]:
     """Which source's turn a worker subject committed and how it ended: never the claim,
-    the checkpoint or a document's id."""
+    the checkpoint, a document's id or a partition's name."""
     return {
         "org": input.org,
         "namespace": input.namespace,
@@ -3988,7 +4147,7 @@ def worker_commit_audit_subject(
         "done": input.done,
         "listing": input.listing,
         "error": input.error,
-        "counts": input.counts.model_dump(),
+        "counts": _counts(input.counts),
         "retired": response.get("retired", 0),
         "absent_held": response.get("absent_held", 0),
     }

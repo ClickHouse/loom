@@ -330,8 +330,8 @@ def test_the_distance_statements_run_at_once_as_the_caller_bounds_them(
 @pytest.mark.parametrize("copy", [False, True])
 def test_a_tie_group_reads_the_table_its_namespaces_vectors_are_in(copy: bool) -> None:
     """Fails when a tie group over the copies ranks the chunks' own vectors, or one over a
-    readable shadow, which has no copy, reads the copy, or when either loses the
-    shortlist it asks for."""
+    readable shadow, whose copy may lack rows until its fill, reads the copy, or when
+    either loses the shortlist it asks for."""
     sql = lexical.nearest_sql("t", places=40, copy=copy, fetch_multiplier=12.5)
     assert sql.startswith(f"SELECT {_KEY}, cosineDistance(embedding, {{q:Array(Float32)}})")
     table = "loom.chunk_ivf" if copy else "loom.chunks"
@@ -356,9 +356,10 @@ def _tied(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
 def test_a_tie_group_over_a_copy_ranks_a_readable_shadow_on_its_chunks_beside_it(
     shadowed: bool,
 ) -> None:
-    """Fails when a tie group drops a readable shadow's chunks, which no copy holds, or
-    ranks the other namespaces' chunks on their own vectors for it; or when the two
-    lists are not merged by distance to the group's places."""
+    """Fails when a tie group drops a readable shadow's chunks, whose copy may lack rows,
+    or ranks the other namespaces' chunks on their own vectors for it; when the copy
+    statement ranks the shadow's copy rows too, a second rank of each of its keys; or
+    when the two lists are not merged by distance to the group's places."""
     shadow = naming.shadow_of("kb")
     nss = ["kb", shadow] if shadowed else ["kb"]
     params = {"org": "acme", "nss": nss, "model": "m-1", "q": [0.3], "toks": ["a"], "top_k": 5}
@@ -375,6 +376,8 @@ def test_a_tie_group_over_a_copy_ranks_a_readable_shadow_on_its_chunks_beside_it
     (beside,) = [call for call in ch.calls if "FROM loom.chunk_ivf" not in call[0]]
     assert f"AND {lexical.IN_SHADOWS} ORDER BY distance ASC" in beside[0]
     assert beside[1]["shadows"] == [shadow] and beside[1]["places"] == 2
+    (copied,) = [call for call in ch.calls if "FROM loom.chunk_ivf" in call[0]]
+    assert f"AND NOT {lexical.IN_SHADOWS}" in copied[0] and copied[1]["shadows"] == [shadow]
     assert [(r["namespace"], r["source_uri"]) for r in got] == [
         ("kb", "doc://b"),
         (shadow, "doc://s"),
@@ -420,8 +423,9 @@ def test_a_statement_that_ranks_nothing_sends_only_the_vectors_it_names() -> Non
 
 
 def test_a_tie_group_over_shadows_alone_sends_no_copy_statement() -> None:
-    """Fails when a tie group whose scope holds only readable shadows, which no copy
-    holds, still sends the copy's statement, which can match nothing."""
+    """Fails when a tie group whose scope holds only readable shadows, whose chunks it
+    ranks on their own vectors, still sends the copy's statement, which would rank each
+    key a second time."""
     shadow = naming.shadow_of("kb")
     params = {"org": "acme", "nss": [shadow], "model": "m-1", "q": [0.3], "toks": ["a"]}
     ch = _Reads(rows=_tied)
@@ -450,8 +454,9 @@ def test_a_near_duplicate_read_of_a_copy_reads_a_readable_shadows_chunks_beside_
     monkeypatch: pytest.MonkeyPatch, copy: bool
 ) -> None:
     """Fails when the near-duplicate check's page or sections over the copy drop a
-    readable shadow's chunks, which no copy holds, or read the namespace's own vectors
-    from the chunks for it. A read of the chunks takes the shadow in its one scope."""
+    readable shadow's chunks, whose copy may lack rows until its fill, or read the
+    namespace's own vectors from the chunks for it. A read of the chunks takes the shadow
+    in its one scope."""
     shadow = _shadow_readable(monkeypatch)
     ch = _Reads()
     asyncio.run(
@@ -631,8 +636,9 @@ def test_the_leg_reads_its_distances_from_the_copy_beside_the_rows() -> None:
 
 
 def test_the_leg_reads_a_shadows_distances_with_its_rows_and_the_rest_from_the_copy() -> None:
-    """Fails when a key of a readable shadow, which has no copy, takes its distance from
-    the copy, or when a key of a namespace beside it reads its vector from the chunks."""
+    """Fails when a key of a readable shadow, whose copy may lack rows until its fill,
+    takes its distance from the copy, or when a key of a namespace beside it reads its
+    vector from the chunks."""
     ch = _leg_reads()
     shadow = (naming.shadow_of("kb"), "doc://s", 0, 1)
     common = {**_COMMON, "nss": ["kb", shadow[0]]}

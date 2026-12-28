@@ -25,6 +25,7 @@ from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.store import proposals as proposals_repo
 from tests.unit.bulk_stubs import BatchEmbedder, StubCH, no_delete_in_flight, wire_stubs
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.test_extraction_stored_apart import project
 
 _KEPT = "Deploys run on Tuesdays."
 _DROPPED = "Standup moves to ten."
@@ -189,12 +190,13 @@ async def test_raw_turn_chunks_name_no_waiting_parent(monkeypatch: pytest.Monkey
         written=[{"memory_key": "served", "version": 1}, {"memory_key": "waiting", "version": 1}],
         proposed=["waiting"],
     )
-    await handler._project_extraction(request, [{"role": "user", "content": _KEPT}], state, [])
+    turns = handler._Turns(request)
+    await project(request, [{"role": "user", "content": _KEPT}], state, [], turns)
     assert parents == [["served"]]
     # A repeat folded into a waiting capture wrote no row: its result is not in `proposed`.
     parents.clear()
     state = WorkflowState(propose=True, written=[{"memory_key": "deploy_day", "version": 0}])
-    await handler._project_extraction(request, [{"role": "user", "content": _KEPT}], state, [])
+    await project(request, [{"role": "user", "content": _KEPT}], state, [], turns)
     assert parents == [[]]
 
 

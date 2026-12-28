@@ -1,14 +1,14 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Table, type TableRowType } from "@clickhouse/click-ui/Table";
 import type { CodeId } from "../../api";
 import { codeIndexStatus, type CodeRepoSettings, type CodeSettingApplies } from "../../api/code";
 import { EmptyState } from "../../components/EmptyState";
+import { toast } from "../../components/Toast";
 import { Loading, SectionHeading } from "../../components/ui";
+import { BusyButton } from "../../components/ui/BusyButton";
 import { ListState } from "../../components/ui/ListState";
 import { useAbortableEffect } from "../../lib/hooks";
-
-// A branch's settings, read only: what its repository entry says, what each setting does and
-// how a change to it takes effect. The server says the last; nothing here is edited.
+import { type Editable, RepositorySettingEditor } from "./RepositorySettingEditor";
 
 type Field = Exclude<keyof CodeRepoSettings, "applies" | "at_default" | "source">;
 
@@ -20,10 +20,10 @@ interface Row {
 }
 
 const APPLIES: Record<CodeSettingApplies, string> = {
-  at_once: "At once",
-  next_pass: "At the next indexing pass",
+  at_once: "Live · At once",
+  next_pass: "Live · At the next indexing pass",
   remove_add: "By removing it and adding it again",
-  configuration: "In the deployment's configuration",
+  configuration: "Restart required after editing the deployment configuration",
   never: "Not configurable here",
 };
 
@@ -123,7 +123,7 @@ const BRANCH: Row[] = [
   {
     field: "org_readable",
     name: "Readable by the whole org",
-    about: "Every member of the org can read the index.",
+    about: "Whether this entry grants the whole org read access. Other grants and inherited access also apply.",
     value: (s) => yes(s.org_readable),
   },
   {
@@ -166,7 +166,35 @@ const BRANCH: Row[] = [
 
 const HEADERS = [{ label: "Setting" }, { label: "Value" }, { label: "A change applies" }];
 
-function rows(of: Row[], s: CodeRepoSettings): TableRowType[] {
+function timing(field: Field, s: CodeRepoSettings): string {
+  if (field === "access_token_stored" && s.applies[field] === "next_pass") return "Live · At the next fetch";
+  return APPLIES[s.applies[field]] ?? "";
+}
+
+type EditableRow = Row & { field: Editable };
+
+function editable(row: Row, s: CodeRepoSettings, operator: boolean): row is EditableRow {
+  if (s.source !== "registry" || !["at_once", "next_pass"].includes(s.applies[row.field])) return false;
+  switch (row.field) {
+    case "org_readable":
+      return operator;
+    case "access_token_stored":
+      return s.remote.startsWith("https://");
+    case "depends_on":
+    case "forge":
+      return true;
+    default:
+      return false;
+  }
+}
+
+function rows(
+  of: Row[],
+  s: CodeRepoSettings,
+  operator: boolean,
+  refreshing: boolean,
+  edit?: (row: EditableRow) => void,
+): TableRowType[] {
   return of.map((r) => ({
     id: r.field,
     items: [
@@ -191,30 +219,83 @@ function rows(of: Row[], s: CodeRepoSettings): TableRowType[] {
         overflowMode: "wrap",
       },
       {
-        label:
-          r.field === "access_token_stored" && s.applies[r.field] === "next_pass"
-            ? "At the next fetch"
-            : (APPLIES[s.applies[r.field]] ?? ""),
+        label: (
+          <div className="flex items-center gap-2 flex-wrap justify-between">
+            <span>{timing(r.field, s)}</span>
+            {edit && editable(r, s, operator) && (
+              <BusyButton
+                busy={refreshing}
+                type="secondary"
+                htmlType="button"
+                aria-label={`Change ${r.name}`}
+                onClick={() => edit(r)}
+              >
+                Change
+              </BusyButton>
+            )}
+          </div>
+        ),
         overflowMode: "wrap",
       },
     ],
   }));
 }
 
-export function SettingsTab({ id }: { id: CodeId }) {
+export interface PendingSettings {
+  deadline: number;
+  orgReadable?: boolean;
+}
+
+export function SettingsTab({
+  id,
+  canEdit = false,
+  operator = false,
+  initialRefreshAt = null,
+  onChanged,
+}: {
+  id: CodeId;
+  canEdit?: boolean;
+  operator?: boolean;
+  initialRefreshAt?: number | null;
+  onChanged?: (change: PendingSettings) => void;
+}) {
+  const [editing, edit] = useState<EditableRow | null>(null);
   // undefined while the read is out; null when the server answers none.
   const [settings, setSettings] = useState<CodeRepoSettings | null | undefined>(undefined);
   const [error, setError] = useState<unknown>(null);
   const [attempt, retry] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshAt, setRefreshAt] = useState(initialRefreshAt);
+
+  // The first read after saving can hit a replica that still has the old entry.
+  // Read once more after the refresh interval, without disturbing an open editor.
+  useEffect(() => {
+    if (refreshAt === null || editing) return;
+    const timer = window.setTimeout(
+      () => {
+        setRefreshAt(null);
+        setRefreshing(true);
+        retry((n) => n + 1);
+      },
+      Math.max(0, refreshAt - Date.now()),
+    );
+    return () => window.clearTimeout(timer);
+  }, [refreshAt, editing]);
 
   useAbortableEffect(
     (signal, live) => {
+      setError(null);
       codeIndexStatus(id, { signal })
         .then((s) => {
-          if (live()) setSettings(s?.settings ?? null);
+          if (!live()) return;
+          setRefreshing(false);
+          setSettings(s?.settings ?? null);
         })
         .catch((e: unknown) => {
-          if (live()) setError(e);
+          if (!live()) return;
+          setSettings(undefined);
+          setRefreshing(false);
+          setError(e);
         });
     },
     // `id` is a fresh object each parent render; its two fields are the identity.
@@ -243,13 +324,23 @@ export function SettingsTab({ id }: { id: CodeId }) {
         description="This server answers no settings for this namespace."
       />
     );
+  const writable = canEdit && settings.source === "registry";
   return (
     <div className="space-y-6">
       <p className="text-sm text-text-muted">
         {settings.source === "config"
           ? "Read-only. This entry is defined in the deployment's configuration."
-          : "Read-only. This entry was added from the dashboard or the API."}
+          : writable
+            ? "Edits are saved on this branch’s entry. Live changes need no restart."
+            : "Read-only. This entry was added from the dashboard or the API."}
       </p>
+      {(refreshing || refreshAt !== null) && (
+        <p role="status" className="text-sm text-text-muted">
+          {refreshing
+            ? "Refreshing settings…"
+            : "Saved. Values may still show the previous entry until the replicas refresh."}
+        </p>
+      )}
       {(
         [
           ["Repository", REPOSITORY],
@@ -258,9 +349,38 @@ export function SettingsTab({ id }: { id: CodeId }) {
       ).map(([title, of]) => (
         <section key={title}>
           <SectionHeading label={title} level={2} />
-          <Table aria-label={`${title} settings`} size="sm" headers={HEADERS} rows={rows(of, settings)} />
+          <Table
+            aria-label={`${title} settings`}
+            size="sm"
+            headers={HEADERS}
+            rows={rows(of, settings, operator, refreshing, writable ? edit : undefined)}
+          />
         </section>
       ))}
+      {writable && editing && editable(editing, settings, operator) && (
+        <RepositorySettingEditor
+          id={id}
+          settings={settings}
+          field={editing.field}
+          name={editing.name}
+          timing={timing(editing.field, settings)}
+          onClose={() => edit(null)}
+          onSaved={({ refresh_pending, effective_within_s }) => {
+            toast(
+              `${editing.name} saved for ${id.namespace}. ${refresh_pending ? "Refresh pending. " : ""}Replicas pick up the change within ${effective_within_s} seconds.`,
+            );
+            edit(null);
+            const deadline = Date.now() + effective_within_s * 1000;
+            setRefreshAt(deadline);
+            setRefreshing(true);
+            retry((n) => n + 1);
+            onChanged?.({
+              deadline,
+              orgReadable: editing.field === "org_readable" ? !settings.org_readable : undefined,
+            });
+          }}
+        />
+      )}
     </div>
   );
 }

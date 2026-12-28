@@ -251,7 +251,13 @@ _SHARED = frozenset(
 _DATASETS = frozenset({"loom.datasets", "loom.dataset_rows", "pg:loom.knowledge_datasets"})
 # A document's removal takes its published datasets with it.
 _DOCUMENT_REMOVAL = _DOCUMENTS | _DATASETS
-_SOURCES = _DOCUMENT_REMOVAL | {"loom.knowledge_sources", "loom.knowledge_source_listings"}
+# A source's removal takes its copies, its registry rows, its listings and, for an
+# observed source, who presented to it.
+_SOURCES = _DOCUMENT_REMOVAL | {
+    "loom.knowledge_sources",
+    "loom.knowledge_source_listings",
+    "loom.knowledge_source_presenters",
+}
 _EVERY = frozenset({ALL})
 # Each vector class's graph index table and its staging table, and its state table.
 _CLASS_GRAPHS = frozenset(
@@ -781,6 +787,17 @@ _PATHS: dict[str, PathRule] = {
             "generations no read routes by"
         ),
     ),
+    # The fill and re-stamp of a derived shadow's copy (`shadow_copy`).
+    "knowledge.shadow_copy": PathRule(
+        "housekeeping",
+        frozenset({"loom.chunk_ivf"}),
+        "worker",
+        reason=(
+            "moves a derived shadow's coded-copy rows that no writer stamped into their "
+            "chunk's label set, each deleted row written first under that set; deletes "
+            "the copy rows the fill or re-stamp wrote of a chunk deleted while it ran"
+        ),
+    ),
     # An access mirror's sets (`mirror_access_sets`): a stored list's re-stamp and a sync
     # turn's upkeep.
     "knowledge.mirror_access_sets": PathRule(
@@ -1127,6 +1144,7 @@ _PATHS: dict[str, PathRule] = {
                 "loom.idempotency",
                 "loom.instance_transfers",
                 "loom.erasure_hold_waits",
+                "content.term_changes",
                 "pg:loom.idempotency",
                 "pg:loom.jobs",
                 "pg:loom.task_outbox",
@@ -1144,6 +1162,16 @@ _PATHS: dict[str, PathRule] = {
             "drops queue, outbox, delivery, staging, claim and challenge rows once their work "
             "is done, a worker's cursors and owed items, and an account link nothing "
             "activated, or a row the authority holds a copy of; no reader is served them"
+        ),
+    ),
+    "knowledge.content_term_stats": PathRule(
+        "housekeeping",
+        frozenset({"loom.content_term_stats"}),
+        "worker",
+        reason=(
+            "takes back the term statistics a refresh wrote for a content slice whose "
+            "namespace left `active` meanwhile, so none outlives the step that deletes them; "
+            "term ids and counts, no text"
         ),
     ),
     "knowledge.decision_mining": PathRule(

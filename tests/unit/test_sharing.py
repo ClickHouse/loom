@@ -1497,10 +1497,15 @@ def test_an_unreadable_grant_refuses_with_the_short_words(
 def test_every_op_an_end_user_reaches_without_a_namespace_is_known() -> None:
     """An op that names no namespace and is not org-level passes the role gate
     on the end user's org membership alone: memory.get_by_id authorizes its
-    row's namespace, and erasure.status, live.query and assistant.feedback.submit
-    are refused by the end user's own-user read scope (a live source's rows carry
-    no user), whatever their handler then checks. A new one must say which it
-    does."""
+    row's namespace. erasure.status, live.query, assistant.feedback.submit,
+    knowledge.source.presenter_set, memory.publish_request and
+    memory.publish_decline are refused by the end user's own-user read scope
+    (a live source's rows carry no user), whatever their handler then checks.
+    An end user is refused knowledge.source.presenter_set before any read: only
+    a person's own sign-in session calls it. For that session, a present needs
+    viewer on its source's namespace and a stop writes only the caller's own
+    row, each answering as for a missing source otherwise. A new op must say
+    which it does."""
     from server.identity.domain.read_scope import honours_read_scope
     from server.operations.registry import ALL_OPERATIONS
 
@@ -1514,13 +1519,19 @@ def test_every_op_an_end_user_reaches_without_a_namespace_is_known() -> None:
     assert reachable == [
         "assistant.feedback.submit",
         "erasure.status",
+        "knowledge.source.presenter_set",
         "live.query",
         "memory.get_by_id",
+        "memory.publish_decline",
+        "memory.publish_request",
     ], reachable
     assert [op for op in reachable if not honours_read_scope(op)] == [
         "assistant.feedback.submit",
         "erasure.status",
+        "knowledge.source.presenter_set",
         "live.query",
+        "memory.publish_decline",
+        "memory.publish_request",
     ]
 
 

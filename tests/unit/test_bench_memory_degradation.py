@@ -461,7 +461,9 @@ def test_the_hook_request_is_the_plugins_own(tmp_path: Path) -> None:
 
     server = HTTPServer(("127.0.0.1", 0), Stub)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    # On `main`, a default branch, where the hook sends no `X-Loom-Branch`, whatever the
+    # machine's `init.defaultBranch` says.
+    subprocess.run(["git", "init", "-q", "-b", "main", str(tmp_path)], check=True)
     subprocess.run(
         ["git", "-C", str(tmp_path), "remote", "add", "origin", noise.OWN_REMOTE], check=True
     )

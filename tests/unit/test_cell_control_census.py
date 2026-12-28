@@ -314,15 +314,19 @@ GENERIC_SQL_EXCLUSIONS = {
         ("_scope_reset_sql", "INSERT INTO", "{t}"): 1,
     },
     # A vector index build's fill of a graph table or its staging table (the documents'
-    # through `_from_copy`, the insert a revision's copy shares; the memory and memory chunk
-    # indexes', loom.memory_vectors, loom.memory_chunk_vectors or their staging tables, each
-    # through its own `_fill`; a vector class's through `fill_sql`), the graph mutation of a
-    # staging partition and the swap of its parts into a graph table.
+    # through `_from_copy`, the insert a revision's copy shares, and a revision's copy
+    # out of a derived shadow through `_from_shadow`; the memory and memory chunk
+    # indexes', loom.memory_vectors, loom.memory_chunk_vectors or their staging tables,
+    # each through its own `_fill`; a vector class's through `fill_sql`), the graph
+    # mutation of a staging partition and the swap of its parts into a graph table.
     "server/core/vectors/index/staging.py": {
         ("materialize_sql", "ALTER TABLE", "{spec.staging_table}"): 1,
         ("replace_sql", "ALTER TABLE", "{spec.checked_table(table)}"): 1,
     },
-    "server/knowledge/store/vector_index.py": {("_from_copy", "INSERT INTO", "{table}"): 1},
+    "server/knowledge/store/vector_index.py": {
+        ("_from_copy", "INSERT INTO", "{table}"): 1,
+        ("_from_shadow", "INSERT INTO", "{table}"): 1,
+    },
     "server/memory/store/vector_index.py": {("_fill", "INSERT INTO", "{table}"): 1},
     "server/memory/store/chunk_vector_index.py": {("_fill", "INSERT INTO", "{table}"): 1},
     "server/core/vectors/index/class_store.py": {("fill_sql", "INSERT INTO", "{target}"): 1},
@@ -508,6 +512,9 @@ GENERIC_SQL_EXCLUSIONS = {
     # The link target checks whose link an erasure removed while their page was written
     # (`TABLE`, loom.link_target_checks), by key.
     "server/knowledge/store/link_checks.py": {("", "DELETE FROM", "{TABLE}"): 1},
+    # The term statistics refresh's delete of a slice whose namespace left `active` while
+    # the refresh wrote it (`TABLE`, loom.content_term_stats): housekeeping of the counts.
+    "server/knowledge/store/content_term_stats.py": {("", "DELETE FROM", "{TABLE}"): 1},
     # The decision mining worker's own rows (`TABLE`, loom.decision_mining): those of
     # removed documents deleted by namespace and address, a source's rows written again
     # whole, queued for a spent or paused budget or pending again once its options change,
@@ -735,11 +742,12 @@ GENERIC_SQL_EXCLUSIONS = {
         ("_record_supersessions", "INSERT INTO", "{SUPERSESSIONS_TABLE}"): 1
     },
     # An `ivf` scope's deletes. Of the coded copy (`COPY_TABLE`, loom.chunk_ivf): the rows
-    # its rewrite moved, the rows of the former cluster a split copied, and the copies of a
-    # split that stopped. Of whole centroid generations (`TABLE`, loom.vector_centroids):
-    # those below the serving one, and for a re-centre every other one or the one it
-    # replaced.
-    "server/knowledge/store/vector_copy.py": {("", "DELETE FROM", "{COPY_TABLE}"): 3},
+    # its rewrite moved, the rows of the former cluster a split copied, the copies of a
+    # split that stopped, a derived shadow's set-0 rows its re-stamp copied into their
+    # label set, and the rows a shadow's fill or re-stamp wrote of a chunk deleted while
+    # it ran. Of whole centroid generations (`TABLE`, loom.vector_centroids): those below
+    # the serving one, and for a re-centre every other one or the one it replaced.
+    "server/knowledge/store/vector_copy.py": {("", "DELETE FROM", "{COPY_TABLE}"): 5},
     "server/core/vectors/index/vector_centroids.py": {("", "DELETE FROM", "{TABLE}"): 3},
     # The memory coded copies' build (`COPY_TABLE`, loom.memory_ivf; `CHUNK_COPY_TABLE`,
     # loom.memory_chunk_ivf): each copy's back-fill insert, and its deletes of the rows a

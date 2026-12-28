@@ -221,6 +221,7 @@ def _health_provider_fields(
             # names it: the environment's key does not replace one it saves empty.
             saved_embedder=applied_saved_embedder(),
             code_tier_failures=tier_health.problem_rows(),
+            code_tier_passing_lags=tier_health.passing_lags(),
             code_tier_names="unrestricted" if platform_admin else "none",
             code_repos=known_repo_count(),
             code_repos_untriggered=ingest_trigger.untriggered(),

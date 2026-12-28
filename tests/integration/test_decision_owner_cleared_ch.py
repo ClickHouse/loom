@@ -1,5 +1,5 @@
 """A person erasure that keeps a decision its person owns takes the person's keys out of the
-decision's people tags (`speaker_decisions.clear_people`), so the decision filters no
+decision's people tags (`decision_purge.clear_people`), so the decision filters no
 longer find it by that person: `decision.precedents` and `memory.list` by their person
 address or their verified email answer no row, while the decision stays, its owner's
 name with it, and another person's filter keeps its own decision.
@@ -17,7 +17,7 @@ import json
 
 import pytest
 
-from server.memory.app import speaker_decisions
+from server.memory.app import decision_purge
 from server.memory.domain.person_identity import email_keys
 from tests.integration import _lineage as lineage
 from tests.integration._eventually import eventually
@@ -51,7 +51,7 @@ async def test_a_cleared_owner_finds_none_of_the_decisions_kept(people: tuple[st
     got = await _ok(call, "memory.get", {"agent": WRITER, "memory_key": kept})
     assert got["owner_address"] == ANA_ADDRESS, got
 
-    written = await speaker_decisions.clear_people(org, (NS, WRITER, "-", "-", kept), keys)
+    written = await decision_purge.clear_people(org, (NS, WRITER, "-", "-", kept), keys)
     assert written == 1
     await lineage.projected(org, NS)
 

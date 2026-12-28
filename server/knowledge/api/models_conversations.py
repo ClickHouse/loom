@@ -29,7 +29,8 @@ from server.operations.reply_shape import ReplyChars, ReplyResume
 _BARE_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 # not a setting: the wire bound of conversation.search's top_k
 CONVERSATION_TOP_K_MAX = 200
-# Existing wire bound for the escaped conversation.get reference.
+# not a setting: the wire bound of conversation.get's `ref`, which a sketch's turns meet
+# so each can be read again
 CONVERSATION_REF_MAX_LENGTH = 600
 
 

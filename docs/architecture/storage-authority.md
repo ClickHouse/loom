@@ -109,8 +109,9 @@ again and leaves the deleted one; a write of one memory answers the 503. A
 `namespace.rollback` reads again too, and reinstates the version it was asked for over the
 deletion, unless the deletion refuses that text: a `memory.delete` of it, or a blacklist
 sweep, whose patterns the rollback then checks again.
-Under Postgres the copy commits only
-over the head it read (`heads_unchanged`), and a head written since refuses it.
+Under Postgres the copy commits only over the head it read (`heads_unchanged`): a head
+written since refuses it, and one deleted since (`Admission.copies`) is a deleted row to a
+batch, as above.
 
 The ClickHouse fences use `server/core/lease_writes.py`: uncertain inserts retain their
 holders until every admitted send has finished or expired. Batches admit keys in bounded
@@ -1138,9 +1139,12 @@ sequenceDiagram
      admitted over the heads it locked (below) and is then told the held answer, before the
      head recheck, so a write the review rule forbids answers the rule's 403 whether or
      not its value is refused, as `checked_write` orders the two under the ClickHouse
-     authority. An erasure's Postgres step and a forget take the refusal locks
-     exclusively before they write what these reads see, so those locks order the reads
-     and need no generation row;
+     authority. A copy whose memory was deleted since its read is told that first, before
+     the review rule and the held answer (`SourceDeletedError`): the rule would judge it as
+     a new row, and the deletion may refuse the copied value too. So a batch reads its
+     heads again and leaves that row out. An erasure's Postgres step and a forget take the
+     refusal locks exclusively before they write what these reads see, so those locks
+     order the reads and need no generation row;
    - the commit judges in one statement (`pg_memory._JUDGE`): it reads the generation of
      each namespace it judges at the statement's snapshot, with no row lock, and locks the
      head of each checked key in key order: each written key, and each guard key, whose
@@ -1545,9 +1549,14 @@ erasure's principal rewrite (`pg_memory_principals.scrub`), which both rewrite r
 place, ends them, and a target is cleared only under the claim's token. A commit's
 delivery has no sender before the first claim, so that claim's completion deletes it at
 once; one a claim took over from another sender stays settled until the retention sweep
-has waited that sender out. A writer that writes ClickHouse rows of its own under its
-commit's lease (a copy's follow-ups, `lifecycle.insert_versions_over_heads`) is its
-deliveries' first holder, for `LOOM_PG_PUBLISH_LEASE_SECONDS`, and hands them over to the
+has waited that sender out. A claim handed back with none of its inserts out
+(`pg_memory.hold_back`), such as one whose search document waits for its writer's vectors,
+leaves no sender behind when none before it did (`quiet_token`): the next claim's
+completion deletes the delivery at once too. One whose send was refused and is sent again
+stays settled, under any later claim too: the client may have sent the refused insert
+twice, and its first copy may still land. A writer that writes ClickHouse rows of its own
+under its commit's lease (a copy's follow-ups, `lifecycle.insert_versions_over_heads`) is
+its deliveries' first holder, for `LOOM_PG_PUBLISH_LEASE_SECONDS`, and hands them over to the
 lanes when it is done. It sends none of their memory or audit rows: once every follow-up
 returned, none of its inserts can still land, so its lease ends the insert bound ago and
 the lane sends their audit rows at once. The lane's claim takes a token past the writer's
@@ -2106,7 +2115,10 @@ with no outcome after its last publish failed counts that failure unparked, and 
 pass sends only the stub); any other is parked: no longer claimed, left out of the published
 watermark, and counted by `GET /v1/health?include=postgres` (`postgres.parked_deliveries`);
 `loom deliveries release` makes them due again ([Postgres
-operations](../operations/postgres.md#what-the-boot-checks)). A claim sends the journal row
+operations](../operations/postgres.md#what-the-boot-checks)). A claim whose stored
+revision does not decode counts an attempt beside the claims it was taken with, which are
+sent, and is parked at the limit whatever it owes; until it is repaired or erased, a
+`memory.search` that reads it from Postgres fails. A claim sends the journal row
 its delivery points at. A delivery an older build wrote, whose revision's payload that build
 cleared once ClickHouse's history held it, and which was no longer its key's head at the
 upgrade, points at no journal row: migration 137 hands the audit row it still owes to the
@@ -2850,23 +2862,29 @@ older one of either kind is printed for a new request, its ledger row left as it
 unless the run also holds it back for a legal hold, its restored ClickHouse row too. The
 reconcile holds back and lists `re-issue` an erasure of an org whose legal hold the
 journal's replay did not make again, unless it is a session erasure, and writes nothing to
-Postgres for it: it writes the restored ClickHouse row as waiting for a reconcile where
-that row would still run. While the erasure waits, the policy read of a memory write
-refuses the intake it may reach, of its org for a user erasure and of its namespace for a
-namespace erasure, where it lists a row of the erasure with no terminal state: the ledger
-row, or under the ClickHouse authority the row of `loom.erasure_requests`, which a waiting
-row is. An erasure with no such row refuses none: one whose ledger row reads completed or
-abandoned, or under the ClickHouse authority one the restored ledger holds no such row of,
-as one requested after the backup. Such a refusal ends when the erasure completes, once the
-run after the hold is placed again has replayed or requeued it, or when a later erasure of
-the same scope completes. That erasure pins the person hashes the waiting row pins beside
-its own, and before its completed row it writes the waiting row as completed and completes
-the erasure's ledger row, where the waiting row pins no hash it lacks and holds no label
-reach plan or the one it holds. A waiting row stays while the erasure's ledger row lists a
-shared head or a summary entry for its ClickHouse steps, or while it is a user erasure's
-and pins no person hash; under the ClickHouse authority neither applies. An erasure whose
-ledger row is open while the restored ClickHouse ledger holds no waiting row of it keeps
-refusing: no later erasure completes that ledger row
+Postgres for it: it writes the restored ClickHouse row as waiting for a reconcile where that
+row would still run, and such a row from the erasure's entry where ClickHouse holds no row
+of a user or namespace erasure requested less than 88 days before the run started. Where the
+ledger holds no row of that erasure either, the recovery pass copies the waiting row into it
+as an open row once the workers run, where it was requested less than
+`LOOM_ERASURE_LEDGER_DAYS` before the pass (`pg_ledger.backfill`), and the policy read then
+lists that row too. While the erasure waits, the policy read of a memory write refuses the
+intake it may reach, of its org for a user erasure and of its namespace for a namespace
+erasure, where it lists a row of the erasure with no terminal state: the ledger row, or
+under the ClickHouse authority the row of `loom.erasure_requests`, which a waiting row is.
+An erasure with no such row refuses none: one whose ledger row reads completed or abandoned,
+or under the ClickHouse authority one whose restored row reads completed or abandoned, one
+with no restored row that was requested 88 days or more before the run started, and a
+speaker erasure. Such a refusal ends when the erasure completes, once the run after the hold
+is placed again has replayed or requeued it, or when a later erasure of the same scope
+completes. That erasure pins the person hashes the waiting row pins beside its own, and
+before its completed row it writes the waiting row as completed and completes the erasure's
+ledger row, where the waiting row pins no hash it lacks and holds no label reach plan or the
+one it holds. A waiting row stays while the erasure's ledger row lists a shared head or a
+summary entry for its ClickHouse steps, or while it is a user erasure's and pins no person
+hash; under the ClickHouse authority neither applies. An erasure whose ledger row is open
+while the restored ClickHouse ledger holds no waiting row of it keeps refusing: no later
+erasure completes that ledger row
 ([backups](../operations/backup-and-recovery.md#restoring-one-store)).
 The recovery pass abandons a saga whose attempts are spent once
 its row has had no checkpoint for 300 seconds, so a run whose step takes longer reads as
