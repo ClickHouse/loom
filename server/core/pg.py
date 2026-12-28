@@ -999,7 +999,7 @@ def _raise_if_tenancy_refused(e: BaseException) -> None:
 
 
 # The SQLSTATE of `tenancy_fence`, which refuses a write of an org a move has fenced
-# (schemas/pg_migrations/191_org_move.sql).
+# (schemas/pg_migrations/192_org_move.sql).
 ORG_MOVING_SQLSTATE = "LT002"
 
 
