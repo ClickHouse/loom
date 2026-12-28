@@ -279,11 +279,12 @@ or pass a converted value to a form encoder. The check uses the checkout
 you supplied and adds no links to the catalog. An explicit empty list,
 partial link data or a directory filter disables this check.
 
-This is a static check. The client does not run package code or predict
-how an application changes a class at runtime. Without a server link,
-it skips a class if it finds decorators or a custom metaclass on that
-class or its visible bases. It also skips a method if it finds an
-assignment to a dynamically named instance attribute that could hide it.
+These are static locations. The client does not run the package. It
+checks direct imports and visible base classes, including simple aliases.
+A class decorator or an explicit metaclass on the class or a visible base
+rules out a match. So can a direct write such as `setattr(self, key, value)`
+or an assignment that gives another name to `self.__dict__`. This check
+cannot follow arbitrary aliases, generated classes or changes at runtime.
 Use live search when the client cannot establish the call.
 
 In a JavaScript or TypeScript listing, the same option can also locate a

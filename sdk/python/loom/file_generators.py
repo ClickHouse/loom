@@ -54,8 +54,11 @@ class Request(NamedTuple):
     context: _Words
     observed: bytes
 
+    def helper(self, name: str) -> bool:
+        return any(_role(w) == self.role for w in name.split("_"))
+
     def candidate(self, link: Link) -> bool:
-        return _eligible(link) and any(_role(w) == self.role for w in link.target.name.split("_"))
+        return _eligible(link) and self.helper(link.target.name)
 
     def paths(self, sites: tuple[Site, ...]) -> tuple[str, ...] | None:
         role = _digest(self.role)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 import re
 from collections import Counter
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from functools import cache
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -137,17 +137,21 @@ class _Candidate(NamedTuple):
     check: str
 
 
-def _check(link: Link) -> str:
+def _is_sequence(words: set[str]) -> bool:
+    return not words.isdisjoint({_root("sequence"), "bulk", "batch"})
+
+
+def _check(link: Link, words: Callable[[str], set[str]] = _parts) -> str:
     name = link.target.name.lower()
     if (
         not any(w in name for w in ("sequence", "bulk", "batch", "callable"))
         and "bind" not in link.caller.name.lower()
     ):
         return ""
-    parts = _parts(link.target.name)
-    if parts & {_root("sequence"), "bulk", "batch"}:
+    parts = words(link.target.name)
+    if _is_sequence(parts):
         return "sequence"
-    if _root("callable") in parts or "bind" in _parts(link.caller.name):
+    if _root("callable") in parts or "bind" in words(link.caller.name):
         return "callable"
     return ""
 
@@ -219,10 +223,17 @@ def _possible(catalog: FileCatalog, req: Request) -> Iterator[Link]:
         return
     # The probe has already checked the indexed class, method and module paths.
     sizes = {m.path: m.size_bytes or 0 for m in catalog._modules}
-    for link in probes(catalog, caller_ok=allowed, scope="method", unique=False):
+    words = cache(_parts)
+    for link in probes(
+        catalog,
+        caller_ok=allowed,
+        target_name=lambda name: _is_sequence(words(name)) == (req.check == "sequence"),
+        scope="method",
+        unique=False,
+    ):
         if (
             sizes[link.caller.path] + sizes[link.target.path] <= 512 * 1024
-            and _check(link) == req.check
+            and _check(link, words) == req.check
         ):
             yield link
 

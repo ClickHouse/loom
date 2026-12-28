@@ -316,6 +316,9 @@ def test_an_impossible_result_never_needs_a_read(files: dict[str, str], query: s
         "object.__setattr__(self, '__dict__', {key: other})",
         "setattr(self.__class__, key, other)",
         "self.__class__ = other",
+        "attrs = self.__dict__; attrs[key] = other",
+        "attrs: dict = vars(self); attrs.update({key: other})",
+        "(attrs := vars(self)).update({key: other})",
     ],
 )
 def test_constructor_writes_can_hide_the_invoked_operation(write: str) -> None:
@@ -474,9 +477,14 @@ def test_unknown_receiver_writes_in_a_base_package_can_hide_a_method(initializer
 
 @pytest.mark.parametrize(
     "caller,helper,query",
-    [("__init__", "parse", components._QUERY), ("bind", "convert", checks._NAMED)],
+    [
+        ("__init__", "parse", components._QUERY),
+        ("bind", "convert", checks._NAMED),
+        ("read", "get_batched_read", checks._BATCH),
+        ("open", "unrelated", generators._QUERY),
+    ],
 )
-def test_a_missing_consumer_rejects_the_class_before_pairing(
+def test_missing_operations_or_helpers_are_rejected_before_pairing(
     caller: str, helper: str, query: str
 ) -> None:
     files = {
@@ -492,3 +500,11 @@ def test_a_missing_consumer_rejects_the_class_before_pairing(
     with patch("loom.file_local_calls.Link", side_effect=AssertionError):
         assert not lazy.shortlist(query, expected_commit=_REV)
     read.assert_not_called()
+
+
+def test_reading_module_locals_is_not_an_instance_write() -> None:
+    files = _package(results._FILES)
+    files["lib/__init__.py"] = "names = locals()\n"
+    catalog = _catalog(files)
+    eager = catalog.with_sources(files, expected_commit=_REV)
+    assert eager and eager.shortlist(results._QUERY, expected_commit=_REV) == results._PAIR

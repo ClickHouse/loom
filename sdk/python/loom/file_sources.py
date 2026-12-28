@@ -812,7 +812,9 @@ def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) ->
         p.endswith(".py") for p in paths
     ):
         if any(
-            forward.candidate(link) for link in catalog._links or file_local_calls.probes(catalog)
+            forward.candidate(link)
+            for link in catalog._links
+            or file_local_calls.probes(catalog, scope="method", target_name=forward.helper)
         ):
             return True
     if file_cached_filters.request(query, _terms):

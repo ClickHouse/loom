@@ -133,6 +133,13 @@ def _key(node: ast.expr) -> str:
 def _mutations(tree: ast.Module) -> Iterator[tuple[ast.expr | None, str]]:
     for node in ast.walk(tree):
         match node:
+            case ast.Assign(_, value) | ast.AnnAssign(_, _, value) | ast.NamedExpr(_, value) if (
+                value is not None
+            ):
+                # An alias of an object's dictionary can hide later writes.
+                for owner, field in _mapping_writes(value, "*"):
+                    if owner is not None:
+                        yield owner, field
             case ast.Attribute(receiver, name, ast.Store() | ast.Del()):
                 yield receiver, name
             case ast.Call(
