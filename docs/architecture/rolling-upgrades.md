@@ -2570,11 +2570,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      order. A pass that reads a namespace whole, as the first sweep a build begins does
      and a later sweep does for an org whose registry row changed since the sweep before
      began, first gives each row link written without its row's sort key that key (rules
-     199 and 970). Every pass writes, by inserts only, a row link for every fact that a
-     row's memory key names and no link of the row does: at the row's current value when
-     the row holds the fact now, by the judgement both builds apply to a row with no link
-     of its own, and at the empty hash otherwise. For a live row that links a triple only
-     at a value it no longer holds, it writes the link at the current value when the row
+     199 and 970). Every pass writes, by inserts only, a row link for each fact a row's
+     memory key names and no link of the row does: at the row's current value when the
+     row holds the fact now, by the judgement both builds apply to a row with no link of
+     its own, and at the empty hash otherwise. For a live row that links a triple only at
+     a value it no longer holds, it writes the link at the current value when the row
      still holds the triple. For a row retired behind another, it writes the link the
      follow of a retirement gives the live end of the chain for each triple that row
      keeps, which N-1's follow does not write. For a live row that links a pair only at
@@ -23904,7 +23904,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      minutes of clock skew and the insert bound, in `loom.memory`'s order, and runs
      neither key leg: both builds write a row's key on every link. In an org whose
      registry row changed since the sweep before began, it reads every key link and row
-     and runs both key legs, as the first sweep does (rule 126). A full sweep pages
+     link and runs both key legs, as the first sweep does (rule 126). A full sweep pages
      the carried and declared legs by the link table's row ids, as N-1 does. A later
      sweep's place in those legs is a row's sort key, which N stores in the twelfth
      element, leaving the seventh empty: N-1 reads a place there as a row id, so it
