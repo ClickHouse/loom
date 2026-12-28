@@ -94,6 +94,8 @@ class Answer:
     error: str = ""
     # No connection was made, so no server has the request.
     unsent: bool = False
+    # The server says the same request can succeed later, whatever the status.
+    retryable: bool = False
 
     def __str__(self) -> str:
         said = f"{self.status} {self.code}"
@@ -187,6 +189,7 @@ class Client:
             str(detail.get("code", "")),
             detail.get("committed"),
             bool(detail.get("outcome_unknown")),
+            retryable=detail.get("retryable") is True,
         )
 
     async def close(self) -> None:
@@ -712,10 +715,11 @@ class Workload:
 
     async def _request(self, e: Erasure, body: Mapping[str, Any], server: str | None) -> None:
         """Send the request until erasure.list names its saga; the cut is the last send's. One
-        no server took (a busy server answers 503 before the saga's row exists, a dead one
-        makes no connection) is sent again once the list answers without the row, and one
-        whose answer was lost once the list has gone on without it for LOST_S. A request
-        refused for good, or that no server took within TAKEN_S, leaves `e` refused."""
+        no server took (a busy server answers 503 before the saga's row exists, one that could
+        not read the caller's reach a retryable 403, a dead one makes no connection) is sent
+        again once the list answers without the row, and one whose answer was lost once the list
+        has gone on without it for LOST_S. A request refused for good, or that no server took
+        within TAKEN_S, leaves `e` refused."""
         end = time.monotonic() + TAKEN_S
         while True:
             e.t_send = time.time()
@@ -726,9 +730,9 @@ class Workload:
             self.ledger.other.append(
                 {"op": "erasure.request", "org": e.org, "id": e.id, "answer": str(a)}
             )
-            if 400 <= a.status < 500 and a.status != 429:
+            if 400 <= a.status < 500 and a.status != 429 and not a.retryable:
                 break
-            refused = a.unsent or (a.status in (429, 503) and not a.unknown)
+            refused = a.unsent or (400 <= a.status < 500 or a.status == 503) and not a.unknown
             again = time.monotonic() + (0.0 if refused else LOST_S)
             row: dict[str, Any] | None = None
             # None is a list that did not answer, which says nothing of the row.
@@ -751,7 +755,7 @@ class Workload:
             a = await self.client.call(self.url(), "erasure.speaker_preview", request, org=org)
             if 200 <= a.status < 300:
                 break
-            if a.status not in (0, 429, 503) or time.monotonic() > end:
+            if (a.status not in (0, 429, 503) and not a.retryable) or time.monotonic() > end:
                 raise RuntimeError(f"erasure.speaker_preview answered {a}")
             await asyncio.sleep(2.0)
         body = speaker_request_from_preview(

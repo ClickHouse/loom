@@ -355,7 +355,7 @@ class Runner:
     ) -> None:
         """`calls` memory.bulk_set calls of `entries` keys in each of three orgs to `server`,
         over the namespaces in turn: calls to one wait for each other under the Postgres
-        authority. The step ends once it sent the last, `spread_s` after the first, so
+        authority. The step ends `spread_s` after the first, an interval after the last, so
         they are in flight when the next step runs, also after a late one."""
         self.bursts += 1
         burst = [(org, n) for n in range(calls) for org in self.wl.orgs[:3]]
