@@ -305,3 +305,77 @@ def test_a_constant_mapping_cannot_supply_an_unsent_option() -> None:
     _check({_WRITER: writer, _LOADER: source}, _QUERY, _EXPECT, links=_LINKS)
     captured = writer.replace("name, **options):", "name, fragment=None, **options):")
     _check({_WRITER: captured, _LOADER: source}, _QUERY, (), links=_LINKS)
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "options.pop('fragment', None)",
+        "options.clear()",
+        "options['fragment'] = None",
+        "options.update(fragment=None)",
+        "del options['fragment']",
+    ],
+)
+def test_the_call_and_the_parser_must_keep_the_supplied_option(mutation: str) -> None:
+    read = _VALUES.replace(
+        "def parse_address(fragment):",
+        "def parse_address(path, **opts):\n"
+        "    defaults = {'fragment': None}\n"
+        "    fragment = opts.get('fragment', defaults['fragment'])",
+    )
+    writer = _RENDER.replace("self, name", "self, name, **options").replace(
+        "parse_address(name)", "parse_address(name, **options)"
+    )
+    changed = writer.replace("self.parts =", mutation + "\n        self.parts =")
+    _check({_WRITER: changed, _LOADER: read}, _QUERY, (), links=_LINKS)
+    before = read.replace(
+        "fragment = opts.", mutation.replace("options", "opts") + "\n    fragment = opts."
+    )
+    _check({_WRITER: writer, _LOADER: before}, _QUERY, (), links=_LINKS)
+
+
+def test_a_positional_component_can_share_the_constructor_parameter_name() -> None:
+    writer = _RENDER.replace("self, name", "self, fragment, **options").replace(
+        "parse_address(name)", "parse_address(fragment, **options)"
+    )
+    source = _VALUES.replace("parse_address(fragment)", "parse_address(fragment, **opts)")
+    _check({_WRITER: writer, _LOADER: source}, _QUERY, _EXPECT, links=_LINKS)
+
+
+def test_the_parser_name_must_not_be_mangled_by_the_calling_class() -> None:
+    sources = {k: v.replace("parse_address", "__parse_address") for k, v in _FILES.items()}
+    sources[_WRITER] += "\n_Destination__parse_address = lambda arg: __parse_address(None)\n"
+    _check(sources, _QUERY, (), links=_LINKS)
+
+
+@pytest.mark.parametrize("field", ["path", "fragment"])
+def test_replacing_a_named_tuple_field_invalidates_the_result(field: str) -> None:
+    source = _VALUES + f"\nFields.{field} = other\n"
+    _check({**_FILES, _LOADER: source}, _QUERY, (), links=_LINKS)
+
+
+def test_other_components_and_a_byte_conversion_can_leave_the_option_intact() -> None:
+    read = _VALUES.replace(
+        "def parse_address(fragment):",
+        "def parse_address(path, **opts):\n"
+        "    if 'address' in opts:\n"
+        "        opts['fragment'] = opts.pop('address')\n"
+        "    defaults = {'fragment': None}\n"
+        "    fragment = opts.get('fragment', defaults['fragment'])",
+    )
+    writer = _RENDER.replace("self, name", "self, name, **options").replace(
+        "self.parts = parse_address(name)",
+        """for key, value in options.items():
+            if isinstance(value, bytes):
+                options[key] = value.decode('utf-8')
+        self.parts = parse_address(name, **options)""",
+    )
+    _check({_WRITER: writer, _LOADER: read}, _QUERY, _EXPECT, links=_LINKS)
+    for other in (
+        writer.replace("value.decode", "key.decode"),
+        writer.replace("options[key] =", "options['fragment'] ="),
+    ):
+        _check({_WRITER: other, _LOADER: read}, _QUERY, (), links=_LINKS)
+    changed = read.replace("if 'address' in opts:", "if 'fragment' in opts:")
+    _check({_WRITER: writer, _LOADER: changed}, _QUERY, (), links=_LINKS)

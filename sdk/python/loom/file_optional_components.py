@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_class_operands import _barriers
 from loom.file_intent import paired_locations
-from loom.file_keyed_records import private, replacements
+from loom.file_keyed_records import private, private_member, replacements
 from loom.file_lookups import _assigned, _body, _function
 from loom.file_scoped_pairs import indexed_class, indexed_method
 from loom.file_selection import _locations
@@ -62,6 +62,7 @@ def _link(catalog: FileCatalog) -> tuple[Link, _Declaration] | None:
     owner = indexed_class(catalog, caller.qualified.split("::")[1])
     if (
         not owner
+        or private(target.name)
         or target.qualified != target.path[:-3].replace("/", ".") + "::" + target.name
         or not _module_path(target.path, files)
         or not _module_path(caller.path, files)
@@ -196,12 +197,83 @@ def _write(fn: ast.FunctionDef, receiver: str) -> str:
     return ""
 
 
+def _changes(steps: list[ast.stmt], mapping: str, field: str) -> bool:
+    """Check the path where the component is supplied without other options."""
+    pending: list[ast.AST] = list(steps)
+    while pending:
+        node = pending.pop()
+        match node:
+            case ast.If(
+                ast.Compare(ast.Constant(str() as key), [ast.In()], [ast.Name(receiver)]), _, other
+            ) if receiver == mapping and key != field:
+                pending.extend(other)
+                continue
+            case ast.Subscript(ast.Name(receiver), index, ast.Store() | ast.Del()) if (
+                receiver == mapping
+            ):
+                if not isinstance(index, ast.Constant) or index.value == field:
+                    return True
+            case ast.Call(ast.Attribute(ast.Name(receiver), method), args, _) if (
+                receiver == mapping
+            ):
+                if method in {"clear", "popitem", "update", "__init__", "__ior__"}:
+                    return True
+                if method in {"pop", "__delitem__", "__setitem__"} and (
+                    not args or not isinstance(args[0], ast.Constant) or args[0].value == field
+                ):
+                    return True
+            case ast.For(
+                ast.Tuple([ast.Name(key), ast.Name(value)]),
+                ast.Call(ast.Attribute(ast.Name(receiver), "items"), [], []),
+                body,
+                _,
+            ) if receiver == mapping:
+                # A byte value may be decoded back into its own slot.
+                for step in body:
+                    match step:
+                        case ast.If(
+                            ast.Call(
+                                ast.Name("isinstance"), [ast.Name(test), ast.Name("bytes")], []
+                            ),
+                            [
+                                ast.Assign(
+                                    [ast.Subscript(ast.Name(dest), ast.Name(dest_key))],
+                                    ast.Call(
+                                        ast.Attribute(ast.Name(source), "decode"),
+                                        [ast.Constant(str())],
+                                        [],
+                                    ),
+                                )
+                            ],
+                            [],
+                        ) if test == source == value and receiver == dest and key == dest_key:
+                            continue
+                        case _:
+                            pending.append(step)
+                pending.extend(node.orelse)
+                continue
+        pending.extend(ast.iter_child_nodes(node))
+    return False
+
+
 def _input(
-    fn: ast.FunctionDef, field: str, before: list[ast.stmt], names: Mapping[str, int]
+    fn: ast.FunctionDef,
+    field: str,
+    before: list[ast.stmt],
+    names: Mapping[str, int],
+    caller: ast.FunctionDef,
 ) -> bool:
     if fn.args.args[0].arg == field:
         return True
-    if not fn.args.kwarg or names[fn.args.kwarg.arg] != 1:
+    init = caller.args
+    if (
+        not fn.args.kwarg
+        or names[fn.args.kwarg.arg] != 1
+        or not init.kwarg
+        or field in {a.arg for a in (*init.args, *init.kwonlyargs)}
+        or _changes(_body(caller)[:-1], init.kwarg.arg, field)
+        or _changes(before, fn.args.kwarg.arg, field)
+    ):
         return False
     # A mapping lookup must distinguish an empty value from a missing one.
     for step in before:
@@ -227,6 +299,7 @@ class _Module(NamedTuple):
     tree: ast.Module
     names: Mapping[str, int]
     redirected: frozenset[str]
+    changed: set[tuple[str, str]]
 
 
 def _slot(module: _Module, constructor: str, call: ast.Call, field: str) -> str:
@@ -278,7 +351,7 @@ def _slot(module: _Module, constructor: str, call: ast.Call, field: str) -> str:
             case _:
                 # Conditional declarations can shift every later positional argument.
                 return ""
-    if len(call.args) > len(fields):
+    if "path" not in fields or len(call.args) > len(fields):
         return ""
     slots = dict(zip(fields, call.args, strict=False))
     for keyword in call.keywords:
@@ -288,7 +361,7 @@ def _slot(module: _Module, constructor: str, call: ast.Call, field: str) -> str:
     return _name(slots[field]) if field in slots and required.issubset(slots) else ""
 
 
-def _preserved(fn: ast.FunctionDef, field: str, module: _Module) -> bool:
+def _preserved(fn: ast.FunctionDef, field: str, module: _Module, caller: ast.FunctionDef) -> bool:
     """Find a None-preserving conversion in the matching result slot."""
     body = _body(fn)
     if not body or fn.decorator_list or not isinstance(body[-1], ast.Return):
@@ -303,6 +376,8 @@ def _preserved(fn: ast.FunctionDef, field: str, module: _Module) -> bool:
         or not (constructor := _name(result.func))
         or module.names[constructor] != 1
         or constructor in module.redirected
+        or (constructor, field) in module.changed
+        or (constructor, "path") in module.changed
         or any(
             isinstance(n, (ast.Yield, ast.YieldFrom))
             or isinstance(n, ast.Return)
@@ -328,7 +403,7 @@ def _preserved(fn: ast.FunctionDef, field: str, module: _Module) -> bool:
                 ast.Constant(None),
                 ast.Call(ast.Name(), [ast.Name(arg)], _),
             ):
-                return check == arg == field and _input(fn, field, body[:i], names)
+                return check == arg == field and _input(fn, field, body[:i], names, caller)
     return False
 
 
@@ -349,7 +424,12 @@ def sites(
     origin, target = trees[a.path], trees[b.path]
     bindings = cache(_bindings)
     start = _bindings(origin, namespace_only=True)
-    module = _Module(target, _bindings(target, namespace_only=True), _scope(target).redirected)
+    module = _Module(
+        target,
+        _bindings(target, namespace_only=True),
+        _scope(target).redirected,
+        replacements(target),
+    )
     redirected = _scope(origin).redirected
     changed = replacements(origin)
     if (
@@ -372,19 +452,18 @@ def sites(
     ):
         return frozenset()
     fields = set()
-    init = member[1].args
-    consumed = {a.arg for a in (*init.args, *init.kwonlyargs)}
     for fn in member[0].body:
         if (
             isinstance(fn, ast.FunctionDef)
             and not getattr(fn, "type_params", ())
             and fn.name not in redirected
-            and not private(fn.name)
+            and not private_member(owner.name, fn.name)
             and (owner.name, fn.name) not in changed
             and (field := _write(fn, receiver))
-            and (not parser.args.kwarg or field not in consumed)
             and (row := indexed_method(owner, fn.name, catalog._owners.get(fn.name, ())))
             and _member(origin, owner, row, bindings=bindings, allow_property=True)
         ):
             fields.add(field)
-    return frozenset((link, field) for field in fields if _preserved(parser, field, module))
+    return frozenset(
+        (link, field) for field in fields if _preserved(parser, field, module, member[1])
+    )
